@@ -1,4 +1,4 @@
-.PHONY: build build-mcponly build-all vet fmt-check lint test test-conformance test-race tidy-check generate generate-check check-gates check-gates-selftest verify docker-image docker-smoke vet-cross release-check release-lint release-install-check vet-tags spec-lint cats-run cats-selftest pen-check pen-selftest windows-test windows-test-selftest verify-linux verify-linux-selftest hooks-check pre-push-selftest
+.PHONY: build build-mcponly build-all vet fmt-check lint test test-conformance test-race tidy-check generate generate-check check-gates check-gates-selftest verify docker-image docker-smoke vet-cross release-check release-lint release-install-check vet-tags spec-lint cats-run cats-selftest pen-check pen-selftest windows-test windows-test-selftest verify-linux verify-linux-selftest hooks-check pre-push-selftest pre-push-checks
 export CGO_ENABLED=0
 PKGS_UNIT = $$(go list ./... | grep -v '^github.com/ericfitz/agentmesh/internal/conformance')
 
@@ -112,5 +112,9 @@ verify-linux-selftest: ## scripts/verify-linux.sh against a fake docker
 	bash scripts/verify-linux-selftest.sh
 hooks-check: ## Refuse a clone whose core.hooksPath is not .githooks (first step of verify; passes under GITHUB_ACTIONS=true)
 	bash scripts/pre-push.sh --hooks-check
-pre-push-selftest: ## scripts/pre-push.sh: the path-rule table and the hook on stdin with fake runners
+pre-push-selftest: ## scripts/pre-push.sh: the path-rule table, the hook on stdin and --run with fake runners
 	bash scripts/pre-push-selftest.sh
+TIP ?= HEAD
+BASE ?=
+pre-push-checks: ## Run and record every check a push of TIP (default HEAD) selects: windows-test, verify-linux, gates-selftest by changed path since BASE (default: the merge-base with origin/main); all of them run even after a failure. The pre-push hook only verifies these records (issue #57)
+	bash scripts/pre-push.sh --run $(TIP) $(BASE)

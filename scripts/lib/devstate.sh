@@ -6,6 +6,7 @@
 #     logs/<check>/<commit>/   full logs of one run
 #     passes/<check>/<commit>  empty file recorded on a pass
 #     windows-test.lock        "pid start_epoch" of a running windows-test.sh
+#     gates-selftest.lock.d/pid   PID of a running make pre-push-checks gates-selftest step
 #
 # Check names: windows-test, verify-linux, gates-selftest, release-preflight.
 # A check or commit argument that is empty or has a character outside

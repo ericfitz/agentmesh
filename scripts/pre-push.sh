@@ -1,16 +1,23 @@
 #!/usr/bin/env bash
-# pre-push.sh: the pre-push hook (.githooks/pre-push): picks the slow local checks
-# a push needs from the changed paths and runs each once per tip commit (local CI
-# spec section 5).
+# pre-push.sh: the local CI checks of a push. `make pre-push-checks` (--run) runs and records
+# the slow checks a push needs, chosen from the changed paths; the pre-push hook
+# (.githooks/pre-push) only verifies that those passes exist (local CI spec section 5; issue #57).
 #
 #   pre-push.sh [REMOTE URL]          git's hook call; reads
-#                                     "<local ref> <local sha> <remote ref> <remote sha>" lines on stdin
+#                                     "<local ref> <local sha> <remote ref> <remote sha>" lines on stdin;
+#                                     runs nothing: verifies the pass records
+#   pre-push.sh --run [TIP [BASE]]    run and record the checks BASE..TIP selects (make pre-push-checks)
 #   pre-push.sh --select BASE TIP     print the checks BASE..TIP selects, one per line: "<check> <reason>"
 #   pre-push.sh --hooks-check         exit 1 unless core.hooksPath is .githooks (exit 0 when GITHUB_ACTIONS=true)
 #
-# Base per ref: a deletion is skipped; a tag is skipped (the release preflight covers
-# tags); a new remote ref, or a remote sha missing locally (a note is printed), uses
-# the merge-base of the tip and origin/main; otherwise the base is the remote sha.
+# Base per ref in the hook: a deletion is skipped; a tag is skipped (the release preflight covers
+# tags); a new remote ref, or a remote sha missing locally (a note is printed), uses the merge-base
+# of the tip and origin/main; otherwise the base is the remote sha. For each ref with a missing pass
+# the hook prints `make pre-push-checks TIP=<tip>`, adding `BASE=<base>` only when the hook's base is
+# not the merge-base of the tip with origin/main (the default of --run), so the printed command
+# records exactly the checks the hook looks for. Each distinct command is printed once.
+# --run: TIP defaults to HEAD (resolved to a full sha); BASE defaults to the merge-base of TIP and
+# origin/main (exit 1 when there is none: name the base).
 #
 # Path rules (pinned; ratified by Eric 2026-11-19, changed by him 2026-11-20 and 2026-11-21, ADR 0020; scripts/pre-push-selftest.sh encodes them):
 #   gates-selftest  scripts/check-gates*.sh, scripts/m*-exit-checks.sh, scripts/ci-gate-negative.sh,
@@ -30,20 +37,33 @@
 #                   contains linux or unix, scripts/verify-linux*
 # A deleted .go file is read at BASE for its build line.
 #
-# The hook runs, per distinct tip and check (windows-test, verify-linux, gates-selftest in that
-# order), `bash scripts/<runner> TIP` unless <state>/passes/<check>/<tip> exists. gates-selftest is
-# scripts/check-gates-selftest.sh TIP bounded at 5400 s (log <state>/logs/gates-selftest/<tip>/run.log);
-# the hook records its pass, the two other runners record their own. The first failure ends the
-# hook: exit 1 naming the check and its log directory.
+# The checks, in this order: windows-test, verify-linux, gates-selftest. Each is scripts/<runner> TIP
+# (gates-selftest is scripts/check-gates-selftest.sh bounded at AGENTMESH_PREPUSH_GATES_TIMEOUT
+# seconds, default 5400; its log is <state>/logs/gates-selftest/<tip>/run.log). --run skips a check
+# whose pass <state>/passes/<check>/<tip> exists, records the pass of every check whose runner exits
+# 0 (windows-test and verify-linux also record their own; recording twice is harmless) and runs every
+# selected check even after one failed: each failure is reported when it happens, one summary line
+# names them all after the last check.
 #
-# Exit codes: 0 nothing to run or all passed; 1 a check failed, a hook precondition failed or the
-# input is not understood; 2 usage.
+# Exit codes. --run: 0 nothing selected, or every selected check passed or had a pass; 1 a check
+# failed (a held gates lock counts as a failure of gates-selftest) or no base can be derived;
+# 2 usage, TIP or BASE not a commit, a bad timeout. Hook: 0 nothing selected or every selected
+# check has a pass; 1 a pass is missing or the input is not understood. Other modes: as stated above.
 # Seams: AGENTMESH_PREPUSH_RUNNERS (a directory holding an executable <check> per check, replacing
-# the runners), AGENTMESH_DEV_STATE (state directory).
+# the runners; the bound still applies), AGENTMESH_PREPUSH_GATES_TIMEOUT (whole seconds),
+# AGENTMESH_DEV_STATE (state directory).
 #
-# State (Definition of Done D): a second push of a passed tip skips what passed; a failed check
-# leaves no pass, so the next push reruns it; overlapping pushes are serialized by the runners
-# themselves (windows-test and verify-linux refuse a second run of one commit).
+# State (Definition of Done D): a second --run of a passed tip prints "already passed" for every
+# check and runs nothing; to force a rerun run the runner itself (make windows-test COMMIT=<sha>,
+# make verify-linux COMMIT=<sha>) or delete passes/<check>/<sha>. Overlap: windows-test and
+# verify-linux refuse a second run of one commit (exit 2, reported as FAILED); gates-selftest is
+# refused by <state>/gates-selftest.lock.d (made with mkdir, holding the file pid), which is global
+# because the selftest uses one container name and port. Leftovers: a failed check leaves no pass
+# and does not stop the checks after it, whose passes are recorded as usual; a killed --run leaves
+# the lock directory with a dead PID, which the next run clears (two runs that both find a dead PID
+# both remove the directory, mkdir lets one through and the other is refused); a gates-selftest
+# killed by its bound leaves what its own header names, and the message names the two commands.
+# The hook writes nothing.
 set -euo pipefail
 
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
@@ -52,6 +72,7 @@ ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
 
 CHECKS="windows-test verify-linux gates-selftest"
 GATES_TIMEOUT=5400
+GATES_LOCK=""
 ZERO='^0+$'
 
 say() { printf '%s\n' "pre-push: $*"; }
@@ -163,27 +184,108 @@ runner_for() { # runner_for CHECK: print the runner path (a bash script)
   esac
 }
 
-# run_check CHECK TIP: run one runner; exit 1 from the hook on a failure.
+# default_base TIP: print the merge-base of TIP and origin/main; return 1 when there is none.
+default_base() {
+  git merge-base "$1" origin/main 2>/dev/null
+}
+
+# gates lock: <state>/gates-selftest.lock.d/pid, global (one container name and port).
+release_gates_lock() {
+  [ -n "$GATES_LOCK" ] || return 0
+  if [ -f "$GATES_LOCK/pid" ] && [ "$(cat "$GATES_LOCK/pid" 2>/dev/null || true)" = "$$" ]; then
+    rm -rf "$GATES_LOCK"
+  fi
+  GATES_LOCK=""
+}
+
+take_gates_lock() { # return 1 with a message when the lock cannot be taken
+  local dir pid
+  dir=$(devstate_dir)/gates-selftest.lock.d
+  if ! mkdir "$dir" 2>/dev/null; then
+    pid=""
+    [ ! -r "$dir/pid" ] || pid=$(tr -d '[:space:]' <"$dir/pid" 2>/dev/null || true)
+    if ! [[ $pid =~ ^[0-9]+$ ]]; then
+      err "$dir holds no PID (a run is starting, or a killed run left it); remove the directory if no run is active"
+      return 1
+    fi
+    if kill -0 "$pid" 2>/dev/null; then
+      err "gates-selftest is already running (PID $pid); wait for it"
+      return 1
+    fi
+    say "clearing the stale gates-selftest lock of dead PID $pid"
+    rm -rf "$dir"
+    if ! mkdir "$dir" 2>/dev/null; then
+      err "gates-selftest is already running (another run took the lock); wait for it"
+      return 1
+    fi
+  fi
+  echo "$$" >"$dir/pid"
+  GATES_LOCK=$dir
+}
+
+# run_check CHECK TIP: run one runner and record its pass; return 1 on a failure (reported here).
 run_check() {
   local check=$1 tip=$2 runner rc=0 logdir
   runner=$(runner_for "$check")
   logdir=$(devstate_logdir "$check" "$tip")
   if [ "$check" = gates-selftest ]; then
-    if [ -n "${AGENTMESH_PREPUSH_RUNNERS:-}" ]; then
-      bash "$runner" "$tip" </dev/null >"$logdir/run.log" 2>&1 || rc=$?
-    else
-      perl -e 'alarm shift; exec @ARGV' "$GATES_TIMEOUT" bash "$runner" "$tip" </dev/null >"$logdir/run.log" 2>&1 || rc=$?
+    if ! take_gates_lock; then
+      err "FAILED: $check at $tip (lock not taken); logs: $logdir"
+      return 1
     fi
+    perl -e 'alarm shift; exec @ARGV' "$GATES_TIMEOUT" bash "$runner" "$tip" </dev/null >"$logdir/run.log" 2>&1 || rc=$?
+    release_gates_lock
     tail -n 5 "$logdir/run.log"
   else
     bash "$runner" "$tip" </dev/null || rc=$?
   fi
   if [ "$rc" -ne 0 ]; then
     err "FAILED: $check at $tip (exit $rc); logs: $logdir"
-    exit 1
+    if [ "$check" = gates-selftest ] && [ "$rc" -eq 142 ]; then
+      err "gates-selftest hit its $GATES_TIMEOUT s bound; a killed run leaves a worktree and maybe a container: git worktree prune; docker rm -f agentmesh-ci-sim-selftest"
+    fi
+    return 1
   fi
-  [ "$check" != gates-selftest ] || devstate_record_pass "$check" "$tip"
+  devstate_record_pass "$check" "$tip"
   say "$check passed at $tip"
+}
+
+main_run() { # main_run [TIP [BASE]]
+  local tip base c line reason n=0 m=0 failed=""
+  GATES_TIMEOUT=${AGENTMESH_PREPUSH_GATES_TIMEOUT-5400}
+  [[ $GATES_TIMEOUT =~ ^[0-9]+$ ]] || die 2 "AGENTMESH_PREPUSH_GATES_TIMEOUT must be a whole number, got '$GATES_TIMEOUT'"
+  tip=$(git rev-parse --verify "${1:-HEAD}^{commit}" 2>/dev/null) || die 2 "TIP '${1:-HEAD}' is not a commit"
+  if [ $# -ge 2 ]; then
+    base=$(git rev-parse --verify "$2^{commit}" 2>/dev/null) || die 2 "BASE '$2' is not a commit"
+  else
+    base=$(default_base "$tip") || die 1 "there is no merge-base of $tip with origin/main; name the base: make pre-push-checks TIP=$tip BASE=<sha>"
+  fi
+  trap release_gates_lock EXIT
+  local sel
+  sel=$(select_checks "$base" "$tip")
+  if [ -z "$sel" ]; then
+    say "no check selected"
+    return 0
+  fi
+  for c in $CHECKS; do
+    line=$(printf '%s\n' "$sel" | awk -v c="$c" '$1 == c { print; exit }')
+    [ -n "$line" ] || continue
+    reason=${line#* }
+    m=$((m + 1))
+    say "$c selected for $tip: $reason"
+    if devstate_passed "$c" "$tip"; then
+      say "$c at $tip: already passed"
+      continue
+    fi
+    if ! run_check "$c" "$tip"; then
+      n=$((n + 1))
+      failed="$failed${failed:+ }$c"
+    fi
+  done
+  if [ "$n" -ne 0 ]; then
+    err "$n of $m selected checks failed at $tip: $failed"
+    return 1
+  fi
 }
 
 main_hook() {
@@ -208,34 +310,51 @@ main_hook() {
     esac
     tip=$(git rev-parse --verify "$lsha^{commit}" 2>/dev/null) || die 1 "$lref: $lsha is not a commit in this repository"
     if [[ $rsha =~ $ZERO ]]; then
-      base=$(git merge-base "$tip" origin/main 2>/dev/null) || die 1 "$rref is new and there is no merge-base of $tip with origin/main"
+      base=$(default_base "$tip") || die 1 "$rref is new and there is no merge-base of $tip with origin/main"
       say "$rref: new ref, base is the merge-base with origin/main ($base)"
     elif ! git cat-file -e "$rsha^{commit}" 2>/dev/null; then
-      base=$(git merge-base "$tip" origin/main 2>/dev/null) || die 1 "$rref: remote sha $rsha is not present locally and there is no merge-base of $tip with origin/main"
+      base=$(default_base "$tip") || die 1 "$rref: remote sha $rsha is not present locally and there is no merge-base of $tip with origin/main"
       say "note: $rref: remote sha $rsha is not present locally; base is the merge-base with origin/main ($base)"
     else
       base=$rsha
     fi
+    # plan lines: <tip> <base> <check> <reason>
     select_checks "$base" "$tip" | while IFS= read -r line; do
-      printf '%s %s %s\n' "$tip" "${line%% *}" "${line#* }"
+      printf '%s %s %s %s\n' "$tip" "$base" "${line%% *}" "${line#* }"
     done >>"$tmp/plan"
   done
   [ -s "$tmp/plan" ] || { say "no check selected"; return 0; }
-  local c reason
+  local c reason misses=0 db
+  : >"$tmp/miss"
   # distinct tips in order of appearance
   awk '!seen[$1]++ { print $1 }' "$tmp/plan" >"$tmp/uniq"
   while IFS= read -r tip; do
     for c in $CHECKS; do
-      reason=$(awk -v t="$tip" -v c="$c" '$1 == t && $2 == c { $1 = ""; $2 = ""; sub(/^ +/, ""); print; exit }' "$tmp/plan")
+      reason=$(awk -v t="$tip" -v c="$c" '$1 == t && $3 == c { $1 = ""; $2 = ""; $3 = ""; sub(/^ +/, ""); print; exit }' "$tmp/plan")
       [ -n "$reason" ] || continue
-      say "$c selected for $tip: $reason"
       if devstate_passed "$c" "$tip"; then
-        say "$c at $tip: already passed"
-        continue
+        say "$c at $tip: pass recorded"
+      else
+        err "$c at $tip: no pass recorded ($reason)"
+        echo "$tip $c" >>"$tmp/miss"
+        misses=1
       fi
-      run_check "$c" "$tip"
     done
   done <"$tmp/uniq"
+  [ "$misses" -eq 1 ] || return 0
+  # one command per distinct (tip, base) that has a miss
+  : >"$tmp/cmds"
+  while read -r tip base c _; do
+    grep -qxF "$tip $c" "$tmp/miss" || continue
+    if db=$(default_base "$tip") && [ "$db" = "$base" ]; then
+      echo "make pre-push-checks TIP=$tip" >>"$tmp/cmds"
+    else
+      echo "make pre-push-checks TIP=$tip BASE=$base" >>"$tmp/cmds"
+    fi
+  done <"$tmp/plan"
+  err "run the checks, then push again:"
+  awk '!seen[$0]++ { print "  " $0 }' "$tmp/cmds" >&2
+  return 1
 }
 
 case "${1:-}" in
@@ -248,6 +367,11 @@ case "${1:-}" in
     git rev-parse --verify "$2^{commit}" >/dev/null 2>&1 || die 2 "BASE '$2' is not a commit"
     git rev-parse --verify "$3^{commit}" >/dev/null 2>&1 || die 2 "TIP '$3' is not a commit"
     select_checks "$2" "$3"
+    ;;
+  --run)
+    shift
+    [ $# -le 2 ] || die 2 "usage: pre-push.sh --run [TIP [BASE]]"
+    main_run "$@"
     ;;
   -*) die 2 "unknown option '$1'" ;;
   *)

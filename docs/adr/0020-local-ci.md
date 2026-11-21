@@ -33,7 +33,7 @@ The test VM is a fresh Windows 11 arm64 install named `Windows 11 Test VM`, not 
 ## Decisions (Eric, 2026-11-20, human-made)
 
 - `windows-test` ignores VMware Tools' status field: it waits until a guest operation (`fileExistsInGuest` on the guest's PowerShell) succeeds, because in the test VM `checkToolsState` stays `installed` after boot while guest operations already work (89ed168).
-- Issue #57: a `make pre-push-checks [TIP=sha]` target runs and records every check a push selects; the hook only verifies the pass records and, on a miss, prints that command and exits 1 (option b; not yet built).
+- Issue #57: a `make pre-push-checks [TIP=sha]` target runs and records every check a push selects; the hook only verifies the pass records and, on a miss, prints that command and exits 1 (option b). Built 2026-11-21.
 - Issue #55 item 1: the three harness selftests go into `make verify` (not yet built).
 - Issue #51 item 3: the windows-test path rule widens to `*_windows*.go`. Built 2026-11-21.
 - Issue #51 item 5: the windows-test path rules are narrowed after an analysis; decided 2026-11-21, below.
@@ -44,6 +44,14 @@ The test VM is a fresh Windows 11 arm64 install named `Windows 11 Test VM`, not 
 - Issue #51 item 5: the windows-test rules narrow by three changes. The build-line rule skips `internal/e2e/` (all 8 files there are `//go:build !windows`); `release/**` becomes `release/testdata/stub/**` and `release/agentmesh-release-ed25519.pub`; `scripts/windows-test*` becomes `scripts/windows-test.sh` and `scripts/windows-test/**`. Measured per commit over `git log -n 150 5bb9695`: 19 selections become 10 (13 of the 19 were selected only by a `//go:build !windows` line, 9 of those only by `internal/e2e` files). Two further narrowings were offered and not adopted: a `!windows`-only build line never selecting, and dropping `scripts/windows-test.sh`. Built 2026-11-21.
 - `internal/atomicfile/**` joins the windows-test path set (the package of issue #56). Built 2026-11-21.
 - The verify-linux globs widen to `*_linux*.go` and `*_unix*.go` (issue #55 minor 4; 9 to 13 selections over the same walk). Built 2026-11-21.
+- `make pre-push-checks` takes an optional `BASE`; its default is the merge-base of `TIP` and `origin/main` (the hook's own rule for a new ref), and the hook prints `BASE=` only when its base differs, so the printed command records exactly the checks the hook looks for (ratified). Built 2026-11-21.
+- `gates-selftest` runs under one global lock (`<state>/gates-selftest.lock.d`, the selftest uses one container name and port), and the message after its 5400 s bound names the cleanup commands (`git worktree prune; docker rm -f agentmesh-ci-sim-selftest`); this closes issue #51 item 2 (ratified). Built 2026-11-21.
+- `make pre-push-checks` runs every selected check even after a failure, then reports all failures and exits 1 (issue #55 minor 3). Built 2026-11-21.
+
+## Plan rulings of the 2026-11-21 follow-ups (not Eric's; he may overrule)
+
+- `--run` records the pass of every check itself (`windows-test` and `verify-linux` also record their own; recording twice is harmless).
+- `AGENTMESH_PREPUSH_GATES_TIMEOUT` (whole seconds, default 5400) is a seam, and the alarm applies under the runner seam too, so the selftest proves the bound.
 
 ## Controller rulings of the local CI plan (ratified by Eric 2026-11-20)
 
@@ -61,6 +69,6 @@ The rulings in `.superpowers/sdd/2026-11-15-local-ci/progress.md` (machine-local
 ## Consequences
 
 - `ci.yml` is dispatch-only. `windows.yml` was deleted on 2026-11-20, after `make windows-test` passed a real run (77e9947).
-- The done rule stays "`make verify` passes locally on the final commit" until that run; its final wording (adding the pre-push checks) waits for it.
+- The done rule: `make verify` passes locally on the final commit, and `make pre-push-checks` has recorded a pass of every check the push selects, which the pre-push hook verifies.
 - `release/release.sh` runs the preflight (`verify`, `verify-linux`, `windows-test`, the release checks and `m9-exit-checks.sh`) against the tag's commit before publishing.
 - The three harness selftests (`windows-test-selftest`, `verify-linux-selftest`, `pre-push-selftest`) are not in any gate yet; Eric decided on 2026-11-20 that they go into `make verify` (issue #55).

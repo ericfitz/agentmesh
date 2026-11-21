@@ -5,7 +5,7 @@
 no Fusion window, no copying, no shutdown by hand. Decisions and rationale:
 `docs/superpowers/specs/2026-11-15-local-ci-design.md`, section 3.
 
-It is not part of `make verify`. The pre-push hook (`.githooks/pre-push`, when a push touches the Windows path set) and `release/release.sh`'s preflight run it.
+It is not part of `make verify`. `make pre-push-checks` runs it when the commits to push touch the Windows path set, and `release/release.sh`'s preflight runs it. The pre-push hook starts no VM: it checks that the pushed commit has a recorded pass and, when it has none, prints the `make pre-push-checks TIP=<sha>` command to run first (GitHub closes the connection of a push that waits on a long hook).
 
 ## What it does
 

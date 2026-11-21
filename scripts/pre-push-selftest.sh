@@ -2,8 +2,9 @@
 # pre-push-selftest.sh: tests scripts/pre-push.sh (Definition of Done C). Part 1 is the table
 # test: each row of testdata/pre-push/rows.txt builds a throwaway repository (a base commit with
 # the fixture Makefile, then a commit touching the row's files) and compares `--select` with the
-# expected checks. Part 2 feeds git's stdin format to the hook with fake runners (the seam
-# AGENTMESH_PREPUSH_RUNNERS) and asserts on their calls. Nothing outside one mktemp directory is
+# expected checks. Part 2 feeds git's stdin format to the hook (which must call no runner) and runs
+# --run with fake runners (the seam AGENTMESH_PREPUSH_RUNNERS), asserting on their calls, the pass
+# records, the gates lock and the timeout bound. Nothing outside one mktemp directory is
 # touched, no real runner runs, nothing is pushed; the EXIT trap removes the directory (kept on
 # failure). Prints `cases: N passed: N failed: N` and the failed case names; exit 1 on a failure.
 set -euo pipefail
@@ -119,7 +120,8 @@ for mv in internal/procs/x.go release/testdata/stub/r.go internal/credential/c.g
   finish
 done
 
-# ---- part 2: the hook on stdin
+# ---- part 2: the hook on stdin and --run
+command -v make >/dev/null || { echo "pre-push-selftest: make is not installed" >&2; exit 2; }
 RUNNERS=$TMP/runners
 mkdir -p "$RUNNERS"
 for c in windows-test verify-linux gates-selftest; do
@@ -128,6 +130,9 @@ for c in windows-test verify-linux gates-selftest; do
 c=$(basename "$0")
 cat >/dev/null
 echo "$c $1" >>"$PP_CALLS"
+echo "fake $c ran $1"
+svar=PP_SLEEP_${c//-/_}
+[ -z "${!svar:-}" ] || exec sleep "${!svar}"
 rcvar=PP_RC_${c//-/_}
 exit "${!rcvar:-0}"
 FAKE
@@ -147,32 +152,56 @@ TIPW=$(git -C "$HREPO" rev-parse HEAD)
 commit_files "$HREPO" go.mod
 TIPB=$(git -C "$HREPO" rev-parse HEAD) # windows-test and verify-linux
 commit_files "$HREPO" scripts/ci-sim.sh
-TIPG=$(git -C "$HREPO" rev-parse HEAD) # gates-selftest against TIPB
+TIPG=$(git -C "$HREPO" rev-parse HEAD) # gates-selftest against TIPB; all three against C0
 
 STATE="" CALLS="" OUT="" RC=0
-setup_hook() { # setup_hook NAME: fresh state, calls and output files
-  begin "hook $1"
-  STATE=$TMP/state-$1
+setup_hook() { # setup_hook NAME [FROM]: fresh state, or the state of case FROM ("again" cases)
+  begin "$1"
+  STATE=$TMP/state-${2:-$1}
   CALLS=$TMP/calls-$1
   OUT=$TMP/out-$1
   mkdir -p "$STATE"
   : >"$CALLS"
 }
-run_hook() { # run_hook [VAR=VALUE]... : the ref lines on stdin
+run_hook() { # run_hook: the ref lines on stdin
   RC=0
-  (cd "$HREPO" && env AGENTMESH_DEV_STATE="$STATE" AGENTMESH_PREPUSH_RUNNERS="$RUNNERS" PP_CALLS="$CALLS" "$@" \
+  (cd "$HREPO" && env AGENTMESH_DEV_STATE="$STATE" AGENTMESH_PREPUSH_RUNNERS="$RUNNERS" PP_CALLS="$CALLS" \
     bash "$SCRIPT" origin git@example.com:x/y.git) >"$OUT" 2>&1 || RC=$?
 }
-expect_rc() { [ "$RC" = "$1" ] || fail "exit $RC, want $1 (output: $(tr '\n' ' ' <"$OUT" | head -c 400))"; }
+run_run() { # run_run [VAR=VALUE]... -- [ARG]...
+  local envs=()
+  while [ $# -gt 0 ] && [ "$1" != -- ]; do
+    envs+=("$1")
+    shift
+  done
+  shift
+  RC=0
+  (cd "$HREPO" && env AGENTMESH_DEV_STATE="$STATE" AGENTMESH_PREPUSH_RUNNERS="$RUNNERS" PP_CALLS="$CALLS" ${envs[@]+"${envs[@]}"} \
+    bash "$SCRIPT" --run "$@") >"$OUT" 2>&1 || RC=$?
+}
+expect_rc() { [ "$RC" = "$1" ] || fail "exit $RC, want $1 (output: $(tr '\n' ' ' <"$OUT" | head -c 600))"; }
 expect_out() { grep -qF -- "$1" "$OUT" || fail "output lacks: $1"; }
+expect_line() { grep -qxF -- "$1" "$OUT" || fail "output has no line: $1"; }
+expect_no_out() { ! grep -qF -- "$1" "$OUT" || fail "output has: $1"; }
 expect_calls() { # expect_calls LINE... : the calls file holds exactly these lines (sorted)
   local want got
   want=$(printf '%s\n' "$@" | sort)
   got=$(sort "$CALLS")
   [ "$want" = "$got" ] || fail "calls: '$(echo "$got" | tr '\n' ';')' want '$(echo "$want" | tr '\n' ';')'"
 }
+expect_ordered_calls() { # expect_ordered_calls LINE... : the calls file holds these lines in this order
+  local want got
+  want=$(printf '%s\n' "$@")
+  got=$(cat "$CALLS")
+  [ "$want" = "$got" ] || fail "calls: '$(echo "$got" | tr '\n' ';')' want '$(echo "$want" | tr '\n' ';')'"
+}
 expect_no_calls() { [ ! -s "$CALLS" ] || fail "runners were called: $(tr '\n' ';' <"$CALLS")"; }
+expect_pass() { [ -f "$STATE/passes/$1/$2" ] || fail "no pass recorded for $1 at $2"; }
+expect_no_pass() { [ ! -f "$STATE/passes/$1/$2" ] || fail "a pass is recorded for $1 at $2"; }
+expect_no_lock() { [ ! -e "$STATE/gates-selftest.lock.d" ] || fail "the gates lock directory is left behind"; }
+make_pass() { mkdir -p "$STATE/passes/$1" && : >"$STATE/passes/$1/$2"; }
 
+# ---- hook cases: the hook runs nothing
 setup_hook deletion
 run_hook <<<"(delete) $ZERO refs/heads/gone $C1"
 expect_rc 0
@@ -187,76 +216,6 @@ expect_no_calls
 expect_out "release preflight covers tags"
 finish
 
-setup_hook new-branch
-run_hook <<<"refs/heads/feat $TIPW refs/heads/feat $ZERO"
-expect_rc 0
-expect_calls "windows-test $TIPW"
-expect_out "merge-base with origin/main ($C0)"
-finish
-
-setup_hook unknown-remote-sha
-run_hook <<<"refs/heads/feat $TIPW refs/heads/feat 1234567890123456789012345678901234567890"
-expect_rc 0
-expect_calls "windows-test $TIPW"
-expect_out "not present locally"
-finish
-
-setup_hook existing-branch-uses-remote-sha
-run_hook <<<"refs/heads/feat $TIPB refs/heads/feat $TIPW"
-expect_rc 0
-expect_calls "windows-test $TIPB" "verify-linux $TIPB"
-finish
-
-setup_hook two-refs-same-tip
-run_hook <<<"refs/heads/feat $TIPW refs/heads/a $C0
-refs/heads/feat $TIPW refs/heads/b $C0"
-expect_rc 0
-expect_calls "windows-test $TIPW"
-finish
-
-setup_hook two-tips
-run_hook <<<"refs/heads/feat $TIPW refs/heads/a $C0
-refs/heads/feat $TIPB refs/heads/b $C0"
-expect_rc 0
-expect_calls "windows-test $TIPW" "windows-test $TIPB" "verify-linux $TIPB"
-finish
-
-setup_hook recorded-pass
-mkdir -p "$STATE/passes/windows-test"
-: >"$STATE/passes/windows-test/$TIPW"
-run_hook <<<"refs/heads/feat $TIPW refs/heads/feat $C0"
-expect_rc 0
-expect_no_calls
-expect_out "already passed"
-finish
-
-setup_hook gates-selftest-records-pass
-run_hook <<<"refs/heads/feat $TIPG refs/heads/feat $TIPB"
-expect_rc 0
-expect_calls "gates-selftest $TIPG"
-[ -f "$STATE/passes/gates-selftest/$TIPG" ] || fail "no pass recorded"
-: >"$CALLS"
-run_hook <<<"refs/heads/feat $TIPG refs/heads/feat $TIPB"
-expect_rc 0
-expect_no_calls
-expect_out "already passed"
-finish
-
-setup_hook failing-runner
-run_hook PP_RC_windows_test=1 <<<"refs/heads/feat $TIPB refs/heads/feat $C0"
-expect_rc 1
-expect_calls "windows-test $TIPB"
-expect_out "windows-test"
-expect_out "$STATE/logs/windows-test/$TIPB"
-finish
-
-setup_hook failing-gates-selftest-leaves-no-pass
-run_hook PP_RC_gates_selftest=1 <<<"refs/heads/feat $TIPG refs/heads/feat $TIPB"
-expect_rc 1
-expect_out "$STATE/logs/gates-selftest/$TIPG"
-[ ! -f "$STATE/passes/gates-selftest/$TIPG" ] || fail "a pass was recorded for a failure"
-finish
-
 setup_hook zero-stdin-lines
 run_hook </dev/null
 expect_rc 0
@@ -268,6 +227,7 @@ setup_hook nothing-selected
 run_hook <<<"refs/heads/feat $C0 refs/heads/feat $C0"
 expect_rc 0
 expect_no_calls
+expect_out "no check selected"
 finish
 
 setup_hook malformed-line
@@ -277,10 +237,18 @@ expect_out "malformed"
 expect_no_calls
 finish
 
+setup_hook extra-field
+run_hook <<<"refs/heads/feat $TIPW refs/heads/feat $C0 junk"
+expect_rc 1
+expect_out "malformed"
+expect_no_calls
+finish
+
 setup_hook unknown-local-sha
 run_hook <<<"refs/heads/feat 1234567890123456789012345678901234567890 refs/heads/feat $C0"
 expect_rc 1
 expect_out "not a commit"
+expect_no_calls
 finish
 
 setup_hook new-branch-without-origin-main
@@ -290,6 +258,292 @@ expect_rc 1
 expect_out "origin/main"
 expect_no_calls
 git -C "$HREPO" update-ref refs/remotes/origin/main "$C1"
+finish
+
+setup_hook new-branch
+run_hook <<<"refs/heads/feat $TIPW refs/heads/feat $ZERO"
+expect_rc 1
+expect_no_calls
+expect_out "merge-base with origin/main ($C0)"
+expect_out "windows-test at $TIPW: no pass recorded"
+expect_line "  make pre-push-checks TIP=$TIPW"
+finish
+
+setup_hook unknown-remote-sha
+run_hook <<<"refs/heads/feat $TIPW refs/heads/feat 1234567890123456789012345678901234567890"
+expect_rc 1
+expect_no_calls
+expect_out "not present locally"
+expect_line "  make pre-push-checks TIP=$TIPW"
+finish
+
+setup_hook remote-sha-is-default-base
+run_hook <<<"refs/heads/feat $TIPW refs/heads/feat $C0"
+expect_rc 1
+expect_no_calls
+expect_line "  make pre-push-checks TIP=$TIPW"
+expect_no_out "BASE="
+finish
+
+setup_hook existing-branch-uses-remote-sha
+run_hook <<<"refs/heads/feat $TIPB refs/heads/feat $TIPW"
+expect_rc 1
+expect_no_calls
+expect_out "windows-test at $TIPB: no pass recorded"
+expect_out "verify-linux at $TIPB: no pass recorded"
+expect_line "  make pre-push-checks TIP=$TIPB BASE=$TIPW"
+finish
+
+setup_hook existing-branch-without-origin-main
+git -C "$HREPO" update-ref -d refs/remotes/origin/main
+run_hook <<<"refs/heads/feat $TIPW refs/heads/feat $C0"
+expect_rc 1
+expect_no_calls
+expect_line "  make pre-push-checks TIP=$TIPW BASE=$C0"
+git -C "$HREPO" update-ref refs/remotes/origin/main "$C1"
+finish
+
+setup_hook two-refs-same-tip
+run_hook <<<"refs/heads/feat $TIPW refs/heads/a $C0
+refs/heads/feat $TIPW refs/heads/b $C0"
+expect_rc 1
+expect_no_calls
+n=$(grep -cxF "  make pre-push-checks TIP=$TIPW" "$OUT" || true)
+[ "$n" = 1 ] || fail "the command line appears $n times, want 1"
+finish
+
+setup_hook two-tips
+run_hook <<<"refs/heads/feat $TIPW refs/heads/a $C0
+refs/heads/feat $TIPB refs/heads/b $C0"
+expect_rc 1
+expect_no_calls
+expect_line "  make pre-push-checks TIP=$TIPW"
+expect_line "  make pre-push-checks TIP=$TIPB"
+expect_no_out "BASE="
+finish
+
+setup_hook all-recorded
+make_pass windows-test "$TIPW"
+run_hook <<<"refs/heads/feat $TIPW refs/heads/feat $C0"
+expect_rc 0
+expect_no_calls
+expect_out "windows-test at $TIPW: pass recorded"
+expect_no_out "make pre-push-checks"
+finish
+
+setup_hook partly-recorded
+make_pass windows-test "$TIPB"
+run_hook <<<"refs/heads/feat $TIPB refs/heads/feat $C0"
+expect_rc 1
+expect_no_calls
+expect_out "verify-linux at $TIPB: no pass recorded"
+expect_no_out "windows-test at $TIPB: no pass recorded"
+finish
+
+# ---- --run cases
+setup_hook run-default-tip
+run_run --
+expect_rc 0
+expect_ordered_calls "windows-test $TIPG" "verify-linux $TIPG" "gates-selftest $TIPG"
+expect_pass windows-test "$TIPG"
+expect_pass verify-linux "$TIPG"
+expect_pass gates-selftest "$TIPG"
+grep -qxF "fake gates-selftest ran $TIPG" "$STATE/logs/gates-selftest/$TIPG/run.log" || fail "run.log lacks the fake's line"
+expect_no_lock
+finish
+
+setup_hook run-already-passed run-default-tip
+run_run --
+expect_rc 0
+expect_no_calls
+expect_out "windows-test at $TIPG: already passed"
+finish
+
+setup_hook run-explicit-base
+run_run -- "$TIPG" "$TIPB"
+expect_rc 0
+expect_calls "gates-selftest $TIPG"
+finish
+
+setup_hook run-nothing-selected
+run_run -- "$C0" "$C0"
+expect_rc 0
+expect_no_calls
+expect_out "no check selected"
+finish
+
+setup_hook run-tip-on-origin-main
+run_run -- "$C1"
+expect_rc 0
+expect_no_calls
+expect_out "no check selected"
+finish
+
+setup_hook run-failing-runner
+run_run PP_RC_windows_test=1 -- "$TIPB"
+expect_rc 1
+expect_ordered_calls "windows-test $TIPB" "verify-linux $TIPB"
+expect_out "FAILED: windows-test at $TIPB (exit 1); logs: $STATE/logs/windows-test/$TIPB"
+expect_out "1 of 2 selected checks failed at $TIPB: windows-test"
+expect_no_pass windows-test "$TIPB"
+expect_pass verify-linux "$TIPB"
+finish
+
+setup_hook run-rerun-after-failure run-failing-runner
+run_run -- "$TIPB"
+expect_rc 0
+expect_calls "windows-test $TIPB"
+expect_out "verify-linux at $TIPB: already passed"
+finish
+
+setup_hook run-two-failures
+run_run PP_RC_windows_test=1 PP_RC_gates_selftest=3 --
+expect_rc 1
+expect_ordered_calls "windows-test $TIPG" "verify-linux $TIPG" "gates-selftest $TIPG"
+expect_out "FAILED: windows-test at $TIPG (exit 1)"
+expect_out "FAILED: gates-selftest at $TIPG (exit 3)"
+expect_out "2 of 3 selected checks failed at $TIPG: windows-test gates-selftest"
+expect_pass verify-linux "$TIPG"
+expect_no_pass windows-test "$TIPG"
+expect_no_pass gates-selftest "$TIPG"
+expect_no_lock
+finish
+
+setup_hook run-failing-gates-leaves-no-pass
+run_run PP_RC_gates_selftest=1 -- "$TIPG" "$TIPB"
+expect_rc 1
+expect_out "$STATE/logs/gates-selftest/$TIPG"
+expect_no_pass gates-selftest "$TIPG"
+expect_no_lock
+finish
+
+setup_hook run-gates-timeout
+t0=$SECONDS
+run_run AGENTMESH_PREPUSH_GATES_TIMEOUT=1 PP_SLEEP_gates_selftest=20 -- "$TIPG" "$TIPB"
+elapsed=$((SECONDS - t0))
+expect_rc 1
+expect_out "(exit 142)"
+expect_out "git worktree prune"
+expect_out "docker rm -f agentmesh-ci-sim-selftest"
+expect_no_pass gates-selftest "$TIPG"
+expect_no_lock
+[ "$elapsed" -lt 10 ] || fail "the case took $elapsed s, want under 10"
+finish
+
+setup_hook run-bad-timeout
+run_run AGENTMESH_PREPUSH_GATES_TIMEOUT=abc -- "$TIPG" "$TIPB"
+expect_rc 2
+expect_out "must be a whole number"
+expect_no_calls
+finish
+
+setup_hook run-empty-timeout
+run_run AGENTMESH_PREPUSH_GATES_TIMEOUT= -- "$TIPG" "$TIPB"
+expect_rc 2
+expect_out "must be a whole number"
+expect_no_calls
+finish
+
+setup_hook run-lock-live
+mkdir -p "$STATE/gates-selftest.lock.d"
+echo "$$" >"$STATE/gates-selftest.lock.d/pid"
+run_run -- "$TIPG" "$TIPB"
+expect_rc 1
+expect_out "already running (PID $$)"
+expect_no_calls
+[ -d "$STATE/gates-selftest.lock.d" ] || fail "the lock directory was removed"
+finish
+
+setup_hook run-lock-stale
+(exit 0) &
+dead=$!
+wait "$dead" || true
+mkdir -p "$STATE/gates-selftest.lock.d"
+echo "$dead" >"$STATE/gates-selftest.lock.d/pid"
+run_run -- "$TIPG" "$TIPB"
+expect_rc 0
+expect_out "stale"
+expect_calls "gates-selftest $TIPG"
+expect_no_lock
+finish
+
+setup_hook run-lock-no-pid
+mkdir -p "$STATE/gates-selftest.lock.d"
+run_run -- "$TIPG" "$TIPB"
+expect_rc 1
+expect_out "$STATE/gates-selftest.lock.d"
+expect_no_calls
+finish
+
+setup_hook run-without-origin-main
+git -C "$HREPO" update-ref -d refs/remotes/origin/main
+run_run -- "$TIPW"
+expect_rc 1
+expect_out "BASE="
+expect_no_calls
+run_run -- "$TIPW" "$C0"
+expect_rc 0
+expect_calls "windows-test $TIPW"
+git -C "$HREPO" update-ref refs/remotes/origin/main "$C1"
+finish
+
+setup_hook run-bad-tip
+run_run -- nope
+expect_rc 2
+expect_out "TIP 'nope' is not a commit"
+expect_no_calls
+finish
+
+setup_hook run-bad-base
+run_run -- "$TIPW" nope
+expect_rc 2
+expect_out "BASE 'nope' is not a commit"
+expect_no_calls
+finish
+
+setup_hook run-three-arguments
+run_run -- "$TIPW" "$C0" extra
+expect_rc 2
+expect_out "usage: pre-push.sh --run"
+expect_no_calls
+finish
+
+# The command the hook prints, run verbatim, records what the hook looks for.
+round_trip() { # round_trip NAME REFLINE WANT_BASE_IN_COMMAND(0|1)
+  local cmd tip base w
+  setup_hook "$1"
+  run_hook <<<"$2"
+  expect_rc 1
+  expect_no_calls
+  cmd=$(sed -n 's/^  make pre-push-checks //p' "$OUT")
+  [ "$(printf '%s\n' "$cmd" | grep -c .)" = 1 ] || fail "want one command line, got: $cmd"
+  tip="" base=""
+  for w in $cmd; do
+    case "$w" in TIP=*) tip=${w#TIP=} ;; BASE=*) base=${w#BASE=} ;; esac
+  done
+  [ -n "$tip" ] || fail "no TIP= in: $cmd"
+  if [ "$3" = 1 ]; then [ -n "$base" ] || fail "no BASE= in: $cmd"; else [ -z "$base" ] || fail "BASE= in: $cmd"; fi
+  run_run -- "$tip" ${base:+"$base"}
+  expect_rc 0
+  : >"$CALLS"
+  run_hook <<<"$2"
+  expect_rc 0
+  expect_no_calls
+  expect_no_out "make pre-push-checks"
+  finish
+}
+round_trip round-trip-default-base "refs/heads/feat $TIPB refs/heads/feat $C0" 0
+round_trip round-trip-explicit-base "refs/heads/feat $TIPB refs/heads/feat $TIPW" 1
+
+setup_hook make-target-maps-to-run
+RC=0
+{
+  env -u MAKEFLAGS -u MAKELEVEL -u TIP -u BASE make -n -C "$ROOT" pre-push-checks TIP=aaa BASE=bbb
+  env -u MAKEFLAGS -u MAKELEVEL -u TIP -u BASE make -n -C "$ROOT" pre-push-checks
+} >"$OUT" 2>&1 || RC=$?
+expect_rc 0
+expect_out "bash scripts/pre-push.sh --run aaa bbb"
+expect_out "bash scripts/pre-push.sh --run HEAD"
 finish
 
 # ---- --hooks-check and option handling
