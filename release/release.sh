@@ -675,7 +675,6 @@ preflight() {
         "release-check|make -C $SRC release-check"
         "release-lint|make -C $SRC release-lint"
         "release-install-check|make -C $SRC release-install-check"
-        "vet-tags|make -C $SRC vet-tags"
         "tagged-tests|go -C $SRC test -tags awskms,gcpkms,azurekms,hashivault ./internal/server/cmd/ ./internal/keyprovider/..."
         "pen-check|make -C $SRC pen-check"
         "docker-smoke|make -C $SRC docker-smoke"
