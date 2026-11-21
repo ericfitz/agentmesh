@@ -93,7 +93,7 @@ The Docker image is separate: `.github/workflows/publish-image.yml` builds and p
 
 ## What the automated checks cover
 
-`make release-check` (a dispatch-only `ci.yml` job, `release-check`; not part of `make verify`) runs: `release/check-pins.sh` (every `uses:` pinned to a full commit SHA with a version comment), `release/test-install.sh --self-test`, `release/test-release.sh`, `release/test-render.sh`, `release/build-archive.sh --self-test`, `release/test-pipeline.sh` (the local unsigned dry run of the whole pipeline with `gh`, `codesign`, `xcrun`, `komac` and the signing key stubbed) and `make vet-cross`.
+`make release-check` (a dispatch-only `ci.yml` job, `release-check`; not part of `make verify`) runs: `release/check-pins.sh` (every `uses:` pinned to a full commit SHA with a version comment), `release/test-install.sh --self-test`, `release/test-release.sh`, `release/test-render.sh`, `release/build-archive.sh --self-test`, `release/test-pipeline.sh` (the local unsigned dry run of the whole pipeline with `gh`, `codesign`, `xcrun`, `komac` and the signing key stubbed).
 
 The checks `make release-check`, `release-lint`, `release-install-check`, `vet-tags`, `pen-check`, `docker-smoke` and `m9-exit-checks.sh` also run locally as `release.sh`'s preflight (above), so a release is not published from a commit they have not passed.
 

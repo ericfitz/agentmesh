@@ -44,7 +44,7 @@ docker-image: ## Build the agentmesh:local Docker image (not part of verify)
 	docker build -t agentmesh:local .
 docker-smoke: ## Build the image and smoke-test it with Docker (not part of verify; a dispatch-only ci.yml job)
 	bash scripts/docker-smoke.sh
-vet-cross:   ## go vet for linux and windows on amd64 and arm64, and golangci-lint for windows (ported from v1)
+vet-cross:   ## go vet for linux and windows on amd64 and arm64, and golangci-lint for windows (ported from v1; part of verify)
 	GOOS=linux GOARCH=amd64 go vet ./...
 	GOOS=linux GOARCH=arm64 go vet ./...
 	GOOS=windows GOARCH=amd64 go vet ./...
@@ -53,14 +53,13 @@ vet-cross:   ## go vet for linux and windows on amd64 and arm64, and golangci-li
 	$(MAKE) vet-tags
 vet-tags:    ## go vet and go build for each external key provider build tag alone and all four together, on linux and windows
 	bash scripts/vet-tags.sh
-release-check: ## Not part of verify (a dispatch-only ci.yml job). Release tooling: check-pins, the installer, release, render and build-archive harnesses, the local dry run (test-pipeline), vet-cross. Needs bash, git, go, golangci-lint, python3, jq, shasum, OpenSSL 3, ruby, tar, zip, curl; docker on macOS
+release-check: ## Not part of verify (a dispatch-only ci.yml job). Release tooling: check-pins, the installer, release, render and build-archive harnesses, the local dry run (test-pipeline). Needs bash, git, go, python3, jq, shasum, OpenSSL 3, ruby, tar, zip, curl; docker on macOS
 	bash release/check-pins.sh
 	bash release/test-install.sh --self-test
 	bash release/test-release.sh
 	bash release/test-render.sh
 	bash release/build-archive.sh --self-test
 	bash release/test-pipeline.sh
-	$(MAKE) vet-cross
 release-lint: ## actionlint over the workflows and shellcheck over release/, scripts/ and install.sh (not part of verify; a dispatch-only ci.yml job)
 	@for t in actionlint shellcheck; do command -v $$t >/dev/null || { echo "release-lint: $$t is not installed"; exit 1; }; done
 	actionlint .github/workflows/*.yml
@@ -68,7 +67,7 @@ release-lint: ## actionlint over the workflows and shellcheck over release/, scr
 	shellcheck -s sh install.sh
 release-install-check: ## The installer matrix in Docker (RELEASE_INSTALL_ARGS=--quick for one image; not part of verify; a dispatch-only ci.yml job)
 	bash release/test-install.sh $(RELEASE_INSTALL_ARGS)
-verify:      ## Done gate (CLAUDE.md): the hooks path, build, the m4, m5, m6, m7, m8 and m10 dependency rules, vet, gofmt, lint, spec lint, tidy go.mod, generated-code freshness, unit tests, conformance suites on both engines, gate checks, the enterprise number, the three local CI harness selftests
+verify:      ## Done gate (CLAUDE.md): the hooks path, build, the m4, m5, m6, m7, m8 and m10 dependency rules, vet, gofmt, lint, spec lint, tidy go.mod, generated-code freshness, unit tests, conformance suites on both engines, gate checks, the enterprise number, cross-platform vet (vet-cross), the three local CI harness selftests
 	$(MAKE) hooks-check
 	$(MAKE) build
 	$(MAKE) build-all
@@ -89,6 +88,7 @@ verify:      ## Done gate (CLAUDE.md): the hooks path, build, the m4, m5, m6, m7
 	$(MAKE) test-conformance
 	$(MAKE) check-gates
 	$(MAKE) pen-check
+	$(MAKE) vet-cross
 	$(MAKE) pre-push-selftest
 	$(MAKE) verify-linux-selftest
 	$(MAKE) windows-test-selftest

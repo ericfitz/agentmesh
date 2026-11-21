@@ -37,7 +37,7 @@ The test VM is a fresh Windows 11 arm64 install named `Windows 11 Test VM`, not 
 - Issue #55 item 1: the three harness selftests go into `make verify`. Built 2026-11-21.
 - Issue #51 item 3: the windows-test path rule widens to `*_windows*.go`. Built 2026-11-21.
 - Issue #51 item 5: the windows-test path rules are narrowed after an analysis; decided 2026-11-21, below.
-- Issue #51 item 6: `vet-cross` goes into `make verify`. Not yet built.
+- Issue #51 item 6: `vet-cross` goes into `make verify`. Built 2026-11-21.
 
 ## Decisions (Eric, 2026-11-21, human-made)
 
@@ -46,6 +46,7 @@ The test VM is a fresh Windows 11 arm64 install named `Windows 11 Test VM`, not 
 - The verify-linux globs widen to `*_linux*.go` and `*_unix*.go` (issue #55 minor 4; 9 to 13 selections over the same walk). Built 2026-11-21.
 - `make pre-push-checks` takes an optional `BASE`; its default is the merge-base of `TIP` and `origin/main` (the hook's own rule for a new ref), and the hook prints `BASE=` only when its base differs, so the printed command records exactly the checks the hook looks for (ratified). Built 2026-11-21.
 - `gates-selftest` runs under one global lock (`<state>/gates-selftest.lock.d`, the selftest uses one container name and port), and the message after its 5400 s bound names the cleanup commands (`git worktree prune; docker rm -f agentmesh-ci-sim-selftest`); this closes issue #51 item 2 (ratified). Built 2026-11-21.
+- `release-check` drops its own `vet-cross`: `verify` runs it, and the release preflight runs `verify` first.
 - `make pre-push-checks` runs every selected check even after a failure, then reports all failures and exits 1 (issue #55 minor 3). Built 2026-11-21.
 
 ## Plan rulings of the 2026-11-21 follow-ups (not Eric's; he may overrule)
