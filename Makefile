@@ -120,4 +120,4 @@ pre-push-selftest: ## scripts/pre-push.sh: the path-rule table, the hook on stdi
 TIP = HEAD
 BASE =
 pre-push-checks: ## Run and record every check a push of TIP (default HEAD) selects: windows-test, verify-linux, gates-selftest by changed path since BASE (default: the merge-base with origin/main); all of them run even after a failure. The pre-push hook only verifies these records (issue #57)
-	bash scripts/pre-push.sh --run $(TIP) $(BASE)
+	bash scripts/pre-push.sh --run $(or $(TIP),HEAD) $(BASE)

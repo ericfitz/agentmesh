@@ -18,7 +18,7 @@ command -v git >/dev/null || { echo "pre-push-selftest: git is not installed" >&
 
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
 export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.com GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.com
-unset AGENTMESH_PREPUSH_RUNNERS GITHUB_ACTIONS
+unset AGENTMESH_PREPUSH_RUNNERS AGENTMESH_PREPUSH_GATES_TIMEOUT GITHUB_ACTIONS
 
 TMP=$(mktemp -d "${TMPDIR:-/tmp}/pre-push-selftest.XXXXXX")
 KEEP=0
@@ -214,6 +214,13 @@ run_hook <<<"refs/tags/v1 $TIPB refs/tags/v1 $ZERO"
 expect_rc 0
 expect_no_calls
 expect_out "release preflight covers tags"
+finish
+
+setup_hook no-trailing-newline
+run_hook < <(printf 'refs/heads/feat %s refs/heads/feat %s' "$TIPW" "$C0")
+expect_rc 1
+expect_no_calls
+expect_out "windows-test at $TIPW: no pass recorded"
 finish
 
 setup_hook zero-stdin-lines
@@ -450,6 +457,7 @@ echo "$$" >"$STATE/gates-selftest.lock.d/pid"
 run_run -- "$TIPG" "$TIPB"
 expect_rc 1
 expect_out "already running (PID $$, lock $STATE/gates-selftest.lock.d)"
+expect_out "1 of 1 selected checks failed at $TIPG: gates-selftest"
 expect_no_calls
 [ -d "$STATE/gates-selftest.lock.d" ] || fail "the lock directory was removed"
 finish
@@ -463,8 +471,10 @@ echo "$dead" >"$STATE/gates-selftest.lock.d/pid"
 run_run -- "$TIPG" "$TIPB"
 expect_rc 0
 expect_out "stale"
+expect_no_out "selected checks failed"
 expect_calls "gates-selftest $TIPG"
 expect_no_lock
+[ ! -e "$STATE/gates-selftest.lock.d.clearing" ] || fail "the .clearing guard is left behind"
 finish
 
 setup_hook run-timeout-zero
@@ -485,6 +495,7 @@ echo "$dead" >"$STATE/gates-selftest.lock.d/pid"
 run_run -- "$TIPG" "$TIPB"
 expect_rc 1
 expect_out "gates-selftest.lock.d.clearing"
+expect_out "1 of 1 selected checks failed at $TIPG: gates-selftest"
 expect_no_calls
 [ -d "$STATE/gates-selftest.lock.d" ] || fail "the lock directory was removed"
 finish
@@ -494,7 +505,39 @@ mkdir -p "$STATE/gates-selftest.lock.d"
 run_run -- "$TIPG" "$TIPB"
 expect_rc 1
 expect_out "$STATE/gates-selftest.lock.d"
+expect_out "1 of 1 selected checks failed at $TIPG: gates-selftest"
 expect_no_calls
+finish
+
+setup_hook run-lock-pid-zero
+mkdir -p "$STATE/gates-selftest.lock.d"
+echo 0 >"$STATE/gates-selftest.lock.d/pid"
+run_run -- "$TIPG" "$TIPB"
+expect_rc 1
+expect_out "holds no PID"
+expect_out "1 of 1 selected checks failed at $TIPG: gates-selftest"
+expect_no_calls
+finish
+
+# A pass that cannot be recorded is a failure, not a pass (a file stands where passes/ belongs).
+setup_hook run-pass-unrecordable
+: >"$STATE/passes"
+run_run -- "$TIPB"
+expect_rc 1
+expect_out "pass not recorded"
+expect_out "2 of 2 selected checks failed at $TIPB: windows-test verify-linux"
+expect_no_out "passed at"
+expect_no_pass windows-test "$TIPB"
+finish
+
+setup_hook run-gates-pass-unrecordable
+: >"$STATE/passes"
+run_run -- "$TIPG" "$TIPB"
+expect_rc 1
+expect_out "pass not recorded"
+expect_out "1 of 1 selected checks failed at $TIPG: gates-selftest"
+expect_no_out "passed at"
+expect_no_lock
 finish
 
 setup_hook run-without-origin-main

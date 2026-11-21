@@ -56,7 +56,7 @@
 # State (Definition of Done D): a second --run of a passed tip prints "already passed" for every
 # check and runs nothing; to force a rerun run the runner itself (make windows-test COMMIT=<sha>,
 # make verify-linux COMMIT=<sha>) or delete passes/<check>/<sha>. Overlap: windows-test and
-# verify-linux refuse a second run of one commit (exit 2, reported as FAILED); gates-selftest is
+# verify-linux refuse a second run (windows-test: any commit, one global lock; verify-linux: the same commit; exit 2, reported as FAILED); gates-selftest is
 # refused by <state>/gates-selftest.lock.d (made with mkdir, holding the file pid), which is global
 # because the selftest uses one container name and port. Leftovers: a failed check leaves no pass
 # and does not stop the checks after it, whose passes are recorded as usual; a killed --run leaves
@@ -64,7 +64,7 @@
 # (<lock>.clearing) that rereads the PID, so two runs that both found the dead PID cannot remove
 # each other's fresh lock; a killed clearer leaves .clearing, which the message names; a gates-selftest
 # killed by its bound leaves what its own header names, and the message names the two commands.
-# The hook writes nothing.
+# The hook records no pass and runs no check; it only creates the state directory (devstate_passed) and a temp directory it removes on exit.
 set -euo pipefail
 
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
@@ -204,7 +204,7 @@ take_gates_lock() { # return 1 with a message when the lock cannot be taken
   dir=$(devstate_dir)/gates-selftest.lock.d
   if ! mkdir "$dir" 2>/dev/null; then
     pid=$(tr -d '[:space:]' <"$dir/pid" 2>/dev/null || true)
-    if ! [[ $pid =~ ^[0-9]+$ ]]; then
+    if ! [[ $pid =~ ^[1-9][0-9]*$ ]]; then
       err "$dir holds no PID (a run is starting, or a killed run left it); remove the directory if no run is active"
       return 1
     fi
@@ -230,15 +230,21 @@ take_gates_lock() { # return 1 with a message when the lock cannot be taken
     fi
     rmdir "$dir.clearing" 2>/dev/null || true
   fi
-  echo "$$" >"$dir/pid"
+  # run_check calls this under `if !`, where errexit is off: fail explicitly
+  if ! echo "$$" >"$dir/pid"; then
+    rm -rf "$dir"
+    err "cannot write the PID file $dir/pid"
+    return 1
+  fi
   GATES_LOCK=$dir
 }
 
 # run_check CHECK TIP: run one runner and record its pass; return 1 on a failure (reported here).
 run_check() {
   local check=$1 tip=$2 runner rc=0 logdir
-  runner=$(runner_for "$check")
-  logdir=$(devstate_logdir "$check" "$tip")
+  # run_check runs under `if !`, where errexit is off: every step that can fail says so itself
+  runner=$(runner_for "$check") || { err "FAILED: $check at $tip (no runner)"; return 1; }
+  logdir=$(devstate_logdir "$check" "$tip") || { err "FAILED: $check at $tip (log directory not created)"; return 1; }
   if [ "$check" = gates-selftest ]; then
     if ! take_gates_lock; then
       err "FAILED: $check at $tip (lock not taken)"
@@ -257,7 +263,7 @@ run_check() {
     fi
     return 1
   fi
-  devstate_record_pass "$check" "$tip"
+  devstate_record_pass "$check" "$tip" || { err "FAILED: $check at $tip (pass not recorded)"; return 1; }
   say "$check passed at $tip"
 }
 
@@ -305,7 +311,7 @@ main_hook() {
   # shellcheck disable=SC2064
   trap "rm -rf '$tmp'" EXIT
   : >"$tmp/plan"
-  while read -r lref lsha rref rsha extra; do
+  while read -r lref lsha rref rsha extra || [ -n "$lref" ]; do
     [ -n "$lref$lsha$rref$rsha" ] || continue
     [[ -n $lref && -n $lsha && -n $rref && -n $rsha && -z ${extra:-} ]] || die 1 "malformed ref line: '$lref $lsha $rref $rsha ${extra:-}'"
     [[ $lsha =~ ^[0-9a-f]{40,64}$ && $rsha =~ ^[0-9a-f]{40,64}$ ]] || die 1 "malformed sha in ref line for $lref"
