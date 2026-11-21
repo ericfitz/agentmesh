@@ -18,7 +18,7 @@ From his comment on issue #56: option A. New standard-library-only leaf `interna
 - The retry narrows to Windows and to errors 5 (`ERROR_ACCESS_DENIED`) and 32 (`ERROR_SHARING_VIOLATION`). Before, `internal/trust` retried any rename error on every platform and `internal/sessionstate` any rename error on Windows.
 - `internal/atomicfile/**` joins the windows-test path set (ADR 0020).
 - The reader-side retry of issue #56 is out of scope; it has its own issue (#58).
-- Issue #58: `internal/atomicfile` gains `Read(path)` with the same bound (Windows only, errors 5 and 32, 5 retries in 150 ms), and every reader of a file that `atomicfile.Write` replaces moves onto it. Built 2026-11-21 (commit of Task 2).
+- Issue #58: `internal/atomicfile` gains `Read(path)` with the same bound (Windows only, errors 5 and 32, 5 retries in 150 ms), and every reader of a file that `atomicfile.Write` replaces moves onto it. Built 2026-11-21 (51537f5).
 
 ## Plan rulings (ratified by Eric 2026-11-21)
 
@@ -37,11 +37,10 @@ From his comment on issue #56: option A. New standard-library-only leaf `interna
 
 ## Consequences
 
-- `Read` and `Open` return the failing call's own error after the last attempt. On Windows a read the system truly denies (error 5) now fails 150 ms later with the same error. A missing file is not retried. The Windows tests hold the file with share mode 0 (`TestReadWhileFileHeldBriefly`, `TestReadFailsWhileFileHeldExclusively`) and so prove error 32 and the bound; error 5 is covered by `TestRetryableErrnos` only.
-
 - `internal/atomicfile.Write(path, data, perm)` is the one place that renames over a file. It imports the standard library only (`TestImportsStandardLibraryOnly`), and its error is the failing call's own, so each caller adds its prefix.
 - Allowlist entries: `internal/atomicfile` joins the allowlist of `./internal/auth/...` in the m5 script, and the rules `keyprovider-leaf` (both lines; the allowlist is transitive through `internal/auth/keys`), `pki-leaf` (`internal/pki/rootca` only) and `trust-leaf` in the m7 script. `internal/pki` stays standard-library only.
 - `scripts/check-gates-selftest.sh` gains two probes: block 16 (`m5-deps-rule-fires`) puts an `internal/oidctest` import into `internal/atomicfile` and expects the m5 rule to name `internal/auth/keys`; block 41 (`trust-gates-fire`) does the same through the new helper `m7_probe_rules` and requires the m7 rules to be exactly `keyprovider-leaf`, `pki-leaf` and `trust-leaf`.
 - Not moved: the two `os.Link` creators above and the plain `os.WriteFile` calls in `internal/cli/install.go`, `internal/cli/init.go` and `internal/server/cmd/ca.go`.
 - A rename that Windows refuses for longer than 150 ms fails the write, leaves the old file whole and leaves no temp file; `TestWriteFailsWhileReaderHoldsFile` (Windows) and `TestWriteGivesUpAfterFiveRetries` (every platform) cover it.
 - A process killed between the temp write and the rename leaves `<path>.tmp-<16 hex>` behind (mode 0600 if the crash came before the chmod, else the `perm` the caller passed; in `<data dir>/sessions` it holds a resume token at 0600). Nothing sweeps it, no reader lists it (`internal/credential` skips the pattern, and the `.json` and `leaf-*.crl` readers do not match it), and it is the same situation as before the helper, when the old names were `.state-*.tmp` and the like.
+- `Read` and `Open` return the failing call's own error after the last attempt. On Windows a read the system truly denies (error 5) now fails 150 ms later with the same error. A missing file is not retried. The Windows tests hold the file with share mode 0 (`TestReadWhileFileHeldBriefly`, `TestReadFailsWhileFileHeldExclusively`) and so prove error 32 and the bound; error 5 is covered by `TestRetryableErrnos` only.

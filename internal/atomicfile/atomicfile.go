@@ -22,9 +22,8 @@ var (
 	retryable = isRetryable
 )
 
-// maxRetries is the number of renames or opens tried again; retry n waits n*10 ms, 150
-// ms in all (internal/sessionstate chose the bound to fit the hooks' 500 ms
-// budget).
+// maxRetries is the number of renames or opens tried again; retry n waits n*10 ms,
+// 150 ms in all (internal/sessionstate chose the bound to fit the hooks' 500 ms budget).
 const maxRetries = 5
 
 // Write replaces path with data: it creates "<path>.tmp-<16 lowercase hex>"

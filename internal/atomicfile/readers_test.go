@@ -13,14 +13,25 @@ import (
 
 // TestReadersGoThroughAtomicfile fails when a package that writes through
 // atomicfile reads one of its files with os.ReadFile or os.Open (issue #58).
+// The scan sees only the literal call forms os.ReadFile( and os.Open(: an
+// os.OpenFile(path, os.O_RDONLY, 0), a function value (Read: os.ReadFile) or an
+// aliased import of os is not counted.
 func TestReadersGoThroughAtomicfile(t *testing.T) {
 	stay := map[string]int{
 		// root.key is created once with os.Link and never replaced (ADR 0021).
 		"../pki/rootca/rootca.go os.ReadFile": 1,
 		// The .lock file, opened read-only when the directory is not writable.
 		"../trust/store.go os.Open": 1,
+		// internal/cli: none of these reads a file atomicfile.Write replaces.
+		// .gitignore, which init edits in place.
+		"../cli/init.go os.ReadFile": 1,
+		// Harness configuration files (hooks JSON, Codex TOML, the grok check) that the
+		// harness owns and the installer rewrites whole.
+		"../cli/install.go os.ReadFile": 4,
+		// A CSR or certificate file the operator names.
+		"../cli/ca.go os.ReadFile": 1,
 	}
-	dirs := []string{"../profile", "../repoconfig", "../auth/keys", "../credential", "../pki/rootca", "../sessionstate", "../trust"}
+	dirs := []string{"../profile", "../repoconfig", "../auth/keys", "../credential", "../pki/rootca", "../sessionstate", "../trust", "../cli"}
 	found := map[string]int{}
 	for _, dir := range dirs {
 		ents, err := os.ReadDir(dir)

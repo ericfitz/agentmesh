@@ -14,10 +14,11 @@
 # tags); a new remote ref, or a remote sha missing locally (a note is printed), uses the merge-base
 # of the tip and origin/main (when there is no such merge-base the hook refuses the push whatever
 # passes are recorded (fail-closed) and prints the way through: make pre-push-checks TIP=<tip>
-# BASE=<sha>, then git push --no-verify); otherwise the base is the remote sha. For each ref with a missing pass
-# the hook prints `make pre-push-checks TIP=<tip>`, adding `BASE=<base>` only when the hook's base is
-# not the merge-base of the tip with origin/main (the default of --run), so the printed command
-# records exactly the checks the hook looks for. Each distinct command is printed once.
+# BASE=<sha>, then git push --no-verify); otherwise the base is the remote sha. For each ref with
+# a missing pass the hook prints `make pre-push-checks TIP=<tip>`, adding `BASE=<base>` only when
+# the hook's base is not the merge-base of the tip with origin/main (the default of --run), so
+# the printed command records exactly the checks the hook looks for. Each distinct command is
+# printed once.
 # --run: TIP defaults to HEAD (resolved to a full sha); BASE defaults to the merge-base of TIP and
 # origin/main (exit 1 when there is none: name the base).
 #
@@ -52,7 +53,8 @@
 # Exit codes. --run: 0 nothing selected, or every selected check passed or had a pass; 1 a check
 # failed (a held gates lock counts as a failure of gates-selftest) or no base can be derived;
 # 2 usage, TIP or BASE not a commit, a bad timeout. Hook: 0 nothing selected or every selected
-# check has a pass; 1 a pass is missing, no base can be derived or the input is not understood. Other modes: as stated above.
+# check has a pass; 1 a pass is missing, no base can be derived or the input is not understood.
+# Other modes: as stated above.
 # Seams: AGENTMESH_PREPUSH_RUNNERS (a directory holding an executable <check> per check, replacing
 # the runners; the bound still applies), AGENTMESH_PREPUSH_GATES_TIMEOUT (whole seconds),
 # AGENTMESH_DEV_STATE (state directory).
@@ -68,7 +70,8 @@
 # the lock directory with a dead PID, which the next run clears under a second mkdir guard
 # (<lock>.clearing) that rereads the PID, so two runs that both found the dead PID cannot remove
 # each other's fresh lock; a killed clearer leaves .clearing, which the message names; a
-# gates-selftest killed by its bound leaves what its own header names, and the message names the two commands.
+# gates-selftest killed by its bound leaves what its own header names, and the message names the
+# two commands.
 # The hook records no pass and runs no check; it only creates the state directory (devstate_passed)
 # and a temp directory it removes on exit.
 set -euo pipefail

@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"strings"
 	"testing"
 
 	"github.com/ericfitz/agentmesh/internal/auth/keys"
@@ -278,5 +279,27 @@ func TestCommitPendingOtherKey(t *testing.T) {
 	}
 	if err := s.DiscardPending("pat"); err != nil {
 		t.Fatalf("second DiscardPending: %v", err)
+	}
+}
+
+// TestLoadFileRefusesDirectory: the type check runs on the opened handle.
+func TestLoadFileRefusesDirectory(t *testing.T) {
+	dir := t.TempDir()
+	_, _, err := LoadFile(dir)
+	if err == nil || !strings.Contains(err.Error(), dir+" is not a regular file") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+// TestLoadRefusesOversizedFile: the size check runs before anything is read.
+func TestLoadRefusesOversizedFile(t *testing.T) {
+	dir := t.TempDir()
+	p := filepath.Join(dir, "big")
+	if err := os.WriteFile(p, make([]byte, 64*1024+1), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, _, err := Store{Dir: dir}.Load("big")
+	if err == nil || !strings.Contains(err.Error(), p+" is larger than 65536 bytes") {
+		t.Fatalf("err = %v", err)
 	}
 }
