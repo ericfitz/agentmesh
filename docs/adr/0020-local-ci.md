@@ -49,15 +49,24 @@ The test VM is a fresh Windows 11 arm64 install named `Windows 11 Test VM`, not 
 - `gates-selftest` runs under one global lock (`<state>/gates-selftest.lock.d`, the selftest uses one container name and port), and the message after its 5400 s bound names the cleanup commands (`git worktree prune; docker rm -f agentmesh-ci-sim-selftest`); this closes issue #51 item 2 (ratified). Built 2026-11-21.
 - `release-check` drops its own `vet-cross`: `verify` runs it, and the release preflight runs `verify` first. Built 2026-11-21.
 - `make pre-push-checks` runs every selected check even after a failure, then reports all failures and exits 1 (issue #55 minor 3). Built 2026-11-21.
-- Issue #59: the verify-linux rule `scripts/verify-linux*` narrows to `scripts/verify-linux.sh`, as the windows-test rule did; the selftest and its testdata never run in the container and the selftest runs in `make verify`. Not built yet.
-- Issue #51 item 1: a new ref with no `origin/main` stays refused (fail-closed); the refusal message names the ways past it (`make pre-push-checks TIP=<sha> BASE=<sha>`, or `git push --no-verify`). Not built yet.
-- Issue #51 item 4 and issue #55 minors 5 to 8 are fixed in one batch; issue #55 minor 9 (a late preflight failure reruns every step) stays as designed. Not built yet.
+- Issue #59: the verify-linux rule `scripts/verify-linux*` narrows to `scripts/verify-linux.sh`, as the windows-test rule did; the selftest and its testdata never run in the container and the selftest runs in `make verify`. Built 2026-11-21.
+- Issue #51 item 1: a new ref with no `origin/main` stays refused (fail-closed); the refusal message names the ways past it (`make pre-push-checks TIP=<sha> BASE=<sha>`, or `git push --no-verify`). Built 2026-11-21.
+- Issue #51 item 4: the selftest covers an extra field in a ref line and the timeout bound. The two cases the issue names, `extra-field` and `run-gates-timeout`, were already there (ee98d2c, before this decision); `missing-field`, `extra-field-after-valid-line`, `run-rerun-after-timeout` and `run-timeout-bounds-gates-only` were added. Built 2026-11-21.
+- Issue #55 minors 5 to 8 are fixed in one batch; issue #55 minor 9 (a late preflight failure reruns every step) stays as designed. Not built yet.
 - The release preflight drops its own `vet-tags` step: `verify` runs it through `vet-cross`, and the preflight runs `verify` first (overrules controller ruling 2 below). Not built yet.
 
 ## Plan rulings of the 2026-11-21 follow-ups (ratified by Eric 2026-11-21)
 
 - `--run` records the pass of every check itself (`windows-test` and `verify-linux` also record their own; recording twice is harmless).
 - `AGENTMESH_PREPUSH_GATES_TIMEOUT` (whole seconds, default 5400) is a seam, and the alarm applies under the runner seam too, so the selftest proves the bound.
+
+## Plan rulings of the 2026-11-21 decision follow-ups (not Eric's; he may overrule)
+
+From `docs/superpowers/plans/2026-11-21-decision-followups.md`:
+
+1. The no-base refusal gives its two commands as steps of one way through (run the checks against a named base, then `git push --no-verify`), not as alternatives: the hook refuses before it reads a pass record, so `make pre-push-checks` alone does not open it. Eric's comment on issue #51 says "or".
+2. The second no-base refusal (a remote sha that is not present locally) carries the same lines.
+3. The four added selftest cases of issue #51 item 4 are this plan's choice; they pass before and after the change and were shown to fail under a mutation.
 
 ## Controller rulings of the local CI plan (ratified by Eric 2026-11-20)
 

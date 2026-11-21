@@ -45,3 +45,5 @@ atomicfile | internal/atomicfile/x.go | windows-test
 linux-test-suffix | internal/x/io_linux_test.go | verify-linux
 unix-arch-suffix | internal/x/io_unix_arm64.go | verify-linux
 linux-in-name-only | internal/x/linuxutil.go | none
+linux-selftest-script | scripts/verify-linux-selftest.sh | none
+linux-selftest-testdata | scripts/testdata/verify-linux/docker | none

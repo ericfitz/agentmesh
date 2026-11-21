@@ -247,7 +247,28 @@ finish
 setup_hook extra-field
 run_hook <<<"refs/heads/feat $TIPW refs/heads/feat $C0 junk"
 expect_rc 1
-expect_out "malformed"
+expect_out "malformed ref line"
+expect_out "junk"
+expect_no_out "no pass recorded"
+expect_no_calls
+finish
+
+setup_hook missing-field
+run_hook <<<"refs/heads/feat $TIPW refs/heads/feat"
+expect_rc 1
+expect_out "malformed ref line"
+expect_no_out "no pass recorded"
+expect_no_calls
+finish
+
+# A bad line after a good one refuses the whole push: no miss and no command is reported.
+setup_hook extra-field-after-valid-line
+run_hook <<<"refs/heads/feat $TIPW refs/heads/a $C0
+refs/heads/feat $TIPB refs/heads/b $C0 junk"
+expect_rc 1
+expect_out "malformed ref line"
+expect_no_out "no pass recorded"
+expect_no_out "make pre-push-checks"
 expect_no_calls
 finish
 
@@ -258,11 +279,28 @@ expect_out "not a commit"
 expect_no_calls
 finish
 
+# Fail-closed (issue #51 item 1): a recorded pass does not open the hook when no base can be
+# derived, and the refusal names the two commands that get the push through.
 setup_hook new-branch-without-origin-main
 git -C "$HREPO" update-ref -d refs/remotes/origin/main
+make_pass windows-test "$TIPW"
 run_hook <<<"refs/heads/feat $TIPW refs/heads/feat $ZERO"
 expect_rc 1
-expect_out "origin/main"
+expect_out "refs/heads/feat is new and there is no merge-base of $TIPW with origin/main"
+expect_line "  make pre-push-checks TIP=$TIPW BASE=<sha>"
+expect_line "  git push --no-verify"
+expect_no_out "pass recorded"
+expect_no_calls
+git -C "$HREPO" update-ref refs/remotes/origin/main "$C1"
+finish
+
+setup_hook unknown-remote-sha-without-origin-main
+git -C "$HREPO" update-ref -d refs/remotes/origin/main
+run_hook <<<"refs/heads/feat $TIPW refs/heads/feat 1234567890123456789012345678901234567890"
+expect_rc 1
+expect_out "is not present locally and there is no merge-base of $TIPW with origin/main"
+expect_line "  make pre-push-checks TIP=$TIPW BASE=<sha>"
+expect_line "  git push --no-verify"
 expect_no_calls
 git -C "$HREPO" update-ref refs/remotes/origin/main "$C1"
 finish
@@ -430,11 +468,29 @@ run_run AGENTMESH_PREPUSH_GATES_TIMEOUT=1 PP_SLEEP_gates_selftest=20 -- "$TIPG" 
 elapsed=$((SECONDS - t0))
 expect_rc 1
 expect_out "(exit 142)"
+expect_out "gates-selftest hit its 1 s bound"
 expect_out "git worktree prune"
 expect_out "docker rm -f agentmesh-ci-sim-selftest"
 expect_no_pass gates-selftest "$TIPG"
 expect_no_lock
 [ "$elapsed" -lt 10 ] || fail "the case took $elapsed s, want under 10"
+finish
+
+# Leftovers of a run its bound killed: the next run of the same tip runs the check again and passes.
+setup_hook run-rerun-after-timeout run-gates-timeout
+run_run -- "$TIPG" "$TIPB"
+expect_rc 0
+expect_calls "gates-selftest $TIPG"
+expect_pass gates-selftest "$TIPG"
+expect_no_lock
+finish
+
+# The bound is gates-selftest's alone: a slower windows-test is not cut off.
+setup_hook run-timeout-bounds-gates-only
+run_run AGENTMESH_PREPUSH_GATES_TIMEOUT=1 PP_SLEEP_windows_test=2 -- "$TIPW"
+expect_rc 0
+expect_calls "windows-test $TIPW"
+expect_pass windows-test "$TIPW"
 finish
 
 setup_hook run-bad-timeout
