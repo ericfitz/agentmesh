@@ -6,6 +6,8 @@ import (
 	"os"
 	"path/filepath"
 	"time"
+
+	"github.com/ericfitz/agentmesh/internal/atomicfile"
 )
 
 const stateVersion = 1
@@ -52,29 +54,9 @@ func saveState(dir string, s *state) error {
 	return writeFileAtomic(filepath.Join(dir, "state.json"), append(b, '\n'))
 }
 
-// writeFileAtomic replaces path through a temporary file in the same
-// directory and os.Rename.
-func writeFileAtomic(path string, data []byte) (err error) {
-	f, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".tmp*")
-	if err != nil {
-		return fmt.Errorf("rootca: write %s: %w", path, err)
-	}
-	tmp := f.Name()
-	defer func() {
-		if err != nil {
-			_ = os.Remove(tmp)
-		}
-	}()
-	if _, err = f.Write(data); err == nil {
-		err = f.Sync()
-	}
-	if cerr := f.Close(); err == nil {
-		err = cerr
-	}
-	if err == nil {
-		err = os.Rename(tmp, path)
-	}
-	if err != nil {
+// writeFileAtomic replaces path through atomicfile.Write (mode 0600).
+func writeFileAtomic(path string, data []byte) error {
+	if err := atomicfile.Write(path, data, 0o600); err != nil {
 		return fmt.Errorf("rootca: write %s: %w", path, err)
 	}
 	return nil

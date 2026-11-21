@@ -13,7 +13,8 @@
 #   ./internal/auth/...
 #       must not import internal/store, internal/core, internal/server,
 #       internal/gen or internal/bus, and imports nothing outside the
-#       standard library, internal/auth/... and github.com/go-jose/go-jose/v4
+#       standard library, internal/auth/..., internal/atomicfile (the leaf
+#       that replaces files, ADR 0021) and github.com/go-jose/go-jose/v4
 #       (Global Constraints: "only the standard library and go-jose")
 #   ./internal/bus/remote
 #       must not import internal/auth/token (the server side of
@@ -90,7 +91,7 @@ check_allowlist() {
 
 import_check() {
 	check_deps './internal/auth/...' internal/store internal/core internal/server internal/gen internal/bus
-	check_allowlist './internal/auth/...' "$MOD/internal/auth" github.com/go-jose/go-jose/v4
+	check_allowlist './internal/auth/...' "$MOD/internal/auth" "$MOD/internal/atomicfile" github.com/go-jose/go-jose/v4
 	check_deps ./internal/bus/remote internal/auth/token
 	check_deps './internal/core/...' internal/server internal/gen
 	check_deps ./internal/bus internal/server internal/gen

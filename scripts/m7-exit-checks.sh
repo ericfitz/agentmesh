@@ -30,8 +30,11 @@
 # slack-go-importers, awskms-importers, hashivault-importers, gcpkms-importers,
 # azurekms-importers,
 # slackbridge-isolation, slack-consumers, keyprovider-leaf,
-# keyprovider-consumers, pki-leaf); the self-test
-# (scripts/check-gates-selftest.sh) requires each probe to trip exactly one.
+# keyprovider-consumers, pki-leaf, trust-leaf); the self-test
+# (scripts/check-gates-selftest.sh) requires each probe to trip exactly one
+# rule, except the internal/atomicfile probe, which trips exactly
+# keyprovider-leaf, pki-leaf and trust-leaf (each of the three allows
+# internal/atomicfile, so a dependency it grows reaches all of them).
 #
 # The Slack bridge rules (same output):
 #   ./internal/slackapi              imports only the standard library and
@@ -56,15 +59,22 @@
 #                                    (slack-go itself: the importer rule)
 #
 # The signing key provider rules (same output; Eric 2026-10-27, issue #8):
-#   ./internal/keyprovider           imports only itself, internal/auth/keys and
-#                                    go-jose (keys imports it; the allowlist
-#                                    is transitive)
+#   ./internal/keyprovider           imports only itself, internal/auth/keys,
+#                                    internal/atomicfile and go-jose (keys
+#                                    imports them; the allowlist is
+#                                    transitive)
 #   ./internal/keyprovider/kmsfake   likewise, plus internal/keyprovider
 #   ./internal/core/..., ./internal/bus/..., ./internal/cli,
 #   ./internal/mcpserver, ./internal/client, ./internal/server
 #                                    never import internal/keyprovider/awskms,
 #                                    gcpkms, azurekms or hashivault, in the
 #                                    default build or with all four tags
+#
+# The certificate hierarchy rules (ADR 0019, ADR 0021):
+#   ./internal/pki                   imports only itself and the standard library
+#   ./internal/pki/rootca            likewise, plus internal/atomicfile
+#   ./internal/trust                 imports only itself, internal/filelock,
+#                                    internal/pki and internal/atomicfile
 # The importer scans (check_importers) also run with M7_TAGS, default
 # awskms,gcpkms,azurekms,hashivault, so a tagged file cannot hide an import.
 set -euo pipefail
@@ -309,20 +319,21 @@ import_check() {
 		check_deps slack-consumers "$p" internal/slackapi internal/slackbridge internal/slackapi/slackgo
 	done
 	# The keyprovider port, the file provider included, is a leaf over
-	# internal/auth/keys (go-jose comes
+	# internal/auth/keys (go-jose and internal/atomicfile come
 	# with it: the allowlist is transitive); the fake adds nothing; the
 	# backends and their SDKs are reached from internal/server/cmd's tagged
 	# files alone.
-	check_allowlist keyprovider-leaf ./internal/keyprovider "$MOD/internal/keyprovider" "$MOD/internal/auth/keys" github.com/go-jose/go-jose/v4
-	check_allowlist keyprovider-leaf ./internal/keyprovider/kmsfake "$MOD/internal/keyprovider" "$MOD/internal/auth/keys" github.com/go-jose/go-jose/v4
-	# The certificate profiles are a leaf over the standard library alone.
+	check_allowlist keyprovider-leaf ./internal/keyprovider "$MOD/internal/keyprovider" "$MOD/internal/auth/keys" "$MOD/internal/atomicfile" github.com/go-jose/go-jose/v4
+	check_allowlist keyprovider-leaf ./internal/keyprovider/kmsfake "$MOD/internal/keyprovider" "$MOD/internal/auth/keys" "$MOD/internal/atomicfile" github.com/go-jose/go-jose/v4
+	# The certificate profiles are a leaf over the standard library alone;
+	# rootca also writes its files through internal/atomicfile (ADR 0021).
 	check_allowlist pki-leaf ./internal/pki "$MOD/internal/pki"
-	check_allowlist pki-leaf ./internal/pki/rootca "$MOD/internal/pki"
+	check_allowlist pki-leaf ./internal/pki/rootca "$MOD/internal/pki" "$MOD/internal/atomicfile"
 	# The client's trust store imports the standard library, internal/filelock
-	# and internal/pki. The rule lists the dependencies of the platform it runs
+	# internal/pki and internal/atomicfile. The rule lists the dependencies of the platform it runs
 	# on: internal/filelock imports no golang.org/x/sys on Unix, while its
 	# Windows build imports golang.org/x/sys/windows, so this rule is for Unix.
-	check_allowlist trust-leaf ./internal/trust "$MOD/internal/trust" "$MOD/internal/filelock" "$MOD/internal/pki"
+	check_allowlist trust-leaf ./internal/trust "$MOD/internal/trust" "$MOD/internal/filelock" "$MOD/internal/pki" "$MOD/internal/atomicfile"
 	local tags
 	for tags in "" "$M7_TAGS"; do
 		TAGS="$tags"

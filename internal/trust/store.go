@@ -1,13 +1,13 @@
 // Package trust is the client's per-profile trust store (ADR 0019, spec
 // sections 4.9 and 4.10): the pinned root with its installation name, the
 // intermediates kept for it, the CRLs and the kept revocations. It imports the
-// standard library, internal/filelock and internal/pki only.
+// standard library, internal/filelock, internal/pki and internal/atomicfile only.
 //
 // Files under <config dir>/trust/<profile> (Plan ruling 20): root.pem and
 // state.json together are the pin; intermediates.pem, root.crl,
 // leaf-<issuer key>.crl and revoked.json hold what was applied; .lock
-// serializes every read and every write across processes. Every write is a
-// temporary file in the directory and os.Rename. The directory is 0700 and the
+// serializes every read and every write across processes. Every write is
+// atomicfile.Write. The directory is 0700 and the
 // files 0600.
 package trust
 
@@ -20,8 +20,8 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"time"
 
+	"github.com/ericfitz/agentmesh/internal/atomicfile"
 	"github.com/ericfitz/agentmesh/internal/filelock"
 	"github.com/ericfitz/agentmesh/internal/pki"
 )
@@ -142,35 +142,11 @@ func (s Store) readFile(name string) ([]byte, error) {
 	return b, nil
 }
 
-// writeFile replaces a file through a temporary file in the directory and
-// os.Rename (a Windows rename can fail for a moment when something else has the
-// target open, so it is retried a few times).
-func (s Store) writeFile(name string, data []byte) (err error) {
-	f, err := os.CreateTemp(s.Dir, name+".tmp*")
-	if err != nil {
-		return fmt.Errorf("trust: write %s: %w", s.path(name), err)
-	}
-	tmp := f.Name()
-	defer func() {
-		if err != nil {
-			_ = os.Remove(tmp)
-		}
-	}()
-	if _, err = f.Write(data); err == nil {
-		err = f.Sync()
-	}
-	if cerr := f.Close(); err == nil {
-		err = cerr
-	}
-	for i := 0; err == nil; i++ {
-		if err = os.Rename(tmp, s.path(name)); err != nil && i < 5 {
-			time.Sleep(time.Duration(i+1) * 10 * time.Millisecond)
-			err = nil
-			continue
-		}
-		break
-	}
-	if err != nil {
+// writeFile replaces a file through atomicfile.Write (mode 0600), which also
+// retries a Windows rename that fails for a moment because something else has
+// the target open.
+func (s Store) writeFile(name string, data []byte) error {
+	if err := atomicfile.Write(s.path(name), data, 0o600); err != nil {
 		return fmt.Errorf("trust: write %s: %w", s.path(name), err)
 	}
 	return nil

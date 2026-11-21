@@ -339,6 +339,9 @@ block_m5_deps_rule_fires() {
 	deps_probe "$label" internal/core/maintenance/probe_m5.go "$m/internal/server/config" "deps_violation=$m/internal/core/maintenance imports $m/internal/server" m5-exit-checks.sh
 	deps_probe "$label" internal/bus/probe_m5.go "$m/internal/gen" "deps_violation=$m/internal/bus imports $m/internal/gen" m5-exit-checks.sh
 	deps_probe "$label" internal/auth/keys/probe_m5.go github.com/jmoiron/sqlx "deps_violation=$m/internal/auth/keys imports github.com/jmoiron/sqlx" m5-exit-checks.sh
+	# internal/atomicfile is allowlisted in the auth rule; a dependency it grows
+	# must still trip the rule of the package above it.
+	deps_probe "$label" internal/atomicfile/probe_m5.go "$m/internal/oidctest" "deps_violation=$m/internal/auth/keys imports $m/internal/oidctest" m5-exit-checks.sh
 	if bash "$wt/scripts/m5-exit-checks.sh" --deps-only >"$log" 2>&1; then
 		grep -qF 'deps_ok=1' "$log" || problem "$label" "clean tree: exit 0 without deps_ok=1"
 	else
@@ -350,7 +353,8 @@ block_m5_deps_rule_fires() {
 
 # m7_probe LABEL FILE IMPORT WANT RULE [PKG [TAG]]: like deps_probe over the m7
 # script, and every deps_violation line must carry "[rule RULE]": a probe
-# trips exactly one rule. PKG is the package clause (default: the directory's
+# trips exactly one rule (m7_probe_rules is for the internal/atomicfile probe,
+# which trips three by design). PKG is the package clause (default: the directory's
 # name); a _test.go file is compiled by go list as a test file. TAG puts a
 # "//go:build TAG" line first, so only the scan with that build tag sees it.
 m7_probe() {
@@ -368,6 +372,24 @@ m7_probe() {
 	grep -qF -- "[rule $rule]" "$log" || problem "$label" "$file importing $import: log lacks '[rule $rule]'"
 	other="$(grep '^deps_violation=' "$log" | grep -vF -- "[rule $rule]" | head -n 2 | tr '\n' ' ' || true)"
 	[ -z "$other" ] || problem "$label" "$file importing $import: another rule fired too: $other"
+	rm -f "$wt/$file"
+}
+
+# m7_probe_rules LABEL FILE IMPORT RULE...: like m7_probe, for a probe that trips
+# several rules by design: the m7 script must exit 1 and the sorted, distinct
+# [rule NAME] tags of its deps_violation lines must equal the sorted RULE list.
+m7_probe_rules() {
+	local label="$1" file="$2" import="$3" log="$tmp/b22r.log" rc=0 got want pkgname
+	shift 3
+	pkgname="$(basename "$(dirname "$file")")"
+	printf 'package %s\n\nimport _ "%s"\n' "$pkgname" "$import" >"$wt/$file"
+	bash "$wt/scripts/m7-exit-checks.sh" --deps-only >"$log" 2>&1 || rc=$?
+	if [ "$rc" -ne 1 ]; then
+		problem "$label" "$file importing $import: exit $rc, expected 1: $(tail -n 3 "$log" | tr '\n' ' ')"
+	fi
+	got="$(grep '^deps_violation=' "$log" | grep -oE '\[rule [a-z0-9-]+\]' | sort -u | tr '\n' ' ' || true)"
+	want="$(printf '[rule %s]\n' "$@" | sort -u | tr '\n' ' ')"
+	[ "$got" = "$want" ] || problem "$label" "$file importing $import: rules '$got', expected '$want'"
 	rm -f "$wt/$file"
 }
 
@@ -1703,7 +1725,8 @@ mutate_pen() {
 # --- 41. trust-gates-fire --------------------------------------------------------------
 # Docker-free (the Postgres halves are filtered out). One mutation per rule of
 # the certificate hierarchy (ADR 0019 section 8): the import rules of pki,
-# pki/rootca, trust and trusttest, the chain check's clauses, key revocation,
+# pki/rootca, trust and trusttest, the internal/atomicfile probe (it trips
+# keyprovider-leaf, pki-leaf and trust-leaf together, ADR 0021), the chain check's clauses, key revocation,
 # the bundle and trust-number rules, the CA's name check, the pin's installation
 # check and the profile's loopback rule, the pen gate's own selftest, and the enterprise
 # number set to 0 and to 32473 (the pen gate exits 1, TestExtKeyUsagePinned fails).
@@ -1716,6 +1739,9 @@ block_trust_gates_fire() {
 	m7_probe "$label" internal/pki/probe_m7.go "$m/internal/filelock" "deps_violation=$m/internal/pki imports $m/internal/filelock" pki-leaf
 	m7_probe "$label" internal/pki/rootca/probe_m7.go "$m/internal/oidctest" "deps_violation=$m/internal/pki/rootca imports $m/internal/oidctest" pki-leaf
 	m7_probe "$label" internal/trust/probe_m7.go "$m/internal/oidctest" "deps_violation=$m/internal/trust imports $m/internal/oidctest" trust-leaf
+	# internal/atomicfile is allowed by keyprovider-leaf (through auth/keys),
+	# pki-leaf (rootca) and trust-leaf: a dependency it grows trips all three.
+	m7_probe_rules "$label" internal/atomicfile/probe_m7.go "$m/internal/oidctest" keyprovider-leaf pki-leaf trust-leaf
 	deps_probe "$label" probe_m4.go "$m/internal/trusttest" "deps_violation=$m imports $m/internal/trusttest"
 	deps_probe "$label" cmd/agentmesh-mcponly/probe_m4.go "$m/internal/trusttest" "deps_violation=$m/cmd/agentmesh-mcponly imports $m/internal/trusttest"
 	finish "$label"

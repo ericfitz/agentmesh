@@ -4,8 +4,8 @@
 // MCP server or a CLI invocation under the same harness finds its session
 // (Decision 41). The files are mode 0600 and replaced atomically.
 //
-// It imports internal/filelock, internal/procs, the standard-library-only internal/strictjson
-// and the standard library only.
+// It imports internal/atomicfile, internal/filelock, internal/procs, the
+// standard-library-only internal/strictjson and the standard library only.
 package sessionstate
 
 import (
@@ -18,11 +18,10 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
-	"runtime"
 	"sort"
 	"strings"
-	"time"
 
+	"github.com/ericfitz/agentmesh/internal/atomicfile"
 	"github.com/ericfitz/agentmesh/internal/filelock"
 	"github.com/ericfitz/agentmesh/internal/procs"
 	"github.com/ericfitz/agentmesh/internal/strictjson"
@@ -106,7 +105,10 @@ func writeLocked(dataDir string, f File) error {
 	if err := os.MkdirAll(Dir(dataDir), 0o700); err != nil {
 		return err
 	}
-	return writeAtomic(path(dataDir, f.Session), append(data, '\n'))
+	// atomicfile.Write retries a Windows rename for 150 ms in all, which stays
+	// inside the hooks' 500 ms budget: Read takes no lock, so a concurrent
+	// reader can make the rename fail for a moment.
+	return atomicfile.Write(path(dataDir, f.Session), append(data, '\n'), 0o600)
 }
 
 // SetParked sets the Parked flag of session: it re-reads the file, changes
@@ -132,49 +134,6 @@ func SetParked(dataDir, session string, parked bool) error {
 	}
 	f.Parked = parked
 	return writeLocked(dataDir, f)
-}
-
-// writeAtomic writes data to path through a temp file created O_EXCL with mode
-// 0600 in path's directory, fsynced, closed and renamed over path. The temp
-// file is removed on any error.
-func writeAtomic(path string, data []byte) (err error) {
-	dir := filepath.Dir(path)
-	tmp, err := os.CreateTemp(dir, ".state-*.tmp") // O_EXCL, mode 0600
-	if err != nil {
-		return err
-	}
-	name := tmp.Name()
-	defer func() {
-		if err != nil {
-			_ = tmp.Close()
-			_ = os.Remove(name)
-		}
-	}()
-	if _, err = tmp.Write(data); err != nil {
-		return err
-	}
-	if err = tmp.Sync(); err != nil {
-		return err
-	}
-	if err = tmp.Close(); err != nil {
-		return err
-	}
-	return renameOver(name, path)
-}
-
-// renameOver renames from over to. Windows refuses to replace a file while
-// another handle holds it open (Go opens files without FILE_SHARE_DELETE), and
-// Read takes no lock, so a concurrent reader (a hook, wait, another process's
-// Read) can make the rename fail for a moment: on Windows it is retried five
-// times, 150 ms in all, which stays inside the hooks' 500 ms budget. Elsewhere
-// the first error is final.
-func renameOver(from, to string) error {
-	err := os.Rename(from, to)
-	for i := 0; err != nil && runtime.GOOS == "windows" && i < 5; i++ {
-		time.Sleep(time.Duration(i+1) * 10 * time.Millisecond)
-		err = os.Rename(from, to)
-	}
-	return err
 }
 
 func decode(b []byte) (File, error) {
