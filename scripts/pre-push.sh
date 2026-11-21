@@ -60,8 +60,9 @@
 # refused by <state>/gates-selftest.lock.d (made with mkdir, holding the file pid), which is global
 # because the selftest uses one container name and port. Leftovers: a failed check leaves no pass
 # and does not stop the checks after it, whose passes are recorded as usual; a killed --run leaves
-# the lock directory with a dead PID, which the next run clears (two runs that both find a dead PID
-# both remove the directory, mkdir lets one through and the other is refused); a gates-selftest
+# the lock directory with a dead PID, which the next run clears under a second mkdir guard
+# (<lock>.clearing) that rereads the PID, so two runs that both found the dead PID cannot remove
+# each other's fresh lock; a killed clearer leaves .clearing, which the message names; a gates-selftest
 # killed by its bound leaves what its own header names, and the message names the two commands.
 # The hook writes nothing.
 set -euo pipefail
@@ -199,25 +200,35 @@ release_gates_lock() {
 }
 
 take_gates_lock() { # return 1 with a message when the lock cannot be taken
-  local dir pid
+  local dir pid pid2
   dir=$(devstate_dir)/gates-selftest.lock.d
   if ! mkdir "$dir" 2>/dev/null; then
-    pid=""
-    [ ! -r "$dir/pid" ] || pid=$(tr -d '[:space:]' <"$dir/pid" 2>/dev/null || true)
+    pid=$(tr -d '[:space:]' <"$dir/pid" 2>/dev/null || true)
     if ! [[ $pid =~ ^[0-9]+$ ]]; then
       err "$dir holds no PID (a run is starting, or a killed run left it); remove the directory if no run is active"
       return 1
     fi
     if kill -0 "$pid" 2>/dev/null; then
-      err "gates-selftest is already running (PID $pid); wait for it"
+      err "gates-selftest is already running (PID $pid, lock $dir); if that PID is not a pre-push run, remove the directory"
       return 1
     fi
-    say "clearing the stale gates-selftest lock of dead PID $pid"
-    rm -rf "$dir"
+    # clear a dead holder's lock under a second mkdir guard, rereading the PID inside it, so two
+    # runs that both saw the dead PID cannot remove each other's fresh lock
+    if ! mkdir "$dir.clearing" 2>/dev/null; then
+      err "another run is clearing $dir; wait, or remove $dir.clearing if no run is active"
+      return 1
+    fi
+    pid2=$(tr -d '[:space:]' <"$dir/pid" 2>/dev/null || true)
+    if [ "$pid2" = "$pid" ]; then
+      say "clearing the stale gates-selftest lock of dead PID $pid"
+      rm -rf "$dir"
+    fi
     if ! mkdir "$dir" 2>/dev/null; then
-      err "gates-selftest is already running (another run took the lock); wait for it"
+      rmdir "$dir.clearing" 2>/dev/null || true
+      err "gates-selftest is already running (another run took the lock, $dir); wait for it"
       return 1
     fi
+    rmdir "$dir.clearing" 2>/dev/null || true
   fi
   echo "$$" >"$dir/pid"
   GATES_LOCK=$dir
@@ -230,7 +241,7 @@ run_check() {
   logdir=$(devstate_logdir "$check" "$tip")
   if [ "$check" = gates-selftest ]; then
     if ! take_gates_lock; then
-      err "FAILED: $check at $tip (lock not taken); logs: $logdir"
+      err "FAILED: $check at $tip (lock not taken)"
       return 1
     fi
     perl -e 'alarm shift; exec @ARGV' "$GATES_TIMEOUT" bash "$runner" "$tip" </dev/null >"$logdir/run.log" 2>&1 || rc=$?
@@ -253,7 +264,7 @@ run_check() {
 main_run() { # main_run [TIP [BASE]]
   local tip base c line reason n=0 m=0 failed=""
   GATES_TIMEOUT=${AGENTMESH_PREPUSH_GATES_TIMEOUT-5400}
-  [[ $GATES_TIMEOUT =~ ^[0-9]+$ ]] || die 2 "AGENTMESH_PREPUSH_GATES_TIMEOUT must be a whole number, got '$GATES_TIMEOUT'"
+  [[ $GATES_TIMEOUT =~ ^[1-9][0-9]*$ ]] || die 2 "AGENTMESH_PREPUSH_GATES_TIMEOUT must be a whole number of seconds above 0, got '$GATES_TIMEOUT'"
   tip=$(git rev-parse --verify "${1:-HEAD}^{commit}" 2>/dev/null) || die 2 "TIP '${1:-HEAD}' is not a commit"
   if [ $# -ge 2 ]; then
     base=$(git rev-parse --verify "$2^{commit}" 2>/dev/null) || die 2 "BASE '$2' is not a commit"

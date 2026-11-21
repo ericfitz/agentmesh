@@ -449,7 +449,7 @@ mkdir -p "$STATE/gates-selftest.lock.d"
 echo "$$" >"$STATE/gates-selftest.lock.d/pid"
 run_run -- "$TIPG" "$TIPB"
 expect_rc 1
-expect_out "already running (PID $$)"
+expect_out "already running (PID $$, lock $STATE/gates-selftest.lock.d)"
 expect_no_calls
 [ -d "$STATE/gates-selftest.lock.d" ] || fail "the lock directory was removed"
 finish
@@ -465,6 +465,28 @@ expect_rc 0
 expect_out "stale"
 expect_calls "gates-selftest $TIPG"
 expect_no_lock
+finish
+
+setup_hook run-timeout-zero
+run_run AGENTMESH_PREPUSH_GATES_TIMEOUT=0 -- "$TIPG" "$TIPB"
+expect_rc 2
+expect_out "must be a whole number"
+expect_no_calls
+finish
+
+# The stale-lock clear is guarded by a second mkdir; a held guard refuses (the race itself is not
+# deterministic without a seam, so the guard's presence is what is tested).
+setup_hook run-lock-stale-guard-held
+(exit 0) &
+dead=$!
+wait "$dead" || true
+mkdir -p "$STATE/gates-selftest.lock.d" "$STATE/gates-selftest.lock.d.clearing"
+echo "$dead" >"$STATE/gates-selftest.lock.d/pid"
+run_run -- "$TIPG" "$TIPB"
+expect_rc 1
+expect_out "gates-selftest.lock.d.clearing"
+expect_no_calls
+[ -d "$STATE/gates-selftest.lock.d" ] || fail "the lock directory was removed"
 finish
 
 setup_hook run-lock-no-pid
