@@ -12,9 +12,9 @@ One person works on agentmesh from one machine. Cloud CI repeated on GitHub's pa
 
 1. Cloud CI does not run on push. Release checks run only at release.
 2. The Windows tests run locally on the Windows 11 arm64 VM in VMware Fusion, fully automated: no manual start, interaction, copying or shutdown, and the VM is not kept running.
-3. The slow local checks run from a git pre-push hook, only when the push touches files that matter to them.
-4. Linux test coverage: a Linux container target runs at release and from the pre-push hook when Linux-specific files change.
-5. `gates-selftest` is not in the CI path or the release path: it runs as its own pre-push check whenever a gate script is modified. A moved mutation anchor surfaces at the next gate change.
+3. The slow local checks run from a git pre-push hook, only when the push touches files that matter to them. (changed 2026-11-20: the hook now only verifies the pass records and `make pre-push-checks` runs the checks, issue #57; see below)
+4. Linux test coverage: a Linux container target runs at release and from the pre-push hook when Linux-specific files change. (changed 2026-11-20: the hook now only verifies the pass records and `make pre-push-checks` runs the checks, issue #57; see below)
+5. `gates-selftest` is not in the CI path or the release path: it runs as its own pre-push check whenever a gate script is modified (changed 2026-11-20: the hook now only verifies the pass records and `make pre-push-checks` runs the checks, issue #57; see below). A moved mutation anchor surfaces at the next gate change.
 6. The existing Windows VM is Eric's general-use VM; testing uses a VM dedicated to testing, and everything in it is eligible for deletion. Superseded in its means by the deviation below.
 7. Windows and Linux test runs are, in practice, release-only for platform-neutral code. Accepted.
 
@@ -47,7 +47,7 @@ The test VM is a fresh Windows 11 arm64 install named `Windows 11 Test VM`, not 
 - The verify-linux globs widen to `*_linux*.go` and `*_unix*.go` (issue #55 minor 4; 9 to 13 selections over the same walk). Built 2026-11-21.
 - `make pre-push-checks` takes an optional `BASE`; its default is the merge-base of `TIP` and `origin/main` (the hook's own rule for a new ref), and the hook prints `BASE=` only when its base differs, so the printed command records exactly the checks the hook looks for (ratified). Built 2026-11-21.
 - `gates-selftest` runs under one global lock (`<state>/gates-selftest.lock.d`, the selftest uses one container name and port), and the message after its 5400 s bound names the cleanup commands (`git worktree prune; docker rm -f agentmesh-ci-sim-selftest`); this closes issue #51 item 2 (ratified). Built 2026-11-21.
-- `release-check` drops its own `vet-cross`: `verify` runs it, and the release preflight runs `verify` first.
+- `release-check` drops its own `vet-cross`: `verify` runs it, and the release preflight runs `verify` first. Built 2026-11-21.
 - `make pre-push-checks` runs every selected check even after a failure, then reports all failures and exits 1 (issue #55 minor 3). Built 2026-11-21.
 
 ## Plan rulings of the 2026-11-21 follow-ups (not Eric's; he may overrule)
