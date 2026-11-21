@@ -1,6 +1,6 @@
 # ADR 0021: Atomic file replacement
 
-Status: Accepted (Eric, 2026-11-20, issue #56, option A; two rulings ratified 2026-11-21). Five plan rulings below are not his and wait for his review.
+Status: Accepted (Eric, 2026-11-20, issue #56, option A; two rulings ratified 2026-11-21; the five plan rulings ratified 2026-11-21; the reader-side retry decided 2026-11-21, issue #58).
 
 Plan: `docs/superpowers/plans/2026-11-21-ci-followups.md` (Task 5).
 
@@ -18,8 +18,9 @@ From his comment on issue #56: option A. New standard-library-only leaf `interna
 - The retry narrows to Windows and to errors 5 (`ERROR_ACCESS_DENIED`) and 32 (`ERROR_SHARING_VIOLATION`). Before, `internal/trust` retried any rename error on every platform and `internal/sessionstate` any rename error on Windows.
 - `internal/atomicfile/**` joins the windows-test path set (ADR 0020).
 - The reader-side retry of issue #56 is out of scope; it has its own issue (#58).
+- Issue #58: `internal/atomicfile` gains `Read(path)` with the same bound (Windows only, errors 5 and 32, 5 retries in 150 ms), and every reader of a file that `atomicfile.Write` replaces moves onto it. Not built yet.
 
-## Plan rulings (not Eric's; he may overrule)
+## Plan rulings (ratified by Eric 2026-11-21)
 
 - The retry bound stays 5 retries and 150 ms (waits of 10, 20, 30, 40 and 50 ms): `internal/sessionstate` chose it to fit the hooks' 500 ms budget.
 - `profile`, `repoconfig`, `auth/keys` and `pki/rootca` gain the retry. Through `keys.WriteFile` so do the credential files and both bearer caches of `internal/credential`.

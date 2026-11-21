@@ -49,8 +49,12 @@ The test VM is a fresh Windows 11 arm64 install named `Windows 11 Test VM`, not 
 - `gates-selftest` runs under one global lock (`<state>/gates-selftest.lock.d`, the selftest uses one container name and port), and the message after its 5400 s bound names the cleanup commands (`git worktree prune; docker rm -f agentmesh-ci-sim-selftest`); this closes issue #51 item 2 (ratified). Built 2026-11-21.
 - `release-check` drops its own `vet-cross`: `verify` runs it, and the release preflight runs `verify` first. Built 2026-11-21.
 - `make pre-push-checks` runs every selected check even after a failure, then reports all failures and exits 1 (issue #55 minor 3). Built 2026-11-21.
+- Issue #59: the verify-linux rule `scripts/verify-linux*` narrows to `scripts/verify-linux.sh`, as the windows-test rule did; the selftest and its testdata never run in the container and the selftest runs in `make verify`. Not built yet.
+- Issue #51 item 1: a new ref with no `origin/main` stays refused (fail-closed); the refusal message names the ways past it (`make pre-push-checks TIP=<sha> BASE=<sha>`, or `git push --no-verify`). Not built yet.
+- Issue #51 item 4 and issue #55 minors 5 to 8 are fixed in one batch; issue #55 minor 9 (a late preflight failure reruns every step) stays as designed. Not built yet.
+- The release preflight drops its own `vet-tags` step: `verify` runs it through `vet-cross`, and the preflight runs `verify` first (overrules controller ruling 2 below). Not built yet.
 
-## Plan rulings of the 2026-11-21 follow-ups (not Eric's; he may overrule)
+## Plan rulings of the 2026-11-21 follow-ups (ratified by Eric 2026-11-21)
 
 - `--run` records the pass of every check itself (`windows-test` and `verify-linux` also record their own; recording twice is harmless).
 - `AGENTMESH_PREPUSH_GATES_TIMEOUT` (whole seconds, default 5400) is a seam, and the alarm applies under the runner seam too, so the selftest proves the bound.
@@ -67,6 +71,19 @@ The rulings in `.superpowers/sdd/2026-11-15-local-ci/progress.md` (machine-local
 - Doc-only and test-only minors (the #42 fix round, the #44 batch B minors) skipped a re-review; the final verify and the whole-branch review covered them.
 - Task 8 was split: ADR 0020 and the Commands lines landed first, `windows.yml` was deleted only after a real windows-test pass.
 - The whole-branch fix wave took Critical 1, Important 4 and 5 and two minors; Important 3 (the ungated selftests) went to Eric as issue #55.
+
+## Controller rulings of the 2026-11-21 follow-ups (reviewed by Eric 2026-11-21)
+
+Listed in the session's closing report (the ledger was deleted); commits dd33723..65cd5c3. Eric ratified all but ruling 2, which he overruled (see the 2026-11-21 decisions):
+
+- Two Task 2 plan rulings stood before ratification (now ratified above).
+- Overruled: the release preflight keeps its own `vet-tags` step although `verify` covers it.
+- `scripts/verify-linux*` was left matching its host-only selftest pending Eric (issue #59, now decided above).
+- The race in the stale gates-lock clear was fixed beyond the plan's text.
+- A gates timeout of 0 is refused instead of disabling the bound.
+- The over-long CLAUDE.md bullet was trimmed in the review loop.
+- The 3-line ADR 0020 fix of Task 3 and the 65cd5c3 wording fix were checked by the controller without a re-review.
+- 32f5b6f was pushed before the review fixes, to keep its Windows and gates passes; the hook still guarded the push.
 
 ## Consequences
 
