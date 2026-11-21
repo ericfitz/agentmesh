@@ -105,7 +105,7 @@ got=$(cd "$repo" && bash "$SCRIPT" --select "$base" HEAD | awk '{print $1}' | pa
 finish
 
 # A file moved out of a Windows-relevant directory still selects (no rename detection).
-for mv in internal/procs/x.go release/r.sh internal/credential/c.go; do
+for mv in internal/procs/x.go release/testdata/stub/r.go internal/credential/c.go; do
   begin "row rename-out-of-$(dirname "$mv")"
   repo=$TMP/row-rename-$(dirname "$mv" | tr / -)
   new_repo "$repo"

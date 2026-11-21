@@ -12,16 +12,21 @@
 # tags); a new remote ref, or a remote sha missing locally (a note is printed), uses
 # the merge-base of the tip and origin/main; otherwise the base is the remote sha.
 #
-# Path rules (pinned, ratified by Eric 2026-11-19; scripts/pre-push-selftest.sh encodes them):
+# Path rules (pinned; ratified by Eric 2026-11-19, changed by him 2026-11-20 and 2026-11-21, ADR 0020; scripts/pre-push-selftest.sh encodes them):
 #   gates-selftest  scripts/check-gates*.sh, scripts/m*-exit-checks.sh, scripts/ci-gate-negative.sh,
 #                   scripts/ci-sim.sh, scripts/pen-gate*.sh, internal/dbtest/**, or a change inside the
 #                   rule block of a Makefile gate target (verify, check-gates, check-gates-selftest, test,
 #                   test-race, test-conformance, every *-check). A header's ## help text, a variable and
 #                   .PHONY do not count. The comparison is of each gate block at BASE and at TIP.
-#   windows-test    *.ps1, release/**, go.mod, go.sum, *_windows.go, a .go file whose //go:build line
-#                   contains windows, internal/{procs,credential,sessionstate,fileacl,filelock}/**,
-#                   scripts/windows-test*, scripts/windows-test/**
-#   verify-linux    Dockerfile, go.mod, go.sum, *_linux.go, *_unix.go, a .go file whose //go:build line
+#   windows-test    *.ps1, release/testdata/stub/**, release/agentmesh-release-ed25519.pub, go.mod, go.sum,
+#                   *_windows*.go, a .go file outside internal/e2e/ whose //go:build line contains windows,
+#                   internal/{procs,credential,sessionstate,fileacl,filelock,atomicfile}/**,
+#                   scripts/windows-test.sh, scripts/windows-test/**
+#                   release/testdata/stub/** and the .pub file are what the guest job reads besides *.ps1
+#                   (release/test-install.ps1); a new read there needs a rule here in the same commit.
+#                   internal/e2e is excluded from the build-line rule because the whole package is
+#                   //go:build !windows.
+#   verify-linux    Dockerfile, go.mod, go.sum, *_linux*.go, *_unix*.go, a .go file whose //go:build line
 #                   contains linux or unix, scripts/verify-linux*
 # A deleted .go file is read at BASE for its build line.
 #
@@ -114,19 +119,22 @@ select_checks() {
       Makefile) mk=1 ;;
     esac
     case "$f" in
-      *.ps1 | release/* | go.mod | go.sum | *_windows.go | internal/procs/* | internal/credential/* | internal/sessionstate/* | internal/fileacl/* | internal/filelock/* | scripts/windows-test*)
+      *.ps1 | release/testdata/stub/* | release/agentmesh-release-ed25519.pub | go.mod | go.sum | *_windows*.go | internal/procs/* | internal/credential/* | internal/sessionstate/* | internal/fileacl/* | internal/filelock/* | internal/atomicfile/* | scripts/windows-test.sh | scripts/windows-test/*)
         [ -n "$hit_w" ] || hit_w="$f matches the Windows paths"
         ;;
     esac
     case "$f" in
-      Dockerfile | go.mod | go.sum | *_linux.go | *_unix.go | scripts/verify-linux*)
+      Dockerfile | go.mod | go.sum | *_linux*.go | *_unix*.go | scripts/verify-linux*)
         [ -n "$hit_l" ] || hit_l="$f matches the Linux paths"
         ;;
     esac
     case "$f" in
       *.go)
         bl=$(build_line "$base" "$tip" "$f")
-        case "$bl" in *windows*) [ -n "$hit_w" ] || hit_w="$f has build line '$bl'" ;; esac
+        case "$f" in
+          internal/e2e/*) ;;
+          *) case "$bl" in *windows*) [ -n "$hit_w" ] || hit_w="$f has build line '$bl'" ;; esac ;;
+        esac
         case "$bl" in *linux* | *unix*) [ -n "$hit_l" ] || hit_l="$f has build line '$bl'" ;; esac
         ;;
     esac

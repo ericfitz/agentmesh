@@ -26,7 +26,7 @@ The test VM is a fresh Windows 11 arm64 install named `Windows 11 Test VM`, not 
 
 - Keychain: service `agentmesh-windows-test`, accounts `vm-encryption` and `guest-test`; passwords never leave the Keychain except on `vmrun`'s command line (accepted by the spec) and are redacted from every log.
 - State directory: `AGENTMESH_DEV_STATE`, else `${XDG_STATE_HOME:-$HOME/.local/state}/agentmesh-dev`, holding `logs/<check>/<commit>/`, `passes/<check>/<commit>` and the VM lock; a pass is recorded only after full success.
-- Path rules of the hook: pinned in the header of `scripts/pre-push.sh` and encoded in `scripts/pre-push-selftest.sh`.
+- Path rules of the hook: pinned in the header of `scripts/pre-push.sh` and encoded in `scripts/pre-push-selftest.sh` (changed by Eric's decisions of 2026-11-20 and 2026-11-21).
 - `make verify-linux` runs the suites in a linux/arm64 container with a sibling Postgres container (the Chainguard image of `scripts/ci-sim.sh`).
 - `hooks-check`: the first step of `make verify` refuses a clone whose `core.hooksPath` is not `.githooks`; it passes under `GITHUB_ACTIONS=true`.
 
@@ -35,7 +35,15 @@ The test VM is a fresh Windows 11 arm64 install named `Windows 11 Test VM`, not 
 - `windows-test` ignores VMware Tools' status field: it waits until a guest operation (`fileExistsInGuest` on the guest's PowerShell) succeeds, because in the test VM `checkToolsState` stays `installed` after boot while guest operations already work (89ed168).
 - Issue #57: a `make pre-push-checks [TIP=sha]` target runs and records every check a push selects; the hook only verifies the pass records and, on a miss, prints that command and exits 1 (option b; not yet built).
 - Issue #55 item 1: the three harness selftests go into `make verify` (not yet built).
-- Issue #51: the windows-test path rule widens to `*_windows*.go` (item 3); the windows-test path rules are narrowed after an analysis of the 19 selections in 150 commits, the narrower set to be approved by Eric (item 5); `vet-cross` goes into `make verify` (item 6). Not yet built.
+- Issue #51 item 3: the windows-test path rule widens to `*_windows*.go`. Built 2026-11-21.
+- Issue #51 item 5: the windows-test path rules are narrowed after an analysis; decided 2026-11-21, below.
+- Issue #51 item 6: `vet-cross` goes into `make verify`. Not yet built.
+
+## Decisions (Eric, 2026-11-21, human-made)
+
+- Issue #51 item 5: the windows-test rules narrow by three changes. The build-line rule skips `internal/e2e/` (all 8 files there are `//go:build !windows`); `release/**` becomes `release/testdata/stub/**` and `release/agentmesh-release-ed25519.pub`; `scripts/windows-test*` becomes `scripts/windows-test.sh` and `scripts/windows-test/**`. Measured per commit over `git log -n 150 5bb9695`: 19 selections become 10 (13 of the 19 were selected only by a `//go:build !windows` line, 9 of those only by `internal/e2e` files). Two further narrowings were offered and not adopted: a `!windows`-only build line never selecting, and dropping `scripts/windows-test.sh`. Built 2026-11-21.
+- `internal/atomicfile/**` joins the windows-test path set (the package of issue #56). Built 2026-11-21.
+- The verify-linux globs widen to `*_linux*.go` and `*_unix*.go` (issue #55 minor 4; 9 to 13 selections over the same walk). Built 2026-11-21.
 
 ## Controller rulings of the local CI plan (ratified by Eric 2026-11-20)
 

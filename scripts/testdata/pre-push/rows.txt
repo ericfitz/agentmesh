@@ -19,7 +19,7 @@ makefile-test-recipe | Makefile=Makefile.test-recipe | gates-selftest
 makefile-check-target | Makefile=Makefile.check-target | gates-selftest
 makefile-header-dependency | Makefile=Makefile.header-dependency | gates-selftest
 makefile-other-target | Makefile=Makefile.other-target | none
-release-script | release/release.sh | windows-test
+release-script | release/release.sh | none
 powershell | scripts/windows-test/run.ps1 | windows-test
 credential | internal/credential/x.go | windows-test
 filelock | internal/filelock/x.go | windows-test
@@ -32,3 +32,16 @@ build-tag-darwin | internal/x/tagged4.go=go-build-darwin | none
 windows-runner-script | scripts/windows-test.sh | windows-test
 linux-runner-script | scripts/verify-linux.sh | verify-linux
 gate-and-windows | internal/procs/x.go,scripts/ci-sim.sh | windows-test,gates-selftest
+windows-test-suffix | internal/x/io_windows_test.go | windows-test
+windows-arch-suffix | internal/x/io_windows_arm64.go | windows-test
+windows-in-name-only | internal/x/windowsutil.go | none
+e2e-not-windows | internal/e2e/x_test.go=go-build-not-windows | none
+release-stub | release/testdata/stub/main.go | windows-test
+release-public-key | release/agentmesh-release-ed25519.pub | windows-test
+release-powershell | release/test-install.ps1 | windows-test
+windows-selftest-script | scripts/windows-test-selftest.sh | none
+windows-guest-directory | scripts/windows-test/notes.txt | windows-test
+atomicfile | internal/atomicfile/x.go | windows-test
+linux-test-suffix | internal/x/io_linux_test.go | verify-linux
+unix-arch-suffix | internal/x/io_unix_arm64.go | verify-linux
+linux-in-name-only | internal/x/linuxutil.go | none
