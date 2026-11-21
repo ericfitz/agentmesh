@@ -129,5 +129,5 @@ Environment: `AGENTMESH_WINDOWS_TEST_TOOLS_TIMEOUT` (600 s),
 ## Tests
 
 `make windows-test-selftest` runs the script against a fake `vmrun` and a fake
-`security` (`scripts/testdata/windows-test/`); it needs no VM and no Keychain
+`security` (`scripts/testdata/windows-test/`). It is part of `make verify`. It needs no VM and no Keychain
 item. `job.ps1` has no host test: it runs only in the guest.

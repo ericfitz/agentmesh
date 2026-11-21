@@ -47,6 +47,7 @@ The test VM is a fresh Windows 11 arm64 install named `Windows 11 Test VM`, not 
 - `make pre-push-checks` takes an optional `BASE`; its default is the merge-base of `TIP` and `origin/main` (the hook's own rule for a new ref), and the hook prints `BASE=` only when its base differs, so the printed command records exactly the checks the hook looks for (ratified). Built 2026-11-21.
 - `gates-selftest` runs under one global lock (`<state>/gates-selftest.lock.d`, the selftest uses one container name and port), and the message after its 5400 s bound names the cleanup commands (`git worktree prune; docker rm -f agentmesh-ci-sim-selftest`); this closes issue #51 item 2 (ratified). Built 2026-11-21.
 - `make pre-push-checks` runs every selected check even after a failure, then reports all failures and exits 1 (issue #55 minor 3). Built 2026-11-21.
+- The three harness selftests go into `make verify` (issue #55 item 1; Eric 2026-11-20, recorded here with the other follow-ups). Built 2026-11-21.
 
 ## Plan rulings of the 2026-11-21 follow-ups (not Eric's; he may overrule)
 
@@ -71,4 +72,4 @@ The rulings in `.superpowers/sdd/2026-11-15-local-ci/progress.md` (machine-local
 - `ci.yml` is dispatch-only. `windows.yml` was deleted on 2026-11-20, after `make windows-test` passed a real run (77e9947).
 - The done rule: `make verify` passes locally on the final commit, and `make pre-push-checks` has recorded a pass of every check the push selects, which the pre-push hook verifies.
 - `release/release.sh` runs the preflight (`verify`, `verify-linux`, `windows-test`, the release checks and `m9-exit-checks.sh`) against the tag's commit before publishing.
-- The three harness selftests (`windows-test-selftest`, `verify-linux-selftest`, `pre-push-selftest`) are not in any gate yet; Eric decided on 2026-11-20 that they go into `make verify` (issue #55).
+- The three harness selftests (`windows-test-selftest`, `verify-linux-selftest`, `pre-push-selftest`) run in `make verify` (issue #55 item 1; about 45 s).
