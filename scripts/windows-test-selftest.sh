@@ -186,6 +186,24 @@ case_already_running() {
   finish_case
 }
 
+# vmrun lists the VM under another spelling of its path (here: the real path, while the script was
+# given a symlinked one): it is still the running test VM (issue #55 minor 5).
+case_already_running_other_spelling() {
+  setup_case already-running-other-spelling already-running
+  ln -s "$CDIR" "$TMP/already-running-link"
+  plant_files
+  WT_VMX_OVERRIDE=$TMP/already-running-link/test.vmx run_script
+  unset WT_VMX_OVERRIDE
+  expect_rc 2
+  expect_msg "already running"
+  expect_msg "vmrun stop"
+  expect_not_called revertToSnapshot
+  expect_not_called start
+  expect_no_lock
+  expect_planted
+  finish_case
+}
+
 case_stale_lock() {
   setup_case stale-lock
   echo "$(dead_pid) 1700000000" >"$STATE/windows-test.lock"
@@ -351,7 +369,7 @@ case_revert_fails() {
   finish_case
 }
 
-for c in happy test_fails stale_pass_cleared tools_timeout already_running stale_lock live_lock bad_lock \
+for c in happy test_fails stale_pass_cleared tools_timeout already_running already_running_other_spelling stale_lock live_lock bad_lock \
   no_keychain source_vm copy_back_fails sigint run_timeout stale_baseline bad_vm_password \
   bad_guest_password revert_retry revert_fails; do
   "case_$c"

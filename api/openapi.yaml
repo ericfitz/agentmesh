@@ -5516,10 +5516,10 @@ components:
           description: "The leaf certificate's thumbprint (SHA-256 of its DER encoding, base64url without padding): the kid that bearers carry and /v1/auth/jwks publishes."
         serial:
           type: string
-          description: "The leaf certificate's serial number, lowercase hex without leading zeros. Empty while the server still answers from its old key set."
+          description: "The leaf certificate's serial number, lowercase hex without leading zeros."
         issuer_thumbprint:
           type: string
-          description: "The thumbprint of the intermediate certificate that issued the leaf. Empty while the server still answers from its old key set."
+          description: "The thumbprint of the intermediate certificate that issued the leaf."
         not_before:
           type: integer
           format: int64
@@ -5566,7 +5566,7 @@ components:
           format: int64
           minimum: 0
           maximum: 9007199254740992
-          description: "The trust number the server holds: the Unix millisecond time of the last change to the trust material, 0 while the server answers from its old key set."
+          description: "The trust number the server holds: the Unix millisecond time of the last change to the trust material."
     RevokedLeaf:
       example:
         thumbprint: wd0J3XjfHKG0wuu4k-HnRvW-UuFjVk6WkEjZfccrhtw
@@ -5613,7 +5613,7 @@ components:
           format: int64
           minimum: 0
           maximum: 9007199254740992
-          description: "The trust number the server holds after the rotation, 0 while the server answers from its old key set."
+          description: "The trust number the server holds after the rotation."
     CreateAgentIdentityRequest:
       example:
         name: acme-builder

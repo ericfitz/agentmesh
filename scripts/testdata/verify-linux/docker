@@ -6,7 +6,7 @@
 #   VL_TEST_SLEEP=N    the test container sleeps N seconds first
 #   VL_TEST_RC=N       exit status of the test container (default 0)
 #   VL_TEST_LOG=TEXT   what the test container prints (default: ok)
-set -u
+set -euo pipefail
 printf '%s\n' "$*" >>"${VL_CALLS:?}"
 case "${1:-}" in
   info) [ "${VL_INFO_FAIL:-0}" != 1 ] || { echo "Cannot connect to the Docker daemon" >&2; exit 1; } ;;

@@ -1563,7 +1563,7 @@ type SetAgentStatusRequestTag string
 
 // SigningKey One leaf certificate that signs bearers: its thumbprint, serial, the thumbprint of the intermediate that issued it, its validity period and its state. The period is the chain's: the leaf's own period cut to its issuers'.
 type SigningKey struct {
-	// IssuerThumbprint The thumbprint of the intermediate certificate that issued the leaf. Empty while the server still answers from its old key set.
+	// IssuerThumbprint The thumbprint of the intermediate certificate that issued the leaf.
 	IssuerThumbprint string `json:"issuer_thumbprint"`
 
 	// NotAfter When the leaf expires, in Unix milliseconds: the end of the chain's validity period (the leaf's own, or an earlier end of an issuer's).
@@ -1572,7 +1572,7 @@ type SigningKey struct {
 	// NotBefore When the leaf becomes valid, in Unix milliseconds: the start of the chain's validity period (the leaf's own, or a later start of an issuer's).
 	NotBefore int64 `json:"not_before"`
 
-	// Serial The leaf certificate's serial number, lowercase hex without leading zeros. Empty while the server still answers from its old key set.
+	// Serial The leaf certificate's serial number, lowercase hex without leading zeros.
 	Serial string `json:"serial"`
 
 	// State current: the answering process's current leaf. previous: its previous leaf. other: another process's leaf. revoked: a leaf that no longer verifies.
@@ -1590,7 +1590,7 @@ type SigningKeyList struct {
 	// Keys The unexpired leaves, the answering process's current leaf first; public facts only.
 	Keys []SigningKey `json:"keys"`
 
-	// TrustNumber The trust number the server holds: the Unix millisecond time of the last change to the trust material, 0 while the server answers from its old key set.
+	// TrustNumber The trust number the server holds: the Unix millisecond time of the last change to the trust material.
 	TrustNumber int64 `json:"trust_number"`
 }
 
@@ -1602,7 +1602,7 @@ type SigningKeyRotation struct {
 	// Revoked The leaves the rotation revoked, one entry each; empty when the set had none.
 	Revoked []RevokedLeaf `json:"revoked"`
 
-	// TrustNumber The trust number the server holds after the rotation, 0 while the server answers from its old key set.
+	// TrustNumber The trust number the server holds after the rotation.
 	TrustNumber int64 `json:"trust_number"`
 }
 

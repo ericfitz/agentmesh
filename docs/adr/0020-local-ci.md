@@ -52,7 +52,7 @@ The test VM is a fresh Windows 11 arm64 install named `Windows 11 Test VM`, not 
 - Issue #59: the verify-linux rule `scripts/verify-linux*` narrows to `scripts/verify-linux.sh`, as the windows-test rule did; the selftest and its testdata never run in the container and the selftest runs in `make verify`. Built 2026-11-21.
 - Issue #51 item 1: a new ref with no `origin/main` stays refused (fail-closed); the refusal message names the ways past it (`make pre-push-checks TIP=<sha> BASE=<sha>`, or `git push --no-verify`). Built 2026-11-21.
 - Issue #51 item 4: the selftest covers an extra field in a ref line and the timeout bound. The two cases the issue names, `extra-field` and `run-gates-timeout`, were already there (ee98d2c, before this decision); `missing-field`, `extra-field-after-valid-line`, `run-rerun-after-timeout` and `run-timeout-bounds-gates-only` were added. Built 2026-11-21.
-- Issue #55 minors 5 to 8 are fixed in one batch; issue #55 minor 9 (a late preflight failure reruns every step) stays as designed. Not built yet.
+- Issue #55 minors 5 to 8 are fixed in one batch; issue #55 minor 9 (a late preflight failure reruns every step) stays as designed. Built 2026-11-21.
 - The release preflight drops its own `vet-tags` step: `verify` runs it through `vet-cross`, and the preflight runs `verify` first (overrules controller ruling 2 below). Not built yet.
 
 ## Plan rulings of the 2026-11-21 follow-ups (ratified by Eric 2026-11-21)
@@ -67,6 +67,9 @@ From `docs/superpowers/plans/2026-11-21-decision-followups.md`:
 1. The no-base refusal gives its two commands as steps of one way through (run the checks against a named base, then `git push --no-verify`), not as alternatives: the hook refuses before it reads a pass record, so `make pre-push-checks` alone does not open it. Eric's comment on issue #51 says "or".
 2. The second no-base refusal (a remote sha that is not present locally) carries the same lines.
 3. The four added selftest cases of issue #51 item 4 are this plan's choice; they pass before and after the change and were shown to fail under a mutation.
+4. Minor 5: the already-running check compares `norm` of each absolute line of `vmrun list` with `norm` of the configured path. `norm` lowercases, so two paths that differ only in case count as one VM; the error is on the refusing side.
+5. Minor 6: the paragraph also covers `ca csr` and the server's read of `intermediate.key`, which have the same two needs, and quotes macOS output only.
+6. Minor 7: the stale clauses were deleted, not replaced, and the same wording in `internal/bus/signingkeys.go` was fixed with them.
 
 ## Controller rulings of the local CI plan (ratified by Eric 2026-11-20)
 

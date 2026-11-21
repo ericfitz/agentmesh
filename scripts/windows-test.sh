@@ -193,7 +193,9 @@ MUTEX=$MUTEX_PATH
 
 vm 60 "$WORK/list.out" none list || die 2 "vmrun list failed: $(head -c 300 "$WORK/list.out" | tr '\n' ' ')"
 RUNNING=0
-grep -qxF "$VMX" "$WORK/list.out" && RUNNING=1
+while IFS= read -r listed || [ -n "$listed" ]; do
+  case "$listed" in /*) [ "$(norm "$listed")" != "$vmx_norm" ] || RUNNING=1 ;; esac
+done <"$WORK/list.out"
 
 STALE=0
 if [ -e "$LOCKFILE" ]; then

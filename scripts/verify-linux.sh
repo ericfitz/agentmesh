@@ -19,7 +19,8 @@
 #
 # State (Definition of Done D): a second run clears the commit's logs and recorded
 # pass first and reruns (the record is for the hook, not for this script). Runs
-# overlap safely (same commit: the second is refused, exit 2, naming the first's PID; a dead holder's lock is cleared): names carry the PID, and the Go module and build caches are the
+# overlap safely (same commit: the second is refused, exit 2, naming the first's PID; a dead
+# holder's lock is cleared): names carry the PID, and the Go module and build caches are the
 # named volumes agentmesh-verify-linux-gomod and -gocache (kept between runs; Go's
 # caches tolerate concurrent use). A killed run (SIGKILL) leaves its two containers
 # and network; they are named agentmesh-verify-linux-*-<pid> and are removed by hand.

@@ -16,8 +16,7 @@ const (
 // SigningKey is one leaf certificate that signs bearers: public facts only,
 // never a private key. Thumbprint is the certificate thumbprint (the kid),
 // Serial its serial number in hex and IssuerThumbprint the thumbprint of the
-// intermediate that issued it; the last two are empty while the old key set
-// answers (until Task 23). State is one of the four constants above.
+// intermediate that issued it. State is one of the four constants above.
 // NotBefore and NotAfter are Unix milliseconds.
 type SigningKey struct {
 	Thumbprint, Serial, IssuerThumbprint, State string
@@ -25,7 +24,7 @@ type SigningKey struct {
 }
 
 // SigningKeyList is the unexpired leaves, the current one first, and the
-// trust number (0 until the trust material is wired).
+// trust number (0 until the trust material first changes: the schema seeds the row with 0).
 type SigningKeyList struct {
 	Keys        []SigningKey
 	TrustNumber int64
