@@ -68,7 +68,7 @@ func Find(dir string) (*File, error) {
 
 func load(dir string) (*File, error) {
 	p := pathIn(dir)
-	body, err := os.ReadFile(p)
+	body, err := atomicfile.Read(p)
 	if err != nil {
 		return nil, err
 	}

@@ -132,7 +132,7 @@ func (s Store) path(name string) string { return filepath.Join(s.Dir, name) }
 
 // readFile returns a file's bytes, or nil when it does not exist.
 func (s Store) readFile(name string) ([]byte, error) {
-	b, err := os.ReadFile(s.path(name))
+	b, err := atomicfile.Read(s.path(name))
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, nil
 	}

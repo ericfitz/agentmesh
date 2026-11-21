@@ -107,7 +107,9 @@ func writeLocked(dataDir string, f File) error {
 	}
 	// atomicfile.Write retries a Windows rename for 150 ms in all, which stays
 	// inside the hooks' 500 ms budget: Read takes no lock, so a concurrent
-	// reader can make the rename fail for a moment.
+	// reader can make the rename fail for a moment. `Read` retries its open the
+	// same way through `atomicfile.Read`; the hooks' 500 ms timer (`runHook`)
+	// bounds both.
 	return atomicfile.Write(path(dataDir, f.Session), append(data, '\n'), 0o600)
 }
 
@@ -163,7 +165,7 @@ func Read(dataDir, session string) (File, error) {
 		return File{}, err
 	}
 	p := path(dataDir, session)
-	b, err := os.ReadFile(p)
+	b, err := atomicfile.Read(p)
 	if err != nil {
 		return File{}, err
 	}

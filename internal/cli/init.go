@@ -11,6 +11,7 @@ import (
 	"runtime"
 	"strings"
 
+	"github.com/ericfitz/agentmesh/internal/atomicfile"
 	"github.com/ericfitz/agentmesh/internal/credential"
 	"github.com/ericfitz/agentmesh/internal/profile"
 	"github.com/ericfitz/agentmesh/internal/repoconfig"
@@ -235,7 +236,7 @@ func (in *initer) addProfile(cfg profile.Config, p profile.Profile) error {
 		in.say("would add profile %s (mode %s, identity %s) to %s", p.Name, p.Mode, p.Identity, cfg.Path)
 		return nil
 	}
-	if old, err := os.ReadFile(cfg.Path); err == nil {
+	if old, err := atomicfile.Read(cfg.Path); err == nil {
 		if err := os.WriteFile(cfg.Path+".bak", old, 0o600); err != nil {
 			return err
 		}

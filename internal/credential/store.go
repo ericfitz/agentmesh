@@ -12,6 +12,7 @@ import (
 	"runtime"
 	"sort"
 
+	"github.com/ericfitz/agentmesh/internal/atomicfile"
 	"github.com/ericfitz/agentmesh/internal/auth/keys"
 	"github.com/ericfitz/agentmesh/internal/fileacl"
 	"github.com/ericfitz/agentmesh/internal/store"
@@ -121,7 +122,7 @@ func LoadFile(path string) (crypto.Signer, keys.Algorithm, error) {
 // not a regular file; the errors are the same on every OS. A permission error
 // says what to fix.
 func openRegular(path string) (*os.File, os.FileInfo, error) {
-	f, err := os.Open(path)
+	f, err := atomicfile.Open(path)
 	if err != nil {
 		if errors.Is(err, fs.ErrPermission) {
 			return nil, nil, fmt.Errorf("credential: open %s: %w (the key file must be readable by the user running this program: fix its permissions, or its ACL on Windows)", path, err)

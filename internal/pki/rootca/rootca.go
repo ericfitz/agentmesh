@@ -17,6 +17,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/ericfitz/agentmesh/internal/atomicfile"
 	"github.com/ericfitz/agentmesh/internal/pki"
 )
 
@@ -91,7 +92,7 @@ func Init(dir, name string, days int, now time.Time, restrict func(path string) 
 
 // Root reads dir's root certificate.
 func Root(dir string) (*x509.Certificate, error) {
-	b, err := os.ReadFile(filepath.Join(dir, "root.pem"))
+	b, err := atomicfile.Read(filepath.Join(dir, "root.pem"))
 	if err != nil {
 		return nil, fmt.Errorf("rootca: %w", err)
 	}
@@ -339,7 +340,7 @@ func Revoke(dir string, cert *x509.Certificate, now time.Time, check func(path s
 // currentCRL returns root.crl's DER when it matches the state: the state's
 // number and exactly the revoked serials.
 func currentCRL(path string, st *state) ([]byte, bool) {
-	b, err := os.ReadFile(path)
+	b, err := atomicfile.Read(path)
 	if err != nil {
 		return nil, false
 	}

@@ -246,7 +246,7 @@ type configFile struct {
 // Every profile is validated and has its Name set.
 func Load(path string) (Config, error) {
 	c := Config{Path: path, Profiles: map[string]Profile{}}
-	body, err := os.ReadFile(path)
+	body, err := atomicfile.Read(path)
 	switch {
 	case errors.Is(err, os.ErrNotExist):
 		return c, nil

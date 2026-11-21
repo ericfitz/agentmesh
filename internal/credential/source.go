@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/ericfitz/agentmesh/internal/atomicfile"
 	"github.com/ericfitz/agentmesh/internal/auth/assertion"
 	"github.com/ericfitz/agentmesh/internal/auth/keys"
 	"github.com/ericfitz/agentmesh/internal/bus/remote"
@@ -49,7 +50,7 @@ func (c Cache) Load(identity string) (Entry, bool, error) {
 	if err := checkName(identity); err != nil {
 		return Entry{}, false, err
 	}
-	b, err := os.ReadFile(c.path(identity))
+	b, err := atomicfile.Read(c.path(identity))
 	if errors.Is(err, os.ErrNotExist) {
 		return Entry{}, false, nil
 	}

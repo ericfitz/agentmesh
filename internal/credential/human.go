@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/ericfitz/agentmesh/internal/atomicfile"
 	"github.com/ericfitz/agentmesh/internal/auth/keys"
 	"github.com/ericfitz/agentmesh/internal/bus/remote"
 	"github.com/ericfitz/agentmesh/internal/fileacl"
@@ -48,7 +49,7 @@ func (c HumanCache) Load() (HumanSession, bool, error) {
 	if c.Dir == "" {
 		return HumanSession{}, false, nil
 	}
-	b, err := os.ReadFile(c.path())
+	b, err := atomicfile.Read(c.path())
 	if errors.Is(err, os.ErrNotExist) {
 		return HumanSession{}, false, nil
 	}

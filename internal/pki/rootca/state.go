@@ -3,7 +3,6 @@ package rootca
 import (
 	"encoding/json"
 	"fmt"
-	"os"
 	"path/filepath"
 	"time"
 
@@ -32,7 +31,7 @@ type issued struct {
 }
 
 func loadState(dir string) (*state, error) {
-	b, err := os.ReadFile(filepath.Join(dir, "state.json"))
+	b, err := atomicfile.Read(filepath.Join(dir, "state.json"))
 	if err != nil {
 		return nil, fmt.Errorf("rootca: read state.json: %w", err)
 	}
