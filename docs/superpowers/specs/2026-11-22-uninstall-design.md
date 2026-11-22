@@ -16,6 +16,8 @@ Anti-goals: deleting credentials or the database without `-purge`; touching anyt
 
 1. `init -global` becomes `agentmesh install`; its inverse is `agentmesh uninstall`. By default `uninstall` removes everything `install` wrote to the harnesses; `-purge` also deletes the config directory and the data directory. The binary is never deleted; `uninstall` prints its path for the user to delete (a running `.exe` cannot delete itself on Windows).
 2. The per-repository `init` is renamed `agentmesh config` ("init" is too generic); its inverse is `agentmesh config -remove`. `uninstall` never touches a repository.
+3. `-purge` refuses a config or data directory that holds a top-level entry agentmesh does not write, naming the entries, and deletes nothing when either directory is refused (a directory that is empty or missing is fine).
+4. `config -remove` removes the selected profile from `config.json` only when its name is the repository's default profile name (the repository directory's base name, what `config` uses without `-profile`); otherwise it deletes `.local/agentmesh.json`, leaves the profile and says it was kept and why.
 
 ## Approaches
 
@@ -40,16 +42,16 @@ Exactly what `init -global` does today (MCP entries through the harness CLIs, ho
 Per harness (detected the way `install` detects it: its home directory exists, or forced by `-harness`):
 
 - MCP entry: the harness CLI's remove command (`claude mcp remove -s user agentmesh`, `codex mcp remove agentmesh`, `grok mcp remove --scope user agentmesh`); Codex's `tool_timeout_sec` goes with the table. Without the CLI on PATH it prints the entry to remove by hand, as `install` prints the entry to add.
-- Hooks: from `~/.claude/settings.json`, `~/.codex/hooks.json` and `~/.grok/hooks/agentmesh.json`, remove each inner hook whose command is one of the four agentmesh hook commands (the `hasHookCommand` match); drop an entry left with no hooks, an event left with no entries, and `hooks` if empty. Everything else in the file is kept. The file is written once, with a `.bak`; `~/.grok/hooks/agentmesh.json` is deleted when nothing else is left in it. A file of a shape `install` would refuse is refused the same way.
-- Files: delete the `using-agentmesh` skill directory (`~/.claude/skills`, `~/.agents/skills`, `~/.grok/skills`), `~/.codex/prompts/agentmesh.md`, `~/.grok/commands/agentmesh.md` and `~/.grok/rules/agentmesh.md`, whatever their content (they are agentmesh's files).
+- Hooks: from `~/.claude/settings.json`, `~/.codex/hooks.json` and `~/.grok/hooks/agentmesh.json`, remove each inner hook whose command is one of the agentmesh hook commands install adds under that event (the `hasHookCommand` match; only those events are examined, so an unrelated event of any shape is left alone); drop an entry left with no hooks, an event left with no entries, and `hooks` if empty. Everything else in the file is kept. The file is written once, with a `.bak`; `~/.grok/hooks/agentmesh.json` is deleted when nothing else is left in it. A file of a shape `install` would refuse is refused the same way.
+- Files: delete the `using-agentmesh` skill directory (`~/.claude/skills`, `~/.agents/skills`, `~/.grok/skills`), `~/.codex/prompts/agentmesh.md`, `~/.grok/commands/agentmesh.md` and `~/.grok/rules/agentmesh.md`, whatever their content (they are agentmesh's files), and the `.bak` copies `install` left of the last four (and of the Grok hooks file once it is gone).
 
-`-purge` then deletes the config directory and the data directory, resolved by `profile.ConfigDir` and `profile.DataDir` (`AGENTMESH_CONFIG_DIR`/`AGENTMESH_DATA_DIR`, XDG, defaults), and warns that server identities stay registered.
+`-purge` then deletes the config directory and the data directory, resolved by `profile.ConfigDir` and `profile.DataDir` (`AGENTMESH_CONFIG_DIR`/`AGENTMESH_DATA_DIR`, XDG, defaults), and warns that server identities stay registered. Before anything is deleted it checks both directories and refuses (exit 1, nothing deleted) a directory that is a filesystem root or the same directory (`os.SameFile`) as a home directory (`HOME` or `USERPROFILE`) or any ancestor of one, or that holds a top-level entry agentmesh does not write (Decision 3; the allowed names are in `internal/cli/uninstall.go`, each with its writer). A symlinked directory is emptied through its target and the link then removed. It prints a request to quit harness sessions first (a running `agentmesh mcp` or hook can recreate the data directory; on Windows open files block the deletion).
 
-Last, it prints the binary's path to delete (on Windows, also the directory to take off the user PATH) and "restart the harness".
+Last, it prints the binary's path to delete (on Windows, also the directory to take off the user PATH, when the binary is in `install.ps1`'s directory) and "restart the harness".
 
 ### `agentmesh config [-dry-run] [-profile P] [-identity I]` and `config -remove [-dry-run]`
 
-`config` is today's `init` in a repository, renamed, with its texts updated; outside a git repository it is exit 2 (today `init` without `-global` outside a repository: unchanged behavior, new name). `-remove` deletes `<root>/.local/agentmesh.json` and removes the profile it selects from `config.json` (with a `.bak`); `-remove` takes no `-profile` or `-identity` (exit 2). The `.gitignore` line stays (harmless, and the file may be shared). The profile's credential and token files stay; `uninstall -purge` removes them.
+`config` is today's `init` in a repository, renamed, with its texts updated; outside a git repository it is exit 2 (today `init` without `-global` outside a repository: unchanged behavior, new name). `-remove` deletes `<root>/.local/agentmesh.json` and removes the profile it selects from `config.json` (with a `.bak`) when that profile is named like the repository (Decision 4; any other profile is kept and the output says so); `-remove` takes no `-profile` or `-identity` (exit 2). The `.gitignore` line stays (harmless, and the file may be shared). The profile's credential and token files stay; `uninstall -purge` removes them.
 
 ## Calls made in the design (not Eric's)
 

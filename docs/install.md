@@ -181,13 +181,15 @@ Run each command with `-dry-run` first to see what it would do.
 
 ```sh
 agentmesh uninstall -dry-run
-agentmesh uninstall            # in every harness: the MCP server entry (through the harness's own CLI), the agentmesh hooks, the skill, the Codex prompt, the Grok command and rule files
-agentmesh config -remove       # inside each repository: removes its profile and .local/agentmesh.json; the .gitignore line stays
+agentmesh uninstall            # in every harness found (or forced with -harness): the MCP server entry (through the harness's own CLI), the agentmesh hooks, the skill, the Codex prompt, the Grok command and rule files
+agentmesh config -remove       # inside each repository, before you delete the binary: removes .local/agentmesh.json and the profile named like the repository (a profile chosen with -profile is kept); the .gitignore line stays
 ```
 
-`agentmesh uninstall -purge` also deletes the configuration and data directories (see "Where agentmesh keeps things"): the credentials, the pinned roots, the bearer caches and the local database. It refuses a directory that is your home directory, a filesystem root or contains your home directory. Identities registered on a server stay registered; an administrator removes them.
+`agentmesh uninstall -purge` also deletes the configuration and data directories (see "Where agentmesh keeps things"): the credentials, the pinned roots, the bearer caches, the sessions, the logs and the local database. Quit your harness sessions first: a running `agentmesh mcp`, `agentmesh wait` or hook can recreate the data directory, and on Windows open files block the deletion (a rerun after the sessions close finishes it). It refuses, and deletes nothing, when a directory is your home directory, a filesystem root or contains your home directory (however it is spelled or linked), or holds a top-level entry agentmesh does not write; it names the entries. A symlinked directory is emptied through the link and the link is removed. A profile whose `sqlite` setting names a path outside the data directory keeps that database: delete it yourself. Identities registered on a server stay registered; an administrator removes them.
 
-`uninstall` then prints the path of the binary to delete; delete it yourself (with a package manager, `brew uninstall agentmesh`, `winget uninstall`, or `rm`). On Windows it also names the directory to remove from your user `PATH`.
+`uninstall` then prints the path of the binary to delete; delete it yourself (with a package manager: `brew uninstall agentmesh`, `scoop uninstall agentmesh` or `winget uninstall ericfitz.agentmesh`; otherwise `rm`). On Windows it also names the directory to remove from your user `PATH` when the binary is in the `install.ps1` location (`AGENTMESH_INSTALL_DIR`, else `%LocalAppData%\Programs\agentmesh`).
+
+`agentmesh-mcponly` has no uninstall: delete its binary and its MCP entry by hand.
 
 ## Or, build from source
 
