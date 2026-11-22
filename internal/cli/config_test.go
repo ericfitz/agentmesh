@@ -339,11 +339,119 @@ func TestConfigRemoveDryRun(t *testing.T) {
 
 func TestConfigRemoveRefusesProfileFlags(t *testing.T) {
 	e := newTestEnv(t)
+	repo := removeRepo(t, e, "lab-repo")
+	cfgPath := filepath.Join(e.ConfigDir, "config.json")
+	_ = os.Remove(cfgPath + ".bak") // config's own backup
+	before, _ := os.ReadFile(cfgPath)
+	t.Chdir(repo)
 	for _, args := range [][]string{{"-remove", "-profile", "x"}, {"-remove", "-identity", "y"}} {
 		var out, eb bytes.Buffer
-		if code := RunConfig(t.Context(), args, e.Environ, nil, &out, &eb); code != 2 {
+		code := RunConfig(t.Context(), args, e.Environ, nil, &out, &eb)
+		if code != 2 || !strings.Contains(eb.String(), "-remove acts on the profile the repository selects; it takes neither -profile nor -identity") {
 			t.Fatalf("%v: exit %d, stderr %q", args, code, eb.String())
 		}
+		if out.Len() != 0 {
+			t.Errorf("%v: output on stdout: %q", args, out.String())
+		}
+		if _, err := os.Stat(filepath.Join(repo, ".local", "agentmesh.json")); err != nil {
+			t.Errorf("%v: repository file removed: %v", args, err)
+		}
+		if after, _ := os.ReadFile(cfgPath); !bytes.Equal(before, after) {
+			t.Errorf("%v: config.json changed", args)
+		}
+		if _, err := os.Stat(cfgPath + ".bak"); !os.IsNotExist(err) {
+			t.Errorf("%v: a backup was written: %v", args, err)
+		}
+	}
+}
+
+// A profile chosen with -profile may be shared by several repositories; -remove
+// deletes only the profile named like this repository (what config creates
+// without -profile) and otherwise keeps it (Eric, 2026-11-22).
+func TestConfigRemoveKeepsProfileOfAnotherName(t *testing.T) {
+	e := newTestEnv(t)
+	repo := filepath.Join(t.TempDir(), "lab-repo")
+	mkRepo(t, repo)
+	var out bytes.Buffer
+	if err := Config(ConfigOptions{Profile: "shared", Home: e.Home, Cwd: repo, Environ: e.Environ}, &out); err != nil {
+		t.Fatalf("Config: %v\n%s", err, out.String())
+	}
+	cfgPath := filepath.Join(e.ConfigDir, "config.json")
+	before, _ := os.ReadFile(cfgPath)
+	_ = os.Remove(cfgPath + ".bak")
+	out.Reset()
+	if err := Config(ConfigOptions{Remove: true, Home: e.Home, Cwd: repo, Environ: e.Environ}, &out); err != nil {
+		t.Fatalf("Config -remove: %v\n%s", err, out.String())
+	}
+	if _, err := os.Stat(filepath.Join(repo, ".local", "agentmesh.json")); !os.IsNotExist(err) {
+		t.Errorf("repo file still present: %v", err)
+	}
+	if after, _ := os.ReadFile(cfgPath); !bytes.Equal(before, after) {
+		t.Errorf("config.json changed:\n%s", after)
+	}
+	if _, err := os.Stat(cfgPath + ".bak"); !os.IsNotExist(err) {
+		t.Errorf("a backup was written: %v", err)
+	}
+	cfg, err := profile.Load(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := cfg.Profiles["shared"]; !ok {
+		t.Error("profile shared was removed")
+	}
+	if want := "profile shared is kept in " + cfgPath + ": it is not named like this repository (lab-repo)"; !strings.Contains(out.String(), want) {
+		t.Errorf("output must say %q:\n%s", want, out.String())
+	}
+}
+
+func TestConfigRemoveKeepsProfileOfAnotherNameDryRun(t *testing.T) {
+	e := newTestEnv(t)
+	repo := filepath.Join(t.TempDir(), "lab-repo")
+	mkRepo(t, repo)
+	var out bytes.Buffer
+	if err := Config(ConfigOptions{Profile: "shared", Home: e.Home, Cwd: repo, Environ: e.Environ}, &out); err != nil {
+		t.Fatal(err)
+	}
+	out.Reset()
+	if err := Config(ConfigOptions{Remove: true, DryRun: true, Home: e.Home, Cwd: repo, Environ: e.Environ}, &out); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(out.String(), "would remove profile") || !strings.Contains(out.String(), "is kept in") {
+		t.Errorf("output:\n%s", out.String())
+	}
+}
+
+// config -remove after a failed or partial earlier run: the repository file
+// names a profile config.json no longer has.
+func TestConfigRemoveUndefinedProfile(t *testing.T) {
+	e := newTestEnv(t)
+	repo := removeRepo(t, e, "lab-repo")
+	cfgPath := filepath.Join(e.ConfigDir, "config.json")
+	cfg, err := profile.Load(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	delete(cfg.Profiles, "lab-repo")
+	if err := cfg.Save(); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.Remove(cfgPath + ".bak")
+	before, _ := os.ReadFile(cfgPath)
+	var out bytes.Buffer
+	if err := Config(ConfigOptions{Remove: true, Home: e.Home, Cwd: repo, Environ: e.Environ}, &out); err != nil {
+		t.Fatalf("%v\n%s", err, out.String())
+	}
+	if want := "profile lab-repo is not defined in " + cfgPath + "; nothing to remove there"; !strings.Contains(out.String(), want) {
+		t.Errorf("output must say %q:\n%s", want, out.String())
+	}
+	if after, _ := os.ReadFile(cfgPath); !bytes.Equal(before, after) {
+		t.Error("config.json changed")
+	}
+	if _, err := os.Stat(cfgPath + ".bak"); !os.IsNotExist(err) {
+		t.Errorf("a backup was written: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(repo, ".local", "agentmesh.json")); !os.IsNotExist(err) {
+		t.Errorf("repo file still present: %v", err)
 	}
 }
 

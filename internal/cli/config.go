@@ -68,7 +68,7 @@ func RunConfig(ctx context.Context, args []string, environ []string, stdin io.Re
 	fs := newFlagSet("config", stderr)
 	var o ConfigOptions
 	fs.BoolVar(&o.DryRun, "dry-run", false, "print the actions and write nothing")
-	fs.BoolVar(&o.Remove, "remove", false, "undo config: remove the repository's profile and .local/agentmesh.json")
+	fs.BoolVar(&o.Remove, "remove", false, "undo config: remove .local/agentmesh.json and the repository's own profile (the one named like the repository; another profile is kept)")
 	fs.StringVar(&o.Profile, "profile", "", "profile for this repository (default: the repository name)")
 	fs.StringVar(&o.Identity, "identity", "", "identity of the repository's new profile (default: the repository name, <user>-home for the home directory)")
 	if err := fs.Parse(args); err != nil {
@@ -168,8 +168,11 @@ func (in *installer) repo(root string) error {
 }
 
 // unconfigure undoes repo: it removes the selected profile from config.json
-// (after a config.json.bak copy; never `default`, never an undefined name) and
-// deletes <root>/.local/agentmesh.json. The .gitignore line and the profile's
+// (after a config.json.bak copy) when its name is the repository's default
+// profile name (the repository directory's base name, what config creates
+// without -profile; Eric, 2026-11-22), never `default`, never an undefined
+// name, never a profile of another name (kept, with a note); and it deletes
+// <root>/.local/agentmesh.json. The .gitignore line and the profile's
 // credentials stay. A second run finds no file and changes nothing.
 func (in *installer) unconfigure(root string) error {
 	existing, err := repoconfig.Find(root)
@@ -190,11 +193,16 @@ func (in *installer) unconfigure(root string) error {
 		return err
 	}
 	_, defined := cfg.Profiles[name]
+	base := filepath.Base(root)
 	switch {
 	case name == "default":
 		in.say("  profile default is kept in %s", cfg.Path)
 	case !defined:
 		in.say("  profile %s is not defined in %s; nothing to remove there", name, cfg.Path)
+	case name != base:
+		// config creates only the profile named like the repository; any other
+		// was chosen with -profile and may be shared with other repositories.
+		in.say("  profile %s is kept in %s: it is not named like this repository (%s), so config did not create it and other repositories may use it", name, cfg.Path, base)
 	case in.DryRun:
 		in.say("  other repositories that select profile %s will no longer resolve it (restore from %s.bak)", name, cfg.Path)
 		in.say("would remove profile %s from %s (backup at %s.bak)", name, cfg.Path, cfg.Path)
