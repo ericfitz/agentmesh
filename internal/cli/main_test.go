@@ -3,12 +3,20 @@ package cli
 import (
 	"fmt"
 	"os"
+	"path/filepath"
+	"runtime"
 	"testing"
 )
 
 // TestMain runs the tests from an empty directory: the commands find the
 // nearest .local/agentmesh.json from the working directory, so a checkout
 // where `agentmesh config` has run would otherwise select its profile.
+//
+// It also guards the real harness CLIs: fake claude, codex and grok scripts
+// come first on PATH and record any call in a marker file; a run that reached
+// one through a real seam (exec.LookPath and exec.Command) fails after the
+// tests finish. Tests inject their own LookPath and Run; none may rely on the
+// defaults. The guard is for Unix (the fakes are shell scripts).
 func TestMain(m *testing.M) { os.Exit(runInEmptyDir(m)) }
 
 func runInEmptyDir(m *testing.M) int {
@@ -21,5 +29,37 @@ func runInEmptyDir(m *testing.M) int {
 		return 1
 	}
 	defer func() { _ = os.RemoveAll(dir) }()
-	return m.Run()
+	marker, err := installCLIGuard(dir)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "TestMain:", err)
+		return 1
+	}
+	code := m.Run()
+	if marker != "" {
+		if calls, err := os.ReadFile(marker); err == nil {
+			fmt.Fprintf(os.Stderr, "FAIL: a test reached a real harness CLI through the default seams:\n%s", calls)
+			return 1
+		}
+	}
+	return code
+}
+
+// installCLIGuard puts fake harness CLIs first on PATH and returns the marker
+// file they append to ("" where the guard does not apply).
+func installCLIGuard(dir string) (string, error) {
+	if runtime.GOOS == "windows" {
+		return "", nil
+	}
+	bin := filepath.Join(dir, "guard-bin")
+	if err := os.MkdirAll(bin, 0o755); err != nil {
+		return "", err
+	}
+	marker := filepath.Join(dir, "cli-guard-marker")
+	for _, name := range []string{"claude", "codex", "grok"} {
+		script := "#!/bin/sh\necho \"" + name + " $*\" >> '" + marker + "'\nexit 1\n"
+		if err := os.WriteFile(filepath.Join(bin, name), []byte(script), 0o755); err != nil {
+			return "", err
+		}
+	}
+	return marker, os.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 }

@@ -251,14 +251,27 @@ func TestUninstallNoCLIPrintsSnippet(t *testing.T) {
 func TestUninstallRefusesMalformedHooks(t *testing.T) {
 	f := newUninstFixture(t)
 	f.put(t, ".claude/settings.json", `{"hooks": []}`)
-	env := append([]string{}, f.e.Environ...)
-	var out, errb bytes.Buffer
-	code := RunUninstall(t.Context(), []string{"-harness", "claude"}, env, nil, &out, &errb)
-	if code != 1 || !strings.Contains(errb.String(), "settings.json") || !strings.Contains(errb.String(), "not an object") {
-		t.Fatalf("exit %d, stderr %q", code, errb.String())
+	o := f.opts()
+	o.Harness = "claude"
+	var out bytes.Buffer
+	err := Uninstall(UninstallOptions{InstallOptions: o}, &out)
+	if err == nil || !strings.Contains(err.Error(), "settings.json") || !strings.Contains(err.Error(), "not an object") {
+		t.Fatalf("err = %v\n%s", err, out.String())
 	}
 	if b, _ := os.ReadFile(f.path(".claude/settings.json")); string(b) != `{"hooks": []}` {
 		t.Errorf("file was changed: %q", b)
+	}
+}
+
+// RunUninstall maps an Uninstall error to exit 1. The refusal used fails
+// before any harness CLI runs (the real seams are never reached).
+func TestRunUninstallMapsRefusalToExit1(t *testing.T) {
+	f := newUninstFixture(t)
+	env := append(append([]string{}, f.e.Environ...), "AGENTMESH_CONFIG_DIR="+f.e.Home)
+	var out, errb bytes.Buffer
+	code := RunUninstall(t.Context(), []string{"-purge"}, env, nil, &out, &errb)
+	if code != 1 || !strings.Contains(errb.String(), "refusing -purge") {
+		t.Fatalf("exit %d, stderr %q", code, errb.String())
 	}
 }
 
