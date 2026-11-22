@@ -43,11 +43,16 @@ func Uninstall(o UninstallOptions, out io.Writer) error {
 		if err != nil {
 			return err
 		}
-		purge = []string{cfg, data}
-		for _, d := range purge {
-			if err := purgeTarget(d, in.Home); err != nil {
+		// Absolute first, so what is checked is what is removed.
+		for _, d := range []string{cfg, data} {
+			abs, err := filepath.Abs(d)
+			if err != nil {
 				return err
 			}
+			if err := purgeTarget(abs, in.Home); err != nil {
+				return fmt.Errorf("%w (setting value %q)", err, d)
+			}
+			purge = append(purge, abs)
 		}
 	}
 	claudeDir := filepath.Join(in.Home, ".claude")
@@ -123,7 +128,12 @@ func RunUninstall(ctx context.Context, args []string, environ []string, stdin io
 // directory with it: the home directory itself, a filesystem root, or an
 // ancestor of home (cleaned, and symlink-resolved where the path exists).
 func purgeTarget(dir, home string) error {
-	d, h := resolveExisting(dir), resolveExisting(home)
+	absDir, errD := filepath.Abs(dir)
+	absHome, errH := filepath.Abs(home)
+	if errD != nil || errH != nil {
+		return fmt.Errorf("refusing -purge: cannot make %s or %s absolute", dir, home)
+	}
+	d, h := resolveExisting(absDir), resolveExisting(absHome)
 	rel, err := filepath.Rel(d, h)
 	isAncestor := err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 	if d == h || filepath.Dir(d) == d || isAncestor {

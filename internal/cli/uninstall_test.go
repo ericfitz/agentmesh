@@ -400,3 +400,37 @@ func TestRunUninstallFlags(t *testing.T) {
 		}
 	}
 }
+
+func TestUninstallPurgeRefusesRelativeDirs(t *testing.T) {
+	for _, tc := range []struct{ name, cwd, value string }{
+		{"dot at home", "", "."},
+		{"dotdot from a subdirectory", "sub", ".."},
+		{"dotdot dotdot", "sub/deeper", "../.."},
+		{"dotdot above home", "", ".."},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newUninstFixture(t)
+			cwd := filepath.Join(f.e.Home, filepath.FromSlash(tc.cwd))
+			if err := os.MkdirAll(cwd, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			marker := filepath.Join(f.e.DataDir, "marker")
+			if err := os.WriteFile(marker, []byte("x"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			t.Chdir(cwd)
+			o := f.opts()
+			o.Environ = append(append([]string{}, f.e.Environ...), "AGENTMESH_CONFIG_DIR="+tc.value)
+			var out bytes.Buffer
+			err := Uninstall(UninstallOptions{InstallOptions: o, Purge: true}, &out)
+			if err == nil || !strings.Contains(err.Error(), "refusing -purge") {
+				t.Fatalf("err = %v, want a refusal", err)
+			}
+			for _, p := range []string{marker, f.path(".claude")} {
+				if _, err := os.Stat(p); err != nil {
+					t.Errorf("%s was deleted: %v", p, err)
+				}
+			}
+		})
+	}
+}
