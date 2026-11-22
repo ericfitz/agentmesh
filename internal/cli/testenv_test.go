@@ -10,6 +10,7 @@ package cli
 import (
 	"context"
 	"os"
+	"path/filepath"
 	"sync"
 	"testing"
 	"time"
@@ -43,14 +44,14 @@ type testEnv struct {
 func newTestEnv(t *testing.T) *testEnv {
 	t.Helper()
 	root := t.TempDir()
-	e := &testEnv{Home: root + "/home", ConfigDir: root + "/config", DataDir: root + "/data"}
+	e := &testEnv{Home: filepath.Join(root, "home"), ConfigDir: filepath.Join(root, "config"), DataDir: filepath.Join(root, "data")}
 	for _, d := range []string{e.Home, e.ConfigDir, e.DataDir} {
 		if err := os.MkdirAll(d, 0o700); err != nil {
 			t.Fatal(err)
 		}
 	}
 	e.Environ = []string{"HOME=" + e.Home, "AGENTMESH_CONFIG_DIR=" + e.ConfigDir, "AGENTMESH_DATA_DIR=" + e.DataDir, "PATH=" + os.Getenv("PATH")}
-	e.Config = profile.Config{Path: e.ConfigDir + "/config.json", Profiles: map[string]profile.Profile{
+	e.Config = profile.Config{Path: filepath.Join(e.ConfigDir, "config.json"), Profiles: map[string]profile.Profile{
 		"default": {Name: "default", Mode: profile.ModeLocal, Identity: "pat"},
 	}}
 	if err := e.Config.Save(); err != nil {

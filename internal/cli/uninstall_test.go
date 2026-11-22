@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -459,6 +460,9 @@ func TestUninstallPurgeRefusesRelativeDirs(t *testing.T) {
 // home; a relative one still resolves against the working directory, and what
 // is there is checked like any other.
 func TestUninstallPurgeXDGRelativeHoldsStranger(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("profile.ConfigDir does not consult XDG_CONFIG_HOME on Windows (it would fall back to the real %AppData%)")
+	}
 	f := newUninstFixture(t)
 	stranger := f.path("agentmesh/notes.txt")
 	if err := os.MkdirAll(filepath.Dir(stranger), 0o755); err != nil {
