@@ -65,7 +65,7 @@ func TestHelpGolden(t *testing.T) {
 // TestHelpWords: the MCP-only binary never tells the reader to use a command or
 // path that exists only in the full agentmesh binary.
 func TestHelpWords(t *testing.T) {
-	banned := []string{"agentmesh wait", "agentmesh watch", "run_in_background", "agentmesh init", "agentmesh mcp", "agentmesh park", "stop-hook", "dm/", "-filter", "@<", "memory/", "tasks/", "general/"}
+	banned := []string{"agentmesh wait", "agentmesh watch", "run_in_background", "agentmesh install", "agentmesh uninstall", "agentmesh config", "agentmesh mcp", "agentmesh park", "stop-hook", "dm/", "-filter", "@<", "memory/", "tasks/", "general/"}
 	for name, topic := range helpNames() {
 		text, _ := Help(topic)
 		for _, w := range banned {

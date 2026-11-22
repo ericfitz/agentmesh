@@ -6,9 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strings"
 
 	"github.com/ericfitz/agentmesh/internal/atomicfile"
@@ -17,30 +15,20 @@ import (
 	"github.com/ericfitz/agentmesh/internal/repoconfig"
 )
 
-// InitOptions configures Init. Zero values mean "detect".
-type InitOptions struct {
-	Global  bool   // force the machine-level bootstrap even inside a repo
-	Harness string // "", "claude", "codex", or "grok": force one harness
-	DryRun  bool   // print actions, write nothing
-	// Profile and Identity are the repository step's -profile and -identity.
+// ConfigOptions configures Config. Zero values mean "detect".
+type ConfigOptions struct {
+	// Profile and Identity are -profile and -identity.
 	Profile, Identity string
+	Remove, DryRun    bool
 	Home              string   // home directory; "": os.UserHomeDir
 	Cwd               string   // working directory; "": os.Getwd
 	Environ           []string // nil: os.Environ
-	// LookPath and Run are the harness CLI seams (exec.LookPath / exec.Command).
-	LookPath func(string) (string, error)
-	Run      func(name string, args ...string) error
-	// OS and Executable are the PATH check's seams (runtime.GOOS /
-	// os.Executable).
-	OS         string
-	Executable func() (string, error)
 }
 
-// Init bootstraps Agentmesh for the harnesses on this machine (global) or for
-// the repository containing Cwd. Inside a git repository the repository step
-// runs unless Global is set; outside one the global step runs (Milestone 6
-// choice 13; ported from v1 internal/cli/init.go).
-func Init(o InitOptions, out io.Writer) error {
+// Config configures the repository containing Cwd: it selects or creates the
+// repository's profile, writes .local/agentmesh.json and git-ignores .local/.
+// It guards harness configuration only, so it has no Windows PATH check.
+func Config(o ConfigOptions, out io.Writer) error {
 	if o.Home == "" {
 		h, err := os.UserHomeDir()
 		if err != nil {
@@ -58,47 +46,22 @@ func Init(o InitOptions, out io.Writer) error {
 	if o.Environ == nil {
 		o.Environ = os.Environ()
 	}
-	if o.LookPath == nil {
-		o.LookPath = exec.LookPath
+	if o.Remove {
+		return &usageError{"-remove is not available yet"}
 	}
-	if o.Run == nil {
-		o.Run = func(name string, args ...string) error {
-			cmd := exec.Command(name, args...)
-			cmd.Stdout, cmd.Stderr = io.Discard, os.Stderr
-			return cmd.Run()
-		}
+	root := gitRoot(o.Cwd)
+	if root == "" {
+		return &usageError{"not inside a git repository; to configure the harnesses run `agentmesh install`"}
 	}
-	if o.OS == "" {
-		o.OS = runtime.GOOS
-	}
-	if o.Executable == nil {
-		o.Executable = os.Executable
-	}
-	switch o.Harness {
-	case "", "claude", "codex", "grok":
-	default:
-		return fmt.Errorf("-harness must be claude, codex, or grok, got %q", o.Harness)
-	}
-	if o.OS == "windows" {
-		if err := requireOnPath(o.LookPath, o.Executable); err != nil {
-			return err
-		}
-	}
-	in := &initer{InitOptions: o, out: out}
-	if root := gitRoot(o.Cwd); root != "" && !o.Global {
-		return in.repo(root)
-	}
-	return in.global()
+	in := &installer{InstallOptions: InstallOptions{DryRun: o.DryRun, Home: o.Home, Environ: o.Environ}, out: out, profile: o.Profile, identity: o.Identity}
+	return in.repo(root)
 }
 
-// RunInit is `agentmesh init [-global] [-harness H] [-dry-run] [-profile P]
-// [-identity I]`.
-func RunInit(ctx context.Context, args []string, environ []string, stdin io.Reader, stdout, stderr io.Writer) int {
+// RunConfig is `agentmesh config [-profile P] [-identity I] [-dry-run]`.
+func RunConfig(ctx context.Context, args []string, environ []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	_, _ = ctx, stdin
-	fs := newFlagSet("init", stderr)
-	var o InitOptions
-	fs.BoolVar(&o.Global, "global", false, "configure the harnesses on this machine even inside a repository")
-	fs.StringVar(&o.Harness, "harness", "", "configure only this harness: claude, codex or grok")
+	fs := newFlagSet("config", stderr)
+	var o ConfigOptions
 	fs.BoolVar(&o.DryRun, "dry-run", false, "print the actions and write nothing")
 	fs.StringVar(&o.Profile, "profile", "", "profile for this repository (default: the repository name)")
 	fs.StringVar(&o.Identity, "identity", "", "identity of the repository's new profile (default: the repository name, <user>-home for the home directory)")
@@ -106,25 +69,17 @@ func RunInit(ctx context.Context, args []string, environ []string, stdin io.Read
 		return parseExit(err)
 	}
 	if fs.NArg() != 0 {
-		_, _ = fmt.Fprintf(stderr, "agentmesh init: unexpected argument %q\n", fs.Arg(0))
-		return 2
-	}
-	switch o.Harness {
-	case "", "claude", "codex", "grok":
-	default:
-		_, _ = fmt.Fprintf(stderr, "agentmesh init: -harness must be claude, codex, or grok, got %q\n", o.Harness)
+		_, _ = fmt.Fprintf(stderr, "agentmesh config: unexpected argument %q\n", fs.Arg(0))
 		return 2
 	}
 	o.Environ = environ
-	if o.Home == "" {
-		if h, ok := profile.Getenv(environ, "HOME"); ok {
-			o.Home = h
-		}
+	if h, ok := profile.Getenv(environ, "HOME"); ok {
+		o.Home = h
 	}
-	if err := Init(o, stdout); err != nil {
-		var ue *initUsageError
+	if err := Config(o, stdout); err != nil {
+		var ue *usageError
 		if errors.As(err, &ue) {
-			_, _ = fmt.Fprintf(stderr, "agentmesh init: %v\n", err)
+			_, _ = fmt.Fprintf(stderr, "agentmesh config: %v\n", err)
 			return 2
 		}
 		return fail(stderr, err)
@@ -132,20 +87,21 @@ func RunInit(ctx context.Context, args []string, environ []string, stdin io.Read
 	return 0
 }
 
-// initUsageError marks an init failure the operator fixes with a flag.
-type initUsageError struct{ msg string }
+// usageError marks a failure the operator fixes with a flag or a different
+// directory.
+type usageError struct{ msg string }
 
-func (e *initUsageError) Error() string { return e.msg }
+func (e *usageError) Error() string { return e.msg }
 
 // repo is the repository step (Decision (Eric, 2026-10-21), item 5): select
 // or create the repository's profile, write .local/agentmesh.json, git-ignore
 // .local/ and print the next step.
-func (in *initer) repo(root string) error {
+func (in *installer) repo(root string) error {
 	if !in.mcpConfigured() {
-		in.say("warning: no agentmesh MCP entry found in ~/.claude.json, ~/.codex/config.toml, or ~/.grok/config.toml; run `agentmesh init -global` first")
+		in.say("warning: no agentmesh MCP entry found in ~/.claude.json, ~/.codex/config.toml, or ~/.grok/config.toml; run `agentmesh install` first")
 	}
 	base := filepath.Base(root)
-	name := in.Profile
+	name := in.profile
 	existing, err := repoconfig.Find(root)
 	if err != nil {
 		return err
@@ -158,7 +114,7 @@ func (in *initer) repo(root string) error {
 		name = base
 	}
 	if err := repoconfig.ValidProfileName(name); err != nil {
-		return &initUsageError{fmt.Sprintf("profile name %q is not usable (%v); pass -profile", name, err)}
+		return &usageError{fmt.Sprintf("profile name %q is not usable (%v); pass -profile", name, err)}
 	}
 	cfgDir, err := profile.ConfigDir(in.Environ)
 	if err != nil {
@@ -170,17 +126,17 @@ func (in *initer) repo(root string) error {
 	}
 	p, defined := cfg.Profiles[name]
 	if !defined {
-		id := in.Identity
+		id := in.identity
 		if id == "" {
 			id = base
 			if h, ok := homeDerivedIdentity(root, func() (string, error) { return in.Home, nil }, osUserName); ok {
 				id = h
 			}
 			if err := validIdentity(id); err != nil {
-				return &initUsageError{fmt.Sprintf("repository name %q is not a valid identity (%v); pass -identity", id, err)}
+				return &usageError{fmt.Sprintf("repository name %q is not a valid identity (%v); pass -identity", id, err)}
 			}
 		} else if err := validIdentity(id); err != nil {
-			return &initUsageError{fmt.Sprintf("-identity %q: %v", id, err)}
+			return &usageError{fmt.Sprintf("-identity %q: %v", id, err)}
 		}
 		p = profile.Profile{Name: name, Mode: profile.ModeLocal, Identity: id}
 		if d, ok := cfg.Profiles["default"]; ok && d.Mode == profile.ModeServer {
@@ -191,8 +147,8 @@ func (in *initer) repo(root string) error {
 		}
 	} else {
 		in.say("  profile %s already defined in %s; left unchanged", name, cfg.Path)
-		if in.Identity != "" {
-			in.say("  -identity %s ignored: profile %s keeps its identity %q; edit it in %s", in.Identity, name, p.Identity, cfg.Path)
+		if in.identity != "" {
+			in.say("  -identity %s ignored: profile %s keeps its identity %q; edit it in %s", in.identity, name, p.Identity, cfg.Path)
 		}
 	}
 	if err := in.repoFile(root, existing, name); err != nil {
@@ -231,7 +187,7 @@ func homeDerivedIdentity(dir string, home func() (string, error), user func() st
 
 // addProfile adds p to config.json, copying the file to config.json.bak first
 // when it exists.
-func (in *initer) addProfile(cfg profile.Config, p profile.Profile) error {
+func (in *installer) addProfile(cfg profile.Config, p profile.Profile) error {
 	if in.DryRun {
 		in.say("would add profile %s (mode %s, identity %s) to %s", p.Name, p.Mode, p.Identity, cfg.Path)
 		return nil
@@ -252,7 +208,7 @@ func (in *initer) addProfile(cfg profile.Config, p profile.Profile) error {
 }
 
 // repoFile writes <root>/.local/agentmesh.json unless it already selects name.
-func (in *initer) repoFile(root string, existing *repoconfig.File, name string) error {
+func (in *installer) repoFile(root string, existing *repoconfig.File, name string) error {
 	path := filepath.Join(root, filepath.FromSlash(repoconfig.FileName))
 	if existing != nil && existing.Profile == name {
 		in.say("  %s already selects %s", path, name)
@@ -270,7 +226,7 @@ func (in *initer) repoFile(root string, existing *repoconfig.File, name string) 
 }
 
 // nextStep prints what the operator does next.
-func (in *initer) nextStep(cfgDir string, p profile.Profile) {
+func (in *installer) nextStep(cfgDir string, p profile.Profile) {
 	if p.Mode == profile.ModeServer {
 		cs := credential.Store{Dir: profile.CredentialDir(cfgDir, p.Name)}
 		if !cs.Exists(p.Identity) {
@@ -281,7 +237,7 @@ func (in *initer) nextStep(cfgDir string, p profile.Profile) {
 	in.say("next: restart the harness and call the register tool")
 }
 
-func (in *initer) gitignore(path string) error {
+func (in *installer) gitignore(path string) error {
 	body, err := os.ReadFile(path)
 	if err != nil && !os.IsNotExist(err) {
 		return err

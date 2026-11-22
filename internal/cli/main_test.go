@@ -8,7 +8,7 @@ import (
 
 // TestMain runs the tests from an empty directory: the commands find the
 // nearest .local/agentmesh.json from the working directory, so a checkout
-// where `agentmesh init` has run would otherwise select its profile.
+// where `agentmesh config` has run would otherwise select its profile.
 func TestMain(m *testing.M) { os.Exit(runInEmptyDir(m)) }
 
 func runInEmptyDir(m *testing.M) int {

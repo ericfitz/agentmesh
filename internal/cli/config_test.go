@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bytes"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -10,7 +11,7 @@ import (
 	"github.com/ericfitz/agentmesh/internal/profile"
 )
 
-func TestInitRepoCreatesProfile(t *testing.T) {
+func TestConfigRepoCreatesProfile(t *testing.T) {
 	e := newTestEnv(t)
 	e.writeProfile(t, profile.Profile{Name: "default", Mode: profile.ModeServer, Server: "https://h:8443"})
 	repo := filepath.Join(t.TempDir(), "lab-repo")
@@ -22,9 +23,9 @@ func TestInitRepoCreatesProfile(t *testing.T) {
 		t.Fatal(err)
 	}
 	var out bytes.Buffer
-	o := InitOptions{Home: e.Home, Cwd: sub, Environ: e.Environ, OS: "linux"}
-	if err := Init(o, &out); err != nil {
-		t.Fatalf("Init: %v\n%s", err, out.String())
+	o := ConfigOptions{Home: e.Home, Cwd: sub, Environ: e.Environ}
+	if err := Config(o, &out); err != nil {
+		t.Fatalf("Config: %v\n%s", err, out.String())
 	}
 	body, err := os.ReadFile(filepath.Join(repo, ".local", "agentmesh.json"))
 	if err != nil || strings.Join(strings.Fields(string(body)), "") != `{"profile":"lab-repo"}` {
@@ -55,7 +56,7 @@ func TestInitRepoCreatesProfile(t *testing.T) {
 	// credential exists.
 	before, _ := os.ReadFile(filepath.Join(e.ConfigDir, "config.json"))
 	out.Reset()
-	if err := Init(o, &out); err != nil {
+	if err := Config(o, &out); err != nil {
 		t.Fatal(err)
 	}
 	after, _ := os.ReadFile(filepath.Join(e.ConfigDir, "config.json"))
@@ -73,7 +74,7 @@ func TestInitRepoCreatesProfile(t *testing.T) {
 	out.Reset()
 	o2 := o
 	o2.Identity = "someone-else"
-	if err := Init(o2, &out); err != nil {
+	if err := Config(o2, &out); err != nil {
 		t.Fatal(err)
 	}
 	cfg, _ = profile.Load(filepath.Join(e.ConfigDir, "config.json"))
@@ -85,7 +86,7 @@ func TestInitRepoCreatesProfile(t *testing.T) {
 	out.Reset()
 	o3 := o
 	o3.Profile = "x"
-	if err := Init(o3, &out); err != nil {
+	if err := Config(o3, &out); err != nil {
 		t.Fatal(err)
 	}
 	body, _ = os.ReadFile(filepath.Join(repo, ".local", "agentmesh.json"))
@@ -98,7 +99,7 @@ func TestInitRepoCreatesProfile(t *testing.T) {
 	}
 }
 
-func TestInitRepoNeedsAValidIdentity(t *testing.T) {
+func TestConfigRepoNeedsAValidIdentity(t *testing.T) {
 	e := newTestEnv(t)
 	// A repository name that is a valid directory name but not a valid
 	// identity (NameRule allows 128 bytes).
@@ -107,8 +108,8 @@ func TestInitRepoNeedsAValidIdentity(t *testing.T) {
 		t.Skipf("cannot create a 129-byte directory name here: %v", err)
 	}
 	var out bytes.Buffer
-	o := InitOptions{Home: e.Home, Cwd: repo, Environ: e.Environ, OS: "linux", Profile: "p1"}
-	err := Init(o, &out)
+	o := ConfigOptions{Home: e.Home, Cwd: repo, Environ: e.Environ, Profile: "p1"}
+	err := Config(o, &out)
 	if err == nil || !strings.Contains(err.Error(), "-identity") {
 		t.Fatalf("err = %v, want one naming -identity", err)
 	}
@@ -120,7 +121,7 @@ func TestInitRepoNeedsAValidIdentity(t *testing.T) {
 		t.Fatal("a refused init added the profile")
 	}
 	o.Identity = "good"
-	if err := Init(o, &out); err != nil {
+	if err := Config(o, &out); err != nil {
 		t.Fatalf("with -identity: %v", err)
 	}
 	cfg, _ = profile.Load(filepath.Join(e.ConfigDir, "config.json"))
@@ -129,7 +130,7 @@ func TestInitRepoNeedsAValidIdentity(t *testing.T) {
 	}
 	// A bad -identity is refused too.
 	o.Profile, o.Identity = "p2", "a/b"
-	if err := Init(o, &out); err == nil || !strings.Contains(err.Error(), "-identity") {
+	if err := Config(o, &out); err == nil || !strings.Contains(err.Error(), "-identity") {
 		t.Fatalf("err = %v", err)
 	}
 	// A repository name that cannot be a profile name needs -profile.
@@ -138,12 +139,12 @@ func TestInitRepoNeedsAValidIdentity(t *testing.T) {
 		t.Fatal(err)
 	}
 	o.Cwd, o.Profile, o.Identity = repo2, "", "good"
-	if err := Init(o, &out); err == nil || !strings.Contains(err.Error(), "-profile") {
+	if err := Config(o, &out); err == nil || !strings.Contains(err.Error(), "-profile") {
 		t.Fatalf("err = %v, want one naming -profile", err)
 	}
 }
 
-func TestInitRepoLocalDefault(t *testing.T) {
+func TestConfigRepoLocalDefault(t *testing.T) {
 	e := newTestEnv(t)
 	if err := os.Remove(filepath.Join(e.ConfigDir, "config.json")); err != nil {
 		t.Fatal(err)
@@ -156,8 +157,8 @@ func TestInitRepoLocalDefault(t *testing.T) {
 		t.Fatal(err)
 	}
 	var out bytes.Buffer
-	if err := Init(InitOptions{Home: e.Home, Cwd: repo, Environ: e.Environ, OS: "linux"}, &out); err != nil {
-		t.Fatalf("Init: %v", err)
+	if err := Config(ConfigOptions{Home: e.Home, Cwd: repo, Environ: e.Environ}, &out); err != nil {
+		t.Fatalf("Config: %v", err)
 	}
 	cfg, err := profile.Load(filepath.Join(e.ConfigDir, "config.json"))
 	if err != nil {
@@ -172,17 +173,9 @@ func TestInitRepoLocalDefault(t *testing.T) {
 	if strings.Contains(out.String(), "agentmesh register") {
 		t.Fatalf("a local profile needs no registration:\n%s", out.String())
 	}
-	// -global inside a repository runs the machine step instead.
-	out.Reset()
-	if err := Init(InitOptions{Global: true, Harness: "grok", DryRun: true, Home: e.Home, Cwd: repo, Environ: e.Environ, OS: "linux"}, &out); err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(out.String(), "Grok Build:") {
-		t.Fatalf("output:\n%s", out.String())
-	}
 }
 
-func TestInitRepoDryRunWritesNothing(t *testing.T) {
+func TestConfigRepoDryRunWritesNothing(t *testing.T) {
 	e := newTestEnv(t)
 	repo := filepath.Join(t.TempDir(), "lab-repo")
 	if err := os.MkdirAll(filepath.Join(repo, ".git"), 0o755); err != nil {
@@ -190,7 +183,7 @@ func TestInitRepoDryRunWritesNothing(t *testing.T) {
 	}
 	before, _ := os.ReadFile(filepath.Join(e.ConfigDir, "config.json"))
 	var out bytes.Buffer
-	if err := Init(InitOptions{DryRun: true, Home: e.Home, Cwd: repo, Environ: e.Environ, OS: "linux"}, &out); err != nil {
+	if err := Config(ConfigOptions{DryRun: true, Home: e.Home, Cwd: repo, Environ: e.Environ}, &out); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(filepath.Join(repo, ".local")); !os.IsNotExist(err) {
@@ -205,5 +198,30 @@ func TestInitRepoDryRunWritesNothing(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), "would add profile lab-repo") {
 		t.Fatalf("output:\n%s", out.String())
+	}
+}
+
+func TestConfigOutsideRepositoryIsUsage(t *testing.T) {
+	e := newTestEnv(t)
+	dir := t.TempDir()
+	t.Chdir(dir)
+	var out, errb bytes.Buffer
+	if code := RunConfig(t.Context(), nil, e.Environ, nil, &out, &errb); code != 2 || !strings.Contains(errb.String(), "agentmesh install") {
+		t.Fatalf("code = %d, stderr %q", code, errb.String())
+	}
+	err := Config(ConfigOptions{Home: e.Home, Cwd: dir, Environ: e.Environ}, &out)
+	var ue *usageError
+	if !errors.As(err, &ue) {
+		t.Fatalf("err = %v, want *usageError", err)
+	}
+}
+
+func TestConfigRemoveRefusedUntilWired(t *testing.T) {
+	e := newTestEnv(t)
+	var out bytes.Buffer
+	err := Config(ConfigOptions{Remove: true, Home: e.Home, Cwd: t.TempDir(), Environ: e.Environ}, &out)
+	var ue *usageError
+	if !errors.As(err, &ue) {
+		t.Fatalf("err = %v, want *usageError", err)
 	}
 }

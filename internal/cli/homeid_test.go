@@ -25,9 +25,9 @@ func setLogin(t *testing.T, name string) {
 func initIdentity(t *testing.T, e *testEnv, home, repo, flagIdentity string) string {
 	t.Helper()
 	var out bytes.Buffer
-	o := InitOptions{Home: home, Cwd: repo, Environ: e.Environ, OS: "linux", Identity: flagIdentity}
-	if err := Init(o, &out); err != nil {
-		t.Fatalf("Init: %v\n%s", err, out.String())
+	o := ConfigOptions{Home: home, Cwd: repo, Environ: e.Environ, Identity: flagIdentity}
+	if err := Config(o, &out); err != nil {
+		t.Fatalf("Config: %v\n%s", err, out.String())
 	}
 	cfg, err := profile.Load(filepath.Join(e.ConfigDir, "config.json"))
 	if err != nil {
@@ -43,7 +43,7 @@ func mkRepo(t *testing.T, dir string) {
 	}
 }
 
-func TestInitHomeDirectoryIdentity(t *testing.T) {
+func TestConfigHomeDirectoryIdentity(t *testing.T) {
 	setLogin(t, "efitz")
 	t.Run("repository at HOME", func(t *testing.T) {
 		e := newTestEnv(t)
@@ -136,15 +136,15 @@ func TestMCPGuardAllows(t *testing.T) {
 	}
 }
 
-func TestInitIgnoredIdentityNote(t *testing.T) {
+func TestConfigIgnoredIdentityNote(t *testing.T) {
 	setLogin(t, "efitz")
 	e := newTestEnv(t)
 	repo := filepath.Join(t.TempDir(), "proj")
 	mkRepo(t, repo)
 	run := func(id string) string {
 		var out bytes.Buffer
-		if err := Init(InitOptions{Home: e.Home, Cwd: repo, Environ: e.Environ, OS: "linux", Identity: id}, &out); err != nil {
-			t.Fatalf("Init: %v\n%s", err, out.String())
+		if err := Config(ConfigOptions{Home: e.Home, Cwd: repo, Environ: e.Environ, Identity: id}, &out); err != nil {
+			t.Fatalf("Config: %v\n%s", err, out.String())
 		}
 		return out.String()
 	}

@@ -235,7 +235,7 @@ const toolCount = 26
 // both say what a tool replaces, not what to run; only Instructions and the
 // init prompt differ by edition).
 func TestInstructionsByEdition(t *testing.T) {
-	banned := []string{"agentmesh wait", "agentmesh watch", "agentmesh park", "run_in_background", "agentmesh init", "agentmesh mcp", "stop-hook", "Bash", "Codex", "using-agentmesh"}
+	banned := []string{"agentmesh wait", "agentmesh watch", "agentmesh park", "run_in_background", "agentmesh install", "agentmesh uninstall", "agentmesh config", "agentmesh mcp", "stop-hook", "Bash", "Codex", "using-agentmesh"}
 	for _, tc := range []struct {
 		name         string
 		edition      mcpserver.Edition

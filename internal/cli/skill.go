@@ -5,7 +5,7 @@ import (
 	"path/filepath"
 )
 
-// SkillMD is the using-agentmesh skill, installed by `init --global` into each
+// SkillMD is the using-agentmesh skill, installed by `agentmesh install` into each
 // harness's personal skills directory so it ships with the binary it
 // describes: ~/.claude/skills for Claude Code, ~/.agents/skills for Codex, and
 // ~/.grok/skills for Grok Build (ported from v1 internal/cli/init.go).

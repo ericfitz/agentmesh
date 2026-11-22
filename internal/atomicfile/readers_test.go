@@ -23,8 +23,8 @@ func TestReadersGoThroughAtomicfile(t *testing.T) {
 		// The .lock file, opened read-only when the directory is not writable.
 		"../trust/store.go os.Open": 1,
 		// internal/cli: none of these reads a file atomicfile.Write replaces.
-		// .gitignore, which init edits in place.
-		"../cli/init.go os.ReadFile": 1,
+		// .gitignore, which config edits in place.
+		"../cli/config.go os.ReadFile": 1,
 		// Harness configuration files (hooks JSON, Codex TOML, the grok check) that the
 		// harness owns and the installer rewrites whole.
 		"../cli/install.go os.ReadFile": 4,

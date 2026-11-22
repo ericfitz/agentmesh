@@ -44,7 +44,7 @@ func TestMain(m *testing.M) {
 	}
 	// Run from an empty directory: the server finds the nearest
 	// .local/agentmesh.json from the working directory (the helper inherits
-	// it), so a checkout where `agentmesh init` has run would otherwise select
+	// it), so a checkout where `agentmesh config` has run would otherwise select
 	// its profile.
 	dir, err := os.MkdirTemp("", "agentmesh-mcpserver-test-")
 	if err == nil {

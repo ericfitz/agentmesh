@@ -1,8 +1,8 @@
 package cli
 
-// The harness configuration of `agentmesh init --global`: the MCP entry, the
+// The harness configuration of `agentmesh install`: the MCP entry, the
 // hooks, the skill and the prompts. Ported from v1 internal/cli/init.go
-// (initer, write with .bak, run, wants, global, claude, codex, grok, mcpEntry,
+// (installer, write with .bak, run, wants, global, claude, codex, grok, mcpEntry,
 // codexTimeout, hook, hasHookCommand, mcpConfigured, requireOnPath) with the
 // agentmesh names and no identity file (Decision 14). The SessionStart hook
 // returned without the identity it carried in v1 (Eric, 2026-10-24).
@@ -12,12 +12,15 @@ package cli
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 
 	"github.com/ericfitz/agentmesh/internal/profile"
@@ -40,11 +43,11 @@ const (
 
 // InitPrompt is what the `init` MCP prompt (Claude Code) and the Codex custom
 // prompt tell the agent to do. It names no file step: the repository's profile
-// is already written by `agentmesh init`.
+// is already written by `agentmesh config`.
 const InitPrompt = initPromptHead + initStepWait + initPromptTail
 
 const initPromptHead = `Set up Agentmesh for this repository:
-1. Run ` + "`agentmesh init`" + ` in a shell. Inside a git repository it selects a profile
+1. Run ` + "`agentmesh config`" + ` in a shell. Inside a git repository it selects a profile
    for the repository and prints the next step: ` + "`agentmesh register`" + ` when the
    profile talks to a server and holds no credential yet.
 2. Call the register tool, then pass the returned "session" on every later
@@ -72,11 +75,11 @@ session registered with a hint does not. Before ending a session with a handoff,
 set your status to idle with set_status, then run ` + "`agentmesh park`" + ` as your last
 agentmesh action, after the final send or memory write; your next prompt,
 register, or any agentmesh tool call except receive unparks.
-If the register tool is missing, tell the user to run ` + "`agentmesh init --global`" + `
+If the register tool is missing, tell the user to run ` + "`agentmesh install`" + `
 from a shell and restart the harness.`
 
 // codexPrompt is the in-session agentmesh command. Codex does not surface MCP
-// prompts, so init writes it to ~/.codex/prompts/agentmesh.md
+// prompts, so install writes it to ~/.codex/prompts/agentmesh.md
 // (/prompts:agentmesh). Codex has no idle wake, so its step 3 is receive at
 // the end of each task. Grok Build gets grokCommand at
 // ~/.grok/commands/agentmesh.md; its command files follow Claude's $ARGUMENTS
@@ -104,7 +107,7 @@ const grokRule = "# Agentmesh\n\n" +
 	"set your status to idle with set_status, then run `agentmesh park` as your last\n" +
 	"agentmesh action, after the final send or memory write. The using-agentmesh skill\n" +
 	"is the full protocol. If the register tool is missing, tell the user to run\n" +
-	"`agentmesh init --global` and restart Grok.\n"
+	"`agentmesh install` and restart Grok.\n"
 
 // installPS1 is the Windows installer one-liner; it puts agentmesh.exe on the
 // user PATH.
@@ -112,19 +115,19 @@ const installPS1 = "irm https://github.com/ericfitz/agentmesh/releases/latest/do
 
 // requireOnPath refuses unless the agentmesh that PATH resolves is this
 // binary. The harness configs and hooks start "agentmesh" by name, and an
-// unzipped agentmesh.exe is on no PATH, so on Windows init would otherwise
+// unzipped agentmesh.exe is on no PATH, so on Windows install would otherwise
 // configure harnesses that cannot start it (or that start an older copy).
 func requireOnPath(lookPath func(string) (string, error), executable func() (string, error)) error {
 	found, err := lookPath("agentmesh")
 	if err != nil {
-		return fmt.Errorf("agentmesh.exe is not on your PATH, so the harnesses could not start it. Install it with:\n  %s\nthen open a new terminal and run agentmesh init again", installPS1)
+		return fmt.Errorf("agentmesh.exe is not on your PATH, so the harnesses could not start it. Install it with:\n  %s\nthen open a new terminal and run agentmesh install again", installPS1)
 	}
 	self, err := executable()
 	if err != nil {
 		return fmt.Errorf("finding this agentmesh.exe: %w", err)
 	}
 	if !sameFile(found, self) {
-		return fmt.Errorf("the agentmesh.exe on your PATH (%s) is not this agentmesh.exe (%s), so the harnesses would start that one. Install with:\n  %s\nor put this one's directory first on PATH, then open a new terminal and run agentmesh init again", found, self, installPS1)
+		return fmt.Errorf("the agentmesh.exe on your PATH (%s) is not this agentmesh.exe (%s), so the harnesses would start that one. Install with:\n  %s\nor put this one's directory first on PATH, then open a new terminal and run agentmesh install again", found, self, installPS1)
 	}
 	return nil
 }
@@ -136,17 +139,109 @@ func sameFile(a, b string) bool {
 	return errA == nil && errB == nil && os.SameFile(fa, fb)
 }
 
-type initer struct {
-	InitOptions
-	out io.Writer
+// InstallOptions configures Install. Zero values mean "detect".
+type InstallOptions struct {
+	Harness string   // "", "claude", "codex", or "grok": force one harness
+	DryRun  bool     // print actions, write nothing
+	Home    string   // home directory; "": os.UserHomeDir
+	Environ []string // nil: os.Environ
+	// LookPath and Run are the harness CLI seams (exec.LookPath / exec.Command).
+	LookPath func(string) (string, error)
+	Run      func(name string, args ...string) error
+	// OS and Executable are the PATH check's seams (runtime.GOOS /
+	// os.Executable).
+	OS         string
+	Executable func() (string, error)
 }
 
-func (in *initer) say(format string, a ...any) { _, _ = fmt.Fprintf(in.out, format+"\n", a...) }
+// installer carries one install or config run. profile and identity are
+// Config's -profile and -identity.
+type installer struct {
+	InstallOptions
+	out               io.Writer
+	profile, identity string
+}
+
+// Install configures the harnesses on this machine: the MCP entry, the hooks,
+// the skill and the prompts (Milestone 6 choice 13, split from init by Eric
+// 2026-11-22; ported from v1 internal/cli/init.go).
+func Install(o InstallOptions, out io.Writer) error {
+	if o.Home == "" {
+		h, err := os.UserHomeDir()
+		if err != nil {
+			return err
+		}
+		o.Home = h
+	}
+	if o.Environ == nil {
+		o.Environ = os.Environ()
+	}
+	if o.LookPath == nil {
+		o.LookPath = exec.LookPath
+	}
+	if o.Run == nil {
+		o.Run = func(name string, args ...string) error {
+			cmd := exec.Command(name, args...)
+			cmd.Stdout, cmd.Stderr = io.Discard, os.Stderr
+			return cmd.Run()
+		}
+	}
+	if o.OS == "" {
+		o.OS = runtime.GOOS
+	}
+	if o.Executable == nil {
+		o.Executable = os.Executable
+	}
+	switch o.Harness {
+	case "", "claude", "codex", "grok":
+	default:
+		return fmt.Errorf("-harness must be claude, codex, or grok, got %q", o.Harness)
+	}
+	if o.OS == "windows" {
+		if err := requireOnPath(o.LookPath, o.Executable); err != nil {
+			return err
+		}
+	}
+	in := &installer{InstallOptions: o, out: out}
+	return in.global()
+}
+
+// RunInstall is `agentmesh install [-harness H] [-dry-run]`.
+func RunInstall(ctx context.Context, args []string, environ []string, stdin io.Reader, stdout, stderr io.Writer) int {
+	_, _ = ctx, stdin
+	fs := newFlagSet("install", stderr)
+	var o InstallOptions
+	fs.StringVar(&o.Harness, "harness", "", "configure only this harness: claude, codex or grok")
+	fs.BoolVar(&o.DryRun, "dry-run", false, "print the actions and write nothing")
+	if err := fs.Parse(args); err != nil {
+		return parseExit(err)
+	}
+	if fs.NArg() != 0 {
+		_, _ = fmt.Fprintf(stderr, "agentmesh install: unexpected argument %q\n", fs.Arg(0))
+		return 2
+	}
+	switch o.Harness {
+	case "", "claude", "codex", "grok":
+	default:
+		_, _ = fmt.Fprintf(stderr, "agentmesh install: -harness must be claude, codex, or grok, got %q\n", o.Harness)
+		return 2
+	}
+	o.Environ = environ
+	if h, ok := profile.Getenv(environ, "HOME"); ok {
+		o.Home = h
+	}
+	if err := Install(o, stdout); err != nil {
+		return fail(stderr, err)
+	}
+	return 0
+}
+
+func (in *installer) say(format string, a ...any) { _, _ = fmt.Fprintf(in.out, format+"\n", a...) }
 
 // write writes path (creating parents). A file that already holds data is left
 // alone (nothing written, no backup); one that differs is copied to path.bak
 // first.
-func (in *initer) write(path string, data []byte) error {
+func (in *installer) write(path string, data []byte) error {
 	old, readErr := os.ReadFile(path)
 	exists := readErr == nil
 	if readErr != nil && !os.IsNotExist(readErr) {
@@ -184,7 +279,7 @@ func (in *initer) write(path string, data []byte) error {
 }
 
 // run invokes a harness CLI, or only reports it under DryRun.
-func (in *initer) run(name string, args ...string) error {
+func (in *installer) run(name string, args ...string) error {
 	if in.DryRun {
 		in.say("would have run %s %s", name, strings.Join(args, " "))
 		return nil
@@ -194,7 +289,7 @@ func (in *initer) run(name string, args ...string) error {
 
 // wants reports whether harness h should be configured: forced by -harness,
 // else detected by its home directory existing.
-func (in *initer) wants(h, dir string) bool {
+func (in *installer) wants(h, dir string) bool {
 	if in.Harness != "" {
 		return in.Harness == h
 	}
@@ -202,7 +297,7 @@ func (in *initer) wants(h, dir string) bool {
 	return err == nil
 }
 
-func (in *initer) global() error {
+func (in *installer) global() error {
 	claudeDir := filepath.Join(in.Home, ".claude")
 	codexDir := filepath.Join(in.Home, ".codex")
 	grokDir := filepath.Join(in.Home, ".grok")
@@ -232,13 +327,13 @@ func (in *initer) global() error {
 	if err := in.defaultProfile(); err != nil {
 		return err
 	}
-	in.say("done: restart the harness, then run `agentmesh init` inside each repository")
+	in.say("done: restart the harness, then run `agentmesh config` inside each repository")
 	return nil
 }
 
 // defaultProfile writes config.json with profiles.default = {mode: local} when
 // the file is absent, and leaves an existing file alone.
-func (in *initer) defaultProfile() error {
+func (in *installer) defaultProfile() error {
 	dir, err := profile.ConfigDir(in.Environ)
 	if err != nil {
 		return err
@@ -262,7 +357,7 @@ func (in *initer) defaultProfile() error {
 	return nil
 }
 
-func (in *initer) claude(dir string) error {
+func (in *installer) claude(dir string) error {
 	in.say("Claude Code:")
 	if err := in.mcpEntry("claude", []string{"mcp", "remove", "-s", "user", "agentmesh"}, []string{"mcp", "add", "-s", "user", "agentmesh", "--", "agentmesh", "mcp"},
 		`{ "mcpServers": { "agentmesh": { "command": "agentmesh", "args": ["mcp"] } } }`+" in ~/.claude.json"); err != nil {
@@ -276,7 +371,7 @@ func (in *initer) claude(dir string) error {
 	return in.write(filepath.Join(dir, skillPath), SkillMD)
 }
 
-func (in *initer) codex(dir string) error {
+func (in *installer) codex(dir string) error {
 	in.say("Codex:")
 	if err := in.mcpEntry("codex", []string{"mcp", "remove", "agentmesh"}, []string{"mcp", "add", "agentmesh", "--", "agentmesh", "mcp"},
 		"[mcp_servers.agentmesh]\n  command = \"agentmesh\"\n  args = [\"mcp\"]\n  tool_timeout_sec = 300\n  in ~/.codex/config.toml"); err != nil {
@@ -299,7 +394,7 @@ func (in *initer) codex(dir string) error {
 	return nil
 }
 
-func (in *initer) grok(dir string) error {
+func (in *installer) grok(dir string) error {
 	in.say("Grok Build:")
 	// Default tool_timeout_sec is 6000, already above any receive wait.
 	if err := in.mcpEntry("grok",
@@ -324,7 +419,7 @@ func (in *initer) grok(dir string) error {
 // mcpEntry registers the MCP server through the harness's own CLI so the
 // entry lands in the right file and format; without the CLI it prints the
 // snippet to add by hand. Remove-then-add leaves the same entry on every run.
-func (in *initer) mcpEntry(cli string, remove, add []string, snippet string) error {
+func (in *installer) mcpEntry(cli string, remove, add []string, snippet string) error {
 	if _, err := in.LookPath(cli); err != nil {
 		in.say("  %s CLI not on PATH; add this yourself:\n  %s", cli, snippet)
 		return nil
@@ -342,7 +437,7 @@ func (in *initer) mcpEntry(cli string, remove, add []string, snippet string) err
 // codexTimeout ensures tool_timeout_sec = 300 under [mcp_servers.agentmesh] (a
 // text edit; no TOML parser). A long receive wait must not be cut off by
 // Codex's default tool timeout.
-func (in *initer) codexTimeout(path string) error {
+func (in *installer) codexTimeout(path string) error {
 	body, err := os.ReadFile(path)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -380,7 +475,7 @@ func (in *initer) codexTimeout(path string) error {
 type hookSpec struct{ event, cmd, matcher string }
 
 // hook merges one event hook; see hooks.
-func (in *initer) hook(path, event, cmd, matcher string) error {
+func (in *installer) hook(path, event, cmd, matcher string) error {
 	return in.hooks(path, hookSpec{event, cmd, matcher})
 }
 
@@ -390,9 +485,9 @@ func (in *initer) hook(path, event, cmd, matcher string) error {
 // keep their text through json.Number). A hook
 // already present is not added again; a file that already runs every hook is
 // not rewritten at all; otherwise the file is written once, so its .bak holds
-// the file as it was before init touched it. A "hooks" value, or an event's
+// the file as it was before install touched it. A "hooks" value, or an event's
 // value, of a shape other than Claude Code's is refused rather than replaced.
-func (in *initer) hooks(path string, specs ...hookSpec) error {
+func (in *installer) hooks(path string, specs ...hookSpec) error {
 	doc := map[string]any{}
 	if body, err := os.ReadFile(path); err == nil {
 		if doc, err = decodeObject(body); err != nil {
@@ -490,7 +585,7 @@ func hasHookCommand(entry any, cmd string) bool {
 }
 
 // mcpConfigured is a cheap check that some harness knows about agentmesh.
-func (in *initer) mcpConfigured() bool {
+func (in *installer) mcpConfigured() bool {
 	for _, p := range []string{
 		filepath.Join(in.Home, ".claude.json"),
 		filepath.Join(in.Home, ".codex", "config.toml"),

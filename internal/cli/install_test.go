@@ -17,19 +17,19 @@ import (
 	"github.com/ericfitz/agentmesh/internal/profile"
 )
 
-func TestInitGlobalClaude(t *testing.T) {
+func TestInstallClaude(t *testing.T) {
 	e := newTestEnv(t)
 	if err := os.Remove(filepath.Join(e.ConfigDir, "config.json")); err != nil {
 		t.Fatal(err)
 	}
 	var calls []string
-	o := InitOptions{
-		Harness: "claude", Home: e.Home, Cwd: t.TempDir(), Environ: e.Environ, OS: "linux",
+	o := InstallOptions{
+		Harness: "claude", Home: e.Home, Environ: e.Environ, OS: "linux",
 		LookPath: func(n string) (string, error) { return "/fake/" + n, nil },
 		Run:      func(n string, a ...string) error { calls = append(calls, n+" "+strings.Join(a, " ")); return nil },
 	}
 	var out bytes.Buffer
-	if err := Init(o, &out); err != nil {
+	if err := Install(o, &out); err != nil {
 		t.Fatalf("Init: %v\n%s", err, out.String())
 	}
 	if len(calls) != 2 || calls[0] != "claude mcp remove -s user agentmesh" || calls[1] != "claude mcp add -s user agentmesh -- agentmesh mcp" {
@@ -92,7 +92,7 @@ func TestInitGlobalClaude(t *testing.T) {
 	}
 	before := snap()
 	out.Reset()
-	if err := Init(o, &out); err != nil {
+	if err := Install(o, &out); err != nil {
 		t.Fatal(err)
 	}
 	after := snap()
@@ -115,7 +115,7 @@ func TestInitGlobalClaude(t *testing.T) {
 
 	// A config.json that exists is left alone, even with other profiles.
 	e.writeProfile(t, profile.Profile{Name: "lab", Mode: profile.ModeServer, Server: "https://h:8443"})
-	if err := Init(o, &out); err != nil {
+	if err := Install(o, &out); err != nil {
 		t.Fatal(err)
 	}
 	cfg, _ = profile.Load(filepath.Join(e.ConfigDir, "config.json"))
@@ -124,7 +124,7 @@ func TestInitGlobalClaude(t *testing.T) {
 	}
 }
 
-func TestInitGlobalClaudeBacksUpAnExistingSettingsFile(t *testing.T) {
+func TestInstallClaudeBacksUpAnExistingSettingsFile(t *testing.T) {
 	e := newTestEnv(t)
 	dir := filepath.Join(e.Home, ".claude")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -134,10 +134,10 @@ func TestInitGlobalClaudeBacksUpAnExistingSettingsFile(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "settings.json"), []byte(original), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	o := InitOptions{Harness: "claude", Home: e.Home, Cwd: t.TempDir(), Environ: e.Environ, OS: "linux",
+	o := InstallOptions{Harness: "claude", Home: e.Home, Environ: e.Environ, OS: "linux",
 		LookPath: func(string) (string, error) { return "", exec.ErrNotFound }}
 	var out bytes.Buffer
-	if err := Init(o, &out); err != nil {
+	if err := Install(o, &out); err != nil {
 		t.Fatal(err)
 	}
 	bak, err := os.ReadFile(filepath.Join(dir, "settings.json.bak"))
@@ -155,11 +155,11 @@ func TestInitGlobalClaudeBacksUpAnExistingSettingsFile(t *testing.T) {
 	}
 }
 
-func TestInitGlobalCodex(t *testing.T) {
+func TestInstallCodex(t *testing.T) {
 	e := newTestEnv(t)
 	var calls []string
-	o := InitOptions{
-		Harness: "codex", Home: e.Home, Cwd: t.TempDir(), Environ: e.Environ, OS: "linux",
+	o := InstallOptions{
+		Harness: "codex", Home: e.Home, Environ: e.Environ, OS: "linux",
 		LookPath: func(n string) (string, error) { return "/fake/" + n, nil },
 		Run: func(n string, a ...string) error {
 			calls = append(calls, n+" "+strings.Join(a, " "))
@@ -174,7 +174,7 @@ func TestInitGlobalCodex(t *testing.T) {
 	}
 	var out bytes.Buffer
 	for i := 0; i < 2; i++ { // the second run must converge to the same files
-		if err := Init(o, &out); err != nil {
+		if err := Install(o, &out); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -200,12 +200,12 @@ func TestInitGlobalCodex(t *testing.T) {
 	}
 }
 
-func TestInitGlobalGrok(t *testing.T) {
+func TestInstallGrok(t *testing.T) {
 	e := newTestEnv(t)
-	o := InitOptions{Harness: "grok", Home: e.Home, Cwd: t.TempDir(), Environ: e.Environ, OS: "linux",
+	o := InstallOptions{Harness: "grok", Home: e.Home, Environ: e.Environ, OS: "linux",
 		LookPath: func(string) (string, error) { return "", exec.ErrNotFound }}
 	var out bytes.Buffer
-	if err := Init(o, &out); err != nil {
+	if err := Install(o, &out); err != nil {
 		t.Fatal(err)
 	}
 	hooks, err := os.ReadFile(filepath.Join(e.Home, ".grok", "hooks", "agentmesh.json"))
@@ -228,7 +228,7 @@ func TestInitGlobalGrok(t *testing.T) {
 	// No harness forced and none present: nothing is written, and it says so.
 	e2 := newTestEnv(t)
 	out.Reset()
-	if err := Init(InitOptions{Home: e2.Home, Cwd: t.TempDir(), Environ: e2.Environ, OS: "linux"}, &out); err != nil {
+	if err := Install(InstallOptions{Home: e2.Home, Environ: e2.Environ, OS: "linux"}, &out); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(out.String(), "no harness found") {
@@ -245,11 +245,11 @@ func TestInitDryRun(t *testing.T) {
 		t.Fatal(err)
 	}
 	ran := 0
-	o := InitOptions{Harness: "claude", DryRun: true, Home: e.Home, Cwd: t.TempDir(), Environ: e.Environ, OS: "linux",
+	o := InstallOptions{Harness: "claude", DryRun: true, Home: e.Home, Environ: e.Environ, OS: "linux",
 		LookPath: func(n string) (string, error) { return "/fake/" + n, nil },
 		Run:      func(string, ...string) error { ran++; return nil }}
 	var out bytes.Buffer
-	if err := Init(o, &out); err != nil {
+	if err := Install(o, &out); err != nil {
 		t.Fatal(err)
 	}
 	if ran != 0 {
@@ -272,7 +272,7 @@ func TestInitDryRun(t *testing.T) {
 func TestHookIdempotent(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "settings.json")
-	in := &initer{out: &bytes.Buffer{}}
+	in := &installer{out: &bytes.Buffer{}}
 	for i := 0; i < 3; i++ {
 		if err := in.hook(path, "Stop", stopHookCommand, ""); err != nil {
 			t.Fatal(err)
@@ -316,7 +316,7 @@ func TestHookIdempotent(t *testing.T) {
 // refused rather than replaced.
 func TestHookLeavesTheUserFileAlone(t *testing.T) {
 	dir := t.TempDir()
-	in := &initer{out: &bytes.Buffer{}}
+	in := &installer{out: &bytes.Buffer{}}
 	present := filepath.Join(dir, "present.json")
 	orig := "{\n    \"model\": \"opus\",\n    \"hooks\": {\n        \"Stop\": [{\"hooks\": [{\"type\": \"command\", \"command\": \"agentmesh stop-hook\"}]}],\n        \"SubagentStart\": [{\"hooks\": [{\"type\": \"command\", \"command\": \"agentmesh subagent-hook\"}]}]\n    }\n}\n"
 	if err := os.WriteFile(present, []byte(orig), 0o644); err != nil {
@@ -400,7 +400,7 @@ func TestRequireOnPath(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			e := newTestEnv(t)
 			var out bytes.Buffer
-			o := InitOptions{DryRun: true, Home: e.Home, Cwd: t.TempDir(), Environ: e.Environ, OS: "windows",
+			o := InstallOptions{DryRun: true, Home: e.Home, Environ: e.Environ, OS: "windows",
 				Executable: func() (string, error) { return self, nil },
 				LookPath: func(n string) (string, error) {
 					if tc.onPath == "" {
@@ -408,7 +408,7 @@ func TestRequireOnPath(t *testing.T) {
 					}
 					return tc.onPath, nil
 				}}
-			err := Init(o, &out)
+			err := Install(o, &out)
 			if tc.want == "" {
 				if err != nil {
 					t.Fatalf("Init: %v", err)
@@ -425,9 +425,9 @@ func TestRequireOnPath(t *testing.T) {
 	}
 	// Off Windows the check is skipped.
 	e := newTestEnv(t)
-	o := InitOptions{DryRun: true, Home: e.Home, Cwd: t.TempDir(), Environ: e.Environ, OS: "darwin",
+	o := InstallOptions{DryRun: true, Home: e.Home, Environ: e.Environ, OS: "darwin",
 		LookPath: func(string) (string, error) { return "", exec.ErrNotFound }}
-	if err := Init(o, &bytes.Buffer{}); err != nil {
+	if err := Install(o, &bytes.Buffer{}); err != nil {
 		t.Fatalf("Init: %v", err)
 	}
 }
@@ -435,18 +435,18 @@ func TestRequireOnPath(t *testing.T) {
 func TestInitRejectsUnknownHarnessAndFlags(t *testing.T) {
 	e := newTestEnv(t)
 	var out, errb bytes.Buffer
-	if code := RunInit(t.Context(), []string{"-harness", "vim"}, e.Environ, nil, &out, &errb); code != 2 || !strings.Contains(errb.String(), "claude, codex, or grok") {
+	if code := RunInstall(t.Context(), []string{"-harness", "vim"}, e.Environ, nil, &out, &errb); code != 2 || !strings.Contains(errb.String(), "claude, codex, or grok") {
 		t.Fatalf("code %d, stderr %q", code, errb.String())
 	}
 	errb.Reset()
-	if code := RunInit(t.Context(), []string{"-nope"}, e.Environ, nil, &out, &errb); code != 2 {
+	if code := RunInstall(t.Context(), []string{"-nope"}, e.Environ, nil, &out, &errb); code != 2 {
 		t.Fatalf("code %d", code)
 	}
 	errb.Reset()
-	if code := RunInit(t.Context(), []string{"extra"}, e.Environ, nil, &out, &errb); code != 2 {
+	if code := RunInstall(t.Context(), []string{"extra"}, e.Environ, nil, &out, &errb); code != 2 {
 		t.Fatalf("code %d", code)
 	}
-	if err := Init(InitOptions{Harness: "vim", Home: e.Home, Cwd: t.TempDir(), Environ: e.Environ}, &out); err == nil {
+	if err := Install(InstallOptions{Harness: "vim", Home: e.Home, Environ: e.Environ}, &out); err == nil {
 		t.Fatal("Init accepted an unknown harness")
 	}
 }
@@ -513,5 +513,39 @@ func TestInitPromptsSetIdleBeforePark(t *testing.T) {
 		if i < 0 || j < 0 || i > j {
 			t.Errorf("%s: idle status at %d, agentmesh park at %d", name, i, j)
 		}
+	}
+}
+
+func TestInitIsGone(t *testing.T) {
+	var out, errb bytes.Buffer
+	if code := Main(t.Context(), []string{"init"}, nil, nil, &out, &errb); code != 2 || !strings.Contains(errb.String(), `unknown command "init"`) {
+		t.Fatalf("code = %d, stderr %q", code, errb.String())
+	}
+}
+
+func TestInstallTextsNameNewCommands(t *testing.T) {
+	e := newTestEnv(t)
+	var out bytes.Buffer
+	o := InstallOptions{DryRun: true, Home: e.Home, Environ: e.Environ, OS: "linux",
+		LookPath: func(n string) (string, error) { return "/fake/" + n, nil }}
+	for _, h := range []string{"claude", "codex", "grok"} {
+		o.Harness = h
+		if err := Install(o, &out); err != nil {
+			t.Fatal(err)
+		}
+	}
+	texts := map[string]string{"InitPrompt": InitPrompt, "codexPrompt": codexPrompt, "grokCommand": grokCommand, "grokRule": grokRule, "Install output": out.String()}
+	for name, s := range texts {
+		if strings.Contains(s, "agentmesh init") {
+			t.Errorf("%s names agentmesh init", name)
+		}
+	}
+	for name, s := range map[string]string{"grokRule": grokRule, "InitPrompt": InitPrompt} {
+		if !strings.Contains(s, "agentmesh install") {
+			t.Errorf("%s lacks agentmesh install", name)
+		}
+	}
+	if !strings.Contains(InitPrompt, "agentmesh config") {
+		t.Error("InitPrompt lacks agentmesh config")
 	}
 }

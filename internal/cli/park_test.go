@@ -173,13 +173,13 @@ func TestWatchStartedBeforeParkPrintsNothing(t *testing.T) {
 	}
 }
 
-func TestInitListsUnparkHookForEveryHarness(t *testing.T) {
+func TestInstallListsUnparkHookForEveryHarness(t *testing.T) {
 	for _, h := range []string{"claude", "codex", "grok"} {
 		e := newTestEnv(t)
 		var out bytes.Buffer
-		o := InitOptions{Global: true, Harness: h, DryRun: true, Home: e.Home, Cwd: t.TempDir(), Environ: e.Environ, OS: "linux",
+		o := InstallOptions{Harness: h, DryRun: true, Home: e.Home, Environ: e.Environ, OS: "linux",
 			LookPath: func(n string) (string, error) { return "/fake/" + n, nil }}
-		if err := Init(o, &out); err != nil {
+		if err := Install(o, &out); err != nil {
 			t.Fatal(err)
 		}
 		if !strings.Contains(out.String(), "UserPromptSubmit hook: agentmesh unpark") {
