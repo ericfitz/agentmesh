@@ -162,10 +162,8 @@ type installer struct {
 	profile, identity string
 }
 
-// Install configures the harnesses on this machine: the MCP entry, the hooks,
-// the skill and the prompts (Milestone 6 choice 13, split from init by Eric
-// 2026-11-22; ported from v1 internal/cli/init.go).
-func Install(o InstallOptions, out io.Writer) error {
+// fill sets the defaults of every zero field (Install and Uninstall share it).
+func (o *InstallOptions) fill() error {
 	if o.Home == "" {
 		h, err := os.UserHomeDir()
 		if err != nil {
@@ -191,6 +189,16 @@ func Install(o InstallOptions, out io.Writer) error {
 	}
 	if o.Executable == nil {
 		o.Executable = os.Executable
+	}
+	return nil
+}
+
+// Install configures the harnesses on this machine: the MCP entry, the hooks,
+// the skill and the prompts (Milestone 6 choice 13, split from init by Eric
+// 2026-11-22; ported from v1 internal/cli/init.go).
+func Install(o InstallOptions, out io.Writer) error {
+	if err := o.fill(); err != nil {
+		return err
 	}
 	switch o.Harness {
 	case "", "claude", "codex", "grok":
@@ -537,15 +545,25 @@ func (in *installer) hooks(path string, specs ...hookSpec) error {
 		return nil
 	}
 	doc["hooks"] = hooks
-	// No HTML escaping: the user's other commands keep their && and >.
+	body, err := encodeHooksDoc(doc)
+	if err != nil {
+		return err
+	}
+	return in.write(path, body)
+}
+
+// encodeHooksDoc encodes a hooks file the one way install and uninstall write
+// it: two-space indent and no HTML escaping, so the user's other commands keep
+// their && and >.
+func encodeHooksDoc(doc map[string]any) ([]byte, error) {
 	var buf bytes.Buffer
 	enc := json.NewEncoder(&buf)
 	enc.SetEscapeHTML(false)
 	enc.SetIndent("", "  ")
 	if err := enc.Encode(doc); err != nil {
-		return err
+		return nil, err
 	}
-	return in.write(path, buf.Bytes())
+	return buf.Bytes(), nil
 }
 
 // decodeObject decodes one JSON object, numbers as json.Number so that a

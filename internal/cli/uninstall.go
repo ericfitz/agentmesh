@@ -1,0 +1,334 @@
+package cli
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"github.com/ericfitz/agentmesh/internal/profile"
+)
+
+// UninstallOptions configures Uninstall; it reverses Install (design
+// 2026-11-22-uninstall-design.md).
+type UninstallOptions struct {
+	InstallOptions
+	Purge bool // also delete the config and data directories
+}
+
+// Uninstall removes what Install configured: per harness the MCP entry, the
+// agentmesh hooks, the skill and the prompts; with Purge also the config and
+// data directories. Everything else in the harness files is kept. A second run
+// finds nothing left and succeeds.
+func Uninstall(o UninstallOptions, out io.Writer) error {
+	if err := o.fill(); err != nil {
+		return err
+	}
+	switch o.Harness {
+	case "", "claude", "codex", "grok":
+	default:
+		return fmt.Errorf("-harness must be claude, codex, or grok, got %q", o.Harness)
+	}
+	in := &installer{InstallOptions: o.InstallOptions, out: out}
+	// Refuse before anything is deleted, including the harness files.
+	var purge []string
+	if o.Purge {
+		cfg, err := profile.ConfigDir(in.Environ)
+		if err != nil {
+			return err
+		}
+		data, err := profile.DataDir(in.Environ)
+		if err != nil {
+			return err
+		}
+		purge = []string{cfg, data}
+		for _, d := range purge {
+			if err := purgeTarget(d, in.Home); err != nil {
+				return err
+			}
+		}
+	}
+	claudeDir := filepath.Join(in.Home, ".claude")
+	codexDir := filepath.Join(in.Home, ".codex")
+	grokDir := filepath.Join(in.Home, ".grok")
+	did := false
+	for _, h := range []struct {
+		name, dir string
+		run       func(string) error
+	}{{"claude", claudeDir, in.unClaude}, {"codex", codexDir, in.unCodex}, {"grok", grokDir, in.unGrok}} {
+		if in.wants(h.name, h.dir) {
+			did = true
+			if err := h.run(h.dir); err != nil {
+				return err
+			}
+		}
+	}
+	if !did {
+		in.say("no harness found (no %s, %s, or %s); use -harness claude|codex|grok to force one", claudeDir, codexDir, grokDir)
+	}
+	for _, d := range purge {
+		if err := in.remove(d); err != nil {
+			return err
+		}
+	}
+	if o.Purge {
+		in.say("server identities stay registered; an administrator removes them")
+	}
+	exe, err := in.Executable()
+	if err != nil {
+		exe = "agentmesh"
+	}
+	in.say("delete the binary: %s", exe)
+	if in.OS == "windows" {
+		in.say("and remove %s from your user PATH", filepath.Dir(exe))
+	}
+	in.say("restart the harness")
+	return nil
+}
+
+// RunUninstall is `agentmesh uninstall [-purge] [-harness H] [-dry-run]`.
+func RunUninstall(ctx context.Context, args []string, environ []string, stdin io.Reader, stdout, stderr io.Writer) int {
+	_, _ = ctx, stdin
+	fs := newFlagSet("uninstall", stderr)
+	var o UninstallOptions
+	fs.BoolVar(&o.Purge, "purge", false, "also delete the config and data directories (credentials, tokens, local database)")
+	fs.StringVar(&o.Harness, "harness", "", "unconfigure only this harness: claude, codex or grok")
+	fs.BoolVar(&o.DryRun, "dry-run", false, "print the actions and change nothing")
+	if err := fs.Parse(args); err != nil {
+		return parseExit(err)
+	}
+	if fs.NArg() != 0 {
+		_, _ = fmt.Fprintf(stderr, "agentmesh uninstall: unexpected argument %q\n", fs.Arg(0))
+		return 2
+	}
+	switch o.Harness {
+	case "", "claude", "codex", "grok":
+	default:
+		_, _ = fmt.Fprintf(stderr, "agentmesh uninstall: -harness must be claude, codex, or grok, got %q\n", o.Harness)
+		return 2
+	}
+	o.Environ = environ
+	if h, ok := profile.Getenv(environ, "HOME"); ok {
+		o.Home = h
+	}
+	if err := Uninstall(o, stdout); err != nil {
+		return fail(stderr, err)
+	}
+	return 0
+}
+
+// purgeTarget refuses a directory whose deletion would take the home
+// directory with it: the home directory itself, a filesystem root, or an
+// ancestor of home (cleaned, and symlink-resolved where the path exists).
+func purgeTarget(dir, home string) error {
+	d, h := resolveExisting(dir), resolveExisting(home)
+	rel, err := filepath.Rel(d, h)
+	isAncestor := err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+	if d == h || filepath.Dir(d) == d || isAncestor {
+		return fmt.Errorf("refusing -purge: %s is your home directory, a filesystem root, or contains your home directory (check AGENTMESH_CONFIG_DIR, AGENTMESH_DATA_DIR, XDG_CONFIG_HOME and XDG_DATA_HOME); nothing was deleted", dir)
+	}
+	return nil
+}
+
+// resolveExisting cleans p and resolves its symlinks; a path that does not
+// exist (yet) is only cleaned.
+func resolveExisting(p string) string {
+	p = filepath.Clean(p)
+	if r, err := filepath.EvalSymlinks(p); err == nil {
+		return r
+	}
+	return p
+}
+
+func (in *installer) unClaude(dir string) error {
+	in.say("Claude Code:")
+	in.mcpUnentry("claude", []string{"mcp", "remove", "-s", "user", "agentmesh"}, `the "agentmesh" entry under mcpServers in ~/.claude.json`)
+	if err := in.unhooks(filepath.Join(dir, "settings.json"), false,
+		sessionStartHookCommand, stopHookCommand, subagentHookCommand, unparkHookCommand); err != nil {
+		return err
+	}
+	return in.remove(filepath.Dir(filepath.Join(dir, skillPath)))
+}
+
+func (in *installer) unCodex(dir string) error {
+	in.say("Codex:")
+	in.mcpUnentry("codex", []string{"mcp", "remove", "agentmesh"}, "the [mcp_servers.agentmesh] table in ~/.codex/config.toml")
+	if err := in.unhooks(filepath.Join(dir, "hooks.json"), false, sessionStartHookCommand, stopHookCommand, unparkHookCommand); err != nil {
+		return err
+	}
+	if err := in.remove(filepath.Join(dir, "prompts", "agentmesh.md")); err != nil {
+		return err
+	}
+	return in.remove(filepath.Dir(filepath.Join(in.Home, ".agents", skillPath)))
+}
+
+func (in *installer) unGrok(dir string) error {
+	in.say("Grok Build:")
+	in.mcpUnentry("grok", []string{"mcp", "remove", "--scope", "user", "agentmesh"}, "the [mcp_servers.agentmesh] table in ~/.grok/config.toml")
+	if err := in.unhooks(filepath.Join(dir, "hooks", "agentmesh.json"), true, stopHookCommand, unparkHookCommand); err != nil {
+		return err
+	}
+	for _, p := range []string{
+		filepath.Dir(filepath.Join(dir, skillPath)),
+		filepath.Join(dir, "commands", "agentmesh.md"),
+		filepath.Join(dir, "rules", "agentmesh.md"),
+	} {
+		if err := in.remove(p); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// mcpUnentry removes the MCP entry through the harness's own CLI. It warns and
+// goes on when the CLI fails (the entry may be absent); without the CLI it
+// prints what to remove by hand.
+func (in *installer) mcpUnentry(cli string, remove []string, snippet string) {
+	if _, err := in.LookPath(cli); err != nil {
+		in.say("  %s CLI not on PATH; remove this yourself: %s", cli, snippet)
+		return
+	}
+	if err := in.run(cli, remove...); err != nil {
+		in.say("  %s %s: %v (no entry, or remove it by hand: %s)", cli, strings.Join(remove, " "), err, snippet)
+		return
+	}
+	if !in.DryRun {
+		in.say("  removed the agentmesh MCP server via %s %s", cli, strings.Join(remove, " "))
+	}
+}
+
+// remove deletes a file or a directory tree; an absent path is reported, not
+// an error.
+func (in *installer) remove(path string) error {
+	if _, err := os.Lstat(path); err != nil {
+		if os.IsNotExist(err) {
+			in.say("  not present %s", path)
+			return nil
+		}
+		return err
+	}
+	if in.DryRun {
+		in.say("would remove %s", path)
+		return nil
+	}
+	if err := os.RemoveAll(path); err != nil {
+		return err
+	}
+	in.say("removed %s", path)
+	return nil
+}
+
+// unhooks removes the inner hooks that run any of cmds from a hooks file and
+// drops the entries, events and "hooks" object they leave empty; everything
+// else stays. A file that does not change is not rewritten; one that changes
+// is written once with a .bak, or deleted when deleteIfEmpty and nothing else
+// is left in it. A missing file is nothing to do; a file of a shape install
+// would refuse is refused the same way.
+func (in *installer) unhooks(path string, deleteIfEmpty bool, cmds ...string) error {
+	body, err := os.ReadFile(path)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	doc, err := decodeObject(body)
+	if err != nil {
+		return fmt.Errorf("%s: %w (fix or remove it, then rerun)", path, err)
+	}
+	var hooks map[string]any
+	if v, ok := doc["hooks"]; ok && v != nil {
+		m, isMap := v.(map[string]any)
+		if !isMap {
+			return fmt.Errorf("%s: \"hooks\" is not an object (fix or remove it, then rerun)", path)
+		}
+		hooks = m
+	}
+	changed := false
+	for event, v := range hooks {
+		if v == nil {
+			continue
+		}
+		entries, isList := v.([]any)
+		if !isList {
+			return fmt.Errorf("%s: hooks.%s is not an array (fix or remove it, then rerun)", path, event)
+		}
+		kept := make([]any, 0, len(entries))
+		eventChanged := false
+		for _, entry := range entries {
+			e, dropped := withoutHookCommands(entry, cmds)
+			if dropped {
+				eventChanged = true
+				in.say("  removed %s hook from %s", event, path)
+			}
+			if e != nil {
+				kept = append(kept, e)
+			}
+		}
+		if !eventChanged {
+			continue
+		}
+		changed = true
+		if len(kept) == 0 {
+			delete(hooks, event)
+		} else {
+			hooks[event] = kept
+		}
+	}
+	if !changed {
+		return nil
+	}
+	if len(hooks) == 0 {
+		delete(doc, "hooks")
+	}
+	if len(doc) == 0 && deleteIfEmpty {
+		return in.remove(path)
+	}
+	out, err := encodeHooksDoc(doc)
+	if err != nil {
+		return err
+	}
+	return in.write(path, out)
+}
+
+// withoutHookCommands returns entry without the inner hooks that run any of
+// cmds, and whether it dropped one. It returns nil when that leaves the entry
+// with no hooks; an entry that is not an object, or that had none to drop, is
+// returned as it was.
+func withoutHookCommands(entry any, cmds []string) (any, bool) {
+	m, ok := entry.(map[string]any)
+	if !ok {
+		return entry, false
+	}
+	inner, ok := m["hooks"].([]any)
+	if !ok {
+		return entry, false
+	}
+	kept := make([]any, 0, len(inner))
+	for _, h := range inner {
+		drop := false
+		for _, c := range cmds {
+			if hasHookCommand(map[string]any{"hooks": []any{h}}, c) {
+				drop = true
+				break
+			}
+		}
+		if !drop {
+			kept = append(kept, h)
+		}
+	}
+	if len(kept) == len(inner) {
+		return entry, false
+	}
+	if len(kept) == 0 {
+		return nil, true
+	}
+	out := make(map[string]any, len(m))
+	for k, v := range m {
+		out[k] = v
+	}
+	out["hooks"] = kept
+	return out, true
+}

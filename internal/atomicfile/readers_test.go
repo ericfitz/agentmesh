@@ -28,6 +28,8 @@ func TestReadersGoThroughAtomicfile(t *testing.T) {
 		// Harness configuration files (hooks JSON, Codex TOML, the grok check) that the
 		// harness owns and the installer rewrites whole.
 		"../cli/install.go os.ReadFile": 4,
+		// uninstall reads the same harness-owned hooks files, once.
+		"../cli/uninstall.go os.ReadFile": 1,
 		// A CSR or certificate file the operator names.
 		"../cli/ca.go os.ReadFile": 1,
 	}
