@@ -216,7 +216,7 @@ if [ "$findings" -gt 0 ]; then
     for d in "${kept[@]:0:${#kept[@]}-5}"; do rm -rf "${d:?}"; done
   fi
   echo "cats-precommit: reports kept in $keep" >&2
-  echo "cats-precommit: $findings finding(s) not covered by api/cats-false-positives.yaml; fix them or record false positives with /cats:fp (git commit --no-verify bypasses this hook)" >&2
+  echo "cats-precommit: $findings finding(s) not covered by api/cats-false-positives.yaml; fix them or record false positives with /test-api-fuzzing:fp (git commit --no-verify bypasses this hook)" >&2
   exit 1 # findings
 fi
 echo "cats-precommit: no finding; $(join_comma "${summaries[@]}")"

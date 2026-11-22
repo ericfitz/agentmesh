@@ -13,7 +13,7 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// The rule vocabulary is the cats plugin's (catslib/rules.py).
+// The rule vocabulary is the test-api-fuzzing plugin's (catslib/rules.py).
 //
 // Deviations from rules.py:
 //   - Regexes are RE2, not Python re (ruling 4): a pattern RE2 refuses

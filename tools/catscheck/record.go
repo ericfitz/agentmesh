@@ -17,7 +17,7 @@ import (
 	"unicode/utf16"
 )
 
-// Record is one CATS test result, flattened the way the cats plugin's
+// Record is one CATS test result, flattened the way the test-api-fuzzing plugin's
 // parse.record_from_json flattens it, so a rules file means the same thing
 // to both engines.
 type Record struct {
