@@ -278,17 +278,18 @@ func TestRunUninstallMapsRefusalToExit1(t *testing.T) {
 func TestUninstallPurge(t *testing.T) {
 	f := newUninstFixture(t)
 	f.install(t)
-	for _, d := range []string{f.e.ConfigDir, f.e.DataDir} {
-		if err := os.WriteFile(filepath.Join(d, "marker"), []byte("x"), 0o600); err != nil {
+	markers := []string{filepath.Join(f.e.ConfigDir, "config.json.bak"), filepath.Join(f.e.DataDir, "agentmesh.sqlite")}
+	for _, m := range markers {
+		if err := os.WriteFile(m, []byte("x"), 0o600); err != nil {
 			t.Fatal(err)
 		}
 	}
 	if _, err := f.uninstall(t, false, false); err != nil {
 		t.Fatal(err)
 	}
-	for _, d := range []string{f.e.ConfigDir, f.e.DataDir} {
-		if _, err := os.Stat(filepath.Join(d, "marker")); err != nil {
-			t.Errorf("without -purge %s lost its content: %v", d, err)
+	for _, m := range markers {
+		if _, err := os.Stat(m); err != nil {
+			t.Errorf("without -purge %s was lost: %v", m, err)
 		}
 	}
 	out, err := f.uninstall(t, true, false)
@@ -399,8 +400,8 @@ func TestUninstallPrintsBinary(t *testing.T) {
 	if err := Uninstall(UninstallOptions{InstallOptions: o}, &wout); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(wout.String(), `delete the binary: C:\Tools\agentmesh.exe`) || !strings.Contains(wout.String(), "remove") || !strings.Contains(wout.String(), "user PATH") {
-		t.Errorf("windows output:\n%s", wout.String())
+	if !strings.Contains(wout.String(), `delete the binary: C:\Tools\agentmesh.exe`) || strings.Contains(wout.String(), "user PATH") {
+		t.Errorf("windows output (a directory install.ps1 did not use):\n%s", wout.String())
 	}
 }
 
@@ -415,35 +416,66 @@ func TestRunUninstallFlags(t *testing.T) {
 }
 
 func TestUninstallPurgeRefusesRelativeDirs(t *testing.T) {
-	for _, tc := range []struct{ name, cwd, value string }{
-		{"dot at home", "", "."},
-		{"dotdot from a subdirectory", "sub", ".."},
-		{"dotdot dotdot", "sub/deeper", "../.."},
-		{"dotdot above home", "", ".."},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			f := newUninstFixture(t)
-			cwd := filepath.Join(f.e.Home, filepath.FromSlash(tc.cwd))
-			if err := os.MkdirAll(cwd, 0o755); err != nil {
-				t.Fatal(err)
-			}
-			marker := filepath.Join(f.e.DataDir, "marker")
-			if err := os.WriteFile(marker, []byte("x"), 0o600); err != nil {
-				t.Fatal(err)
-			}
-			t.Chdir(cwd)
-			o := f.opts()
-			o.Environ = append(append([]string{}, f.e.Environ...), "AGENTMESH_CONFIG_DIR="+tc.value)
-			var out bytes.Buffer
-			err := Uninstall(UninstallOptions{InstallOptions: o, Purge: true}, &out)
-			if err == nil || !strings.Contains(err.Error(), "refusing -purge") {
-				t.Fatalf("err = %v, want a refusal", err)
-			}
-			for _, p := range []string{marker, f.path(".claude")} {
-				if _, err := os.Stat(p); err != nil {
-					t.Errorf("%s was deleted: %v", p, err)
+	for _, envName := range []string{"AGENTMESH_CONFIG_DIR", "AGENTMESH_DATA_DIR"} {
+		for _, tc := range []struct{ name, cwd, value string }{
+			{"dot at home", "", "."},
+			{"dotdot from a subdirectory", "sub", ".."},
+			{"dotdot dotdot", "sub/deeper", "../.."},
+			{"dotdot above home", "", ".."},
+		} {
+			t.Run(envName+" "+tc.name, func(t *testing.T) {
+				f := newUninstFixture(t)
+				cwd := filepath.Join(f.e.Home, filepath.FromSlash(tc.cwd))
+				if err := os.MkdirAll(cwd, 0o755); err != nil {
+					t.Fatal(err)
 				}
-			}
-		})
+				marker := filepath.Join(f.e.DataDir, "marker")
+				other := f.e.ConfigDir
+				if envName == "AGENTMESH_DATA_DIR" {
+					marker, other = filepath.Join(f.e.ConfigDir, "marker"), f.e.DataDir
+				}
+				if err := os.WriteFile(marker, []byte("x"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				t.Chdir(cwd)
+				o := f.opts()
+				o.Environ = append(append([]string{}, f.e.Environ...), envName+"="+tc.value)
+				var out bytes.Buffer
+				err := Uninstall(UninstallOptions{InstallOptions: o, Purge: true}, &out)
+				if err == nil || !strings.Contains(err.Error(), "refusing -purge") {
+					t.Fatalf("err = %v, want a refusal", err)
+				}
+				for _, p := range []string{marker, other, f.path(".claude")} {
+					if _, err := os.Stat(p); err != nil {
+						t.Errorf("%s was deleted: %v", p, err)
+					}
+				}
+			})
+		}
+	}
+}
+
+// An XDG base directory always gets "/agentmesh" appended, so it cannot name
+// home; a relative one still resolves against the working directory, and what
+// is there is checked like any other.
+func TestUninstallPurgeXDGRelativeHoldsStranger(t *testing.T) {
+	f := newUninstFixture(t)
+	stranger := f.path("agentmesh/notes.txt")
+	if err := os.MkdirAll(filepath.Dir(stranger), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(stranger, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(f.e.Home)
+	o := f.opts()
+	o.Environ = []string{"HOME=" + f.e.Home, "XDG_CONFIG_HOME=.", "AGENTMESH_DATA_DIR=" + f.e.DataDir}
+	var out bytes.Buffer
+	err := Uninstall(UninstallOptions{InstallOptions: o, Purge: true}, &out)
+	if err == nil || !strings.Contains(err.Error(), "notes.txt") {
+		t.Fatalf("err = %v, want a refusal naming notes.txt", err)
+	}
+	if _, err := os.Stat(stranger); err != nil {
+		t.Errorf("stranger was deleted: %v", err)
 	}
 }

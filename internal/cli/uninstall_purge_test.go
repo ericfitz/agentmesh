@@ -1,0 +1,290 @@
+package cli
+
+// Purge-guard and fix-wave tests; like uninstall_test.go they touch only temp
+// dirs.
+
+import (
+	"bytes"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+// altSpelling returns a spelling of dir that names the same directory on a
+// case-insensitive volume, or "" when the volume is case-sensitive.
+func altSpelling(t *testing.T, dir string) string {
+	t.Helper()
+	alt := strings.ToUpper(dir)
+	if alt == dir {
+		alt = strings.ToLower(dir)
+	}
+	a, errA := os.Stat(alt)
+	b, errB := os.Stat(dir)
+	if errA != nil || errB != nil || !os.SameFile(a, b) {
+		return ""
+	}
+	return alt
+}
+
+func TestPurgeTargetRefusesAliasesOfHome(t *testing.T) {
+	f := newUninstFixture(t)
+	alt := altSpelling(t, f.e.Home)
+	if alt == "" {
+		t.Skip("case-sensitive volume")
+	}
+	for name, dir := range map[string]string{
+		"case variant of home":        alt,
+		"case variant of home parent": strings.ToUpper(filepath.Dir(f.e.Home)),
+	} {
+		if err := purgeTarget(dir, f.e.Home); err == nil {
+			t.Errorf("%s (%s) was accepted", name, dir)
+		}
+	}
+	// And the other direction: the setting is exact, home is the variant.
+	if err := purgeTarget(f.e.Home, alt); err == nil {
+		t.Error("home named by a case variant was accepted")
+	}
+}
+
+func TestPurgeTargetRefusesSymlinkedAncestorAndHomeChain(t *testing.T) {
+	f := newUninstFixture(t)
+	root := filepath.Dir(f.e.Home)
+	link := filepath.Join(t.TempDir(), "rootlink")
+	if err := os.Symlink(root, link); err != nil {
+		t.Skipf("symlink: %v", err)
+	}
+	// A symlink to an ancestor of home, and a home spelled through a link.
+	if err := purgeTarget(link, f.e.Home); err == nil {
+		t.Error("a symlink to an ancestor of home was accepted")
+	}
+	if err := purgeTarget(root, filepath.Join(link, "home")); err == nil {
+		t.Error("an ancestor of home spelled through a symlink was accepted")
+	}
+}
+
+func TestPurgeTargetChecksUserProfileToo(t *testing.T) {
+	f := newUninstFixture(t)
+	other := t.TempDir()
+	o := f.opts()
+	o.Home = other
+	o.Environ = append(append([]string{}, f.e.Environ...), "USERPROFILE="+f.e.Home, "AGENTMESH_CONFIG_DIR="+f.e.Home)
+	var out bytes.Buffer
+	err := Uninstall(UninstallOptions{InstallOptions: o, Purge: true}, &out)
+	if err == nil || !strings.Contains(err.Error(), "refusing -purge") {
+		t.Fatalf("err = %v, want a refusal for USERPROFILE", err)
+	}
+}
+
+func TestUninstallPurgeSymlinkedDirs(t *testing.T) {
+	f := newUninstFixture(t)
+	base := t.TempDir()
+	realCfg, realData := filepath.Join(base, "real-config"), filepath.Join(base, "real-data")
+	for _, d := range []string{filepath.Join(realCfg, "trust"), filepath.Join(realData, "tokens")} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(realCfg, "config.json"), []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	linkCfg, linkData := filepath.Join(base, "link-config"), filepath.Join(base, "link-data")
+	if err := os.Symlink(realCfg, linkCfg); err != nil {
+		t.Skipf("symlink: %v", err)
+	}
+	if err := os.Symlink(realData, linkData); err != nil {
+		t.Skipf("symlink: %v", err)
+	}
+	o := f.opts()
+	o.Environ = []string{"HOME=" + f.e.Home, "AGENTMESH_CONFIG_DIR=" + linkCfg, "AGENTMESH_DATA_DIR=" + linkData}
+	var out bytes.Buffer
+	if err := Uninstall(UninstallOptions{InstallOptions: o, Purge: true}, &out); err != nil {
+		t.Fatalf("purge: %v\n%s", err, out.String())
+	}
+	for _, p := range []string{realCfg, realData, linkCfg, linkData} {
+		if _, err := os.Lstat(p); !os.IsNotExist(err) {
+			t.Errorf("%s survived the purge (%v)", p, err)
+		}
+	}
+}
+
+func TestUninstallPurgeRefusesStrangers(t *testing.T) {
+	f := newUninstFixture(t)
+	for _, p := range []string{filepath.Join(f.e.ConfigDir, "credentials", "default", "pat"), filepath.Join(f.e.ConfigDir, "config.json.bak"),
+		filepath.Join(f.e.DataDir, "agentmesh.sqlite-wal"), filepath.Join(f.e.DataDir, "logs", "hook.log")} {
+		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// A stranger in the data directory only: the config directory must stay too.
+	stranger := filepath.Join(f.e.DataDir, "notes.txt")
+	other := filepath.Join(f.e.DataDir, "Documents")
+	for _, p := range []string{stranger, other} {
+		if err := os.WriteFile(p, []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f.install(t)
+	before := uninstSnapshot(t, f.e.Home, f.e.ConfigDir, f.e.DataDir)
+	out, err := f.uninstall(t, true, false)
+	if err == nil || !strings.Contains(err.Error(), "notes.txt") || !strings.Contains(err.Error(), "Documents") || !strings.Contains(err.Error(), "nothing was deleted") {
+		t.Fatalf("err = %v, want a refusal naming the strangers\n%s", err, out)
+	}
+	if strings.Contains(err.Error(), "agentmesh.sqlite-wal") || strings.Contains(err.Error(), "logs") {
+		t.Errorf("refusal names agentmesh's own entries: %v", err)
+	}
+	if after := uninstSnapshot(t, f.e.Home, f.e.ConfigDir, f.e.DataDir); len(after) != len(before) {
+		t.Errorf("files changed although the purge was refused: %d before, %d after", len(before), len(after))
+	}
+	if len(f.calls) != 0 {
+		t.Errorf("a harness CLI ran before the refusal: %q", f.calls)
+	}
+}
+
+func TestUninstallPurgeAcceptsAgentmeshContent(t *testing.T) {
+	f := newUninstFixture(t)
+	for _, rel := range []string{
+		"config/config.json.bak", "config/config.json.tmp-0123456789abcdef", "config/credentials/default/pat", "config/trust/default/root.pem",
+		"data/agentmesh.sqlite", "data/agentmesh.sqlite-wal", "data/agentmesh.sqlite-shm", "data/tokens/default/pat.json",
+		"data/sessions/.state.lock", "data/logs/hook.log",
+	} {
+		p := filepath.Join(filepath.Dir(f.e.ConfigDir), filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	out, err := f.uninstall(t, true, false)
+	if err != nil {
+		t.Fatalf("purge: %v\n%s", err, out)
+	}
+	for _, d := range []string{f.e.ConfigDir, f.e.DataDir} {
+		if _, err := os.Stat(d); !os.IsNotExist(err) {
+			t.Errorf("%s still exists (%v)", d, err)
+		}
+	}
+	if !strings.Contains(out, "quit your harness sessions") {
+		t.Errorf("no quit-sessions line:\n%s", out)
+	}
+}
+
+func TestUninstallPurgeEmptyOrMissingDirs(t *testing.T) {
+	f := newUninstFixture(t)
+	if err := os.RemoveAll(f.e.DataDir); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.RemoveAll(f.e.ConfigDir); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(f.e.ConfigDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := f.uninstall(t, true, false); err != nil {
+		t.Fatalf("purge: %v\n%s", err, out)
+	}
+}
+
+func TestUninstallDryRunSaysWould(t *testing.T) {
+	f := newUninstFixture(t)
+	f.install(t)
+	out, err := f.uninstall(t, false, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "would remove Stop hook from") {
+		t.Errorf("no 'would remove Stop hook':\n%s", out)
+	}
+	for _, line := range strings.Split(out, "\n") {
+		if strings.HasPrefix(strings.TrimSpace(line), "removed") {
+			t.Errorf("dry run says %q", line)
+		}
+	}
+}
+
+func TestUninstallRemovesOwnedBackups(t *testing.T) {
+	f := newUninstFixture(t)
+	f.install(t)
+	baks := []string{".grok/rules/agentmesh.md.bak", ".grok/commands/agentmesh.md.bak", ".codex/prompts/agentmesh.md.bak", ".grok/hooks/agentmesh.json.bak"}
+	for _, b := range baks {
+		f.put(t, b, "old\n")
+	}
+	f.put(t, ".grok/rules/agentbus.md.bak", "keep\n")
+	if out, err := f.uninstall(t, false, false); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	uninstAbsent(t, f, baks...)
+	if _, err := os.Stat(f.path(".grok/rules/agentbus.md.bak")); err != nil {
+		t.Errorf("a foreign .bak was removed: %v", err)
+	}
+}
+
+func TestUninstallWindowsPathLine(t *testing.T) {
+	for _, tc := range []struct {
+		name, exe string
+		env       []string
+		want      bool
+	}{
+		{"install.ps1 default", `C:\Users\pat\AppData\Local\Programs\agentmesh\agentmesh.exe`, []string{`LOCALAPPDATA=C:\Users\pat\AppData\Local`}, true},
+		{"install.ps1 default, other case", `c:\users\PAT\appdata\local\programs\agentmesh\agentmesh.exe`, []string{`LOCALAPPDATA=C:\Users\pat\AppData\Local`}, true},
+		{"AGENTMESH_INSTALL_DIR", `D:\tools\am\agentmesh.exe`, []string{`AGENTMESH_INSTALL_DIR=D:\tools\am`}, true},
+		{"scoop", `C:\Users\pat\scoop\apps\agentmesh\current\agentmesh.exe`, []string{`LOCALAPPDATA=C:\Users\pat\AppData\Local`}, false},
+		{"winget links", `C:\Users\pat\AppData\Local\Microsoft\WinGet\Links\agentmesh.exe`, []string{`LOCALAPPDATA=C:\Users\pat\AppData\Local`}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newUninstFixture(t)
+			o := f.opts()
+			o.OS = "windows"
+			o.Environ = append(append([]string{}, f.e.Environ...), tc.env...)
+			o.Executable = func() (string, error) { return tc.exe, nil }
+			var out bytes.Buffer
+			if err := Uninstall(UninstallOptions{InstallOptions: o}, &out); err != nil {
+				t.Fatal(err)
+			}
+			if got := strings.Contains(out.String(), "user PATH"); got != tc.want {
+				t.Errorf("PATH line printed = %v, want %v:\n%s", got, tc.want, out.String())
+			}
+		})
+	}
+}
+
+func TestUninstallIgnoresUnrelatedNonArrayEvent(t *testing.T) {
+	f := newUninstFixture(t)
+	f.put(t, ".claude/settings.json", `{"hooks":{"Notification":{"odd":true},"Stop":[{"hooks":[{"type":"command","command":"agentmesh stop-hook"},{"type":"command","command":"mine"}]}]}}`)
+	o := f.opts()
+	o.Harness = "claude"
+	var out bytes.Buffer
+	if err := Uninstall(UninstallOptions{InstallOptions: o}, &out); err != nil {
+		t.Fatalf("%v\n%s", err, out.String())
+	}
+	b, _ := os.ReadFile(f.path(".claude/settings.json"))
+	want := `{"hooks":{"Notification":{"odd":true},"Stop":[{"hooks":[{"type":"command","command":"mine"}]}]}}`
+	if !jsonEqual(t, string(b), want) {
+		t.Errorf("settings.json = %s, want %s", b, want)
+	}
+	// An agentmesh event of the wrong shape is still refused.
+	f.put(t, ".claude/settings.json", `{"hooks":{"Stop":{"odd":true}}}`)
+	if err := Uninstall(UninstallOptions{InstallOptions: o}, &out); err == nil || !strings.Contains(err.Error(), "hooks.Stop is not an array") {
+		t.Errorf("err = %v, want a refusal of hooks.Stop", err)
+	}
+}
+
+func jsonEqual(t *testing.T, a, b string) bool {
+	t.Helper()
+	return bytes.Equal(mustCompact(t, a), mustCompact(t, b))
+}
+
+func mustCompact(t *testing.T, s string) []byte {
+	t.Helper()
+	var v any
+	if err := json.Unmarshal([]byte(s), &v); err != nil {
+		t.Fatal(err)
+	}
+	b, _ := json.Marshal(v)
+	return b
+}

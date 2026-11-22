@@ -6,6 +6,9 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
+	"slices"
+	"sort"
 	"strings"
 
 	"github.com/ericfitz/agentmesh/internal/profile"
@@ -33,27 +36,13 @@ func Uninstall(o UninstallOptions, out io.Writer) error {
 	}
 	in := &installer{InstallOptions: o.InstallOptions, out: out}
 	// Refuse before anything is deleted, including the harness files.
-	var purge []string
+	var purge []purgeDir
 	if o.Purge {
-		cfg, err := profile.ConfigDir(in.Environ)
-		if err != nil {
+		var err error
+		if purge, err = in.planPurge(); err != nil {
 			return err
 		}
-		data, err := profile.DataDir(in.Environ)
-		if err != nil {
-			return err
-		}
-		// Absolute first, so what is checked is what is removed.
-		for _, d := range []string{cfg, data} {
-			abs, err := filepath.Abs(d)
-			if err != nil {
-				return err
-			}
-			if err := purgeTarget(abs, in.Home); err != nil {
-				return fmt.Errorf("%w (setting value %q)", err, d)
-			}
-			purge = append(purge, abs)
-		}
+		in.say("-purge: quit your harness sessions first; a running agentmesh mcp, wait or hook can recreate the data directory, and on Windows open files block the deletion")
 	}
 	claudeDir := filepath.Join(in.Home, ".claude")
 	codexDir := filepath.Join(in.Home, ".codex")
@@ -74,8 +63,13 @@ func Uninstall(o UninstallOptions, out io.Writer) error {
 		in.say("no harness found (no %s, %s, or %s); use -harness claude|codex|grok to force one", claudeDir, codexDir, grokDir)
 	}
 	for _, d := range purge {
-		if err := in.remove(d); err != nil {
+		if err := in.remove(d.resolved); err != nil {
 			return err
+		}
+		if d.given != d.resolved {
+			if err := in.remove(d.given); err != nil {
+				return err
+			}
 		}
 	}
 	if o.Purge {
@@ -86,8 +80,8 @@ func Uninstall(o UninstallOptions, out io.Writer) error {
 		exe = "agentmesh"
 	}
 	in.say("delete the binary: %s", exe)
-	if in.OS == "windows" {
-		in.say("and remove %s from your user PATH", filepath.Dir(exe))
+	if dir := winDir(exe); in.OS == "windows" && in.isScriptInstallDir(dir) {
+		in.say("and remove %s from your user PATH", dir)
 	}
 	in.say("restart the harness")
 	return nil
@@ -124,20 +118,129 @@ func RunUninstall(ctx context.Context, args []string, environ []string, stdin io
 	return 0
 }
 
-// purgeTarget refuses a directory whose deletion would take the home
-// directory with it: the home directory itself, a filesystem root, or an
-// ancestor of home (cleaned, and symlink-resolved where the path exists).
-func purgeTarget(dir, home string) error {
-	absDir, errD := filepath.Abs(dir)
-	absHome, errH := filepath.Abs(home)
-	if errD != nil || errH != nil {
-		return fmt.Errorf("refusing -purge: cannot make %s or %s absolute", dir, home)
+// purgeDir is one directory -purge deletes: as the setting names it (given,
+// possibly a symlink) and with its symlinks resolved (resolved, what is
+// checked and emptied first).
+type purgeDir struct{ given, resolved string }
+
+// Names agentmesh writes at the top level of its two directories. Sources:
+// config.json (internal/profile, atomicfile), credentials/ (profile.CredentialDir,
+// internal/credential), trust/ (internal/trust.Dir); agentmesh.sqlite and its
+// -wal, -shm and -journal files (profile.SQLitePath, the SQLite engine),
+// tokens/ (internal/client/server.go, internal/credential), sessions/
+// (internal/sessionstate.Dir, with .state.lock and .register.lock inside),
+// logs/ (internal/mcpserver OpenLog, internal/cli hookLog, internal/client
+// trust.log). A name may also carry atomicfile's ".tmp-<16 hex>" suffix or a
+// ".bak" suffix (config.json.bak).
+var (
+	configDirNames = []string{"config.json", "credentials", "trust"}
+	dataDirNames   = []string{"agentmesh.sqlite", "agentmesh.sqlite-wal", "agentmesh.sqlite-shm", "agentmesh.sqlite-journal", "tokens", "sessions", "logs"}
+	purgeSuffix    = regexp.MustCompile(`(\.bak|\.tmp-[0-9a-f]{16})$`)
+)
+
+// planPurge resolves and checks the config and data directories: neither may
+// be the home directory, a root or an ancestor of home (as an identity, not a
+// spelling), and neither may hold a top-level entry agentmesh does not write.
+// Nothing is deleted here; any refusal covers both directories.
+func (in *installer) planPurge() ([]purgeDir, error) {
+	cfg, err := profile.ConfigDir(in.Environ)
+	if err != nil {
+		return nil, err
 	}
-	d, h := resolveExisting(absDir), resolveExisting(absHome)
-	rel, err := filepath.Rel(d, h)
-	isAncestor := err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
-	if d == h || filepath.Dir(d) == d || isAncestor {
-		return fmt.Errorf("refusing -purge: %s is your home directory, a filesystem root, or contains your home directory (check AGENTMESH_CONFIG_DIR, AGENTMESH_DATA_DIR, XDG_CONFIG_HOME and XDG_DATA_HOME); nothing was deleted", dir)
+	data, err := profile.DataDir(in.Environ)
+	if err != nil {
+		return nil, err
+	}
+	homes := []string{in.Home}
+	if up, ok := profile.Getenv(in.Environ, "USERPROFILE"); ok && up != "" {
+		homes = append(homes, up)
+	}
+	var plan []purgeDir
+	for _, d := range []struct {
+		dir     string
+		allowed []string
+	}{{cfg, configDirNames}, {data, dataDirNames}} {
+		// Absolute first, so what is checked is what is removed.
+		abs, err := filepath.Abs(d.dir)
+		if err != nil {
+			return nil, err
+		}
+		if err := purgeTarget(abs, homes...); err != nil {
+			return nil, fmt.Errorf("%w (setting value %q)", err, d.dir)
+		}
+		resolved := resolveExisting(abs)
+		strangers, err := unexpectedEntries(resolved, d.allowed)
+		if err != nil {
+			return nil, err
+		}
+		if len(strangers) > 0 {
+			return nil, fmt.Errorf("refusing -purge: %s holds entries agentmesh does not write: %s (check AGENTMESH_CONFIG_DIR, AGENTMESH_DATA_DIR, XDG_CONFIG_HOME and XDG_DATA_HOME; move or delete them yourself); nothing was deleted", resolved, strings.Join(strangers, ", "))
+		}
+		plan = append(plan, purgeDir{given: abs, resolved: resolved})
+	}
+	return plan, nil
+}
+
+// unexpectedEntries lists the top-level names of dir that are not allowed (a
+// missing directory has none).
+func unexpectedEntries(dir string, allowed []string) ([]string, error) {
+	entries, err := os.ReadDir(dir)
+	if os.IsNotExist(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	for _, e := range entries {
+		if !slices.Contains(allowed, purgeSuffix.ReplaceAllString(e.Name(), "")) {
+			out = append(out, e.Name())
+		}
+	}
+	sort.Strings(out)
+	return out, nil
+}
+
+// purgeTarget refuses a directory whose deletion would take a home directory
+// with it: the directory is a filesystem root, or is the same directory
+// (os.SameFile, so a case variant or an alias such as macOS's
+// /System/Volumes/Data counts) as a home or any of its ancestors. Homes and
+// ancestors are checked as spelled and with symlinks resolved; a directory that
+// does not exist is compared by cleaned path only.
+func purgeTarget(dir string, homes ...string) error {
+	absDir, err := filepath.Abs(dir)
+	if err != nil {
+		return fmt.Errorf("refusing -purge: cannot make %s absolute", dir)
+	}
+	d := resolveExisting(absDir)
+	dInfo, dErr := os.Stat(d)
+	refuse := fmt.Errorf("refusing -purge: %s is your home directory, a filesystem root, or contains your home directory (check AGENTMESH_CONFIG_DIR, AGENTMESH_DATA_DIR, XDG_CONFIG_HOME and XDG_DATA_HOME); nothing was deleted", dir)
+	if filepath.Dir(d) == d {
+		return refuse
+	}
+	for _, home := range homes {
+		if home == "" {
+			continue
+		}
+		absHome, err := filepath.Abs(home)
+		if err != nil {
+			return fmt.Errorf("refusing -purge: cannot make %s absolute", home)
+		}
+		for _, start := range []string{filepath.Clean(absHome), resolveExisting(absHome)} {
+			for cur := start; ; cur = filepath.Dir(cur) {
+				if cur == d {
+					return refuse
+				}
+				if dErr == nil {
+					if ci, err := os.Stat(cur); err == nil && os.SameFile(dInfo, ci) {
+						return refuse
+					}
+				}
+				if filepath.Dir(cur) == cur {
+					break
+				}
+			}
+		}
 	}
 	return nil
 }
@@ -152,11 +255,35 @@ func resolveExisting(p string) string {
 	return p
 }
 
+// winDir is the directory part of a Windows path, whatever the host's
+// separator.
+func winDir(p string) string {
+	if i := strings.LastIndexAny(p, `\/`); i >= 0 {
+		return p[:i]
+	}
+	return "."
+}
+
+// isScriptInstallDir reports whether dir is where install.ps1 puts the binary:
+// AGENTMESH_INSTALL_DIR, else %LocalAppData%\Programs\agentmesh. Any other
+// location (Scoop, winget, a manual copy) is not on a PATH entry agentmesh added.
+func (in *installer) isScriptInstallDir(dir string) bool {
+	norm := func(p string) string { return strings.ToLower(strings.TrimRight(strings.ReplaceAll(p, "/", `\`), `\`)) }
+	if v, ok := profile.Getenv(in.Environ, "AGENTMESH_INSTALL_DIR"); ok && v != "" {
+		return norm(dir) == norm(v)
+	}
+	if v, ok := profile.Getenv(in.Environ, "LOCALAPPDATA"); ok && v != "" {
+		return norm(dir) == norm(v+`\Programs\agentmesh`)
+	}
+	return false
+}
+
 func (in *installer) unClaude(dir string) error {
 	in.say("Claude Code:")
 	in.mcpUnentry("claude", []string{"mcp", "remove", "-s", "user", "agentmesh"}, `the "agentmesh" entry under mcpServers in ~/.claude.json`)
 	if err := in.unhooks(filepath.Join(dir, "settings.json"), false,
-		sessionStartHookCommand, stopHookCommand, subagentHookCommand, unparkHookCommand); err != nil {
+		hookSpec{event: "SessionStart", cmd: sessionStartHookCommand}, hookSpec{event: "Stop", cmd: stopHookCommand},
+		hookSpec{event: "SubagentStart", cmd: subagentHookCommand}, hookSpec{event: "UserPromptSubmit", cmd: unparkHookCommand}); err != nil {
 		return err
 	}
 	return in.remove(filepath.Dir(filepath.Join(dir, skillPath)))
@@ -165,11 +292,14 @@ func (in *installer) unClaude(dir string) error {
 func (in *installer) unCodex(dir string) error {
 	in.say("Codex:")
 	in.mcpUnentry("codex", []string{"mcp", "remove", "agentmesh"}, "the [mcp_servers.agentmesh] table in ~/.codex/config.toml")
-	if err := in.unhooks(filepath.Join(dir, "hooks.json"), false, sessionStartHookCommand, stopHookCommand, unparkHookCommand); err != nil {
+	if err := in.unhooks(filepath.Join(dir, "hooks.json"), false,
+		hookSpec{event: "SessionStart", cmd: sessionStartHookCommand}, hookSpec{event: "Stop", cmd: stopHookCommand}, hookSpec{event: "UserPromptSubmit", cmd: unparkHookCommand}); err != nil {
 		return err
 	}
-	if err := in.remove(filepath.Join(dir, "prompts", "agentmesh.md")); err != nil {
-		return err
+	for _, p := range []string{filepath.Join(dir, "prompts", "agentmesh.md"), filepath.Join(dir, "prompts", "agentmesh.md.bak")} {
+		if err := in.remove(p); err != nil {
+			return err
+		}
 	}
 	return in.remove(filepath.Dir(filepath.Join(in.Home, ".agents", skillPath)))
 }
@@ -177,13 +307,24 @@ func (in *installer) unCodex(dir string) error {
 func (in *installer) unGrok(dir string) error {
 	in.say("Grok Build:")
 	in.mcpUnentry("grok", []string{"mcp", "remove", "--scope", "user", "agentmesh"}, "the [mcp_servers.agentmesh] table in ~/.grok/config.toml")
-	if err := in.unhooks(filepath.Join(dir, "hooks", "agentmesh.json"), true, stopHookCommand, unparkHookCommand); err != nil {
+	if err := in.unhooks(filepath.Join(dir, "hooks", "agentmesh.json"), true,
+		hookSpec{event: "Stop", cmd: stopHookCommand}, hookSpec{event: "UserPromptSubmit", cmd: unparkHookCommand}); err != nil {
 		return err
+	}
+	// The hooks file is agentmesh's own: once it is gone so is its backup. (A
+	// file the user added hooks to stays, and so does the .bak of its old text.)
+	hooksFile := filepath.Join(dir, "hooks", "agentmesh.json")
+	if _, err := os.Lstat(hooksFile); os.IsNotExist(err) {
+		if err := in.remove(hooksFile + ".bak"); err != nil {
+			return err
+		}
 	}
 	for _, p := range []string{
 		filepath.Dir(filepath.Join(dir, skillPath)),
 		filepath.Join(dir, "commands", "agentmesh.md"),
+		filepath.Join(dir, "commands", "agentmesh.md.bak"),
 		filepath.Join(dir, "rules", "agentmesh.md"),
+		filepath.Join(dir, "rules", "agentmesh.md.bak"),
 	} {
 		if err := in.remove(p); err != nil {
 			return err
@@ -230,13 +371,15 @@ func (in *installer) remove(path string) error {
 	return nil
 }
 
-// unhooks removes the inner hooks that run any of cmds from a hooks file and
-// drops the entries, events and "hooks" object they leave empty; everything
-// else stays. A file that does not change is not rewritten; one that changes
-// is written once with a .bak, or deleted when deleteIfEmpty and nothing else
-// is left in it. A missing file is nothing to do; a file of a shape install
-// would refuse is refused the same way.
-func (in *installer) unhooks(path string, deleteIfEmpty bool, cmds ...string) error {
+// unhooks removes, for each spec, the inner hooks under spec.event that run
+// spec.cmd from a hooks file and drops the entries, events and "hooks" object
+// they leave empty; everything else stays. A file that does not change is not
+// rewritten; one that changes is written once with a .bak, or deleted when
+// deleteIfEmpty and nothing else is left in it. A missing file is nothing to
+// do; a file, a "hooks" value or one of these events' values of a shape install
+// would refuse is refused the same way (install checks only its own events, and
+// so does this).
+func (in *installer) unhooks(path string, deleteIfEmpty bool, specs ...hookSpec) error {
 	body, err := os.ReadFile(path)
 	if os.IsNotExist(err) {
 		return nil
@@ -256,8 +399,17 @@ func (in *installer) unhooks(path string, deleteIfEmpty bool, cmds ...string) er
 		}
 		hooks = m
 	}
+	var events []string
+	cmdsOf := map[string][]string{}
+	for _, sp := range specs {
+		if _, seen := cmdsOf[sp.event]; !seen {
+			events = append(events, sp.event)
+		}
+		cmdsOf[sp.event] = append(cmdsOf[sp.event], sp.cmd)
+	}
 	changed := false
-	for event, v := range hooks {
+	for _, event := range events {
+		v := hooks[event]
 		if v == nil {
 			continue
 		}
@@ -268,10 +420,14 @@ func (in *installer) unhooks(path string, deleteIfEmpty bool, cmds ...string) er
 		kept := make([]any, 0, len(entries))
 		eventChanged := false
 		for _, entry := range entries {
-			e, dropped := withoutHookCommands(entry, cmds)
+			e, dropped := withoutHookCommands(entry, cmdsOf[event])
 			if dropped {
 				eventChanged = true
-				in.say("  removed %s hook from %s", event, path)
+				if in.DryRun {
+					in.say("  would remove %s hook from %s", event, path)
+				} else {
+					in.say("  removed %s hook from %s", event, path)
+				}
 			}
 			if e != nil {
 				kept = append(kept, e)
