@@ -196,8 +196,10 @@ func (in *installer) unconfigure(root string) error {
 	case !defined:
 		in.say("  profile %s is not defined in %s; nothing to remove there", name, cfg.Path)
 	case in.DryRun:
+		in.say("  other repositories that select profile %s will no longer resolve it (restore from %s.bak)", name, cfg.Path)
 		in.say("would remove profile %s from %s (backup at %s.bak)", name, cfg.Path, cfg.Path)
 	default:
+		in.say("  other repositories that select profile %s will no longer resolve it (restore from %s.bak)", name, cfg.Path)
 		if old, err := atomicfile.Read(cfg.Path); err == nil {
 			if err := os.WriteFile(cfg.Path+".bak", old, 0o600); err != nil {
 				return err

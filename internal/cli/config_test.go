@@ -257,6 +257,9 @@ func TestConfigRemoveReversesConfig(t *testing.T) {
 	if gi, _ := os.ReadFile(filepath.Join(repo, ".gitignore")); !strings.Contains(string(gi), ".local/") {
 		t.Fatalf(".gitignore = %q", gi)
 	}
+	if want := "other repositories that select profile lab-repo will no longer resolve it (restore from " + cfgPath + ".bak)"; !strings.Contains(out.String(), want) {
+		t.Fatalf("output must warn %q:\n%s", want, out.String())
+	}
 	if !strings.Contains(out.String(), ".gitignore") {
 		t.Fatalf("output must say the .gitignore line stays:\n%s", out.String())
 	}
@@ -320,7 +323,7 @@ func TestConfigRemoveDryRun(t *testing.T) {
 	if err := Config(ConfigOptions{Remove: true, DryRun: true, Home: e.Home, Cwd: repo, Environ: e.Environ}, &out); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(out.String(), "would remove") {
+	if !strings.Contains(out.String(), "would remove") || !strings.Contains(out.String(), "other repositories that select profile lab-repo") {
 		t.Fatalf("output:\n%s", out.String())
 	}
 	if _, err := os.Stat(filepath.Join(repo, ".local", "agentmesh.json")); err != nil {
