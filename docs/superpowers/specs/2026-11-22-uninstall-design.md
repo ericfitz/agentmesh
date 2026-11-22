@@ -1,0 +1,62 @@
+# `agentmesh install`, `uninstall` and `config` design
+
+Date: 2026-11-22. Status: proposed.
+
+## Intent
+
+`agentmesh init` does two unrelated jobs: `init -global` configures the harnesses once per machine, and `init` configures one repository. Nothing undoes either: removing agentmesh from a machine today means editing the harness files by hand (done manually on Eric's machine on 2026-11-22). This change splits the two jobs into explicitly named verbs and gives each an inverse.
+
+Goals: one command that leaves no agentmesh entry in any harness; an explicit opt-in for deleting state that cannot be recreated; command names that say what they do; each verb undoes only what its counterpart did.
+
+Non-goals: deregistering identities on a server (a purged credential's identity stays on the server; an administrator removes it); finding every repository on the machine; restoring `.bak` files; an uninstall for `agentmesh-mcponly` (it writes only `config.json` and credentials, which `uninstall -purge` covers, or the user deletes); aliases or a targeted message for the old `init` (pre-release rule: no compatibility paths; `agentmesh init` becomes an unknown command, exit 2).
+
+Anti-goals: deleting credentials or the database without `-purge`; touching anything agentmesh did not write (other hooks, other MCP servers, agentbus v1 files).
+
+## Decisions (Eric, 2026-11-22)
+
+1. `init -global` becomes `agentmesh install`; its inverse is `agentmesh uninstall`. By default `uninstall` removes everything `install` wrote to the harnesses; `-purge` also deletes the config directory and the data directory. The binary is never deleted; `uninstall` prints its path for the user to delete (a running `.exe` cannot delete itself on Windows).
+2. The per-repository `init` is renamed `agentmesh config` ("init" is too generic); its inverse is `agentmesh config -remove`. `uninstall` never touches a repository.
+
+## Approaches
+
+For the removal:
+
+- A. Mirror each writer, removing what it adds (chosen). Each `install`/`config` writer gets a remover next to it, so the two stay in step and the tests can pair them.
+- B. Restore the `.bak` files the writers leave. Rejected: a `.bak` holds the file as it was before the last change, so restoring it discards every edit the user or another tool made since.
+- C. Record a manifest of what was written and replay it backwards. Rejected: a new state file and format to keep in step.
+
+For the command shape (Eric chose the split): keeping `init -global`/`init` with `uninstall -global`/`uninstall` mirroring them was the alternative; it ties `uninstall`'s meaning to where it runs and keeps the generic name.
+
+## Behavior
+
+Every command is idempotent: a second run finds nothing to do and says so; a run after a failed one finishes the remainder. `-dry-run` prints what would change and changes nothing. Exit codes: 0 done (including nothing to do), 1 a step failed (the message names the file), 2 usage.
+
+### `agentmesh install [-harness claude|codex|grok] [-dry-run]`
+
+Exactly what `init -global` does today (MCP entries through the harness CLIs, hooks, skill, Codex prompt and `tool_timeout_sec`, Grok command and rule, the default `config.json`, the Windows PATH check), with its texts saying `install` and `config` instead of `init -global` and `init`.
+
+### `agentmesh uninstall [-purge] [-harness claude|codex|grok] [-dry-run]`
+
+Per harness (detected the way `install` detects it: its home directory exists, or forced by `-harness`):
+
+- MCP entry: the harness CLI's remove command (`claude mcp remove -s user agentmesh`, `codex mcp remove agentmesh`, `grok mcp remove --scope user agentmesh`); Codex's `tool_timeout_sec` goes with the table. Without the CLI on PATH it prints the entry to remove by hand, as `install` prints the entry to add.
+- Hooks: from `~/.claude/settings.json`, `~/.codex/hooks.json` and `~/.grok/hooks/agentmesh.json`, remove each inner hook whose command is one of the four agentmesh hook commands (the `hasHookCommand` match); drop an entry left with no hooks, an event left with no entries, and `hooks` if empty. Everything else in the file is kept. The file is written once, with a `.bak`; `~/.grok/hooks/agentmesh.json` is deleted when nothing else is left in it. A file of a shape `install` would refuse is refused the same way.
+- Files: delete the `using-agentmesh` skill directory (`~/.claude/skills`, `~/.agents/skills`, `~/.grok/skills`), `~/.codex/prompts/agentmesh.md`, `~/.grok/commands/agentmesh.md` and `~/.grok/rules/agentmesh.md`, whatever their content (they are agentmesh's files).
+
+`-purge` then deletes the config directory and the data directory, resolved by `profile.ConfigDir` and `profile.DataDir` (`AGENTMESH_CONFIG_DIR`/`AGENTMESH_DATA_DIR`, XDG, defaults), and warns that server identities stay registered.
+
+Last, it prints the binary's path to delete (on Windows, also the directory to take off the user PATH) and "restart the harness".
+
+### `agentmesh config [-dry-run] [-profile P] [-identity I]` and `config -remove [-dry-run]`
+
+`config` is today's `init` in a repository, renamed, with its texts updated; outside a git repository it is exit 2 (today `init` without `-global` outside a repository: unchanged behavior, new name). `-remove` deletes `<root>/.local/agentmesh.json` and removes the profile it selects from `config.json` (with a `.bak`); `-remove` takes no `-profile` or `-identity` (exit 2). The `.gitignore` line stays (harmless, and the file may be shared). The profile's credential and token files stay; `uninstall -purge` removes them.
+
+## Calls made in the design (not Eric's)
+
+- The MCP prompt stays named `init`: it registers the session, a different job from the `config` command; its text names `agentmesh config` and `agentmesh install`.
+- `agentmesh-mcponly config` (which prints an MCP snippet) keeps its name; it is a different binary and the meaning is close (configuration).
+- Without a harness CLI, `uninstall` prints instructions rather than editing the harness file itself, as `install` does.
+
+## Left to the builder
+
+File layout (a remover per writer, in or next to `install.go`/`init.go`, renamed as fits), help and usage text, every live reference (`README.md`, `docs/install.md`, `install.sh`, `install.ps1`, `release/agentmesh.rb.tmpl`, `release/windows-zip-README.txt`, `release/notes-v2.0.0.md`, the release test harnesses, CLAUDE.md, the `agentmesh` text embedded in the skill, prompts and rules); historical plans, specs and ADRs keep the old name. Tests: `install` then `uninstall` against a temporary home with fake harness CLIs, checking the files return to their pre-`install` content apart from JSON formatting; `config` then `config -remove`; idempotency (second run), a failed run's leftovers, refusal of malformed hook files and of `-remove` with `-profile`.
