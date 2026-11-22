@@ -46,23 +46,29 @@ func Config(o ConfigOptions, out io.Writer) error {
 	if o.Environ == nil {
 		o.Environ = os.Environ()
 	}
-	if o.Remove {
-		return &usageError{"-remove is not available yet"}
+	if o.Remove && (o.Profile != "" || o.Identity != "") {
+		return &usageError{"-remove acts on the profile the repository selects; it takes neither -profile nor -identity"}
 	}
 	root := gitRoot(o.Cwd)
 	if root == "" {
 		return &usageError{"not inside a git repository; to configure the harnesses run `agentmesh install`"}
 	}
+	// The repository step uses none of the LookPath, Run, OS or Executable seams.
 	in := &installer{InstallOptions: InstallOptions{DryRun: o.DryRun, Home: o.Home, Environ: o.Environ}, out: out, profile: o.Profile, identity: o.Identity}
+	if o.Remove {
+		return in.unconfigure(root)
+	}
 	return in.repo(root)
 }
 
-// RunConfig is `agentmesh config [-profile P] [-identity I] [-dry-run]`.
+// RunConfig is `agentmesh config [-profile P] [-identity I] [-dry-run]` or
+// `agentmesh config -remove [-dry-run]`.
 func RunConfig(ctx context.Context, args []string, environ []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	_, _ = ctx, stdin
 	fs := newFlagSet("config", stderr)
 	var o ConfigOptions
 	fs.BoolVar(&o.DryRun, "dry-run", false, "print the actions and write nothing")
+	fs.BoolVar(&o.Remove, "remove", false, "undo config: remove the repository's profile and .local/agentmesh.json")
 	fs.StringVar(&o.Profile, "profile", "", "profile for this repository (default: the repository name)")
 	fs.StringVar(&o.Identity, "identity", "", "identity of the repository's new profile (default: the repository name, <user>-home for the home directory)")
 	if err := fs.Parse(args); err != nil {
@@ -159,6 +165,72 @@ func (in *installer) repo(root string) error {
 	}
 	in.nextStep(cfgDir, p)
 	return nil
+}
+
+// unconfigure undoes repo: it removes the selected profile from config.json
+// (after a config.json.bak copy; never `default`, never an undefined name) and
+// deletes <root>/.local/agentmesh.json. The .gitignore line and the profile's
+// credentials stay. A second run finds no file and changes nothing.
+func (in *installer) unconfigure(root string) error {
+	existing, err := repoconfig.Find(root)
+	if err != nil {
+		return err
+	}
+	if existing == nil {
+		in.say("nothing to remove: %s not present", filepath.Join(root, filepath.FromSlash(repoconfig.FileName)))
+		return nil
+	}
+	name := existing.Profile
+	cfgDir, err := profile.ConfigDir(in.Environ)
+	if err != nil {
+		return err
+	}
+	cfg, err := profile.Load(filepath.Join(cfgDir, "config.json"))
+	if err != nil {
+		return err
+	}
+	_, defined := cfg.Profiles[name]
+	switch {
+	case name == "default":
+		in.say("  profile default is kept in %s", cfg.Path)
+	case !defined:
+		in.say("  profile %s is not defined in %s; nothing to remove there", name, cfg.Path)
+	case in.DryRun:
+		in.say("would remove profile %s from %s (backup at %s.bak)", name, cfg.Path, cfg.Path)
+	default:
+		if old, err := atomicfile.Read(cfg.Path); err == nil {
+			if err := os.WriteFile(cfg.Path+".bak", old, 0o600); err != nil {
+				return err
+			}
+		} else if !os.IsNotExist(err) {
+			return err
+		}
+		delete(cfg.Profiles, name)
+		if err := cfg.Save(); err != nil {
+			return err
+		}
+		in.say("removed profile %s from %s (backup at %s.bak)", name, cfg.Path, cfg.Path)
+	}
+	if in.DryRun {
+		in.say("would remove %s", existing.Path)
+	} else {
+		if err := os.Remove(existing.Path); err != nil && !os.IsNotExist(err) {
+			return err
+		}
+		in.say("removed %s", existing.Path)
+	}
+	in.say("  the .local/ line in %s stays", filepath.Join(root, ".gitignore"))
+	if name != "default" {
+		if dir := profile.CredentialDir(cfgDir, name); dirExists(dir) {
+			in.say("  credentials in %s stay until `agentmesh uninstall -purge`", dir)
+		}
+	}
+	return nil
+}
+
+func dirExists(p string) bool {
+	fi, err := os.Stat(p)
+	return err == nil && fi.IsDir()
 }
 
 // homeDerivedIdentity is Decision 15: a repository rooted at the home

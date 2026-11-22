@@ -20,9 +20,9 @@ func setLogin(t *testing.T, name string) {
 	t.Cleanup(func() { currentUser = prev })
 }
 
-// initIdentity runs Init in repo (with home as the home directory) and returns
+// configIdentity runs Config in repo (with home as the home directory) and returns
 // the identity of the profile it wrote.
-func initIdentity(t *testing.T, e *testEnv, home, repo, flagIdentity string) string {
+func configIdentity(t *testing.T, e *testEnv, home, repo, flagIdentity string) string {
 	t.Helper()
 	var out bytes.Buffer
 	o := ConfigOptions{Home: home, Cwd: repo, Environ: e.Environ, Identity: flagIdentity}
@@ -48,7 +48,7 @@ func TestConfigHomeDirectoryIdentity(t *testing.T) {
 	t.Run("repository at HOME", func(t *testing.T) {
 		e := newTestEnv(t)
 		mkRepo(t, e.Home)
-		if got := initIdentity(t, e, e.Home, e.Home, ""); got != "efitz-home" {
+		if got := configIdentity(t, e, e.Home, e.Home, ""); got != "efitz-home" {
 			t.Fatalf("identity = %q, want efitz-home", got)
 		}
 	})
@@ -59,14 +59,14 @@ func TestConfigHomeDirectoryIdentity(t *testing.T) {
 		if err := os.Symlink(e.Home, link); err != nil {
 			t.Skip(err)
 		}
-		if got := initIdentity(t, e, link, e.Home, ""); got != "efitz-home" {
+		if got := configIdentity(t, e, link, e.Home, ""); got != "efitz-home" {
 			t.Fatalf("identity = %q, want efitz-home", got)
 		}
 	})
 	t.Run("explicit identity kept", func(t *testing.T) {
 		e := newTestEnv(t)
 		mkRepo(t, e.Home)
-		if got := initIdentity(t, e, e.Home, e.Home, "efitz"); got != "efitz" {
+		if got := configIdentity(t, e, e.Home, e.Home, "efitz"); got != "efitz" {
 			t.Fatalf("identity = %q, want efitz", got)
 		}
 	})
@@ -74,7 +74,7 @@ func TestConfigHomeDirectoryIdentity(t *testing.T) {
 		e := newTestEnv(t)
 		repo := filepath.Join(t.TempDir(), "efitz")
 		mkRepo(t, repo)
-		if got := initIdentity(t, e, e.Home, repo, ""); got != "efitz" {
+		if got := configIdentity(t, e, e.Home, repo, ""); got != "efitz" {
 			t.Fatalf("identity = %q, want efitz", got)
 		}
 	})
@@ -83,7 +83,7 @@ func TestConfigHomeDirectoryIdentity(t *testing.T) {
 		e := newTestEnv(t)
 		repo := filepath.Join(t.TempDir(), "box")
 		mkRepo(t, repo)
-		if got := initIdentity(t, e, repo, repo, ""); got != "box" {
+		if got := configIdentity(t, e, repo, repo, ""); got != "box" {
 			t.Fatalf("identity = %q, want box", got)
 		}
 	})

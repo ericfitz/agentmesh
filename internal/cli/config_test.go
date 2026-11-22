@@ -216,12 +216,153 @@ func TestConfigOutsideRepositoryIsUsage(t *testing.T) {
 	}
 }
 
-func TestConfigRemoveRefusedUntilWired(t *testing.T) {
-	e := newTestEnv(t)
+// removeRepo makes a git repository named name and configures it.
+func removeRepo(t *testing.T, e *testEnv, name string) string {
+	t.Helper()
+	repo := filepath.Join(t.TempDir(), name)
+	mkRepo(t, repo)
 	var out bytes.Buffer
-	err := Config(ConfigOptions{Remove: true, Home: e.Home, Cwd: t.TempDir(), Environ: e.Environ}, &out)
-	var ue *usageError
-	if !errors.As(err, &ue) {
-		t.Fatalf("err = %v, want *usageError", err)
+	if err := Config(ConfigOptions{Home: e.Home, Cwd: repo, Environ: e.Environ}, &out); err != nil {
+		t.Fatalf("Config: %v\n%s", err, out.String())
+	}
+	return repo
+}
+
+func TestConfigRemoveReversesConfig(t *testing.T) {
+	e := newTestEnv(t)
+	repo := removeRepo(t, e, "lab-repo")
+	cfgPath := filepath.Join(e.ConfigDir, "config.json")
+	before, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	if err := Config(ConfigOptions{Remove: true, Home: e.Home, Cwd: repo, Environ: e.Environ}, &out); err != nil {
+		t.Fatalf("Config -remove: %v\n%s", err, out.String())
+	}
+	if _, err := os.Stat(filepath.Join(repo, ".local", "agentmesh.json")); !os.IsNotExist(err) {
+		t.Fatalf("repo file still present: %v", err)
+	}
+	cfg, err := profile.Load(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := cfg.Profiles["lab-repo"]; ok {
+		t.Fatal("profile lab-repo still in config.json")
+	}
+	bak, err := os.ReadFile(cfgPath + ".bak")
+	if err != nil || !bytes.Equal(bak, before) {
+		t.Fatalf("config.json.bak = %q, %v; want the pre-removal file", bak, err)
+	}
+	if gi, _ := os.ReadFile(filepath.Join(repo, ".gitignore")); !strings.Contains(string(gi), ".local/") {
+		t.Fatalf(".gitignore = %q", gi)
+	}
+	if !strings.Contains(out.String(), ".gitignore") {
+		t.Fatalf("output must say the .gitignore line stays:\n%s", out.String())
+	}
+}
+
+func TestConfigRemoveKeepsDefault(t *testing.T) {
+	e := newTestEnv(t)
+	repo := filepath.Join(t.TempDir(), "r")
+	mkRepo(t, repo)
+	if err := os.MkdirAll(filepath.Join(repo, ".local"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repo, ".local", "agentmesh.json"), []byte(`{"profile":"default"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	if err := Config(ConfigOptions{Remove: true, Home: e.Home, Cwd: repo, Environ: e.Environ}, &out); err != nil {
+		t.Fatalf("%v\n%s", err, out.String())
+	}
+	if _, err := os.Stat(filepath.Join(repo, ".local", "agentmesh.json")); !os.IsNotExist(err) {
+		t.Fatalf("repo file still present: %v", err)
+	}
+	cfg, err := profile.Load(filepath.Join(e.ConfigDir, "config.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := cfg.Profiles["default"]; !ok {
+		t.Fatal("default profile was removed")
+	}
+}
+
+func TestConfigRemoveTwiceIsNoop(t *testing.T) {
+	e := newTestEnv(t)
+	repo := removeRepo(t, e, "lab-repo")
+	o := ConfigOptions{Remove: true, Home: e.Home, Cwd: repo, Environ: e.Environ}
+	var out bytes.Buffer
+	if err := Config(o, &out); err != nil {
+		t.Fatal(err)
+	}
+	out.Reset()
+	if err := Config(o, &out); err != nil {
+		t.Fatalf("second run: %v", err)
+	}
+	if !strings.Contains(out.String(), "nothing to remove") {
+		t.Fatalf("output:\n%s", out.String())
+	}
+	var eb bytes.Buffer
+	t.Chdir(repo)
+	if code := RunConfig(t.Context(), []string{"-remove"}, e.Environ, nil, &out, &eb); code != 0 {
+		t.Fatalf("exit %d, stderr %q", code, eb.String())
+	}
+}
+
+func TestConfigRemoveDryRun(t *testing.T) {
+	e := newTestEnv(t)
+	repo := removeRepo(t, e, "lab-repo")
+	cfgPath := filepath.Join(e.ConfigDir, "config.json")
+	before, _ := os.ReadFile(cfgPath)
+	_ = os.Remove(cfgPath + ".bak")
+	var out bytes.Buffer
+	if err := Config(ConfigOptions{Remove: true, DryRun: true, Home: e.Home, Cwd: repo, Environ: e.Environ}, &out); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), "would remove") {
+		t.Fatalf("output:\n%s", out.String())
+	}
+	if _, err := os.Stat(filepath.Join(repo, ".local", "agentmesh.json")); err != nil {
+		t.Fatalf("dry run removed the repo file: %v", err)
+	}
+	if after, _ := os.ReadFile(cfgPath); !bytes.Equal(before, after) {
+		t.Fatal("dry run changed config.json")
+	}
+	if _, err := os.Stat(cfgPath + ".bak"); !os.IsNotExist(err) {
+		t.Fatalf("dry run wrote a backup: %v", err)
+	}
+}
+
+func TestConfigRemoveRefusesProfileFlags(t *testing.T) {
+	e := newTestEnv(t)
+	for _, args := range [][]string{{"-remove", "-profile", "x"}, {"-remove", "-identity", "y"}} {
+		var out, eb bytes.Buffer
+		if code := RunConfig(t.Context(), args, e.Environ, nil, &out, &eb); code != 2 {
+			t.Fatalf("%v: exit %d, stderr %q", args, code, eb.String())
+		}
+	}
+}
+
+func TestConfigRemoveKeepsCredentials(t *testing.T) {
+	e := newTestEnv(t)
+	e.writeProfile(t, profile.Profile{Name: "default", Mode: profile.ModeServer, Server: "https://h:8443"})
+	repo := removeRepo(t, e, "lab-repo")
+	credDir := profile.CredentialDir(e.ConfigDir, "lab-repo")
+	if err := os.MkdirAll(credDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(credDir, "lab-repo"), []byte("k"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	if err := Config(ConfigOptions{Remove: true, Home: e.Home, Cwd: repo, Environ: e.Environ}, &out); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(credDir); err != nil {
+		t.Fatalf("credential directory removed: %v", err)
+	}
+	if !strings.Contains(out.String(), "agentmesh uninstall -purge") {
+		t.Fatalf("output must mention agentmesh uninstall -purge:\n%s", out.String())
 	}
 }

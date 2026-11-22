@@ -30,7 +30,7 @@ func TestInstallClaude(t *testing.T) {
 	}
 	var out bytes.Buffer
 	if err := Install(o, &out); err != nil {
-		t.Fatalf("Init: %v\n%s", err, out.String())
+		t.Fatalf("Install: %v\n%s", err, out.String())
 	}
 	if len(calls) != 2 || calls[0] != "claude mcp remove -s user agentmesh" || calls[1] != "claude mcp add -s user agentmesh -- agentmesh mcp" {
 		t.Fatalf("calls = %q", calls)
@@ -239,7 +239,7 @@ func TestInstallGrok(t *testing.T) {
 	}
 }
 
-func TestInitDryRun(t *testing.T) {
+func TestInstallDryRun(t *testing.T) {
 	e := newTestEnv(t)
 	if err := os.Remove(filepath.Join(e.ConfigDir, "config.json")); err != nil {
 		t.Fatal(err)
@@ -411,15 +411,15 @@ func TestRequireOnPath(t *testing.T) {
 			err := Install(o, &out)
 			if tc.want == "" {
 				if err != nil {
-					t.Fatalf("Init: %v", err)
+					t.Fatalf("Install: %v", err)
 				}
 				return
 			}
 			if err == nil || !strings.Contains(err.Error(), tc.want) || !strings.Contains(err.Error(), "install.ps1") {
-				t.Fatalf("Init error = %v, want %q and install.ps1", err, tc.want)
+				t.Fatalf("Install error = %v, want %q and install.ps1", err, tc.want)
 			}
 			if out.Len() != 0 {
-				t.Fatalf("Init wrote before refusing:\n%s", out.String())
+				t.Fatalf("Install wrote before refusing:\n%s", out.String())
 			}
 		})
 	}
@@ -428,11 +428,11 @@ func TestRequireOnPath(t *testing.T) {
 	o := InstallOptions{DryRun: true, Home: e.Home, Environ: e.Environ, OS: "darwin",
 		LookPath: func(string) (string, error) { return "", exec.ErrNotFound }}
 	if err := Install(o, &bytes.Buffer{}); err != nil {
-		t.Fatalf("Init: %v", err)
+		t.Fatalf("Install: %v", err)
 	}
 }
 
-func TestInitRejectsUnknownHarnessAndFlags(t *testing.T) {
+func TestInstallRejectsUnknownHarnessAndFlags(t *testing.T) {
 	e := newTestEnv(t)
 	var out, errb bytes.Buffer
 	if code := RunInstall(t.Context(), []string{"-harness", "vim"}, e.Environ, nil, &out, &errb); code != 2 || !strings.Contains(errb.String(), "claude, codex, or grok") {
@@ -447,7 +447,7 @@ func TestInitRejectsUnknownHarnessAndFlags(t *testing.T) {
 		t.Fatalf("code %d", code)
 	}
 	if err := Install(InstallOptions{Harness: "vim", Home: e.Home, Environ: e.Environ}, &out); err == nil {
-		t.Fatal("Init accepted an unknown harness")
+		t.Fatal("Install accepted an unknown harness")
 	}
 }
 
