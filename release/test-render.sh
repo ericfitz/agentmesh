@@ -38,7 +38,7 @@ render_check "$HERE/agentmesh.rb.tmpl" agentmesh.rb ruby -c -- \
     LINUX_ARM64_URL=$BASE/agentmesh-v1.2.3-linux-arm64.tar.gz LINUX_ARM64_SHA256="$(H64 3)"
 for want in 'class Agentmesh < Formula' 'elsif OS.linux? && Hardware::CPU.intel?' 'elsif OS.linux? && Hardware::CPU.arm?' \
     'macos-universal.tar.gz' 'linux-amd64.tar.gz' 'linux-arm64.tar.gz' 'bin.install "agentmesh"' \
-    'agentmesh init --global' 'shell_output("#{bin}/agentmesh version")'; do
+    'agentmesh install' 'shell_output("#{bin}/agentmesh version")'; do
     grep -qF "$want" "$WORK/agentmesh.rb" || { echo "FAIL formula lacks: $want"; FAIL=1; }
 done
 # on_macos/on_linux blocks may not contain url/sha256 (brew style rejects them).

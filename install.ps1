@@ -17,7 +17,7 @@
 # agentmesh-mcponly.exe) once in the
 # temporary directory, then swaps it into place (whatever is there, running or
 # not, is renamed aside, never overwritten) and adds the directory to the user
-# PATH. Never runs agentmesh init. A refusal throws, so a piped `iex` leaves the
+# PATH. Never runs agentmesh install. A refusal throws, so a piped `iex` leaves the
 # session open; `powershell -File install.ps1` exits 1.
 # open note: mcp-only-client 10
 #Requires -Version 5.1
@@ -312,7 +312,7 @@ function Main {
         Add-UserPath $installDir
         Write-Host "installed $bin $v to $installDir\$bin.exe"
         if ($bin -eq 'agentmesh-mcponly') { Write-Host 'next: agentmesh-mcponly help (connect this agent to an agentmesh server)' }
-        else { Write-Host 'next: agentmesh init --global (once per machine), then agentmesh init inside each repository' }
+        else { Write-Host 'next: agentmesh install (once per machine), then agentmesh config inside each repository' }
         if ($script:Upgrade) {
             if ($script:OldVersion -and $script:OldVersion -eq $v) { Write-Host "reinstalled: $bin $v was already installed" }
             elseif ($script:OldVersion) { Write-Host "upgraded from $($script:OldVersion): restart every harness session and the TUI to pick up the new binary" }

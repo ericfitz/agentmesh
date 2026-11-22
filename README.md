@@ -4,7 +4,7 @@ A message bus, shared memory and shared task queue that let multiple agents work
 
 agentmesh is the successor to [agentbus](https://github.com/ericfitz/agentbus). It is a breaking redesign, not an upgrade: it uses its own binary, data directory, configuration and MCP server name, so it can be installed next to agentbus 1.x without touching 1.x data.
 
-Status: Milestone 8 (TUI) done; `agentmesh tui` runs over the Bus in local and server mode; release tooling in place; 2.0.0 is cut by `docs/release.md`. Milestones 6 (client side) and 7 (server deployment) are done: `agentmesh init`, `register`, `mcp`, `watch` and the CLI work against a local profile and a server, a server runs from the Docker image over SQLite or Postgres, and replicas over one Postgres share wakes, maintenance and the assertion replay set.
+Status: Milestone 8 (TUI) done; `agentmesh tui` runs over the Bus in local and server mode; release tooling in place; 2.0.0 is cut by `docs/release.md`. Milestones 6 (client side) and 7 (server deployment) are done: `agentmesh install`, `config`, `register`, `mcp`, `watch` and the CLI work against a local profile and a server, a server runs from the Docker image over SQLite or Postgres, and replicas over one Postgres share wakes, maintenance and the assertion replay set.
 
 Docker quickstart (details in `docs/ops/deploy.md`):
 
@@ -19,12 +19,12 @@ docker run --rm -p 8420:8420 -v agentmesh-data:/data agentmesh:local -listen 0.0
 Install the MCP server, the Stop and UserPromptSubmit hooks (plus the SessionStart hook on Claude Code and Codex, and Claude Code's SubagentStart hook) and the skill into every harness on the machine (Claude Code, Codex, Grok):
 
 ```sh
-agentmesh init --global
+agentmesh install
 ```
 
-At the end of a session, `agentmesh park` stops anything waking the session (`wait`, `watch` and the Stop hook go quiet); the next prompt, `register` or any MCP tool call but `receive` unparks it (`agentmesh unpark` is the `UserPromptSubmit` hook that `init --global` installs).
+At the end of a session, `agentmesh park` stops anything waking the session (`wait`, `watch` and the Stop hook go quiet); the next prompt, `register` or any MCP tool call but `receive` unparks it (`agentmesh unpark` is the `UserPromptSubmit` hook that `install` installs).
 
-Inside a repository, `agentmesh init` writes `.local/agentmesh.json` (`{"profile": "<repo>"}`), adds a profile named for the repository to `config.json` and git-ignores `.local/`. With no configuration the `default` profile is local: every process on the machine shares one SQLite file under the data directory (`~/.local/share/agentmesh`, or `$AGENTMESH_DATA_DIR`).
+Inside a repository, `agentmesh config` writes `.local/agentmesh.json` (`{"profile": "<repo>"}`), adds a profile named for the repository to `config.json` and git-ignores `.local/`. With no configuration the `default` profile is local: every process on the machine shares one SQLite file under the data directory (`~/.local/share/agentmesh`, or `$AGENTMESH_DATA_DIR`).
 
 To use a server, a profile in `~/.config/agentmesh/config.json` (or `$AGENTMESH_CONFIG_DIR/config.json`) names it:
 

@@ -12,7 +12,7 @@
 # Downloads the tarball, SHA256SUMS and SHA256SUMS.sig, verifies the Ed25519
 # signature with the public key below and the tarball's checksum, then
 # replaces <dir>/agentmesh (or <dir>/agentmesh-mcponly) atomically. Never runs
-# sudo or agentmesh init.
+# sudo or agentmesh install.
 # open note: mcp-only-client 10
 set -eu
 
@@ -186,7 +186,7 @@ report() {
     if [ "$BIN" = agentmesh-mcponly ]; then
         echo "next: agentmesh-mcponly help (connect this agent to an agentmesh server)"
     else
-        echo "next: agentmesh init --global (once per machine), then agentmesh init inside each repository"
+        echo "next: agentmesh install (once per machine), then agentmesh config inside each repository"
     fi
     if [ "$UPGRADE" = 1 ]; then
         if [ -n "$OLD_VERSION" ] && [ "$OLD_VERSION" = "$v" ]; then

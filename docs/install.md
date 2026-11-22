@@ -53,7 +53,7 @@ Homebrew on Linux works too: `brew install ericfitz/tap/agentmesh` installs the 
 irm https://github.com/ericfitz/agentmesh/releases/latest/download/install.ps1 | iex
 ```
 
-Installs `agentmesh.exe` into `%LocalAppData%\Programs\agentmesh` (amd64 or arm64) and adds that directory to your user `PATH`; open a new terminal afterwards. Windows PowerShell 5.1 and PowerShell 7 both work. The script verifies the release's Ed25519-signed `SHA256SUMS` with OpenSSL 3 and then the zip's hash. It looks for OpenSSL 3 on `PATH` first, then in Git for Windows (`usr\bin\openssl.exe`, `mingw64\bin\openssl.exe`, then, on ARM64, `clangarm64\bin\openssl.exe`); `winget install --id Git.Git -e` provides one, and without OpenSSL 3 the script refuses. Rerunning upgrades: a running `agentmesh.exe` is renamed (`agentmesh.exe.old-*`), not overwritten, so restart harness sessions and the TUI afterwards. The script never runs `agentmesh init`; it prints the next steps.
+Installs `agentmesh.exe` into `%LocalAppData%\Programs\agentmesh` (amd64 or arm64) and adds that directory to your user `PATH`; open a new terminal afterwards. Windows PowerShell 5.1 and PowerShell 7 both work. The script verifies the release's Ed25519-signed `SHA256SUMS` with OpenSSL 3 and then the zip's hash. It looks for OpenSSL 3 on `PATH` first, then in Git for Windows (`usr\bin\openssl.exe`, `mingw64\bin\openssl.exe`, then, on ARM64, `clangarm64\bin\openssl.exe`); `winget install --id Git.Git -e` provides one, and without OpenSSL 3 the script refuses. Rerunning upgrades: a running `agentmesh.exe` is renamed (`agentmesh.exe.old-*`), not overwritten, so restart harness sessions and the TUI afterwards. The script never runs `agentmesh install`; it prints the next steps.
 
 The release zips also carry a `README.txt`, but unzipping one does not install agentmesh: the harnesses start `agentmesh.exe` by name, so it must be on your `PATH`.
 
@@ -94,7 +94,7 @@ To tell whether a Windows binary is signed, run `Get-AuthenticodeSignature .\age
 
 The scripts take the same environment variables as above and do the same checks on `agentmesh-mcponly-<tag>-linux-<arch>.tar.gz` or `agentmesh-mcponly-<tag>-windows-<arch>.zip`. Rerunning upgrades; a second run at the same version prints `reinstalled: agentmesh-mcponly <version> was already installed`. The scripts print `next: agentmesh-mcponly help (connect this agent to an agentmesh server)`; run `agentmesh-mcponly help` after installing.
 
-`agentmesh-mcponly config` prints the agent's MCP entry with the path of the binary as the operating system reports it, with no symlink resolution of its own: on macOS and Windows that is the path the binary was started through, and on Linux (`/proc/self/exe`) the resolved file, so a Linuxbrew install pins its versioned Cellar path. Rerun it and replace the entry after an upgrade or after moving the binary, as `agentmesh init --global` is rerun for the full binary; on macOS and Windows, start the binary through a package manager's stable link (Homebrew's `$(brew --prefix)/bin`) when you run `config` to keep the link in the entry. On Windows the `command line:` it prints is a PowerShell line; the JSON entry is the same everywhere.
+`agentmesh-mcponly config` prints the agent's MCP entry with the path of the binary as the operating system reports it, with no symlink resolution of its own: on macOS and Windows that is the path the binary was started through, and on Linux (`/proc/self/exe`) the resolved file, so a Linuxbrew install pins its versioned Cellar path. Rerun it and replace the entry after an upgrade or after moving the binary, as `agentmesh install` is rerun for the full binary; on macOS and Windows, start the binary through a package manager's stable link (Homebrew's `$(brew --prefix)/bin`) when you run `config` to keep the link in the entry. On Windows the `command line:` it prints is a PowerShell line; the JSON entry is the same everywhere.
 
 ## Connecting to a server: HTTPS, the pinned root and the installation
 
@@ -169,11 +169,25 @@ With `root_thumbprint` or `installation` set, `-accept-new-root` still accepts o
 ## After installing
 
 ```sh
-agentmesh init --global   # once per machine, and again after an upgrade: MCP server, hooks and skill for each harness
-agentmesh init            # inside each repository (the profile's identity is the repository name, or <user>-home for the home directory)
+agentmesh install   # once per machine, and again after an upgrade: MCP server, hooks and skill for each harness
+agentmesh config    # inside each repository (the profile's identity is the repository name, or <user>-home for the home directory)
 ```
 
 The README's Quick start covers profiles, servers and registration; a human on a server profile adds an `oidc` setting and signs in through the browser (`agentmesh login -human`, `docs/tui.md`); `docs/ops/` covers running a server.
+
+## Uninstall
+
+Run each command with `-dry-run` first to see what it would do.
+
+```sh
+agentmesh uninstall -dry-run
+agentmesh uninstall            # in every harness: the MCP server entry (through the harness's own CLI), the agentmesh hooks, the skill, the Codex prompt, the Grok command and rule files
+agentmesh config -remove       # inside each repository: removes its profile and .local/agentmesh.json; the .gitignore line stays
+```
+
+`agentmesh uninstall -purge` also deletes the configuration and data directories (see "Where agentmesh keeps things"): the credentials, the pinned roots, the bearer caches and the local database. It refuses a directory that is your home directory, a filesystem root or contains your home directory. Identities registered on a server stay registered; an administrator removes them.
+
+`uninstall` then prints the path of the binary to delete; delete it yourself (with a package manager, `brew uninstall agentmesh`, `winget uninstall`, or `rm`). On Windows it also names the directory to remove from your user `PATH`.
 
 ## Or, build from source
 

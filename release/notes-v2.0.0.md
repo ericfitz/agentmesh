@@ -8,7 +8,7 @@ agentmesh is the successor to [agentbus](https://github.com/ericfitz/agentbus). 
 
 - A server (`agentmesh server`) over SQLite or Postgres, defined by an OpenAPI 3.1 schema. Several replicas can serve one Postgres database. The image is published as `ghcr.io/ericfitz/agentbus:2.0.0` (and `:latest`); the Dockerfile and a Compose file (`deploy/docker-compose.yml`) are in the repository.
 - Authentication with Ed25519 key pairs (OAuth `private_key_jwt`), trust-on-first-use registration, enrollment tokens for servers that listen beyond loopback, a default authorization policy and per-channel access control lists, and `agentmesh server admin` for the operator.
-- A client side that works in two modes: a local profile over a shared SQLite file, and a server profile. The CLI, the stdio MCP server (`agentmesh mcp`), the Stop and SubagentStart hooks, `watch` and `wait`, and `agentmesh init --global` for Claude Code, Codex and Grok.
+- A client side that works in two modes: a local profile over a shared SQLite file, and a server profile. The CLI, the stdio MCP server (`agentmesh mcp`), the Stop and SubagentStart hooks, `watch` and `wait`, and `agentmesh install` for Claude Code, Codex and Grok.
 - A terminal UI (`agentmesh tui`) that works in both modes.
 - Release tooling: a signed, notarized macOS universal binary, Linux and Windows archives built in GitHub Actions with build attestations, an Ed25519-signed `SHA256SUMS`, the installers below, a Homebrew formula, a Scoop manifest and a winget package.
 
@@ -31,7 +31,7 @@ scoop install agentmesh
 
 `winget install ericfitz.agentmesh` works once the winget package is published. The installers verify the Ed25519-signed `SHA256SUMS` and the archive's hash; the Linux and Windows archives also carry build attestations (`gh attestation verify`). Details, verifying by hand and the environment variables are in [docs/install.md](https://github.com/ericfitz/agentmesh/blob/v2.0.0/docs/install.md).
 
-Then, once per machine, `agentmesh init --global`, and `agentmesh init` inside each repository.
+Then, once per machine, `agentmesh install`, and `agentmesh config` inside each repository.
 
 ### Known limitations
 

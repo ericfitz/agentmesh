@@ -25,7 +25,7 @@ To install this copy by hand instead, in PowerShell from this folder:
 
 Then open a new terminal and run:
 
-    agentmesh init --global      (once per machine)
-    agentmesh init               (inside each repository)
+    agentmesh install            (once per machine)
+    agentmesh config             (inside each repository)
 
 Documentation: https://github.com/ericfitz/agentmesh/blob/main/docs/install.md

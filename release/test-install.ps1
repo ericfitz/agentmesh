@@ -767,7 +767,7 @@ function Invoke-Cases {
     $mcpDir = Join-Path $Work 'bin-mcp'
     Invoke-Case -Name 'mcponly-install' -WantExit 0 -WantOut 'installed agentmesh-mcponly 9.0.1 to' -Env @{} -InstallDir $mcpDir -Before $null -After {
         ((& (Join-Path $mcpDir 'agentmesh-mcponly.exe') version) -eq '9.0.1') -and -not (Test-Path -LiteralPath (Join-Path $mcpDir 'agentmesh.exe')) -and ((Get-UserPathEntries) -contains $mcpDir)
-    } -Mode 'file' -ScriptName 'install.ps1' -ScriptArgs @('-McpOnly') -WantNotOut 'agentmesh init'
+    } -Mode 'file' -ScriptName 'install.ps1' -ScriptArgs @('-McpOnly') -WantNotOut 'agentmesh install'
     Invoke-Case -Name 'mcponly-prints-next-step' -WantExit 0 -WantOut 'next: agentmesh-mcponly help (connect this agent to an agentmesh server)' -Env @{} -InstallDir $mcpDir -Before $null -After $null -Mode 'file' -ScriptName 'install.ps1' -ScriptArgs @('-McpOnly')
     Invoke-Case -Name 'mcponly-rerun' -WantExit 0 -WantOut 'reinstalled: agentmesh-mcponly 9.0.1 was already installed' -Env @{} -InstallDir $mcpDir -Before $null -After {
         (@(Get-UserPathEntries | Where-Object { $_ -eq $mcpDir }).Count -eq 1) -and (@(Get-ChildItem -LiteralPath $mcpDir -Filter 'agentmesh-mcponly.exe.old-*').Count -eq 0)
