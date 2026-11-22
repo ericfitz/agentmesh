@@ -24,6 +24,9 @@ It is not part of `make verify` (its selftest is). `make pre-push-checks` runs i
    under Windows PowerShell 5.1 and PowerShell 7; the `release\test-install.ps1`
    `-SelfTest`; the install harness under both hosts. The x64 claim covers `go vet`
    and `go test` only: the installer harness still sees an arm64 machine.
+   `go test` runs with `-work`, so go leaves its temporary build directory in
+   place: deleting it could fail on a test binary that a scanner still holds,
+   and go would exit 1 with every test passed (issue #62).
 5. Copies `results.txt`, `job.out` (UTF-16, converted on the host) and the step
    logs back, prints the summary, powers the VM off and removes the lock.
 

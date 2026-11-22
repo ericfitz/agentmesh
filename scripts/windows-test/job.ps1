@@ -77,7 +77,11 @@ function Invoke-GoTest {
         $global:LASTEXITCODE = 1
         return
     }
-    $raw = go test -json @pkgs 2>&1
+    # -work keeps go's temporary build directory instead of deleting it: in the
+    # guest a scanner can still hold a fresh test binary when go removes it, and
+    # go then exits 1 ("go: unlinkat ... .test.exe: Access is denied.") with
+    # every test passed (issue #62). The VM reverts to Baseline before each run.
+    $raw = go test -work -json @pkgs 2>&1
     $code = $LASTEXITCODE
     $failed = @()
     foreach ($line in $raw) {
