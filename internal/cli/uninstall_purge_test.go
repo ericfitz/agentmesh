@@ -6,6 +6,7 @@ package cli
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -490,7 +491,7 @@ func TestUninstallPurgeRefusesLiveSession(t *testing.T) {
 				tbl.set(tc.hrn, 1, 9, "claude")
 			}
 			out, err := purgeWith(t, f, "yes\n", tbl)
-			if err == nil || !strings.Contains(err.Error(), "1 live agentmesh session") || !strings.Contains(err.Error(), "repo (harness pid 777)") {
+			if err == nil || !strings.Contains(err.Error(), "1 live agentmesh session") || !strings.Contains(err.Error(), "repo (harness pid 777, mcp pid 4242)") {
 				t.Fatalf("err = %v, want a live-session refusal\n%s", err, out)
 			}
 			if strings.Contains(out, "Type yes") {
@@ -619,5 +620,104 @@ func TestRunUninstallPurgeReadsStdin(t *testing.T) {
 	}
 	if _, err := os.Stat(e.ConfigDir); !os.IsNotExist(err) {
 		t.Errorf("config directory still exists after a yes (%v)", err)
+	}
+}
+
+// A process-table error other than "gone" cannot prove a session dead.
+func TestUninstallPurgeRefusesUnreadableProcessTable(t *testing.T) {
+	f := newUninstFixture(t)
+	putPurgeContent(t, f)
+	if err := sessionstate.Write(f.e.DataDir, sessionstate.File{Session: "s1", MCPPID: 4242}); err != nil {
+		t.Fatal(err)
+	}
+	tbl := newFakeTable()
+	tbl.setError(4242, errors.New("permission denied"))
+	out, err := purgeWith(t, f, "yes\n", tbl)
+	if err == nil || !strings.Contains(err.Error(), "cannot tell whether process 4242") {
+		t.Fatalf("err = %v, want a cannot-verify refusal\n%s", err, out)
+	}
+	purgeKept(t, f)
+}
+
+// A state file with no pids recorded is not live, a nameless session is
+// named by its id, and the locks and other files in sessions/ are not state
+// files.
+func TestUninstallPurgeSessionsDirOddities(t *testing.T) {
+	f := newUninstFixture(t)
+	putPurgeContent(t, f)
+	if err := sessionstate.Write(f.e.DataDir, sessionstate.File{Session: "s0"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range []string{".register.lock", "notes.txt", "s9.json.tmp-0123456789abcdef"} {
+		if err := os.WriteFile(filepath.Join(sessionstate.Dir(f.e.DataDir), n), []byte("{not json"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if out, err := purgeWith(t, f, "yes\n", newFakeTable()); err != nil {
+		t.Fatalf("purge: %v\n%s", err, out)
+	}
+
+	g := newUninstFixture(t)
+	putPurgeContent(t, g)
+	if err := sessionstate.Write(g.e.DataDir, sessionstate.File{Session: "s7", MCPPID: 4242}); err != nil {
+		t.Fatal(err)
+	}
+	tbl := newFakeTable()
+	tbl.set(4242, 1, 5, "agentmesh")
+	if _, err := purgeWith(t, g, "yes\n", tbl); err == nil || !strings.Contains(err.Error(), "s7 (harness pid 0, mcp pid 4242)") {
+		t.Fatalf("err = %v, want the session named by its id", err)
+	}
+}
+
+// A sessions path that is not a directory cannot be checked: refuse.
+func TestUninstallPurgeRefusesSessionsFile(t *testing.T) {
+	f := newUninstFixture(t)
+	putPurgeContent(t, f)
+	if err := os.WriteFile(sessionstate.Dir(f.e.DataDir), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out, err := purgeWith(t, f, "yes\n", newFakeTable())
+	if err == nil || !strings.Contains(err.Error(), "cannot tell whether a session is live") {
+		t.Fatalf("err = %v, want a cannot-verify refusal\n%s", err, out)
+	}
+	purgeKept(t, f)
+}
+
+// One directory missing and the other populated: the question is asked and
+// the populated one goes.
+func TestUninstallPurgeOneDirMissing(t *testing.T) {
+	f := newUninstFixture(t)
+	putPurgeContent(t, f)
+	if err := os.RemoveAll(f.e.ConfigDir); err != nil {
+		t.Fatal(err)
+	}
+	out, err := purgeWith(t, f, "yes\n", newFakeTable())
+	if err != nil || !strings.Contains(out, "Type yes") {
+		t.Fatalf("err = %v\n%s", err, out)
+	}
+	if _, err := os.Stat(f.e.DataDir); !os.IsNotExist(err) {
+		t.Errorf("data directory still exists (%v)", err)
+	}
+}
+
+// Empty directories go without a question (nothing to lose).
+func TestUninstallPurgeEmptyDirsNoQuestion(t *testing.T) {
+	f := newUninstFixture(t)
+	for _, d := range []string{f.e.ConfigDir, f.e.DataDir} {
+		if err := os.RemoveAll(d); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	out, err := purgeWith(t, f, "", newFakeTable())
+	if err != nil || strings.Contains(out, "Type yes") {
+		t.Fatalf("err = %v\n%s", err, out)
+	}
+	for _, d := range []string{f.e.ConfigDir, f.e.DataDir} {
+		if _, err := os.Stat(d); !os.IsNotExist(err) {
+			t.Errorf("%s still exists (%v)", d, err)
+		}
 	}
 }

@@ -165,12 +165,9 @@ func (in *installer) confirmPurge(plan []purgeDir, stdin io.Reader, t procs.Tabl
 	if t == nil {
 		t = processTable
 	}
-	live, err := liveSessions(plan[len(plan)-1].resolved, t)
-	if err != nil {
+	dataDir := plan[len(plan)-1].resolved
+	if err := refuseLive(dataDir, t); err != nil {
 		return nil, err
-	}
-	if len(live) > 0 {
-		return nil, fmt.Errorf("refusing -purge: %d live agentmesh session(s): %s; quit every harness session (run uninstall from a shell outside any harness), then run agentmesh uninstall -purge again; the harness entries are removed, nothing in the config or data directories was deleted", len(live), strings.Join(live, ", "))
 	}
 	in.say("-purge deletes these directories and everything in them (credentials, bearer caches, session state, logs, the local database):")
 	for _, d := range targets {
@@ -182,13 +179,29 @@ func (in *installer) confirmPurge(plan []purgeDir, stdin io.Reader, t procs.Tabl
 	_, _ = fmt.Fprint(in.out, "Type yes to continue: ")
 	line := ""
 	if stdin != nil {
-		line, _ = bufio.NewReader(stdin).ReadString('\n')
+		line, _ = bufio.NewReader(io.LimitReader(stdin, 4096)).ReadString('\n')
 	}
 	if strings.TrimRight(line, "\r\n") != "yes" {
 		in.say("")
-		return nil, errors.New("purge cancelled; the harness entries are removed, nothing in the config or data directories was deleted")
+		return nil, errors.New("purge cancelled; the harness steps above ran, nothing in the config or data directories was deleted")
+	}
+	// A session may have started while the question waited.
+	if err := refuseLive(dataDir, t); err != nil {
+		return nil, err
 	}
 	return targets, nil
+}
+
+// refuseLive is the purge's refusal while a session of dataDir is live.
+func refuseLive(dataDir string, t procs.Table) error {
+	live, err := liveSessions(dataDir, t)
+	if err != nil {
+		return err
+	}
+	if len(live) > 0 {
+		return fmt.Errorf("refusing -purge: %d live agentmesh session(s): %s; quit every harness session (run uninstall from a shell outside any harness), then run agentmesh uninstall -purge again (a state file in %s whose processes are gone for good can be deleted by hand); the harness steps above ran, nothing in the config or data directories was deleted", len(live), strings.Join(live, ", "), sessionstate.Dir(dataDir))
+	}
+	return nil
 }
 
 // liveSessions lists the sessions of dataDir's state files whose MCP server or
@@ -212,11 +225,41 @@ func liveSessions(dataDir string, t procs.Table) ([]string, error) {
 		if err != nil {
 			return nil, fmt.Errorf("refusing -purge: cannot tell whether %s is a live session (%v); delete it yourself if no harness uses it, then rerun", filepath.Join(sessionstate.Dir(dataDir), name), err)
 		}
-		if procs.Alive(t, procs.Ref{Pid: f.MCPPID}) || procs.Alive(t, procs.Ref{Pid: f.HarnessPID, Start: f.HarnessStart}) {
-			live = append(live, fmt.Sprintf("%s (harness pid %d)", f.DisplayName, f.HarnessPID))
+		mcpLive, err := pidLive(t, f.MCPPID, 0)
+		if err != nil {
+			return nil, err
+		}
+		harnessLive, err := pidLive(t, f.HarnessPID, f.HarnessStart)
+		if err != nil {
+			return nil, err
+		}
+		if mcpLive || harnessLive {
+			label := f.DisplayName
+			if label == "" {
+				label = f.Session
+			}
+			live = append(live, fmt.Sprintf("%s (harness pid %d, mcp pid %d)", label, f.HarnessPID, f.MCPPID))
 		}
 	}
 	return live, nil
+}
+
+// pidLive is procs.Alive without its fail-open: only procs.ErrGone means the
+// process is not running; any other error reading the process table means
+// liveness cannot be verified, which refuses the purge. A zero pid (none
+// recorded) is not live; a start of 0 (not recorded) matches any process.
+func pidLive(t procs.Table, pid int, start int64) (bool, error) {
+	if pid <= 0 {
+		return false, nil
+	}
+	got, err := t.StartTime(pid)
+	if errors.Is(err, procs.ErrGone) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("refusing -purge: cannot tell whether process %d of a session is running: %w", pid, err)
+	}
+	return start == 0 || got == 0 || got == start, nil
 }
 
 // purgeDir is one directory -purge deletes: as the setting names it (given,
