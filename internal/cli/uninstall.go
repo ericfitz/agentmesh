@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"fmt"
@@ -13,7 +14,9 @@ import (
 	"strings"
 	"syscall"
 
+	"github.com/ericfitz/agentmesh/internal/procs"
 	"github.com/ericfitz/agentmesh/internal/profile"
+	"github.com/ericfitz/agentmesh/internal/sessionstate"
 )
 
 // UninstallOptions configures Uninstall; it reverses Install (design
@@ -21,6 +24,11 @@ import (
 type UninstallOptions struct {
 	InstallOptions
 	Purge bool // also delete the config and data directories
+	// Stdin answers the purge confirmation (nil reads as end of input, which
+	// cancels); Procs is the process table the live-session check reads (nil:
+	// the real one).
+	Stdin io.Reader
+	Procs procs.Table
 }
 
 // Uninstall removes what Install configured: per harness the MCP entry, the
@@ -44,7 +52,6 @@ func Uninstall(o UninstallOptions, out io.Writer) error {
 		if purge, err = in.planPurge(); err != nil {
 			return err
 		}
-		in.say("-purge: quit your harness sessions first; a running agentmesh mcp, wait or hook can recreate the data directory, and on Windows open files block the deletion")
 	}
 	claudeDir := filepath.Join(in.Home, ".claude")
 	codexDir := filepath.Join(in.Home, ".codex")
@@ -63,6 +70,12 @@ func Uninstall(o UninstallOptions, out io.Writer) error {
 	}
 	if !did {
 		in.say("no harness found (no %s, %s, or %s); use -harness claude|codex|grok to force one", claudeDir, codexDir, grokDir)
+	}
+	if o.Purge {
+		var err error
+		if purge, err = in.confirmPurge(purge, o.Stdin, o.Procs); err != nil {
+			return err
+		}
 	}
 	for _, d := range purge {
 		if err := in.remove(d.resolved); err != nil {
@@ -91,10 +104,10 @@ func Uninstall(o UninstallOptions, out io.Writer) error {
 
 // RunUninstall is `agentmesh uninstall [-purge] [-harness H] [-dry-run]`.
 func RunUninstall(ctx context.Context, args []string, environ []string, stdin io.Reader, stdout, stderr io.Writer) int {
-	_, _ = ctx, stdin
+	_ = ctx
 	fs := newFlagSet("uninstall", stderr)
 	var o UninstallOptions
-	fs.BoolVar(&o.Purge, "purge", false, "also delete the config and data directories (credentials, tokens, local database)")
+	fs.BoolVar(&o.Purge, "purge", false, "also delete the config and data directories (credentials, tokens, local database); refuses while a session is live, asks you to type yes")
 	fs.StringVar(&o.Harness, "harness", "", "unconfigure only this harness: claude, codex or grok")
 	fs.BoolVar(&o.DryRun, "dry-run", false, "print the actions and change nothing")
 	if err := fs.Parse(args); err != nil {
@@ -111,6 +124,7 @@ func RunUninstall(ctx context.Context, args []string, environ []string, stdin io
 		return 2
 	}
 	o.Environ = environ
+	o.Stdin = stdin
 	if h, ok := profile.Getenv(environ, "HOME"); ok {
 		o.Home = h
 	}
@@ -118,6 +132,91 @@ func RunUninstall(ctx context.Context, args []string, environ []string, stdin io
 		return fail(stderr, err)
 	}
 	return 0
+}
+
+// confirmPurge runs after the harness steps, so a harness restarted from here
+// on no longer starts agentmesh. It refuses while a session is live, or when it
+// cannot tell, then lists what will be deleted and deletes only after an exact
+// "yes" line; it returns the directories still to delete (none when there is
+// nothing to purge). Empty directories go without a question. A dry run lists
+// them and asks nothing.
+func (in *installer) confirmPurge(plan []purgeDir, stdin io.Reader, t procs.Table) ([]purgeDir, error) {
+	var targets []purgeDir
+	ask := false // only a directory with something in it is worth a question
+	for _, d := range plan {
+		if _, err := os.Lstat(d.given); err != nil {
+			continue // missing: nothing to delete
+		}
+		targets = append(targets, d)
+		if entries, err := os.ReadDir(d.resolved); err == nil && len(entries) > 0 {
+			ask = true
+		}
+	}
+	if len(targets) == 0 {
+		in.say("-purge: nothing to delete (the config and data directories do not exist)")
+		return nil, nil
+	}
+	if !ask {
+		return targets, nil // empty directories only
+	}
+	if in.DryRun {
+		return targets, nil // remove prints each "would remove"
+	}
+	if t == nil {
+		t = processTable
+	}
+	live, err := liveSessions(plan[len(plan)-1].resolved, t)
+	if err != nil {
+		return nil, err
+	}
+	if len(live) > 0 {
+		return nil, fmt.Errorf("refusing -purge: %d live agentmesh session(s): %s; quit every harness session (run uninstall from a shell outside any harness), then run agentmesh uninstall -purge again; the harness entries are removed, nothing in the config or data directories was deleted", len(live), strings.Join(live, ", "))
+	}
+	in.say("-purge deletes these directories and everything in them (credentials, bearer caches, session state, logs, the local database):")
+	for _, d := range targets {
+		in.say("  %s", d.resolved)
+		if d.given != d.resolved {
+			in.say("  %s (link)", d.given)
+		}
+	}
+	_, _ = fmt.Fprint(in.out, "Type yes to continue: ")
+	line := ""
+	if stdin != nil {
+		line, _ = bufio.NewReader(stdin).ReadString('\n')
+	}
+	if strings.TrimRight(line, "\r\n") != "yes" {
+		in.say("")
+		return nil, errors.New("purge cancelled; the harness entries are removed, nothing in the config or data directories was deleted")
+	}
+	return targets, nil
+}
+
+// liveSessions lists the sessions of dataDir's state files whose MCP server or
+// harness is still running (what Sweep keeps). A state file it cannot read
+// refuses the purge: liveness cannot be verified.
+func liveSessions(dataDir string, t procs.Table) ([]string, error) {
+	entries, err := os.ReadDir(sessionstate.Dir(dataDir))
+	if os.IsNotExist(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("refusing -purge: cannot tell whether a session is live: %w", err)
+	}
+	var live []string
+	for _, e := range entries {
+		name := e.Name()
+		if e.IsDir() || !strings.HasSuffix(name, ".json") {
+			continue
+		}
+		f, err := sessionstate.Read(dataDir, strings.TrimSuffix(name, ".json"))
+		if err != nil {
+			return nil, fmt.Errorf("refusing -purge: cannot tell whether %s is a live session (%v); delete it yourself if no harness uses it, then rerun", filepath.Join(sessionstate.Dir(dataDir), name), err)
+		}
+		if procs.Alive(t, procs.Ref{Pid: f.MCPPID}) || procs.Alive(t, procs.Ref{Pid: f.HarnessPID, Start: f.HarnessStart}) {
+			live = append(live, fmt.Sprintf("%s (harness pid %d)", f.DisplayName, f.HarnessPID))
+		}
+	}
+	return live, nil
 }
 
 // purgeDir is one directory -purge deletes: as the setting names it (given,

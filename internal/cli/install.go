@@ -23,6 +23,7 @@ import (
 	"runtime"
 	"strings"
 
+	"github.com/ericfitz/agentmesh/internal/mcpserver"
 	"github.com/ericfitz/agentmesh/internal/profile"
 )
 
@@ -44,43 +45,6 @@ const (
 	shellOperators = ";&|<>$`()\n\r"
 )
 
-// InitPrompt is what the `init` MCP prompt (Claude Code) and the Codex custom
-// prompt tell the agent to do. It names no file step: the repository's profile
-// is already written by `agentmesh config`.
-const InitPrompt = initPromptHead + initStepWait + initPromptTail
-
-const initPromptHead = `Set up Agentmesh for this repository:
-1. Run ` + "`agentmesh config`" + ` in a shell. Inside a git repository it selects a profile
-   for the repository and prints the next step: ` + "`agentmesh register`" + ` when the
-   profile talks to a server and holds no credential yet.
-2. Call the register tool, then pass the returned "session" on every later
-   Agentmesh call. Call receive right after registering, whenever you finish
-   a task and before you ask the user a question; pass each batch's token as
-   ack on your next receive.
-`
-
-// initStepWait is step 3 for every harness except Codex; initStepCodex is
-// Codex's (no idle wake, so no background wait).
-const initStepWait = `3. So new messages wake you while idle, run ` + "`agentmesh wait`" + ` with Bash
-   run_in_background; no timeout is needed. When it exits 0, call receive,
-   handle what concerns you, and start it again; on exit 3 or 4 do nothing; on
-   exit 2 read stderr, do not restart it in a loop, and tell the user if it
-   persists. Never poll receive from model turns to wait. The using-agentmesh
-   skill is the full protocol.
-`
-
-const initStepCodex = `3. Codex has no idle wake: call receive at the end of each task. The
-   using-agentmesh skill is the full protocol.
-`
-
-const initPromptTail = `Set your status with set_status at the start of each task; a subagent or a
-session registered with a hint does not. Before ending a session with a handoff,
-set your status to idle with set_status, then run ` + "`agentmesh park`" + ` as your last
-agentmesh action, after the final send or memory write; your next prompt,
-register, or any agentmesh tool call except receive unparks.
-If the register tool is missing, tell the user to run ` + "`agentmesh install`" + `
-from a shell and restart the harness.`
-
 // codexPrompt is the in-session agentmesh command. Codex does not surface MCP
 // prompts, so install writes it to ~/.codex/prompts/agentmesh.md
 // (/prompts:agentmesh). Codex has no idle wake, so its step 3 is receive at
@@ -88,12 +52,12 @@ from a shell and restart the harness.`
 // ~/.grok/commands/agentmesh.md; its command files follow Claude's $ARGUMENTS
 // placeholder.
 const codexPrompt = "# Agentmesh\n\nThe user asked for: agentmesh $ARGUMENTS\n\n" +
-	"For `init`:\n" + initPromptHead + initStepCodex + initPromptTail + "\n\n" +
+	"For `config`:\n" + mcpserver.ConfigPromptCodex + "\n\n" +
 	"For anything else, run `agentmesh $ARGUMENTS` in a shell and report the output.\n"
 
 // grokCommand is codexPrompt with the background-wait step 3.
 const grokCommand = "# Agentmesh\n\nThe user asked for: agentmesh $ARGUMENTS\n\n" +
-	"For `init`:\n" + InitPrompt + "\n\n" +
+	"For `config`:\n" + mcpserver.ConfigPrompt + "\n\n" +
 	"For anything else, run `agentmesh $ARGUMENTS` in a shell and report the output.\n"
 
 // grokRule is written to ~/.grok/rules/agentmesh.md. Grok loads every file

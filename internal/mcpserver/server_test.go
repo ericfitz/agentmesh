@@ -228,12 +228,13 @@ const toolCount = 26
 
 // TestInstructionsByEdition: the initialize result carries the edition's
 // instructions, which embed that edition's register steps (Eric, 2026-10-24),
-// and the init prompt says the same steps. Both editions serve the same 26
+// and the config prompt is the full edition's ConfigPrompt (it runs agentmesh
+// config, then registers) and the MCP-only edition's register steps. Both editions serve the same 26
 // tools with the same schemas.
 // open note: mcp-only-client 7 (the schemas are shared: wait_seconds keeps its
 // sentence on agentmesh wait, set_status keeps its sentence on agentmesh park;
 // both say what a tool replaces, not what to run; only Instructions and the
-// init prompt differ by edition).
+// config prompt differ by edition).
 func TestInstructionsByEdition(t *testing.T) {
 	banned := []string{"agentmesh wait", "agentmesh watch", "agentmesh park", "run_in_background", "agentmesh install", "agentmesh uninstall", "agentmesh config", "agentmesh mcp", "stop-hook", "Bash", "Codex", "using-agentmesh"}
 	for _, tc := range []struct {
@@ -241,10 +242,11 @@ func TestInstructionsByEdition(t *testing.T) {
 		edition      mcpserver.Edition
 		instructions string
 		steps        string
+		prompt       string
 		mcpOnly      bool
 	}{
-		{"full", mcpserver.EditionFull, mcpserver.Instructions, mcpserver.RegisterSteps, false},
-		{"mcp-only", mcpserver.EditionMCPOnly, mcpserver.MCPOnlyInstructions, mcpserver.MCPOnlyRegisterSteps, true},
+		{"full", mcpserver.EditionFull, mcpserver.Instructions, mcpserver.RegisterSteps, mcpserver.ConfigPrompt, false},
+		{"mcp-only", mcpserver.EditionMCPOnly, mcpserver.MCPOnlyInstructions, mcpserver.MCPOnlyRegisterSteps, mcpserver.MCPOnlyRegisterSteps, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			e := newTestEnv(t)
@@ -253,12 +255,19 @@ func TestInstructionsByEdition(t *testing.T) {
 			if got != tc.instructions || !strings.Contains(got, tc.steps) || !strings.Contains(got, "without waiting to be asked") {
 				t.Fatalf("instructions = %q", got)
 			}
-			p, err := r.CS.GetPrompt(context.Background(), &mcp.GetPromptParams{Name: "init"})
+			p, err := r.CS.GetPrompt(context.Background(), &mcp.GetPromptParams{Name: "config"})
 			if err != nil {
 				t.Fatal(err)
 			}
-			if len(p.Messages) != 1 || p.Messages[0].Content.(*mcp.TextContent).Text != tc.steps {
-				t.Fatalf("init prompt = %+v, want %q", p.Messages, tc.steps)
+			if len(p.Messages) != 1 || p.Messages[0].Content.(*mcp.TextContent).Text != tc.prompt {
+				t.Fatalf("config prompt = %+v, want %q", p.Messages, tc.prompt)
+			}
+			prompts, err := r.CS.ListPrompts(context.Background(), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(prompts.Prompts) != 1 || prompts.Prompts[0].Name != "config" {
+				t.Fatalf("prompts = %+v, want only config (no init)", prompts.Prompts)
 			}
 			tools, err := r.CS.ListTools(context.Background(), nil)
 			if err != nil {

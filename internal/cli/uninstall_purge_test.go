@@ -11,6 +11,8 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/ericfitz/agentmesh/internal/sessionstate"
 )
 
 // altSpelling returns a spelling of dir that names the same directory on a
@@ -72,7 +74,7 @@ func TestPurgeTargetChecksUserProfileToo(t *testing.T) {
 	o.Home = other
 	o.Environ = append(append([]string{}, f.e.Environ...), "USERPROFILE="+f.e.Home, "AGENTMESH_CONFIG_DIR="+f.e.Home)
 	var out bytes.Buffer
-	err := Uninstall(UninstallOptions{InstallOptions: o, Purge: true}, &out)
+	err := Uninstall(UninstallOptions{InstallOptions: o, Purge: true, Stdin: strings.NewReader("yes\n"), Procs: newFakeTable()}, &out)
 	if err == nil || !strings.Contains(err.Error(), "refusing -purge") {
 		t.Fatalf("err = %v, want a refusal for USERPROFILE", err)
 	}
@@ -100,7 +102,7 @@ func TestUninstallPurgeSymlinkedDirs(t *testing.T) {
 	o := f.opts()
 	o.Environ = []string{"HOME=" + f.e.Home, "AGENTMESH_CONFIG_DIR=" + linkCfg, "AGENTMESH_DATA_DIR=" + linkData}
 	var out bytes.Buffer
-	if err := Uninstall(UninstallOptions{InstallOptions: o, Purge: true}, &out); err != nil {
+	if err := Uninstall(UninstallOptions{InstallOptions: o, Purge: true, Stdin: strings.NewReader("yes\n"), Procs: newFakeTable()}, &out); err != nil {
 		t.Fatalf("purge: %v\n%s", err, out.String())
 	}
 	for _, p := range []string{realCfg, realData, linkCfg, linkData} {
@@ -170,8 +172,8 @@ func TestUninstallPurgeAcceptsAgentmeshContent(t *testing.T) {
 			t.Errorf("%s still exists (%v)", d, err)
 		}
 	}
-	if !strings.Contains(out, "quit your harness sessions") {
-		t.Errorf("no quit-sessions line:\n%s", out)
+	if !strings.Contains(out, "Type yes to continue") || !strings.Contains(out, f.e.DataDir) {
+		t.Errorf("no confirmation listing the data directory:\n%s", out)
 	}
 }
 
@@ -435,5 +437,187 @@ func TestUninstallTidyingNeverFails(t *testing.T) {
 	}
 	if b, err := os.ReadFile(f.path(".codex/prompts")); err != nil || string(b) != "a file, not a directory\n" {
 		t.Errorf(".codex/prompts = %q, %v; want the user's file untouched", b, err)
+	}
+}
+
+// purgeWith runs uninstall -purge with the given answer and process table.
+func purgeWith(t *testing.T, f *uninstFixture, answer string, tbl *fakeTable) (string, error) {
+	t.Helper()
+	o := f.opts()
+	var out bytes.Buffer
+	err := Uninstall(UninstallOptions{InstallOptions: o, Purge: true, Stdin: strings.NewReader(answer), Procs: tbl}, &out)
+	return out.String(), err
+}
+
+func putPurgeContent(t *testing.T, f *uninstFixture) {
+	t.Helper()
+	for _, p := range []string{filepath.Join(f.e.ConfigDir, "credentials", "default", "pat"), filepath.Join(f.e.DataDir, "agentmesh.sqlite")} {
+		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func purgeKept(t *testing.T, f *uninstFixture) {
+	t.Helper()
+	for _, p := range []string{filepath.Join(f.e.ConfigDir, "credentials", "default", "pat"), filepath.Join(f.e.DataDir, "agentmesh.sqlite")} {
+		if _, err := os.Stat(p); err != nil {
+			t.Errorf("%s was deleted: %v", p, err)
+		}
+	}
+}
+
+func TestUninstallPurgeRefusesLiveSession(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		mcp, hrn int // which pid is alive in the table
+	}{{"mcp server alive", 4242, 0}, {"harness alive", 0, 777}} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newUninstFixture(t)
+			f.install(t)
+			putPurgeContent(t, f)
+			if err := sessionstate.Write(f.e.DataDir, sessionstate.File{Session: "s1", DisplayName: "repo", MCPPID: 4242, HarnessPID: 777, HarnessStart: 9}); err != nil {
+				t.Fatal(err)
+			}
+			tbl := newFakeTable()
+			if tc.mcp != 0 {
+				tbl.set(tc.mcp, 1, 5, "agentmesh")
+			}
+			if tc.hrn != 0 {
+				tbl.set(tc.hrn, 1, 9, "claude")
+			}
+			out, err := purgeWith(t, f, "yes\n", tbl)
+			if err == nil || !strings.Contains(err.Error(), "1 live agentmesh session") || !strings.Contains(err.Error(), "repo (harness pid 777)") {
+				t.Fatalf("err = %v, want a live-session refusal\n%s", err, out)
+			}
+			if strings.Contains(out, "Type yes") {
+				t.Errorf("asked for confirmation although a session is live:\n%s", out)
+			}
+			purgeKept(t, f)
+			uninstAbsent(t, f, uninstAgentmeshFiles...) // the harness steps ran first
+		})
+	}
+}
+
+// A harness pid reused by another process (different start time) is not live.
+func TestUninstallPurgeIgnoresDeadSessions(t *testing.T) {
+	f := newUninstFixture(t)
+	putPurgeContent(t, f)
+	if err := sessionstate.Write(f.e.DataDir, sessionstate.File{Session: "s1", MCPPID: 4242, HarnessPID: 777, HarnessStart: 9}); err != nil {
+		t.Fatal(err)
+	}
+	tbl := newFakeTable()
+	tbl.set(777, 1, 10, "other")
+	if out, err := purgeWith(t, f, "yes\n", tbl); err != nil {
+		t.Fatalf("purge: %v\n%s", err, out)
+	}
+	for _, d := range []string{f.e.ConfigDir, f.e.DataDir} {
+		if _, err := os.Stat(d); !os.IsNotExist(err) {
+			t.Errorf("%s still exists (%v)", d, err)
+		}
+	}
+}
+
+func TestUninstallPurgeRefusesUnreadableSessionFile(t *testing.T) {
+	f := newUninstFixture(t)
+	putPurgeContent(t, f)
+	bad := filepath.Join(sessionstate.Dir(f.e.DataDir), "s1.json")
+	if err := os.MkdirAll(filepath.Dir(bad), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(bad, []byte("{not json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out, err := purgeWith(t, f, "yes\n", newFakeTable())
+	if err == nil || !strings.Contains(err.Error(), "cannot tell whether") || !strings.Contains(err.Error(), "s1.json") {
+		t.Fatalf("err = %v, want a cannot-verify refusal\n%s", err, out)
+	}
+	purgeKept(t, f)
+}
+
+func TestUninstallPurgeNeedsExactYes(t *testing.T) {
+	for _, answer := range []string{"", "no\n", "YES\n", "yes \n", " yes\n", "y\n"} {
+		t.Run(strings.TrimSpace(answer), func(t *testing.T) {
+			f := newUninstFixture(t)
+			putPurgeContent(t, f)
+			out, err := purgeWith(t, f, answer, newFakeTable())
+			if err == nil || !strings.Contains(err.Error(), "purge cancelled") {
+				t.Fatalf("answer %q: err = %v, want purge cancelled\n%s", answer, err, out)
+			}
+			purgeKept(t, f)
+		})
+	}
+	for _, answer := range []string{"yes\n", "yes\r\n", "yes"} {
+		f := newUninstFixture(t)
+		putPurgeContent(t, f)
+		if out, err := purgeWith(t, f, answer, newFakeTable()); err != nil {
+			t.Fatalf("answer %q: %v\n%s", answer, err, out)
+		}
+		if _, err := os.Stat(f.e.DataDir); !os.IsNotExist(err) {
+			t.Errorf("answer %q: data directory still exists (%v)", answer, err)
+		}
+	}
+}
+
+func TestUninstallPurgeDryRunAsksNothing(t *testing.T) {
+	f := newUninstFixture(t)
+	putPurgeContent(t, f)
+	tbl := newFakeTable()
+	tbl.set(4242, 1, 5, "agentmesh")
+	if err := sessionstate.Write(f.e.DataDir, sessionstate.File{Session: "s1", MCPPID: 4242}); err != nil {
+		t.Fatal(err)
+	}
+	o := f.opts()
+	o.DryRun = true
+	var out bytes.Buffer
+	if err := Uninstall(UninstallOptions{InstallOptions: o, Purge: true, Procs: tbl}, &out); err != nil {
+		t.Fatalf("dry run: %v\n%s", err, out.String())
+	}
+	if strings.Contains(out.String(), "Type yes") || !strings.Contains(out.String(), "would remove "+f.e.DataDir) {
+		t.Errorf("dry run output:\n%s", out.String())
+	}
+	purgeKept(t, f)
+}
+
+func TestUninstallPurgeNothingToDeleteAsksNothing(t *testing.T) {
+	f := newUninstFixture(t)
+	for _, d := range []string{f.e.ConfigDir, f.e.DataDir} {
+		if err := os.RemoveAll(d); err != nil {
+			t.Fatal(err)
+		}
+	}
+	out, err := purgeWith(t, f, "", newFakeTable())
+	if err != nil || strings.Contains(out, "Type yes") || !strings.Contains(out, "nothing to delete") {
+		t.Fatalf("err = %v\n%s", err, out)
+	}
+}
+
+// The command reads the answer from its stdin.
+func TestRunUninstallPurgeReadsStdin(t *testing.T) {
+	e := newTestEnv(t)
+	cred := filepath.Join(e.ConfigDir, "credentials", "default", "pat")
+	if err := os.MkdirAll(filepath.Dir(cred), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(cred, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var out, errb bytes.Buffer
+	if code := Main(t.Context(), []string{"uninstall", "-purge"}, e.Environ, strings.NewReader("no\n"), &out, &errb); code != 1 || !strings.Contains(errb.String(), "purge cancelled") {
+		t.Fatalf("code %d, stderr %q, stdout %q", code, errb.String(), out.String())
+	}
+	if _, err := os.Stat(cred); err != nil {
+		t.Errorf("credential deleted after a no: %v", err)
+	}
+	out.Reset()
+	errb.Reset()
+	if code := Main(t.Context(), []string{"uninstall", "-purge"}, e.Environ, strings.NewReader("yes\n"), &out, &errb); code != 0 {
+		t.Fatalf("code %d, stderr %q, stdout %q", code, errb.String(), out.String())
+	}
+	if _, err := os.Stat(e.ConfigDir); !os.IsNotExist(err) {
+		t.Errorf("config directory still exists after a yes (%v)", err)
 	}
 }

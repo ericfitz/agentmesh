@@ -19,6 +19,11 @@ Anti-goals: deleting credentials or the database without `-purge`; touching anyt
 3. `-purge` refuses a config or data directory that holds a top-level entry agentmesh does not write, naming the entries, and deletes nothing when either directory is refused (a directory that is empty or missing is fine).
 4. `config -remove` removes the selected profile from `config.json` only when its name is the repository's default profile name (the repository directory's base name, what `config` uses without `-profile`); otherwise it deletes `.local/agentmesh.json`, leaves the profile and says it was kept and why.
 
+Later the same day (Eric, 2026-11-22, adopting what the agentbus split chose):
+
+5. `uninstall -purge` refuses, deleting nothing, while any agentmesh session is live or when liveness cannot be verified, and otherwise lists what it will delete and asks for a typed `yes`.
+6. The MCP prompt `init` is renamed `config` (superseding the call below that kept `init`).
+
 ## Approaches
 
 For the removal:
@@ -55,7 +60,9 @@ Last, it prints the binary's path to delete (on Windows, also the directory to t
 
 ## Calls made in the design (not Eric's)
 
-- The MCP prompt stays named `init`: it registers the session, a different job from the `config` command; its text names `agentmesh config` and `agentmesh install`.
+- (Superseded by Decision 6.) The MCP prompt stayed named `init`.
+- For Decision 6: one prompt name in both editions (`mcpserver.PromptName`); the full edition's prompt text becomes the config prompt (run `agentmesh config`, register, arm the wait; it was the register steps alone, although the code comment already called the config text the prompt's), the MCP-only edition keeps its register steps; the Codex prompt and Grok command route `config` instead of `init`.
+- For Decision 5: a session is live when its state file's MCP server or harness process is alive (the inverse of the start-up sweep; a reused pid with another start time is not), a state file that does not read means liveness cannot be verified, and on a platform whose process table cannot be read every pid counts as alive, so the purge refuses. The check and the question come after the harness steps, as in agentbus, so a harness restarted afterwards no longer starts agentmesh. Only an exact `yes` line proceeds (end of input cancels); empty or missing directories are deleted without a question; `-dry-run` checks nothing and asks nothing.
 - `agentmesh-mcponly config` (which prints an MCP snippet) keeps its name; it is a different binary and the meaning is close (configuration).
 - Without a harness CLI, `uninstall` prints instructions rather than editing the harness file itself, as `install` does.
 

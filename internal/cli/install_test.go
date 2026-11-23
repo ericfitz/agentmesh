@@ -14,6 +14,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/ericfitz/agentmesh/internal/mcpserver"
 	"github.com/ericfitz/agentmesh/internal/profile"
 )
 
@@ -451,8 +452,8 @@ func TestInstallRejectsUnknownHarnessAndFlags(t *testing.T) {
 	}
 }
 
-func TestInitPromptsAvoidRetiredVocabulary(t *testing.T) {
-	for name, text := range map[string]string{"InitPrompt": InitPrompt, "codexPrompt": codexPrompt, "grokRule": grokRule} {
+func TestConfigPromptsAvoidRetiredVocabulary(t *testing.T) {
+	for name, text := range map[string]string{"ConfigPrompt": mcpserver.ConfigPrompt, "codexPrompt": codexPrompt, "grokRule": grokRule} {
 		for _, bad := range []string{"dm/", "-filter", "@<", "memory/", "tasks/", "general/", "persistent", "agentbus identity", "name parameter"} {
 			if strings.Contains(text, bad) {
 				t.Errorf("%s contains %q", name, bad)
@@ -461,19 +462,19 @@ func TestInitPromptsAvoidRetiredVocabulary(t *testing.T) {
 	}
 }
 
-func TestInitPromptsWakeWithBackgroundWait(t *testing.T) {
+func TestConfigPromptsWakeWithBackgroundWait(t *testing.T) {
 	if strings.Contains(codexPrompt, "run_in_background") || strings.Contains(codexPrompt, "`agentmesh wait`") {
 		t.Error("codexPrompt tells Codex to run a background wait")
 	}
 	if !strings.Contains(codexPrompt, "end of each task") {
 		t.Error("codexPrompt does not tell Codex to receive at the end of each task")
 	}
-	for name, text := range map[string]string{"InitPrompt": InitPrompt, "codexPrompt": codexPrompt, "grokRule": grokRule} {
+	for name, text := range map[string]string{"ConfigPrompt": mcpserver.ConfigPrompt, "codexPrompt": codexPrompt, "grokRule": grokRule} {
 		if strings.Contains(text, "Monitor") || strings.Contains(text, "agentmesh watch") {
 			t.Errorf("%s names Monitor or watch as the wake", name)
 		}
 	}
-	for name, text := range map[string]string{"InitPrompt": InitPrompt, "grokRule": grokRule} {
+	for name, text := range map[string]string{"ConfigPrompt": mcpserver.ConfigPrompt, "grokRule": grokRule} {
 		if !strings.Contains(text, "run_in_background") || !strings.Contains(text, "agentmesh wait") {
 			t.Errorf("%s does not tell the agent to run a background agentmesh wait", name)
 		}
@@ -481,12 +482,12 @@ func TestInitPromptsWakeWithBackgroundWait(t *testing.T) {
 	if !strings.Contains(codexPrompt, "Codex has no idle wake") {
 		t.Error("codexPrompt does not say Codex has no idle wake")
 	}
-	for name, text := range map[string]string{"InitPrompt": InitPrompt, "grokRule": grokRule, "skill": string(SkillMD)} {
+	for name, text := range map[string]string{"ConfigPrompt": mcpserver.ConfigPrompt, "grokRule": grokRule, "skill": string(SkillMD)} {
 		if !strings.Contains(text, "do not restart it in a loop") || !strings.Contains(text, "Never poll") {
 			t.Errorf("%s lacks the exit 2 and no-polling wording", name)
 		}
 	}
-	for name, text := range map[string]string{"InitPrompt": InitPrompt, "grokRule": grokRule, "codexPrompt": codexPrompt, "skill": string(SkillMD)} {
+	for name, text := range map[string]string{"ConfigPrompt": mcpserver.ConfigPrompt, "grokRule": grokRule, "codexPrompt": codexPrompt, "skill": string(SkillMD)} {
 		if !strings.Contains(text, "as your last") || !strings.Contains(text, "agentmesh park") {
 			t.Errorf("%s lacks the park-last wording", name)
 		}
@@ -507,8 +508,8 @@ func TestSkillWakesWithBackgroundWait(t *testing.T) {
 	}
 }
 
-func TestInitPromptsSetIdleBeforePark(t *testing.T) {
-	for name, text := range map[string]string{"InitPrompt": InitPrompt, "codexPrompt": codexPrompt, "grokRule": grokRule} {
+func TestConfigPromptsSetIdleBeforePark(t *testing.T) {
+	for name, text := range map[string]string{"ConfigPrompt": mcpserver.ConfigPrompt, "codexPrompt": codexPrompt, "grokRule": grokRule} {
 		i, j := strings.Index(text, "set your status to idle with set_status"), strings.Index(text, "agentmesh park")
 		if i < 0 || j < 0 || i > j {
 			t.Errorf("%s: idle status at %d, agentmesh park at %d", name, i, j)
@@ -534,19 +535,19 @@ func TestInstallTextsNameNewCommands(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	texts := map[string]string{"InitPrompt": InitPrompt, "codexPrompt": codexPrompt, "grokCommand": grokCommand, "grokRule": grokRule, "Install output": out.String()}
+	texts := map[string]string{"ConfigPrompt": mcpserver.ConfigPrompt, "codexPrompt": codexPrompt, "grokCommand": grokCommand, "grokRule": grokRule, "Install output": out.String()}
 	for name, s := range texts {
 		if strings.Contains(s, "agentmesh init") {
 			t.Errorf("%s names agentmesh init", name)
 		}
 	}
-	for name, s := range map[string]string{"grokRule": grokRule, "InitPrompt": InitPrompt} {
+	for name, s := range map[string]string{"grokRule": grokRule, "ConfigPrompt": mcpserver.ConfigPrompt} {
 		if !strings.Contains(s, "agentmesh install") {
 			t.Errorf("%s lacks agentmesh install", name)
 		}
 	}
-	if !strings.Contains(InitPrompt, "agentmesh config") {
-		t.Error("InitPrompt lacks agentmesh config")
+	if !strings.Contains(mcpserver.ConfigPrompt, "agentmesh config") {
+		t.Error("ConfigPrompt lacks agentmesh config")
 	}
 }
 
@@ -594,5 +595,16 @@ func TestHookBesideCompoundCommand(t *testing.T) {
 	}
 	if !strings.Contains(string(body), "agentmesh unpark \u0026\u0026 mine") && !strings.Contains(string(body), "agentmesh unpark && mine") {
 		t.Errorf("the user's line is gone:\n%s", body)
+	}
+}
+
+func TestHarnessCommandsNameConfigPrompt(t *testing.T) {
+	for name, text := range map[string]string{"codexPrompt": codexPrompt, "grokCommand": grokCommand} {
+		if !strings.Contains(text, "For `config`:") || strings.Contains(text, "For `init`") {
+			t.Errorf("%s does not route `config` (or still routes `init`):\n%s", name, text)
+		}
+	}
+	if !strings.Contains(codexPrompt, mcpserver.ConfigPromptCodex) || !strings.Contains(grokCommand, mcpserver.ConfigPrompt) {
+		t.Error("the harness commands do not carry the config prompt text")
 	}
 }

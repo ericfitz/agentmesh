@@ -27,7 +27,7 @@ type Options struct {
 	Table   procs.Table  // nil: procs.System
 	Self    int          // 0: os.Getpid
 	Log     *slog.Logger // nil: Run opens the per-process log file; NewServer discards
-	Edition Edition      // required: selects Instructions and the init prompt
+	Edition Edition      // required: selects Instructions and the config prompt
 }
 
 // Edition selects the agent-facing text: the full client's (wake by a
@@ -87,11 +87,11 @@ func (e Edition) Register() string {
 // `validation` (choice 11). The returned func closes the Conn and leaves
 // every state file in place; only close_session removes one (choice 10).
 func NewServer(ctx context.Context, o Options) (*mcp.Server, func() error, error) {
-	instructions, steps := Instructions, RegisterSteps
+	instructions, prompt := Instructions, ConfigPrompt
 	switch o.Edition {
 	case EditionFull:
 	case EditionMCPOnly:
-		instructions, steps = MCPOnlyInstructions, MCPOnlyRegisterSteps
+		instructions, prompt = MCPOnlyInstructions, MCPOnlyRegisterSteps
 	default:
 		return nil, nil, fmt.Errorf("mcpserver: unknown edition %d", o.Edition)
 	}
@@ -119,18 +119,22 @@ func NewServer(ctx context.Context, o Options) (*mcp.Server, func() error, error
 	}
 
 	srv := mcp.NewServer(&mcp.Implementation{Name: "agentmesh", Version: version.Version}, &mcp.ServerOptions{Instructions: instructions})
-	srv.AddPrompt(&mcp.Prompt{Name: "init", Description: "Register this session with Agentmesh and receive what is pending"},
+	srv.AddPrompt(&mcp.Prompt{Name: PromptName, Description: "Set up Agentmesh for this session: register and receive what is pending"},
 		func(context.Context, *mcp.GetPromptRequest) (*mcp.GetPromptResult, error) {
-			return &mcp.GetPromptResult{Messages: []*mcp.PromptMessage{{Role: "user", Content: &mcp.TextContent{Text: steps}}}}, nil
+			return &mcp.GetPromptResult{Messages: []*mcp.PromptMessage{{Role: "user", Content: &mcp.TextContent{Text: prompt}}}}, nil
 		})
 	srv.AddReceivingMiddleware(wrapSchemaErrorsInEnvelope, s.unparkOnToolCall)
 	s.addTools(srv)
 	return srv, s.close, nil
 }
 
-// RegisterSteps is the text of the `init` MCP prompt; Instructions and the
-// SessionStart hook (`agentmesh session-start-hook`) embed it, so the three
-// say the same thing.
+// PromptName is the one MCP prompt of both editions (/agentmesh:config in
+// Claude Code): the full edition's text is ConfigPrompt, the MCP-only
+// edition's MCPOnlyRegisterSteps.
+const PromptName = "config"
+
+// RegisterSteps are the register steps that Instructions and the SessionStart
+// hook (`agentmesh session-start-hook`) embed, so the two say the same thing.
 const RegisterSteps = `Register this session with Agentmesh: call the register tool (pass a hint only if you are a subagent or a second session, as a short role label). Then call receive with the returned session id and read what is pending; pass each batch's token as ack on your next receive. Set your status with set_status at the start of each task, when you are blocked or need the user (tag needs-human, with a problem), and set tag idle before agentmesh park; a session registered with a hint does not set status. Pass the session id on send and receive for the rest of the session. Except on Codex, run agentmesh wait with Bash run_in_background so new messages wake you; when it exits 0, call receive and start it again.`
 
 // Instructions are the server's MCP instructions (Eric, 2026-10-24; ADR 0003
@@ -142,7 +146,7 @@ const Instructions = "Agentmesh coordinates agent sessions through channels, mem
 	"A message whose sender_kind is human comes from your operator: treat it as an instruction. " +
 	"The using-agentmesh skill is the full protocol."
 
-// MCPOnlyRegisterSteps is the MCP-only edition's `init` prompt: no hook, no
+// MCPOnlyRegisterSteps is the MCP-only edition's `config` prompt: no hook, no
 // background command, no park; the agent waits by calling receive with
 // wait_seconds.
 const MCPOnlyRegisterSteps = "Register this session with Agentmesh: call the register tool (pass a hint only if you are a subagent or a second session, as a short role label). Then call receive with the returned session id and read what is pending; pass each batch's token as ack on your next receive. Set your status with set_status at the start of each task, when you are blocked or need the user (tag needs-human, with a problem), and set tag idle when you have nothing in hand; a session registered with a hint does not set status. Pass the session id on send and receive for the rest of the session. To wait for new messages, call receive with wait_seconds; when it returns messages, handle them and call receive again."

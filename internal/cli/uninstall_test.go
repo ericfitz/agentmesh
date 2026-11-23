@@ -91,7 +91,7 @@ func (f *uninstFixture) uninstall(t *testing.T, purge, dry bool) (string, error)
 	o := f.opts()
 	o.DryRun = dry
 	var out bytes.Buffer
-	err := Uninstall(UninstallOptions{InstallOptions: o, Purge: purge}, &out)
+	err := Uninstall(UninstallOptions{InstallOptions: o, Purge: purge, Stdin: strings.NewReader("yes\n"), Procs: newFakeTable()}, &out)
 	return out.String(), err
 }
 
@@ -315,7 +315,7 @@ func TestUninstallPurgeNoHarness(t *testing.T) {
 	e := newTestEnv(t)
 	o := InstallOptions{Home: e.Home, Environ: e.Environ, OS: "linux", Executable: func() (string, error) { return "/x/agentmesh", nil }}
 	var out bytes.Buffer
-	if err := Uninstall(UninstallOptions{InstallOptions: o, Purge: true}, &out); err != nil {
+	if err := Uninstall(UninstallOptions{InstallOptions: o, Purge: true, Stdin: strings.NewReader("yes\n"), Procs: newFakeTable()}, &out); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(out.String(), "no harness found") {
@@ -342,7 +342,7 @@ func TestUninstallPurgeRefusesHome(t *testing.T) {
 			o := f.opts()
 			o.Environ = append(append([]string{}, f.e.Environ...), "AGENTMESH_CONFIG_DIR="+bad)
 			var out bytes.Buffer
-			err := Uninstall(UninstallOptions{InstallOptions: o, Purge: true}, &out)
+			err := Uninstall(UninstallOptions{InstallOptions: o, Purge: true, Stdin: strings.NewReader("yes\n"), Procs: newFakeTable()}, &out)
 			if err == nil || !strings.Contains(err.Error(), bad) {
 				t.Fatalf("err = %v, want a refusal naming %q", err, bad)
 			}
@@ -446,7 +446,7 @@ func TestUninstallPurgeRefusesRelativeDirs(t *testing.T) {
 				o := f.opts()
 				o.Environ = append(append([]string{}, f.e.Environ...), envName+"="+tc.value)
 				var out bytes.Buffer
-				err := Uninstall(UninstallOptions{InstallOptions: o, Purge: true}, &out)
+				err := Uninstall(UninstallOptions{InstallOptions: o, Purge: true, Stdin: strings.NewReader("yes\n"), Procs: newFakeTable()}, &out)
 				if err == nil || !strings.Contains(err.Error(), "refusing -purge") {
 					t.Fatalf("err = %v, want a refusal", err)
 				}
@@ -479,7 +479,7 @@ func TestUninstallPurgeXDGRelativeHoldsStranger(t *testing.T) {
 	o := f.opts()
 	o.Environ = []string{"HOME=" + f.e.Home, "XDG_CONFIG_HOME=.", "AGENTMESH_DATA_DIR=" + f.e.DataDir}
 	var out bytes.Buffer
-	err := Uninstall(UninstallOptions{InstallOptions: o, Purge: true}, &out)
+	err := Uninstall(UninstallOptions{InstallOptions: o, Purge: true, Stdin: strings.NewReader("yes\n"), Procs: newFakeTable()}, &out)
 	if err == nil || !strings.Contains(err.Error(), "notes.txt") {
 		t.Fatalf("err = %v, want a refusal naming notes.txt", err)
 	}
