@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -10,6 +11,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"syscall"
 
 	"github.com/ericfitz/agentmesh/internal/profile"
 )
@@ -189,8 +191,11 @@ func (in *installer) planPurge() ([]purgeDir, error) {
 
 // profileDatabases names the SQLite files (with their -wal, -shm and -journal
 // companions) of the profiles in cfg's config.json whose "sqlite" setting puts
-// the database directly in dataDir. A config.json that does not load adds
-// nothing, so its databases count as strangers (the refusal fails safe).
+// the database directly in dataDir, when it is not a directory (a database
+// never is; a profile naming a user's directory must not make it pass). A
+// relative setting resolves against the working directory, as at run time. A
+// config.json that does not load adds nothing, so its databases count as
+// strangers (the refusal fails safe).
 func profileDatabases(cfg, dataDir string) []string {
 	c, err := profile.Load(filepath.Join(cfg, "config.json"))
 	if err != nil {
@@ -210,6 +215,9 @@ func profileDatabases(cfg, dataDir string) []string {
 			continue
 		}
 		if parent, err := os.Stat(filepath.Dir(abs)); err != nil || !os.SameFile(parent, dirInfo) {
+			continue
+		}
+		if fi, err := os.Lstat(abs); err == nil && fi.IsDir() {
 			continue
 		}
 		base := filepath.Base(abs)
@@ -326,7 +334,8 @@ func (in *installer) unClaude(dir string) error {
 	if err := in.remove(filepath.Dir(filepath.Join(dir, skillPath))); err != nil {
 		return err
 	}
-	return in.removeIfEmpty(filepath.Join(dir, "skills"))
+	in.removeIfEmpty(filepath.Join(dir, "skills"))
+	return nil
 }
 
 func (in *installer) unCodex(dir string) error {
@@ -344,7 +353,8 @@ func (in *installer) unCodex(dir string) error {
 	if err := in.remove(filepath.Dir(filepath.Join(in.Home, ".agents", skillPath))); err != nil {
 		return err
 	}
-	return in.removeIfEmpty(filepath.Join(dir, "prompts"), filepath.Join(in.Home, ".agents", "skills"))
+	in.removeIfEmpty(filepath.Join(dir, "prompts"), filepath.Join(in.Home, ".agents", "skills"))
+	return nil
 }
 
 func (in *installer) unGrok(dir string) error {
@@ -375,20 +385,24 @@ func (in *installer) unGrok(dir string) error {
 			return err
 		}
 	}
-	return in.removeIfEmpty(filepath.Join(dir, "hooks"), filepath.Join(dir, "commands"), filepath.Join(dir, "rules"), filepath.Join(dir, "skills"))
+	in.removeIfEmpty(filepath.Join(dir, "hooks"), filepath.Join(dir, "commands"), filepath.Join(dir, "rules"), filepath.Join(dir, "skills"))
+	return nil
 }
 
 // removeIfEmpty deletes each directory that holds nothing (install creates
 // these; one the user keeps files in stays). A dry run, which removes nothing,
-// reports only directories that are empty already.
-func (in *installer) removeIfEmpty(dirs ...string) error {
+// reports only directories that are empty already. It is tidying: a path that
+// cannot be read or removed (not a directory, filled meanwhile) is reported and
+// skipped, never a failure that stops the rest of uninstall.
+func (in *installer) removeIfEmpty(dirs ...string) {
 	for _, d := range dirs {
 		entries, err := os.ReadDir(d)
 		if os.IsNotExist(err) {
 			continue
 		}
 		if err != nil {
-			return err
+			in.say("  left %s: %v", d, err)
+			continue
 		}
 		if len(entries) > 0 {
 			continue
@@ -398,11 +412,11 @@ func (in *installer) removeIfEmpty(dirs ...string) error {
 			continue
 		}
 		if err := os.Remove(d); err != nil {
-			return err
+			in.say("  left %s: %v", d, err)
+			continue
 		}
 		in.say("removed empty %s", d)
 	}
-	return nil
 }
 
 // mcpUnentry removes the MCP entry through the harness's own CLI. It warns and
@@ -422,11 +436,11 @@ func (in *installer) mcpUnentry(cli string, remove []string, snippet string) {
 	}
 }
 
-// remove deletes a file or a directory tree; an absent path is reported, not
-// an error.
+// remove deletes a file or a directory tree; an absent path (or one under a
+// file, which cannot exist) is reported, not an error.
 func (in *installer) remove(path string) error {
 	if _, err := os.Lstat(path); err != nil {
-		if os.IsNotExist(err) {
+		if os.IsNotExist(err) || errors.Is(err, syscall.ENOTDIR) {
 			in.say("  not present %s", path)
 			return nil
 		}

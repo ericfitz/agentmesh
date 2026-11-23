@@ -565,11 +565,34 @@ func TestHasHookCommand(t *testing.T) {
 		{"agentmesh unpark $(id)", false},
 		{"agentmesh unpark `id`", false},
 		{"agentmesh unpark\nmine", false},
+		{"agentmesh unpark\r\nmine", false},
 		{"mine agentmesh unpark", false},
 	} {
 		entry := map[string]any{"hooks": []any{map[string]any{"type": "command", "command": tc.command}}}
 		if got := hasHookCommand(entry, unparkHookCommand); got != tc.want {
 			t.Errorf("hasHookCommand(%q) = %v, want %v", tc.command, got, tc.want)
 		}
+	}
+}
+
+// install adds its own hook beside a user's shell line that starts with an
+// agentmesh command, and a second install adds nothing more.
+func TestHookBesideCompoundCommand(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "settings.json")
+	if err := os.WriteFile(path, []byte(`{"hooks":{"UserPromptSubmit":[{"hooks":[{"type":"command","command":"agentmesh unpark && mine"}]}]}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	in := &installer{out: &bytes.Buffer{}}
+	for i := 0; i < 2; i++ {
+		if err := in.hook(path, "UserPromptSubmit", unparkHookCommand, ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	body, _ := os.ReadFile(path)
+	if n := strings.Count(string(body), `"agentmesh unpark"`); n != 1 {
+		t.Errorf("%d agentmesh unpark hooks after two installs, want 1:\n%s", n, body)
+	}
+	if !strings.Contains(string(body), "agentmesh unpark \u0026\u0026 mine") && !strings.Contains(string(body), "agentmesh unpark && mine") {
+		t.Errorf("the user's line is gone:\n%s", body)
 	}
 }

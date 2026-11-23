@@ -328,13 +328,23 @@ func TestUninstallPurgeProfileDatabaseElsewhereIsAStranger(t *testing.T) {
 	for _, tc := range []struct{ name, config string }{
 		{"profile names another directory", `{"profiles":{"work":{"mode":"local","sqlite":"/elsewhere/work.sqlite"}}}`},
 		{"config.json does not load", `{"profiles":`},
+		{"profile names a directory", ""}, // config set below: sqlite is <data>/work.sqlite, a directory
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newUninstFixture(t)
-			for p, body := range map[string]string{
+			files := map[string]string{
 				filepath.Join(f.e.ConfigDir, "config.json"): tc.config,
 				filepath.Join(f.e.DataDir, "work.sqlite"):   "x",
-			} {
+			}
+			if tc.config == "" {
+				work := filepath.Join(f.e.DataDir, "work.sqlite")
+				cfg, err := json.Marshal(map[string]any{"profiles": map[string]any{"work": map[string]any{"mode": "local", "sqlite": work}}})
+				if err != nil {
+					t.Fatal(err)
+				}
+				files = map[string]string{filepath.Join(f.e.ConfigDir, "config.json"): string(cfg), filepath.Join(work, "notes.txt"): "mine"}
+			}
+			for p, body := range files {
 				if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
 					t.Fatal(err)
 				}
@@ -404,5 +414,26 @@ func TestUninstallKeepsCompoundHookCommand(t *testing.T) {
 	want := `{"hooks":{"UserPromptSubmit":[{"hooks":[{"type":"command","command":"agentmesh unpark && mine"}]}]}}`
 	if !reflect.DeepEqual(uninstJSON(t, string(body)), uninstJSON(t, want)) {
 		t.Errorf("settings.json = %s, want %s", body, want)
+	}
+}
+
+// Tidying an empty directory never stops uninstall: a file where a directory
+// was expected is reported and the rest (here the purge) still runs.
+func TestUninstallTidyingNeverFails(t *testing.T) {
+	f := newUninstFixture(t)
+	f.install(t)
+	if err := os.RemoveAll(f.path(".codex/prompts")); err != nil {
+		t.Fatal(err)
+	}
+	f.put(t, ".codex/prompts", "a file, not a directory\n")
+	out, err := f.uninstall(t, true, false)
+	if err != nil {
+		t.Fatalf("uninstall: %v\n%s", err, out)
+	}
+	if _, err := os.Stat(f.e.ConfigDir); !os.IsNotExist(err) {
+		t.Errorf("the purge did not run after the tidying problem (%v):\n%s", err, out)
+	}
+	if b, err := os.ReadFile(f.path(".codex/prompts")); err != nil || string(b) != "a file, not a directory\n" {
+		t.Errorf(".codex/prompts = %q, %v; want the user's file untouched", b, err)
 	}
 }

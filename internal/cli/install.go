@@ -41,7 +41,7 @@ const (
 	codexSessionStartMatcher = "startup|resume|clear"
 	// shellOperators mark a hook command as a shell line of the user's (a
 	// list, pipe, redirection, substitution or subshell), never one of ours.
-	shellOperators = ";&|<>$`()\n"
+	shellOperators = ";&|<>$`()\n\r"
 )
 
 // InitPrompt is what the `init` MCP prompt (Claude Code) and the Codex custom
