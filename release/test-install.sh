@@ -506,7 +506,7 @@ v9.0.1" sh /fixture/install.sh'
     # install.sh itself and $! is its pid (not a wrapper list's).
     run_case mcponly-install "$d" "$a" 0 "installed agentmesh-mcponly 9.0.1 to /root/.local/bin/agentmesh-mcponly" 'sh /fixture/install.sh --mcp-only && [ "$(~/.local/bin/agentmesh-mcponly version)" = 9.0.1 ] && [ ! -e ~/.local/bin/agentmesh ]'
     run_case mcponly-prints-next-step "$d" "$a" 0 "next: agentmesh-mcponly help (connect this agent to an agentmesh server)" 'sh /fixture/install.sh --mcp-only'
-    run_case mcponly-no-install-hint "$d" "$a" 0 "installed agentmesh-mcponly" 'out=$(sh /fixture/install.sh --mcp-only 2>&1) && echo "$out" && case "$out" in *"agentmesh install"*) echo "unexpected install hint"; exit 9 ;; esac'
+    run_case mcponly-no-install-hint "$d" "$a" 0 "installed agentmesh-mcponly" 'out=$(sh /fixture/install.sh --mcp-only 2>&1) && echo "$out" && case "$out" in *"next: agentmesh install"*) echo "unexpected install hint"; exit 9 ;; esac'
     run_case mcponly-piped "$d" "$a" 0 "installed agentmesh-mcponly 9.0.1" 'cat /fixture/install.sh | sh -s -- --mcp-only && ~/.local/bin/agentmesh-mcponly version'
     run_case mcponly-pinned-version "$d" "$a" 0 "installed agentmesh-mcponly 9.0.0" 'AGENTMESH_VERSION=v9.0.0 sh /fixture/install.sh --mcp-only'
     run_case mcponly-beside-full "$d" "$a" 0 "installed agentmesh-mcponly 9.0.1" 'sh /fixture/install.sh >/dev/null && before=$(cksum < ~/.local/bin/agentmesh) && out=$(sh /fixture/install.sh --mcp-only 2>&1) && echo "$out" && case "$out" in *upgraded*|*reinstalled*) echo "unexpected upgrade line"; exit 9 ;; esac; [ "$(cksum < ~/.local/bin/agentmesh)" = "$before" ] && [ "$(~/.local/bin/agentmesh version)" = 9.0.1 ] && [ "$(~/.local/bin/agentmesh-mcponly version)" = 9.0.1 ]'

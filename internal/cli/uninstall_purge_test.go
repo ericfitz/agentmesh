@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -287,4 +288,121 @@ func mustCompact(t *testing.T, s string) []byte {
 	}
 	b, _ := json.Marshal(v)
 	return b
+}
+
+func TestUninstallPurgeAllowsFinderAndProfileDatabases(t *testing.T) {
+	f := newUninstFixture(t)
+	work := filepath.Join(f.e.DataDir, "work.sqlite")
+	cfg, err := json.Marshal(map[string]any{"profiles": map[string]any{"work": map[string]any{"mode": "local", "sqlite": work}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for p, body := range map[string]string{
+		filepath.Join(f.e.ConfigDir, "config.json"): string(cfg),
+		filepath.Join(f.e.ConfigDir, ".DS_Store"):   "x",
+		filepath.Join(f.e.DataDir, ".DS_Store"):     "x",
+		work:                                        "x",
+		work + "-wal":                               "x",
+	} {
+		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	out, err := f.uninstall(t, true, false)
+	if err != nil {
+		t.Fatalf("purge: %v\n%s", err, out)
+	}
+	for _, d := range []string{f.e.ConfigDir, f.e.DataDir} {
+		if _, err := os.Stat(d); !os.IsNotExist(err) {
+			t.Errorf("%s still exists (%v)", d, err)
+		}
+	}
+}
+
+// A database is allowed only where a profile puts it: the same name elsewhere,
+// or any name when config.json does not load, is still a stranger.
+func TestUninstallPurgeProfileDatabaseElsewhereIsAStranger(t *testing.T) {
+	for _, tc := range []struct{ name, config string }{
+		{"profile names another directory", `{"profiles":{"work":{"mode":"local","sqlite":"/elsewhere/work.sqlite"}}}`},
+		{"config.json does not load", `{"profiles":`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newUninstFixture(t)
+			for p, body := range map[string]string{
+				filepath.Join(f.e.ConfigDir, "config.json"): tc.config,
+				filepath.Join(f.e.DataDir, "work.sqlite"):   "x",
+			} {
+				if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			out, err := f.uninstall(t, true, false)
+			if err == nil || !strings.Contains(err.Error(), "work.sqlite") {
+				t.Fatalf("err = %v, want a refusal naming work.sqlite\n%s", err, out)
+			}
+			if _, err := os.Stat(f.e.ConfigDir); err != nil {
+				t.Errorf("config directory deleted despite the refusal: %v", err)
+			}
+		})
+	}
+}
+
+func TestUninstallDryRunListsGrokHooksBackup(t *testing.T) {
+	f := newUninstFixture(t)
+	f.install(t)
+	f.put(t, ".grok/hooks/agentmesh.json.bak", "old\n")
+	out, err := f.uninstall(t, false, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "would remove " + f.path(".grok/hooks/agentmesh.json.bak")
+	if !strings.Contains(out, want) {
+		t.Errorf("dry run does not list the Grok hooks backup (%q):\n%s", want, out)
+	}
+	if _, err := os.Stat(f.path(".grok/hooks/agentmesh.json.bak")); err != nil {
+		t.Errorf("dry run removed the backup: %v", err)
+	}
+}
+
+// A settings.json that install created goes entirely, with no .bak.
+func TestUninstallDeletesHooksFileInstallCreated(t *testing.T) {
+	f := newUninstFixture(t)
+	if err := os.Remove(f.path(".claude/settings.json")); err != nil {
+		t.Fatal(err)
+	}
+	f.install(t)
+	if out, err := f.uninstall(t, false, false); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	uninstAbsent(t, f, ".claude/settings.json", ".claude/settings.json.bak")
+	if _, err := os.Stat(f.path(".claude")); err != nil {
+		t.Errorf("the harness directory itself was removed: %v", err)
+	}
+}
+
+// A user's shell line that starts with an agentmesh hook command is the
+// user's: uninstall keeps it and removes only agentmesh's own hook.
+func TestUninstallKeepsCompoundHookCommand(t *testing.T) {
+	f := newUninstFixture(t)
+	f.put(t, ".claude/settings.json", `{"hooks":{"UserPromptSubmit":[{"hooks":[{"type":"command","command":"agentmesh unpark && mine"},{"type":"command","command":"agentmesh unpark"}]}]}}`)
+	o := f.opts()
+	o.Harness = "claude"
+	var out bytes.Buffer
+	if err := Uninstall(UninstallOptions{InstallOptions: o}, &out); err != nil {
+		t.Fatalf("%v\n%s", err, out.String())
+	}
+	body, err := os.ReadFile(f.path(".claude/settings.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `{"hooks":{"UserPromptSubmit":[{"hooks":[{"type":"command","command":"agentmesh unpark && mine"}]}]}}`
+	if !reflect.DeepEqual(uninstJSON(t, string(body)), uninstJSON(t, want)) {
+		t.Errorf("settings.json = %s, want %s", body, want)
+	}
 }

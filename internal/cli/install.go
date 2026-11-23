@@ -39,6 +39,9 @@ const (
 	sessionStartHookCommand = "agentmesh session-start-hook"
 	// codexSessionStartMatcher is v1's: every Codex session source.
 	codexSessionStartMatcher = "startup|resume|clear"
+	// shellOperators mark a hook command as a shell line of the user's (a
+	// list, pipe, redirection, substitution or subshell), never one of ours.
+	shellOperators = ";&|<>$`()\n"
 )
 
 // InitPrompt is what the `init` MCP prompt (Claude Code) and the Codex custom
@@ -588,14 +591,16 @@ func decodeObject(body []byte) (map[string]any, error) {
 
 // hasHookCommand reports whether a hook entry already runs cmd (as the whole
 // command or followed by arguments, so "agentmesh stop-hook" does not match
-// "agentmesh stop-hook-x").
+// "agentmesh stop-hook-x"). A command holding a shell operator
+// ("agentmesh unpark && mine") is the user's own, not agentmesh's: install adds
+// its hook beside it and uninstall leaves it.
 func hasHookCommand(entry any, cmd string) bool {
 	m, _ := entry.(map[string]any)
 	inner, _ := m["hooks"].([]any)
 	for _, h := range inner {
 		hm, _ := h.(map[string]any)
 		c, _ := hm["command"].(string)
-		if c == cmd || strings.HasPrefix(c, cmd+" ") {
+		if c == cmd || (strings.HasPrefix(c, cmd+" ") && !strings.ContainsAny(c, shellOperators)) {
 			return true
 		}
 	}

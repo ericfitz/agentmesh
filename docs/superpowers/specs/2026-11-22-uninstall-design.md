@@ -59,6 +59,13 @@ Last, it prints the binary's path to delete (on Windows, also the directory to t
 - `agentmesh-mcponly config` (which prints an MCP snippet) keeps its name; it is a different binary and the meaning is close (configuration).
 - Without a harness CLI, `uninstall` prints instructions rather than editing the harness file itself, as `install` does.
 
+## Follow-up calls (issue #63, not Eric's)
+
+- A hooks file of any harness left as an empty object is deleted rather than rewritten as `{}` (install creates it when it is missing; deleting writes no `.bak`); the `.bak` of a shared file (`settings.json`, `hooks.json`) stays, since it may hold the user's earlier text.
+- After removing its files, `uninstall` deletes the directories it writes into (`~/.codex/prompts`, `~/.agents/skills`, `~/.grok/hooks|commands|rules|skills`, `~/.claude/skills`) when they are empty; a dry run lists only those already empty.
+- A hook command holding a shell operator (any of `; & | < > $ ( )`, a backtick or a newline) is the user's, not agentmesh's, for both `install` and `uninstall`.
+- `-purge` allows `.DS_Store` in both directories and, in the data directory, the database (and its `-wal`, `-shm`, `-journal` files) of any profile whose `sqlite` setting puts it there; a `config.json` that does not load allows nothing extra.
+
 ## Left to the builder
 
 File layout (a remover per writer, in or next to `install.go`/`init.go`, renamed as fits), help and usage text, every live reference (`README.md`, `docs/install.md`, `install.sh`, `install.ps1`, `release/agentmesh.rb.tmpl`, `release/windows-zip-README.txt`, `release/notes-v2.0.0.md`, the release test harnesses, CLAUDE.md, the `agentmesh` text embedded in the skill, prompts and rules); historical plans, specs and ADRs keep the old name. Tests: `install` then `uninstall` against a temporary home with fake harness CLIs, checking the files return to their pre-`install` content apart from JSON formatting; `config` then `config -remove`; idempotency (second run), a failed run's leftovers, refusal of malformed hook files and of `-remove` with `-profile`.

@@ -16,7 +16,8 @@ import (
 // come first on PATH and record any call in a marker file; a run that reached
 // one through a real seam (exec.LookPath and exec.Command) fails after the
 // tests finish. Tests inject their own LookPath and Run; none may rely on the
-// defaults. The guard is for Unix (the fakes are shell scripts).
+// defaults. On Windows the fakes are .cmd batch files, which exec.LookPath
+// finds through PATHEXT.
 func TestMain(m *testing.M) { os.Exit(runInEmptyDir(m)) }
 
 func runInEmptyDir(m *testing.M) int {
@@ -45,19 +46,19 @@ func runInEmptyDir(m *testing.M) int {
 }
 
 // installCLIGuard puts fake harness CLIs first on PATH and returns the marker
-// file they append to ("" where the guard does not apply).
+// file they append to.
 func installCLIGuard(dir string) (string, error) {
-	if runtime.GOOS == "windows" {
-		return "", nil
-	}
 	bin := filepath.Join(dir, "guard-bin")
 	if err := os.MkdirAll(bin, 0o755); err != nil {
 		return "", err
 	}
 	marker := filepath.Join(dir, "cli-guard-marker")
 	for _, name := range []string{"claude", "codex", "grok"} {
-		script := "#!/bin/sh\necho \"" + name + " $*\" >> '" + marker + "'\nexit 1\n"
-		if err := os.WriteFile(filepath.Join(bin, name), []byte(script), 0o755); err != nil {
+		file, script := name, "#!/bin/sh\necho \""+name+" $*\" >> '"+marker+"'\nexit 1\n"
+		if runtime.GOOS == "windows" {
+			file, script = name+".cmd", "@echo "+name+" %* >> \""+marker+"\"\r\n@exit /b 1\r\n"
+		}
+		if err := os.WriteFile(filepath.Join(bin, file), []byte(script), 0o755); err != nil {
 			return "", err
 		}
 	}

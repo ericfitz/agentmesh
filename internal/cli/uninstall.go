@@ -131,10 +131,12 @@ type purgeDir struct{ given, resolved string }
 // (internal/sessionstate.Dir, with .state.lock and .register.lock inside),
 // logs/ (internal/mcpserver OpenLog, internal/cli hookLog, internal/client
 // trust.log). A name may also carry atomicfile's ".tmp-<16 hex>" suffix or a
-// ".bak" suffix (config.json.bak).
+// ".bak" suffix (config.json.bak). Finder's .DS_Store is allowed in both. A
+// profile's "sqlite" database in the data directory (any name) is allowed by
+// profileDatabases.
 var (
-	configDirNames = []string{"config.json", "credentials", "trust"}
-	dataDirNames   = []string{"agentmesh.sqlite", "agentmesh.sqlite-wal", "agentmesh.sqlite-shm", "agentmesh.sqlite-journal", "tokens", "sessions", "logs"}
+	configDirNames = []string{"config.json", "credentials", "trust", ".DS_Store"}
+	dataDirNames   = []string{"agentmesh.sqlite", "agentmesh.sqlite-wal", "agentmesh.sqlite-shm", "agentmesh.sqlite-journal", "tokens", "sessions", "logs", ".DS_Store"}
 	purgeSuffix    = regexp.MustCompile(`(\.bak|\.tmp-[0-9a-f]{16})$`)
 )
 
@@ -169,7 +171,11 @@ func (in *installer) planPurge() ([]purgeDir, error) {
 			return nil, fmt.Errorf("%w (setting value %q)", err, d.dir)
 		}
 		resolved := resolveExisting(abs)
-		strangers, err := unexpectedEntries(resolved, d.allowed)
+		allowed := d.allowed
+		if d.dir == data {
+			allowed = append(slices.Clone(allowed), profileDatabases(cfg, resolved)...)
+		}
+		strangers, err := unexpectedEntries(resolved, allowed)
 		if err != nil {
 			return nil, err
 		}
@@ -179,6 +185,37 @@ func (in *installer) planPurge() ([]purgeDir, error) {
 		plan = append(plan, purgeDir{given: abs, resolved: resolved})
 	}
 	return plan, nil
+}
+
+// profileDatabases names the SQLite files (with their -wal, -shm and -journal
+// companions) of the profiles in cfg's config.json whose "sqlite" setting puts
+// the database directly in dataDir. A config.json that does not load adds
+// nothing, so its databases count as strangers (the refusal fails safe).
+func profileDatabases(cfg, dataDir string) []string {
+	c, err := profile.Load(filepath.Join(cfg, "config.json"))
+	if err != nil {
+		return nil
+	}
+	dirInfo, err := os.Stat(dataDir)
+	if err != nil {
+		return nil
+	}
+	var names []string
+	for _, p := range c.Profiles {
+		if p.SQLite == "" {
+			continue
+		}
+		abs, err := filepath.Abs(p.SQLite)
+		if err != nil {
+			continue
+		}
+		if parent, err := os.Stat(filepath.Dir(abs)); err != nil || !os.SameFile(parent, dirInfo) {
+			continue
+		}
+		base := filepath.Base(abs)
+		names = append(names, base, base+"-wal", base+"-shm", base+"-journal")
+	}
+	return names
 }
 
 // unexpectedEntries lists the top-level names of dir that are not allowed (a
@@ -281,18 +318,21 @@ func (in *installer) isScriptInstallDir(dir string) bool {
 func (in *installer) unClaude(dir string) error {
 	in.say("Claude Code:")
 	in.mcpUnentry("claude", []string{"mcp", "remove", "-s", "user", "agentmesh"}, `the "agentmesh" entry under mcpServers in ~/.claude.json`)
-	if err := in.unhooks(filepath.Join(dir, "settings.json"), false,
+	if _, err := in.unhooks(filepath.Join(dir, "settings.json"),
 		hookSpec{event: "SessionStart", cmd: sessionStartHookCommand}, hookSpec{event: "Stop", cmd: stopHookCommand},
 		hookSpec{event: "SubagentStart", cmd: subagentHookCommand}, hookSpec{event: "UserPromptSubmit", cmd: unparkHookCommand}); err != nil {
 		return err
 	}
-	return in.remove(filepath.Dir(filepath.Join(dir, skillPath)))
+	if err := in.remove(filepath.Dir(filepath.Join(dir, skillPath))); err != nil {
+		return err
+	}
+	return in.removeIfEmpty(filepath.Join(dir, "skills"))
 }
 
 func (in *installer) unCodex(dir string) error {
 	in.say("Codex:")
 	in.mcpUnentry("codex", []string{"mcp", "remove", "agentmesh"}, "the [mcp_servers.agentmesh] table in ~/.codex/config.toml")
-	if err := in.unhooks(filepath.Join(dir, "hooks.json"), false,
+	if _, err := in.unhooks(filepath.Join(dir, "hooks.json"),
 		hookSpec{event: "SessionStart", cmd: sessionStartHookCommand}, hookSpec{event: "Stop", cmd: stopHookCommand}, hookSpec{event: "UserPromptSubmit", cmd: unparkHookCommand}); err != nil {
 		return err
 	}
@@ -301,20 +341,25 @@ func (in *installer) unCodex(dir string) error {
 			return err
 		}
 	}
-	return in.remove(filepath.Dir(filepath.Join(in.Home, ".agents", skillPath)))
+	if err := in.remove(filepath.Dir(filepath.Join(in.Home, ".agents", skillPath))); err != nil {
+		return err
+	}
+	return in.removeIfEmpty(filepath.Join(dir, "prompts"), filepath.Join(in.Home, ".agents", "skills"))
 }
 
 func (in *installer) unGrok(dir string) error {
 	in.say("Grok Build:")
 	in.mcpUnentry("grok", []string{"mcp", "remove", "--scope", "user", "agentmesh"}, "the [mcp_servers.agentmesh] table in ~/.grok/config.toml")
-	if err := in.unhooks(filepath.Join(dir, "hooks", "agentmesh.json"), true,
-		hookSpec{event: "Stop", cmd: stopHookCommand}, hookSpec{event: "UserPromptSubmit", cmd: unparkHookCommand}); err != nil {
+	hooksFile := filepath.Join(dir, "hooks", "agentmesh.json")
+	gone, err := in.unhooks(hooksFile,
+		hookSpec{event: "Stop", cmd: stopHookCommand}, hookSpec{event: "UserPromptSubmit", cmd: unparkHookCommand})
+	if err != nil {
 		return err
 	}
-	// The hooks file is agentmesh's own: once it is gone so is its backup. (A
-	// file the user added hooks to stays, and so does the .bak of its old text.)
-	hooksFile := filepath.Join(dir, "hooks", "agentmesh.json")
-	if _, err := os.Lstat(hooksFile); os.IsNotExist(err) {
+	// The hooks file is agentmesh's own: once it is gone (or, in a dry run,
+	// would be) so is its backup. A file the user added hooks to stays, and so
+	// does the .bak of its old text.
+	if gone {
 		if err := in.remove(hooksFile + ".bak"); err != nil {
 			return err
 		}
@@ -329,6 +374,33 @@ func (in *installer) unGrok(dir string) error {
 		if err := in.remove(p); err != nil {
 			return err
 		}
+	}
+	return in.removeIfEmpty(filepath.Join(dir, "hooks"), filepath.Join(dir, "commands"), filepath.Join(dir, "rules"), filepath.Join(dir, "skills"))
+}
+
+// removeIfEmpty deletes each directory that holds nothing (install creates
+// these; one the user keeps files in stays). A dry run, which removes nothing,
+// reports only directories that are empty already.
+func (in *installer) removeIfEmpty(dirs ...string) error {
+	for _, d := range dirs {
+		entries, err := os.ReadDir(d)
+		if os.IsNotExist(err) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if len(entries) > 0 {
+			continue
+		}
+		if in.DryRun {
+			in.say("would remove empty %s", d)
+			continue
+		}
+		if err := os.Remove(d); err != nil {
+			return err
+		}
+		in.say("removed empty %s", d)
 	}
 	return nil
 }
@@ -375,27 +447,29 @@ func (in *installer) remove(path string) error {
 // spec.cmd from a hooks file and drops the entries, events and "hooks" object
 // they leave empty; everything else stays. A file that does not change is not
 // rewritten; one that changes is written once with a .bak, or deleted when
-// deleteIfEmpty and nothing else is left in it. A missing file is nothing to
-// do; a file, a "hooks" value or one of these events' values of a shape install
+// nothing is left in it (install creates these files when they are missing, so
+// an empty object left behind is install's, and deleting it writes no .bak).
+// It reports whether the file is absent afterwards (in a dry run: would be). A
+// missing file is nothing to do; a file, a "hooks" value or one of these events' values of a shape install
 // would refuse is refused the same way (install checks only its own events, and
 // so does this).
-func (in *installer) unhooks(path string, deleteIfEmpty bool, specs ...hookSpec) error {
+func (in *installer) unhooks(path string, specs ...hookSpec) (bool, error) {
 	body, err := os.ReadFile(path)
 	if os.IsNotExist(err) {
-		return nil
+		return true, nil
 	}
 	if err != nil {
-		return err
+		return false, err
 	}
 	doc, err := decodeObject(body)
 	if err != nil {
-		return fmt.Errorf("%s: %w (fix or remove it, then rerun)", path, err)
+		return false, fmt.Errorf("%s: %w (fix or remove it, then rerun)", path, err)
 	}
 	var hooks map[string]any
 	if v, ok := doc["hooks"]; ok && v != nil {
 		m, isMap := v.(map[string]any)
 		if !isMap {
-			return fmt.Errorf("%s: \"hooks\" is not an object (fix or remove it, then rerun)", path)
+			return false, fmt.Errorf("%s: \"hooks\" is not an object (fix or remove it, then rerun)", path)
 		}
 		hooks = m
 	}
@@ -415,7 +489,7 @@ func (in *installer) unhooks(path string, deleteIfEmpty bool, specs ...hookSpec)
 		}
 		entries, isList := v.([]any)
 		if !isList {
-			return fmt.Errorf("%s: hooks.%s is not an array (fix or remove it, then rerun)", path, event)
+			return false, fmt.Errorf("%s: hooks.%s is not an array (fix or remove it, then rerun)", path, event)
 		}
 		kept := make([]any, 0, len(entries))
 		eventChanged := false
@@ -444,19 +518,19 @@ func (in *installer) unhooks(path string, deleteIfEmpty bool, specs ...hookSpec)
 		}
 	}
 	if !changed {
-		return nil
+		return false, nil
 	}
 	if len(hooks) == 0 {
 		delete(doc, "hooks")
 	}
-	if len(doc) == 0 && deleteIfEmpty {
-		return in.remove(path)
+	if len(doc) == 0 {
+		return true, in.remove(path)
 	}
 	out, err := encodeHooksDoc(doc)
 	if err != nil {
-		return err
+		return false, err
 	}
-	return in.write(path, out)
+	return false, in.write(path, out)
 }
 
 // withoutHookCommands returns entry without the inner hooks that run any of

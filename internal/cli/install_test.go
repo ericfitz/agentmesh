@@ -549,3 +549,27 @@ func TestInstallTextsNameNewCommands(t *testing.T) {
 		t.Error("InitPrompt lacks agentmesh config")
 	}
 }
+
+func TestHasHookCommand(t *testing.T) {
+	for _, tc := range []struct {
+		command string
+		want    bool
+	}{
+		{"agentmesh unpark", true},
+		{"agentmesh unpark -session abc", true},
+		{"agentmesh unpark-x", false},
+		{"agentmesh unpark && mine", false},
+		{"agentmesh unpark; mine", false},
+		{"agentmesh unpark | tee log", false},
+		{"agentmesh unpark > /dev/null", false},
+		{"agentmesh unpark $(id)", false},
+		{"agentmesh unpark `id`", false},
+		{"agentmesh unpark\nmine", false},
+		{"mine agentmesh unpark", false},
+	} {
+		entry := map[string]any{"hooks": []any{map[string]any{"type": "command", "command": tc.command}}}
+		if got := hasHookCommand(entry, unparkHookCommand); got != tc.want {
+			t.Errorf("hasHookCommand(%q) = %v, want %v", tc.command, got, tc.want)
+		}
+	}
+}

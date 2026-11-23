@@ -153,8 +153,12 @@ func TestUninstallReversesInstall(t *testing.T) {
 	if !reflect.DeepEqual(uninstJSON(t, string(body)), uninstJSON(t, uninstUserSettings)) {
 		t.Errorf("settings.json differs from the user's original:\n%s", body)
 	}
-	if b, err := os.ReadFile(f.path(".codex/hooks.json")); err != nil || !reflect.DeepEqual(uninstJSON(t, string(b)), map[string]any{}) {
-		t.Errorf("codex hooks.json = %q, %v; want {}", b, err)
+	// install created these; once empty they go, and no .bak is left of them.
+	uninstAbsent(t, f, ".codex/hooks.json", ".codex/hooks.json.bak", ".codex/prompts", ".grok/commands", ".claude/skills", ".grok/skills")
+	for _, rel := range []string{".grok/hooks", ".grok/rules", ".agents/skills"} {
+		if _, err := os.Stat(f.path(rel)); err != nil {
+			t.Errorf("%s (holds user files) was removed: %v", rel, err)
+		}
 	}
 	for rel, want := range map[string]string{
 		".grok/hooks/agentbus.json":              `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"agentbus stop-hook"}]}]}}`,
