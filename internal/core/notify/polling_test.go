@@ -10,29 +10,23 @@ func TestPollingTicksAndIgnoresPublish(t *testing.T) {
 	ch, cancel := p.Subscribe()
 	defer cancel()
 
-	// Out-of-band publishes add nothing: the only hints are ticks, all zero.
+	// Out-of-band publishes add nothing: the only hints are ticks, all zero
+	// (every published hint here is non-zero, so one leaking through fails).
 	for i := 0; i < 50; i++ {
 		p.Publish(Hint{ChannelID: 7, Seq: int64(i + 1)})
 	}
-	deadline := time.After(100 * time.Millisecond)
-	n := 0
-loop:
-	for {
+	// Wait for three ticks, not a fixed window: a coarse timer (Windows VMs)
+	// can deliver only two in 100ms. The deadline only bounds a hang.
+	deadline := time.After(5 * time.Second)
+	for n := 0; n < 3; n++ {
 		select {
 		case h := <-ch:
 			if h != (Hint{}) {
 				t.Fatalf("polling delivered %+v, want the zero hint", h)
 			}
-			n++
 		case <-deadline:
-			break loop
+			t.Fatalf("only %d ticks in 5s at a 10ms interval", n)
 		}
-	}
-	if n < 3 {
-		t.Fatalf("only %d ticks in 100ms at a 10ms interval", n)
-	}
-	if n > 12 {
-		t.Fatalf("%d ticks in 100ms: Publish must not add hints", n)
 	}
 }
 
