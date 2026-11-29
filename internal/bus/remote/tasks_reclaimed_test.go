@@ -25,3 +25,14 @@ func TestTaskConvertReclaimedMark(t *testing.T) {
 		t.Fatalf("unmarked task sends a mark: %v %v %v %v", g.ReclaimedFrom, g.ReclaimedAt, gs.ReclaimedFrom, gs.ReclaimedAt)
 	}
 }
+
+// TestListTasksRequestEmptyStatus: an empty status filter sends no status
+// query parameter, and a set one sends it.
+func TestListTasksRequestEmptyStatus(t *testing.T) {
+	if got := ListTasksRequest(bus.TaskListInput{Channel: "c"}).Params.Status; got != nil {
+		t.Fatalf("empty status sent %q", *got)
+	}
+	if got := ListTasksRequest(bus.TaskListInput{Channel: "c", Status: "pending"}).Params.Status; got == nil || string(*got) != "pending" {
+		t.Fatalf("status = %v, want pending", got)
+	}
+}

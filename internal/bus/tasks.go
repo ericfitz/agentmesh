@@ -117,7 +117,8 @@ type Tasks interface {
 
 // TaskStatuses lists the task statuses the core accepts, in lifecycle order.
 // It is the source of truth: the TaskStatus enum of api/openapi.yaml and the
-// MCP tool schemas match it member for member (TestSpecBounds, TestToolCoverage).
+// MCP tool schemas match it member for member (TestSpecBounds checks the
+// spec, TestTaskStatusSchemasMatchBus in internal/mcpserver the tool schemas).
 func TaskStatuses() []string {
 	return []string{"pending", "in_progress", "completed"}
 }
