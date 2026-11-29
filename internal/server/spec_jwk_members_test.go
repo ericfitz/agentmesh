@@ -18,10 +18,10 @@ import (
 // x5t#S256, are ones the server sends: register refuses them, so the key built
 // here takes only the members register accepts (TestRegisterRefusesCertificateMembers).
 func TestJWKDeclaresAcceptedMembers(t *testing.T) {
-	jwk := Spec().Components.Schemas["JWK"].Value
-	for _, name := range []string{"kty", "crv", "x", "y", "kid", "x5c", "x5t#S256"} {
+	jwk := Spec().Components.Schemas["RegisterJWK"].Value
+	for _, name := range []string{"kty", "crv", "x", "y", "kid"} {
 		if jwk.Properties[name] == nil {
-			t.Errorf("JWK declares no %s", name)
+			t.Errorf("RegisterJWK declares no %s", name)
 		}
 	}
 	enum := func(name string) []any { return jwk.Properties[name].Value.Enum }

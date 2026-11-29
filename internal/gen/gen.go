@@ -1144,7 +1144,7 @@ type Identity struct {
 // IdentityKind Whether the identity is an agent or a human.
 type IdentityKind string
 
-// JWK A public JSON Web Key (RFC 7517): the members of the key (kty is required, RFC 7517 section 4.1; so are crv and x, the members both supported key types need) and its kid, alg and use. At most 16 keys: the members of a submitted key. A key submitted at register must be public (no private member) and its kid, when present, must be the key's RFC 7638 SHA-256 thumbprint (base64url, no padding; for Ed25519 the hash of {"crv":"Ed25519","kty":"OKP","x":...}); a kid that is not the thumbprint is 400 validation. The kid shown here is the example key's own. The server sends x5c and x5t#S256 in the key set it publishes; register refuses a submitted key that carries either.
+// JWK A public JSON Web Key (RFC 7517) the server publishes in a key set: the members of the key (kty, crv and x) and its kid, alg and use, plus x5c and x5t#S256 for a leaf certificate key. At most 16 keys: the members of a published key. Register does not take this schema: a key submitted there is RegisterJWK, which refuses x5c and x5t#S256.
 type JWK = map[string]interface{}
 
 // JWKS A JSON Web Key Set: one key per unexpired, unrevoked leaf certificate the server has verified, the current one first. Each key also carries x5t#S256 (the leaf's thumbprint, equal to the kid) and x5c (the leaf's certificate, then its intermediate's, base64 DER). The x5c values in the example are shortened placeholders, not certificates.
@@ -1351,6 +1351,9 @@ type ReceiveResult struct {
 	TrustNumber *int64 `json:"trust_number,omitempty"`
 }
 
+// RegisterJWK A public JSON Web Key (RFC 7517) submitted at register: the members of the key (kty is required, RFC 7517 section 4.1; so are crv and x, the members both supported key types need) and its kid, alg and use. At most 16 keys: the members of the submitted key. The key must be public (no private member) and its kid, when present, must be the key's RFC 7638 SHA-256 thumbprint (base64url, no padding; for Ed25519 the hash of {"crv":"Ed25519","kty":"OKP","x":...}); a kid that is not the thumbprint is 400 validation. Register refuses a key that carries x5c or x5t#S256 (400 validation): the server sends those members in the key set it publishes (JWK), never accepts them. The kid shown here is the example key's own.
+type RegisterJWK = map[string]interface{}
+
 // RegisterRequest Registers a public key for an identity, with an enrollment token where the server requires one.
 type RegisterRequest struct {
 	// EnrollmentToken The plaintext token a host administrator created with enrollment create; required when the server registers by enrollment, consumed on success. At most 1024 bytes.
@@ -1359,8 +1362,8 @@ type RegisterRequest struct {
 	// Identity The identity name to claim: it must have no credential yet. At most 128 bytes (the server counts bytes).
 	Identity string `json:"identity"`
 
-	// PublicKeyJwk A public JSON Web Key (RFC 7517): the members of the key (kty is required, RFC 7517 section 4.1; so are crv and x, the members both supported key types need) and its kid, alg and use. At most 16 keys: the members of a submitted key. A key submitted at register must be public (no private member) and its kid, when present, must be the key's RFC 7638 SHA-256 thumbprint (base64url, no padding; for Ed25519 the hash of {"crv":"Ed25519","kty":"OKP","x":...}); a kid that is not the thumbprint is 400 validation. The kid shown here is the example key's own. The server sends x5c and x5t#S256 in the key set it publishes; register refuses a submitted key that carries either.
-	PublicKeyJwk JWK `json:"public_key_jwk"`
+	// PublicKeyJwk A public JSON Web Key (RFC 7517) submitted at register: the members of the key (kty is required, RFC 7517 section 4.1; so are crv and x, the members both supported key types need) and its kid, alg and use. At most 16 keys: the members of the submitted key. The key must be public (no private member) and its kid, when present, must be the key's RFC 7638 SHA-256 thumbprint (base64url, no padding; for Ed25519 the hash of {"crv":"Ed25519","kty":"OKP","x":...}); a kid that is not the thumbprint is 400 validation. Register refuses a key that carries x5c or x5t#S256 (400 validation): the server sends those members in the key set it publishes (JWK), never accepts them. The kid shown here is the example key's own.
+	PublicKeyJwk RegisterJWK `json:"public_key_jwk"`
 }
 
 // Registration The outcome of a registration: the identity, the key id and algorithm, and whether this call created the identity.

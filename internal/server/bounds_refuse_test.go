@@ -36,7 +36,7 @@ var schemaAlias = map[string]struct {
 }{
 	"ACLEntry":      {"CreateChannelRequest", []probeStep{"acl", "[]"}},
 	"OfferedCursor": {"OpenSessionRequest", []probeStep{"cursors", "[]"}},
-	"JWK":           {"RegisterRequest", []probeStep{"public_key_jwk"}},
+	"RegisterJWK":   {"RegisterRequest", []probeStep{"public_key_jwk"}},
 }
 
 type opRef struct {

@@ -19,7 +19,7 @@ func TestSpecJWKExamplesRegister(t *testing.T) {
 	doc := Spec()
 	schemas := doc.Components.Schemas
 	examples := map[string]any{
-		"JWK":                            schemas["JWK"].Value.Example,
+		"RegisterJWK":                    schemas["RegisterJWK"].Value.Example,
 		"JWKS.keys[0]":                   nil,
 		"RegisterRequest.public_key_jwk": nil,
 	}

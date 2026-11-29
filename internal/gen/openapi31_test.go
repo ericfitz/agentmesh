@@ -475,7 +475,7 @@ func TestJSONRequestBodiesAreClosed(t *testing.T) {
 	doc := loadDoc(t)
 	open := map[*openapi3.Schema]bool{}
 	for name, ref := range doc.Components.Schemas {
-		if name == "JWK" {
+		if name == "JWK" || name == "RegisterJWK" {
 			open[ref.Value] = true
 		}
 	}

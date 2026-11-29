@@ -183,14 +183,10 @@ var bounds = map[string]bound{
 	"schemas/EditMemoryRequest.tags[]":         tagItemBound("editMemory tags"),
 	"schemas/EditMemoryRequest.type":           labelBound("editMemory type"),
 
-	"schemas/JWK":     {MaxProps: n(keys.MaxJWKMembers), Unit: keysUnit, Source: "keys.MaxJWKMembers"},
-	"schemas/JWK.kid": {MaxLength: n(keys.MaxJWKMemberBytes), Unit: bytesUnit, Source: "keys.CheckJWKStrings"},
-	"schemas/JWK.x":   {MaxLength: n(keys.MaxJWKMemberBytes), Unit: bytesUnit, Source: "keys.CheckJWKStrings"},
-	"schemas/JWK.y":   {MaxLength: n(keys.MaxJWKMemberBytes), Unit: bytesUnit, Source: "keys.CheckJWKStrings"},
-
-	"schemas/JWK.x5c":      {MaxItems: n(keys.MaxJWKChainCertificates), Unit: itemsUnit, Source: "keys.MaxJWKChainCertificates; keys.CheckJWKCertificateMembers refuses the member at register"},
-	"schemas/JWK.x5c[]":    {MaxLength: n(keys.MaxJWKCertificateBytes), Unit: codePoints, Source: "keys.MaxJWKCertificateBytes; keys.CheckJWKCertificateMembers refuses the member at register"},
-	"schemas/JWK.x5t#S256": {MaxLength: n(keys.MaxJWKMemberBytes), Unit: bytesUnit, Source: "keys.MaxJWKMemberBytes; keys.CheckJWKCertificateMembers refuses the member at register"},
+	"schemas/RegisterJWK":     {MaxProps: n(keys.MaxJWKMembers), Unit: keysUnit, Source: "keys.MaxJWKMembers"},
+	"schemas/RegisterJWK.kid": {MaxLength: n(keys.MaxJWKMemberBytes), Unit: bytesUnit, Source: "keys.CheckJWKStrings"},
+	"schemas/RegisterJWK.x":   {MaxLength: n(keys.MaxJWKMemberBytes), Unit: bytesUnit, Source: "keys.CheckJWKStrings"},
+	"schemas/RegisterJWK.y":   {MaxLength: n(keys.MaxJWKMemberBytes), Unit: bytesUnit, Source: "keys.CheckJWKStrings"},
 
 	"schemas/OfferedCursor.channel": nameBound("offered cursor channel"),
 	"schemas/OfferedCursor.seq":     seqBound("offered cursor seq"),
@@ -410,7 +406,7 @@ func TestSpecBounds(t *testing.T) {
 		}
 	})
 
-	// Ruling 5: the request side keeps the six enums it had (the JWK key type and curve joined in issue #30, the members keys.AlgorithmOf accepts); the core-owned
+	// Ruling 5: the request side keeps the six enums it had (the RegisterJWK key type and curve joined in issue #30, the members keys.AlgorithmOf accepts); the core-owned
 	// vocabularies (task statuses, token grant types) stay strings so the
 	// core's own messages are what a client sees. The status tag gained its
 	// enum in issue #30 (CATS: the spec presented a refused value as a free
@@ -424,8 +420,8 @@ func TestSpecBounds(t *testing.T) {
 			"schemas/ACLEntry.permissions[]",
 			"schemas/CreateChannelRequest.kind",
 			"schemas/DoneScopeRequest.retire",
-			"schemas/JWK.crv",
-			"schemas/JWK.kty",
+			"schemas/RegisterJWK.crv",
+			"schemas/RegisterJWK.kty",
 			"schemas/SetAgentStatusRequest.tag",
 			"schemas/SubscribeRequest.from",
 		}
