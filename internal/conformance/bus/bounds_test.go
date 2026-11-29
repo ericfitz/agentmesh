@@ -224,7 +224,6 @@ func TestOverBoundRefused(t *testing.T) {
 			{"task_id_negative", func(ctx context.Context, b ab2bus.Bus) error { _, err := b.GetTask(ctx, -1); return err }, "must not be negative"},
 			{"task_leased_until_negative", update(ab2bus.TaskPatch{LeasedUntil: boundsPtr(int64(-1))}), "must not be negative"},
 			{"task_owner_bytes", update(ab2bus.TaskPatch{Owner: boundsPtr(long(129))}), "1-128 bytes"},
-			{"task_status_runes", update(ab2bus.TaskPatch{Status: boundsPtr(boundsRep("s", 257))}), "at most 256 characters"},
 			{"list_tasks_owner_bytes", func(ctx context.Context, b ab2bus.Bus) error {
 				_, err := b.List(ctx, ab2bus.TaskListInput{Channel: "work", Owner: long(129)})
 				return err
@@ -296,10 +295,6 @@ func TestOverBoundRefused(t *testing.T) {
 			{"search_pattern_len", search(ab2bus.SearchInput{Tags: []string{long(34)}}), "1-32 character tag prefix"},
 			{"history_before_negative", history(ab2bus.HistoryInput{Before: boundsPtr(int64(-1))}), "must not be negative"},
 			{"history_thread_zero", history(ab2bus.HistoryInput{Thread: boundsPtr(int64(0))}), "at least 1"},
-			{"list_tasks_status_runes", func(ctx context.Context, b ab2bus.Bus) error {
-				_, err := b.List(ctx, ab2bus.TaskListInput{Channel: "work", Status: boundsRep("s", 257)})
-				return err
-			}, "at most 256 characters"},
 			{"set_acl_items", func(ctx context.Context, b ab2bus.Bus) error {
 				return b.SetACL(ctx, ab2bus.SetACLInput{Channel: "dev", Entries: acl(257)})
 			}, "at most 256"},

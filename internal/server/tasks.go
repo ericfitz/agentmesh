@@ -24,7 +24,7 @@ func optInts(s []int64) *[]int64 {
 func taskToGen(t ab2bus.Task) gen.Task {
 	out := gen.Task{
 		Id: t.ID, Channel: t.Channel, Revision: t.Revision, Subject: t.Subject,
-		Description: optStr(t.Description), Status: t.Status, Owner: optStr(t.Owner),
+		Description: optStr(t.Description), Status: gen.TaskStatus(t.Status), Owner: optStr(t.Owner),
 		Parent: optInt64(t.Parent), Rank: t.Rank, BlockedBy: optInts(t.BlockedBy),
 		LeasedUntil: optInt64(t.LeasedUntil), Blocked: t.Blocked,
 		ReclaimedFrom: optStr(t.ReclaimedFrom), ReclaimedAt: optInt64(t.ReclaimedAt),
@@ -88,13 +88,13 @@ func (a *api) ListTasks(ctx context.Context, r gen.ListTasksRequestObject) (gen.
 // listTasksInput reads the path and the query; an absent filter is "".
 func listTasksInput(r gen.ListTasksRequestObject) ab2bus.TaskListInput {
 	return ab2bus.TaskListInput{
-		Channel: r.Channel, Status: derefOr(r.Params.Status), Owner: derefOr(r.Params.Owner),
+		Channel: r.Channel, Status: string(derefOr(r.Params.Status)), Owner: derefOr(r.Params.Owner),
 	}
 }
 
 func taskSummaryToGen(s ab2bus.TaskSummary) gen.TaskSummary {
 	g := gen.TaskSummary{
-		Id: s.ID, Subject: s.Subject, Status: s.Status, Owner: optStr(s.Owner),
+		Id: s.ID, Subject: s.Subject, Status: gen.TaskStatus(s.Status), Owner: optStr(s.Owner),
 		Parent: optInt64(s.Parent), Depth: s.Depth, OpenBlockers: optInts(s.OpenBlockers),
 		LeasedUntil: optInt64(s.LeasedUntil), ReclaimedFrom: optStr(s.ReclaimedFrom),
 		ReclaimedAt: optInt64(s.ReclaimedAt),
@@ -127,6 +127,15 @@ func (a *api) UpdateTask(ctx context.Context, r gen.UpdateTaskRequestObject) (ge
 	return gen.UpdateTask200JSONResponse(taskResultToGen(res)), nil
 }
 
+// patchStatus converts the wire status of a patch; nil stays nil.
+func patchStatus(g *gen.TaskStatus) *string {
+	if g == nil {
+		return nil
+	}
+	s := string(*g)
+	return &s
+}
+
 // updateTaskInput reads the request; the body is required. A nil pointer
 // member leaves the field unchanged.
 func updateTaskInput(r gen.UpdateTaskRequestObject) (ab2bus.TaskPatch, error) {
@@ -135,7 +144,7 @@ func updateTaskInput(r gen.UpdateTaskRequestObject) (ab2bus.TaskPatch, error) {
 	}
 	b := r.Body
 	return ab2bus.TaskPatch{
-		ID: r.Id, Status: b.Status, Owner: b.Owner, Subject: b.Subject, Description: b.Description,
+		ID: r.Id, Status: patchStatus(b.Status), Owner: b.Owner, Subject: b.Subject, Description: b.Description,
 		Parent: b.Parent, Before: derefOr(b.Before), After: derefOr(b.After),
 		AddBlockedBy: derefOr(b.AddBlockedBy), RemoveBlockedBy: derefOr(b.RemoveBlockedBy),
 		LeasedUntil: b.LeasedUntil, Metadata: derefOr(b.Metadata),

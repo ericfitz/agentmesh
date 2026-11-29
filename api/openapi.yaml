@@ -1865,10 +1865,9 @@ paths:
           in: query
           required: false
           schema:
-            type: string
-            maxLength: 256
+            $ref: "#/components/schemas/TaskStatus"
           description: >-
-            Only tasks with this status; absent lists every status. At most 256 code points. One of pending, in_progress, completed; any other value answers validation.
+            Only tasks with this status; absent lists every status. One of pending, in_progress, completed; any other value answers validation.
         - name: owner
           example: acme-coder-1
           in: query
@@ -4482,6 +4481,11 @@ components:
           type: integer
           format: int64
           description: "The sequence number of the revision this edit replaced, now tombstoned."
+    TaskStatus:
+      type: string
+      example: in_progress
+      enum: [pending, in_progress, completed]
+      description: "A task's status: pending, in_progress or completed. A new task is pending, a claim makes it in_progress, and a completed task needs the status pending before it can be in_progress again."
     Task:
       example:
         id: 42
@@ -4526,8 +4530,7 @@ components:
           type: string
           description: "The task's longer text; absent when empty."
         status:
-          type: string
-          description: "pending, in_progress or completed. A new task is pending, a claim makes it in_progress, and a completed task needs the status pending before it can be in_progress again."
+          $ref: "#/components/schemas/TaskStatus"
         owner:
           type: string
           description: "The identity working on the task; absent while nobody owns it. An in_progress task always has one."
@@ -4602,8 +4605,7 @@ components:
           type: string
           description: "The task's one-line title."
         status:
-          type: string
-          description: "pending, in_progress or completed."
+          $ref: "#/components/schemas/TaskStatus"
         owner:
           type: string
           description: "The identity working on the task; absent while nobody owns it."
@@ -4703,9 +4705,7 @@ components:
       additionalProperties: false
       properties:
         status:
-          type: string
-          maxLength: 256
-          description: "The new status. At most 256 code points. One of pending, in_progress, completed; any other value answers validation."
+          $ref: "#/components/schemas/TaskStatus"
         owner:
           type: string
           maxLength: 128

@@ -505,6 +505,27 @@ func (e SubscribeRequestFrom) Valid() bool {
 	}
 }
 
+// Defines values for TaskStatus.
+const (
+	Completed  TaskStatus = "completed"
+	InProgress TaskStatus = "in_progress"
+	Pending    TaskStatus = "pending"
+)
+
+// Valid indicates whether the value is a known member of the TaskStatus enum.
+func (e TaskStatus) Valid() bool {
+	switch e {
+	case Completed:
+		return true
+	case InProgress:
+		return true
+	case Pending:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for UsageTier.
 const (
 	UsageTierApproaching UsageTier = "approaching"
@@ -1695,8 +1716,8 @@ type Task struct {
 	// Revision The task's revision number: 1 when created, plus one for every change stored, the server's own (a reclaim) included.
 	Revision int64 `json:"revision"`
 
-	// Status pending, in_progress or completed. A new task is pending, a claim makes it in_progress, and a completed task needs the status pending before it can be in_progress again.
-	Status string `json:"status"`
+	// Status A task's status: pending, in_progress or completed. A new task is pending, a claim makes it in_progress, and a completed task needs the status pending before it can be in_progress again.
+	Status TaskStatus `json:"status"`
 
 	// Subject The task's one-line title: 1 to 256 characters, no control characters.
 	Subject string `json:"subject"`
@@ -1764,12 +1785,15 @@ type TaskPatch struct {
 	// RemoveBlockedBy Ids to remove from the blockers. At most 64 items.
 	RemoveBlockedBy *[]int64 `json:"remove_blocked_by,omitempty"`
 
-	// Status The new status. At most 256 code points. One of pending, in_progress, completed; any other value answers validation.
-	Status *string `json:"status,omitempty"`
+	// Status A task's status: pending, in_progress or completed. A new task is pending, a claim makes it in_progress, and a completed task needs the status pending before it can be in_progress again.
+	Status *TaskStatus `json:"status,omitempty"`
 
 	// Subject At most 256 code points.
 	Subject *string `json:"subject,omitempty"`
 }
+
+// TaskStatus A task's status: pending, in_progress or completed. A new task is pending, a claim makes it in_progress, and a completed task needs the status pending before it can be in_progress again.
+type TaskStatus string
 
 // TaskSummary One row of a task list result. The example is a claimed task; reclaimed_from and reclaimed_at appear only on a pending task with no owner (a claim clears them).
 type TaskSummary struct {
@@ -1800,8 +1824,8 @@ type TaskSummary struct {
 	// ReclaimedFrom the owner the abandoned-task reclaim took the task from; present until the task is claimed, assigned or leaves pending
 	ReclaimedFrom *string `json:"reclaimed_from,omitempty"`
 
-	// Status pending, in_progress or completed.
-	Status string `json:"status"`
+	// Status A task's status: pending, in_progress or completed. A new task is pending, a claim makes it in_progress, and a completed task needs the status pending before it can be in_progress again.
+	Status TaskStatus `json:"status"`
 
 	// Subject The task's one-line title.
 	Subject string `json:"subject"`
@@ -2082,8 +2106,8 @@ type SubscribeParams struct {
 
 // ListTasksParams defines parameters for ListTasks.
 type ListTasksParams struct {
-	// Status Only tasks with this status; absent lists every status. At most 256 code points. One of pending, in_progress, completed; any other value answers validation.
-	Status *string `form:"status,omitempty" json:"status,omitempty"`
+	// Status Only tasks with this status; absent lists every status. One of pending, in_progress, completed; any other value answers validation.
+	Status *TaskStatus `form:"status,omitempty" json:"status,omitempty"`
 
 	// Owner Only tasks owned by this identity; absent lists every owner. At most 128 bytes (the server counts bytes).
 	Owner *string `form:"owner,omitempty" json:"owner,omitempty"`

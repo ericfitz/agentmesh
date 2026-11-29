@@ -885,13 +885,19 @@ func TestTaskBlockersRawCount(t *testing.T) {
 		_, err := pat.Create(ctx, ab2bus.TaskCreateInput{Channel: "work", Subject: "x", BlockedBy: raw})
 		codeOf(t, err, ab2bus.CodeValidation)
 		// On the wire the validator's maxItems answers first, with its own text.
-		wantText := func(field string) string {
-			if transport == "inproc" {
-				return "maxItems: want 64"
+		hasText := func(err error, field string) bool {
+			if err == nil {
+				return false
 			}
-			return field + " accepts at most 64 tasks"
+			if transport == "inproc" {
+				// The validator's wording depends on the member's schema
+				// (kin's maxItems text, or the "maximum number of items"
+				// text of a body with a $ref member).
+				return strings.Contains(err.Error(), "maxItems: want 64") || strings.Contains(err.Error(), "maximum number of items is 64")
+			}
+			return strings.Contains(err.Error(), field+" accepts at most 64 tasks")
 		}
-		if err == nil || !strings.Contains(err.Error(), wantText("blocked_by")) {
+		if !hasText(err, "blocked_by") {
 			t.Fatalf("create: %v", err)
 		}
 		target := mustTask(t)(pat.Create(ctx, ab2bus.TaskCreateInput{Channel: "work", Subject: "target"}))
@@ -901,7 +907,7 @@ func TestTaskBlockersRawCount(t *testing.T) {
 		} {
 			_, err := pat.Update(ctx, p)
 			codeOf(t, err, ab2bus.CodeValidation)
-			if err == nil || !strings.Contains(err.Error(), wantText(field)) {
+			if !hasText(err, field) {
 				t.Fatalf("%s: %v", field, err)
 			}
 		}

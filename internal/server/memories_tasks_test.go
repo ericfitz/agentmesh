@@ -160,7 +160,7 @@ func TestTaskRoutesWire(t *testing.T) {
 	}
 	id := cr.JSON201.Id
 
-	bad := "paused"
+	bad := gen.TaskStatus("paused")
 	l, err := f.c.ListTasksWithResponse(ctx, "work", &gen.ListTasksParams{Status: &bad})
 	if err != nil {
 		t.Fatal(err)
@@ -183,14 +183,14 @@ func TestTaskRoutesWire(t *testing.T) {
 		t.Fatalf("claim replay: %+v vs %+v, %v", c2, c1, err)
 	}
 
-	bogus := "bogus"
+	bogus := gen.TaskStatus("bogus")
 	u, err := f.c.UpdateTaskWithResponse(ctx, id, &gen.UpdateTaskParams{}, gen.TaskPatch{Status: &bogus})
 	if err != nil {
 		t.Fatal(err)
 	}
 	wantProblem(t, u.StatusCode(), u.Body, http.StatusBadRequest, gen.ProblemCodeValidation)
 
-	done := "completed"
+	done := gen.Completed
 	u, err = f.c.UpdateTaskWithResponse(ctx, id, &gen.UpdateTaskParams{}, gen.TaskPatch{Status: &done})
 	if err != nil || u.JSON200 == nil || u.JSON200.Task.Status != "completed" {
 		t.Fatalf("complete: %+v, %v", u, err)
@@ -256,7 +256,7 @@ func TestTaskPatchMembersRoundTrip(t *testing.T) {
 		t.Fatalf("parent: %+v", tk)
 	}
 	lease := f.e.core.NowMs() + 60_000
-	if tk := patch(gen.TaskPatch{Owner: sp("pat"), Status: sp("in_progress"), LeasedUntil: &lease}); tk.Owner == nil ||
+	if tk := patch(gen.TaskPatch{Owner: sp("pat"), Status: ptrTo(gen.InProgress), LeasedUntil: &lease}); tk.Owner == nil ||
 		*tk.Owner != "pat" || tk.LeasedUntil == nil || *tk.LeasedUntil != lease || tk.Status != "in_progress" {
 		t.Fatalf("owner/status/lease: %+v", tk)
 	}
@@ -269,7 +269,7 @@ func TestTaskPatchMembersRoundTrip(t *testing.T) {
 		t.Fatalf("open sam's session: %v", err)
 	}
 	bPatch, err := f.c.UpdateTaskWithResponse(ctx, b, &gen.UpdateTaskParams{},
-		gen.TaskPatch{Owner: sp("sam"), Status: sp("in_progress")})
+		gen.TaskPatch{Owner: sp("sam"), Status: ptrTo(gen.InProgress)})
 	if err != nil || bPatch.JSON200 == nil || bPatch.JSON200.Task.Owner == nil || *bPatch.JSON200.Task.Owner != "sam" {
 		t.Fatalf("give b to sam: %+v, %v", bPatch, err)
 	}

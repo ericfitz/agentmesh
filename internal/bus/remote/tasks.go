@@ -59,11 +59,29 @@ func (b *Bus) List(ctx context.Context, in ab2bus.TaskListInput) ([]ab2bus.TaskS
 	return out, nil
 }
 
+// taskStatusPtr is the status query parameter; an empty filter is absent.
+func taskStatusPtr(s string) *gen.TaskStatus {
+	if s == "" {
+		return nil
+	}
+	g := gen.TaskStatus(s)
+	return &g
+}
+
+// taskStatusOf converts a patch's optional status; nil stays nil.
+func taskStatusOf(s *string) *gen.TaskStatus {
+	if s == nil {
+		return nil
+	}
+	g := gen.TaskStatus(*s)
+	return &g
+}
+
 // ListTasksRequest builds the request for List; an empty status or owner is absent.
 func ListTasksRequest(in ab2bus.TaskListInput) gen.ListTasksRequestObject {
 	return gen.ListTasksRequestObject{
 		Channel: in.Channel,
-		Params:  gen.ListTasksParams{Status: strPtr(in.Status), Owner: strPtr(in.Owner)},
+		Params:  gen.ListTasksParams{Status: taskStatusPtr(in.Status), Owner: strPtr(in.Owner)},
 	}
 }
 
@@ -81,7 +99,7 @@ func (b *Bus) Update(ctx context.Context, p ab2bus.TaskPatch) (ab2bus.TaskUpdate
 // Delete is present only when true.
 func UpdateTaskRequest(p ab2bus.TaskPatch) gen.UpdateTaskRequestObject {
 	body := gen.TaskPatch{
-		Status: p.Status, Owner: p.Owner, Subject: p.Subject, Description: p.Description,
+		Status: taskStatusOf(p.Status), Owner: p.Owner, Subject: p.Subject, Description: p.Description,
 		Parent: p.Parent, Before: int64Ptr(p.Before), After: int64Ptr(p.After),
 		AddBlockedBy: slicePtr(p.AddBlockedBy), RemoveBlockedBy: slicePtr(p.RemoveBlockedBy),
 		LeasedUntil: p.LeasedUntil, Metadata: mapPtr(p.Metadata),

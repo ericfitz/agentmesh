@@ -114,3 +114,10 @@ type Tasks interface {
 	Claim(ctx context.Context, in TaskClaimInput) (TaskUpdateResult, error)
 	Release(ctx context.Context, in TaskReleaseInput) (TaskUpdateResult, error)
 }
+
+// TaskStatuses lists the task statuses the core accepts, in lifecycle order.
+// It is the source of truth: the TaskStatus enum of api/openapi.yaml and the
+// MCP tool schemas match it member for member (TestSpecBounds, TestToolCoverage).
+func TaskStatuses() []string {
+	return []string{"pending", "in_progress", "completed"}
+}

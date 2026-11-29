@@ -867,7 +867,7 @@ func (s *server) addTools(srv *mcp.Server) {
 				return b.Release(ctx, bus.TaskReleaseInput{ID: in.TaskID, IdempotencyKey: in.IdempotencyKey})
 			})
 		})
-	mcp.AddTool(srv, &mcp.Tool{Name: "task_update", Description: "Agentmesh: change a task by id; only the fields you pass change. status is pending, in_progress or completed. Any identity with write on the task list may change or delete any task on it (Eric's decision 2026-10-25). owner=<name> assigns the task to a registered identity (keeping its status); owner=\"\" clears the owner, parent=0 moves the task to the top level, leased_until=0 clears the lease (any other value must be in the future). before/after reorder among siblings. delete=true deletes a task that has no subtasks. To renew a lease use task_claim again. An in_progress task always has an owner."},
+	mcp.AddTool(srv, &mcp.Tool{Name: "task_update", Description: "Agentmesh: change a task by id; only the fields you pass change. status is pending, in_progress or completed. Any identity with write on the task list may change or delete any task on it (Eric's decision 2026-10-25). owner=<name> assigns the task to a registered identity (keeping its status); owner=\"\" clears the owner, parent=0 moves the task to the top level, leased_until=0 clears the lease (any other value must be in the future). before/after reorder among siblings. delete=true deletes a task that has no subtasks. To renew a lease use task_claim again. An in_progress task always has an owner.", InputSchema: taskStatusSchema[taskUpdateIn]()},
 		func(ctx context.Context, req *mcp.CallToolRequest, in taskUpdateIn) (*mcp.CallToolResult, any, error) {
 			return s.do(func(b bus.Bus) (any, error) {
 				return b.Update(ctx, bus.TaskPatch{
@@ -882,7 +882,7 @@ func (s *server) addTools(srv *mcp.Server) {
 		func(ctx context.Context, req *mcp.CallToolRequest, in taskGetIn) (*mcp.CallToolResult, any, error) {
 			return s.do(func(b bus.Bus) (any, error) { return b.GetTask(ctx, in.TaskID) })
 		})
-	mcp.AddTool(srv, &mcp.Tool{Name: "task_list", Description: "Agentmesh: list a task list's tasks in order (each task followed by its subtasks; depth gives the nesting), without descriptions. Optional status and owner filters. Check it before starting work to see what is claimed or blocked. reclaimed_from and reclaimed_at mark a task the server took back from a vanished owner; a claim, an assignment or a status change out of pending clears them."},
+	mcp.AddTool(srv, &mcp.Tool{Name: "task_list", Description: "Agentmesh: list a task list's tasks in order (each task followed by its subtasks; depth gives the nesting), without descriptions. Optional status and owner filters. Check it before starting work to see what is claimed or blocked. reclaimed_from and reclaimed_at mark a task the server took back from a vanished owner; a claim, an assignment or a status change out of pending clears them.", InputSchema: taskStatusSchema[taskListIn]()},
 		func(ctx context.Context, req *mcp.CallToolRequest, in taskListIn) (*mcp.CallToolResult, any, error) {
 			return s.do(func(b bus.Bus) (any, error) {
 				ts, err := b.List(ctx, bus.TaskListInput{Channel: in.Channel, Status: in.Status, Owner: in.Owner})

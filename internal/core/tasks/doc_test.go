@@ -425,3 +425,20 @@ func TestBlockersRawCount(t *testing.T) {
 		t.Errorf("64 entries: %v", err)
 	}
 }
+
+// TestIsTaskStatusIsBusSet: the core accepts exactly bus.TaskStatuses and
+// refuses everything else, the label-length cases included (the wire enum no
+// longer bounds the length, so the core's own check is what the local
+// transport sees).
+func TestIsTaskStatusIsBusSet(t *testing.T) {
+	for _, s := range bus.TaskStatuses() {
+		if !isTaskStatus(s) {
+			t.Errorf("isTaskStatus(%q) = false", s)
+		}
+	}
+	for _, s := range []string{"", "paused", "Pending", "pending ", strings.Repeat("s", 300)} {
+		if isTaskStatus(s) {
+			t.Errorf("isTaskStatus(%q) = true", s)
+		}
+	}
+}

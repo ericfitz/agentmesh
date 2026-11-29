@@ -491,7 +491,7 @@ func TestSpecDescriptions(t *testing.T) {
 		}{
 			{"tags", len(doc.Tags), 9},
 			{"operations", len(byID), 57},
-			{"schemas", len(doc.Components.Schemas), 77},
+			{"schemas", len(doc.Components.Schemas), 78},
 			{"properties", countProperties(doc), propertyCount},
 		} {
 			if c.got != c.wants {

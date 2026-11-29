@@ -9,6 +9,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"sort"
 	"unicode"
 	"unicode/utf8"
@@ -61,9 +62,10 @@ func taskContent(t bus.Task) (string, error) {
 	return string(j), nil
 }
 
-// isTaskStatus reports whether s is one of the three task statuses.
+// isTaskStatus reports whether s is one of bus.TaskStatuses, the source of
+// truth for the vocabulary (the wire enum matches it, TestSpecBounds).
 func isTaskStatus(s string) bool {
-	return s == "pending" || s == "in_progress" || s == "completed"
+	return slices.Contains(bus.TaskStatuses(), s)
 }
 
 // MaxSubjectRunes caps a task subject, counted in characters.
@@ -140,11 +142,6 @@ func checkPatchBounds(p bus.TaskPatch) error {
 	}
 	if p.Delete {
 		return nil // a delete combined with anything is refused by applyPatch
-	}
-	if p.Status != nil {
-		if err := rules.CheckLabel("status", *p.Status); err != nil {
-			return err
-		}
 	}
 	if p.Owner != nil {
 		if err := checkOwnerName(*p.Owner); err != nil {

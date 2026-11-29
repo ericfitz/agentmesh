@@ -12,7 +12,6 @@ probe operations/history/query/tags history_tags_items
 probe operations/history/query/tags[] history_pattern_len
 probe operations/history/query/thread history_thread_zero
 probe operations/listTasks/query/owner list_tasks_owner_bytes
-probe operations/listTasks/query/status list_tasks_status_runes
 probe operations/resetCredential/path/identity reset_credential_identity_bytes
 probe operations/search/query/channel search_channel_bytes
 probe operations/search/query/count search_count_ceiling
@@ -99,7 +98,6 @@ probe schemas/TaskPatch.owner task_owner_bytes
 probe schemas/TaskPatch.parent task_patch_parent_negative
 probe schemas/TaskPatch.remove_blocked_by task_patch_remove_blockers_items
 probe schemas/TaskPatch.remove_blocked_by[] task_patch_remove_blocker_id_negative
-probe schemas/TaskPatch.status task_status_runes
 probe schemas/TaskPatch.subject task_patch_subject_runes
 except schemas/CreateBridgeRequest.channel CreateBridge answers unavailable on a harness with no bridge wired, so the bound check is unreachable on the local transport
 except schemas/CreateBridgeRequest.slack_name CreateBridge answers unavailable on a harness with no bridge wired, so the bound check is unreachable on the local transport

@@ -138,7 +138,6 @@ var bounds = map[string]bound{
 	"operations/history/query/tags[]":            patternItemBound("history tags"),
 	"operations/history/query/thread":            {Format: "int64", Min: f(1), Max: i64max(), Source: "messaging/history.go inline thread < 1 check; the type"},
 	"operations/listTasks/query/owner":           nameBound("listTasks owner"),
-	"operations/listTasks/query/status":          labelBound("listTasks status"),
 	"operations/search/query/channel":            nameBound("search channel"),
 	"operations/search/query/count":              countBound(rules.SearchPageMax, "", "rules.SearchPageMax"),
 	"operations/search/query/cursor":             {MaxLength: n(rules.MaxSearchCursorLen), Pattern: rules.SearchCursorPattern, Unit: codePoints, Source: "rules.MaxSearchCursorLen; strconv.Atoi"},
@@ -245,7 +244,6 @@ var bounds = map[string]bound{
 	"schemas/TaskPatch.parent":              idBound("task parent"),
 	"schemas/TaskPatch.remove_blocked_by":   blockersBound("task patch remove_blocked_by"),
 	"schemas/TaskPatch.remove_blocked_by[]": idBound("task blocker id"),
-	"schemas/TaskPatch.status":              labelBound("task status"),
 	"schemas/TaskPatch.subject":             {MaxLength: n(tasks.MaxSubjectRunes), Unit: codePoints, Source: "tasks.MaxSubjectRunes; ruling 3"},
 
 	"schemas/TokenRequest.actor_token":           jwtBound("actor_token"),
@@ -406,11 +404,12 @@ func TestSpecBounds(t *testing.T) {
 		}
 	})
 
-	// Ruling 5: the request side keeps the six enums it had (the RegisterJWK key type and curve joined in issue #30, the members keys.AlgorithmOf accepts); the core-owned
-	// vocabularies (task statuses, token grant types) stay strings so the
-	// core's own messages are what a client sees. The status tag gained its
-	// enum in issue #30 (CATS: the spec presented a refused value as a free
-	// string); bus.SettableStatusTags is the source of the seven members.
+	// Ruling 5: the request side keeps the six enums it had (the RegisterJWK key type and curve joined in issue #30, the members keys.AlgorithmOf accepts); the token
+	// grant types stay strings so the core's own messages are what a client
+	// sees. The status tag gained its enum in issue #30 (CATS: the spec
+	// presented a refused value as a free string); bus.SettableStatusTags is
+	// the source of the seven members. Changed by Decision 53 (ADR 0019) for
+	// task status: TaskStatus is an enum and bus.TaskStatuses its source.
 	t.Run("enums", func(t *testing.T) {
 		_, enums := walkRequests(Spec())
 		sort.Strings(enums)
@@ -424,6 +423,7 @@ func TestSpecBounds(t *testing.T) {
 			"schemas/RegisterJWK.kty",
 			"schemas/SetAgentStatusRequest.tag",
 			"schemas/SubscribeRequest.from",
+			"schemas/TaskStatus",
 		}
 		if fmt.Sprint(enums) != fmt.Sprint(want) {
 			t.Errorf("request enums %v, want %v (ruling 5)", enums, want)
@@ -445,6 +445,22 @@ func TestSpecBounds(t *testing.T) {
 		sort.Strings(source)
 		if fmt.Sprint(spec) != fmt.Sprint(source) || fmt.Sprint(generated) != fmt.Sprint(source) {
 			t.Errorf("SetAgentStatusRequest.tag enum: spec %v, generated %v, bus.SettableStatusTags %v", spec, generated, source)
+		}
+		// The task status enum is bus.TaskStatuses, member for member (the
+		// shared TaskStatus schema, the generated type, the core's set).
+		spec, generated, source = nil, nil, nil
+		for _, m := range Spec().Components.Schemas["TaskStatus"].Value.Enum {
+			spec = append(spec, fmt.Sprint(m))
+		}
+		for _, m := range []gen.TaskStatus{gen.Pending, gen.InProgress, gen.Completed} {
+			generated = append(generated, string(m))
+		}
+		source = append(source, bus.TaskStatuses()...)
+		sort.Strings(spec)
+		sort.Strings(generated)
+		sort.Strings(source)
+		if fmt.Sprint(spec) != fmt.Sprint(source) || fmt.Sprint(generated) != fmt.Sprint(source) {
+			t.Errorf("TaskStatus enum: spec %v, generated %v, bus.TaskStatuses %v", spec, generated, source)
 		}
 	})
 }

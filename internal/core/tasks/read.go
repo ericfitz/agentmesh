@@ -71,9 +71,6 @@ func (s Service) List(ctx context.Context, identity string, in bus.TaskListInput
 	if in.Channel == "" {
 		return nil, core.E(bus.CodeValidation, "channel is required")
 	}
-	if err := rules.CheckLabel("status", in.Status); err != nil {
-		return nil, err
-	}
 	if err := checkOwnerName(in.Owner); err != nil {
 		return nil, err
 	}
