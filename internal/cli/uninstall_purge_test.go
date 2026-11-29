@@ -752,3 +752,18 @@ func TestLiveSessionsRefusesNonDirectoryAndReadErrors(t *testing.T) {
 		t.Fatalf("read error on an existing directory: err = %v, want a refusal", err)
 	}
 }
+
+// A config or data path that is a file is not an empty directory: refuse
+// (on Windows reading a file as a directory reports not-exist).
+func TestUnexpectedEntriesRefusesNonDirectory(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "data")
+	if err := os.WriteFile(p, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := unexpectedEntries(p, nil); err == nil || !strings.Contains(err.Error(), "is not a directory") {
+		t.Fatalf("err = %v, want a not-a-directory refusal", err)
+	}
+	if got, err := unexpectedEntries(filepath.Join(t.TempDir(), "missing"), nil); err != nil || got != nil {
+		t.Fatalf("missing: got %v, err %v, want none", got, err)
+	}
+}
