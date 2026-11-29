@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -208,10 +209,34 @@ func refuseLive(dataDir string, t procs.Table) error {
 // harness is still running (what Sweep keeps). A state file it cannot read
 // refuses the purge: liveness cannot be verified.
 func liveSessions(dataDir string, t procs.Table) ([]string, error) {
-	entries, err := os.ReadDir(sessionstate.Dir(dataDir))
-	if os.IsNotExist(err) {
+	return liveSessionsWith(dataDir, t, os.ReadDir)
+}
+
+// liveSessionsWith is liveSessions over an injectable directory read. The
+// sessions path is checked first: absent means no sessions; anything that is
+// not a directory (a symlink is followed, as the rest of the purge follows a
+// symlinked directory; a dangling one is not a directory) refuses, and so does
+// any read error once the directory is known to exist. The check is needed
+// because on Windows reading a regular file as a directory reports a
+// not-exist error, which would otherwise read as "no sessions".
+func liveSessionsWith(dataDir string, t procs.Table, readDir func(string) ([]os.DirEntry, error)) ([]string, error) {
+	dir := sessionstate.Dir(dataDir)
+	li, err := os.Lstat(dir)
+	if errors.Is(err, fs.ErrNotExist) {
 		return nil, nil
 	}
+	if err != nil {
+		return nil, fmt.Errorf("refusing -purge: cannot tell whether a session is live: %w", err)
+	}
+	if li.Mode()&os.ModeSymlink != 0 {
+		if li, err = os.Stat(dir); err != nil {
+			return nil, fmt.Errorf("refusing -purge: cannot tell whether a session is live: %w", err)
+		}
+	}
+	if !li.IsDir() {
+		return nil, fmt.Errorf("refusing -purge: cannot tell whether a session is live: %s is not a directory", dir)
+	}
+	entries, err := readDir(dir)
 	if err != nil {
 		return nil, fmt.Errorf("refusing -purge: cannot tell whether a session is live: %w", err)
 	}
@@ -371,10 +396,19 @@ func profileDatabases(cfg, dataDir string) []string {
 // unexpectedEntries lists the top-level names of dir that are not allowed (a
 // missing directory has none).
 func unexpectedEntries(dir string, allowed []string) ([]string, error) {
-	entries, err := os.ReadDir(dir)
-	if os.IsNotExist(err) {
+	st, err := os.Stat(dir)
+	if errors.Is(err, fs.ErrNotExist) {
 		return nil, nil
 	}
+	if err != nil {
+		return nil, err
+	}
+	if !st.IsDir() {
+		// On Windows reading a regular file as a directory reports not-exist,
+		// which would read as an empty directory.
+		return nil, fmt.Errorf("refusing -purge: %s is not a directory; nothing was deleted", dir)
+	}
+	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return nil, err
 	}

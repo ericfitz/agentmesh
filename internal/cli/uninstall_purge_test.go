@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -719,5 +720,35 @@ func TestUninstallPurgeEmptyDirsNoQuestion(t *testing.T) {
 		if _, err := os.Stat(d); !os.IsNotExist(err) {
 			t.Errorf("%s still exists (%v)", d, err)
 		}
+	}
+}
+
+// The Windows failure: reading a regular file as a directory reports a
+// not-exist error there, which liveSessions once took for "no sessions". The
+// injected read reproduces that on every platform: the path exists as a file
+// and the read answers fs.ErrNotExist; the purge must still refuse. A missing
+// path stays "no sessions", and a read error on a real directory refuses.
+func TestLiveSessionsRefusesNonDirectoryAndReadErrors(t *testing.T) {
+	notExist := func(string) ([]os.DirEntry, error) { return nil, fs.ErrNotExist }
+
+	file := t.TempDir()
+	if err := os.WriteFile(sessionstate.Dir(file), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := liveSessionsWith(file, newFakeTable(), notExist); err == nil || !strings.Contains(err.Error(), "cannot tell whether a session is live") {
+		t.Fatalf("file at sessions path: err = %v, want a cannot-verify refusal", err)
+	}
+
+	missing := t.TempDir()
+	if live, err := liveSessionsWith(missing, newFakeTable(), notExist); err != nil || live != nil {
+		t.Fatalf("missing sessions path: live = %v, err = %v, want none", live, err)
+	}
+
+	dir := t.TempDir()
+	if err := os.MkdirAll(sessionstate.Dir(dir), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := liveSessionsWith(dir, newFakeTable(), notExist); err == nil || !strings.Contains(err.Error(), "cannot tell whether a session is live") {
+		t.Fatalf("read error on an existing directory: err = %v, want a refusal", err)
 	}
 }
