@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -39,8 +40,22 @@ func TestCACsrStdoutFailure(t *testing.T) {
 	key := filepath.Join(t.TempDir(), "new.key")
 	args := append([]string{"-sqlite", e.file}, e.settings("intermediate_key_file="+key)...)
 	code, errOut := runBroken(append(args, "ca", "csr")...)
-	if code != 1 || !strings.Contains(errOut, "broken pipe") {
+	if code != 1 || !strings.Contains(errOut, "broken pipe") || !strings.Contains(errOut, "run the same command again") {
 		t.Fatalf("exit %d, stderr %q", code, errOut)
+	}
+	// The key file the failed run created is there, and the rerun prints a request for it.
+	if _, err := os.Stat(key); err != nil {
+		t.Fatalf("key file: %v", err)
+	}
+}
+
+// A -h whose usage cannot be written is exit 1 with the cause (issue #54).
+func TestHelpStdoutFailure(t *testing.T) {
+	for _, args := range [][]string{{"-h"}, {"ca", "csr", "-h"}} {
+		code, errOut := runBroken(args...)
+		if code != 1 || !strings.Contains(errOut, "broken pipe") {
+			t.Errorf("%v: exit %d, stderr %q", args, code, errOut)
+		}
 	}
 }
 

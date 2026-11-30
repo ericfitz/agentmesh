@@ -101,8 +101,10 @@ func caCSR(outFile string) adminAction {
 			}
 			return nil
 		}
-		_, err = w.Write(pemBytes)
-		return err
+		// The sticky writer keeps a write failure; RunAdmin then exits 1 with
+		// committedHint (a new key file may exist).
+		_, _ = w.Write(pemBytes)
+		return nil
 	}
 }
 

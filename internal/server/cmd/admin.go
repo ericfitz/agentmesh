@@ -173,6 +173,8 @@ func committedHint(sub string, args []string) string {
 	switch {
 	case sub == "enrollment" && len(args) > 0 && args[0] == "create":
 		return "the enrollment token WAS created and its value is lost (it is shown once): run `enrollment list` to find it, `enrollment revoke ID` to revoke it, then create it again"
+	case sub == "ca" && len(args) > 0 && args[0] == "csr":
+		return "the request was not printed and nothing is stored in the database; a key file named by intermediate_key_file may have been created and stays: run the same command again to print a request for that key"
 	case sub == "create-identity" && slices.Contains(args, "-scope"):
 		return "the identity may have been created and its enrollment token, shown once, is lost: run `enrollment list`, revoke the unused token for the identity, then `enrollment create -identity NAME`"
 	}
@@ -447,7 +449,10 @@ func subFlags(name string) (*flag.FlagSet, *bytes.Buffer) {
 func parseFlags(fs *flag.FlagSet, args []string, usage *bytes.Buffer, stdout, stderr io.Writer) (code int, done bool) {
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
-			_, _ = io.Copy(stdout, usage)
+			if _, err := io.Copy(stdout, usage); err != nil {
+				_, _ = fmt.Fprintf(stderr, "agentmesh server admin: writing the usage to standard output failed: %v\n", err)
+				return 1, true
+			}
 			return 0, true
 		}
 		_, _ = io.Copy(stderr, usage)
