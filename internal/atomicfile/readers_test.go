@@ -19,7 +19,6 @@ import (
 func TestReadersGoThroughAtomicfile(t *testing.T) {
 	stay := map[string]int{
 		// root.key is created once with os.Link and never replaced (ADR 0021).
-		"../pki/rootca/rootca.go os.ReadFile": 1,
 		// The .lock file, opened read-only when the directory is not writable.
 		"../trust/store.go os.Open": 1,
 		// internal/cli: none of these reads a file atomicfile.Write replaces.
