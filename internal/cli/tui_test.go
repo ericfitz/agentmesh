@@ -8,6 +8,7 @@ import (
 	"os/user"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -233,6 +234,10 @@ func TestRunTUINoIdentityNoUser(t *testing.T) {
 // TUI's message as a human's.
 func TestRunTUIServerProfile(t *testing.T) {
 	pinTUI(t, 80, 24)
+	var pin atomic.Value
+	prev := testTUIOptions
+	testTUIOptions = func(o *tui.Options) { prev(o); pin.Store(o.RootThumbprint) }
+	t.Cleanup(func() { testTUIOptions = prev })
 	ctx := context.Background()
 	e := newTestEnv(t)
 	hs := startHumanServer(t, e, "lab")
@@ -247,6 +252,9 @@ func TestRunTUIServerProfile(t *testing.T) {
 	driveSendAs(t, r, sam, "eric@corp.example", bus.IdentityHuman, func() string { return "agentmesh tui: sign in at " + hs.lastURL() + "\n" })
 	if hs.browser.opened.Load() != 1 {
 		t.Errorf("%d browser opens, want 1", hs.browser.opened.Load())
+	}
+	if got, _ := pin.Load().(string); len(got) != 43 {
+		t.Errorf("tui.Options.RootThumbprint = %q, want the pinned root's 43-character thumbprint", got)
 	}
 	cache := filepath.Join(e.DataDir, "tokens", "lab", "human", "session.json")
 	if _, err := os.Stat(cache); err != nil {

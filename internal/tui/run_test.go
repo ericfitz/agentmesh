@@ -2,9 +2,16 @@ package tui
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/ed25519"
+	"crypto/rand"
+	"crypto/x509"
+	"encoding/base64"
+	"encoding/pem"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"regexp"
 	"strings"
 	"sync"
@@ -15,12 +22,90 @@ import (
 	"github.com/ericfitz/agentmesh/internal/auth/token"
 	"github.com/ericfitz/agentmesh/internal/bus"
 	"github.com/ericfitz/agentmesh/internal/bus/remote"
+	meshclient "github.com/ericfitz/agentmesh/internal/client"
 	"github.com/ericfitz/agentmesh/internal/core"
 	"github.com/ericfitz/agentmesh/internal/gen"
+	"github.com/ericfitz/agentmesh/internal/pki"
+	"github.com/ericfitz/agentmesh/internal/provenance"
 	"github.com/ericfitz/agentmesh/internal/server"
 	"github.com/ericfitz/agentmesh/internal/testkit"
+	"github.com/ericfitz/agentmesh/internal/trust"
 	"github.com/ericfitz/agentmesh/internal/trusttest"
 )
+
+// humanInjector adds one signed and one tampered human message to the first
+// receive answer that names a subscribed channel, under the trust layer, as a
+// server that stored two human messages would deliver them.
+type humanInjector struct {
+	bus.Bus
+	good, bad bus.Message
+	once      sync.Once
+}
+
+func (h *humanInjector) Receive(ctx context.Context, in bus.ReceiveInput) (bus.ReceiveResult, error) {
+	res, err := h.Bus.Receive(ctx, in)
+	if err != nil {
+		return res, err
+	}
+	for _, m := range res.Messages {
+		if m.Channel == "general" {
+			h.once.Do(func() { res.Messages = append(res.Messages, h.good, h.bad) })
+			break
+		}
+	}
+	return res, nil
+}
+
+// signedHumans is a trust store pinned to the fixture the server runs on and
+// the two human messages (one tampered) its leaf signs.
+func signedHumans(t *testing.T, fx *trusttest.Fixture, server string) (trust.Store, bus.Message, bus.Message) {
+	t.Helper()
+	now := time.Now().Truncate(time.Millisecond)
+	raw, err := os.ReadFile(fx.KeyFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	block, _ := pem.Decode(raw)
+	k, err := x509.ParsePKCS8PrivateKey(block.Bytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	leaf, err := pki.IssueLeaf(fx.Intermediate, k.(*ecdsa.PrivateKey), pub, now.Add(-time.Hour), 6*time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st := trust.Store{Dir: t.TempDir() + "/trust"}
+	b := trust.Bundle{TrustNumber: 1, Root: fx.Root.Raw, Installation: fx.Installation, Intermediates: [][]byte{fx.Intermediate.Raw}}
+	if _, err := st.Accept(b, trust.Expect{Server: server}, false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.Apply(b); err != nil {
+		t.Fatal(err)
+	}
+	mk := func(seq int64, tamper bool) bus.Message {
+		p := provenance.Payload{
+			V: 1, Seq: seq, ChannelID: 3, Channel: "general", Sender: "dana@example.com", SenderKind: provenance.Human,
+			Display: "Dana", TS: now.UnixMilli(), Content: "signed hello",
+			Origin: provenance.Origin{Source: provenance.SourceAPI, Email: "dana@example.com"},
+		}
+		signed, err := provenance.Sign(p, leaf, priv)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if tamper {
+			signed = signed[:len(signed)-4] + "AAAA"
+		}
+		return bus.Message{
+			Seq: seq, Channel: "general", Sender: "someone", SenderKind: bus.IdentityHuman, CreatedAt: 1, Content: "plain",
+			ChannelID: 3, Signed: signed, Certificate: base64.StdEncoding.EncodeToString(leaf.Raw),
+		}
+	}
+	return st, mk(9001, false), mk(9002, true)
+}
 
 // countingHandler counts the long polls (requests whose path ends in /watch)
 // that reach a leg's server (a test-local copy of the conformance suite's).
@@ -178,7 +263,8 @@ func TestBothModes(t *testing.T) {
 			srv := httptest.NewUnstartedServer(nil)
 			url := "http://" + srv.Listener.Addr().String()
 			// The fixture is made on the real clock the issuer runs on.
-			mgr := trusttest.New(t, time.Time{}).Manager(t, c)
+			fx := trusttest.New(t, time.Time{})
+			mgr := fx.Manager(t, c)
 			iss, err := token.NewIssuer(context.Background(), url, mgr, time.Hour, time.Now)
 			if err != nil {
 				t.Fatal(err)
@@ -196,7 +282,12 @@ func TestBothModes(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			return remote.New(gc), h
+			st, good, bad := signedHumans(t, fx, url)
+			layered := meshclient.NewLayer(&humanInjector{Bus: remote.New(gc), good: good, bad: bad}, meshclient.LayerOptions{
+				Store: st, DataDir: t.TempDir(), Profile: "default", Identity: "pat",
+				Expect: trust.Expect{Server: url},
+			})
+			return layered, h
 		}},
 	}
 	loaded := regexp.MustCompile(`general.*loaded`)
@@ -205,7 +296,14 @@ func TestBothModes(t *testing.T) {
 			ctx := context.Background()
 			c := newCore(t)
 			ensureIdentity(t, c, "pat")
-			sam := identityBus(t, c, "sam")
+			// Sam is an agent on the server leg: a human's unsigned message
+			// is a drop there, and this test's message is a plain one.
+			var sam bus.Bus
+			if leg.name == "server" {
+				sam = agentBus(t, c, "sam")
+			} else {
+				sam = identityBus(t, c, "sam")
+			}
 			if err := sam.Subscribe(ctx, bus.SubscribeInput{Channel: "general", From: "oldest"}); err != nil {
 				t.Fatal(err)
 			}
@@ -254,6 +352,19 @@ func TestBothModes(t *testing.T) {
 			}
 			if res.m.lastBatchAt.IsZero() {
 				t.Fatal("no batch reached the model")
+			}
+			shown := stripANSI(res.m.renderStream())
+			hasEmail := strings.Contains(shown, "dana@example.com")
+			hasHole := strings.Contains(shown, "human message not delivered: ") && strings.Contains(shown, "(seq 9002)")
+			if leg.name == "server" {
+				if !hasEmail || !hasHole {
+					t.Fatalf("server leg: email shown %v, placeholder shown %v:\n%s", hasEmail, hasHole, shown)
+				}
+				if strings.Contains(shown, "signed hello\n") && strings.Contains(shown, "plain") {
+					t.Fatalf("an unverified body is shown:\n%s", shown)
+				}
+			} else if hasEmail || hasHole {
+				t.Fatalf("local leg shows a human message or a placeholder:\n%s", shown)
 			}
 			if lists(sam, "pat/tui") {
 				t.Fatal("pat/tui still listed after quit")

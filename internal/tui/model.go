@@ -67,12 +67,13 @@ func statusTick() tea.Cmd {
 // Host is what the entry that opened the bus tells the model about its
 // surroundings; the model never imports the profile or client packages.
 type Host struct {
-	ConfigPath    string          // the config file the health overlay names and o edits
-	Describe      string          // "local · <path>" or "server · <url>"; the health overlay's mode line
-	RailWidth     int             // saved rail width; 0 for the default
-	SaveRailWidth func(int) error // nil: not saved, no toast
-	ReloadConfig  func() error    // re-validates the config after the editor closes; nil: not checked
-	Warnings      []string        // lines the entry printed before the alternate screen; shown in health
+	ConfigPath     string          // the config file the health overlay names and o edits
+	Describe       string          // "local · <path>" or "server · <url>"; the health overlay's mode line
+	RailWidth      int             // saved rail width; 0 for the default
+	SaveRailWidth  func(int) error // nil: not saved, no toast
+	ReloadConfig   func() error    // re-validates the config after the editor closes; nil: not checked
+	Warnings       []string        // lines the entry printed before the alternate screen; shown in health
+	RootThumbprint string          // set by Run from Options.RootThumbprint; the status line shows its first 12 characters
 }
 
 // Model is the whole TUI state. Bubble Tea copies it by value on every
@@ -107,6 +108,7 @@ type Model struct {
 	statusErr    error
 
 	msgs         map[string][]bus.Message
+	chanIDs      map[int64]string             // channel name by channel_id, learned from the messages read (Plan ruling 16)
 	tasks        map[string][]bus.TaskSummary // task channel name -> its current tree
 	taskOpen     map[int64]bool               // task id -> its detail block is expanded
 	taskExpanded map[int64]bool               // task id -> its direct children are shown (children start collapsed)
@@ -183,6 +185,7 @@ func New(c *client, th Theme, h Host) Model {
 		follow:       true,
 		kinds:        map[string]bus.Kind{},
 		msgs:         map[string][]bus.Message{},
+		chanIDs:      map[int64]string{},
 		tasks:        map[string][]bus.TaskSummary{},
 		taskOpen:     map[int64]bool{},
 		taskExpanded: map[int64]bool{},
@@ -323,6 +326,7 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.prepend && msg.channel == m.selName() {
 			prevLines = m.stream.TotalLineCount()
 		}
+		msg.msgs = m.file(msg.channel, msg.msgs)
 		m.addMessages(msg.channel, msg.msgs)
 		if !msg.prepend {
 			// selectChannel already set the divider from whatever was
@@ -1226,11 +1230,47 @@ func (m *Model) addMessages(ch string, in []bus.Message) {
 	m.msgs[ch] = out
 }
 
+// file learns the channel id of each message and files a human message whose
+// signed channel name differs from the delivered one (Renamed) under the
+// channel whose id it carries; one whose channel the TUI has read nothing of
+// keeps the signed name (Plan ruling 16). pane, when set, is the channel the
+// messages were asked for (history), which names every id they carry. It
+// returns a copy.
+func (m *Model) file(pane string, in []bus.Message) []bus.Message {
+	for _, x := range in {
+		if x.ChannelID == 0 || x.Dropped != "" {
+			continue
+		}
+		switch {
+		case pane != "":
+			m.chanIDs[x.ChannelID] = pane
+		case !x.Renamed:
+			m.chanIDs[x.ChannelID] = x.Channel
+		}
+	}
+	out := make([]bus.Message, len(in))
+	for i, x := range in {
+		if x.Renamed && x.ChannelID != 0 {
+			if name, ok := m.chanIDs[x.ChannelID]; ok {
+				x.Channel = name
+			}
+		}
+		out[i] = x
+	}
+	return out
+}
+
 func (m *Model) onBatch(res bus.ReceiveResult) tea.Cmd {
 	m.lastBatchAt = time.Now()
 	m.receiveErr = nil
 	byCh := map[string][]bus.Message{}
-	for _, x := range res.Messages {
+	// The layer sets the dropped human messages of a receive aside (Decision
+	// 45); each is drawn in the list as its placeholder line.
+	in := slices.Clone(res.Messages)
+	for _, d := range res.Dropped {
+		in = append(in, bus.Message{Seq: d.Seq, Channel: d.Channel, Dropped: d.Reason})
+	}
+	for _, x := range m.file("", in) {
 		byCh[x.Channel] = append(byCh[x.Channel], x)
 	}
 	var cmds []tea.Cmd

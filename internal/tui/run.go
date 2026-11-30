@@ -24,9 +24,12 @@ type Options struct {
 	Hint     string
 	Settings Settings
 	Host     Host
-	Input    io.Reader // nil: os.Stdin
-	Output   io.Writer // nil: os.Stdout
-	Stderr   io.Writer // nil: os.Stderr
+	// RootThumbprint is the pinned trust root's thumbprint, shown on the
+	// status line as its first 12 characters; "" shows nothing (Plan ruling 25).
+	RootThumbprint string
+	Input          io.Reader // nil: os.Stdin
+	Output         io.Writer // nil: os.Stdout
+	Stderr         io.Writer // nil: os.Stderr
 	// Width and Height are for tests only: a buffer-backed Output never
 	// produces a window size, so both above 0 send one. 0 leaves the size to
 	// the terminal.
@@ -85,7 +88,9 @@ func run(ctx context.Context, o Options) (Model, error) {
 		// renderer draws nothing at size 0.
 		opts = append(opts, tea.WithWindowSize(o.Width, o.Height))
 	}
-	p := tea.NewProgram(New(c, theme, o.Host), opts...)
+	host := o.Host
+	host.RootThumbprint = o.RootThumbprint
+	p := tea.NewProgram(New(c, theme, host), opts...)
 	// Measure cells the way Lip Gloss lays them out (grapheme clusters, as
 	// Bubble Tea v1 did by writing the frame as is). Bubble Tea v2 measures
 	// with wcwidth until a terminal reports Unicode core mode 2027, so a

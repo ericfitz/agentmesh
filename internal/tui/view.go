@@ -36,7 +36,35 @@ func (m Model) agentLabel(x bus.Message) string {
 	if m.isOwn(x) || x.SenderKind == bus.IdentityHuman {
 		style = m.theme.Style(m.theme.User)
 	}
-	return m.messageIcon(x) + style.Render(senderName(x))
+	return m.messageIcon(x) + style.Render(senderName(x)) + m.originSuffix(x)
+}
+
+// humanLabel is the signed email of a verified human message after the
+// sender: the address for origin api, the address and " via Slack" for slack,
+// "" for any other message.
+func humanLabel(x bus.Message) string {
+	if x.Origin == nil || x.Origin.Email == "" {
+		return ""
+	}
+	if x.Origin.Source == "slack" {
+		return x.Origin.Email + " via Slack"
+	}
+	return x.Origin.Email
+}
+
+// originSuffix is humanLabel as a dim run with a leading space, or "".
+func (m Model) originSuffix(x bus.Message) string {
+	l := humanLabel(x)
+	if l == "" {
+		return ""
+	}
+	return " " + m.theme.Style(m.theme.Dim).Render(l)
+}
+
+// droppedLine is the one line that stands for a human message the client did
+// not deliver: no sender, no content.
+func droppedLine(seq int64, reason string) string {
+	return "human message not delivered: " + reason + " (seq " + itoa(seq) + ")"
 }
 
 // messageIcon is the sender icon of a message: the user icon for the TUI's own
@@ -746,6 +774,9 @@ func (m *Model) renderStream() string {
 		// body (what that line leaves out) shows only once opened with →,
 		// as the subject line (when set) and the full content.
 		text, hasBody := rowLine(x, avail)
+		if x.Dropped != "" {
+			text, hasBody = "", false
+		}
 		bodyOpen := hasBody && m.bodyOpen[x.Seq]
 		if bodyOpen {
 			text = x.Content
@@ -768,6 +799,9 @@ func (m *Model) renderStream() string {
 		}
 		pw := lipgloss.Width(prefix)
 		line := m.header(x, ch, label, stampStyle, avail) + "\n" + text
+		if x.Dropped != "" {
+			line = rowDim.Render(droppedLine(x.Seq, x.Dropped))
+		}
 		if r.hidden > 0 {
 			summary := strconv.Itoa(r.hidden) + " replies"
 			if r.hidden == 1 {
@@ -834,10 +868,23 @@ func (m Model) renderCompose() string {
 	return lipgloss.JoinHorizontal(lipgloss.Top, prompt, m.compose.View(), hint)
 }
 
+// rootText is the status line's pinned root: the first 12 characters of the
+// thumbprint (Plan ruling 25), "" when none is set.
+func (m Model) rootText() string {
+	t := m.host.RootThumbprint
+	if t == "" {
+		return ""
+	}
+	return "root " + t[:min(len(t), 12)]
+}
+
 func (m Model) renderStatusBar() string {
 	th := m.theme
 	left := th.Style(th.Dim).Render("agentmesh v"+version.Version) + "  "
 	left += "as " + th.Style(th.User).Render(m.c.identity)
+	if t := m.rootText(); t != "" {
+		left += "  " + th.Style(th.Dim).Render(t)
+	}
 	if n := m.attention(); n > 0 {
 		left += "  " + th.Style(th.Warn).Render(attentionText(n))
 	}

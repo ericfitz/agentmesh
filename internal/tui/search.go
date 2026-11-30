@@ -95,6 +95,7 @@ func (m *Model) runSearch() tea.Cmd {
 // is left between the hit and whatever was already loaded (the historyMsg
 // handler keeps the cursor on the hit across both loads).
 func (m *Model) jumpTo(hit bus.Message) tea.Cmd {
+	hit = m.file("", []bus.Message{hit})[0]
 	var cmds []tea.Cmd
 	for i, c := range m.channels {
 		if c.Name == hit.Channel {
@@ -134,11 +135,21 @@ func (m Model) viewSearch() string {
 		if hit.Revision != nil {
 			rev = " r" + itoa(*hit.Revision)
 		}
+		if hit.Dropped != "" {
+			line := th.Style(th.Dim).Render(droppedLine(hit.Seq, hit.Dropped))
+			if i == m.search.cursor {
+				line = th.Style(th.Agent).Render(markSel+" ") + line
+			} else {
+				line = "  " + line
+			}
+			b.WriteString(lipgloss.NewStyle().MaxWidth(rowWidth).Render(line) + "\n")
+			continue
+		}
 		first := hit.Subject
 		if first == "" {
 			first = strings.SplitN(hit.Content, "\n", 2)[0]
 		}
-		line := fmt.Sprintf("%s%s #%d%s %s %s  %s", mark, hit.Channel, hit.Seq, rev, th.Style(th.Agent).Render(senderName(hit.Message)), dim.Render(clock(hit.CreatedAt)), first)
+		line := fmt.Sprintf("%s%s #%d%s %s %s  %s", mark, hit.Channel, hit.Seq, rev, th.Style(th.Agent).Render(senderName(hit.Message))+m.originSuffix(hit.Message), dim.Render(clock(hit.CreatedAt)), first)
 		if i == m.search.cursor {
 			line = th.Style(th.Agent).Render(markSel+" ") + line
 		} else {
