@@ -276,3 +276,25 @@ func TestSignClockPastNotAfter(t *testing.T) {
 	_, _, err := m.Sign(context.Background(), humanMsg(notAfter.Add(-time.Second).UnixMilli()))
 	wantSignUnavailable(t, err, true)
 }
+
+// TestLoadKeysNoSignerPastNotAfter: inside the 60 s bearer leeway past the
+// leaf's not-after the leaf still verifies (it is listed) but it neither signs
+// a bearer (no Signer, no Active) nor counts as the current leaf.
+func TestLoadKeysNoSignerPastNotAfter(t *testing.T) {
+	e, m := rotEnv(t)
+	tp, notAfter := m.Current()
+	e.clk.advance(notAfter.Sub(e.clk.now()) + 30*time.Second)
+	set, err := m.LoadKeys(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if set.Signer != nil || set.Active.KID != "" {
+		t.Fatalf("a bearer signer past not-after: Active %q", set.Active.KID)
+	}
+	if !hasKey(set, tp) {
+		t.Fatal("the leaf must still verify inside the leeway")
+	}
+	if cur, _ := m.Current(); cur != "" {
+		t.Fatalf("Current = %q past not-after", cur)
+	}
+}

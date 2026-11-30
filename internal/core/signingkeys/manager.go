@@ -193,6 +193,12 @@ func (m *Manager) usable(l *leafKey, now time.Time) bool {
 	return l.gen == m.gen
 }
 
+// canSign is usable with no leeway: a bearer or a message is signed only while
+// the clock is inside the leaf's period (spec 1 ruling 13). Caller holds mu.
+func (m *Manager) canSign(l *leafKey, now time.Time) bool {
+	return m.usable(l, now) && l.verified.ValidAt(now, 0)
+}
+
 // inPeriod reports whether l is current as the renewal rules count it: the
 // clock is inside its period (no leeway) and the last load did not find it
 // revoked, so a revoked leaf is treated as an expired one. Caller holds mu.
@@ -205,7 +211,7 @@ func (m *Manager) inPeriod(l *leafKey, now time.Time) bool {
 func (m *Manager) Current() (thumbprint string, notAfter time.Time) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if !m.usable(m.cur, m.trust.Now()) {
+	if !m.canSign(m.cur, m.trust.Now()) {
 		return "", time.Time{}
 	}
 	return m.cur.thumbprint, m.cur.verified.NotAfter
@@ -250,7 +256,7 @@ func (m *Manager) keySet(now time.Time) token.KeySet {
 			NotBefore: l.Verified.NotBefore,
 			NotAfter:  l.Verified.NotAfter,
 		}
-		if m.stopped == "" && m.cur != nil && k.KID == m.cur.thumbprint {
+		if m.canSign(m.cur, now) && k.KID == m.cur.thumbprint {
 			set.Active, set.Signer = k, m.cur.signer
 			set.Keys = append([]token.Key{k}, set.Keys...)
 			continue

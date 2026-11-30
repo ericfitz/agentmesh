@@ -38,7 +38,7 @@ func (m *Manager) ListSigningKeys(ctx context.Context, admin string) (bus.Signin
 		return bus.SigningKeyList{}, err
 	}
 	var cur, prev string
-	if m.usable(m.cur, m.trust.Now()) {
+	if m.canSign(m.cur, m.trust.Now()) {
 		cur = m.cur.thumbprint
 	}
 	if m.prev != nil {

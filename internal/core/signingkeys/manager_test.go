@@ -669,8 +669,9 @@ func TestCurrentFollowsTheLastLoad(t *testing.T) {
 	}
 }
 
-// A signer is present in the set up to Leeway after the leaf's "not after";
-// the issuer refuses to mint with it.
+// The leaf stays in the set (it verifies) up to Leeway after its "not after",
+// but it is no longer the signer: no Signer and no Active, so the issuer
+// refuses to mint.
 func TestLoadKeysWithinLeewayAfterNotAfter(t *testing.T) {
 	ctx := context.Background()
 	e := newEnv(t)
@@ -681,8 +682,8 @@ func TestLoadKeysWithinLeewayAfterNotAfter(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if set.Signer == nil || len(set.Keys) != 1 {
-		t.Fatalf("set = %+v, want the leaf kept within the leeway", set)
+	if set.Signer != nil || set.Active.KID != "" || len(set.Keys) != 1 {
+		t.Fatalf("set = %+v, want the leaf kept to verify within the leeway and no signer", set)
 	}
 	iss, err := token.NewIssuer(ctx, "http://localhost:8420", m, time.Hour, e.clk.now)
 	if err != nil {
