@@ -202,10 +202,10 @@ func (s Store) writePin(p Pin) error {
 	return s.writeFile(rootFile, pki.EncodePEM("CERTIFICATE", p.Root.Raw))
 }
 
-// discardDerived removes everything applied for a pin (the chain, the CRLs and
-// the kept revocations), never the pin.
+// discardDerived removes everything applied for a pin (the chain, the CRLs, the
+// kept revocations and the kept leaves), never the pin.
 func (s Store) discardDerived() error {
-	for _, n := range []string{intermediatesFile, rootCRLFile, revokedFile} {
+	for _, n := range []string{intermediatesFile, rootCRLFile, revokedFile, leavesFile} {
 		if err := s.remove(n); err != nil {
 			return err
 		}

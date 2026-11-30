@@ -5,7 +5,7 @@
 //
 // Files under <config dir>/trust/<profile> (Plan ruling 20): root.pem and
 // state.json together are the pin; intermediates.pem, root.crl,
-// leaf-<issuer key>.crl and revoked.json hold what was applied; .lock
+// leaf-<issuer key>.crl, revoked.json and leaves.pem hold what was applied; .lock
 // serializes every read and every write across processes. Every write is
 // atomicfile.Write. The directory is 0700 and the
 // files 0600.
