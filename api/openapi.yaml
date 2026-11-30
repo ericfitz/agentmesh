@@ -2525,7 +2525,7 @@ paths:
         client assertion again. Every rotation revokes; there is no cooldown and no option
         to keep the previous leaf. The answer names the new leaf, the leaves revoked (each
         with the count of human messages it signed, tombstoned ones included) and the trust
-        number. Administrator only: an administrator signed in as a human; any other caller,
+        number. Administrator only. An administrator signed in as a human; any other caller,
         an administrator agent included, gets 403 forbidden. A key service that
         cannot answer, or the trust lock held by another caller, is 503 unavailable,
         retryable; local mode, and a process that has stopped signing until an operator
