@@ -251,6 +251,23 @@ func supply(w world, signed string) (Delivered, [][]byte, Trust) {
 	return w.delivered(signed), [][]byte{w.leaf.Raw}, w.trust()
 }
 
+// renewedWorld renews the intermediate under the same key (valid until
+// renewedEnd after w.at), lists the old certificate first and issues the leaf
+// under the renewed one; the payload's ts is w.at plus tsOffset.
+func renewedWorld(t *testing.T, w world, renewedEnd, tsOffset time.Duration) (Delivered, [][]byte, Trust) {
+	t.Helper()
+	tmpl := interTemplate(t, "test-install", w.at)
+	tmpl.NotAfter = w.at.Add(renewedEnd)
+	renewed := issue(t, tmpl, w.root, w.interKey.Public(), w.rootKey)
+	leaf, key := w.newLeaf(t, leafTemplate(t, w.at), false, renewed, w.interKey)
+	w.leaf, w.leafKey = leaf, key
+	p := w.payload()
+	p.TS = w.at.Add(tsOffset).UnixMilli()
+	tr := w.trust()
+	tr.Intermediates = []*x509.Certificate{w.inter, renewed}
+	return w.delivered(w.sign(t, p)), [][]byte{leaf.Raw}, tr
+}
+
 func TestVerifyMatrix(t *testing.T) {
 	slackAt := func(w world, ts string) Payload {
 		p := w.payload()
@@ -472,6 +489,25 @@ func TestVerifyMatrix(t *testing.T) {
 		}},
 		{name: "slack-59s", build: func(t *testing.T, w world) (Delivered, [][]byte, Trust) {
 			return supply(w, w.sign(t, slackAt(w, "1900000059.000000")))
+		}},
+		{name: "crit-present", want: Malformed, build: func(t *testing.T, w world) (Delivered, [][]byte, Trust) {
+			h := w.header(w.algOf())
+			h["crit"] = []string{"x"}
+			b, _ := json.Marshal(w.payload())
+			return supply(w, forge(t, w.leafKey, h, b))
+		}},
+		{name: "newline-in-signature", want: Malformed, build: func(t *testing.T, w world) (Delivered, [][]byte, Trust) {
+			return supply(w, w.sign(t, w.payload())+"\n")
+		}},
+		{name: "newline-inside-signature", want: Malformed, build: func(t *testing.T, w world) (Delivered, [][]byte, Trust) {
+			signed := w.sign(t, w.payload())
+			return supply(w, signed[:len(signed)-4]+"\r\n"+signed[len(signed)-4:])
+		}},
+		{name: "renewed-intermediate-old-first", opts: worldOpts{interMod: func(c *x509.Certificate) { c.NotAfter = c.NotBefore.Add(time.Hour + 30*time.Minute) }}, build: func(t *testing.T, w world) (Delivered, [][]byte, Trust) {
+			return renewedWorld(t, w, 12*time.Hour, 45*time.Minute)
+		}},
+		{name: "renewed-intermediate-ts-outside-both", want: OutsideValidity, opts: worldOpts{interMod: func(c *x509.Certificate) { c.NotAfter = c.NotBefore.Add(time.Hour + 30*time.Minute) }}, build: func(t *testing.T, w world) (Delivered, [][]byte, Trust) {
+			return renewedWorld(t, w, 40*time.Minute, 50*time.Minute)
 		}},
 		{name: "slack-ts-malformed", want: UnsupportedPayload, build: func(t *testing.T, w world) (Delivered, [][]byte, Trust) {
 			return supply(w, w.forgePayload(t, slackAt(w, "19000000.12")))

@@ -80,6 +80,10 @@ type header struct {
 
 // splitSigned cuts a compact JWS into its decoded header and its three raw segments.
 func splitSigned(signed string) (h header, segs []string, ok bool) {
+	if strings.ContainsAny(signed, "\r\n") {
+		// Go's base64 decoder skips CR and LF even in strict mode.
+		return header{}, nil, false
+	}
 	segs = strings.Split(signed, ".")
 	if len(segs) != 3 {
 		return header{}, nil, false
@@ -205,12 +209,15 @@ func Verify(d Delivered, supplied [][]byte, t Trust) (Verified, Reason) {
 		return Verified{}, UnsupportedPayload
 	}
 
-	var chain pki.Verified
-	trusted := false
+	trusted, inside := false, false
 	for _, im := range t.Intermediates {
 		v, err := pki.CheckChain([]*x509.Certificate{leaf, im}, t.Root, t.Installation)
-		if err == nil {
-			chain, trusted = v, true
+		if err != nil {
+			continue
+		}
+		trusted = true
+		if v.ValidAt(time.UnixMilli(p.TS), 0) {
+			inside = true
 			break
 		}
 	}
@@ -220,7 +227,7 @@ func Verify(d Delivered, supplied [][]byte, t Trust) (Verified, Reason) {
 	if t.Revoked.LeafRevoked(leaf, t.Intermediates) {
 		return Verified{}, Revoked
 	}
-	if !chain.ValidAt(time.UnixMilli(p.TS), 0) {
+	if !inside {
 		return Verified{}, OutsideValidity
 	}
 	err = p.CheckOriginTime()
