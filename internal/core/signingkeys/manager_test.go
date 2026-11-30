@@ -322,7 +322,7 @@ func TestLoadKeysSetIsAValidKeySet(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if sub, err := iss.Verify(ctx, raw, e.clk.now()); err != nil || sub != "alice" {
+	if sub, err := iss.Verify(ctx, raw, e.clk.now()); err != nil || sub.Subject != "alice" {
 		t.Fatalf("Verify = %q, %v", sub, err)
 	}
 }

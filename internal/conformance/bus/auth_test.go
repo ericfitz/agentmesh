@@ -255,7 +255,7 @@ func TestAuthEndToEnd(t *testing.T) {
 			raw, err := jwt.Signed(sg).Claims(jwt.Claims{
 				Issuer: issuerURL, Subject: "pat", Audience: jwt.Audience{issuerURL},
 				IssuedAt: jwt.NewNumericDate(n), Expiry: jwt.NewNumericDate(n.Add(time.Hour)),
-			}).Serialize()
+			}).Claims(map[string]any{"agentmesh_kind": "agent"}).Serialize()
 			if err != nil {
 				t.Fatal(err)
 			}

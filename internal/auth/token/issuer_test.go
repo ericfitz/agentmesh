@@ -46,7 +46,7 @@ func signRaw(t *testing.T, k crypto.Signer, kid string, c jwt.Claims) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	raw, err := jwt.Signed(s).Claims(c).Serialize()
+	raw, err := jwt.Signed(s).Claims(c).Claims(map[string]any{KindClaim: KindAgent}).Serialize()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -71,7 +71,7 @@ func TestMintThenVerify(t *testing.T) {
 		t.Errorf("%s: header kid %q, want %q", alg, got, i.KID())
 	}
 	id, err := i.Verify(context.Background(), raw, t0.Add(time.Minute))
-	if err != nil || id != "alice" {
+	if err != nil || id.Subject != "alice" {
 		t.Errorf("%s: Verify = %q, %v", alg, id, err)
 	}
 	if i.Algorithm() != alg || i.URL() != issURL || i.Lifetime() != time.Hour {
@@ -157,7 +157,7 @@ func TestIssuerVerifyRefusesWrongClaims(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if id, err := i.Verify(context.Background(), asr, t0); err == nil || id != "" {
+	if id, err := i.Verify(context.Background(), asr, t0); err == nil || id != (Claims{}) {
 		t.Errorf("assertion accepted as bearer: %q, %v", id, err)
 	}
 	// Even an assertion signed with the issuer's own key and kid is refused: iss is not the URL.
@@ -283,7 +283,7 @@ func TestMintAccessTokenProfile(t *testing.T) {
 	if _, _, err := i.Mint(context.Background(), MintInput{Identity: "x", Kind: KindAgent, Lifetime: -time.Second}); err == nil {
 		t.Error("negative lifetime minted")
 	}
-	raw, _, err = i.Mint(context.Background(), MintInput{Identity: "x", Kind: KindHuman, ClientID: "tui-app", Lifetime: 900 * time.Second})
+	raw, _, err = i.Mint(context.Background(), MintInput{Identity: "x", Kind: KindHuman, Email: "x@example.com", ClientID: "tui-app", Lifetime: 900 * time.Second})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -307,7 +307,7 @@ func TestVerifyRequiresAccessTokenType(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		raw, err := jwt.Signed(s).Claims(claims).Serialize()
+		raw, err := jwt.Signed(s).Claims(claims).Claims(map[string]any{KindClaim: KindAgent}).Serialize()
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -335,7 +335,7 @@ func TestVerifyRequiresAccessTokenType(t *testing.T) {
 		t.Errorf("no typ: %v", err)
 	}
 	for _, typ := range []string{"at+jwt", "application/at+jwt", "AT+JWT"} {
-		if id, err := i.Verify(context.Background(), withType(typ), t0); err != nil || id != "alice" {
+		if id, err := i.Verify(context.Background(), withType(typ), t0); err != nil || id.Subject != "alice" {
 			t.Errorf("typ %q: %q %v", typ, id, err)
 		}
 	}

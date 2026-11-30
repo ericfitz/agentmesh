@@ -43,11 +43,11 @@ func (b Bearer) Authenticate(r *http.Request) (string, error) {
 	if b.Now != nil {
 		v.Now = b.Now
 	}
-	id, err := v.Verify(r.Context(), raw)
+	c, err := v.Verify(r.Context(), raw)
 	if err != nil {
 		return "", fmt.Errorf("invalid bearer token: %s", verifyReason(err))
 	}
-	return id, nil
+	return c.Subject, nil
 }
 
 // bearerToken extracts the token of "Bearer <token>": the scheme is matched

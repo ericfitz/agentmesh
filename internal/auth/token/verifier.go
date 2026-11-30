@@ -37,15 +37,15 @@ type Verifier struct {
 	Now func() time.Time
 }
 
-// Verify returns the identity of a valid own bearer. An iss that is empty or
+// Verify returns the claims of a valid own bearer. An iss that is empty or
 // not the own issuer's is ErrUnknownIssuer.
-func (v Verifier) Verify(ctx context.Context, raw string) (string, error) {
+func (v Verifier) Verify(ctx context.Context, raw string) (Claims, error) {
 	iss, err := IssuerOf(raw)
 	if err != nil {
-		return "", err
+		return Claims{}, err
 	}
 	if iss == "" || v.Own == nil || iss != v.Own.URL() {
-		return "", ErrUnknownIssuer
+		return Claims{}, ErrUnknownIssuer
 	}
 	now := time.Now
 	if v.Now != nil {

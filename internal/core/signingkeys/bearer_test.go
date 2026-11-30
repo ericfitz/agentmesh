@@ -60,7 +60,7 @@ func (e *env) issuer(t *testing.T, src token.KeySource) *token.Issuer {
 func accepted(t *testing.T, iss *token.Issuer, raw string, at time.Time) {
 	t.Helper()
 	sub, err := iss.Verify(context.Background(), raw, at)
-	if err != nil || sub != "alice" {
+	if err != nil || sub.Subject != "alice" {
 		t.Fatalf("Verify = %q, %v, want accepted", sub, err)
 	}
 }
@@ -68,7 +68,7 @@ func accepted(t *testing.T, iss *token.Issuer, raw string, at time.Time) {
 func refused(t *testing.T, iss *token.Issuer, raw string, at time.Time) error {
 	t.Helper()
 	sub, err := iss.Verify(context.Background(), raw, at)
-	if err == nil || sub != "" {
+	if err == nil || sub != (token.Claims{}) {
 		t.Fatalf("Verify = %q, %v, want refused", sub, err)
 	}
 	return err
@@ -250,7 +250,7 @@ func TestBearerMatrix(t *testing.T) {
 			t.Fatalf("exp claim = %d, %v, want %d", c.Exp, err, na.Unix())
 		}
 		accepted2, err := iss.Verify(ctx, raw, e.clk.now())
-		if err != nil || accepted2 != "alice" {
+		if err != nil || accepted2.Subject != "alice" {
 			t.Fatalf("Verify = %q, %v", accepted2, err)
 		}
 	})

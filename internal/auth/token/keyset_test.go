@@ -84,7 +84,7 @@ func TestIssuerVerifiesEveryKey(t *testing.T) {
 	src.put(setOf(s2, k2, k1), nil)
 	i.Invalidate()
 	ctx := context.Background()
-	if id, err := i.Verify(ctx, old, clk.Now()); err != nil || id != "alice" {
+	if id, err := i.Verify(ctx, old, clk.Now()); err != nil || id.Subject != "alice" {
 		t.Fatalf("bearer of the retiring key: %q %v", id, err)
 	}
 	fresh, _, err := i.Mint(ctx, MintInput{Identity: "bob", Kind: KindAgent})
@@ -94,7 +94,7 @@ func TestIssuerVerifiesEveryKey(t *testing.T) {
 	if headerKID(t, fresh) != k2.KID {
 		t.Errorf("minted with kid %q, want the active %q", headerKID(t, fresh), k2.KID)
 	}
-	if id, err := i.Verify(ctx, fresh, clk.Now()); err != nil || id != "bob" {
+	if id, err := i.Verify(ctx, fresh, clk.Now()); err != nil || id.Subject != "bob" {
 		t.Fatalf("bearer of the active key: %q %v", id, err)
 	}
 	set := i.JWKS(ctx)
@@ -231,7 +231,7 @@ func TestIssuerReloadFailureKeepsSet(t *testing.T) {
 	raw, _, _ := i.Mint(ctx, MintInput{Identity: "alice", Kind: KindAgent})
 	src.put(KeySet{}, errors.New("store down"))
 	clk.Add(ReloadInterval)
-	if id, err := i.Verify(ctx, raw, clk.Now()); err != nil || id != "alice" {
+	if id, err := i.Verify(ctx, raw, clk.Now()); err != nil || id.Subject != "alice" {
 		t.Fatalf("after a failed reload: %q %v", id, err)
 	}
 	if _, _, err := i.Mint(ctx, MintInput{Identity: "alice", Kind: KindAgent}); err != nil {

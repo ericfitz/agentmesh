@@ -211,7 +211,7 @@ func TestExpiredLeafStopsSigning(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if sub, err := iss.Verify(ctx, raw, e.clk.now()); err != nil || sub != "bob" {
+	if sub, err := iss.Verify(ctx, raw, e.clk.now()); err != nil || sub.Subject != "bob" {
 		t.Fatalf("a bearer from the other manager's valid leaf: %q, %v", sub, err)
 	}
 

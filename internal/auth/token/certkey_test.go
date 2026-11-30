@@ -215,7 +215,7 @@ func TestSetWithoutSigner(t *testing.T) {
 	}
 	src.put(KeySet{Keys: []Key{ak}}, nil)
 	i.Invalidate()
-	if id, err := i.Verify(context.Background(), raw, clk.Now()); err != nil || id != "alice" {
+	if id, err := i.Verify(context.Background(), raw, clk.Now()); err != nil || id.Subject != "alice" {
 		t.Fatalf("Verify = %q, %v", id, err)
 	}
 	if _, _, err := i.Mint(context.Background(), MintInput{Identity: "alice", Kind: KindAgent}); !errors.Is(err, ErrSignerUnavailable) {

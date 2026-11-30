@@ -342,7 +342,7 @@ func TestVerifierRoutesByIssuer(t *testing.T) {
 
 	raw, _, _ := own.Mint(context.Background(), MintInput{Identity: "bob", Kind: KindAgent})
 	id, err := v.Verify(ctx, raw)
-	if err != nil || id != "bob" {
+	if err != nil || id.Subject != "bob" {
 		t.Errorf("own: %q %v", id, err)
 	}
 	// A corporate token is never accepted as a bearer (Decision 10).

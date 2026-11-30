@@ -376,3 +376,19 @@ func TestTokenExchangeTrustUnverifiedEmail(t *testing.T) {
 		t.Fatalf("exchange without email_verified = %d %s, want 200 with the opt-out", status, body)
 	}
 }
+
+// TestExchangeMintsEmail: the bearer the exchange answers carries the
+// normalized email of the provider token (ADR 0019 spec 2 section 4.5).
+func TestExchangeMintsEmail(t *testing.T) {
+	f := newFedEnv(t, 0, nil)
+	f.users(store.RefEmail, "dana@example.com")
+	status, body, m := f.post(exchangeForm(f.prov.Mint(map[string]any{"sub": "g-2", "email": "Dana@Example.COM"}), nil))
+	if status != 200 {
+		t.Fatalf("exchange = %d %s", status, body)
+	}
+	raw, _ := m["access_token"].(string)
+	c, _ := bearerClaims(t, raw)
+	if c[token.EmailClaim] != "dana@example.com" || c["sub"] != "dana@example.com" {
+		t.Fatalf("bearer sub %v email %v", c["sub"], c[token.EmailClaim])
+	}
+}

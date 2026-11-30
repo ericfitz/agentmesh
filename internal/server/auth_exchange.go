@@ -134,7 +134,9 @@ func (a *api) tokenExchange(ctx context.Context, b *gen.TokenFormdataRequestBody
 	if clientID == "" {
 		clientID = fed.Subject
 	}
-	raw, exp, err := iss.Mint(ctx, token.MintInput{Identity: res.Identity, Kind: token.KindHuman, ClientID: clientID, Lifetime: ext.EffectiveHumanLifetime()})
+	// SignInHuman has accepted the email, so the normalization cannot fail.
+	email, _ := identities.NormalizeEmail(fed.Email)
+	raw, exp, err := iss.Mint(ctx, token.MintInput{Identity: res.Identity, Kind: token.KindHuman, Email: email, ClientID: clientID, Lifetime: ext.EffectiveHumanLifetime()})
 	if errors.Is(err, token.ErrSignerUnavailable) {
 		return a.refuseExchange(ext.Name, oauthFail(http.StatusServiceUnavailable, "temporarily_unavailable", "the signing key is unavailable"), "mint failed: signing key unavailable", res.Identity, "error", err.Error())
 	}

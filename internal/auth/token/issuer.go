@@ -273,10 +273,19 @@ const (
 // KindClaim is the private claim naming the kind of the bearer's identity.
 const KindClaim = "agentmesh_kind"
 
+// EmailClaim is the private claim carrying a human bearer's normalized email.
+const EmailClaim = "agentmesh_email"
+
+// Claims is what a verified bearer says about its holder. Kind is KindAgent or
+// KindHuman; Email is set only with KindHuman.
+type Claims struct{ Subject, Kind, Email string }
+
 // MintInput is what Mint needs. Lifetime 0 means the issuer's lifetime;
-// ClientID "" means Identity.
+// ClientID "" means Identity. Email is required with KindHuman and refused
+// with KindAgent.
 type MintInput struct {
 	Identity, Kind, ClientID string
+	Email                    string
 	Lifetime                 time.Duration
 }
 
@@ -288,6 +297,12 @@ func (i *Issuer) Mint(ctx context.Context, in MintInput) (string, time.Time, err
 	}
 	if in.Kind != KindAgent && in.Kind != KindHuman {
 		return "", time.Time{}, fmt.Errorf("token: unknown kind %q", in.Kind)
+	}
+	if in.Kind == KindHuman && in.Email == "" {
+		return "", time.Time{}, errors.New("token: a human bearer needs an email")
+	}
+	if in.Kind == KindAgent && in.Email != "" {
+		return "", time.Time{}, errors.New("token: an agent bearer carries no email")
 	}
 	if in.Lifetime < 0 {
 		return "", time.Time{}, errors.New("token: lifetime must not be negative")
@@ -335,7 +350,8 @@ func (i *Issuer) Mint(ctx context.Context, in MintInput) (string, time.Time, err
 	extra := struct {
 		ClientID string `json:"client_id"`
 		Kind     string `json:"agentmesh_kind"`
-	}{clientID, in.Kind}
+		Email    string `json:"agentmesh_email,omitempty"`
+	}{clientID, in.Kind, in.Email}
 	raw, err := jwt.Signed(signer).Claims(c).Claims(extra).Serialize()
 	if err != nil {
 		return "", time.Time{}, fmt.Errorf("%w: sign: %w", ErrSignerUnavailable, err)
@@ -343,45 +359,55 @@ func (i *Issuer) Mint(ctx context.Context, in MintInput) (string, time.Time, err
 	return raw, exp, nil
 }
 
-// Verify checks a bearer minted by this issuer and returns its identity.
-func (i *Issuer) Verify(ctx context.Context, raw string, now time.Time) (string, error) {
+// Verify checks a bearer minted by this issuer and returns its claims.
+func (i *Issuer) Verify(ctx context.Context, raw string, now time.Time) (Claims, error) {
 	if strings.Count(raw, ".") != 2 {
-		return "", invalid("not a compact JWS")
+		return Claims{}, invalid("not a compact JWS")
 	}
 	tok, err := jwt.ParseSigned(raw, serverAlgorithms)
 	if err != nil {
-		return "", invalidCause("", err)
+		return Claims{}, invalidCause("", err)
 	}
 	if len(tok.Headers) != 1 {
-		return "", invalid("expected one signature")
+		return Claims{}, invalid("expected one signature")
 	}
 	key, ok := i.lookup(ctx, tok.Headers[0].KeyID)
 	if !ok {
-		return "", ErrUnknownKey
+		return Claims{}, ErrUnknownKey
 	}
 	if !key.validAt(now) {
-		return "", invalid("the signing certificate is not valid at this time")
+		return Claims{}, invalid("the signing certificate is not valid at this time")
 	}
 	if tok.Headers[0].Algorithm != string(key.Algorithm) {
-		return "", invalid("alg %q is not the algorithm of the signing key", tok.Headers[0].Algorithm)
+		return Claims{}, invalid("alg %q is not the algorithm of the signing key", tok.Headers[0].Algorithm)
 	}
 	if !isAccessTokenType(tok.Headers[0]) {
-		return "", invalid("typ must be at+jwt")
+		return Claims{}, invalid("typ must be at+jwt")
 	}
 	var c jwt.Claims
-	if err := tok.Claims(key.Public, &c); err != nil {
-		return "", invalidCause("signature", err)
+	var pc struct {
+		Kind  string `json:"agentmesh_kind"`
+		Email string `json:"agentmesh_email"`
+	}
+	if err := tok.Claims(key.Public, &c, &pc); err != nil {
+		return Claims{}, invalidCause("signature", err)
 	}
 	if err := c.ValidateWithLeeway(jwt.Expected{Issuer: i.url, AnyAudience: jwt.Audience{i.url}, Time: now}, Leeway); err != nil {
-		return "", invalidCause("", err)
+		return Claims{}, invalidCause("", err)
 	}
 	if c.Expiry == nil {
-		return "", invalid("exp is required")
+		return Claims{}, invalid("exp is required")
 	}
 	if c.Subject == "" {
-		return "", invalid("sub is required")
+		return Claims{}, invalid("sub is required")
 	}
-	return c.Subject, nil
+	if pc.Kind != KindAgent && pc.Kind != KindHuman {
+		return Claims{}, invalid("the kind claim is neither agent nor human")
+	}
+	if pc.Kind == KindHuman && pc.Email == "" {
+		return Claims{}, invalid("a human bearer needs an email")
+	}
+	return Claims{Subject: c.Subject, Kind: pc.Kind, Email: pc.Email}, nil
 }
 
 // isAccessTokenType reports whether the header's typ is at+jwt or
