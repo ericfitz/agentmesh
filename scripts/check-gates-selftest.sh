@@ -1809,7 +1809,7 @@ block_provenance_gates_fire() {
 	finish "$label"
 	revert
 	local vf=internal/provenance/verify.go vp=./internal/provenance/ vr='^TestVerifyMatrix$'
-	mutate_unit_block verify-typ "$vf" 'if typ != Type {' 'if false {' \
+	mutate_unit_block verify-typ "$vf" 'if typ != Type {' 'if typ != Type && false {' \
 		"$vp" "$vr" TestVerifyMatrix/bearer-as-message
 	mutate_unit_block verify-supplied-thumbprint "$vf" 'if pki.Thumbprint(der) != x5t {' 'if false {' \
 		"$vp" "$vr" TestVerifyMatrix/supplied-thumbprint-mismatch
@@ -1831,7 +1831,7 @@ block_provenance_gates_fire() {
 		'return bus.Message{Seq: m.Seq, Channel: m.Channel, Dropped: string(reason)}' \
 		'm.SenderKind = bus.IdentityAgent; return m' \
 		./internal/client/ '^TestDroppedNotDowngraded$' TestDroppedNotDowngraded
-	mutate_unit_block open-time-rule internal/client/session.go 'if t < f.OpenedAt {' 'if false {' \
+	mutate_unit_block open-time-rule internal/client/session.go 'if t < f.OpenedAt {' 'if t < f.OpenedAt && false {' \
 		./internal/client/ '^TestBeforeSession$' TestBeforeSession
 	mutate_unit_block repeat-rule internal/client/session.go \
 		'if seen(d.HumanSeen, id) || inBatch[id] {' 'if false {' \
