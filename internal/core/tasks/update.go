@@ -277,8 +277,7 @@ func (s Service) Update(ctx context.Context, identity string, p bus.TaskPatch) (
 			if err != nil {
 				return core.Prepared{}, err
 			}
-			kind, _ := s.SenderKind(ctx, pr, nil)
-			prep := taskPrepared(core.OpTaskUpdate, identity, kind, pl.ch, p.ID, pl.patched.Task, pl.size)
+			prep := taskPrepared(core.OpTaskUpdate, identity, pl.kind, pl.ch, p.ID, pl.patched.Task, pl.size)
 			// open note: write-inspection 8 (only a changed subject, description or metadata is inspected)
 			prep.Inspect = contentChanged(pl.cur, pl.patched)
 			return prep, nil
@@ -302,6 +301,10 @@ type updatePlan struct {
 	cur     task
 	patched task
 	size    int
+	// kind and origin are the sender kind and origin the write stores,
+	// computed once by planUpdate.
+	kind   store.IdentityKind
+	origin *bus.Origin
 }
 
 // planUpdate runs update up to the rate check. It has no side effect except
@@ -352,7 +355,7 @@ func (s Service) planUpdate(ctx context.Context, tx store.Tx, identity string, p
 	if err != nil {
 		return updatePlan{}, err
 	}
-	pl := updatePlan{ch: ch, ts: ts, cur: *cur, patched: patched}
+	pl := updatePlan{ch: ch, ts: ts, cur: *cur, patched: patched, kind: kind, origin: origin}
 	if p.Delete {
 		if err := s.rateCheck(identity, 0, fx); err != nil {
 			return updatePlan{}, err
@@ -374,11 +377,11 @@ func (s Service) planUpdate(ctx context.Context, tx store.Tx, identity string, p
 // update plans the patch, checks the digest the inspector judged (want, "" for
 // none) and writes it.
 func (s Service) update(ctx context.Context, tx store.Tx, identity string, pr access.Principal, p bus.TaskPatch, fx *effects, want string) (bus.TaskUpdateResult, error) {
-	kind, origin := s.SenderKind(ctx, pr, nil)
 	pl, err := s.planUpdate(ctx, tx, identity, pr, p, false, fx)
 	if err != nil {
 		return bus.TaskUpdateResult{}, err
 	}
+	kind, origin := pl.kind, pl.origin
 	if want != "" && taskPrepared(core.OpTaskUpdate, identity, kind, pl.ch, p.ID, pl.patched.Task, pl.size).Digest() != want {
 		return bus.TaskUpdateResult{}, core.ErrInspectedChanged
 	}

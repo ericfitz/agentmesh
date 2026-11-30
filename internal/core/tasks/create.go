@@ -51,8 +51,7 @@ func (s Service) Create(ctx context.Context, identity string, in bus.TaskCreateI
 		if err != nil {
 			return core.Prepared{}, err
 		}
-		kind, _ := s.SenderKind(ctx, pr, nil)
-		return taskPrepared(core.OpTaskCreate, identity, kind, pl.ch, 0, pl.t.Task, pl.size), nil
+		return taskPrepared(core.OpTaskCreate, identity, pl.kind, pl.ch, 0, pl.t.Task, pl.size), nil
 	}
 	write := func(want string) error {
 		err := s.Store.Append(ctx, func(ctx context.Context, tx store.Tx) error {
@@ -88,6 +87,10 @@ type createPlan struct {
 	ch   store.Channel
 	t    task
 	size int
+	// kind and origin are the sender kind and origin the append stores,
+	// computed once by planCreate.
+	kind   store.IdentityKind
+	origin *bus.Origin
 }
 
 // planCreate runs create up to the rate check. It writes nothing, except the
@@ -133,17 +136,17 @@ func (s Service) planCreate(ctx context.Context, tx store.Tx, identity string, p
 	if err := s.rateCheck(identity, size, fx); err != nil {
 		return createPlan{}, err
 	}
-	return createPlan{ch: ch, t: t, size: size}, nil
+	return createPlan{ch: ch, t: t, size: size, kind: kind, origin: origin}, nil
 }
 
 // create plans the task, checks the digest the inspector judged (want, "" for
 // none) and appends it.
 func (s Service) create(ctx context.Context, tx store.Tx, identity string, pr access.Principal, in bus.TaskCreateInput, fx *effects, want string) (bus.Task, error) {
-	kind, origin := s.SenderKind(ctx, pr, nil)
 	pl, err := s.planCreate(ctx, tx, identity, pr, in, false, fx)
 	if err != nil {
 		return bus.Task{}, err
 	}
+	kind, origin := pl.kind, pl.origin
 	if want != "" && taskPrepared(core.OpTaskCreate, identity, kind, pl.ch, 0, pl.t.Task, pl.size).Digest() != want {
 		return bus.Task{}, core.ErrInspectedChanged
 	}
