@@ -80,6 +80,8 @@ func (b *trustBus) verify(ctx context.Context, ms []bus.Message) (out []bus.Mess
 	for i, m := range ms {
 		switch m.SenderKind {
 		case bus.IdentityAgent:
+			// An agent's message carries no blob to a consumer (Plan ruling 7).
+			out[i].Signed, out[i].Certificate = "", ""
 		case bus.IdentityHuman:
 			pending = append(pending, i)
 		default:

@@ -217,6 +217,9 @@ func appendLog(dataDir, name, line string) {
 	if err != nil {
 		return
 	}
+	// One line per call: an embedded newline (an error text from a server)
+	// must not forge a second log line.
+	line = strings.NewReplacer("\r", "\\r", "\n", "\\n").Replace(line)
 	_, _ = fmt.Fprintf(f, "%s %s\n", time.Now().UTC().Format(time.RFC3339), line)
 	_ = f.Close()
 }

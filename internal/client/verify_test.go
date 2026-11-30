@@ -450,12 +450,15 @@ func TestOnlyHumanVerified(t *testing.T) {
 	human := h.message(t, h.basePayload(), true)
 	plain := bus.Message{Seq: 1, Channel: "ops", Sender: "bot", SenderKind: bus.IdentityAgent, Content: "a"}
 	withBlob := bus.Message{Seq: 2, Channel: "ops", Sender: "bot", SenderKind: bus.IdentityAgent, Content: "b", Signed: human.Signed, ChannelID: 3}
+	withBlob.Certificate = "AAAA"
 	p := e.run(t, plain, withBlob)
-	if len(p.recv.Messages) != 2 || !reflect.DeepEqual(p.recv.Messages[0], plain) || !reflect.DeepEqual(p.recv.Messages[1], withBlob) {
+	noBlob := withBlob
+	noBlob.Signed, noBlob.Certificate = "", ""
+	if len(p.recv.Messages) != 2 || !reflect.DeepEqual(p.recv.Messages[0], plain) || !reflect.DeepEqual(p.recv.Messages[1], noBlob) {
 		t.Fatalf("%+v", p.recv.Messages)
 	}
 	for _, m := range append(p.hist, p.searchMessages()...) {
-		if m.SenderKind != bus.IdentityAgent || m.Dropped != "" || m.Origin != nil {
+		if m.SenderKind != bus.IdentityAgent || m.Dropped != "" || m.Origin != nil || m.Signed != "" || m.Certificate != "" {
 			t.Fatalf("an agent message changed: %+v", m)
 		}
 	}
@@ -797,5 +800,28 @@ func TestDroppedIsOneStatement(t *testing.T) {
 	got := dropped(m, provenance.Revoked)
 	if !reflect.DeepEqual(got, bus.Message{Seq: 3, Channel: "c", Dropped: "revoked"}) {
 		t.Fatalf("%+v", got)
+	}
+}
+
+// An error text with a newline cannot forge a second line of trust.log.
+func TestTrustLogNewlineCannotForgeLine(t *testing.T) {
+	h := newHierarchy(t)
+	evil := errors.New("boom\n2026-01-01T00:00:00Z profile lab: forged")
+	e := newLayerEnv(t, layerCfg{h: h, discover: func(*layerEnv) (trust.Bundle, error) { return trust.Bundle{}, evil }})
+	e.run(t, h.message(t, h.basePayload(), true)) // lag: logTrustFailure
+	e.l.exp.Server = layerServer
+	e.l.refresh(context.Background(), 5) // the trust wake path
+	b, err := os.ReadFile(filepath.Join(e.dataDir, "logs", "trust.log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(b)), "\n")
+	if len(lines) != 4 {
+		t.Fatalf("%d lines, want 4: %q", len(lines), lines)
+	}
+	for _, l := range lines {
+		if strings.Count(l, "forged") != 1 || !strings.Contains(l, `boom\n2026`) {
+			t.Fatalf("line %q", l)
+		}
 	}
 }
