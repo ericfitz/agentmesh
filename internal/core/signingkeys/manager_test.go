@@ -171,6 +171,16 @@ func TestNewStartStates(t *testing.T) {
 		}
 		noLeaf(t, e)
 	})
+	t.Run("root-not-yet-valid", func(t *testing.T) {
+		e := newEnv(t)
+		e.f.Install(t, e.c)
+		e.clk.advance(e.f.Root.NotBefore.Sub(e.clk.now()) - time.Hour)
+		err := start(e)
+		if !errors.Is(err, signingkeys.ErrRootNotYetValid) || errors.Is(err, signingkeys.ErrRootExpired) {
+			t.Fatalf("err = %v, want ErrRootNotYetValid only", err)
+		}
+		noLeaf(t, e)
+	})
 	t.Run("key-service-down", func(t *testing.T) {
 		e := newEnv(t)
 		fake := kmsfake.New("")

@@ -12,10 +12,12 @@ const (
 	stopIntermediateExpired = "intermediate_expired"
 	stopIntermediateRevoked = "intermediate_revoked"
 	stopRootExpired         = "root_expired"
+	stopRootNotYetValid     = "root_not_yet_valid"
 )
 
 // Stopped is "" or why the manager no longer issues or signs:
-// "intermediate_expired", "intermediate_revoked" or "root_expired". Every
+// "intermediate_expired", "intermediate_revoked", "root_expired" or
+// "root_not_yet_valid". Every
 // reload decides it again, so a renewed intermediate certificate ends the first
 // stop with no restart.
 func (m *Manager) Stopped() string {
@@ -43,7 +45,18 @@ type reloaded struct {
 // trust number or the published set changed. It never issues (Plan ruling 33):
 // it also runs inside LoadKeys, on a request's goroutine, and inside
 // RotateSigningKey, which holds the issuing mutex.
-func (m *Manager) Reload(ctx context.Context) error {
+func (m *Manager) Reload(ctx context.Context) error { return m.reload(ctx, false) }
+
+// reloadAtStart is Reload for New. When the start rules refuse what Pick found
+// (no intermediate installed, expired, revoked, the root expired or not yet
+// valid) it returns that error before any reaction runs, so the log carries no
+// "no longer issues" line for a process that never issued: the caller's error
+// names the cause. Otherwise it behaves as Reload.
+func (m *Manager) reloadAtStart(ctx context.Context) error { return m.reload(ctx, true) }
+
+// reload is the one body of Reload and reloadAtStart; atStart adds the start
+// rules' check (Trust.check) between Pick and the reactions.
+func (m *Manager) reload(ctx context.Context, atStart bool) error {
 	// Pick reads the key file: it runs between two holds of mu, on the loaded
 	// material (LoadKeys keeps one hold, as it needs the set from it).
 	m.mu.Lock()
@@ -53,27 +66,7 @@ func (m *Manager) Reload(ctx context.Context) error {
 		return err
 	}
 	p, perr := m.trust.Pick(ctx, l.mat)
-	m.mu.Lock()
-	r := m.reactLocked(l, p, perr)
-	m.mu.Unlock()
-	m.finishReload(ctx, r)
-	return nil
-}
-
-// reloadAtStart is Reload for New. When the start rules refuse what Pick found
-// (no intermediate installed, expired, revoked, the root expired) it returns
-// that error before any reaction runs, so the log carries no "no longer
-// issues" line for a process that never issued: the caller's error names the
-// cause. Otherwise it behaves as Reload.
-func (m *Manager) reloadAtStart(ctx context.Context) error {
-	m.mu.Lock()
-	l, err := m.loadLocked(ctx)
-	m.mu.Unlock()
-	if err != nil {
-		return err
-	}
-	p, perr := m.trust.Pick(ctx, l.mat)
-	if perr == nil {
+	if atStart && perr == nil {
 		if err := m.trust.check(p, l.mat); err != nil {
 			return err
 		}
@@ -90,7 +83,9 @@ func (m *Manager) reloadAtStart(ctx context.Context) error {
 func (m *Manager) stopReason(p Picked, mat Material) string {
 	now := m.trust.Now()
 	switch {
-	case now.Before(m.trust.Root.NotBefore) || now.After(m.trust.Root.NotAfter):
+	case now.Before(m.trust.Root.NotBefore):
+		return stopRootNotYetValid
+	case now.After(m.trust.Root.NotAfter):
 		return stopRootExpired
 	case p.Use == nil:
 		return stopIntermediateExpired

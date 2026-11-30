@@ -130,7 +130,7 @@ type HealthCertificate struct {
 // section 4.14, plan ruling 16). Intermediate and Leaf are nil when the server
 // holds none; the numbers are 0 when there is nothing to number; Stopped is ""
 // while the server signs, else "intermediate_expired", "intermediate_revoked"
-// or "root_expired". Times are Unix milliseconds.
+// "root_expired" or "root_not_yet_valid". Times are Unix milliseconds.
 type HealthSigning struct {
 	Installation                                                            string
 	Intermediate, Leaf                                                      *HealthCertificate

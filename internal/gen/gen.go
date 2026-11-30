@@ -1116,7 +1116,7 @@ type HealthSigning struct {
 	// RootCrlNumber The number of the installed root CRL; 0 when none is installed.
 	RootCrlNumber int64 `json:"root_crl_number"`
 
-	// Stopped Why signing has stopped: intermediate_expired, intermediate_revoked or root_expired; absent while the server signs.
+	// Stopped Why signing has stopped: intermediate_expired, intermediate_revoked, root_expired or root_not_yet_valid; absent while the server signs.
 	Stopped *string `json:"stopped,omitempty"`
 
 	// TrustNumber The trust number this process holds.

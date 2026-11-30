@@ -44,6 +44,8 @@ var (
 	ErrIntermediateRevoked = errors.New("signingkeys: the stored root CRL revokes the configured intermediate key")
 	// ErrRootExpired: the pinned root certificate is past its "not after".
 	ErrRootExpired = errors.New("signingkeys: the pinned root certificate has expired")
+	// ErrRootNotYetValid: the pinned root certificate is before its "not before".
+	ErrRootNotYetValid = errors.New("signingkeys: the pinned root certificate is not yet valid")
 )
 
 // msgNotCertKey names the failed issue of a key service that signs with a key
@@ -145,7 +147,7 @@ var _ token.KeySource = (*Manager)(nil)
 
 // New loads the trust material, picks the intermediate (Trust.Pick; Decision
 // 48) and issues the first leaf. Its errors are one of ErrNoIntermediate,
-// ErrIntermediateExpired, ErrIntermediateRevoked and ErrRootExpired, an error
+// ErrIntermediateExpired, ErrIntermediateRevoked, ErrRootExpired and ErrRootNotYetValid, an error
 // that wraps keyprovider.ErrUnavailable, or a Store failure.
 func New(ctx context.Context, o Options) (*Manager, error) {
 	if o.Trust.Core == nil || o.Trust.Root == nil {
@@ -244,7 +246,7 @@ func (m *Manager) LoadKeys(ctx context.Context) (token.KeySet, error) {
 // mu.
 func (m *Manager) keySet(now time.Time) token.KeySet {
 	var set token.KeySet
-	if m.stopped == "root_expired" {
+	if m.stopped == stopRootExpired || m.stopped == stopRootNotYetValid {
 		return set
 	}
 	for _, l := range m.mat.Leaves {
@@ -305,6 +307,9 @@ func (m *Manager) reloadLocked(ctx context.Context) (changed bool, err error) {
 // matching rule of its own: Plan ruling 12).
 func (t Trust) check(p Picked, mat Material) error {
 	now := t.Now()
+	if now.Before(t.Root.NotBefore) {
+		return fmt.Errorf("%w: it is valid from %s", ErrRootNotYetValid, t.Root.NotBefore.UTC().Format(time.RFC3339))
+	}
 	if now.After(t.Root.NotAfter) {
 		return fmt.Errorf("%w: it expired at %s", ErrRootExpired, t.Root.NotAfter.UTC().Format(time.RFC3339))
 	}

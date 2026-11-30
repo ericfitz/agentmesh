@@ -123,6 +123,10 @@ func openStartTrust(ctx context.Context, cfg config.Config, now time.Time) (*x50
 	if err != nil {
 		return nil, nil, &configError{err}
 	}
+	if now.Before(root.NotBefore) {
+		return nil, nil, &configError{fmt.Errorf("root_certificate_file %s: %w: it is valid from %s",
+			cfg.RootCertificateFile, signingkeys.ErrRootNotYetValid, root.NotBefore.UTC().Format(time.RFC3339))}
+	}
 	if now.After(root.NotAfter) {
 		return nil, nil, &configError{fmt.Errorf("root_certificate_file %s: %w: it expired at %s",
 			cfg.RootCertificateFile, signingkeys.ErrRootExpired, root.NotAfter.UTC().Format(time.RFC3339))}
@@ -143,14 +147,14 @@ func openStartTrust(ctx context.Context, cfg config.Config, now time.Time) (*x50
 }
 
 // startFailure maps an error of signingkeys.New to the start's error kinds: the
-// four states an operator must change (no matching intermediate, expired,
-// revoked, root expired) and a key file that cannot sign are configuration
+// five states an operator must change (no matching intermediate, expired,
+// revoked, root expired, root not yet valid) and a key file that cannot sign are configuration
 // errors (exit 2); a Store failure, a key service outage and a canceled start
 // keep their own (exit 1).
 func startFailure(cfg config.Config, err error) error {
 	switch {
 	case errors.Is(err, signingkeys.ErrNoIntermediate), errors.Is(err, signingkeys.ErrIntermediateExpired),
-		errors.Is(err, signingkeys.ErrIntermediateRevoked), errors.Is(err, signingkeys.ErrRootExpired):
+		errors.Is(err, signingkeys.ErrIntermediateRevoked), errors.Is(err, signingkeys.ErrRootExpired), errors.Is(err, signingkeys.ErrRootNotYetValid):
 		return &configError{err}
 	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
 		return err

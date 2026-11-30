@@ -264,6 +264,25 @@ func TestRootExpiryStops(t *testing.T) {
 	}
 }
 
+// TestStopReasonRootNotYetValid: a clock before the root's not-before stops the
+// manager with its own reason, not root_expired.
+func TestStopReasonRootNotYetValid(t *testing.T) {
+	ctx := context.Background()
+	e := newEnv(t)
+	e.f.Install(t, e.c)
+	m, err := signingkeys.New(ctx, signingkeys.Options{Trust: e.tr, LeafValidity: 24 * time.Hour})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.clk.advance(e.f.Root.NotBefore.Sub(e.clk.now()) - time.Hour)
+	if err := m.Reload(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got := m.Stopped(); got != "root_not_yet_valid" {
+		t.Fatalf("Stopped = %q, want root_not_yet_valid", got)
+	}
+}
+
 func rawDB(t *testing.T, e *env) *sql.DB {
 	t.Helper()
 	db, err := sql.Open("sqlite", e.path)

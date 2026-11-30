@@ -5145,7 +5145,7 @@ components:
           description: "The text of the last renewal failure; absent when none has failed."
         stopped:
           type: string
-          description: "Why signing has stopped: intermediate_expired, intermediate_revoked or root_expired; absent while the server signs."
+          description: "Why signing has stopped: intermediate_expired, intermediate_revoked, root_expired or root_not_yet_valid; absent while the server signs."
     HealthStore:
       example:
         engine: sqlite

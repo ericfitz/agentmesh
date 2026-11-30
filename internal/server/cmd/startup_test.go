@@ -184,6 +184,15 @@ func TestStartupStates(t *testing.T) {
 		check(t, code, errs, 2, "root_certificate_file", "expired")
 		listensNever(t, out)
 	})
+	t.Run("pinned root not yet valid", func(t *testing.T) {
+		future := time.Now().AddDate(1, 0, 0)
+		f := trusttest.New(t, future)
+		e := newStartEnv(t)
+		sets := []string{"root_certificate_file=" + f.RootFile, "installation_name=" + e.f.Installation, "intermediate_key_file=" + e.f.KeyFile}
+		code, out, errs := start(e.args(sets...))
+		check(t, code, errs, 2, "root_certificate_file", "not yet valid")
+		listensNever(t, out)
+	})
 	t.Run("installation name unset", func(t *testing.T) {
 		e := newStartEnv(t)
 		code, _, errs := start(e.args(e.without("installation_name")...))
@@ -332,6 +341,7 @@ func TestStartFailureMapsEveryManagerState(t *testing.T) {
 		"intermediate expired": {fmt.Errorf("x: %w", signingkeys.ErrIntermediateExpired), 2},
 		"intermediate revoked": {fmt.Errorf("x: %w", signingkeys.ErrIntermediateRevoked), 2},
 		"root expired":         {fmt.Errorf("x: %w", signingkeys.ErrRootExpired), 2},
+		"root not yet valid":   {fmt.Errorf("x: %w", signingkeys.ErrRootNotYetValid), 2},
 		"key service down":     {fmt.Errorf("x: %w", keyprovider.ErrUnavailable), 1},
 		"canceled":             {context.Canceled, 1},
 		"deadline":             {context.DeadlineExceeded, 1},
