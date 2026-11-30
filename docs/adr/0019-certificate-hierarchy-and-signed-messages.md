@@ -1,6 +1,6 @@
 # ADR 0019: Certificate hierarchy and signed messages
 
-Status: Accepted (Eric, human-made): Decisions 1 to 21 of 2026-11-11 and Decisions 22 to 49 of 2026-11-12 below. Decision 40 reduces spec 2 to human messages and supersedes Decisions 3, 8, 14, 17, 20, 21 and 29; their entries stay in the list, marked. The plan rulings are not Eric's decisions; he may overrule any of them. Open question 29 is settled (Decision 36), and the number it needed from IANA has arrived (Decision 50: 67669), replacing the refused stand-in of Decision 47. Decisions 51 to 53 (2026-11-19) are his rulings on the spec 1 build rulings. No open question remains: Eric answered the four that the rewrite of spec 2 raised (Open questions 55 to 58) with Decisions 43 to 46. Eric approved both specs on 2026-11-11; he approved spec 1's text folding in Decisions 22 to 39 on 2026-11-12 (Decision 49); he approved the spec 2 text that folds in Decisions 22 to 46, its rewrite included, on 2026-11-29 (Decision 54). Spec 1 is built (2026-11-16; plan `docs/superpowers/plans/2026-11-12-adr-0019-spec-1-certificate-hierarchy.md`, branch `adr-0019-spec-1`, merged into `main` by Eric on 2026-11-16); spec 2 is designed, not built.
+Status: Accepted (Eric, human-made): Decisions 1 to 21 of 2026-11-11 and Decisions 22 to 49 of 2026-11-12 below. Decision 40 reduces spec 2 to human messages and supersedes Decisions 3, 8, 14, 17, 20, 21 and 29; their entries stay in the list, marked. The plan rulings are not Eric's decisions; he may overrule any of them. Open question 29 is settled (Decision 36), and the number it needed from IANA has arrived (Decision 50: 67669), replacing the refused stand-in of Decision 47. Decisions 51 to 53 (2026-11-19) are his rulings on the spec 1 build rulings. No open question remains: Eric answered the four that the rewrite of spec 2 raised (Open questions 55 to 58) with Decisions 43 to 46. Eric approved both specs on 2026-11-11; he approved spec 1's text folding in Decisions 22 to 39 on 2026-11-12 (Decision 49); he approved the spec 2 text that folds in Decisions 22 to 46, its rewrite included, on 2026-11-29 (Decision 54). Spec 1 is built (2026-11-16; plan `docs/superpowers/plans/2026-11-12-adr-0019-spec-1-certificate-hierarchy.md`, branch `adr-0019-spec-1`, merged into `main` by Eric on 2026-11-16); spec 2 is built (2026-11-30; plan `docs/superpowers/plans/2026-11-29-adr-0019-spec-2-signed-human-messages.md`, on `main`; its plan rulings and the controller's rulings are listed under "Plan rulings of the spec 2 plan" and are not Eric's).
 
 The design is in two specs: `docs/superpowers/specs/2026-11-11-certificate-hierarchy-design.md` (spec 1, the hierarchy, shippable alone) and `docs/superpowers/specs/2026-11-11-signed-messages-design.md` (spec 2, signed human messages, which depends on spec 1).
 
@@ -263,6 +263,53 @@ The spec 1 plan (`docs/superpowers/plans/2026-11-12-adr-0019-spec-1-certificate-
 - Ruling 31: the two certificate members of a JWK are request fields with bounds, and register refuses a key that carries either. **Changed by Decision 52**: the register request gets its own JWK schema without them (issue #46).
 - Ruling 32: `pki.CheckRoot` is what "one CA certificate" means for `root_certificate_file`.
 - Ruling 33: the manager has two mutexes, and only `Step` and `RotateSigningKey` issue a leaf; `Reload` never does.
+
+### Plan rulings of the spec 2 plan
+
+The spec 2 plan (`docs/superpowers/plans/2026-11-29-adr-0019-spec-2-signed-human-messages.md`) made these 30 rulings. They are not Eric's decisions and he may overrule any of them; the plan states the cost of each if wrong.
+
+- Plan ruling 1: the gates of section 9 are `make verify` and `make pre-push-checks` on the final commit, plus `make windows-test` (there is no `windows.yml` and `ci.yml` is dispatch-only).
+- Plan ruling 2: three shapes of one payload (`provenance.Payload`, `core.HumanMessage`, `bus.Origin`), two mappers, each pinned by a test.
+- Plan ruling 3: steps 6 and 8 of the checks share the chain's period; a `ts` outside it reports `outside_validity`, and the signer applies the same test before it signs.
+- Plan ruling 4: no foreign key on `messages.leaf_id`.
+- Plan ruling 5: `certificate` is attached by `Core.ToBusMessages` to one message of the response for each leaf it names; the client reads every certificate of an answer before it verifies any message.
+- Plan ruling 6: `channel_id` is on every message in both configurations.
+- Plan ruling 7: `signed` and `certificate` are JSON members of `bus.Message`; the layer builds a verified human message without them.
+- Plan ruling 8: `Issuer.Verify` returns `token.Claims` (subject, kind, email), and the selftest anchor of block 14 changes with it.
+- Plan ruling 9: `server.Authenticator` returns `server.Authenticated` (identity and caller).
+- Plan ruling 10: the stored kind is chosen in one function, `Core.SenderKind`, in `internal/core`, not in `access`.
+- Plan ruling 11: `core.New` refuses a `Trust` without a `Signer` and a `Signer` without a `Trust`.
+- Plan ruling 12: a process that is behind answers a retryable `unavailable` and reloads; the server does not retry the append itself.
+- Plan ruling 13: every refusal to sign is a retryable `unavailable` so that the Slack bridge retries and never records a drop (the controller refined this with a stopped manager: see P1 below).
+- Plan ruling 14: the Bus suite's `inproc` run uses a test-only authenticator and a layer built without session rules; the claim matrix runs over TCP.
+- Plan ruling 15: the layer is always put on a server profile; with no pin every human message is dropped as `untrusted_chain`.
+- Plan ruling 16: the channel name of a built message is the payload's (Decision 11); `renamed` says the delivery names it otherwise, and the TUI files such a message by its channel id.
+- Plan ruling 17: MCP and CLI `receive`, `history` and `search` always print a `dropped` array; CLI `history` prints `{"messages": [...], "dropped": [...]}` where it printed a bare array; `bus.SplitDropped` is the one helper.
+- Plan ruling 18: the state file's delivery members have one writer (`sessionstate.Delivery`, `UpdateDelivery`), replacing "take them from disk first".
+- Plan ruling 19: an answer without a batch token moves nothing.
+- Plan ruling 20: the seen entries are `{"k":"api","seq":N,"ts":MS}` and `{"k":"slack","ch":ID,"slack_ts":"..."}`; `known` is cut from the front to 4096.
+- Plan ruling 21: a state file that cannot be written fails the receive with a retryable `unavailable` naming the file, and delivers nothing.
+- Plan ruling 22: the client's drop log is `<data dir>/logs/provenance.log`, one line per process and message, never content.
+- Plan ruling 23: `/v1/admin/signing-keys/rotate` leaves the CATS skip list; `ROTATE_NEEDS_HUMAN_403` replaces the rule for the revoked own bearer.
+- Plan ruling 24: tests mint human bearers with the fixture's own issuer; `internal/e2e` gets a fake provider and exchanges a provider token.
+- Plan ruling 25: the TUI's root thumbprint reaches it as `tui.Options.RootThumbprint`; the status line shows its first 12 characters.
+- Plan ruling 26: the leaf cache is `leaves.pem` in the trust directory, unbounded.
+- Plan ruling 27: `scripts/m6-exit-checks.sh` wants 16 sequence steps; `TestReplicasHumanMessages` (2 leaves per engine) is counted by `scripts/m7-exit-checks.sh` as `human_sqlite` and `human_postgres`.
+- Plan ruling 28: `agentmesh signing-keys rotate` on a local profile signs nobody in and answers `unavailable`.
+- Plan ruling 29: the origin's email is the normalized claim for `api` and what Slack reported, unchanged, for `slack`.
+- Plan ruling 30: the Arazzo workflow `signing-key-rotation` takes a human administrator's bearer and a fresh provider token for the exchange after the rotation.
+
+The controller's pre-flight rulings of the spec 2 build (also not Eric's):
+
+- P1: a stopped signing manager answers a non-retryable `unavailable` (an operator must act); every other refusal to sign is retryable (refines Plan ruling 13).
+- P2: the Slack time rule in the client's session rules is one anchored site, so the selftest can mutate it.
+- P3: `provenance.Check` is split into a shape check and a time check, and `Verify` calls each once.
+- P4: the two algorithm rows of the verify matrix sign with the real key and write the other algorithm in the header, so only the algorithm check refuses.
+- P5: the rotate test rotates over HTTP with a human bearer; the CLI sign-in path is tested once in `TestRotateSignsIn`.
+- P6: a forced-renewal test rebuilds the layer or receives before it reads history or search.
+- P7: the file list of the MCP task names the receive wait loop in `internal/mcpserver/server.go`, and not `coverage_test.go`.
+- P8: the verify-after-leaf-expired case uses a leaf whose period ended before the real now, and block 42 of the selftest carries one probe and 14 mutations.
+- P9: only a stored `sender_kind` of `agent` passes the layer unverified; any other kind is dropped as malformed.
 
 ## Consequences
 

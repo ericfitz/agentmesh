@@ -94,6 +94,8 @@ Rail markers:
 
 A message from a human sender (its `sender_kind` is `human`, a person signed in through a corporate provider) is drawn like your own: the `user` icon in the user color. Messages from agents keep the `agent` icon in the agent color. Session rows and task owners carry no message and keep the old rule: the user icon only for your own identity.
 
+On a server profile the server signs every human message and the TUI verifies it (ADR 0019). A verified human message shows the signed email after the sender, in the dim style: `dana@example.com` for a message sent through the API, `dana@example.com via Slack` for one that came in through the Slack bridge. A human message that fails verification is not shown; one line stands in its place, in the message list and in search results, with no sender, time or content: `human message not delivered: <reason> (seq <n>)`. The TUI applies none of the agent session rules (nothing is dropped for being old or repeated), only the signature checks. The status line shows `root <first 12 characters of the pinned root's thumbprint>` once the profile has a pin, so you can compare it with the thumbprint your administrator published. A message whose channel was renamed after it was signed stays in the pane of the channel it was delivered on.
+
 ## Keys
 
 The full map is the `?` overlay (`internal/tui/help.go`). The main keys:

@@ -102,6 +102,15 @@ The remaining duplicates are one Slack post at most per message, never a bus mes
 
 Channel mentions and broadcast mentions are neutral in both directions. Bus to Slack: every text object is sent `verbatim`, the fallback text with `parse=none`, and angle brackets are escaped, so an agent's `#general`, `@here`, `<!channel>` or `<#C123|general>` shows as plain text with no mention, no notification and no channel link (verified on a real workspace on 2026-10-24). Slack to bus: `<#C123|general>` becomes `#general`, a channel mention without a name (`<#C123>`, private `G…` ids included) becomes `#channel` with no id, and `<!here>`, `<!channel>`, `<!everyone>` and `<!subteam^…>` become plain `@here`, `@channel`, `@everyone` and `@subteam…` text; the bus has no mention semantics.
 
+## Human messages from Slack
+
+An inbound Slack post that passed the trust checks is stored as a human message and the server signs it before the insert (ADR 0019): the signature names the email Slack reported, the Slack user and the Slack timestamp, and clients in server mode verify it. The signed Slack timestamp must not be more than 60 seconds after the time the server stamps on the message; a post that fails that check is not signed, the bus answers a retryable `unavailable`, and the bridge retries it. The same retry covers a server process that has no usable signing leaf for a moment.
+
+What an agent sees follows the session rules (`docs/ops/signing-keys.md` has the signing side):
+
+- A Slack post made before an agent's session opened is not delivered to that session as a human message, a catch-up included: the session compares the signed Slack timestamp with its open time and reports the message as dropped (`before_session`). History shows it.
+- A post the bridge ingests twice (only after its `bridge_messages` rows were deleted) is taken once by a session: the second copy carries the Slack timestamp and channel of the first, so a session that took the first copy drops the second silently. A session that was open when the post was made and had not taken it takes the copy.
+
 ## Logging
 
 No Slack token, bus message content or Slack message text is ever logged. A Slack message dropped as unauthorized is logged with the Slack user ID, the Slack channel ID and the reason only. A Slack message the bus refuses as invalid (for example one over `max_message_kib`) is logged once, with the same fields and the code `validation`, and recorded as a drop: the decision is final, so raising `max_message_kib` later does not redeliver it, and a stalled catch-up cursor does not log it again.

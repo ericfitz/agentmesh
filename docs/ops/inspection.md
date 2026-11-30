@@ -29,7 +29,7 @@ The server POSTs one JSON object (`Content-Type: application/json`). Members:
 | `request_id` | 16 hex characters, new for every call; also in the server's log lines |
 | `operation` | `send`, `edit_memory`, `task_create` or `task_update` |
 | `source` | `api` or `slack` |
-| `sender`, `sender_kind` | the writing identity and its kind, `agent` or `human` |
+| `sender`, `sender_kind` | the writing identity and the kind the server stores with the message, `agent` or `human`. On a server, `human` means the bearer came from the browser sign-in or the post is a Slack message the bridge checked; an agent's bearer is stored as `agent` whatever the identity row says. The signed origin (the email, the Slack user and timestamp) is not sent |
 | `session` | the session's display name; present only on send, when the send names a session |
 | `channel` | `name` and `kind` (`ordinary`, `memory` or `tasks`) |
 | `record` | the normalized record to be stored: `subject`, `content`, `description`, `type`, `tags`, `metadata`, `reply_to`, `base_revision` (an empty member is left out) |

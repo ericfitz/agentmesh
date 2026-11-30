@@ -18,7 +18,7 @@ The rule "who may do what to which object" was computed in many places: `Core.Au
    | --- | --- |
    | Channel | `Read`, `Write`, `Admin`, `List`, `Unsubscribe`, `FilterReceive`, `Deliver`, `Post` |
    | ACLChange | `ReplaceACL` |
-   | Server | `Administer`, `CreateChannel` |
+   | Server | `Administer`, `CreateChannel`, `ForceRenewal` |
    | Session | `Use` |
    | Identity | `See`, `SetStatus` |
    | ChannelName | `TakeName` |
@@ -38,6 +38,7 @@ The rule "who may do what to which object" was computed in many places: `Core.Au
    | Channel | Post | a human with Write (the bridge; ADR 0009 decision 11) |
    | ACLChange | ReplaceACL | Channel Admin, and, for an agent that is not an administrator, no protected entry loses a permission (decision 9 below) |
    | Server | Administer | the administrator flag; never for a scoped principal |
+   | Server | ForceRenewal | `Administer`, and the request's bearer carries the human claim (`forbidden`, Reason `no_human_claim`, "a human sign-in is required"; ADR 0019 Decisions 28, 41 and 42, spec 2). The claim is a fact about the request, read by `Core.RequireForceRenewal` and handed to `decide`; it grants nothing else |
    | Server | CreateChannel | `channel_creation` is `open`, or the principal is an administrator (Decision 93) |
    | Session | Use | the session's identity is the principal's |
    | Identity | See | the scope gate, which admits every human and every administrator |

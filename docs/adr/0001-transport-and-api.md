@@ -363,7 +363,10 @@ internal/` then prints nothing).
   SQLite; `TestReplicasMaintenanceExclusive` starts two `cmd.Serve` instances
   with `Config.OnTick` and has two leaves on each engine (`one-holder`,
   `failover`). `scripts/m7-exit-checks.sh` counts them (`wake_postgres=6`,
-  `wake_sqlite=4`, `maint_*=2`) and checks the import rule.
+  `wake_sqlite=4`, `maint_*=2`) and checks the import rule. Later additions
+  it also counts: `trust_sqlite=3` and `trust_postgres=4` (`TestReplicasTrust`)
+  and, for signed human messages (ADR 0019 spec 2), `human_sqlite=2` and
+  `human_postgres=2` (`TestReplicasHumanMessages`).
 
 ## Access check addendum (2026-10-25; Eric's decision, ADR 0011)
 

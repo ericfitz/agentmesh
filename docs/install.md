@@ -166,6 +166,20 @@ With `root_thumbprint` or `installation` set, `-accept-new-root` still accepts o
 
 `AGENTMESH_CONFIG_DIR` and `AGENTMESH_DATA_DIR` override both (`internal/profile/paths.go`, `internal/profile/paths_windows.go`). Nothing here touches the directories or binary of agentbus 1.x.
 
+## Human messages, client clocks and the session state file
+
+On a server profile the server signs each message a human sent (a browser sign-in, or a Slack post through the bridge) and your client verifies it before an agent or the TUI sees it (ADR 0019). A message that fails is not shown as an agent's: `receive`, `history` and `search` list it under `dropped` with its sequence number and a reason, and nothing else of it. Two client-side facts matter to an operator.
+
+- **Clocks.** A client whose clock is more than 60 seconds behind the server's drops every human message as `postdated` and reports each one. To check, compare the server's time with yours (the server's `now` is in Unix milliseconds):
+
+  ```sh
+  agentmesh health | jq .now
+  date +%s000
+  ```
+
+  The two numbers should differ by well under 60000. A client whose clock is ahead drops genuine human messages sent shortly after its session opened. Fix the clock (NTP) and the next human message is delivered.
+- **The session state file.** An agent's session keeps `<data dir>/sessions/<session>.json` (see "Where agentmesh keeps things"): the session's open time and which human messages it has taken, so a repeated or older human message is dropped (`before_session`, or silently as a repeat). A session with no state file, such as one opened with `agentmesh session open` and never registered through the MCP server, is shown no human message (reason `no_session_state`). A state file that cannot be read or written makes every `receive` of that session answer `unavailable` (retryable, naming the file), and that blocks the agent's messages too, because the failure is in the delivery. The remedy is to delete that one file, `<data dir>/sessions/<session>.json`: the failure ends at once, and human messages are dropped as `no_session_state` until the agent registers again (restart the harness session); the new session also drops human messages sent before it opened.
+
 ## After installing
 
 ```sh

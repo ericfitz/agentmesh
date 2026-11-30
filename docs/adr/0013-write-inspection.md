@@ -24,7 +24,7 @@ Each of these is Eric's decision.
 4. **`inspection_on_failure`, default `closed`.** `open` stores the write uninspected.
 5. **A refusal is `inspection_rejected`, HTTP 422, not retryable. A failure reuses `unavailable`, HTTP 503, retryable.**
 6. **A bridged Slack message is inspected; a refusal is a drop.** The bridge counts it dropped, as for a trust refusal.
-7. **The request carries the record, the sender and its kind, the session, the channel name and kind, and the source.** It carries no ACL, administrator flag or scope.
+7. **The request carries the record, the sender and its kind, the session, the channel name and kind, and the source.** It carries no ACL, administrator flag or scope. Addendum (ADR 0019 spec 2, built 2026-11-30): on a server, `sender_kind` is the kind the server stores with the message (`human` for a bearer that carries the human claim or a checked Slack post, otherwise `agent`), not the identity row's kind; the signed origin is not sent.
 8. **Content writes only:** `send`, `edit_memory`, `task_create` and `task_update`. Reads and administration are not inspected.
 9. **No exemptions:** no identity or channel is exempt. Operations are scoped by decision 8.
 10. **Operator attention is a warn log line**: a verdict that sets `notify` writes `write inspection asks for operator attention`; a failure also logs at warn.
