@@ -38,7 +38,7 @@ type NewMessage struct {
 	Tags                   []string
 	// Seal, when set, is called once, after the seq is allocated and before the
 	// row is inserted. The row is stored with what it returns. An error from it
-	// is returned unchanged and nothing is stored. An empty blob or a leaf id
+	// is returned unchanged and the caller must abort the transaction. An empty blob or a leaf id
 	// below 1 is ErrInvalid.
 	Seal func(seq int64) (signed string, leafID int64, err error)
 }
@@ -89,7 +89,8 @@ type SearchFilter struct {
 }
 
 type Messages interface {
-	// AppendMessage: Append only; NextSeq, insert, tags, dialect NotifyAppend.
+	// AppendMessage: Append only; NextSeq, the Seal step when set, insert, tags,
+	// dialect NotifyAppend.
 	AppendMessage(ctx context.Context, m NewMessage) (int64, error)
 	Message(ctx context.Context, seq int64) (Message, error) // tombstoned rows too; ErrNotFound
 	// CountSignedByLeaf counts the rows whose leaf_id is leafID, tombstoned rows included.

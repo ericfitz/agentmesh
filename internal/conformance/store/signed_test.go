@@ -270,3 +270,29 @@ func TestTrustCertificatesByID(t *testing.T) {
 		})
 	})
 }
+
+// A seal that fails aborts the transaction, so the seq it saw is handed out
+// again: the next append gets the same one.
+func TestAppendAfterFailedSealReusesSeq(t *testing.T) {
+	dbtest.ForEachEngine(t, func(t *testing.T, e dbtest.Engine) {
+		s, _, _ := openStore(t, e, sqlstore.Options{})
+		ch := mustChannel(t, s, "a", ab2store.KindOrdinary, "", nil)
+		var failed int64
+		err := s.Append(context.Background(), func(ctx context.Context, tx ab2store.Tx) error {
+			_, err := tx.AppendMessage(ctx, ab2store.NewMessage{ChannelID: ch.ID, Sender: "pat", Content: "x", CreatedAt: fixedNow,
+				Seal: func(seq int64) (string, int64, error) { failed = seq; return "", 0, errSeal }})
+			return err
+		})
+		if !errors.Is(err, errSeal) || failed == 0 {
+			t.Fatalf("err = %v, failed seq %d", err, failed)
+		}
+		var got int64
+		err = s.Append(context.Background(), func(ctx context.Context, tx ab2store.Tx) (err error) {
+			got, err = tx.AppendMessage(ctx, ab2store.NewMessage{ChannelID: ch.ID, Sender: "pat", Content: "y", CreatedAt: fixedNow})
+			return err
+		})
+		if err != nil || got != failed {
+			t.Fatalf("append after a failed seal = %d, %v, want seq %d", got, err, failed)
+		}
+	})
+}
