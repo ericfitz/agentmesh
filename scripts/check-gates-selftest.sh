@@ -664,10 +664,10 @@ block_slackbridge_catchup_before_drain() {
 # group's internal/core/channels and internal/store/sqlite rows), the log form's refusal of a
 # missing or empty log, its counts on a synthetic log (and a deleted or failed
 # line), and the word check.
-M6_SEQUENCE_STEPS=(0-server 1-register 2-token 3-open-session 4-watch 5-send-from-another-identity 6-wake 7-receive 8-ack 9-stale-bearer-refreshes 10-mcp-over-stdio 11-stop-hook 12-watch-ends-only-by-signal)
+M6_SEQUENCE_STEPS=(0-server 1-register 2-token 3-open-session 4-watch 5-send-from-another-identity 6-wake 7-receive 8-ack 9-stale-bearer-refreshes 10-mcp-over-stdio 11-stop-hook 12-watch-ends-only-by-signal 13-human-message-verified 14-tampered-human-row-dropped 15-rewound-human-message-silent)
 M6_CELLS=(wait-0-woke wait-1-timeout wait-2-error wait-3-replaced wait-3-signal wait-4-harness-gone watch-2-error watch-3-replaced watch-3-signal watch-4-harness-gone watch-never-0-or-1)
 
-# m6_log FILE: a synthetic e2e log with thirteen sequence and eleven cell leaf lines.
+# m6_log FILE: a synthetic e2e log with sixteen sequence and eleven cell leaf lines.
 m6_log() {
 	local f="$1" n
 	: >"$f"
@@ -725,7 +725,7 @@ block_m6_exit_script_fires() {
 	if [ "$rc" -ne 2 ]; then problem "$label" "empty log: exit $rc, expected 2"; fi
 	m6_log "$tmp/m6.log"
 	m6_expect "$label" "good log" 0 'words_ok=1' 'words_hit'
-	grep -qF 'sequence=13' "$tmp/b23.log" || problem "$label" "good log: no sequence=13"
+	grep -qF 'sequence=16' "$tmp/b23.log" || problem "$label" "good log: no sequence=16"
 	grep -qF 'exitcodes=11' "$tmp/b23.log" || problem "$label" "good log: no exitcodes=11"
 	grep -qF 'fail=0' "$tmp/b23.log" || problem "$label" "good log: no fail=0"
 	grep -vF 'TestExitCodeTable/wait-3-replaced' "$tmp/m6.log" >"$tmp/m6x.log" && cp "$tmp/m6x.log" "$tmp/m6.log"
@@ -735,7 +735,7 @@ block_m6_exit_script_fires() {
 	m6_expect "$label" "failed cell line" 1 'fail=1'
 	m6_log "$tmp/m6.log"
 	sed 's/TestSection24Sequence\/7-receive /TestSection24Sequence\/6-wake /' "$tmp/m6.log" >"$tmp/m6x.log" && cp "$tmp/m6x.log" "$tmp/m6.log"
-	m6_expect "$label" "a repeated step line in place of a missing one" 1 'sequence=12'
+	m6_expect "$label" "a repeated step line in place of a missing one" 1 'sequence=15'
 	m6_log "$tmp/m6.log"
 	sed 's/^ok  .*internal\/e2e.*$/FAIL\tgithub.com\/ericfitz\/agentmesh\/internal\/e2e\t25.000s/' "$tmp/m6.log" >"$tmp/m6x.log" && cp "$tmp/m6x.log" "$tmp/m6.log"
 	m6_expect "$label" "a package FAIL with every leaf passing (TestMain teardown)" 1 'pkg_ok=0'

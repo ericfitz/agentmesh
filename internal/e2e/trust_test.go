@@ -4,8 +4,9 @@ package e2e_test
 
 // The certificate hierarchy end to end (ADR 0019 section 7), through the built
 // binary and servers of their own: first contact and a changed root, and a
-// forced renewal followed by a list in one home. They are not part of the
-// section 2.4 sequence, so its pinned counts do not move.
+// forced renewal followed by a list in one home, and a one-shot history after a
+// revocation. They are not part of the section 2.4 sequence, so its pinned
+// counts do not move.
 
 import (
 	"encoding/json"
@@ -186,5 +187,65 @@ func TestRotateThenList(t *testing.T) {
 		if k.Thumbprint == rot.Current.Thumbprint {
 			t.Fatalf("the current leaf is listed twice: %s", fmt.Sprint(list.Keys))
 		}
+	}
+}
+
+// TestOneShotHistoryAfterRevocation: a one-shot command has no long-lived
+// process to hold trust, so history calls discover first when a message needs
+// newer trust (ADR 0019 spec 2 section 4.15). After a human message and a
+// forced renewal that the second configuration directory has not seen, history
+// from that directory prints the message under dropped with revoked and none of
+// its content.
+func TestOneShotHistoryAfterRevocation(t *testing.T) {
+	h := newHumanFx()
+	t.Cleanup(h.close)
+	s := startTrustServer(t, freePort(t), "-set", h.issuers)
+	h.url = func() string { return s.url }
+	if err := h.seed(s.home, s.sqlite); err != nil {
+		t.Fatal(err)
+	}
+	homes := [2]string{filepath.Join(t.TempDir(), "home-1"), filepath.Join(t.TempDir(), "home-2")}
+	for i, home := range homes {
+		id := fmt.Sprintf("reader-%d", i+1)
+		mustRun(t, home, "register", "-profile", "lab", "-identity", id, "-server", s.url)
+		mustRun(t, s.home, "server", "admin", "-sqlite", s.sqlite, "admins", "add", "-identity", id)
+	}
+	bearer := h.humanBearer(t, h.humanAdmin)
+	if status, body := authedCall(t, s.url, bearer, http.MethodPost, "/v1/channels", `{"name":"human-room"}`); status != http.StatusCreated {
+		t.Fatalf("create channel: %d %v", status, body)
+	}
+	const secret = "a human message the second directory must not show"
+	seq := humanSend(t, h, "human-room", secret)
+
+	// The first directory reads it while the leaf is current: delivered.
+	r := mustRun(t, homes[0], "history", "-profile", "lab", "-identity", "reader-1", "human-room")
+	var got struct {
+		Messages []struct {
+			Seq        int64  `json:"seq"`
+			SenderKind string `json:"sender_kind"`
+		} `json:"messages"`
+		Dropped []struct {
+			Seq    int64  `json:"seq"`
+			Reason string `json:"reason"`
+		} `json:"dropped"`
+	}
+	decode(t, r.stdout, &got)
+	if len(got.Messages) != 1 || got.Messages[0].Seq != seq || got.Messages[0].SenderKind != "human" || len(got.Dropped) != 0 {
+		t.Fatalf("history before the renewal: %s", r.stdout)
+	}
+
+	// A forced renewal the second directory has not seen.
+	if status, body := authedCall(t, s.url, h.humanBearer(t, h.humanAdmin), http.MethodPost, "/v1/admin/signing-keys/rotate", ""); status != http.StatusOK {
+		t.Fatalf("rotate: %d %v", status, body)
+	}
+
+	r = mustRun(t, homes[1], "history", "-profile", "lab", "-identity", "reader-2", "human-room")
+	got.Messages, got.Dropped = nil, nil
+	decode(t, r.stdout, &got)
+	if len(got.Messages) != 0 || len(got.Dropped) != 1 || got.Dropped[0].Seq != seq || got.Dropped[0].Reason != "revoked" {
+		t.Fatalf("history after the renewal: %s, want no messages and seq %d dropped as revoked", r.stdout, seq)
+	}
+	if strings.Contains(r.stdout, secret) {
+		t.Fatalf("the dropped message's content is in the output: %s", r.stdout)
 	}
 }

@@ -628,6 +628,9 @@ func TestSection24Sequence(t *testing.T) {
 		mcpSess  string
 		mcpBatch string
 		mcpName  string
+
+		humanSeq1 int64  // the human message of step 13
+		stepBatch string // the batch step 13 and 14 hand on
 	)
 	steps := []struct {
 		name string
@@ -892,6 +895,83 @@ func TestSection24Sequence(t *testing.T) {
 			}
 			if watcher.out.String() != before {
 				t.Fatalf("watch printed after the signal: %q, was %q", watcher.out.String(), before)
+			}
+		}},
+		{"13-human-message-verified", func(t *testing.T) {
+			if mcp2 == nil {
+				t.Fatal("no mcp process from step 10")
+			}
+			humanSeq1 = humanSend(t, fx.humanFx, "general", "human one, signed by the server")
+			var rc humanReceipt
+			mcp2.call(t, "receive", map[string]any{"session": mcpSess}, &rc)
+			if len(rc.Messages) != 1 || len(rc.Dropped) != 0 {
+				t.Fatalf("receive after a human message: %+v", rc)
+			}
+			m := rc.Messages[0]
+			if m.Seq != humanSeq1 || m.SenderKind != "human" || m.Origin.Email != fx.humanAdmin || m.InContext == nil || !*m.InContext {
+				t.Fatalf("human message as the agent sees it: %+v, want seq %d, human, email %s, in_context true", m, humanSeq1, fx.humanAdmin)
+			}
+			stepBatch = rc.Batch
+		}},
+		{"14-tampered-human-row-dropped", func(t *testing.T) {
+			secret := "human two, content that must not appear"
+			humanSeq2 := humanSend(t, fx.humanFx, "general", secret)
+			tamperSigned(t, fx.sqlite, humanSeq2)
+			var rc humanReceipt
+			mcp2.call(t, "receive", map[string]any{"session": mcpSess, "ack": stepBatch}, &rc)
+			if len(rc.Messages) != 0 || len(rc.Dropped) != 1 || rc.Dropped[0].Seq != humanSeq2 || rc.Dropped[0].Reason != "bad_signature" || rc.Batch == "" {
+				t.Fatalf("receive after a tampered row: %+v, want one dropped entry for seq %d with bad_signature and a batch", rc, humanSeq2)
+			}
+			if strings.Contains(rc.raw, secret) || strings.Contains(rc.raw, "signed") {
+				t.Fatalf("the dropped message leaked into the result: %s", rc.raw)
+			}
+			stepBatch = rc.Batch
+		}},
+		{"15-rewound-human-message-silent", func(t *testing.T) {
+			var drained humanReceipt
+			mcp2.call(t, "receive", map[string]any{"session": mcpSess, "ack": stepBatch}, &drained)
+			if len(drained.Messages) != 0 || drained.AckIgnored {
+				t.Fatalf("acknowledging the tampered batch: %+v", drained)
+			}
+			mcp2.call(t, "unsubscribe", map[string]any{"session": mcpSess, "channel": "general"}, new(json.RawMessage))
+			// A receive with no subscription deletes the session's cursor on the
+			// channel; the new subscription then starts the session at its own mark.
+			mcp2.call(t, "receive", map[string]any{"session": mcpSess}, new(json.RawMessage))
+			mcp2.call(t, "subscribe", map[string]any{"session": mcpSess, "channel": "general", "from": "oldest"}, new(json.RawMessage))
+			var rc humanReceipt
+			mcp2.call(t, "receive", map[string]any{"session": mcpSess}, &rc)
+			agents := 0
+			for _, m := range rc.Messages {
+				if m.SenderKind == "human" || m.Seq == humanSeq1 {
+					t.Fatalf("the rewound receive shows the human message again: %s", rc.raw)
+				}
+				if m.Subject == "e2e-2" || m.Subject == "e2e-3" {
+					agents++
+				}
+			}
+			if agents != 2 {
+				t.Fatalf("the rewound receive shows %d of the agent messages e2e-2 and e2e-3: %s", agents, rc.raw)
+			}
+			for _, d := range rc.Dropped {
+				if d.Seq == humanSeq1 {
+					t.Fatalf("an entry for the delivered human message: %s", rc.raw)
+				}
+			}
+			// Acknowledge everything the rewind brought back, so the identity's mark
+			// is where the later tests expect it (they open sessions at it).
+			for ack, n := rc.Batch, 0; ack != ""; n++ {
+				if n > 20 {
+					t.Fatal("still receiving after 20 batches")
+				}
+				var more humanReceipt
+				mcp2.call(t, "receive", map[string]any{"session": mcpSess, "ack": ack}, &more)
+				ack = more.Batch
+			}
+			// The in-process rotation workflow (api/arazzo.yaml) wants a leaf that
+			// has signed no human message, so the administrator renews the leaf now.
+			status, body := authedCall(t, fx.url(), fx.humanBearer(t, fx.humanAdmin), http.MethodPost, "/v1/admin/signing-keys/rotate", "")
+			if status != http.StatusOK {
+				t.Fatalf("rotate after the human steps: %d %v", status, body)
 			}
 		}},
 	}

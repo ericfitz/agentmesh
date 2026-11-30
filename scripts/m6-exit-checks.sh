@@ -10,7 +10,7 @@
 #   pkg_ok=<0|1>   1 when the package's `ok` line is present and no `FAIL` line is
 #                  (TestMain's teardown checks, such as the server's exit 0 after
 #                  SIGTERM, fail the package without a `--- FAIL` line)
-# and exits 1 unless fail=0, sequence=13, exitcodes=11 and pkg_ok=1. Each step
+# and exits 1 unless fail=0, sequence=16, exitcodes=11 and pkg_ok=1. Each step
 # and cell is counted once, by name, so a repeated line cannot stand in for a
 # missing one. Then the word check:
 # the agent-facing texts (the skill, the MCP tool inputs and server, the hooks)
@@ -47,11 +47,11 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 MOD=github.com/ericfitz/agentmesh
-WANT_SEQUENCE=13
+WANT_SEQUENCE=16
 WANT_EXITCODES=11
 # The names of internal/e2e's TestSection24Sequence steps and TestExitCodeTable
 # cells (scripts/check-gates-selftest.sh keeps the same lists).
-STEPS=(0-server 1-register 2-token 3-open-session 4-watch 5-send-from-another-identity 6-wake 7-receive 8-ack 9-stale-bearer-refreshes 10-mcp-over-stdio 11-stop-hook 12-watch-ends-only-by-signal)
+STEPS=(0-server 1-register 2-token 3-open-session 4-watch 5-send-from-another-identity 6-wake 7-receive 8-ack 9-stale-bearer-refreshes 10-mcp-over-stdio 11-stop-hook 12-watch-ends-only-by-signal 13-human-message-verified 14-tampered-human-row-dropped 15-rewound-human-message-silent)
 CELLS=(wait-0-woke wait-1-timeout wait-2-error wait-3-replaced wait-3-signal wait-4-harness-gone watch-2-error watch-3-replaced watch-3-signal watch-4-harness-gone watch-never-0-or-1)
 
 violations=0
