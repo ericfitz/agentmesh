@@ -190,7 +190,92 @@ case_bad_commit() {
   finish_case
 }
 
-for c in docker_down pg_never_ready test_fails container_cannot_run timeout live_lock stale_lock bad_lock happy second_run_reruns bad_commit; do
+case_reused_pid_lock() {
+  # A live PID that started after the lock's start time is a reused PID: the lock is stale (issue #49 minor 1).
+  setup_case reused-pid-lock
+  echo "$$ 1700000000" >"$STATE/verify-linux-$SHA.lock"
+  run_script
+  expect_rc 0
+  expect_msg "stale lock of PID $$"
+  expect_pass
+  [ ! -e "$STATE/verify-linux-$SHA.lock" ] || fail "lock remains"
+  finish_case
+}
+case_other_user_lock() {
+  # PID 1 belongs to another user: kill -0 fails with EPERM, yet the process is live (issue #50 minor 4).
+  setup_case other-user-lock
+  plant_files
+  echo "1 $(date +%s)" >"$STATE/verify-linux-$SHA.lock"
+  run_script
+  expect_rc 2
+  expect_msg "PID 1;"
+  expect_no_call '^network create'
+  expect_planted
+  finish_case
+}
+case_mutex_timeout() {
+  setup_case mutex-timeout
+  plant_files
+  mkdir "$STATE/verify-linux-$SHA.lock.d"
+  run_script AGENTMESH_DEV_MUTEX_TRIES=2
+  expect_rc 2
+  expect_msg "cannot take $STATE/verify-linux-$SHA.lock.d"
+  expect_no_call '^network create'
+  [ -d "$STATE/verify-linux-$SHA.lock.d" ] || fail "the other run's mutex was removed"
+  expect_planted
+  finish_case
+}
+case_non_test_failure() {
+  # make exits 2 with no failing test (a download or compile error): the summary says so and shows the log tail (issue #50 minor 1).
+  setup_case non-test-failure
+  run_script VL_TEST_RC=2 'VL_TEST_LOG=go: downloading example.com/x v1.0.0
+dial tcp: lookup proxy.golang.org: no such host'
+  expect_rc 1
+  expect_out "no failed test or package found"
+  expect_out "dial tcp: lookup proxy.golang.org"
+  expect_cleanup
+  expect_no_pass
+  finish_case
+}
+case_sigterm() {
+  # SIGTERM to the script alone must not wait for the test container (issue #50 minor 2).
+  setup_case sigterm
+  env AGENTMESH_DEV_STATE="$STATE" AGENTMESH_DOCKER="$FAKE" VL_CALLS="$CALLS" VL_TEST_SLEEP=30 \
+    AGENTMESH_VERIFY_LINUX_PG_TRIES=3 AGENTMESH_VERIFY_LINUX_POLL_SECONDS=0 \
+    bash "$SCRIPT" HEAD >"$OUT" 2>"$ERR" &
+  local pid=$! n=0
+  until grep -q 'make test' "$CALLS" 2>/dev/null; do
+    n=$((n + 1))
+    if [ "$n" -gt 150 ]; then fail "the test container never started"; break; fi
+    sleep 0.1
+  done
+  kill -TERM "$pid" 2>/dev/null || true
+  n=0
+  while kill -0 "$pid" 2>/dev/null; do
+    n=$((n + 1))
+    if [ "$n" -gt 100 ]; then fail "the script was still running 10 s after SIGTERM"; kill -KILL "$pid" 2>/dev/null || true; break; fi
+    sleep 0.1
+  done
+  RC=0
+  wait "$pid" || RC=$?
+  expect_rc 143
+  expect_cleanup
+  expect_no_pass
+  [ ! -e "$STATE/verify-linux-$SHA.lock" ] || fail "lock remains"
+  finish_case
+}
+case_dash_commit() {
+  setup_case dash-commit
+  RC=0
+  env AGENTMESH_DEV_STATE="$STATE" AGENTMESH_DOCKER="$FAKE" VL_CALLS="$CALLS" \
+    bash "$SCRIPT" --exec-path=/x >"$OUT" 2>"$ERR" || RC=$?
+  expect_rc 2
+  expect_msg "must not start with '-'"
+  expect_no_call '.'
+  finish_case
+}
+
+for c in docker_down pg_never_ready test_fails container_cannot_run timeout live_lock stale_lock bad_lock happy second_run_reruns bad_commit reused_pid_lock other_user_lock mutex_timeout non_test_failure sigterm dash_commit; do
   "case_$c"
 done
 

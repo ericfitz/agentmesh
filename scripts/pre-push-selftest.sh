@@ -556,6 +556,38 @@ expect_no_calls
 [ -d "$STATE/gates-selftest.lock.d" ] || fail "the lock directory was removed"
 finish
 
+# SIGINT and SIGTERM inside the stale-lock guard window must not leak <lock>.clearing (#60 item 6).
+# The seam AGENTMESH_PREPUSH_CLEARING_HOLD makes the run stop inside the window and wait for a file.
+for sig in INT TERM; do
+  setup_hook "run-lock-stale-signal-$sig"
+  (exit 0) &
+  dead=$!
+  wait "$dead" || true
+  mkdir -p "$STATE/gates-selftest.lock.d"
+  echo "$dead" >"$STATE/gates-selftest.lock.d/pid"
+  hold=$TMP/hold-$sig
+  RC=0
+  # perl restores SIGINT, which a background job of a non-interactive shell ignores
+  # shellcheck disable=SC2016  # perl code, not shell
+  (cd "$HREPO" && env AGENTMESH_DEV_STATE="$STATE" AGENTMESH_PREPUSH_RUNNERS="$RUNNERS" PP_CALLS="$CALLS" \
+    AGENTMESH_PREPUSH_CLEARING_HOLD="$hold" \
+    perl -e '$SIG{INT} = "DEFAULT"; exec @ARGV' bash "$SCRIPT" --run "$TIPG" "$TIPB") >"$OUT" 2>&1 &
+  runpid=$!
+  n=0
+  until [ -e "$hold.held" ]; do
+    n=$((n + 1))
+    if [ "$n" -gt 150 ]; then fail "the run never reached the stale-lock guard"; break; fi
+    sleep 0.1
+  done
+  [ -d "$STATE/gates-selftest.lock.d.clearing" ] || fail "the guard is not held inside the window"
+  kill -"$sig" "$runpid" 2>/dev/null || true
+  wait "$runpid" || RC=$?
+  [ "$RC" != 0 ] || fail "exit 0 after SIG$sig"
+  [ ! -e "$STATE/gates-selftest.lock.d.clearing" ] || fail "SIG$sig leaked the .clearing guard"
+  expect_no_calls
+  finish
+done
+
 setup_hook run-lock-no-pid
 mkdir -p "$STATE/gates-selftest.lock.d"
 run_run -- "$TIPG" "$TIPB"

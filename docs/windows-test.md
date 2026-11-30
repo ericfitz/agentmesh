@@ -66,25 +66,29 @@ or logs them.
 
 `Baseline` is the snapshot every run reverts to. Take it with the VM powered off,
 after the guest holds a warm Go module cache and build cache. A run whose results
-carry `GOMODCACHE-MISS` (the first module `go.sum` names is not in the guest's
+carry `GOMODCACHE-MISS` (a module `go.sum` names is not in the guest's
 module cache) still passes, only slower, and its summary says
 `Baseline stale: refresh it (docs/windows-test.md)`.
 
-Refresh `Baseline`:
+Refresh `Baseline`. `vmrun` is not on `PATH`; every `vmrun` call below uses these
+variables (set them in the shell you work in):
 
-1. Start the VM and log in as `test` (`"$VMRUN" -T fusion -vp ... start <vmx>`, with `VMRUN` as in step 4; with
+```
+VMRUN="/Applications/VMware Fusion.app/Contents/Library/vmrun"
+VMX="$HOME/Virtual Machines.localized/Windows 11 Test VM.vmwarevm/Windows 11 Test VM.vmx"
+VMPW=$(security find-generic-password -s agentmesh-windows-test -a vm-encryption -w)
+```
+
+1. Start the VM and log in as `test` (`"$VMRUN" -T fusion -vp "$VMPW" start "$VMX"`; with
    the Fusion window if you prefer).
 2. In the guest, as `test`, from a current checkout: `go mod download`, then warm
    the build cache: `go vet ./...`, the same with
    `-tags awskms,gcpkms,azurekms,hashivault`, and `go test -run XXX ./...`, each
    for `GOARCH` arm64 and amd64.
-3. Power the VM off (`"$VMRUN" stop <vmx> soft`, plus `-vp`).
+3. Power the VM off (`"$VMRUN" -T fusion -vp "$VMPW" stop "$VMX" soft`).
 4. On the Mac:
 
    ```
-   VMRUN="/Applications/VMware Fusion.app/Contents/Library/vmrun"
-   VMX="$HOME/Virtual Machines.localized/Windows 11 Test VM.vmwarevm/Windows 11 Test VM.vmx"
-   VMPW=$(security find-generic-password -s agentmesh-windows-test -a vm-encryption -w)
    "$VMRUN" -T fusion -vp "$VMPW" deleteSnapshot "$VMX" Baseline
    "$VMRUN" -T fusion -vp "$VMPW" snapshot "$VMX" Baseline
    ```
@@ -107,8 +111,12 @@ State lives in `$AGENTMESH_DEV_STATE`, else
 
 Rules: a second run while the lock's PID is alive is refused (exit 2, naming the
 PID). The VM running with no lock is refused too (exit 2; stop it with
-`vmrun stop "<vmx>" hard`, adding `-vp` for this encrypted VM). A lock whose PID is dead is stale: the next run powers the VM off if it is
-running, clears the lock and proceeds. SIGINT and SIGTERM power the VM off and
+`"$VMRUN" -T fusion -vp "$VMPW" stop "<vmx>" hard`, with the variables of the
+snapshot section). A lock whose PID is dead, or whose PID a younger process reused
+(the process started after the lock's `start_epoch`), is stale: the next run clears
+the lock, powers the VM off if it is running (logged in `vmrun.log`) and proceeds.
+The lock logic is shared with `verify-linux.sh` in `scripts/lib/devstate.sh`; a PID
+of another user counts as live. SIGINT and SIGTERM power the VM off and
 remove the lock; SIGKILL leaves both, which the next run repairs as above. The
 lock is written under a short mutex directory `windows-test.lock.d`; a run killed
 with SIGKILL inside that few-millisecond window leaves it and the next run says

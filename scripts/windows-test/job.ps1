@@ -3,8 +3,8 @@
 # vmrun as: powershell.exe -NoProfile -ExecutionPolicy Bypass -Command
 #   "& 'C:\amt\job.ps1' *> 'C:\amt\job.out'"
 # Writes, under -Out: results.txt (ASCII; `STEP <name> PASS|FAIL` lines, `FAILED
-# <test>` lines, and `GOMODCACHE-MISS` when the baseline's module cache lacks the
-# first module go.sum names) and one <step>.log per step; then zips the logs to
+# <test>` lines, and `GOMODCACHE-MISS` when the baseline's module cache lacks a
+# module go.sum names) and one <step>.log per step; then zips the logs to
 # C:\amt\logs.zip. Every step runs even after a failure. Windows PowerShell 5.1
 # compatible.
 param(
@@ -39,14 +39,19 @@ if (-not (Test-Path -LiteralPath (Join-Path $Src '.git'))) {
     if ($LASTEXITCODE -ne 0) { Write-Output 'git setup failed'; }
 }
 
-# Staleness probe: the first module go.sum names must be in the module cache.
-$firstLine = Get-Content -LiteralPath (Join-Path $Src 'go.sum') -TotalCount 1
-if ($firstLine) {
-    $parts = $firstLine -split ' '
+# Staleness probe: every module go.sum names (a line whose version is not a /go.mod hash)
+# must have a download directory in the module cache; one missing means the baseline
+# predates a dependency change.
+$gomodcache = go env GOMODCACHE
+$missing = $false
+foreach ($line in (Get-Content -LiteralPath (Join-Path $Src 'go.sum'))) {
+    $parts = $line -split ' '
+    if ($parts.Count -lt 2 -or $parts[1].EndsWith('/go.mod')) { continue }
     $escaped = [regex]::Replace($parts[0], '[A-Z]', { param($m) '!' + $m.Value.ToLower() })
-    $cache = Join-Path (go env GOMODCACHE) ('cache\download\' + ($escaped -replace '/', '\') + '\@v')
-    if (-not (Test-Path -LiteralPath $cache)) { Add-Result 'GOMODCACHE-MISS' }
+    $cache = Join-Path $gomodcache ('cache\download\' + ($escaped -replace '/', '\') + '\@v')
+    if (-not (Test-Path -LiteralPath $cache)) { $missing = $true; break }
 }
+if ($missing) { Add-Result 'GOMODCACHE-MISS' }
 
 # Invoke-Step runs a script block, sends its output to <name>.log and records PASS
 # when $LASTEXITCODE is 0 afterwards (a block ends with a native command or sets

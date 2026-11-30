@@ -69,7 +69,7 @@
 # and does not stop the checks after it, whose passes are recorded as usual; a killed --run leaves
 # the lock directory with a dead PID, which the next run clears under a second mkdir guard
 # (<lock>.clearing) that rereads the PID, so two runs that both found the dead PID cannot remove
-# each other's fresh lock; a killed clearer leaves .clearing, which the message names; a
+# each other's fresh lock; a clearer killed with SIGKILL leaves .clearing, which the message names (SIGINT and SIGTERM remove it); a
 # gates-selftest killed by its bound leaves what its own header names, and the message names the
 # two commands.
 # The hook records no pass and runs no check; it only creates the state directory (devstate_passed)
@@ -83,6 +83,7 @@ ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
 CHECKS="windows-test verify-linux gates-selftest"
 GATES_TIMEOUT=5400
 GATES_LOCK=""
+GATES_CLEARING=""
 ZERO='^0+$'
 
 say() { printf '%s\n' "pre-push: $*"; }
@@ -220,6 +221,12 @@ release_gates_lock() {
   GATES_LOCK=""
 }
 
+# release_gates_clearing: remove the stale-lock guard this run holds (a signal or exit inside it).
+release_gates_clearing() {
+  [ -z "$GATES_CLEARING" ] || rmdir "$GATES_CLEARING" 2>/dev/null || true
+  GATES_CLEARING=""
+}
+
 take_gates_lock() { # return 1 with a message when the lock cannot be taken
   local dir pid pid2
   dir=$(devstate_dir)/gates-selftest.lock.d
@@ -229,7 +236,7 @@ take_gates_lock() { # return 1 with a message when the lock cannot be taken
       err "$dir holds no PID (a run is starting, or a killed run left it); remove the directory if no run is active"
       return 1
     fi
-    if kill -0 "$pid" 2>/dev/null; then
+    if devstate_pid_alive "$pid"; then
       err "gates-selftest is already running (PID $pid, lock $dir); if that PID is not a pre-push run, remove the directory"
       return 1
     fi
@@ -239,17 +246,27 @@ take_gates_lock() { # return 1 with a message when the lock cannot be taken
       err "another run is clearing $dir; wait, or remove $dir.clearing if no run is active"
       return 1
     fi
+    GATES_CLEARING=$dir.clearing
+    # test seam: touch <file>.held and wait for <file>.go, so a selftest can signal this window
+    if [ -n "${AGENTMESH_PREPUSH_CLEARING_HOLD:-}" ]; then
+      : >"$AGENTMESH_PREPUSH_CLEARING_HOLD.held"
+      local w=0
+      while [ ! -e "$AGENTMESH_PREPUSH_CLEARING_HOLD.go" ] && [ "$w" -lt 300 ]; do
+        w=$((w + 1))
+        sleep 0.1
+      done
+    fi
     pid2=$(tr -d '[:space:]' <"$dir/pid" 2>/dev/null || true)
     if [ "$pid2" = "$pid" ]; then
       say "clearing the stale gates-selftest lock of dead PID $pid"
       rm -rf "$dir"
     fi
     if ! mkdir "$dir" 2>/dev/null; then
-      rmdir "$dir.clearing" 2>/dev/null || true
+      release_gates_clearing
       err "gates-selftest is already running (another run took the lock, $dir); wait for it"
       return 1
     fi
-    rmdir "$dir.clearing" 2>/dev/null || true
+    release_gates_clearing
   fi
   # run_check calls this under `if !`, where errexit is off: fail explicitly
   if ! echo "$$" >"$dir/pid"; then
@@ -298,7 +315,10 @@ main_run() { # main_run [TIP [BASE]]
   else
     base=$(default_base "$tip") || die 1 "there is no merge-base of $tip with origin/main; name the base: make pre-push-checks TIP=$tip BASE=<sha>"
   fi
-  trap release_gates_lock EXIT
+  # a signal exits through the EXIT trap, so neither the lock nor the stale-lock guard leaks (#60 item 6)
+  trap 'release_gates_lock; release_gates_clearing' EXIT
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
   local sel
   sel=$(select_checks "$base" "$tip")
   if [ -z "$sel" ]; then

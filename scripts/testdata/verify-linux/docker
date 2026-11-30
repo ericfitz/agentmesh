@@ -15,7 +15,12 @@ case "${1:-}" in
     case " $* " in
       *" -d "*) echo fakecontainerid ;;
       *)
-        [ -z "${VL_TEST_SLEEP:-}" ] || sleep "$VL_TEST_SLEEP"
+        if [ -n "${VL_TEST_SLEEP:-}" ]; then
+          sleep "$VL_TEST_SLEEP" &
+          sp=$!
+          trap 'kill "$sp" 2>/dev/null; exit 143' TERM
+          wait "$sp"
+        fi
         printf '%s\n' "${VL_TEST_LOG:-ok}"
         exit "${VL_TEST_RC:-0}"
         ;;

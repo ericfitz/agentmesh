@@ -212,6 +212,61 @@ case_stale_lock() {
   [ "$(vmrun_seq | cut -d' ' -f1-3)" = "list stop revertToSnapshot" ] || fail "stale VM not stopped before the revert: $(vmrun_seq)"
   expect_no_lock
   expect_pass
+  # the leftover VM's stop is in the run's vmrun.log (issue #49 minor 5)
+  grep -q ' stop ' "$STATE/logs/windows-test/$SHA/vmrun.log" || fail "the leftover VM's stop is not in vmrun.log"
+  finish_case
+}
+
+# A live PID that started after the lock's start time is a reused PID: the lock is stale (issue #49 minor 1).
+case_reused_pid_lock() {
+  setup_case reused-pid-lock stale-lock
+  echo "$$ 1700000000" >"$STATE/windows-test.lock"
+  run_script
+  expect_rc 0
+  expect_msg "stale lock of PID $$"
+  [ "$(vmrun_seq | cut -d' ' -f1-3)" = "list stop revertToSnapshot" ] || fail "stale VM not stopped before the revert: $(vmrun_seq)"
+  expect_no_lock
+  expect_pass
+  finish_case
+}
+
+# PID 1 belongs to another user: kill -0 fails with EPERM, yet the process is live.
+case_other_user_lock() {
+  setup_case other-user-lock live-lock
+  plant_files
+  echo "1 $(date +%s)" >"$STATE/windows-test.lock"
+  run_script
+  expect_rc 2
+  expect_msg "PID 1 "
+  expect_not_called revertToSnapshot
+  [ -f "$STATE/windows-test.lock" ] || fail "the live run's lock was removed"
+  expect_planted
+  finish_case
+}
+
+# The mutex wait times out (issue #49 minor 6): refused, the other run's mutex and files untouched.
+case_mutex_timeout() {
+  setup_case mutex-timeout live-lock
+  plant_files
+  mkdir "$STATE/windows-test.lock.d"
+  run_script AGENTMESH_DEV_MUTEX_TRIES=2
+  expect_rc 2
+  expect_msg "cannot take $STATE/windows-test.lock.d"
+  expect_not_called revertToSnapshot
+  [ -d "$STATE/windows-test.lock.d" ] || fail "the other run's mutex was removed"
+  expect_planted
+  finish_case
+}
+
+case_dash_commit() {
+  setup_case dash-commit live-lock
+  RC=0
+  env AGENTMESH_DEV_STATE="$STATE" AGENTMESH_VMRUN="$DATA/vmrun" AGENTMESH_SECURITY="$DATA/security" \
+    AGENTMESH_WINDOWS_TEST_VMX="$VMX" WT_CASE_DIR="$DATA/$FIXTURE" WT_BASE_DIR="$DATA/happy" WT_CALLS="$CALLS" WT_VMX="$VMX" \
+    bash "$SCRIPT" --exec-path=/x >"$OUT" 2>"$ERR" || RC=$?
+  expect_rc 2
+  expect_msg "must not start with '-'"
+  [ ! -s "$CALLS" ] || fail "a tool was called: $(head -c 200 "$CALLS")"
   finish_case
 }
 
@@ -369,7 +424,7 @@ case_revert_fails() {
   finish_case
 }
 
-for c in happy test_fails stale_pass_cleared tools_timeout already_running already_running_other_spelling stale_lock live_lock bad_lock \
+for c in happy test_fails stale_pass_cleared tools_timeout already_running already_running_other_spelling stale_lock live_lock bad_lock reused_pid_lock other_user_lock mutex_timeout dash_commit \
   no_keychain source_vm copy_back_fails sigint run_timeout stale_baseline bad_vm_password \
   bad_guest_password revert_retry revert_fails; do
   "case_$c"

@@ -17,12 +17,14 @@
 # AGENTMESH_WINDOWS_TEST_VMX (the test VM's .vmx), AGENTMESH_DEV_STATE (state dir),
 # AGENTMESH_WINDOWS_TEST_TOOLS_TIMEOUT (600 s), AGENTMESH_WINDOWS_TEST_RUN_TIMEOUT
 # (2700 s), AGENTMESH_WINDOWS_TEST_CALL_TIMEOUT (120 s, any other vmrun call),
-# AGENTMESH_WINDOWS_TEST_POLL_SECONDS (5, the readiness probe interval).
+# AGENTMESH_WINDOWS_TEST_POLL_SECONDS (5, the readiness probe interval),
+# AGENTMESH_DEV_MUTEX_TRIES (50, mutex polls 0.1 s apart).
 #
 # State (Definition of Done D): a second run reverts to the snapshot, so it starts
 # clean. Two runs overlap only as far as the lock: the second is refused, naming the
 # first's PID. A killed run leaves the VM running and a stale lock; the next run sees
-# the dead PID, powers the VM off and clears the lock. The lock is written under a
+# the dead PID (or a PID reused by a younger process: scripts/lib/devstate.sh compares the
+# process start time with the lock's), powers the VM off and clears the lock. The lock is written under a
 # short mutex directory (windows-test.lock.d) made with mkdir; a run killed with
 # SIGKILL inside that window leaves it, and the error message names it.
 set -euo pipefail
@@ -84,9 +86,7 @@ cleanup() {
   if [ "$STARTED" = 1 ]; then
     vm_stop_hard || say "could not power off $VMX; the next run stops it"
   fi
-  if [ "$LOCKED" = 1 ] && [ -f "$LOCKFILE" ] && [ "$(cut -d' ' -f1 "$LOCKFILE" 2>/dev/null)" = "$$" ]; then
-    rm -f "$LOCKFILE"
-  fi
+  if [ "$LOCKED" = 1 ]; then devstate_lock_release "$LOCKFILE"; fi
   [ -z "$MUTEX" ] || rmdir "$MUTEX" 2>/dev/null || true
   rm -rf "$WORK"
   exit "$rc"
@@ -147,6 +147,7 @@ vm_stop_hard() {
 
 # ---- 1. resolve the commit and check preconditions ----
 COMMIT_ARG=${1:-HEAD}
+case "$COMMIT_ARG" in -*) die 2 "COMMIT must not start with '-': '$COMMIT_ARG'" ;; esac
 SHA=$(git -C "$ROOT" rev-parse --verify --quiet "$COMMIT_ARG^{commit}") || die 2 "'$COMMIT_ARG' is not a commit of $ROOT"
 
 norm() { # lowercase absolute path, symlinks resolved when the parent exists
@@ -181,14 +182,7 @@ LOCKFILE=$STATE/windows-test.lock
 MUTEX_PATH=$STATE/windows-test.lock.d
 
 # ---- 2. lock and the already-running check, serialized by the mutex ----
-n=0
-until mkdir "$MUTEX_PATH" 2>/dev/null; do
-  n=$((n + 1))
-  if [ "$n" -gt 50 ]; then
-    die 2 "cannot take $MUTEX_PATH (another run is starting, or a killed run left it: remove the directory if no run is active)"
-  fi
-  sleep 0.1
-done
+devstate_mutex_take "$MUTEX_PATH" || die 2 "$DEVSTATE_ERR"
 MUTEX=$MUTEX_PATH
 
 vm 60 "$WORK/list.out" none list || die 2 "vmrun list failed: $(head -c 300 "$WORK/list.out" | tr '\n' ' ')"
@@ -198,30 +192,22 @@ while IFS= read -r listed || [ -n "$listed" ]; do
 done <"$WORK/list.out"
 
 STALE=0
-if [ -e "$LOCKFILE" ]; then
-  read -r lock_pid lock_start extra <"$LOCKFILE" || true
-  case "${lock_pid:-}${lock_start:-}" in '' | *[!0-9]*) lock_bad=1 ;; *) lock_bad=0 ;; esac
-  if [ "$lock_bad" = 1 ] || [ -z "${lock_pid:-}" ] || [ -z "${lock_start:-}" ] || [ -n "${extra:-}" ]; then
-    die 2 "$LOCKFILE is not a lock this script wrote (want 'pid start_epoch'); remove it if no run is active"
-  fi
-  if kill -0 "$lock_pid" 2>/dev/null; then
-    die 2 "another windows-test run is active: PID $lock_pid (started $(date -r "$lock_start" '+%F %T' 2>/dev/null || echo "$lock_start")); wait for it"
-  fi
-  STALE=1
-fi
+lock_rc=0
+devstate_lock_inspect "$LOCKFILE" || lock_rc=$?
+case "$lock_rc" in
+  0) ;;
+  10) STALE=1 ;;
+  11) die 2 "another windows-test run is active: PID $DEVSTATE_LOCK_PID (started $(date -r "$DEVSTATE_LOCK_START" '+%F %T' 2>/dev/null || echo "$DEVSTATE_LOCK_START")); wait for it" ;;
+  *) die 2 "$DEVSTATE_ERR" ;;
+esac
 if [ "$RUNNING" = 1 ] && [ "$STALE" = 0 ]; then
   die 2 "the test VM is already running and no windows-test run owns it: $VMX. Stop it first (vmrun stop \"$VMX\" hard, with -vp for this encrypted VM)."
 fi
 if [ "$STALE" = 1 ]; then
-  say "clearing the stale lock of dead PID $lock_pid"
-  if [ "$RUNNING" = 1 ]; then
-    say "powering off the VM the dead run left running"
-    vm_step "stop of the leftover VM" "$CALL_TIMEOUT" host stop "$VMX" hard
-  fi
+  say "clearing the stale lock of PID $DEVSTATE_LOCK_PID (not running, or its PID was reused)"
   rm -f "$LOCKFILE"
 fi
-printf '%s %s\n' "$$" "$START_EPOCH" >"$LOCKFILE.tmp.$$"
-mv "$LOCKFILE.tmp.$$" "$LOCKFILE"
+devstate_lock_write "$LOCKFILE" "$START_EPOCH"
 LOCKED=1
 rmdir "$MUTEX_PATH"
 MUTEX=""
@@ -231,6 +217,13 @@ MUTEX=""
 LOGDIR=$(devstate_logdir "$CHECK" "$SHA")
 find "$LOGDIR" -mindepth 1 -delete
 rm -f "$STATE/passes/$CHECK/$SHA"
+
+# The VM a dead run left running is stopped here, with the lock held and the log open,
+# so the stop is in vmrun.log (issue #49 minor 5); a failure exits 3 and the trap drops the lock.
+if [ "$STALE" = 1 ] && [ "$RUNNING" = 1 ]; then
+  say "powering off the VM the dead run left running"
+  vm_step "stop of the leftover VM" "$CALL_TIMEOUT" host stop "$VMX" hard
+fi
 
 # ---- 3. archive, revert, start, wait for guest operations ----
 git -C "$ROOT" archive --format=zip -o "$LOGDIR/src.zip" "$SHA" || die 2 "git archive of $SHA failed"

@@ -15,12 +15,13 @@
 #
 # Seams: AGENTMESH_DOCKER (default docker), AGENTMESH_DEV_STATE (state dir),
 # AGENTMESH_VERIFY_LINUX_PG_TRIES (60 readiness polls), AGENTMESH_VERIFY_LINUX_POLL_SECONDS (1),
-# AGENTMESH_VERIFY_LINUX_RUN_TIMEOUT (3000 s for the test container).
+# AGENTMESH_VERIFY_LINUX_RUN_TIMEOUT (3000 s for the test container), AGENTMESH_DEV_MUTEX_TRIES (50).
 #
 # State (Definition of Done D): a second run clears the commit's logs and recorded
 # pass first and reruns (the record is for the hook, not for this script). Runs
 # overlap safely (same commit: the second is refused, exit 2, naming the first's PID; a dead
-# holder's lock is cleared): names carry the PID, and the Go module and build caches are the
+# holder's lock, or one whose PID a younger process reused, is cleared): names carry the PID,
+# and the Go module and build caches are the
 # named volumes agentmesh-verify-linux-gomod and -gocache (kept between runs; Go's
 # caches tolerate concurrent use). A killed run (SIGKILL) leaves its two containers
 # and network; they are named agentmesh-verify-linux-*-<pid> and are removed by hand.
@@ -43,7 +44,7 @@ NET=agentmesh-verify-linux-$$
 PG=agentmesh-verify-linux-pg-$$
 TESTC=agentmesh-verify-linux-test-$$
 START_EPOCH=$(date +%s)
-WORK="" NET_MADE=0 LOCKED=0 LOCKFILE="" MUTEX=""
+WORK="" NET_MADE=0 LOCKED=0 LOCKFILE="" MUTEX="" CHILD=""
 
 say() { printf '%s\n' "verify-linux: $*" >&2; }
 die() { # die CODE MESSAGE...
@@ -63,11 +64,16 @@ cleanup() {
   local rc=$?
   trap '' INT TERM
   trap - EXIT
+  if [ -n "$CHILD" ]; then
+    kill "$CHILD" 2>/dev/null || true
+    wait "$CHILD" 2>/dev/null || true
+    CHILD=""
+  fi
   if [ "$NET_MADE" = 1 ]; then
     "$DOCKER" rm -f "$TESTC" "$PG" >/dev/null 2>&1 || true
     "$DOCKER" network rm "$NET" >/dev/null 2>&1 || true
   fi
-  if [ "$LOCKED" = 1 ] && [ "$(cut -d' ' -f1 "$LOCKFILE" 2>/dev/null)" = "$$" ]; then rm -f "$LOCKFILE"; fi
+  if [ "$LOCKED" = 1 ]; then devstate_lock_release "$LOCKFILE"; fi
   [ -z "$MUTEX" ] || rmdir "$MUTEX" 2>/dev/null || true
   [ -z "$WORK" ] || rm -rf "$WORK"
   exit "$rc"
@@ -77,6 +83,7 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 
 COMMIT_ARG=${1:-HEAD}
+case "$COMMIT_ARG" in -*) die 2 "COMMIT must not start with '-': '$COMMIT_ARG'" ;; esac
 SHA=$(git -C "$ROOT" rev-parse --verify --quiet "$COMMIT_ARG^{commit}") || die 2 "'$COMMIT_ARG' is not a commit of $ROOT"
 for t in git tar perl; do command -v "$t" >/dev/null || die 2 "$t is not installed"; done
 command -v "$DOCKER" >/dev/null || die 2 "docker not found: $DOCKER (install Docker Desktop or set AGENTMESH_DOCKER)"
@@ -88,27 +95,20 @@ STATE=$(devstate_dir)
 # atomic) guards the lock file's check-and-write; a dead holder's lock is cleared.
 LOCKFILE=$STATE/verify-linux-$SHA.lock
 MUTEX_PATH=$STATE/verify-linux-$SHA.lock.d
-n=0
-until mkdir "$MUTEX_PATH" 2>/dev/null; do
-  n=$((n + 1))
-  [ "$n" -le 50 ] || die 2 "cannot take $MUTEX_PATH (another run is starting, or a killed run left it: remove the directory if no run is active)"
-  sleep 0.1
-done
+devstate_mutex_take "$MUTEX_PATH" || die 2 "$DEVSTATE_ERR"
 MUTEX=$MUTEX_PATH
-if [ -e "$LOCKFILE" ]; then
-  read -r lock_pid lock_start extra <"$LOCKFILE" || true
-  case "${lock_pid:-}${lock_start:-}" in '' | *[!0-9]*) lock_bad=1 ;; *) lock_bad=0 ;; esac
-  if [ "$lock_bad" = 1 ] || [ -z "${lock_pid:-}" ] || [ -z "${lock_start:-}" ] || [ -n "${extra:-}" ]; then
-    die 2 "$LOCKFILE is not a lock this script wrote (want 'pid start_epoch'); remove it if no run is active"
-  fi
-  if kill -0 "$lock_pid" 2>/dev/null; then
-    die 2 "another verify-linux run of $SHA is active: PID $lock_pid; wait for it"
-  fi
-  say "clearing the stale lock of dead PID $lock_pid"
-  rm -f "$LOCKFILE"
-fi
-printf '%s %s\n' "$$" "$START_EPOCH" >"$LOCKFILE.tmp.$$"
-mv "$LOCKFILE.tmp.$$" "$LOCKFILE"
+lock_rc=0
+devstate_lock_inspect "$LOCKFILE" || lock_rc=$?
+case "$lock_rc" in
+  0) ;;
+  10)
+    say "clearing the stale lock of PID $DEVSTATE_LOCK_PID (not running, or its PID was reused)"
+    rm -f "$LOCKFILE"
+    ;;
+  11) die 2 "another verify-linux run of $SHA is active: PID $DEVSTATE_LOCK_PID; wait for it" ;;
+  *) die 2 "$DEVSTATE_ERR" ;;
+esac
+devstate_lock_write "$LOCKFILE" "$START_EPOCH"
 LOCKED=1
 rmdir "$MUTEX_PATH"
 MUTEX=""
@@ -141,12 +141,17 @@ done
 
 DSN="postgres://agentmesh:agentmesh@$PG:5432/agentmesh?sslmode=disable"
 rc=0
+# In the background and waited for, so a SIGTERM reaches the trap at once instead of
+# after the container (issue #50 minor 2); cleanup stops the client and removes the containers.
 perl -e 'alarm shift; exec @ARGV' "$RUN_TIMEOUT" \
   "$DOCKER" run --name "$TESTC" --network "$NET" --platform linux/arm64 \
   -v "$WORK/src:/src:ro" -w /src \
   -v agentmesh-verify-linux-gomod:/go/pkg/mod -v agentmesh-verify-linux-gocache:/root/.cache/go-build \
   -e AGENTMESH_TEST_POSTGRES_DSN="$DSN" -e GOFLAGS=-buildvcs=false \
-  "$GO_IMAGE" make test test-conformance >"$LOG" 2>&1 || rc=$?
+  "$GO_IMAGE" make test test-conformance >"$LOG" 2>&1 &
+CHILD=$!
+wait "$CHILD" || rc=$?
+CHILD=""
 
 case "$rc" in
   0 | 1 | 2) ;;
@@ -164,6 +169,11 @@ failed_pkgs=$(sed -n 's/^FAIL[[:space:]]\{1,\}\([^ ]*\).*/\1/p' "$LOG" | sort -u
     echo "result: failed (container exit $rc)"
     [ -z "$failed_tests" ] || echo "failed tests: $failed_tests"
     [ -z "$failed_pkgs" ] || echo "failed packages: $failed_pkgs"
+    if [ -z "$failed_tests$failed_pkgs" ]; then
+      # make failed for a reason that is not a failing test (module download, compile, setup)
+      echo "no failed test or package found: a download, build or setup error; the last log lines:"
+      tail -n 5 "$LOG" | sed 's/^/  /'
+    fi
   fi
   echo "elapsed: $(($(date +%s) - START_EPOCH))s"
   echo "logs: $LOGDIR"
