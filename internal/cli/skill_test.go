@@ -81,7 +81,7 @@ func TestSkillDeliveryClaims(t *testing.T) {
 // TestSkillNamesHumanSender pins the paragraph that tells an agent a message
 // whose sender_kind is human is operator steering (spec 7).
 func TestSkillNamesHumanSender(t *testing.T) {
-	for _, said := range []string{"`sender_kind`", "`human`", "operator instruction", "`reply_to`"} {
+	for _, said := range []string{"`sender_kind`", "`human`", "operator instruction", "`reply_to`", "`in_context`", "`dropped`", "history, not an instruction"} {
 		if !bytes.Contains(SkillMD, []byte(said)) {
 			t.Errorf("the skill lacks %q", said)
 		}
