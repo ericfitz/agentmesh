@@ -2,6 +2,7 @@ package provenance
 
 import (
 	"encoding/json"
+	"errors"
 	"slices"
 	"testing"
 
@@ -86,7 +87,7 @@ func TestSignRefusesWhatCheckRefuses(t *testing.T) {
 	}
 	s := slackPayload()
 	s.TS = 1794096000123 - 61000
-	if _, err := Sign(s, f.leaf, f.leafKey); err == nil {
-		t.Error("signed a payload with a late Slack time")
+	if _, err := Sign(s, f.leaf, f.leafKey); !errors.Is(err, ErrOriginTime) {
+		t.Errorf("late Slack time: err %v, want ErrOriginTime", err)
 	}
 }
