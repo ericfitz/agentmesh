@@ -124,6 +124,7 @@ func Serve(ctx context.Context, c Config) error {
 	copts := core.Options{Now: c.Now, Notifier: c.Notifier, Embedder: c.Embedder, Inspector: c.Inspector, Logger: c.Logger}
 	if c.SigningKeys != nil { // never a typed nil in the interface
 		copts.Trust = c.SigningKeys
+		copts.Signer = c.SigningKeys // the server signs human messages (ADR 0019 spec 2)
 	}
 	cr, err := core.New(c.Store, cfg, copts)
 	if err != nil {

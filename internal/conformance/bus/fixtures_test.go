@@ -18,6 +18,7 @@ import (
 	"github.com/ericfitz/agentmesh/internal/core"
 	"github.com/ericfitz/agentmesh/internal/core/notify"
 	"github.com/ericfitz/agentmesh/internal/core/rules"
+	"github.com/ericfitz/agentmesh/internal/core/signingkeys"
 	"github.com/ericfitz/agentmesh/internal/dbtest"
 	ab2store "github.com/ericfitz/agentmesh/internal/store"
 	"github.com/ericfitz/agentmesh/internal/trusttest"
@@ -27,6 +28,9 @@ import (
 type fakeClock struct {
 	mu sync.Mutex
 	t  time.Time
+	// onAdvance runs after every Advance, outside the lock: the inproc run
+	// steps the leaf manager so a jump past a leaf's validity still signs.
+	onAdvance func()
 }
 
 func (f *fakeClock) Now() time.Time {
@@ -37,8 +41,12 @@ func (f *fakeClock) Now() time.Time {
 
 func (f *fakeClock) Advance(d time.Duration) {
 	f.mu.Lock()
-	defer f.mu.Unlock()
 	f.t = f.t.Add(d)
+	hook := f.onAdvance
+	f.mu.Unlock()
+	if hook != nil {
+		hook()
+	}
 }
 
 // fakeVocab is the fixed vocabulary of fakeEmbedder vectors.
@@ -146,7 +154,8 @@ type harness struct {
 	notifier notify.Notifier // *notify.Memory by default, *notify.Polling when harnessOptions.polling > 0; tests use Subscribe() only
 	embedder *fakeEmbedder
 	cfg      core.Config
-	fx       *trusttest.Fixture // the inproc run's certificate fixture; nil in the local run
+	fx       *trusttest.Fixture   // the inproc run's certificate fixture; nil in the local run
+	mgr      *signingkeys.Manager // the inproc run's leaf manager, also the core's trust source and signer; nil in the local run
 
 	reopen func() (ab2store.Store, error)
 	dsn    string // the database the Store opened (SQLite path, or the schema-scoped Postgres DSN)
@@ -160,6 +169,7 @@ type harnessOptions struct {
 	fault     *pgconn.PgError
 	logger    *slog.Logger   // nil: the core discards its log
 	inspector core.Inspector // nil: no write inspection
+	signing   bool           // a trust source and signer in the local run too (the inproc run always has them)
 }
 
 // newHarness opens a fresh database and builds a Core over it, with the
@@ -200,7 +210,7 @@ func (h *harness) build(s ab2store.Store, o harnessOptions) {
 		h.cfg.EmbeddingModel = h.embedder.Model()
 		opts.Embedder = h.embedder
 	}
-	if transport == "inproc" {
+	if transport == "inproc" || o.signing {
 		// The serving core of the inproc run has a trust source, as cmd gives it
 		// (section 7): the manager runs over a first core on the same Store and
 		// clock; the certificates are valid on the harness clock. The local run
@@ -213,13 +223,30 @@ func (h *harness) build(s ab2store.Store, o harnessOptions) {
 		if h.fx == nil { // a sibling shares its parent's root
 			h.fx = trusttest.New(h.t, h.clock.Now())
 		}
-		opts.Trust = h.fx.Manager(h.t, first)
+		h.mgr = h.fx.Manager(h.t, first)
+		opts.Trust, opts.Signer = h.mgr, h.mgr
+		h.clock.onAdvance = h.stepManager
 	}
 	c, err := core.New(h.store, h.cfg, opts)
 	if err != nil {
 		h.t.Fatalf("core.New: %v", err)
 	}
 	h.core = c
+}
+
+// stepManager is what the leaf manager's loop does after the clock moved:
+// Step until a leaf can sign (a jump of 721 hours outlives a 168-hour leaf),
+// at most five times.
+func (h *harness) stepManager() {
+	for i := 0; i < 5; i++ {
+		if tp, _ := h.mgr.Current(); tp != "" {
+			return
+		}
+		h.mgr.Step(context.Background())
+	}
+	// A jump past the intermediate's year leaves nothing to issue under: not an
+	// error here (maintenance_test.go jumps that far); a later human write
+	// would fail with unavailable.
 }
 
 // newBus is how the suite builds a Bus for an identity; Milestone 4

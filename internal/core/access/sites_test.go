@@ -102,6 +102,7 @@ var ruleAllowed = map[string]map[string]int{
 	// Identity rules in registration and sign-in (spec 3.7 item 4, question 5).
 	"internal/core/identities/human.go signInHumanTx":   {"Admin": 4},                                 // sign-in sets a human's flag from the admins references (4.5)
 	"internal/core/append.go Append":                    {"IdentityKind": 1},                          // a human append is signed: state, no access decision
+	"internal/core/caller.go SenderKind":                {"IdentityKind": 4},                          // the kind a write stores, from the bearer's claim: state, no access decision
 	"internal/core/identities/human.go createByEmailTx": {"IdentityKind": 1},                          // picks the conflict text for a human row (kind N)
 	"internal/core/identities/register.go registerTx":   {"Admin": 2, "IdentityKind": 1, "Scope": 1},  // registration rules (a2), (c2), the human refusal and (a3)
 	"internal/core/identities/agent.go ensureAgent":     {"Admin": 1, "IdentityKind": 2, "Scope": 10}, // the scoped refusals (4.1 (a), 4.5), the open-scope check and their texts

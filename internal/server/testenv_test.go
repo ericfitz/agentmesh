@@ -133,7 +133,7 @@ func newEnv(t *testing.T, o envOptions) *env {
 		e.mgr.SetOnChange(e.issuer.Invalidate)
 		// The serving core gets the manager as its trust source, as cmd does: the
 		// manager runs over a first core on the same Store and clock.
-		opts.Trust = e.mgr
+		opts.Trust, opts.Signer = e.mgr, e.mgr
 		if e.core, err = core.New(s, cfg, opts); err != nil {
 			t.Fatalf("core.New (serving): %v", err)
 		}

@@ -2,13 +2,16 @@ package bus
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"reflect"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/ericfitz/agentmesh/internal/auth/token"
 	ab2bus "github.com/ericfitz/agentmesh/internal/bus"
 	"github.com/ericfitz/agentmesh/internal/core"
 	"github.com/ericfitz/agentmesh/internal/core/rules"
@@ -561,4 +564,61 @@ func (h *harness) channelID(name string) (id int64) {
 		return err
 	})
 	return
+}
+
+// TestInspectSenderKindIsStoredKind (section 4.16): the inspector is told the
+// kind the row will store, which follows the bearer's claim and not the
+// identity's row, and the request has no origin member.
+func TestInspectSenderKindIsStoredKind(t *testing.T) {
+	dbtest.ForEachEngine(t, func(t *testing.T, e dbtest.Engine) {
+		ctx := context.Background()
+		fi := &fakeInspector{}
+		h := newHarness(t, e, harnessOptions{inspector: fi, signing: true})
+		bearer := h.bearerBuses()
+		everyone := []ab2store.ACLEntry{{Identity: "everyone", Permissions: []ab2store.Permission{ab2store.PermRead, ab2store.PermWrite, ab2store.PermAdmin}}}
+		h.channel("dev", ab2store.KindOrdinary, "pat", everyone)
+		h.channel("notes", ab2store.KindMemory, "pat", everyone)
+		h.channel("todo", ab2store.KindTasks, "pat", everyone)
+		h.ensureIdentity("pat") // an agent row
+
+		humanOnAgentRow := bearer("pat", token.KindHuman, "pat@corp.example")
+		res, err := humanOnAgentRow.Send(ctx, ab2bus.SendInput{Channel: "notes", Content: "fact"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := humanOnAgentRow.Send(ctx, ab2bus.SendInput{Channel: "dev", Content: "hello"}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := humanOnAgentRow.Edit(ctx, ab2bus.EditMemoryInput{ID: *res.MemoryID, Content: taskPtr("fact 2")}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := humanOnAgentRow.Create(ctx, ab2bus.TaskCreateInput{Channel: "todo", Subject: "one"}); err != nil {
+			t.Fatal(err)
+		}
+		// And the reverse: an agent bearer is an agent whatever the row says.
+		h.human("eric@corp.example")
+		if _, err := bearer("eric@corp.example", token.KindAgent, "").Send(ctx, ab2bus.SendInput{Channel: "dev", Content: "from an agent"}); err != nil {
+			t.Fatal(err)
+		}
+		calls := fi.calls()
+		if len(calls) != 5 {
+			t.Fatalf("%d inspector calls, want 5", len(calls))
+		}
+		for i, c := range calls {
+			want := "human"
+			if i == 4 {
+				want = "agent"
+			}
+			if c.SenderKind != want {
+				t.Errorf("call %d (%s): SenderKind = %q, want %q", i, c.Operation, c.SenderKind, want)
+			}
+			raw, err := json.Marshal(c)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if strings.Contains(strings.ToLower(string(raw)), "origin") {
+				t.Errorf("call %d carries an origin member: %s", i, raw)
+			}
+		}
+	})
 }

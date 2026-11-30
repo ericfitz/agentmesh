@@ -41,6 +41,9 @@ type SendOptions struct {
 	// Source is where the write came from: "" is core.SourceAPI; anything but
 	// api and slack is an internal error.
 	Source core.Source
+	// Origin is the Slack origin. Required with Source slack (an internal
+	// error otherwise, before anything is written) and refused with any other.
+	Origin *bus.Origin
 }
 
 // sendPlan is what both passes of a send agree on: the principal, the
@@ -54,11 +57,14 @@ type sendPlan struct {
 	meta    map[string]string
 	display string
 	fp      sendFingerprint
+	// kind and origin are what SenderKind says this append stores.
+	kind   store.IdentityKind
+	origin *bus.Origin
 }
 
 // planSend is the side-effect-free front of a send, shared by the read
 // pre-pass and the Store.Append pass.
-func (s Service) planSend(ctx context.Context, tx store.Tx, identity string, in bus.SendInput) (sendPlan, error) {
+func (s Service) planSend(ctx context.Context, tx store.Tx, identity string, in bus.SendInput, slack *bus.Origin) (sendPlan, error) {
 	p, err := access.Resolve(ctx, tx, identity)
 	if err != nil {
 		return sendPlan{}, err
@@ -110,8 +116,9 @@ func (s Service) planSend(ctx context.Context, tx store.Tx, identity string, in 
 		}
 		display = sess.DisplayName
 	}
+	kind, origin := s.SenderKind(ctx, p, slack)
 	return sendPlan{
-		p: p, in: in, subject: subject, tags: tags, meta: metadata, display: display,
+		p: p, in: in, subject: subject, tags: tags, meta: metadata, display: display, kind: kind, origin: origin,
 		fp: sendFingerprint{
 			Channel: in.Channel, Subject: subject, Content: in.Content, Type: in.Type,
 			ReplyTo: in.ReplyTo, Metadata: metadata, Tags: tags,
@@ -141,7 +148,7 @@ func (s Service) target(ctx context.Context, tx store.Tx, pl sendPlan) (core.App
 	}
 	ai := core.AppendInput{
 		ChannelID: ch.ID, Channel: ch.Name, Display: pl.display, Kind: ch.Kind,
-		Sender: pl.p.Name, SenderKind: pl.p.Kind, SessionID: pl.in.Session, Type: pl.in.Type, Subject: pl.subject,
+		Sender: pl.p.Name, SenderKind: pl.kind, Origin: pl.origin, SessionID: pl.in.Session, Type: pl.in.Type, Subject: pl.subject,
 		Content: pl.in.Content, ReplyTo: pl.in.ReplyTo, Metadata: pl.meta, Tags: pl.tags,
 	}
 	n, err := s.EnvelopeSize(ai, pl.p.Name)
@@ -160,7 +167,7 @@ func sendPrepared(pl sendPlan, ai core.AppendInput, size int, src core.Source) c
 	return core.Prepared{
 		Inspect: true,
 		Request: core.InspectRequest{
-			Operation: core.OpSend, Source: src, Sender: pl.p.Name, SenderKind: string(pl.p.Kind),
+			Operation: core.OpSend, Source: src, Sender: pl.p.Name, SenderKind: string(pl.kind),
 			Session: pl.display,
 			Channel: core.InspectChannel{Name: ai.Channel, Kind: string(ai.Kind)},
 			Record: core.InspectRecord{
@@ -196,6 +203,9 @@ func (s Service) SendWith(ctx context.Context, identity string, in bus.SendInput
 	default:
 		return bus.SendResult{}, bus.Internal(fmt.Errorf("messaging: unknown send source %q", src))
 	}
+	if (src == core.SourceSlack) != (opts.Origin != nil) {
+		return bus.SendResult{}, bus.Internal(fmt.Errorf("messaging: a send from %q takes an origin exactly when its source is slack", src))
+	}
 	var (
 		res      bus.SendResult
 		replayed bool
@@ -204,7 +214,7 @@ func (s Service) SendWith(ctx context.Context, identity string, in bus.SendInput
 		kind     store.Kind
 	)
 	prepare := func(ctx context.Context, tx store.Tx) (core.Prepared, error) {
-		pl, err := s.planSend(ctx, tx, identity, in)
+		pl, err := s.planSend(ctx, tx, identity, in, opts.Origin)
 		if err != nil {
 			return core.Prepared{}, err
 		}
@@ -222,7 +232,7 @@ func (s Service) SendWith(ctx context.Context, identity string, in bus.SendInput
 	write := func(want string) error {
 		err := s.Store.Append(ctx, func(ctx context.Context, tx store.Tx) error {
 			res, replayed, size, chanID, kind = bus.SendResult{}, false, 0, 0, ""
-			pl, err := s.planSend(ctx, tx, identity, in)
+			pl, err := s.planSend(ctx, tx, identity, in, opts.Origin)
 			if err != nil {
 				return err
 			}

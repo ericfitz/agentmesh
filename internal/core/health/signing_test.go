@@ -48,7 +48,7 @@ func newSigningEnv(t *testing.T) *signingEnv {
 	e.fx = trusttest.New(t, clock())
 	e.mgr = e.fx.Manager(t, first)
 	e.tr = e.fx.Trust(first)
-	serving, err := core.New(s, core.Defaults(), core.Options{Now: clock, Trust: e.mgr})
+	serving, err := core.New(s, core.Defaults(), core.Options{Now: clock, Trust: e.mgr, Signer: e.mgr})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -277,7 +277,8 @@ func (s Service) Update(ctx context.Context, identity string, p bus.TaskPatch) (
 			if err != nil {
 				return core.Prepared{}, err
 			}
-			prep := taskPrepared(core.OpTaskUpdate, identity, pr, pl.ch, p.ID, pl.patched.Task, pl.size)
+			kind, _ := s.SenderKind(ctx, pr, nil)
+			prep := taskPrepared(core.OpTaskUpdate, identity, kind, pl.ch, p.ID, pl.patched.Task, pl.size)
 			// open note: write-inspection 8 (only a changed subject, description or metadata is inspected)
 			prep.Inspect = contentChanged(pl.cur, pl.patched)
 			return prep, nil
@@ -310,7 +311,7 @@ type updatePlan struct {
 // delete charges rateCheck(0) here and a no-op returns with size 0.
 // open note: write-inspection 10 (a provisional rank, no reclaim in the pre-pass)
 func (s Service) planUpdate(ctx context.Context, tx store.Tx, identity string, pr access.Principal, p bus.TaskPatch, probe bool, fx *effects) (updatePlan, error) {
-	kind := pr.Kind
+	kind, origin := s.SenderKind(ctx, pr, nil)
 	ch, err := s.taskChannelOf(ctx, tx, pr, p.ID, access.Write)
 	if err != nil {
 		return updatePlan{}, err
@@ -339,7 +340,7 @@ func (s Service) planUpdate(ctx context.Context, tx store.Tx, identity string, p
 		} else {
 			// Corrupt equal sibling ranks: renumber them in this transaction, then
 			// redo the patch against the reloaded list.
-			if ts, err = s.rerankSiblings(ctx, tx, ch, identity, kind, ts, rc.parent, fx); err != nil {
+			if ts, err = s.rerankSiblings(ctx, tx, ch, identity, kind, origin, ts, rc.parent, fx); err != nil {
 				return updatePlan{}, err
 			}
 			if cur = taskByID(ts, p.ID); cur == nil {
@@ -373,12 +374,12 @@ func (s Service) planUpdate(ctx context.Context, tx store.Tx, identity string, p
 // update plans the patch, checks the digest the inspector judged (want, "" for
 // none) and writes it.
 func (s Service) update(ctx context.Context, tx store.Tx, identity string, pr access.Principal, p bus.TaskPatch, fx *effects, want string) (bus.TaskUpdateResult, error) {
-	kind := pr.Kind
+	kind, origin := s.SenderKind(ctx, pr, nil)
 	pl, err := s.planUpdate(ctx, tx, identity, pr, p, false, fx)
 	if err != nil {
 		return bus.TaskUpdateResult{}, err
 	}
-	if want != "" && taskPrepared(core.OpTaskUpdate, identity, pr, pl.ch, p.ID, pl.patched.Task, pl.size).Digest() != want {
+	if want != "" && taskPrepared(core.OpTaskUpdate, identity, kind, pl.ch, p.ID, pl.patched.Task, pl.size).Digest() != want {
 		return bus.TaskUpdateResult{}, core.ErrInspectedChanged
 	}
 	ch, cur, patched := pl.ch, pl.cur, pl.patched
@@ -391,7 +392,7 @@ func (s Service) update(ctx context.Context, tx store.Tx, identity string, pr ac
 	if reflect.DeepEqual(patched, cur) {
 		return bus.TaskUpdateResult{Task: cur.Task}, nil
 	}
-	newTask, err := s.writeRevision(ctx, tx, ch, identity, kind, patched, "", fx)
+	newTask, err := s.writeRevision(ctx, tx, ch, identity, kind, origin, patched, "", fx)
 	if err != nil {
 		return bus.TaskUpdateResult{}, err
 	}

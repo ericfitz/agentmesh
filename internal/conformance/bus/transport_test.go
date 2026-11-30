@@ -10,9 +10,11 @@ import (
 	ab2bus "github.com/ericfitz/agentmesh/internal/bus"
 	"github.com/ericfitz/agentmesh/internal/bus/local"
 	"github.com/ericfitz/agentmesh/internal/bus/remote"
+	"github.com/ericfitz/agentmesh/internal/core"
 	"github.com/ericfitz/agentmesh/internal/dbtest"
 	"github.com/ericfitz/agentmesh/internal/gen"
 	"github.com/ericfitz/agentmesh/internal/server"
+	ab2store "github.com/ericfitz/agentmesh/internal/store"
 )
 
 const transportEnv = "AGENTMESH_BUS_TRANSPORT"
@@ -45,7 +47,7 @@ func countingFor(h *harness) *countingHandler {
 	if c, ok := handlers[h]; ok {
 		return c
 	}
-	c := &countingHandler{Handler: server.New(h.core, server.Options{Auth: server.InProcess{}})}
+	c := &countingHandler{Handler: server.New(h.core, server.Options{Auth: claimAuth{h}})}
 	handlers[h] = c
 	h.t.Cleanup(func() {
 		handlersMu.Lock()
@@ -53,6 +55,33 @@ func countingFor(h *harness) *countingHandler {
 		delete(handlers, h)
 	})
 	return c
+}
+
+// claimAuth is the suite's test-only authenticator: it wraps server.InProcess
+// and states the caller a bearer would, human for an identity whose row says
+// human (its email is the identity name) and agent otherwise (Plan ruling 14).
+// The local run has no signer, so the claim does nothing there.
+type claimAuth struct{ h *harness }
+
+func (a claimAuth) Authenticate(r *http.Request) (server.Authenticated, error) {
+	au, err := server.InProcess{}.Authenticate(r)
+	if err != nil || au.Identity == "" {
+		return au, err
+	}
+	var kind ab2store.IdentityKind
+	rerr := a.h.raw.Read(r.Context(), func(ctx context.Context, tx ab2store.Tx) error {
+		id, err := tx.Identity(ctx, au.Identity)
+		kind = id.Kind
+		return err
+	})
+	switch {
+	case rerr != nil: // unknown identity: no claim, the handler answers it
+	case kind == ab2store.IdentityHuman:
+		au.Caller = core.Caller{Kind: "human", Email: au.Identity}
+	default:
+		au.Caller = core.Caller{Kind: "agent"}
+	}
+	return au, nil
 }
 
 func handlerFor(h *harness) http.Handler { return countingFor(h) }

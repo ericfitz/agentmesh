@@ -238,7 +238,7 @@ func TestHealthSigningDoesNotWaitForReload(t *testing.T) {
 		t.Fatal(err)
 	}
 	mgr := e.fx.Manager(t, probe)
-	serving, err := core.New(e.store, core.Defaults(), core.Options{Now: e.clock.Now, Notifier: notify.NewMemory(), Trust: mgr})
+	serving, err := core.New(e.store, core.Defaults(), core.Options{Now: e.clock.Now, Notifier: notify.NewMemory(), Trust: mgr, Signer: mgr})
 	if err != nil {
 		t.Fatal(err)
 	}

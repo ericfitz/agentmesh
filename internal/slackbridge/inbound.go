@@ -392,7 +392,7 @@ func (s *Service) handleMessage(ctx context.Context, channelID string, m slackap
 			in.ReplyTo = &replyTo
 		}
 		var gone bool
-		_, err := (messaging.Service{Core: s.core}).SendWith(ctx, identity, in, messaging.SendOptions{Source: core.SourceSlack, Hook: func(ctx context.Context, tx store.Tx, seq int64) error {
+		_, err := (messaging.Service{Core: s.core}).SendWith(ctx, identity, in, messaging.SendOptions{Source: core.SourceSlack, Origin: &bus.Origin{Source: "slack", SlackUser: u.ID, Email: u.Email, SlackTS: m.TS}, Hook: func(ctx context.Context, tx store.Tx, seq int64) error {
 			gone = false
 			bind, err := s.trust(ctx, tx, b, identity, su)
 			if errors.Is(err, errBridgeGone) {

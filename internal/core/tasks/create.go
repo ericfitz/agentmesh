@@ -51,7 +51,8 @@ func (s Service) Create(ctx context.Context, identity string, in bus.TaskCreateI
 		if err != nil {
 			return core.Prepared{}, err
 		}
-		return taskPrepared(core.OpTaskCreate, identity, pr, pl.ch, 0, pl.t.Task, pl.size), nil
+		kind, _ := s.SenderKind(ctx, pr, nil)
+		return taskPrepared(core.OpTaskCreate, identity, kind, pl.ch, 0, pl.t.Task, pl.size), nil
 	}
 	write := func(want string) error {
 		err := s.Store.Append(ctx, func(ctx context.Context, tx store.Tx) error {
@@ -93,7 +94,7 @@ type createPlan struct {
 // sibling rerank of a corrupt list, which probe (the read pre-pass) replaces
 // with the provisional rank V (open note write-inspection 10).
 func (s Service) planCreate(ctx context.Context, tx store.Tx, identity string, pr access.Principal, in bus.TaskCreateInput, probe bool, fx *effects) (createPlan, error) {
-	kind := pr.Kind
+	kind, origin := s.SenderKind(ctx, pr, nil)
 	ch, err := s.taskChannel(ctx, tx, pr, in.Channel, access.Write)
 	if err != nil {
 		return createPlan{}, err
@@ -115,7 +116,7 @@ func (s Service) planCreate(ctx context.Context, tx store.Tx, identity string, p
 		if probe {
 			rank, err = "V", nil
 		} else {
-			if ts, err = s.rerankSiblings(ctx, tx, ch, identity, kind, ts, rc.parent, fx); err != nil {
+			if ts, err = s.rerankSiblings(ctx, tx, ch, identity, kind, origin, ts, rc.parent, fx); err != nil {
 				return createPlan{}, err
 			}
 			rank, err = placeRank(ts, 0, in.Parent, in.Before, in.After)
@@ -138,12 +139,12 @@ func (s Service) planCreate(ctx context.Context, tx store.Tx, identity string, p
 // create plans the task, checks the digest the inspector judged (want, "" for
 // none) and appends it.
 func (s Service) create(ctx context.Context, tx store.Tx, identity string, pr access.Principal, in bus.TaskCreateInput, fx *effects, want string) (bus.Task, error) {
-	kind := pr.Kind
+	kind, origin := s.SenderKind(ctx, pr, nil)
 	pl, err := s.planCreate(ctx, tx, identity, pr, in, false, fx)
 	if err != nil {
 		return bus.Task{}, err
 	}
-	if want != "" && taskPrepared(core.OpTaskCreate, identity, pr, pl.ch, 0, pl.t.Task, pl.size).Digest() != want {
+	if want != "" && taskPrepared(core.OpTaskCreate, identity, kind, pl.ch, 0, pl.t.Task, pl.size).Digest() != want {
 		return bus.Task{}, core.ErrInspectedChanged
 	}
 	ch, t := pl.ch, pl.t
@@ -152,7 +153,7 @@ func (s Service) create(ctx context.Context, tx store.Tx, identity string, pr ac
 		return bus.Task{}, err
 	}
 	seq, _, err := s.Append(ctx, tx, core.AppendInput{
-		ChannelID: ch.ID, Channel: ch.Name, Kind: store.KindTasks, Sender: identity, SenderKind: kind,
+		ChannelID: ch.ID, Channel: ch.Name, Kind: store.KindTasks, Sender: identity, SenderKind: kind, Origin: origin,
 		Subject: t.Subject, Content: doc, TaskRow: true,
 	})
 	if err != nil {
@@ -175,7 +176,7 @@ func (s Service) create(ctx context.Context, tx store.Tx, identity string, pr ac
 // returns the reloaded list. Only tasks whose rank changes get a "reranked"
 // revision. It repairs an already corrupt list and is not rate-charged; the
 // revisions carry the caller's name though it may not own the task.
-func (s Service) rerankSiblings(ctx context.Context, tx store.Tx, ch store.Channel, as string, kind store.IdentityKind, ts []task, parent int64, fx *effects) ([]task, error) {
+func (s Service) rerankSiblings(ctx context.Context, tx store.Tx, ch store.Channel, as string, kind store.IdentityKind, origin *bus.Origin, ts []task, parent int64, fx *effects) ([]task, error) {
 	var sib []task
 	for _, t := range ts {
 		if effectiveParent(ts, t.Parent) == parent {
@@ -194,7 +195,7 @@ func (s Service) rerankSiblings(ctx context.Context, tx store.Tx, ch store.Chann
 			continue
 		}
 		t.Rank = rank
-		if _, err := s.writeRevision(ctx, tx, ch, as, kind, t, "reranked", fx); err != nil {
+		if _, err := s.writeRevision(ctx, tx, ch, as, kind, origin, t, "reranked", fx); err != nil {
 			return nil, err
 		}
 	}

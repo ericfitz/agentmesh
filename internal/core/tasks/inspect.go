@@ -5,7 +5,6 @@ import (
 
 	"github.com/ericfitz/agentmesh/internal/bus"
 	"github.com/ericfitz/agentmesh/internal/core"
-	"github.com/ericfitz/agentmesh/internal/core/access"
 	"github.com/ericfitz/agentmesh/internal/store"
 )
 
@@ -13,11 +12,11 @@ import (
 // subject, description and metadata, with the sender kind and channel kind as
 // the Store holds them (ADR 0011). target is the task id, 0 on create.
 // open note: write-inspection 9 (no base_revision, and the digest never covers the revision or rank)
-func taskPrepared(op, identity string, pr access.Principal, ch store.Channel, target int64, t bus.Task, size int) core.Prepared {
+func taskPrepared(op, identity string, kind store.IdentityKind, ch store.Channel, target int64, t bus.Task, size int) core.Prepared {
 	return core.Prepared{
 		Inspect: true,
 		Request: core.InspectRequest{
-			Operation: op, Source: core.SourceAPI, Sender: identity, SenderKind: string(pr.Kind),
+			Operation: op, Source: core.SourceAPI, Sender: identity, SenderKind: string(kind),
 			Channel: core.InspectChannel{Name: ch.Name, Kind: string(ch.Kind)},
 			Record:  core.InspectRecord{Subject: t.Subject, Description: t.Description, Metadata: t.Metadata},
 		},

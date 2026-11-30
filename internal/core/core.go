@@ -94,6 +94,9 @@ func New(s store.Store, cfg Config, opts Options) (*Core, error) {
 			return nil, fmt.Errorf("core: embedding_model %q does not match the embedder's model %q", cfg.EmbeddingModel, opts.Embedder.Model())
 		}
 	}
+	if (opts.Trust == nil) != (opts.Signer == nil) {
+		return nil, errors.New("core: a trust source and a signer come together: give both or neither")
+	}
 	owner, err := RandomHex(12)
 	if err != nil {
 		return nil, err

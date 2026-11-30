@@ -134,8 +134,9 @@ func (s Service) planEdit(ctx context.Context, tx store.Tx, identity string, p a
 	if in.Tags != nil {
 		tags = in.Tags
 	}
+	kind, origin := s.SenderKind(ctx, p, nil)
 	ai := core.AppendInput{
-		ChannelID: ch.ID, Channel: ch.Name, Kind: store.KindMemory, Sender: identity, SenderKind: p.Kind,
+		ChannelID: ch.ID, Channel: ch.Name, Kind: store.KindMemory, Sender: identity, SenderKind: kind, Origin: origin,
 		Type: mtype, Subject: subject, Content: content, Metadata: meta, Tags: tags,
 	}
 	size, err := s.EnvelopeSize(ai, identity)
@@ -150,11 +151,11 @@ func (s Service) planEdit(ctx context.Context, tx store.Tx, identity string, p a
 
 // editPrepared is the inspection request for an edit: the merged record, with
 // the sender kind and channel kind as the Store holds them (ADR 0011).
-func editPrepared(identity string, p access.Principal, in bus.EditMemoryInput, pl editPlan) core.Prepared {
+func editPrepared(identity string, in bus.EditMemoryInput, pl editPlan) core.Prepared {
 	return core.Prepared{
 		Inspect: true,
 		Request: core.InspectRequest{
-			Operation: core.OpEditMemory, Source: core.SourceAPI, Sender: identity, SenderKind: string(p.Kind),
+			Operation: core.OpEditMemory, Source: core.SourceAPI, Sender: identity, SenderKind: string(pl.ai.SenderKind),
 			Channel: core.InspectChannel{Name: pl.ch.Name, Kind: string(pl.ch.Kind)},
 			Record: core.InspectRecord{
 				Subject: pl.ai.Subject, Content: pl.ai.Content, Type: pl.ai.Type, Tags: pl.ai.Tags,
@@ -241,7 +242,7 @@ func (s Service) Edit(ctx context.Context, identity string, in bus.EditMemoryInp
 		if err != nil {
 			return core.Prepared{}, err
 		}
-		return editPrepared(identity, p, in, pl), nil
+		return editPrepared(identity, in, pl), nil
 	}
 	write := func(want string) error {
 		err := s.Store.Append(ctx, func(ctx context.Context, tx store.Tx) error {
@@ -255,7 +256,7 @@ func (s Service) Edit(ctx context.Context, identity string, in bus.EditMemoryInp
 				if err != nil {
 					return err
 				}
-				if want != "" && editPrepared(identity, p, in, pl).Digest() != want {
+				if want != "" && editPrepared(identity, in, pl).Digest() != want {
 					return core.ErrInspectedChanged
 				}
 				now := s.NowMs()
