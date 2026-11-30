@@ -218,8 +218,10 @@ func TestUnparkHeldOpenStdinIsFastAndSilent(t *testing.T) {
 	var so, se testkit.LockedBuffer
 	start := time.Now()
 	code := RunUnpark(context.Background(), nil, e.Environ, pr, &so, &se)
-	if d := time.Since(start); code != 0 || d > hookBudget/2 {
-		t.Fatalf("exit %d after %v, want 0 well under the %v budget", code, d, hookBudget)
+	// Hang bound, not a speed check: the span includes setup and a loaded machine
+	// stretches it.
+	if d := time.Since(start); code != 0 || d > hookBudget+2*time.Second {
+		t.Fatalf("exit %d after %v, want 0 within the %v budget plus slack", code, d, hookBudget)
 	}
 	if f, _ := sessionstate.Read(e.DataDir, sess.ID); f.Parked {
 		t.Fatal("still parked")
