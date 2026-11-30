@@ -58,6 +58,10 @@ func (b *trustBus) applySession(session, token string, delivered, out []bus.Mess
 	// noState: every verified human message is dropped, the rest is delivered.
 	noState := func() []bus.Message {
 		res := slices.Clone(out)
+		// The state file can vanish (fs.ErrNotExist) after rules ran in the update
+		// callback and set drops; without this reset the same drops would be
+		// appended twice and logged twice in provenance.log.
+		drops = nil
 		for i := range out {
 			if _, ok := verified[i]; ok {
 				res[i] = dropped(delivered[i], provenance.NoSessionState)

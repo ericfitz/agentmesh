@@ -178,11 +178,12 @@ func (m *Manager) SetOnChange(f func()) {
 // Trust returns the Trust the manager was made with.
 func (m *Manager) Trust() Trust { return m.trust }
 
-// usable reports whether l can sign now: its chain is inside its period with
-// the token leeway and it is not revoked. A leaf the last load saw is usable
-// when it verified and is not revoked; one issued since is usable (the load
-// has not seen its row yet); after a load that no longer verifies it, it is not
-// (the key set has no Active either). Caller holds mu.
+// usable reports whether l can sign now, with the token leeway on its period:
+// its chain verifies and it is not revoked. canSign, its only caller, removes
+// the leeway. A leaf the last load saw is usable when it verified and is not
+// revoked; one issued since is usable (the load has not seen its row yet);
+// after a load that no longer verifies it, it is not (the key set has no
+// Active either). Caller holds mu.
 func (m *Manager) usable(l *leafKey, now time.Time) bool {
 	if l == nil || m.stopped != "" || !l.verified.ValidAt(now, token.Leeway) {
 		return false
@@ -193,10 +194,10 @@ func (m *Manager) usable(l *leafKey, now time.Time) bool {
 	return l.gen == m.gen
 }
 
-// canSign is usable with no leeway (usable keeps token.Leeway, which is for
-// verification: a bearer or message just past its period still verifies, but
-// is never signed): a bearer or a message is signed only while
-// the clock is inside the leaf's period (spec 1 ruling 13). Caller holds mu.
+// canSign is usable with no leeway: a bearer or a message is signed only while
+// the clock is inside the leaf's period (spec 1 ruling 13). The leeway of
+// token.Leeway is for verification alone: a bearer or message just past its
+// period still verifies. Caller holds mu.
 func (m *Manager) canSign(l *leafKey, now time.Time) bool {
 	return m.usable(l, now) && l.verified.ValidAt(now, 0)
 }

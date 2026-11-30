@@ -207,7 +207,7 @@ func TestUnparkDrainsLargeStdin(t *testing.T) {
 	}
 }
 
-func TestUnparkHeldOpenStdinIsFastAndSilent(t *testing.T) {
+func TestUnparkHeldOpenStdinDoesNotHang(t *testing.T) {
 	e := newTestEnv(t)
 	sess := parkSession(t, e)
 	if err := sessionstate.SetParked(e.DataDir, sess.ID, true); err != nil {

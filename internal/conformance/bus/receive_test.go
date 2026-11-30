@@ -464,13 +464,26 @@ func TestUnsubscribeRepeatAndTagsCursor(t *testing.T) {
 	dbtest.ForEachEngine(t, func(t *testing.T, e dbtest.Engine) {
 		h := newHarness(t, e, harnessOptions{})
 		ch := h.channel("dev", ab2store.KindOrdinary, "pat", nil)
-		b, s := recvOpen(h, "pat", "dev")
+		b := h.as("pat")
+		if err := b.Subscribe(context.Background(), ab2bus.SubscribeInput{Channel: "dev", From: "oldest"}); err != nil {
+			t.Fatal(err)
+		}
+		if err := b.SubscribeTags(context.Background(), ab2bus.TagSubscribeInput{Patterns: []string{"env:*"}}); err != nil {
+			t.Fatal(err)
+		}
+		s, err := b.Open(context.Background(), ab2bus.OpenSessionInput{})
+		if err != nil {
+			t.Fatal(err)
+		}
 		h.ensureIdentity("kim")
-		h.append(ch, "kim", "", "one")
+		h.append(ch, "kim", "", "one", "env:prod")
 		r := recv(t, b, ab2bus.ReceiveInput{Session: s.ID})
 		wantSeqs(t, r, 1)
 		recv(t, b, ab2bus.ReceiveInput{Session: s.ID, Ack: r.Batch})
 		before := sessionRow(h, s.ID)
+		if before.TagsCursorSeq == 0 {
+			t.Fatalf("setup: the tags cursor never advanced: %+v", before)
+		}
 		un := func() {
 			if err := b.Unsubscribe(context.Background(), ab2bus.UnsubscribeInput{Channel: "dev"}); err != nil {
 				t.Fatal(err)

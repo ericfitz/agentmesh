@@ -2716,7 +2716,7 @@ type ClientInterface interface {
 
 	// Unsubscribe Remove the caller's subscription to a channel
 	//
-	// Removes the caller's subscription to a channel; not being subscribed is a no-op that still answers 204. No ACL permission is needed, so a reader whose read was revoked can always leave; only the scope gate applies, and a channel that does not exist or lies outside a scoped caller's scope is 404 not_found. Side effects: deletes the subscription. Idempotency-Key: a repeat with the same key and body returns the first answer. Source: spec 4.4, ADR 0008, ADR 0011.
+	// Removes the caller's subscription to a channel; not being subscribed is a no-op that still answers 204. No ACL permission is needed, so a reader whose read was revoked can always leave; only the scope gate applies, and a channel that does not exist or lies outside a scoped caller's scope is 404 not_found. Side effects: deletes the subscription and the cursors of the caller's sessions for that channel (a later subscribe from oldest rewinds; the tags cursor is untouched). Idempotency-Key: a repeat with the same key and body returns the first answer. Source: spec 4.4, ADR 0008, ADR 0011.
 	//
 	// Corresponds with DELETE /v1/channels/{channel}/subscription (the `Unsubscribe` operationId).
 	Unsubscribe(ctx context.Context, channel ChannelParam, params *UnsubscribeParams, reqEditors ...RequestEditorFn) (*http.Response, error)
@@ -3756,7 +3756,7 @@ func (c *Client) SendMessage(ctx context.Context, channel ChannelParam, params *
 
 // Unsubscribe Remove the caller's subscription to a channel
 //
-// Removes the caller's subscription to a channel; not being subscribed is a no-op that still answers 204. No ACL permission is needed, so a reader whose read was revoked can always leave; only the scope gate applies, and a channel that does not exist or lies outside a scoped caller's scope is 404 not_found. Side effects: deletes the subscription. Idempotency-Key: a repeat with the same key and body returns the first answer. Source: spec 4.4, ADR 0008, ADR 0011.
+// Removes the caller's subscription to a channel; not being subscribed is a no-op that still answers 204. No ACL permission is needed, so a reader whose read was revoked can always leave; only the scope gate applies, and a channel that does not exist or lies outside a scoped caller's scope is 404 not_found. Side effects: deletes the subscription and the cursors of the caller's sessions for that channel (a later subscribe from oldest rewinds; the tags cursor is untouched). Idempotency-Key: a repeat with the same key and body returns the first answer. Source: spec 4.4, ADR 0008, ADR 0011.
 //
 // Corresponds with DELETE /v1/channels/{channel}/subscription (the `Unsubscribe` operationId).
 func (c *Client) Unsubscribe(ctx context.Context, channel ChannelParam, params *UnsubscribeParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
@@ -7545,7 +7545,7 @@ type ClientWithResponsesInterface interface {
 
 	// UnsubscribeWithResponse Remove the caller's subscription to a channel
 	//
-	// Removes the caller's subscription to a channel; not being subscribed is a no-op that still answers 204. No ACL permission is needed, so a reader whose read was revoked can always leave; only the scope gate applies, and a channel that does not exist or lies outside a scoped caller's scope is 404 not_found. Side effects: deletes the subscription. Idempotency-Key: a repeat with the same key and body returns the first answer. Source: spec 4.4, ADR 0008, ADR 0011.
+	// Removes the caller's subscription to a channel; not being subscribed is a no-op that still answers 204. No ACL permission is needed, so a reader whose read was revoked can always leave; only the scope gate applies, and a channel that does not exist or lies outside a scoped caller's scope is 404 not_found. Side effects: deletes the subscription and the cursors of the caller's sessions for that channel (a later subscribe from oldest rewinds; the tags cursor is untouched). Idempotency-Key: a repeat with the same key and body returns the first answer. Source: spec 4.4, ADR 0008, ADR 0011.
 	//
 	// Returns a wrapper object for the known response body format(s).
 	//
@@ -13425,7 +13425,7 @@ func (c *ClientWithResponses) SendMessageWithResponse(ctx context.Context, chann
 
 // UnsubscribeWithResponse Remove the caller's subscription to a channel
 //
-// Removes the caller's subscription to a channel; not being subscribed is a no-op that still answers 204. No ACL permission is needed, so a reader whose read was revoked can always leave; only the scope gate applies, and a channel that does not exist or lies outside a scoped caller's scope is 404 not_found. Side effects: deletes the subscription. Idempotency-Key: a repeat with the same key and body returns the first answer. Source: spec 4.4, ADR 0008, ADR 0011.
+// Removes the caller's subscription to a channel; not being subscribed is a no-op that still answers 204. No ACL permission is needed, so a reader whose read was revoked can always leave; only the scope gate applies, and a channel that does not exist or lies outside a scoped caller's scope is 404 not_found. Side effects: deletes the subscription and the cursors of the caller's sessions for that channel (a later subscribe from oldest rewinds; the tags cursor is untouched). Idempotency-Key: a repeat with the same key and body returns the first answer. Source: spec 4.4, ADR 0008, ADR 0011.
 //
 // Returns a wrapper object for the known response body format(s).
 //

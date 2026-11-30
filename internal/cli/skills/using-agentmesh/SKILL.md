@@ -467,7 +467,9 @@ Set `idle` before `agentmesh park`, never after, because `set_status` unparks.
 A `register` with a hint still unparks the primary one. Only the top-level
 session parks; a subagent never runs `agentmesh park`, because `park` would
 park the parent's session.
-Exit 2 from `agentmesh park` with "no session" or "no state file" on stderr is harmless (nothing to park): a handoff says nothing about it. Any other exit-2 message is reported.
+Exit 2 from `agentmesh park` with "no session" or "no state file" on stderr is harmless
+(nothing to park): a handoff says nothing about it. Any other exit-2 message is
+reported.
 
 ## Idempotency
 

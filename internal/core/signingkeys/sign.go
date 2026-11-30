@@ -43,7 +43,8 @@ func (m *Manager) Sign(_ context.Context, hm core.HumanMessage) (string, int64, 
 	m.mu.Lock()
 	stopped := m.stopped
 	cur := m.cur
-	// usable allows the bearer leeway; a signature gets none (spec 1 ruling 13).
+	// canSign allows no leeway: a signature is made only inside the leaf's period
+	// (spec 1 ruling 13).
 	ok := m.canSign(cur, now)
 	m.mu.Unlock()
 	if stopped != "" {

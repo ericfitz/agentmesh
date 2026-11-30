@@ -1035,9 +1035,10 @@ paths:
         no-op that still answers 204. No ACL permission is needed, so a reader whose
         read was revoked can always leave; only the scope gate applies, and a
         channel that does not exist or lies outside a scoped caller's scope is 404
-        not_found. Side effects: deletes the subscription. Idempotency-Key: a repeat
-        with the same key and body returns the first answer. Source: spec 4.4, ADR
-        0008, ADR 0011.
+        not_found. Side effects: deletes the subscription and the cursors of the
+        caller's sessions for that channel (a later subscribe from oldest rewinds;
+        the tags cursor is untouched). Idempotency-Key: a repeat with the same key
+        and body returns the first answer. Source: spec 4.4, ADR 0008, ADR 0011.
       parameters:
         - $ref: "#/components/parameters/ChannelParam"
         - $ref: "#/components/parameters/IdempotencyKeyParam"
@@ -2533,8 +2534,8 @@ paths:
         the new leaf's row, the next leaf revocation list and a new trust number; other
         replicas refuse the revoked leaves' bearers at their next reload (at most 30
         seconds). Idempotency-Key: a repeat with the same key returns the first answer and
-        changes nothing; the same key with a different payload is 409 conflict. Source: ADR 0019 section 4.11 and Ruling 6,
-        docs/ops/signing-keys.md.
+        changes nothing; the same key with a different payload is 409 conflict.
+        Source: ADR 0019 section 4.11 and Ruling 6, docs/ops/signing-keys.md.
       parameters:
         - $ref: "#/components/parameters/IdempotencyKeyParam"
       responses:

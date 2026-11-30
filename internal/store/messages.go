@@ -38,8 +38,8 @@ type NewMessage struct {
 	Tags                   []string
 	// Seal, when set, is called once, after the seq is allocated and before the
 	// row is inserted. The row is stored with what it returns. An error from it
-	// is returned unchanged and the caller must abort the transaction. An empty blob or a leaf id
-	// below 1 is ErrInvalid.
+	// is returned unchanged and the caller must abort the transaction. An empty
+	// blob or a leaf id below 1 is ErrInvalid.
 	Seal func(seq int64) (signed string, leafID int64, err error)
 }
 
