@@ -3903,7 +3903,7 @@ components:
         signed:
           type: string
           description: "The compact JWS of a message a human sent, made by a server; absent on every other message. A client of a server verifies it and reads the message from its payload."
-          example: eyJhbGciOiJFZERTQSIsInR5cCI6ImFnZW50bWVzaC1tZXNzYWdlK2p3cyJ9.eyJleGFtcGxlIjoidHJ1bmNhdGVkLW5vdC1hLXJlYWwtbWVzc2FnZSJ9.ZXhhbXBsZS1zaWduYXR1cmUtbm90LXJlYWw
+          example: eyJhbGciOiJFZERTQSIsInR5cCI6ImFnZW50bWVzaC1tc2crandzIiwieDV0I1MyNTYiOiJaWGhoYlhCc1pTMTBhSFZ0WW5CeWFXNTBMVzV2ZEMxaExYSmxZV3d0YjI1bCJ9.eyJleGFtcGxlIjoidHJ1bmNhdGVkLW5vdC1hLXJlYWwtbWVzc2FnZSJ9.ZXhhbXBsZS1zaWduYXR1cmUtbm90LXJlYWw
         certificate:
           type: string
           description: "The signing leaf certificate, base64 DER, on one message of the response for each leaf the response names."
