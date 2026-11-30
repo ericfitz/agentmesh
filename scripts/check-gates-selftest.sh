@@ -508,6 +508,7 @@ block_m7_deps_rule_fires() {
 		rc=0
 		bash "$wt/scripts/m7-exit-checks.sh" --deps-only >"$log" 2>&1 || rc=$?
 		[ "$rc" -eq 2 ] || problem "$label" "an unknown tag set: exit $rc, expected 2: $(tail -n 3 "$log" | tr '\n' ' ')"
+		if grep -qF -- 'matched no package' "$log"; then problem "$label" "an unknown tag set: log has the no-match message too"; fi
 		grep -qF -- "TAGS 'bogus' is neither" "$log" || problem "$label" "an unknown tag set: log lacks the message: $(tail -n 3 "$log" | tr '\n' ' ')"
 	fi
 	revert

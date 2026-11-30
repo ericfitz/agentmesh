@@ -28,7 +28,8 @@
 # internal/core/notify; github.com/jackc/pgx covers github.com/jackc/pgx/v5).
 # Prints deps_ok=1 when nothing matched; otherwise one
 # deps_violation=<package> imports <forbidden> [rule <name>] line per hit and
-# exits 1. A go list failure exits 2. <name> is the rule in the lists here
+# exits 1. A go list failure, a rule pattern that matches no package and an
+# unknown TAGS value exit 2. <name> is the rule in the lists here
 # (store-no-core, notify-leaf, pgnotify-no-server, slackapi-allowlist,
 # slack-go-importers, awskms-importers, hashivault-importers, gcpkms-importers,
 # azurekms-importers,
@@ -213,7 +214,7 @@ END {
 # closure_rule MODE RULE PATTERN ENTRY...: runs AWK_CLOSURE over the dump for
 # TAGS, prints its violation lines and adds them to the global violations.
 closure_rule() {
-	local mode="$1" rule="$2" pattern="$3" base wild=0 out entry list=""
+	local mode="$1" rule="$2" pattern="$3" base wild=0 out entry list="" dump
 	shift 3
 	base="$pattern"
 	case "$pattern" in
@@ -223,7 +224,8 @@ closure_rule() {
 	*/...) wild=1; base="${base%/...}" ;;
 	esac
 	for entry in "$@"; do list="$list $entry"; done
-	out="$(awk -v mode="$mode" -v mod="$MOD" -v base="$base" -v wild="$wild" -v rule="$rule" -v list="$list" "$AWK_CLOSURE" "$(deps_dump)")" || {
+	dump="$(deps_dump)" || exit 2
+	out="$(awk -v mode="$mode" -v mod="$MOD" -v base="$base" -v wild="$wild" -v rule="$rule" -v list="$list" "$AWK_CLOSURE" "$dump")" || {
 		echo "m7-exit-checks: rule $rule: pattern $pattern matched no package" >&2
 		exit 2
 	}
