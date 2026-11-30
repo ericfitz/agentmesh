@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net"
+	"net/http"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -45,7 +46,7 @@ func freePort(t *testing.T) string {
 
 // startTrustServer builds a CA with the binary's own commands (bootstrapCA),
 // starts `agentmesh server` on 127.0.0.1:port and waits for its listening line.
-func startTrustServer(t *testing.T, port string) *trustServer {
+func startTrustServer(t *testing.T, port string, extraSets ...string) *trustServer {
 	t.Helper()
 	dir := t.TempDir()
 	s := &trustServer{sqlite: filepath.Join(dir, "server.sqlite"), home: filepath.Join(dir, "home"), url: "http://127.0.0.1:" + port}
@@ -54,6 +55,7 @@ func startTrustServer(t *testing.T, port string) *trustServer {
 		t.Fatal(err)
 	}
 	args := append([]string{"server", "-listen", "127.0.0.1:" + port, "-sqlite", s.sqlite, "-set", "maintenance_interval_seconds=3600"}, sets...)
+	args = append(args, extraSets...)
 	s.p = startProc(t, s.home, args...)
 	deadline := time.Now().Add(30 * time.Second)
 	for !listeningRE.MatchString(s.p.out.String()) {
@@ -130,11 +132,20 @@ func TestFirstContactEndToEnd(t *testing.T) {
 
 // TestRotateThenList is Review Focus 1: a forced renewal revokes the caller's
 // own former leaf, so the bearer the home cached is signed by a leaf that is now
-// revoked; the list that follows in the same home must still succeed and show
-// the leaf the rotation made current.
+// revoked; the list that follows in the same home must still succeed (after the
+// agent's one refresh) and show the leaf the rotation made current. The
+// rotation is a human administrator's (ADR 0019 Decision 28), made over HTTP:
+// the binary cannot take the test browser hook (the CLI sign-in is
+// TestRotateSignsIn in internal/cli).
 func TestRotateThenList(t *testing.T) {
 	home := filepath.Join(t.TempDir(), "home")
-	s := startTrustServer(t, freePort(t))
+	h := newHumanFx()
+	t.Cleanup(h.close)
+	s := startTrustServer(t, freePort(t), "-set", h.issuers)
+	h.url = func() string { return s.url }
+	if err := h.seed(s.home, s.sqlite); err != nil {
+		t.Fatal(err)
+	}
 	mustRun(t, home, "register", "-profile", "lab", "-identity", "rot-admin", "-server", s.url)
 	mustRun(t, s.home, "server", "admin", "-sqlite", s.sqlite, "admins", "add", "-identity", "rot-admin")
 	mustRun(t, home, "login", "-profile", "lab", "-identity", "rot-admin")
@@ -149,15 +160,19 @@ func TestRotateThenList(t *testing.T) {
 			Thumbprint string `json:"thumbprint"`
 		} `json:"revoked"`
 	}
-	r := mustRun(t, home, "signing-keys", "rotate", "-profile", "lab", "-identity", "rot-admin")
-	if err := json.Unmarshal([]byte(r.stdout), &rot); err != nil || rot.Current.Thumbprint == "" || len(rot.Revoked) != 1 {
-		t.Fatalf("rotate output %q (%v), want a current leaf and the one former leaf revoked", r.stdout, err)
+	status, body := authedCall(t, s.url, h.humanBearer(t, h.humanAdmin), http.MethodPost, "/v1/admin/signing-keys/rotate", "")
+	raw, err := json.Marshal(body)
+	if err != nil || status != http.StatusOK {
+		t.Fatalf("rotate: %d %v (%v)", status, body, err)
+	}
+	if err := json.Unmarshal(raw, &rot); err != nil || rot.Current.Thumbprint == "" || len(rot.Revoked) != 1 {
+		t.Fatalf("rotate output %s (%v), want a current leaf and the one former leaf revoked", raw, err)
 	}
 	if rot.Revoked[0].Thumbprint == rot.Current.Thumbprint {
 		t.Fatal("the rotation revoked its own new leaf")
 	}
 
-	r = mustRun(t, home, "signing-keys", "list", "-profile", "lab", "-identity", "rot-admin")
+	r := mustRun(t, home, "signing-keys", "list", "-profile", "lab", "-identity", "rot-admin")
 	var list struct {
 		Keys []key `json:"keys"`
 	}

@@ -2,9 +2,12 @@ package cli
 
 import (
 	"context"
+	"fmt"
 	"io"
 
 	"github.com/ericfitz/agentmesh/internal/bus"
+	"github.com/ericfitz/agentmesh/internal/client"
+	"github.com/ericfitz/agentmesh/internal/profile"
 )
 
 type opSigningKeyOut struct {
@@ -39,7 +42,8 @@ func opSigningKey(k bus.SigningKey) opSigningKeyOut {
 
 // RunSigningKeys implements `agentmesh signing-keys list|rotate`
 // (administrator only), the client form of the server's signing leaves; rotate
-// always revokes every other unexpired leaf. Where the server has no signing keys (a
+// always revokes every other unexpired leaf and, on a server profile, signs in
+// as a human (the profile's oidc; -identity is refused). Where the server has no signing keys (a
 // local profile) every action is unavailable (not retryable).
 func RunSigningKeys(ctx context.Context, args []string, environ []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	return opDispatch(ctx, "signing-keys", map[string]opRunFunc{
@@ -74,6 +78,27 @@ func runSigningKeysRotate(ctx context.Context, args []string, environ []string, 
 	idem := c.fs.String("key", "", "idempotency key: a retry with the same key returns the first result")
 	if _, code, ok := c.parse(args, 0, 0); !ok {
 		return code
+	}
+	// Decision 28: on a server profile a forced renewal signs in as a human
+	// (the cached session, else the browser), as the TUI does. A local profile
+	// is unchanged: it answers unavailable and signs in nowhere.
+	c.o.Environ = environ
+	sel, err := client.SelectProfile(c.o)
+	if err != nil {
+		fail(stderr, err)
+		return 2
+	}
+	if sel.Profile.Mode == profile.ModeServer {
+		if c.o.Identity != "" {
+			return c.usageErr("-identity does not apply: a forced renewal signs in as a human")
+		}
+		if sel.Profile.OIDC == nil {
+			return c.usageErr("profile %q has no oidc setting: a forced renewal signs in as a human through the corporate provider", sel.Profile.Name)
+		}
+		c.o.HumanSignIn = true
+		c.o.HumanIdentity = true
+		c.o.HumanOpenBrowser = testOpenBrowser
+		c.o.HumanAnnounce = func(u string) { _, _ = fmt.Fprintf(stderr, "agentmesh signing-keys rotate: sign in at %s\n", u) }
 	}
 	conn, code := c.connect(ctx, environ)
 	if conn == nil {

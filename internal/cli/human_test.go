@@ -32,6 +32,8 @@ import (
 // in profile "lab", and the profile itself written with an oidc setting.
 type humanServer struct {
 	base    string
+	db      string // the server's SQLite file
+	set     string // the issuers setting
 	prov    *oidctest.Provider
 	browser *browserSeam
 }
@@ -129,7 +131,7 @@ func startHumanServer(t *testing.T, e *testEnv, profileName string) *humanServer
 	e.writeProfile(t, profile.Profile{Name: profileName, Mode: profile.ModeServer, Server: base,
 		OIDC: &profile.OIDC{Issuer: prov.URL(), ClientID: "cid", RedirectPort: port, Scopes: []string{"openid", "email"}}})
 
-	h := &humanServer{base: base, prov: prov, browser: &browserSeam{}}
+	h := &humanServer{base: base, db: db, set: set, prov: prov, browser: &browserSeam{}}
 	prev := testOpenBrowser
 	testOpenBrowser = h.browser.open
 	t.Cleanup(func() { testOpenBrowser = prev })

@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"strings"
@@ -8,6 +9,8 @@ import (
 
 	"github.com/ericfitz/agentmesh/internal/bus"
 	"github.com/ericfitz/agentmesh/internal/client"
+	"github.com/ericfitz/agentmesh/internal/profile"
+	"github.com/ericfitz/agentmesh/internal/server/cmd"
 )
 
 // fakeKeysBus answers the signing key operations from canned results and
@@ -146,5 +149,83 @@ func TestSigningKeysUsage(t *testing.T) {
 		if code, _, _ := run(args...); code != 2 {
 			t.Fatalf("%v: exit %d, want 2", args, code)
 		}
+	}
+}
+
+// rotateProfile writes a server profile "lab" for the rotate sign-in tests.
+func rotateProfile(t *testing.T, e *testEnv, oidc *profile.OIDC) {
+	t.Helper()
+	e.writeProfile(t, profile.Profile{Name: "lab", Mode: profile.ModeServer, Server: "http://127.0.0.1:1", OIDC: oidc})
+}
+
+func TestRotateRefusesIdentity(t *testing.T) {
+	e := newTestEnv(t)
+	rotateProfile(t, e, &profile.OIDC{Issuer: "https://idp.example", ClientID: "cid", RedirectPort: 8765, Scopes: []string{"openid"}})
+	code, out, er := runner(e, RunSigningKeys)("rotate", "-profile", "lab", "-identity", "sam")
+	if code != 2 || out != "" || !strings.Contains(er, "agentmesh signing-keys rotate: -identity does not apply: a forced renewal signs in as a human\n") {
+		t.Fatalf("exit %d stdout %q stderr %q", code, out, er)
+	}
+	// list keeps the agent's credential: -identity is not refused there.
+	if _, _, er := runner(e, RunSigningKeys)("list", "-profile", "lab", "-identity", "sam"); strings.Contains(er, "does not apply") {
+		t.Fatalf("list refused -identity: %q", er)
+	}
+}
+
+func TestRotateNeedsOIDC(t *testing.T) {
+	e := newTestEnv(t)
+	rotateProfile(t, e, nil)
+	code, out, er := runner(e, RunSigningKeys)("rotate", "-profile", "lab")
+	if code != 2 || out != "" || !strings.Contains(er, "oidc") || !strings.Contains(er, `"lab"`) {
+		t.Fatalf("exit %d stdout %q stderr %q", code, out, er)
+	}
+}
+
+func TestRotateSignsIn(t *testing.T) {
+	e := newTestEnv(t)
+	hs := startHumanServer(t, e, "lab")
+	ctx := context.Background()
+	for _, args := range [][]string{
+		{"admins", "add", "-issuer", "corp", "-email", "eric@corp.example"},
+		{"admins", "add", "-identity", "sam"},
+	} {
+		var so, se bytes.Buffer
+		if code := cmd.RunAdmin(ctx, append([]string{"-sqlite", hs.db, "-set", hs.set}, args...), nil, &so, &se); code != 0 {
+			t.Fatalf("%v: %d %s%s", args, code, so.String(), se.String())
+		}
+	}
+	run := runner(e, RunSigningKeys)
+	code, out, er := run("rotate", "-profile", "lab")
+	if code != 0 {
+		t.Fatalf("rotate: %d %s", code, er)
+	}
+	if n := hs.browser.opened.Load(); n != 1 {
+		t.Fatalf("%d browser opens, want 1", n)
+	}
+	var rot struct {
+		Current struct{ Thumbprint, State string } `json:"current"`
+	}
+	if err := json.Unmarshal([]byte(out), &rot); err != nil || rot.Current.Thumbprint == "" || rot.Current.State != "current" {
+		t.Fatalf("rotate out %q: %v", out, err)
+	}
+	// The session is cached: a second rotate signs in without the browser.
+	if code, _, er := run("rotate", "-profile", "lab"); code != 0 || hs.browser.opened.Load() != 1 {
+		t.Fatalf("second rotate: %d %s (opens %d)", code, er, hs.browser.opened.Load())
+	}
+	// list keeps the agent's credential.
+	code, out, er = run("list", "-profile", "lab", "-identity", "sam")
+	if code != 0 || !strings.Contains(out, `"keys"`) {
+		t.Fatalf("list: %d %q %s", code, out, er)
+	}
+}
+
+func TestRotateLocalProfile(t *testing.T) {
+	e := adminEnv(t)
+	opened := 0
+	prev := testOpenBrowser
+	testOpenBrowser = func(string) error { opened++; return nil }
+	t.Cleanup(func() { testOpenBrowser = prev })
+	code, out, er := runner(e, RunSigningKeys)("rotate")
+	if code != 1 || out != "" || !strings.Contains(er, "agentmesh: unavailable: "+bus.SigningKeysNotConfigured) || opened != 0 {
+		t.Fatalf("exit %d stdout %q stderr %q opens %d", code, out, er, opened)
 	}
 }
