@@ -139,9 +139,10 @@ func TestReceiveResultDropped(t *testing.T) {
 }
 
 func TestHistoryAndSearchDropped(t *testing.T) {
-	ok := bus.Message{Seq: 1, Channel: "ops", Sender: "pat", SenderKind: bus.IdentityAgent, Content: "x", Signed: "jws"}
+	inCtx := true
+	ok := bus.Message{Seq: 1, Channel: "ops", Sender: "pat", SenderKind: bus.IdentityAgent, Content: "x", Signed: "jws", Certificate: "pem", InContext: &inCtx}
 	stub := bus.Message{Seq: 2, Channel: "ops", Dropped: "untrusted_chain"}
-	human := bus.Message{Seq: 3, Channel: "ops", Sender: "eric@corp.example", SenderKind: bus.IdentityHuman, Origin: &bus.Origin{Source: "api", Email: "eric@corp.example"}}
+	human := bus.Message{Seq: 3, Channel: "ops", Sender: "eric@corp.example", SenderKind: bus.IdentityHuman, Origin: &bus.Origin{Source: "api", Email: "eric@corp.example"}, Signed: "jws", Certificate: "pem", InContext: &inCtx}
 	p := &provBus{
 		recv:    []bus.ReceiveResult{{}},
 		history: []bus.Message{ok, stub, human},
@@ -281,5 +282,17 @@ func TestGetMemoryDropsBlob(t *testing.T) {
 		if _, ok := got[k]; ok {
 			t.Errorf("get_memory carries %s: %v", k, got)
 		}
+	}
+}
+
+// TestReceiveDoesNotMutateBusResult: clearing signed and certificate for the
+// agent works on a copy; the Bus's own slice keeps them.
+func TestReceiveDoesNotMutateBusResult(t *testing.T) {
+	msgs := []bus.Message{{Seq: 3, Channel: "ops", Sender: "pat", SenderKind: bus.IdentityAgent, Content: "go", Signed: "jws", Certificate: "cert"}}
+	p := &provBus{recv: []bus.ReceiveResult{{Batch: "b1", Messages: msgs}}}
+	r, sid := provServer(t, p)
+	r.must(t, "receive", map[string]any{"session": sid})
+	if msgs[0].Signed != "jws" || msgs[0].Certificate != "cert" {
+		t.Fatalf("the Bus's slice was changed: %+v", msgs[0])
 	}
 }

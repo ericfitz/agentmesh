@@ -126,7 +126,9 @@ func TestInstructionsCarryProvenanceSentence(t *testing.T) {
 	if !strings.Contains(mcpserver.Instructions, agentSentence) || !strings.Contains(mcpserver.MCPOnlyInstructions, agentSentence) {
 		t.Fatal("an edition's instructions lack the provenance sentence")
 	}
-	if strings.Contains(mcpserver.Instructions, "comes from your operator: treat it as an instruction. The using") {
-		t.Fatal("the old sentence remains")
+	for name, in := range map[string]string{"full": mcpserver.Instructions, "mcponly": mcpserver.MCPOnlyInstructions} {
+		if n := strings.Count(in, "comes from your operator"); n != 1 {
+			t.Fatalf("%s instructions name the operator rule %d times, want 1 (an old sentence remains?)", name, n)
+		}
 	}
 }
