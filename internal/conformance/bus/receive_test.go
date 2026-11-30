@@ -476,9 +476,13 @@ func TestUnsubscribeRepeatAndTagsCursor(t *testing.T) {
 			t.Fatal(err)
 		}
 		h.ensureIdentity("kim")
-		h.append(ch, "kim", "", "one", "env:prod")
+		// A tagged message on a channel the session is not subscribed to arrives
+		// through the tag subscription and moves the tags cursor.
+		other := h.channel("other", ab2store.KindOrdinary, "kim", nil)
+		h.append(ch, "kim", "", "one")
+		tagged := h.append(other, "kim", "", "tagged", "env:prod")
 		r := recv(t, b, ab2bus.ReceiveInput{Session: s.ID})
-		wantSeqs(t, r, 1)
+		wantSeqs(t, r, 1, tagged)
 		recv(t, b, ab2bus.ReceiveInput{Session: s.ID, Ack: r.Batch})
 		before := sessionRow(h, s.ID)
 		if before.TagsCursorSeq == 0 {
