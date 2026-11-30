@@ -25,6 +25,10 @@ func Sign(p Payload, leaf *x509.Certificate, key crypto.Signer) (string, error) 
 	if leaf == nil || key == nil {
 		return "", fmt.Errorf("provenance: sign: a leaf certificate and a key are required")
 	}
+	// A key that is not the leaf's would sign a token no verifier can check.
+	if eq, ok := key.Public().(interface{ Equal(crypto.PublicKey) bool }); !ok || !eq.Equal(leaf.PublicKey) {
+		return "", fmt.Errorf("provenance: sign: the key is not the leaf certificate's key")
+	}
 	var alg jose.SignatureAlgorithm
 	switch pub := key.Public().(type) {
 	case ed25519.PublicKey:
@@ -45,6 +49,9 @@ func Sign(p Payload, leaf *x509.Certificate, key crypto.Signer) (string, error) 
 	if err := p.Check(); err != nil {
 		return "", err
 	}
+	// encoding/json matches member names case-insensitively and accepts a
+	// duplicate member, but only here, where this process encodes its own
+	// Payload; Verify decodes with DisallowUnknownFields on the signed bytes.
 	var buf bytes.Buffer
 	enc := json.NewEncoder(&buf)
 	enc.SetEscapeHTML(false)

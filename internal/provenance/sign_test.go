@@ -1,6 +1,9 @@
 package provenance
 
 import (
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"slices"
@@ -89,5 +92,16 @@ func TestSignRefusesWhatCheckRefuses(t *testing.T) {
 	s.TS = 1794096000123 - 61000
 	if _, err := Sign(s, f.leaf, f.leafKey); !errors.Is(err, ErrOriginTime) {
 		t.Errorf("late Slack time: err %v, want ErrOriginTime", err)
+	}
+}
+
+func TestSignRefusesAKeyThatIsNotTheLeafs(t *testing.T) {
+	f := newFixture(t)
+	other, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tok, err := Sign(apiPayload(), f.leaf, other); err == nil || tok != "" {
+		t.Errorf("signed with a key that is not the leaf's: %q %v", tok, err)
 	}
 }
