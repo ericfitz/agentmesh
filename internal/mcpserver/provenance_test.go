@@ -25,7 +25,10 @@ type provBus struct {
 	watchN  int
 	history []bus.Message
 	search  bus.SearchResult
+	memory  bus.Message
 }
+
+func (p *provBus) GetMemory(context.Context, int64) (bus.Message, error) { return p.memory, nil }
 
 func (p *provBus) Receive(_ context.Context, _ bus.ReceiveInput) (bus.ReceiveResult, error) {
 	p.mu.Lock()
@@ -258,6 +261,25 @@ func TestToolTextExplainsProvenance(t *testing.T) {
 			if !strings.Contains(tl.Description, "reference text") {
 				t.Errorf("get_memory description lacks reference text")
 			}
+		}
+	}
+}
+
+// TestGetMemoryDropsBlob: a memory a human wrote reaches the agent without its
+// signed blob and certificate (plan ruling 7).
+func TestGetMemoryDropsBlob(t *testing.T) {
+	p := &provBus{memory: bus.Message{
+		Seq: 5, Channel: "memory", Sender: "eric@corp.example", SenderKind: bus.IdentityHuman, Content: "note",
+		Signed: "jws", Certificate: "cert",
+	}}
+	r, _ := provServer(t, p)
+	got := r.must(t, "get_memory", map[string]any{"id": 5})
+	if str(got, "content") != "note" {
+		t.Fatalf("get_memory: %v", got)
+	}
+	for _, k := range []string{"signed", "certificate"} {
+		if _, ok := got[k]; ok {
+			t.Errorf("get_memory carries %s: %v", k, got)
 		}
 	}
 }
