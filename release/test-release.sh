@@ -214,10 +214,18 @@ check pins-empty-dir 1 "no workflow files" -- "$HERE/check-pins.sh" "$WORK/pins-
 
 # --- Actions release flow ----------------------------------------------------
 # (the preflight step docker-smoke is the one allowed mention: it runs the image smoke test, nothing is pushed)
-# Every docker word except docker-smoke is refused; a missing release.sh is exit 3, not a pass.
-check no-docker-in-release-sh 1 "" -- bash -c "[[ -r '$HERE/release.sh' ]] || exit 3; grep -oiE 'docker[a-z-]*' '$HERE/release.sh' | grep -vx docker-smoke"
-check no-docker-check-detects-push 0 "" -- bash -c "printf 'docker push x; make docker-smoke\n' | grep -oiE 'docker[a-z-]*' | grep -vx docker-smoke"
-check no-docker-check-missing-file 3 "" -- bash -c "[[ -r '$WORK/no-such-release.sh' ]] || exit 3; true"
+# docker_words FILE prints every docker word except docker-smoke (the preflight step: it runs the
+# image smoke test, nothing is pushed); exit 1 means none, 3 an unreadable FILE.
+docker_words() {
+    [[ -r "$1" ]] || return 3
+    grep -oiE 'docker[a-z-]*' "$1" | grep -vx docker-smoke
+}
+printf 'docker push x; make docker-smoke\n' > "$WORK/dw-push.sh"
+printf 'make docker-smoke\n# docker-smoke\n' > "$WORK/dw-smoke.sh"
+check no-docker-in-release-sh 1 "" -- docker_words "$HERE/release.sh"
+check no-docker-check-detects-push 0 "docker" -- docker_words "$WORK/dw-push.sh"
+check no-docker-check-allows-smoke 1 "" -- docker_words "$WORK/dw-smoke.sh"
+check no-docker-check-missing-file 3 "" -- docker_words "$WORK/no-such-release.sh"
 check args-no-publish-before 0 "" -- bash -c "source '$HERE/release.sh'; parse_args --no-publish v1.2.3 --windows-signing=off && [[ \$NO_PUBLISH == 1 && \$TAG == v1.2.3 ]]"
 check args-no-publish-after 0 "" -- bash -c "source '$HERE/release.sh'; parse_args v1.2.3 --no-publish --windows-signing=off && [[ \$NO_PUBLISH == 1 ]]"
 check args-default-publish 0 "" -- bash -c "source '$HERE/release.sh'; parse_args v1.2.3 --windows-signing=off && [[ \$NO_PUBLISH == 0 ]]"
@@ -561,7 +569,8 @@ check release-preflight-all-pass 0 "" -- pf "$WORK/pf1" - preflight
 check release-preflight-all-pass-order 0 "" -- bash -c "[[ \"\$(tr '\n' ' ' <'$WORK/pf1/steps.log')\" == '$pf_names ' ]]"
 check release-preflight-all-pass-records 0 "" -- test -f "$WORK/pf1/passes/release-preflight/$pfsha"
 check release-preflight-recorded-skips 0 "already passed for $pfsha" -- pf "$WORK/pf1" - "preflight; : >'$WORK/pf1/steps.log'; preflight"
-check release-preflight-recorded-runs-nothing 0 "" -- pf "$WORK/pf1" - ": >'$WORK/pf1/steps.log'; preflight >/dev/null; [[ ! -s '$WORK/pf1/steps.log' ]]"
+mkdir -p "$WORK/pf4"
+check release-preflight-recorded-runs-nothing 0 "" -- pf "$WORK/pf4" - "preflight >/dev/null; : >'$WORK/pf4/steps.log'; preflight >/dev/null; [[ ! -s '$WORK/pf4/steps.log' ]]"
 check release-preflight-step3-fails 1 "error: preflight: make -C $WORK/repo windows-test COMMIT=$pfsha failed; log $WORK/pf2/logs/release-preflight/$pfsha/windows-test.log" -- pf "$WORK/pf2" windows-test preflight
 check release-preflight-step3-stops 0 "" -- bash -c "[[ \"\$(tr '\n' ' ' <'$WORK/pf2/steps.log')\" == 'verify verify-linux windows-test ' ]]"
 check release-preflight-step3-no-record 0 "" -- test ! -e "$WORK/pf2/passes/release-preflight/$pfsha"
@@ -571,6 +580,11 @@ check release-preflight-rerun-after-fail-runs-again 1 "" -- pf "$WORK/pf2" verif
 # A source path with spaces (a TMPDIR) reaches the command as one argument; the real
 # run_preflight_step runs here (the pf helper shadows it).
 mkdir -p "$WORK/pf dir/src with space" "$WORK/pf dir/log"
+# preflight() itself with a $SRC that has spaces: the step's arguments carry it whole.
+git clone -q "$WORK/repo" "$WORK/pf dir/src repo"
+check release-preflight-src-with-spaces 0 "" -- env AGENTMESH_DEV_STATE="$WORK/pf5" bash -c "source '$HERE/release.sh'; REPO_ROOT='$HERE/..'; SRC='$WORK/pf dir/src repo'; TAG=v0.0.92
+    run_preflight_step() { [[ \"\$1\" != verify ]] || printf '%s\n' \"\$@\" >'$WORK/pf5-args'; }
+    preflight >/dev/null && [[ \"\$(sed -n 4p '$WORK/pf5-args')\" == '$WORK/pf dir/src repo' ]]"
 check release-preflight-path-with-spaces 0 "" -- bash -c "source '$HERE/release.sh'; PREFLIGHT_LOGDIR='$WORK/pf dir/log'; preflight_step spaces test -d '$WORK/pf dir/src with space'"
 check release-preflight-step-failure-message 1 "preflight: test -d $WORK/pf dir/none failed" -- bash -c "source '$HERE/release.sh'; PREFLIGHT_LOGDIR='$WORK/pf dir/log'; preflight_step spaces2 test -d '$WORK/pf dir/none'"
 
