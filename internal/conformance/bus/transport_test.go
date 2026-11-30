@@ -105,8 +105,12 @@ func TestTransportInUse(t *testing.T) {
 				t.Fatalf("request counter = %d after a local ListChannels, want 0 (no wire)", n)
 			}
 		case "inproc":
-			if _, ok := b.(*remote.Bus); !ok {
-				t.Fatalf("newBus returned %T, want *remote.Bus", b)
+			// newBus puts the client trust layer over the remote Bus (section 7).
+			if _, ok := b.(*remote.Bus); ok {
+				t.Fatalf("newBus returned a bare %T, want the remote Bus under the client trust layer", b)
+			}
+			if _, ok := newUnlayeredBus(h, "pat").(*remote.Bus); !ok {
+				t.Fatalf("newUnlayeredBus returned %T, want *remote.Bus", newUnlayeredBus(h, "pat"))
 			}
 			// A call through newBus must reach the harness's server: the
 			// counter is what separates "inproc" from a local Bus in disguise.
@@ -166,7 +170,8 @@ func TestInprocResponseCheckWired(t *testing.T) {
 func TestInprocCarriesTrust(t *testing.T) {
 	dbtest.ForEachEngine(t, func(t *testing.T, e dbtest.Engine) {
 		h := newHarness(t, e, harnessOptions{})
-		s, err := h.as("pat").Open(context.Background(), ab2bus.OpenSessionInput{})
+		h.ensureIdentity("pat")
+		s, err := newUnlayeredBus(h, "pat").Open(context.Background(), ab2bus.OpenSessionInput{})
 		if err != nil {
 			t.Fatalf("Open: %v", err)
 		}
@@ -180,12 +185,24 @@ func TestInprocCarriesTrust(t *testing.T) {
 			len(s.Trust.Intermediates) == 0 || s.Trust.Root != nil || s.Trust.Installation != "" {
 			t.Fatalf("an inproc session = number %v, bundle %+v", s.TrustNumber, s.Trust)
 		}
-		again, err := h.as("pat").Open(context.Background(), ab2bus.OpenSessionInput{TrustNumber: s.TrustNumber})
+		again, err := newUnlayeredBus(h, "pat").Open(context.Background(), ab2bus.OpenSessionInput{TrustNumber: s.TrustNumber})
 		if err != nil {
 			t.Fatalf("Open with the number: %v", err)
 		}
 		if again.TrustNumber == nil || *again.TrustNumber != *s.TrustNumber || again.Trust != nil {
 			t.Fatalf("an open with the current number = number %v, bundle %+v", again.TrustNumber, again.Trust)
 		}
+
+		// The wrapper: the layer sends the number its trust store holds (pinned
+		// from the harness's bundle), so the server attaches none and the
+		// session still carries the server's number.
+		wrapped, err := h.as("pat").Open(context.Background(), ab2bus.OpenSessionInput{})
+		if err != nil {
+			t.Fatalf("Open through the layer: %v", err)
+		}
+		if wrapped.TrustNumber == nil || *wrapped.TrustNumber != *s.TrustNumber || wrapped.Trust != nil {
+			t.Fatalf("a layered session = number %v, bundle %+v; want the server's number and no bundle", wrapped.TrustNumber, wrapped.Trust)
+		}
+
 	})
 }

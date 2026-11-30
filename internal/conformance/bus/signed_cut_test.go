@@ -67,7 +67,8 @@ func TestCertificateSurvivesTheCut(t *testing.T) {
 			return n
 		}
 
-		b := h.as("pat")
+		h.ensureIdentity("pat")
+		b := newUnlayeredBus(h, "pat") // the rows carry blobs the layer would drop
 		hist, err := b.History(ctx, ab2bus.HistoryInput{Channel: "dev", Before: sendInt64p(4)})
 		if err != nil || len(hist) != 2 {
 			t.Fatalf("history = %v, %v; want two of three", historySeqs(hist), err)
@@ -85,6 +86,23 @@ func TestCertificateSurvivesTheCut(t *testing.T) {
 		}
 		if n := count(ms); n != 1 {
 			t.Errorf("search page carries %d certificates, want 1", n)
+		}
+
+		// Receive (Task 6 review): the batch cut by size keeps the certificate
+		// of the leaf too, once.
+		if err := b.Subscribe(ctx, ab2bus.SubscribeInput{Channel: "dev", From: "oldest"}); err != nil {
+			t.Fatalf("Subscribe: %v", err)
+		}
+		sess, err := b.Open(ctx, ab2bus.OpenSessionInput{})
+		if err != nil {
+			t.Fatalf("Open: %v", err)
+		}
+		rec, err := b.Receive(ctx, ab2bus.ReceiveInput{Session: sess.ID})
+		if err != nil || len(rec.Messages) == 0 || len(rec.Messages) >= 3 {
+			t.Fatalf("receive = %v, %v; want fewer than three of three", recvSeqs(rec), err)
+		}
+		if n := count(rec.Messages); n != 1 {
+			t.Errorf("receive batch carries %d certificates, want 1", n)
 		}
 	})
 }

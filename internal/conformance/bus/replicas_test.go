@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"sync"
@@ -17,8 +18,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ericfitz/agentmesh/internal/client"
 	"github.com/ericfitz/agentmesh/internal/pki"
+	"github.com/ericfitz/agentmesh/internal/provenance"
 	"github.com/ericfitz/agentmesh/internal/testkit"
+	"github.com/ericfitz/agentmesh/internal/trust"
 
 	"github.com/ericfitz/agentmesh/internal/auth/assertion"
 	"github.com/ericfitz/agentmesh/internal/auth/keys"
@@ -930,6 +934,230 @@ func TestReplicasTrust(t *testing.T) {
 			})
 		}
 		stop()
+	})
+}
+
+// discoverBundle is the trust bundle r's discover answer carries, as the
+// client's trust store takes it.
+func (r *replica) discoverBundle(t *testing.T, ctx context.Context) trust.Bundle {
+	t.Helper()
+	resp, err := r.client.DiscoverWithResponse(ctx)
+	if err != nil || resp.JSON200 == nil || resp.JSON200.Trust == nil {
+		t.Fatalf("discover through %s = %+v, %v; want trust material", r.name, resp, err)
+	}
+	b := remote.FromGenTrustBundle(*resp.JSON200.Trust)
+	return trust.Bundle{
+		TrustNumber: b.TrustNumber, Intermediates: b.Intermediates, RootCRL: b.RootCRL,
+		LeafCRLs: b.LeafCRLs, Root: b.Root, Installation: b.Installation,
+	}
+}
+
+// layered pins a fresh trust directory from r's discover answer and puts the
+// client trust layer (no session rules) over inner.
+func (r *replica) layered(t *testing.T, ctx context.Context, inner ab2bus.Bus, identity string) ab2bus.Bus {
+	t.Helper()
+	st := trust.Store{Dir: filepath.Join(t.TempDir(), "trust", "replicas")}
+	exp := trust.Expect{Server: r.base}
+	b := r.discoverBundle(t, ctx)
+	if _, err := st.Accept(b, exp, false); err != nil {
+		t.Fatalf("trust Accept: %v", err)
+	}
+	if _, err := st.Apply(b); err != nil {
+		t.Fatalf("trust Apply: %v", err)
+	}
+	return client.NewLayer(inner, client.LayerOptions{
+		Store: st, DataDir: t.TempDir(), Profile: "replicas", Identity: identity, Expect: exp,
+		Discover: func(ctx context.Context) (trust.Bundle, error) { return r.discoverBundle(t, ctx), nil },
+	})
+}
+
+// TestReplicasHumanMessages (ADR 0019 spec 2 section 8): two replicas over one
+// database, each with its own leaf. A human message signed through A verifies
+// when read through B, and a forced renewal on A moves B to a new leaf: what
+// the revoked leaves signed is dropped, what B signs afterwards verifies. The
+// two leaves are counted by scripts/m7-exit-checks.sh (2 per engine).
+func TestReplicasHumanMessages(t *testing.T) {
+	dbtest.ForEachEngine(t, func(t *testing.T, e dbtest.Engine) {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		rst, _, dsn := openStoreDSN(t, e)
+		fix := serverTrust(t, rst)
+		sets := fix.Sets()
+		a := startReplica(t, ctx, "A", e, dsn, sets...)
+		b := startReplica(t, ctx, "B", e, dsn, sets...)
+		stopped := false
+		stop := func() {
+			if stopped {
+				return
+			}
+			stopped = true
+			cancel()
+			for _, r := range []*replica{a, b} {
+				select {
+				case code := <-r.done:
+					if code != 0 {
+						t.Errorf("replica %s: Run returned %d after cancel, want 0; stderr %q", r.name, code, r.stderr.String())
+					}
+				case <-time.After(5 * time.Second):
+					t.Errorf("replica %s: Run did not return within 5 s of cancel", r.name)
+				}
+			}
+		}
+		defer stop()
+		storeFlag := "-sqlite"
+		if e.Name == "postgres" {
+			storeFlag = "-postgres"
+		}
+		loginEventually := func(r *replica, w *replicaWho) (string, *remote.Bus) {
+			t.Helper()
+			deadline := time.Now().Add(30 * time.Second)
+			for {
+				at, err := remote.Token(ctx, r.client, w.assertionFor(t))
+				if err == nil {
+					return at.Token, remote.New(r.clientWith(t, at.Token))
+				}
+				if time.Now().After(deadline) {
+					t.Fatalf("token for %s through %s: %v", w.name, r.name, err)
+				}
+				time.Sleep(200 * time.Millisecond)
+			}
+		}
+
+		root := newReplicaWho(t, "root")
+		a.register(t, ctx, root)
+		var so, se bytes.Buffer
+		if code := cmd.RunAdmin(ctx, append([]string{storeFlag, dsn}, append(sets, "admins", "add", "-identity", "root")...), nil, &so, &se); code != 0 {
+			t.Fatalf("admins add: %d %s%s", code, so.String(), se.String())
+		}
+		now := time.Now().UnixMilli()
+		everyone := []ab2store.ACLEntry{{Identity: "everyone", Permissions: []ab2store.Permission{ab2store.PermRead, ab2store.PermWrite, ab2store.PermAdmin}}}
+		if err := rst.Tx(ctx, func(ctx context.Context, tx ab2store.Tx) error {
+			for _, who := range []string{"dana@corp.example", "root@corp.example"} {
+				if err := tx.CreateHuman(ctx, ab2store.HumanBinding{Identity: who, ClaimType: ab2store.ClaimEmail, Value: who}, now); err != nil {
+					return err
+				}
+			}
+			seq, err := tx.MaxSeq(ctx)
+			if err != nil {
+				return err
+			}
+			_, err = tx.CreateChannel(ctx, ab2store.ChannelCreate{Name: "dev", Kind: ab2store.KindOrdinary, Creator: "root", ACL: everyone, CreatedSeq: seq, CreatedAt: now})
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		leafCore, err := core.New(rst, core.Defaults(), core.Options{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		// humanBus is a Bus on r for a human bearer signed by a leaf another
+		// replica issued (as TestReplicasTrust's humanRoot): a listing makes r
+		// reload and know it. Every renewal revokes it, so each use takes a fresh one.
+		humanBus := func(r *replica, identity, email string) *remote.Bus {
+			t.Helper()
+			priv, leaf := fix.Leaf(t, leafCore, time.Now(), 24*time.Hour)
+			_, agentBus := loginEventually(r, root)
+			if _, err := agentBus.ListSigningKeys(ctx); err != nil {
+				t.Fatalf("ListSigningKeys through %s: %v", r.name, err)
+			}
+			raw := trusttest.LeafBearerAs(t, priv, leaf, replicaIssuer, identity, token.KindHuman, email, time.Now(), time.Hour)
+			return remote.New(r.clientWith(t, raw))
+		}
+		leafOf := func(seq int64) int64 {
+			t.Helper()
+			var m ab2store.Message
+			if err := rst.Read(ctx, func(ctx context.Context, tx ab2store.Tx) (err error) { m, err = tx.Message(ctx, seq); return }); err != nil {
+				t.Fatal(err)
+			}
+			if m.LeafID == nil {
+				t.Fatalf("seq %d has no leaf id", seq)
+			}
+			return *m.LeafID
+		}
+		var firstSeq int64
+
+		t.Run("signed-by-a-verifies-through-b", func(t *testing.T) {
+			res, err := humanBus(a, "dana@corp.example", "dana@corp.example").Send(ctx, ab2bus.SendInput{Channel: "dev", Content: "signed through A"})
+			if err != nil {
+				t.Fatalf("Send through A: %v", err)
+			}
+			firstSeq = res.Seq
+			_, rootB := loginEventually(b, root)
+			reader := b.layered(t, ctx, rootB, "root")
+			got, err := reader.History(ctx, ab2bus.HistoryInput{Channel: "dev"})
+			if err != nil || len(got) != 1 {
+				t.Fatalf("History through B = %+v, %v; want one message", got, err)
+			}
+			m := got[0]
+			if m.Dropped != "" || m.Content != "signed through A" || m.Sender != "dana@corp.example" ||
+				m.Origin == nil || *m.Origin != (ab2bus.Origin{Source: "api", Email: "dana@corp.example"}) {
+				t.Fatalf("the message read through B = %+v, want it verified with origin api", m)
+			}
+		})
+
+		t.Run("forced-renewal-on-a-moves-b-to-a-new-leaf", func(t *testing.T) {
+			oldLeaf := leafOf(firstSeq)
+			rot, err := humanBus(a, "root", "root@corp.example").RotateSigningKey(ctx, ab2bus.RotateSigningKeyInput{})
+			if err != nil {
+				t.Fatalf("RotateSigningKey through A: %v", err)
+			}
+			var signedBefore int64
+			for _, r := range rot.Revoked {
+				signedBefore += r.HumanMessages
+			}
+			if signedBefore != 1 {
+				t.Errorf("rotation revoked %+v, want one human message in all", rot.Revoked)
+			}
+			// B reloads within a reload interval; its discover answer carries
+			// the renewal's CRL from then on.
+			deadline := time.Now().Add(token.ReloadInterval + 20*time.Second)
+			for b.discoverBundle(t, ctx).TrustNumber < rot.TrustNumber {
+				if time.Now().After(deadline) {
+					t.Fatalf("B's trust number is still below %d after %s", rot.TrustNumber, token.ReloadInterval+20*time.Second)
+				}
+				time.Sleep(500 * time.Millisecond)
+			}
+			// The layers are built after the renewal, so they hold its CRLs.
+			_, rootB := loginEventually(b, root)
+			readerB := b.layered(t, ctx, rootB, "root")
+			got, err := readerB.History(ctx, ab2bus.HistoryInput{Channel: "dev"})
+			if err != nil || len(got) != 1 || got[0].Dropped != string(provenance.Revoked) {
+				t.Fatalf("History through B after the renewal = %+v, %v; want the message dropped as revoked", got, err)
+			}
+
+			// B moves to a leaf of its own: a human send through B succeeds once
+			// its loop issued one, under a leaf that is not the old one, and verifies.
+			var seq int64
+			deadline = time.Now().Add(30 * time.Second)
+			for {
+				res, err := humanBus(b, "dana@corp.example", "dana@corp.example").Send(ctx, ab2bus.SendInput{Channel: "dev", Content: "signed through B after the renewal"})
+				if err == nil {
+					seq = res.Seq
+					break
+				}
+				if ab2bus.CodeOf(err) != ab2bus.CodeUnavailable || time.Now().After(deadline) {
+					t.Fatalf("Send through B after the renewal: %v", err)
+				}
+				time.Sleep(300 * time.Millisecond)
+			}
+			if newLeaf := leafOf(seq); newLeaf == oldLeaf {
+				t.Errorf("the new message is under the old leaf row %d", oldLeaf)
+			}
+			_, rootA := loginEventually(a, root)
+			readerA := a.layered(t, ctx, rootA, "root")
+			got, err = readerA.History(ctx, ab2bus.HistoryInput{Channel: "dev"})
+			if err != nil || len(got) != 2 {
+				t.Fatalf("History through A = %+v, %v; want two entries", got, err)
+			}
+			by := map[int64]ab2bus.Message{}
+			for _, m := range got {
+				by[m.Seq] = m
+			}
+			if by[firstSeq].Dropped != string(provenance.Revoked) || by[seq].Dropped != "" || by[seq].Content != "signed through B after the renewal" {
+				t.Errorf("through A: old %+v, new %+v; want the old revoked and the new verified", by[firstSeq], by[seq])
+			}
+		})
 	})
 }
 

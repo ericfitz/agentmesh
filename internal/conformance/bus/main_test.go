@@ -64,12 +64,15 @@ func TestMain(m *testing.M) {
 	switch transport {
 	case "local":
 	case "inproc":
-		newBus = func(h *harness, identity string) ab2bus.Bus {
+		newUnlayeredBus = func(h *harness, identity string) ab2bus.Bus {
 			c, err := gen.NewClientWithResponses("http://inproc", gen.WithHTTPClient(&http.Client{Transport: inprocTransport(h, identity)}))
 			if err != nil {
 				h.t.Fatalf("gen.NewClientWithResponses: %v", err)
 			}
 			return remote.New(c)
+		}
+		newBus = func(h *harness, identity string) ab2bus.Bus {
+			return h.layered(newUnlayeredBus(h, identity), identity)
 		}
 	default:
 		fmt.Fprintf(os.Stderr, "AGENTMESH_BUS_TRANSPORT must be local or inproc, got %q\n", transport)

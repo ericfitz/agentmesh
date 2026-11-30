@@ -51,7 +51,8 @@ func TestOverBoundRefused(t *testing.T) {
 		h.channel("work", ab2store.KindTasks, "pat", nil)
 		memID := h.append(mem, "pat", "", "hello")
 		sess := h.session("pat", "pat/impl")
-		b := h.as("pat")
+		h.ensureIdentity("pat")
+		b := newUnlayeredBus(h, "pat") // the layer sends its own trust number, so the trust_number probes need the bare Bus
 		admin := h.admin("root")
 		ctx := context.Background()
 		sid := sess.ID

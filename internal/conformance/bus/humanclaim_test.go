@@ -3,6 +3,7 @@ package bus
 import (
 	"context"
 	"crypto/x509"
+	"net/http"
 	"net/http/httptest"
 	"testing"
 	"time"
@@ -26,10 +27,23 @@ import (
 // The harness needs a manager (inproc, or harnessOptions.signing).
 func (h *harness) bearerBuses() func(identity, kind, email string) ab2bus.Bus {
 	h.t.Helper()
+	url, mint := h.bearerSource()
+	return func(identity, kind, email string) ab2bus.Bus { return h.dial(url, mint(identity, kind, email)) }
+}
+
+// bearerSource serves h.core as bearerBuses does and returns the server's URL
+// and a minter of bearers for it, for a test that hands one server's bearer to
+// another.
+func (h *harness) bearerSource() (url string, mint func(identity, kind, email string) string) {
+	h.t.Helper()
 	if h.mgr == nil {
 		h.t.Fatal("bearerBuses needs a harness with a leaf manager")
 	}
-	iss, err := token.NewIssuer(context.Background(), "http://bearers", h.mgr, time.Hour, h.clock.Now)
+	life := h.bearerLife
+	if life == 0 {
+		life = time.Hour
+	}
+	iss, err := token.NewIssuer(context.Background(), "http://bearers", h.mgr, life, h.clock.Now)
 	if err != nil {
 		h.t.Fatalf("token.NewIssuer: %v", err)
 	}
@@ -38,18 +52,38 @@ func (h *harness) bearerBuses() func(identity, kind, email string) ab2bus.Bus {
 		SigningKeys: h.mgr,
 	}))
 	h.t.Cleanup(srv.Close)
-	return func(identity, kind, email string) ab2bus.Bus {
+	return srv.URL, func(identity, kind, email string) string {
 		h.t.Helper()
 		raw, _, err := iss.Mint(context.Background(), token.MintInput{Identity: identity, Kind: kind, Email: email})
 		if err != nil {
 			h.t.Fatalf("Mint %s: %v", identity, err)
 		}
-		c, err := gen.NewClientWithResponses(srv.URL, gen.WithHTTPClient(tcpClient(h.t)), gen.WithRequestEditorFn(remote.WithBearer(raw)))
-		if err != nil {
-			h.t.Fatalf("gen.NewClientWithResponses: %v", err)
-		}
-		return remote.New(c)
+		return raw
 	}
+}
+
+// dial is a Bus over the server at url carrying bearer.
+func (h *harness) dial(url, bearer string) ab2bus.Bus {
+	h.t.Helper()
+	c, err := gen.NewClientWithResponses(url, gen.WithHTTPClient(&http.Client{Transport: seen{h, tcpClient(h.t).Transport}}), gen.WithRequestEditorFn(remote.WithBearer(bearer)))
+	if err != nil {
+		h.t.Fatalf("gen.NewClientWithResponses: %v", err)
+	}
+	return remote.New(c)
+}
+
+// seen hands each response to the harness's onResponse hook.
+type seen struct {
+	h    *harness
+	next http.RoundTripper
+}
+
+func (s seen) RoundTrip(r *http.Request) (*http.Response, error) {
+	resp, err := s.next.RoundTrip(r)
+	if err == nil && s.h.onResponse != nil {
+		s.h.onResponse(resp)
+	}
+	return resp, err
 }
 
 // rowOf is the stored row at seq, tombstoned rows included.

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"strings"
 	"sync"
 	"testing"
@@ -157,6 +158,10 @@ type harness struct {
 	fx       *trusttest.Fixture   // the inproc run's certificate fixture; nil in the local run
 	mgr      *signingkeys.Manager // the inproc run's leaf manager, also the core's trust source and signer; nil in the local run
 	gate     *gateSigner          // the core's signer: the manager behind a switch a test can close; nil in the local run
+	// bearerLife is the lifetime of the bearers bearerBuses mints; zero is one hour.
+	bearerLife time.Duration
+	// onResponse, when set, sees every response bearerBuses' Buses receive.
+	onResponse func(*http.Response)
 
 	reopen func() (ab2store.Store, error)
 	dsn    string // the database the Store opened (SQLite path, or the schema-scoped Postgres DSN)
@@ -280,6 +285,12 @@ func (h *harness) stepManager() {
 // newBus is how the suite builds a Bus for an identity; Milestone 4
 // reassigns it to run the same suite through the client.
 var newBus = func(h *harness, identity string) ab2bus.Bus { return local.New(h.core, identity) }
+
+// newUnlayeredBus is newBus without the client trust layer: the Bus a test
+// uses to read what the server delivers before any verification (a raw row
+// with an invalid blob would be dropped by the layer). It equals newBus in the
+// local run.
+var newUnlayeredBus = newBus
 
 // sibling is a second Core over the same database (the same SQLite path or
 // Postgres schema), with its own Store handle, notifier, clock and limiter:
