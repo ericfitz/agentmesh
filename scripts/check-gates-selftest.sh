@@ -1734,9 +1734,11 @@ mutate_pen() {
 block_trust_gates_fire() {
 	local label=trust-gates-fire m=github.com/ericfitz/agentmesh log="$tmp/b41z.log"
 	begin
-	# internal/trust imports internal/pki, so a probe in pki must import a package the
-	# trust rule allows (internal/filelock): any other import trips trust-leaf too.
-	m7_probe "$label" internal/pki/probe_m7.go "$m/internal/filelock" "deps_violation=$m/internal/pki imports $m/internal/filelock" pki-leaf
+	# internal/trust and internal/provenance import internal/pki, so a probe in pki must
+	# import a package the trust rule allows (internal/filelock: any other import trips
+	# trust-leaf too) and trips provenance-leaf as well (its allowlist is transitive and
+	# lacks internal/filelock).
+	m7_probe_rules "$label" internal/pki/probe_m7.go "$m/internal/filelock" pki-leaf provenance-leaf
 	m7_probe "$label" internal/pki/rootca/probe_m7.go "$m/internal/oidctest" "deps_violation=$m/internal/pki/rootca imports $m/internal/oidctest" pki-leaf
 	m7_probe "$label" internal/trust/probe_m7.go "$m/internal/oidctest" "deps_violation=$m/internal/trust imports $m/internal/oidctest" trust-leaf
 	# internal/atomicfile is allowed by keyprovider-leaf (through auth/keys),
