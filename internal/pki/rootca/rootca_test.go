@@ -438,7 +438,7 @@ func TestConcurrentSign(t *testing.T) {
 
 func pkixName(cn string) pkix.Name { return pkix.Name{CommonName: cn} }
 
-func noRestrict(string) error { return nil }
+func noRestrict(string) error             { return nil }
 func noCheck(path string) ([]byte, error) { return os.ReadFile(path) }
 
 // The injected hooks (ADR 0019 rule pki-leaf: this package may not import
