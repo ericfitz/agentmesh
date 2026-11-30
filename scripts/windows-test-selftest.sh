@@ -295,6 +295,20 @@ case_stale_stop_fails() {
   finish_case
 }
 
+# A normal run whose final power-off fails keeps the lock: the next run sees it stale and stops the VM.
+case_final_stop_fails() {
+  setup_case final-stop-fails copy-back-fails
+  mkdir -p "$CDIR/fx"
+  cp -R "$DATA/copy-back-fails/." "$CDIR/fx/"
+  echo 1 >"$CDIR/fx/exit.stop"
+  run_script WT_CASE_DIR="$CDIR/fx"
+  expect_rc 3
+  expect_no_pass
+  [ -f "$STATE/windows-test.lock" ] || fail "the lock was dropped although the stop failed"
+  [ ! -e "$STATE/windows-test.lock.d" ] || fail "mutex remains"
+  finish_case
+}
+
 case_dash_commit() {
   setup_case dash-commit live-lock
   RC=0
@@ -427,7 +441,8 @@ case_bad_vm_password() {
   expect_msg "agentmesh-windows-test"
   expect_msg "vm-encryption"
   expect_msg "security add-generic-password -U -s agentmesh-windows-test -a vm-encryption"
-  expect_no_lock
+  # the trap's hard stop is refused too, so the lock stays for the next run to repair
+  [ -f "$STATE/windows-test.lock" ] || fail "the lock was dropped although the stop failed"
   expect_no_pass
   finish_case
 }
@@ -461,7 +476,7 @@ case_revert_fails() {
   finish_case
 }
 
-for c in happy test_fails stale_pass_cleared tools_timeout already_running already_running_other_spelling stale_lock live_lock bad_lock reused_pid_lock other_user_lock mutex_timeout dash_commit bad_mutex_tries zero_pid_lock stale_stop_fails \
+for c in happy test_fails stale_pass_cleared tools_timeout already_running already_running_other_spelling stale_lock live_lock bad_lock reused_pid_lock other_user_lock mutex_timeout dash_commit bad_mutex_tries zero_pid_lock stale_stop_fails final_stop_fails \
   no_keychain source_vm copy_back_fails sigint run_timeout stale_baseline bad_vm_password \
   bad_guest_password revert_retry revert_fails; do
   "case_$c"
