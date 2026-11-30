@@ -810,3 +810,75 @@ func TestSigningKeyUsage(t *testing.T) {
 		t.Errorf("usage error with an unopenable store: code %d stderr %q", code, er.String())
 	}
 }
+
+// sign stores n messages that name the leaf cert's row and returns nothing.
+func (e *skEnv) sign(cert *x509.Certificate, n int) {
+	e.t.Helper()
+	ctx := context.Background()
+	_, st := e.core()
+	var leafID int64
+	err := st.Tx(ctx, func(ctx context.Context, tx store.Tx) error {
+		rows, err := tx.TrustCertificates(ctx, store.TrustLeaf)
+		for _, r := range rows {
+			if r.Thumbprint == tp(cert) {
+				leafID = r.ID
+			}
+		}
+		if err != nil {
+			return err
+		}
+		if _, err := tx.ChannelByName(ctx, "general"); err == nil {
+			return nil
+		}
+		if err := tx.CreateIdentity(ctx, "pat", 1); err != nil {
+			return err
+		}
+		seq, err := tx.MaxSeq(ctx)
+		if err != nil {
+			return err
+		}
+		_, err = tx.CreateChannel(ctx, store.ChannelCreate{Name: "general", Kind: store.KindOrdinary, Creator: "pat", CreatedSeq: seq, CreatedAt: time.Now().UnixMilli()})
+		return err
+	})
+	if err != nil || leafID < 1 {
+		e.t.Fatalf("leaf row %d: %v", leafID, err)
+	}
+	for i := 0; i < n; i++ {
+		err := st.Append(ctx, func(ctx context.Context, tx store.Tx) error {
+			ch, err := tx.ChannelByName(ctx, "general")
+			if err != nil {
+				return err
+			}
+			_, err = tx.AppendMessage(ctx, store.NewMessage{
+				ChannelID: ch.ID, Sender: "pat", SenderKind: store.IdentityHuman, CreatedAt: time.Now().UnixMilli(), Content: "hi",
+				Seal: func(int64) (string, int64, error) { return "blob", leafID, nil },
+			})
+			return err
+		})
+		if err != nil {
+			e.t.Fatal(err)
+		}
+	}
+}
+
+func TestSigningKeyRotateCountsHumanMessages(t *testing.T) {
+	e := newSKEnv(t)
+	a := e.leaf()
+	e.sign(a, 3)
+	code, out, errOut := e.sk("rotate")
+	wantExit(t, code, 0, errOut)
+	if want := fmt.Sprintf("revoked %s human-messages 3\ntrust-number %d\n", tp(a), e.trustNumber()); out != want {
+		t.Fatalf("rotate:\n%s\nwant\n%s", out, want)
+	}
+}
+
+func TestSigningKeyRevokeCountsHumanMessages(t *testing.T) {
+	e := newSKEnv(t)
+	a := e.leaf()
+	e.sign(a, 3)
+	code, out, errOut := e.sk("revoke", "-cert", certFile(t, a))
+	wantExit(t, code, 0, errOut)
+	if want := fmt.Sprintf("revoked %s human-messages 3\ntrust-number %d\n", tp(a), e.trustNumber()); out != want {
+		t.Fatalf("revoke:\n%s\nwant\n%s", out, want)
+	}
+}

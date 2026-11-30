@@ -401,7 +401,10 @@ func busLeaf(v pki.Verified, state string) bus.SigningKey {
 }
 
 // RemoveExpiredLeaves deletes leaf rows whose "not after" is more than an hour
-// past, at most 500 a call, and returns how many it deleted. An intermediate row
+// past, at most 500 a call, and returns how many it deleted. A leaf row that a
+// stored message names (a signed human message, tombstoned or not) is kept until
+// message retention deletes that message: the Store skips it, so a message can
+// always be checked against its leaf. An intermediate row
 // is never deleted, and a revoked leaf's serial number stays on the CRL (Ruling
 // 7). A leaf row is append-only, so no lock is taken and the trust number does
 // not change; a second run finds nothing more to delete.

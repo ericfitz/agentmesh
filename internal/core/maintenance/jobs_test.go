@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ericfitz/agentmesh/internal/store"
 	"github.com/ericfitz/agentmesh/internal/trusttest"
 )
 
@@ -53,5 +54,63 @@ func TestExpiredLeafRemovalJob(t *testing.T) {
 	}
 	if n, err := a.RunJob(ctx, "expired leaf removal"); n != 0 || err != nil {
 		t.Fatalf("second run: %d, %v", n, err)
+	}
+}
+
+// TestExpiredLeafKeptWhileNamed: a leaf row 61 minutes past its end stays while
+// a message names it, and goes in the tick after message retention deleted that
+// message (ADR 0019 spec 2 Plan ruling 4).
+func TestExpiredLeafKeptWhileNamed(t *testing.T) {
+	a, _, clk := twoCores(t)
+	ctx := context.Background()
+	fx := trusttest.New(t, time.UnixMilli(startMs))
+	fx.Install(t, a.Core)
+	tr := fx.Trust(a.Core)
+	a.Trust = &tr
+	fx.Leaf(t, a.Core, clk.now(), time.Hour)
+	var leafID int64
+	err := a.Store.Tx(ctx, func(ctx context.Context, tx store.Tx) error {
+		rows, err := tx.TrustCertificates(ctx, store.TrustLeaf)
+		if err != nil || len(rows) != 1 {
+			return err
+		}
+		leafID = rows[0].ID
+		if err := tx.CreateIdentity(ctx, "pat", 1); err != nil {
+			return err
+		}
+		m, err := tx.MaxSeq(ctx)
+		if err != nil {
+			return err
+		}
+		_, err = tx.CreateChannel(ctx, store.ChannelCreate{Name: "general", Kind: store.KindOrdinary, Creator: "pat", CreatedSeq: m, CreatedAt: clk.now().UnixMilli()})
+		return err
+	})
+	if err != nil || leafID < 1 {
+		t.Fatalf("leaf row %d: %v", leafID, err)
+	}
+	err = a.Store.Append(ctx, func(ctx context.Context, tx store.Tx) error {
+		ch, err := tx.ChannelByName(ctx, "general")
+		if err != nil {
+			return err
+		}
+		_, err = tx.AppendMessage(ctx, store.NewMessage{
+			ChannelID: ch.ID, Sender: "pat", SenderKind: store.IdentityHuman, CreatedAt: clk.now().UnixMilli(), Content: "hi",
+			Seal: func(int64) (string, int64, error) { return "blob", leafID, nil },
+		})
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	clk.advance(2*time.Hour + time.Minute) // the leaf ended 61 minutes ago
+	if n, err := a.RunJob(ctx, "expired leaf removal"); n != 0 || err != nil {
+		t.Fatalf("named leaf: removed %d, %v; want 0", n, err)
+	}
+	clk.advance(time.Duration(a.Cfg.MessageRetentionHours)*time.Hour + time.Hour)
+	if n, err := a.RunJob(ctx, "message retention"); n != 1 || err != nil {
+		t.Fatalf("message retention: %d, %v", n, err)
+	}
+	if n, err := a.RunJob(ctx, "expired leaf removal"); n != 1 || err != nil {
+		t.Fatalf("after the message went: removed %d, %v; want 1", n, err)
 	}
 }

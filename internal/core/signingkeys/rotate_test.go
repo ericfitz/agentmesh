@@ -679,3 +679,74 @@ func TestRotateNotCoveredSkipsRevoked(t *testing.T) {
 		t.Fatalf("a revoked leaf of another key was logged as not covered:\n%s", e.logs.String())
 	}
 }
+
+// signedBy appends n messages that name the leaf row leafID and tombstones the
+// first dead of them, in the channel "general" (looked up once into ch).
+func (e *env) signedBy(t *testing.T, ch *store.Channel, leafID int64, n, dead int) {
+	t.Helper()
+	ctx := context.Background()
+	if ch.ID == 0 {
+		err := e.st.Tx(ctx, func(ctx context.Context, tx store.Tx) error {
+			var err error
+			*ch, err = tx.ChannelByName(ctx, "general")
+			return err
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i := 0; i < n; i++ {
+		var seq int64
+		err := e.st.Append(ctx, func(ctx context.Context, tx store.Tx) error {
+			var err error
+			seq, err = tx.AppendMessage(ctx, store.NewMessage{
+				ChannelID: ch.ID, Sender: "pat", SenderKind: store.IdentityHuman, CreatedAt: e.nowMs(), Content: "hi",
+				Seal: func(int64) (string, int64, error) { return "blob", leafID, nil },
+			})
+			return err
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if i < dead {
+			err = e.st.Tx(ctx, func(ctx context.Context, tx store.Tx) error {
+				_, err := tx.TombstoneMessage(ctx, seq, e.nowMs())
+				return err
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+}
+
+// TestRotateReportsHumanMessages: the report counts the messages each revoked
+// leaf signed, tombstoned ones included (ADR 0019 Decision 16).
+func TestRotateReportsHumanMessages(t *testing.T) {
+	ctx := context.Background()
+	e, m1 := rotEnv(t)
+	m2 := e.managerOn(t, e.coreOver(t, e.st))
+	m3 := e.managerOn(t, e.coreOver(t, e.st))
+	rows := e.leafRows(t)
+	if len(rows) != 3 {
+		t.Fatalf("%d leaf rows, want 3", len(rows))
+	}
+	var ch store.Channel
+	e.signedBy(t, &ch, rows[0].ID, 3, 1)
+	e.signedBy(t, &ch, rows[1].ID, 1, 0)
+	_, _ = m2, m3
+
+	res, err := rotate(ctx, m1, "k1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]int64{rows[0].Thumbprint: 3, rows[1].Thumbprint: 1, rows[2].Thumbprint: 0}
+	if len(res.Revoked) != 3 {
+		t.Fatalf("revoked %v", res.Revoked)
+	}
+	for _, r := range res.Revoked {
+		if w, ok := want[r.Thumbprint]; !ok || r.HumanMessages != w {
+			t.Fatalf("%s: HumanMessages = %d, want %d (%v)", r.Thumbprint, r.HumanMessages, w, ok)
+		}
+	}
+}

@@ -15,9 +15,11 @@ var _ interface {
 	RotateSigningKey(ctx context.Context, admin string, in bus.RotateSigningKeyInput) (bus.SigningKeyRotation, error)
 } = (*Manager)(nil)
 
-// countSigned is the number of human messages the leaf leafID signed: 0 until
-// spec 2 adds messages that carry a signature.
-func countSigned(_ context.Context, _ store.Tx, _ int64) (int64, error) { return 0, nil }
+// countSigned is the number of human messages the leaf row leafID signed,
+// tombstoned rows included (ADR 0019 Decision 16).
+func countSigned(ctx context.Context, tx store.Tx, leafID int64) (int64, error) {
+	return tx.CountSignedByLeaf(ctx, leafID)
+}
 
 // ListSigningKeys is the admin API form of list: the unexpired leaves, the
 // current one first, then previous, other and revoked, and the trust number.

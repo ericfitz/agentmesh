@@ -35,7 +35,7 @@ type SigningKeyList struct {
 type RotateSigningKeyInput struct{ IdempotencyKey string }
 
 // RevokedLeaf is one leaf a rotation revoked. HumanMessages counts the human
-// messages it signed; always 0 until spec 2.
+// messages it signed, tombstoned ones included.
 type RevokedLeaf struct {
 	Thumbprint    string
 	HumanMessages int64
