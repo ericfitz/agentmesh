@@ -240,9 +240,9 @@ func TestSlackBridgeFixture(t *testing.T) {
 		if r.code != 0 {
 			return false
 		}
-		var ms []msg
-		decode(t, r.stdout, &ms)
-		return slices.ContainsFunc(ms, func(m msg) bool {
+		var h struct{ Messages []msg }
+		decode(t, r.stdout, &h)
+		return slices.ContainsFunc(h.Messages, func(m msg) bool {
 			return m.Sender == human && m.SenderKind == "human" && m.Content == "hello bus"
 		})
 	})

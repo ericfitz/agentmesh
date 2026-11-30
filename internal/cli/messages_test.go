@@ -174,8 +174,10 @@ func TestSendFromStdin(t *testing.T) {
 	if code := RunHistory(ctx, []string{"general"}, e.Environ, strings.NewReader(""), &o, &er); code != 0 {
 		t.Fatalf("history: %d %s", code, er.String())
 	}
-	var ms []struct{ Content string }
-	if err := json.Unmarshal(o.Bytes(), &ms); err != nil || len(ms) != 2 || ms[0].Content != "from stdin\nline 2" || ms[1].Content != "no argument" {
+	var hr struct{ Messages []struct{ Content string } }
+	err := json.Unmarshal(o.Bytes(), &hr)
+	ms := hr.Messages
+	if err != nil || len(ms) != 2 || ms[0].Content != "from stdin\nline 2" || ms[1].Content != "no argument" {
 		t.Fatalf("history: %q %v", o.String(), err)
 	}
 }
@@ -204,12 +206,12 @@ func TestHistoryAndSearch(t *testing.T) {
 		if code != 0 {
 			t.Fatalf("history %v: %d %s", args, code, er)
 		}
-		var ms []struct{ Content string }
-		if err := json.Unmarshal([]byte(out), &ms); err != nil {
+		var hr struct{ Messages []struct{ Content string } }
+		if err := json.Unmarshal([]byte(out), &hr); err != nil {
 			t.Fatal(err)
 		}
 		var cs []string
-		for _, m := range ms {
+		for _, m := range hr.Messages {
 			cs = append(cs, m.Content)
 		}
 		return cs
@@ -351,8 +353,12 @@ func TestOperatorGrammarIsUniform(t *testing.T) {
 		t.Fatalf("send with flags after the channel and -- : %d %q", code, er)
 	}
 	code, out, er := run(RunHistory, "general", "-count", "5", "-identity", "sam")
-	var ms []struct{ Subject, Content string }
-	if err := json.Unmarshal([]byte(out), &ms); code != 0 || err != nil || len(ms) != 1 || ms[0].Content != "-5 degrees" || ms[0].Subject != "s" {
+	var hr struct {
+		Messages []struct{ Subject, Content string }
+	}
+	err := json.Unmarshal([]byte(out), &hr)
+	ms := hr.Messages
+	if code != 0 || err != nil || len(ms) != 1 || ms[0].Content != "-5 degrees" || ms[0].Subject != "s" {
 		t.Fatalf("history with trailing flags: %d %q %q %v", code, out, er, err)
 	}
 	if code, _, er := run(RunSession, "close", "-identity", "sam"); code != 2 || !strings.Contains(er, "agentmesh session close: want 1 argument(s), got 0") {
@@ -387,8 +393,10 @@ func TestHistoryThreadFlag(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("history -thread: %d %s", code, er)
 	}
-	var ms []struct{ Content string }
-	if err := json.Unmarshal([]byte(out), &ms); err != nil || len(ms) != 2 || ms[0].Content != "root" || ms[1].Content != "reply" {
+	var hr struct{ Messages []struct{ Content string } }
+	err := json.Unmarshal([]byte(out), &hr)
+	ms := hr.Messages
+	if err != nil || len(ms) != 2 || ms[0].Content != "root" || ms[1].Content != "reply" {
 		t.Fatalf("history -thread %s = %s, %v; want root and reply", root, out, err)
 	}
 	if code, _, er := run(RunHistory, "-thread", "0", "general"); code != 1 || !strings.Contains(er, "validation") {

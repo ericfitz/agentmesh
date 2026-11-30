@@ -25,3 +25,19 @@ func TestSplitDropped(t *testing.T) {
 		t.Errorf("nil in: kept = %#v, dropped = %#v; want two empty non-nil slices", kept, dropped)
 	}
 }
+
+func TestSplitDroppedHits(t *testing.T) {
+	in := []SearchHit{
+		{Message: Message{Seq: 1, Channel: "a"}, Score: 1},
+		{Message: Message{Seq: 2, Channel: "b", Dropped: "bad_signature"}},
+		{Message: Message{Seq: 3, Channel: "a"}, Score: 2},
+	}
+	kept, dropped := SplitDroppedHits(in)
+	if len(kept) != 2 || kept[0].Seq != 1 || kept[1].Seq != 3 || len(dropped) != 1 || dropped[0] != (Dropped{Channel: "b", Seq: 2, Reason: "bad_signature"}) {
+		t.Fatalf("kept %+v dropped %+v", kept, dropped)
+	}
+	kept, dropped = SplitDroppedHits(nil)
+	if kept == nil || dropped == nil || len(kept) != 0 || len(dropped) != 0 {
+		t.Fatalf("nil input: %#v %#v", kept, dropped)
+	}
+}

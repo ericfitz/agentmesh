@@ -22,7 +22,16 @@ type opReceiveOut struct {
 	Gaps        []opGapOut    `json:"gaps,omitempty"`
 	Notice      string        `json:"notice,omitempty"`
 	Instruction string        `json:"instruction,omitempty"`
+	// Dropped lists the human messages the client did not deliver (always
+	// present); TrustWarning is a refused revocation list.
+	Dropped      []bus.Dropped `json:"dropped"`
+	TrustWarning string        `json:"trust_warning,omitempty"`
 }
+
+const humanNote = `A human message carries sender_kind human, origin (source and email), and on receive in_context. dropped lists human messages (channel, seq, reason) that claimed to be from a human and were not delivered; it is always present. trust_warning is a refused revocation list.`
+
+const receiveNote = humanNote + `
+Without -session, on a server profile, an agent identity is shown no human message: the throwaway session has no state file, so each one is listed in dropped as no_session_state and still acknowledged (Decision 44). Read it with history, or receive on a session the MCP server opened.`
 
 // RunReceive implements `agentmesh receive`. Without -session it opens a
 // session with hint "cli", receives, acks with a second receive unless
@@ -30,7 +39,8 @@ type opReceiveOut struct {
 // session and acks only what -ack names.
 func RunReceive(ctx context.Context, args []string, environ []string, _ io.Reader, stdout, stderr io.Writer) int {
 	c := newOpCmd("receive", stderr)
-	session := c.fs.String("session", "", "receive on this session, as an agent: memory-channel messages are dropped and acknowledged (default: a throwaway session, which shows memories too)")
+	c.note = receiveNote
+	session := c.fs.String("session", "", "receive on this session, as an agent: memory-channel messages are dropped and acknowledged, and human messages are shown once, with in_context, from the session's state file (default: a throwaway session, which shows memories too, and on a server profile no human message)")
 	ack := c.fs.String("ack", "", "batch token to acknowledge (with -session)")
 	count := c.fs.Int("count", 0, "maximum messages (0: the server default)")
 	var channels opList
@@ -81,7 +91,7 @@ func receiveOnce(ctx context.Context, b bus.Bus, stdout, stderr io.Writer, in bu
 		return fail(stderr, err)
 	}
 	out := opReceiveOut{Messages: res.Messages, Batch: res.Batch, Redelivered: res.Redelivered, AckIgnored: res.AckIgnored,
-		Notice: res.Notice, Instruction: res.Instruction}
+		Notice: res.Notice, Instruction: res.Instruction, Dropped: append([]bus.Dropped{}, res.Dropped...), TrustWarning: res.TrustWarning}
 	if out.Messages == nil {
 		out.Messages = []bus.Message{}
 	}

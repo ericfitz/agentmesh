@@ -927,12 +927,9 @@ type searchResultOut struct {
 // searchOut moves the entries that stand in for dropped messages out of the
 // hits (bus.SplitDropped's rule; Plan ruling 17).
 func searchOut(res bus.SearchResult) searchResultOut {
-	out := searchResultOut{Hits: []bus.SearchHit{}, Next: res.Next, SemanticUnavailable: res.SemanticUnavailable, Dropped: []bus.Dropped{}}
-	for _, h := range res.Hits {
-		if h.Dropped != "" {
-			out.Dropped = append(out.Dropped, bus.Dropped{Channel: h.Channel, Seq: h.Seq, Reason: h.Dropped})
-			continue
-		}
+	hits, dropped := bus.SplitDroppedHits(res.Hits)
+	out := searchResultOut{Hits: make([]bus.SearchHit, 0, len(hits)), Next: res.Next, SemanticUnavailable: res.SemanticUnavailable, Dropped: dropped}
+	for _, h := range hits {
 		h.Message = agentMessage(h.Message)
 		out.Hits = append(out.Hits, h)
 	}

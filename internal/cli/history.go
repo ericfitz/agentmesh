@@ -7,9 +7,15 @@ import (
 	"github.com/ericfitz/agentmesh/internal/bus"
 )
 
+type opHistoryOut struct {
+	Messages []bus.Message `json:"messages"`
+	Dropped  []bus.Dropped `json:"dropped"`
+}
+
 // RunHistory implements `agentmesh history`.
 func RunHistory(ctx context.Context, args []string, environ []string, _ io.Reader, stdout, stderr io.Writer) int {
 	c := newOpCmd("history", stderr)
+	c.note = "The result is {\"messages\": [...], \"dropped\": [...]}. " + humanNote + " A human message read here is history, whichever the identity."
 	var before, after, thread opInt
 	c.fs.Var(&before, "before", "messages with seq below this")
 	c.fs.Var(&after, "after", "messages with seq above this")
@@ -30,8 +36,6 @@ func RunHistory(ctx context.Context, args []string, environ []string, _ io.Reade
 	if err != nil {
 		return fail(stderr, err)
 	}
-	if ms == nil {
-		ms = []bus.Message{}
-	}
-	return opPrint(stdout, stderr, ms)
+	kept, dropped := bus.SplitDropped(ms)
+	return opPrint(stdout, stderr, opHistoryOut{Messages: kept, Dropped: dropped})
 }

@@ -7,10 +7,18 @@ import (
 	"github.com/ericfitz/agentmesh/internal/bus"
 )
 
+type opSearchOut struct {
+	Hits                []bus.SearchHit `json:"hits"`
+	Next                string          `json:"next,omitempty"`
+	SemanticUnavailable bool            `json:"semantic_unavailable,omitempty"`
+	Dropped             []bus.Dropped   `json:"dropped"`
+}
+
 // RunSearch implements `agentmesh search`. The mode is passed as given: an
 // unknown one comes back from the core as validation.
 func RunSearch(ctx context.Context, args []string, environ []string, _ io.Reader, stdout, stderr io.Writer) int {
 	c := newOpCmd("search", stderr)
+	c.note = humanNote + " dropped is not part of hits."
 	mode := c.fs.String("mode", "", "text, semantic or both (default: the server's)")
 	channel := c.fs.String("channel", "", "only this channel")
 	sender := c.fs.String("sender", "", "only this sender")
@@ -36,8 +44,6 @@ func RunSearch(ctx context.Context, args []string, environ []string, _ io.Reader
 	if err != nil {
 		return fail(stderr, err)
 	}
-	if res.Hits == nil {
-		res.Hits = []bus.SearchHit{}
-	}
-	return opPrint(stdout, stderr, res)
+	hits, dropped := bus.SplitDroppedHits(res.Hits)
+	return opPrint(stdout, stderr, opSearchOut{Hits: hits, Next: res.Next, SemanticUnavailable: res.SemanticUnavailable, Dropped: dropped})
 }

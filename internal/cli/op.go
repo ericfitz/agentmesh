@@ -28,6 +28,7 @@ const OpGrammar = `Operator commands take their flags before, between or after t
 // -identity registered, and the client options they fill.
 type opCmd struct {
 	name   string
+	note   string // printed in the usage after the flags
 	fs     *flag.FlagSet
 	o      client.Options
 	stderr io.Writer
@@ -39,6 +40,9 @@ func newOpCmd(name string, stderr io.Writer) *opCmd {
 	c.fs.Usage = func() {
 		_, _ = fmt.Fprintf(stderr, "Usage of agentmesh %s:\n", name)
 		c.fs.PrintDefaults()
+		if c.note != "" {
+			_, _ = fmt.Fprintln(stderr, c.note)
+		}
 		_, _ = fmt.Fprintln(stderr, OpGrammar)
 	}
 	client.Flags(c.fs, &c.o)

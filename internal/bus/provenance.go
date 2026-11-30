@@ -31,3 +31,18 @@ func SplitDropped(ms []Message) (kept []Message, dropped []Dropped) {
 	}
 	return kept, dropped
 }
+
+// SplitDroppedHits is SplitDropped for search hits: the entries that stand in
+// for dropped messages leave the hits and become Dropped values. Both results
+// are non-nil.
+func SplitDroppedHits(hits []SearchHit) (kept []SearchHit, dropped []Dropped) {
+	kept, dropped = []SearchHit{}, []Dropped{}
+	for _, h := range hits {
+		if h.Dropped != "" {
+			dropped = append(dropped, Dropped{Channel: h.Channel, Seq: h.Seq, Reason: h.Dropped})
+			continue
+		}
+		kept = append(kept, h)
+	}
+	return kept, dropped
+}
