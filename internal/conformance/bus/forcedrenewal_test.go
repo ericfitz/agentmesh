@@ -207,16 +207,14 @@ func TestForcedRenewalDrops(t *testing.T) {
 		if err != nil {
 			t.Fatalf("RotateSigningKey: %v", err)
 		}
-		counts := map[string]int64{}
+		// Leaf A signed a message, a memory revision and a task row; leaf B one message.
+		var perLeaf []int64
 		for _, r := range rot.Revoked {
-			counts[r.Thumbprint] = r.HumanMessages
+			perLeaf = append(perLeaf, r.HumanMessages)
 		}
-		var total int64
-		for _, n := range counts {
-			total += n
-		}
-		if len(rot.Revoked) < 2 || total != 4 { // A: a message, a memory revision, a task row; B: one: 4 messages
-			t.Errorf("rotation revoked %+v, want human_messages summing to 4 over at least two leaves", rot.Revoked)
+		slices.Sort(perLeaf)
+		if !slices.Equal(perLeaf, []int64{1, 3}) {
+			t.Errorf("rotation revoked %+v, want human_messages [1 3], one count for each leaf", rot.Revoked)
 		}
 
 		// The layer learns the CRLs from the receive's in-band bundle; history

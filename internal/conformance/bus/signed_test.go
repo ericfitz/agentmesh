@@ -233,8 +233,6 @@ func TestTamperedRowIsDropped(t *testing.T) {
 			}
 			seq[i] = res.Seq
 		}
-		const sig = "SELECT 1" // keeps the table below readable
-		_ = sig
 		h.rawExec("UPDATE messages SET content = ? WHERE seq = ?", "tampered plain copy", seq[1])
 		bad := h.rowOf(seq[2]).Signed
 		bad = bad[:strings.LastIndex(bad, ".")+1] + "AAAA" + bad[strings.LastIndex(bad, ".")+5:]
@@ -361,6 +359,10 @@ func TestLeafExpired(t *testing.T) {
 		_, err := dana().Send(ctx, ab2bus.SendInput{Channel: "dev", Content: "with no leaf"})
 		h.onResponse = nil
 		codeOf(t, err, ab2bus.CodeUnavailable)
+		var be *ab2bus.Error
+		if !errors.As(err, &be) || !be.Retryable {
+			t.Errorf("human send with no leaf = %v, want a retryable unavailable", err)
+		}
 		if _, perr := strconv.ParseUint(retryAfter, 10, 32); status != http.StatusServiceUnavailable || (retryAfter != "" && perr != nil) {
 			t.Errorf("human send = %d with Retry-After %q, want 503 and the header absent or whole seconds", status, retryAfter)
 		}
