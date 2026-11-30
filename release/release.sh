@@ -654,12 +654,26 @@ run_preflight_step() {
     "$@" >"$PREFLIGHT_LOGDIR/$name.log" 2>&1
 }
 
+# preflight_step NAME CMD...: announce, run and, on failure, show the log tail
+# and stop. The command stays an argument list, so a path with spaces (a
+# TMPDIR) is not word-split.
+preflight_step() {
+    local name="$1"
+    echo "preflight: $name"
+    : >"$PREFLIGHT_LOGDIR/$name.log"
+    run_preflight_step "$@" || {
+        shift
+        [[ -s "$PREFLIGHT_LOGDIR/$name.log" ]] && tail -n 20 "$PREFLIGHT_LOGDIR/$name.log" >&2
+        fail "preflight: $* failed; log $PREFLIGHT_LOGDIR/$name.log"
+    }
+}
+
 # preflight runs every local check against the tag's commit in $SRC before
 # anything is published (local CI spec section 6). A pass is recorded per
 # commit (devstate check release-preflight), so a rerun of the same commit
 # skips it. The first failing command stops the run; there is no skip flag.
 preflight() {
-    local commit step_name
+    local commit
     commit="$(git -C "$SRC" rev-parse HEAD)"
     # shellcheck source=scripts/lib/devstate.sh
     source "$REPO_ROOT/scripts/lib/devstate.sh"
@@ -668,31 +682,16 @@ preflight() {
         return 0
     fi
     PREFLIGHT_LOGDIR="$(devstate_logdir release-preflight "$commit")" || fail "preflight: cannot create the log directory"
-    local steps=(
-        "verify|make -C $SRC verify"
-        "verify-linux|make -C $SRC verify-linux COMMIT=$commit"
-        "windows-test|make -C $SRC windows-test COMMIT=$commit"
-        "release-check|make -C $SRC release-check"
-        "release-lint|make -C $SRC release-lint"
-        "release-install-check|make -C $SRC release-install-check"
-        "tagged-tests|go -C $SRC test -tags awskms,gcpkms,azurekms,hashivault ./internal/server/cmd/ ./internal/keyprovider/..."
-        "pen-check|make -C $SRC pen-check"
-        "docker-smoke|make -C $SRC docker-smoke"
-        "m9-exit-checks|bash $SRC/scripts/m9-exit-checks.sh"
-    )
-    local entry cmd
-    for entry in "${steps[@]}"; do
-        step_name="${entry%%|*}"
-        cmd="${entry#*|}"
-        echo "preflight: $step_name"
-        : >"$PREFLIGHT_LOGDIR/$step_name.log"
-        # cmd is built from fixed words and paths without spaces or glob characters.
-        # shellcheck disable=SC2086
-        run_preflight_step "$step_name" $cmd || {
-            [[ -s "$PREFLIGHT_LOGDIR/$step_name.log" ]] && tail -n 20 "$PREFLIGHT_LOGDIR/$step_name.log" >&2
-            fail "preflight: $cmd failed; log $PREFLIGHT_LOGDIR/$step_name.log"
-        }
-    done
+    preflight_step verify make -C "$SRC" verify
+    preflight_step verify-linux make -C "$SRC" verify-linux COMMIT="$commit"
+    preflight_step windows-test make -C "$SRC" windows-test COMMIT="$commit"
+    preflight_step release-check make -C "$SRC" release-check
+    preflight_step release-lint make -C "$SRC" release-lint
+    preflight_step release-install-check make -C "$SRC" release-install-check
+    preflight_step tagged-tests go -C "$SRC" test -tags awskms,gcpkms,azurekms,hashivault ./internal/server/cmd/ ./internal/keyprovider/...
+    preflight_step pen-check make -C "$SRC" pen-check
+    preflight_step docker-smoke make -C "$SRC" docker-smoke
+    preflight_step m9-exit-checks bash "$SRC/scripts/m9-exit-checks.sh"
     devstate_record_pass release-preflight "$commit"
 }
 

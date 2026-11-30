@@ -214,7 +214,10 @@ check pins-empty-dir 1 "no workflow files" -- "$HERE/check-pins.sh" "$WORK/pins-
 
 # --- Actions release flow ----------------------------------------------------
 # (the preflight step docker-smoke is the one allowed mention: it runs the image smoke test, nothing is pushed)
-check no-docker-in-release-sh 1 "" -- bash -c "grep -vi docker-smoke '$HERE/release.sh' | grep -qi docker"
+# Every docker word except docker-smoke is refused; a missing release.sh is exit 3, not a pass.
+check no-docker-in-release-sh 1 "" -- bash -c "[[ -r '$HERE/release.sh' ]] || exit 3; grep -oiE 'docker[a-z-]*' '$HERE/release.sh' | grep -vx docker-smoke"
+check no-docker-check-detects-push 0 "" -- bash -c "printf 'docker push x; make docker-smoke\n' | grep -oiE 'docker[a-z-]*' | grep -vx docker-smoke"
+check no-docker-check-missing-file 3 "" -- bash -c "[[ -r '$WORK/no-such-release.sh' ]] || exit 3; true"
 check args-no-publish-before 0 "" -- bash -c "source '$HERE/release.sh'; parse_args --no-publish v1.2.3 --windows-signing=off && [[ \$NO_PUBLISH == 1 && \$TAG == v1.2.3 ]]"
 check args-no-publish-after 0 "" -- bash -c "source '$HERE/release.sh'; parse_args v1.2.3 --no-publish --windows-signing=off && [[ \$NO_PUBLISH == 1 ]]"
 check args-default-publish 0 "" -- bash -c "source '$HERE/release.sh'; parse_args v1.2.3 --windows-signing=off && [[ \$NO_PUBLISH == 0 ]]"
@@ -554,16 +557,22 @@ pf() { # pf <state-dir> <fail-step|-> <body>
 pf_names="verify verify-linux windows-test release-check release-lint release-install-check tagged-tests pen-check docker-smoke m9-exit-checks"
 pfsha="$(git -C "$WORK/repo" rev-parse HEAD)"
 mkdir -p "$WORK/pf1" "$WORK/pf2" "$WORK/pf3"
-check preflight-all-pass 0 "" -- pf "$WORK/pf1" - preflight
-check preflight-all-pass-order 0 "" -- bash -c "[[ \"\$(tr '\n' ' ' <'$WORK/pf1/steps.log')\" == '$pf_names ' ]]"
-check preflight-all-pass-records 0 "" -- test -f "$WORK/pf1/passes/release-preflight/$pfsha"
-check preflight-recorded-skips 0 "already passed for $pfsha" -- pf "$WORK/pf1" - "preflight; : >'$WORK/pf1/steps.log'; preflight"
-check preflight-recorded-runs-nothing 0 "" -- bash -c "pf() { :; }; [[ ! -s '$WORK/pf1/steps.log' ]]"
-check preflight-step3-fails 1 "error: preflight: make -C $WORK/repo windows-test COMMIT=$pfsha failed; log $WORK/pf2/logs/release-preflight/$pfsha/windows-test.log" -- pf "$WORK/pf2" windows-test preflight
-check preflight-step3-stops 0 "" -- bash -c "[[ \"\$(tr '\n' ' ' <'$WORK/pf2/steps.log')\" == 'verify verify-linux windows-test ' ]]"
-check preflight-step3-no-record 0 "" -- test ! -e "$WORK/pf2/passes/release-preflight/$pfsha"
-check preflight-failure-log-exists 0 "" -- test -f "$WORK/pf2/logs/release-preflight/$pfsha/windows-test.log"
-check preflight-rerun-after-fail-runs-again 1 "" -- pf "$WORK/pf2" verify preflight
+check release-preflight-all-pass 0 "" -- pf "$WORK/pf1" - preflight
+check release-preflight-all-pass-order 0 "" -- bash -c "[[ \"\$(tr '\n' ' ' <'$WORK/pf1/steps.log')\" == '$pf_names ' ]]"
+check release-preflight-all-pass-records 0 "" -- test -f "$WORK/pf1/passes/release-preflight/$pfsha"
+check release-preflight-recorded-skips 0 "already passed for $pfsha" -- pf "$WORK/pf1" - "preflight; : >'$WORK/pf1/steps.log'; preflight"
+check release-preflight-recorded-runs-nothing 0 "" -- pf "$WORK/pf1" - ": >'$WORK/pf1/steps.log'; preflight >/dev/null; [[ ! -s '$WORK/pf1/steps.log' ]]"
+check release-preflight-step3-fails 1 "error: preflight: make -C $WORK/repo windows-test COMMIT=$pfsha failed; log $WORK/pf2/logs/release-preflight/$pfsha/windows-test.log" -- pf "$WORK/pf2" windows-test preflight
+check release-preflight-step3-stops 0 "" -- bash -c "[[ \"\$(tr '\n' ' ' <'$WORK/pf2/steps.log')\" == 'verify verify-linux windows-test ' ]]"
+check release-preflight-step3-no-record 0 "" -- test ! -e "$WORK/pf2/passes/release-preflight/$pfsha"
+check release-preflight-failure-log-exists 0 "" -- test -f "$WORK/pf2/logs/release-preflight/$pfsha/windows-test.log"
+check release-preflight-rerun-after-fail-runs-again 1 "" -- pf "$WORK/pf2" verify preflight
+
+# A source path with spaces (a TMPDIR) reaches the command as one argument; the real
+# run_preflight_step runs here (the pf helper shadows it).
+mkdir -p "$WORK/pf dir/src with space" "$WORK/pf dir/log"
+check release-preflight-path-with-spaces 0 "" -- bash -c "source '$HERE/release.sh'; PREFLIGHT_LOGDIR='$WORK/pf dir/log'; preflight_step spaces test -d '$WORK/pf dir/src with space'"
+check release-preflight-step-failure-message 1 "preflight: test -d $WORK/pf dir/none failed" -- bash -c "source '$HERE/release.sh'; PREFLIGHT_LOGDIR='$WORK/pf dir/log'; preflight_step spaces2 test -d '$WORK/pf dir/none'"
 
 echo "test-release: $PASS passed, $FAIL failed"
 [[ "$FAIL" -eq 0 ]]
