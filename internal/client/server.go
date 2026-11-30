@@ -78,10 +78,11 @@ func openServer(ctx context.Context, o Options, r Resolved) (*Conn, error) {
 		return nil, err
 	}
 	return &Conn{
-		Bus:      wrapTrust(remote.New(authed), st, o, r, plain),
+		Bus:      wrapTrust(remote.New(authed), st, o, r, plain, true),
 		Resolved: r,
 		Client:   authed,
 		Source:   src,
+		trust:    st,
 		close:    func() error { base.CloseIdleConnections(); return nil },
 	}, nil
 }
@@ -142,10 +143,11 @@ func openHuman(ctx context.Context, o Options, r Resolved) (*Conn, error) {
 		}
 	}
 	return &Conn{
-		Bus:      wrapTrust(remote.New(authed), st, o, r, plain),
+		Bus:      wrapTrust(remote.New(authed), st, o, r, plain, false),
 		Resolved: r,
 		Client:   authed,
 		Human:    src,
+		trust:    st,
 		close:    func() error { base.CloseIdleConnections(); return nil },
 	}, nil
 }

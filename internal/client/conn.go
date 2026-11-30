@@ -8,6 +8,7 @@ import (
 	"github.com/ericfitz/agentmesh/internal/credential"
 	"github.com/ericfitz/agentmesh/internal/gen"
 	"github.com/ericfitz/agentmesh/internal/profile"
+	"github.com/ericfitz/agentmesh/internal/trust"
 )
 
 // Conn is one open Bus for one resolved profile and identity.
@@ -22,7 +23,21 @@ type Conn struct {
 	// Human is the sign-in source of a Conn opened with Options.HumanSignIn.
 	Human *credential.HumanSource
 
+	trust trust.Store // server mode: the profile's trust directory
 	close func() error
+}
+
+// RootThumbprint is the SHA-256 thumbprint of the root the profile has pinned,
+// or "" for a local profile and for one with no pin.
+func (c *Conn) RootThumbprint() string {
+	if c == nil || c.trust.Dir == "" {
+		return ""
+	}
+	p, ok, err := c.trust.Pinned()
+	if err != nil || !ok {
+		return ""
+	}
+	return p.Thumbprint
 }
 
 // NewConn builds a Conn for an opener outside this package: b is the Bus, gc

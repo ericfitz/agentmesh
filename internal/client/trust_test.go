@@ -567,7 +567,11 @@ func pinnedLayerAt(t *testing.T, root testRoot, n *notices, server string) (*tru
 		t.Fatal(err)
 	}
 	nb := &numberBus{server: 1, bundle: func(n int64) *bus.TrustBundle { return &bus.TrustBundle{TrustNumber: n} }}
-	return &trustBus{Bus: nb, store: st, o: Options{Notice: n.add}, r: r}, nb, e
+	l := NewLayer(nb, LayerOptions{
+		Store: st, DataDir: e.Data, Profile: "lab", Notice: n.add,
+		Expect: trust.Expect{Server: server},
+	})
+	return l.(*trustBus), nb, e
 }
 
 // After a renewal the server's number is new: a waiting watch wakes once, the
@@ -658,14 +662,14 @@ func TestRefusedCRLIsLogged(t *testing.T) {
 }
 
 // With NoDiscover and no pin the layer sends no number and applies nothing.
-func TestNoDiscoverWithoutPinHasNoLayer(t *testing.T) {
+func TestNoDiscoverWithoutPinSendsNoNumber(t *testing.T) {
 	root := newTestRoot(t, "root")
 	f := newFakeDiscover(t, root, "inst-one")
 	e := trustEnv(t, f.URL, nil)
 	var n notices
 	c := mustOpen(t, e, &n, func(o *Options) { o.NoDiscover = true })
-	if _, ok := c.Bus.(*trustBus); ok {
-		t.Fatal("the layer is on a Bus with no pin")
+	if _, ok := c.Bus.(*trustBus); !ok {
+		t.Fatalf("Bus is %T, want the layer (it drops human messages with no pin)", c.Bus)
 	}
 	if c := f.count("/v1/discover"); c != 0 {
 		t.Fatalf("%d discover calls with NoDiscover", c)
@@ -801,7 +805,8 @@ func wakeLayer(t *testing.T, f *fakeDiscover, root testRoot, n *notices) (*trust
 	if err != nil {
 		t.Fatal(err)
 	}
-	l.plain = plain
+	l.discover = func(ctx context.Context) (trust.Bundle, error) { return discoverBundle(ctx, plain, f.URL) }
+	l.exp.Server = f.URL
 	return l, nb
 }
 
