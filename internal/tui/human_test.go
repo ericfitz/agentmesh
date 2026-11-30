@@ -62,16 +62,41 @@ func TestDroppedPlaceholder(t *testing.T) {
 	if !strings.Contains(s, want) {
 		t.Fatalf("stream lacks %q:\n%s", want, s)
 	}
+	rows := 0
 	for _, l := range strings.Split(s, "\n") {
-		if strings.Contains(l, "not delivered") && (strings.Contains(l, "sam") || strings.Contains(l, "(today)")) {
-			t.Fatalf("placeholder row carries a sender or a time: %q", l)
+		if strings.Contains(l, "not delivered") {
+			rows++
+			if got := strings.TrimSpace(stripANSI(l)); got != want {
+				t.Fatalf("placeholder row is %q, want exactly %q (no sender, no time)", got, want)
+			}
 		}
+	}
+	if rows != 1 {
+		t.Fatalf("%d placeholder rows, want 1:\n%s", rows, s)
 	}
 	f.m.search.hits = []bus.SearchHit{{Message: bus.Message{Seq: 61, Channel: "dev", Dropped: "channel_mismatch"}}}
 	f.m.search.ran = true
 	f.m.mode = modeSearch
-	if v := stripANSI(f.m.viewSearch()); !strings.Contains(v, "human message not delivered: channel_mismatch (seq 61)") {
+	if v := stripANSI(f.m.viewSearch()); !strings.Contains(v, droppedLine(61, "channel_mismatch")) {
 		t.Fatalf("search lacks the placeholder:\n%s", v)
+	}
+}
+
+// A search hit for a renamed human message shows the channel its id names now,
+// as the message view does, not the name it was signed under.
+func TestSearchRowShowsCurrentChannelName(t *testing.T) {
+	f := newFixture(t)
+	f.samSend("dev", "hello")
+	f.receive(t)
+	_, _ = f.m.Update(batchMsg{res: bus.ReceiveResult{Messages: []bus.Message{humanMsg("dev", 7, 70, "api", "dana@example.com")}}})
+	old := humanMsg("old-name", 7, 71, "api", "dana@example.com")
+	old.Renamed = true
+	f.m.search.hits = []bus.SearchHit{{Message: old}}
+	f.m.search.ran = true
+	f.m.mode = modeSearch
+	v := stripANSI(f.m.viewSearch())
+	if !strings.Contains(v, "dev #71") || strings.Contains(v, "old-name") {
+		t.Fatalf("search row does not show the current channel name:\n%s", v)
 	}
 }
 

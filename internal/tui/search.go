@@ -133,6 +133,7 @@ func (m Model) viewSearch() string {
 	start, end := window(m.search.cursor, len(hits), visible)
 	for i := start; i < end; i++ {
 		hit := hits[i]
+		hit.Message = m.named(hit.Message)
 		hc := m.channelOf(hit.Channel)
 		mark := m.chanStyle(hc).Render(channelIcon(hc))
 		rev := ""

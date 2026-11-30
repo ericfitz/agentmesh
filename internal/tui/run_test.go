@@ -355,13 +355,15 @@ func TestBothModes(t *testing.T) {
 			}
 			shown := stripANSI(res.m.renderStream())
 			hasEmail := strings.Contains(shown, "dana@example.com")
-			hasHole := strings.Contains(shown, "human message not delivered: ") && strings.Contains(shown, "(seq 9002)")
+			hasHole := strings.Contains(shown, droppedLine(9002, string(provenance.BadSignature)))
 			if leg.name == "server" {
 				if !hasEmail || !hasHole {
 					t.Fatalf("server leg: email shown %v, placeholder shown %v:\n%s", hasEmail, hasHole, shown)
 				}
-				if strings.Contains(shown, "signed hello\n") && strings.Contains(shown, "plain") {
-					t.Fatalf("an unverified body is shown:\n%s", shown)
+				// 9002 is tampered: neither its delivered content nor a
+				// second copy of its signed text may appear.
+				if strings.Contains(shown, "plain") || strings.Count(shown, "signed hello") != 1 {
+					t.Fatalf("an unverified body is shown (or the verified one is not shown once):\n%s", shown)
 				}
 			} else if hasEmail || hasHole {
 				t.Fatalf("local leg shows a human message or a placeholder:\n%s", shown)
