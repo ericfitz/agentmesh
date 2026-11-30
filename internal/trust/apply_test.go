@@ -358,3 +358,57 @@ func TestApplyLeafCRLNumberAcrossRenewal(t *testing.T) {
 		t.Fatalf("Refused = %+v, want %+v", rep.Refused, want)
 	}
 }
+
+// TestApplyIntermediateOrderIrrelevant: a client that pins after a renewal gets
+// the bundle old intermediate first (the Store lists by id). Pinning and Apply
+// keep both whatever the order and take the leaf CRL and the leaf revocations
+// the same way.
+func TestApplyIntermediateOrderIrrelevant(t *testing.T) {
+	c := newCA(t, "root-a")
+	k := newKey(t)
+	der, err := pki.NewRequest(k, "inst")
+	if err != nil {
+		t.Fatal(err)
+	}
+	csr, err := pki.ParseRequest(der)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	issue := func(nb, na time.Time) testInter {
+		cert, err := pki.IssueIntermediate(c.root, c.rootKey, csr, nb, na)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return testInter{cert, k}
+	}
+	old := issue(now.Add(-3*time.Hour), now.Add(-time.Hour))
+	renewed := issue(now.Add(-30*time.Minute), now.Add(time.Hour))
+	leafCRL, err := pki.CreateCRL(renewed.cert, renewed.key, 7, now, []*big.Int{big.NewInt(77)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var results [2]pki.Revocations
+	for i, order := range [][][]byte{{old.cert.Raw, renewed.cert.Raw}, {renewed.cert.Raw, old.cert.Raw}} {
+		s := pinned(t, c, "inst")
+		rep, err := s.Apply(Bundle{TrustNumber: 2, Intermediates: order, LeafCRLs: [][]byte{leafCRL}})
+		if err != nil || len(rep.Refused) != 0 {
+			t.Fatalf("order %d: %v, refused %+v", i, err, rep.Refused)
+		}
+		cs, err := s.Intermediates()
+		if err != nil || len(cs) != 2 {
+			t.Fatalf("order %d: kept %d, %v", i, len(cs), err)
+		}
+		m, _, err := s.Material()
+		if err != nil {
+			t.Fatal(err)
+		}
+		results[i] = m.Revoked
+		if !hasSerial(m.Revoked.Leaves[renewed.keyID()], 77) {
+			t.Fatalf("order %d: the renewed key's leaf CRL was not kept", i)
+		}
+	}
+	if !reflect.DeepEqual(results[0], results[1]) {
+		t.Fatalf("revocations differ by order: %+v vs %+v", results[0], results[1])
+	}
+}
