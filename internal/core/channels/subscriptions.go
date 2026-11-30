@@ -63,8 +63,28 @@ func (s Service) Unsubscribe(ctx context.Context, identity string, in bus.Unsubs
 		if err := s.Access.Require(ctx, tx, p, access.Channel{ID: ch.ID}, access.Unsubscribe); err != nil {
 			return err
 		}
-		return tx.Unsubscribe(ctx, identity, ch.ID)
+		if err := tx.Unsubscribe(ctx, identity, ch.ID); err != nil {
+			return err
+		}
+		// Drop the identity's sessions' cursors on the channel now, as the
+		// syncing receive would later, so a subscribe from oldest rewinds
+		// (issue #68). The tags cursor is not touched.
+		return s.dropCursors(ctx, tx, identity, ch.ID)
 	})
+}
+
+// dropCursors deletes the cursor of every session of identity on the channel.
+func (s Service) dropCursors(ctx context.Context, tx store.Tx, identity string, channelID int64) error {
+	sessions, err := tx.ListSessions(ctx, identity)
+	if err != nil {
+		return core.FromStore(err)
+	}
+	for _, sess := range sessions {
+		if err := tx.DeleteCursor(ctx, sess.ID, channelID); err != nil {
+			return core.FromStore(err)
+		}
+	}
+	return nil
 }
 
 // normalizeSet validates one AND set: one to MaxTags patterns.

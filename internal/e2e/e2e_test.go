@@ -935,9 +935,8 @@ func TestSection24Sequence(t *testing.T) {
 				t.Fatalf("acknowledging the tampered batch: %+v", drained)
 			}
 			mcp2.call(t, "unsubscribe", map[string]any{"session": mcpSess, "channel": "general"}, new(json.RawMessage))
-			// A receive with no subscription deletes the session's cursor on the
-			// channel; the new subscription then starts the session at its own mark.
-			mcp2.call(t, "receive", map[string]any{"session": mcpSess}, new(json.RawMessage))
+			// The unsubscribe dropped the session's cursor on the channel (issue
+			// #68); the new subscription starts the session at its own mark.
 			mcp2.call(t, "subscribe", map[string]any{"session": mcpSess, "channel": "general", "from": "oldest"}, new(json.RawMessage))
 			var rc humanReceipt
 			mcp2.call(t, "receive", map[string]any{"session": mcpSess}, &rc)

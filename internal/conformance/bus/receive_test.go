@@ -426,3 +426,34 @@ func TestReceiveTrimsAndRedeliveryCeiling(t *testing.T) {
 		wantSeqs(t, recv(t, b, ab2bus.ReceiveInput{Session: s.ID, Ack: r.Batch}), 2)
 	})
 }
+
+// Issue #68: unsubscribe followed by subscribe from the oldest message
+// rewinds every session of the identity with no receive between.
+func TestUnsubscribeSubscribeRewindsSessions(t *testing.T) {
+	dbtest.ForEachEngine(t, func(t *testing.T, e dbtest.Engine) {
+		h := newHarness(t, e, harnessOptions{})
+		ch := h.channel("dev", ab2store.KindOrdinary, "pat", nil)
+		b, s1 := recvOpen(h, "pat", "dev")
+		s2, err := b.Open(context.Background(), ab2bus.OpenSessionInput{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		h.ensureIdentity("kim")
+		h.append(ch, "kim", "", "one")
+		h.append(ch, "kim", "", "two")
+		for _, id := range []string{s1.ID, s2.ID} {
+			r := recv(t, b, ab2bus.ReceiveInput{Session: id})
+			wantSeqs(t, r, 1, 2)
+			wantSeqs(t, recv(t, b, ab2bus.ReceiveInput{Session: id, Ack: r.Batch}))
+		}
+		if err := b.Unsubscribe(context.Background(), ab2bus.UnsubscribeInput{Channel: "dev"}); err != nil {
+			t.Fatal(err)
+		}
+		if err := b.Subscribe(context.Background(), ab2bus.SubscribeInput{Channel: "dev", From: "oldest"}); err != nil {
+			t.Fatal(err)
+		}
+		for _, id := range []string{s1.ID, s2.ID} {
+			wantSeqs(t, recv(t, b, ab2bus.ReceiveInput{Session: id}), 1, 2)
+		}
+	})
+}
