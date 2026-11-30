@@ -105,7 +105,7 @@ func (m *Manager) RotateSigningKey(ctx context.Context, admin string, in bus.Rot
 	)
 	err := t.Store.Read(ctx, func(ctx context.Context, tx store.Tx) error {
 		out, replayed = bus.SigningKeyRotation{}, false
-		if err := t.RequireServerAdmin(ctx, tx, admin); err != nil {
+		if err := t.RequireForceRenewal(ctx, tx, admin); err != nil {
 			return err
 		}
 		r, err := t.WithReceipt(ctx, tx, admin, in.IdempotencyKey, payload, &out, func() error { return errReceiptMiss })
@@ -151,7 +151,7 @@ func (m *Manager) RotateSigningKey(ctx context.Context, admin string, in bus.Rot
 
 		err = t.Store.Tx(ctx, func(ctx context.Context, tx store.Tx) error {
 			out, replayed = bus.SigningKeyRotation{}, false
-			if err := t.RequireServerAdmin(ctx, tx, admin); err != nil {
+			if err := t.RequireForceRenewal(ctx, tx, admin); err != nil {
 				return err
 			}
 			r, err := t.WithReceipt(ctx, tx, admin, in.IdempotencyKey, payload, &out, func() error {

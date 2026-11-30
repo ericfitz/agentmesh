@@ -149,7 +149,7 @@ func TestArazzoWorkflows(t *testing.T) {
 	// Fixture 1: the binary's server.
 	ann := one.register(t, "arazzo-ann", token())
 	bob := one.register(t, "arazzo-bob", token())
-	root, rootKey, rootKID := one.registerWithKey(t, "arazzo-root", token())
+	root := one.register(t, "arazzo-root", token())
 	mustRun(t, fx.homeA, "server", "admin", "-sqlite", fx.sqlite, "admins", "add", "-identity", "arazzo-root")
 
 	one.run(t, "send-receive-ack", "send-receive-ack", map[string]any{"bearer": ann, "peer_bearer": bob, "channel": "arazzo-inbox"})
@@ -163,13 +163,12 @@ func TestArazzoWorkflows(t *testing.T) {
 	one.run(t, "channel-access", "channel-access", map[string]any{
 		"bearer": ann, "identity": "arazzo-ann", "peer_bearer": bob, "peer_identity": "arazzo-bob",
 		"channel": "arazzo-acl", "new_name": "arazzo-acl-renamed"})
-	// The rotation revokes the key that signed root's bearer (Ruling 6), so the
-	// workflow exchanges again; an assertion is single-use, hence a second one.
-	exchange, err := assertion.Sign(assertion.Input{Identity: "arazzo-root", Audience: one.audience, Key: rootKey, KID: rootKID, Now: time.Now()})
-	if err != nil {
-		t.Fatal(err)
-	}
-	one.run(t, "signing-key-rotation", "signing-key-rotation", map[string]any{"admin_bearer": root, "exchange_assertion": exchange})
+	// The rotation needs the human claim (ADR 0019 Decision 28): the workflow
+	// runs as the fixture's human administrator and, the rotation having revoked
+	// the leaf that signed its bearer, signs in again with a second provider
+	// token (Plan ruling 30).
+	one.run(t, "signing-key-rotation", "signing-key-rotation", map[string]any{
+		"admin_bearer": fx.humanBearer(t, fx.humanAdmin), "subject_token": fx.providerToken(t, fx.humanAdmin), "channel": "arazzo-rotation"})
 
 	// Fixture 2: the in-process server with the Slack fake.
 	two := &wfRunner{r: &arazzotest.Runner{Doc: doc, BaseURL: slackFx.serverURL(), Log: t.Logf}, audience: slackFx.serverURL(), prefix: "slack:"}

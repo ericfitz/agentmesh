@@ -10,4 +10,4 @@
 <OUT>/report
 --maxRequestsPerMinute=10000
 --printExecutionStatistics
---skipPaths=/v1/admin/reset,/v1/admin/signing-keys/rotate,/v1/admin/identities/{identity}/reset-credential,/v1/admin/bridges,/v1/admin/bridges/{channel}
+--skipPaths=/v1/admin/reset,/v1/admin/identities/{identity}/reset-credential,/v1/admin/bridges,/v1/admin/bridges/{channel}

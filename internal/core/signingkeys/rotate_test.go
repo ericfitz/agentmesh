@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/ericfitz/agentmesh/internal/bus"
+	"github.com/ericfitz/agentmesh/internal/core"
 	"github.com/ericfitz/agentmesh/internal/core/identities"
 	"github.com/ericfitz/agentmesh/internal/core/signingkeys"
 	"github.com/ericfitz/agentmesh/internal/keyprovider"
@@ -76,7 +77,10 @@ func (e *env) wantSnap(t *testing.T, want snapshot) {
 	}
 }
 
+// rotate is a forced renewal by "root" holding the human claim (ADR 0019
+// Decision 28: the forced renewal refuses a caller without it).
 func rotate(ctx context.Context, m *signingkeys.Manager, key string) (bus.SigningKeyRotation, error) {
+	ctx = core.WithCaller(ctx, core.Caller{Kind: "human", Email: "root@example.test"})
 	return m.RotateSigningKey(ctx, "root", bus.RotateSigningKeyInput{IdempotencyKey: key})
 }
 
@@ -213,6 +217,29 @@ func TestRotateAgainWithoutKey(t *testing.T) {
 	}
 }
 
+// TestRotateAgentAdminRefused: an administrator whose request carries no human
+// claim (an agent bearer, or none) is forbidden, takes no lock and changes
+// nothing, twice (ADR 0019 Decision 28).
+func TestRotateAgentAdminRefused(t *testing.T) {
+	ctx := context.Background()
+	e := newEnv(t)
+	e.f.Install(t, e.c)
+	spy := &lockSpy{Store: e.st}
+	m := e.managerOn(t, e.coreOver(t, spy))
+	e.admin(t, "root")
+	s := e.snap(t)
+	for _, c := range []core.Caller{{}, {Kind: "agent"}, {Kind: "agent"}} {
+		_, err := m.RotateSigningKey(core.WithCaller(ctx, c), "root", bus.RotateSigningKeyInput{IdempotencyKey: "x"})
+		if bus.CodeOf(err) != bus.CodeForbidden {
+			t.Fatalf("caller %+v: %v, want forbidden", c, err)
+		}
+	}
+	if spy.tries.Load() != 0 {
+		t.Fatal("the trust lock was taken for a refused caller")
+	}
+	e.wantSnap(t, s)
+}
+
 func TestRotateNonAdminRefused(t *testing.T) {
 	ctx := context.Background()
 	e := newEnv(t)
@@ -224,7 +251,7 @@ func TestRotateNonAdminRefused(t *testing.T) {
 	}
 	s := e.snap(t)
 	for _, who := range []string{"bob", ""} {
-		_, err := m.RotateSigningKey(ctx, who, bus.RotateSigningKeyInput{IdempotencyKey: "x"})
+		_, err := m.RotateSigningKey(core.WithCaller(ctx, core.Caller{Kind: "human", Email: "x@example.test"}), who, bus.RotateSigningKeyInput{IdempotencyKey: "x"})
 		if who == "bob" && bus.CodeOf(err) != bus.CodeForbidden {
 			t.Fatalf("bob: %v", err)
 		}

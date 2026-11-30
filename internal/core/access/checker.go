@@ -108,7 +108,7 @@ func (c Checker) load(ctx context.Context, tx store.Tx, o Object) (facts, *Decis
 		}
 		return scopeNameFacts{Name: o.Name, Scopes: scs, Channels: chs}, nil, nil
 	case Server:
-		return serverFacts{ChannelCreation: c.Cfg.ChannelCreation}, nil, nil
+		return serverFacts{ChannelCreation: c.Cfg.ChannelCreation, CallerKind: o.CallerKind}, nil, nil
 	case Session:
 		sess, err := tx.Session(ctx, o.ID)
 		if errors.Is(err, store.ErrNotFound) {

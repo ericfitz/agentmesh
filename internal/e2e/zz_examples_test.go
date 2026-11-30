@@ -51,6 +51,7 @@ import (
 type exTarget struct {
 	url, sqlite, home string
 	bearer            string
+	hx                *humanFx // the fixture's human administrator (ADR 0019 spec 2 section 9)
 }
 
 // replay is the state the rows share.
@@ -258,14 +259,15 @@ func exampleRows() []exRow {
 		{op: "openidConfiguration", status: 200},
 		// The example's trust.leaf_crls is filled, which a server answers only
 		// after a leaf has been revoked: a throwaway administrator forces a
-		// renewal first, so the row does not depend on what ran before it.
-		// The replay's own bearer is signed after this, by the new leaf.
+		// renewal first, so the row does not depend on what ran before it. The
+		// forced renewal needs the human claim (ADR 0019 Decision 28), so the
+		// fixture's human administrator signs it. The replay's own bearer is
+		// signed after this, by the new leaf.
 		{op: "discover", status: 200, // the e2e servers name one issuer (human_test.go)
 			setup: func(c *replay) {
 				saved := c.tg.bearer
 				defer func() { c.tg.bearer = saved }()
-				c.registerAndLogin(c.tg, "acme-renewer")
-				c.makeAdmin(c.tg, "acme-renewer")
+				c.tg.bearer = c.tg.hx.humanBearer(c.t, c.tg.hx.humanAdmin)
 				c.must(http.MethodPost, "/v1/admin/signing-keys/rotate", nil, http.StatusOK)
 			}},
 		{op: "jwks", status: 200},
@@ -445,8 +447,10 @@ func exampleRows() []exRow {
 		{op: "removeBridge", slack: true, status: 204, live: map[string]liveFn{"/path/channel": lit(bridgedName)}},
 		{op: "adminReset", status: 204},
 		// Last: the rotation always revokes the key that signed the replay's
-		// bearer, so no row on fixture 1 can follow it (ADR 0019 Ruling 6).
-		{op: "rotateSigningKey", status: 200},
+		// bearer, so no row on fixture 1 can follow it (ADR 0019 Ruling 6). It
+		// runs with the human administrator's bearer (ADR 0019 Decision 28).
+		{op: "rotateSigningKey", status: 200,
+			setup: func(c *replay) { c.tg.bearer = c.tg.hx.humanBearer(c.t, c.tg.hx.humanAdmin) }},
 	}
 }
 
@@ -911,8 +915,8 @@ func TestRequestExamples(t *testing.T) {
 	}
 
 	c := &replay{
-		one: &exTarget{url: fx.serverURL(), sqlite: fx.sqlite, home: fx.homeA},
-		two: &exTarget{url: slackFx.serverURL(), sqlite: slackFx.sqlite, home: slackFx.home},
+		one: &exTarget{url: fx.serverURL(), sqlite: fx.sqlite, home: fx.homeA, hx: fx.humanFx},
+		two: &exTarget{url: slackFx.serverURL(), sqlite: slackFx.sqlite, home: slackFx.home, hx: slackFx.humanFx},
 	}
 	for i, row := range rows {
 		s := ops[row.op]

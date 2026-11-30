@@ -67,7 +67,7 @@ SERVER_SETS=(-set send_messages_per_second=10000 -set send_kib_per_second=65536
 # The server's CA (ADR 0019 section 7): the root tool's directory, the
 # intermediate key and the installation's name, all under the campaign directory.
 INSTALLATION=cats-installation
-SKIP_PATHS=(/v1/admin/reset /v1/admin/signing-keys/rotate
+SKIP_PATHS=(/v1/admin/reset
   '/v1/admin/identities/{identity}/reset-credential'
   /v1/admin/bridges '/v1/admin/bridges/{channel}')
 ADMIN_PATHS=(/v1/admin/bridges '/v1/admin/bridges/{channel}' /v1/admin/identities

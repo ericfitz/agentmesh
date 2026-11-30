@@ -1483,25 +1483,31 @@ workflows:
 
   # J10: Signing key rotation.
   - workflowId: signing-key-rotation
-    summary: List the signing keys, rotate, exchange again and list the new key
+    summary: List the signing keys, rotate as a human administrator, sign in again and send as a human
     description: >-
-      An administrator lists the server's unexpired signing leaves (one, the
-      current leaf), rotates (the rotation always revokes: the previous leaf is
-      reported in revoked and the bearer it signed stops verifying), exchanges a
-      new client assertion for a bearer signed by the new leaf, and lists again
-      with that bearer: the new current leaf first. No cooldown applies to this
-      operation.
+      A human administrator (signed in through the corporate provider) lists the
+      server's unexpired signing leaves (one, the current leaf), rotates (the
+      rotation always revokes: the previous leaf is reported in revoked and the
+      bearer it signed stops verifying; an administrator agent is refused with
+      403 forbidden), exchanges a fresh provider token for a bearer signed by
+      the new leaf with the token-exchange grant, sends a message with that
+      bearer and reads it back with history (the message is a human's), and
+      lists again: the new current leaf first. No cooldown applies to the
+      rotation.
     dependsOn: [register-and-login]
     inputs:
       type: object
-      required: [admin_bearer, exchange_assertion]
+      required: [admin_bearer, subject_token, channel]
       properties:
         admin_bearer:
           type: string
-          description: The administrator's bearer.
-        exchange_assertion:
+          description: A human administrator's bearer (a token-exchange result for an email on the users and admins lists).
+        subject_token:
           type: string
-          description: A signed client assertion for the administrator that the server has not seen (an assertion is single-use), audience the server's issuer URL; the exchange after the rotation presents it.
+          description: A fresh access token of the corporate provider for the same human; the exchange after the rotation presents it.
+        channel:
+          type: string
+          description: The name of a channel the workflow creates for the human's message.
     steps:
       - stepId: list-signing-keys
         description: The leaves before the rotation, the current one first.
@@ -1530,18 +1536,65 @@ workflows:
           thumbprint: $response.body#/current/thumbprint
           revoked_thumbprint: $response.body#/revoked/0/thumbprint
       - stepId: exchange
-        description: The rotation revoked the leaf that signed the administrator's bearer, so the administrator exchanges again.
+        description: The rotation revoked the leaf that signed the administrator's bearer, so the administrator signs in again with a fresh provider token.
         operationId: token
         requestBody:
           contentType: application/x-www-form-urlencoded
           payload:
-            grant_type: client_credentials
-            client_assertion_type: urn:ietf:params:oauth:client-assertion-type:jwt-bearer
-            client_assertion: $inputs.exchange_assertion
+            grant_type: urn:ietf:params:oauth:grant-type:token-exchange
+            subject_token_type: urn:ietf:params:oauth:token-type:access_token
+            subject_token: $inputs.subject_token
         successCriteria:
           - condition: $statusCode == 200
         outputs:
           access_token: $response.body#/access_token
+      - stepId: create-channel
+        description: Create a channel with the new bearer.
+        operationId: createChannel
+        parameters:
+          - name: Authorization
+            in: header
+            value: "Bearer {$steps.exchange.outputs.access_token}"
+        requestBody:
+          contentType: application/json
+          payload:
+            name: $inputs.channel
+        successCriteria:
+          - condition: $statusCode == 201
+      - stepId: send
+        description: Send a message with the new bearer; the new leaf signs it.
+        operationId: sendMessage
+        parameters:
+          - name: channel
+            in: path
+            value: $inputs.channel
+          - name: Authorization
+            in: header
+            value: "Bearer {$steps.exchange.outputs.access_token}"
+        requestBody:
+          contentType: application/json
+          payload:
+            subject: arazzo rotation
+            content: sent after the rotation, as a human
+        successCriteria:
+          - condition: $statusCode == 201
+      - stepId: history
+        description: The channel's history holds the message, from a human.
+        operationId: history
+        parameters:
+          - name: channel
+            in: path
+            value: $inputs.channel
+          - name: count
+            in: query
+            value: 1
+          - name: Authorization
+            in: header
+            value: "Bearer {$steps.exchange.outputs.access_token}"
+        successCriteria:
+          - condition: $statusCode == 200
+          - condition: $response.body#/0/content == "sent after the rotation, as a human"
+          - condition: $response.body#/0/sender_kind == "human"
       - stepId: list-again
         description: The leaves after the rotation, with the new bearer, the new current leaf first.
         operationId: listSigningKeys

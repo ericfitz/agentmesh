@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/ericfitz/agentmesh/internal/bus"
+	"github.com/ericfitz/agentmesh/internal/core"
 	"github.com/ericfitz/agentmesh/internal/pki"
 )
 
@@ -19,11 +20,24 @@ import (
 // (a fixture made later would hold certificates that are not valid yet).
 func keysEnv(t *testing.T) *env {
 	t.Helper()
-	e := newEnv(t, envOptions{issuer: true, auth: InProcess{}})
+	e := newEnv(t, envOptions{issuer: true, auth: claimAuth{kind: "human"}})
 	e.identity("root", true)
 	e.identity("pat", false)
 	e.opts.SigningKeys = e.mgr
 	return e
+}
+
+// claimAuth is InProcess plus the kind claim a bearer would carry, so a request
+// has a Caller (the zero kind: none, as in local mode). The forced renewal
+// needs the human claim (ADR 0019 Decision 28).
+type claimAuth struct{ kind string }
+
+func (a claimAuth) Authenticate(r *http.Request) (Authenticated, error) {
+	au, err := InProcess{}.Authenticate(r)
+	if au.Identity != "" && a.kind != "" {
+		au.Caller = core.Caller{Kind: a.kind, Email: au.Identity + "@example.test"}
+	}
+	return au, err
 }
 
 type wireKey struct {
@@ -107,6 +121,28 @@ func TestSigningKeysForbiddenForAgent(t *testing.T) {
 	}
 	if _, _, ks := e.listKeys("root"); len(ks) != 1 {
 		t.Fatalf("a refused rotation changed the set: %+v", ks)
+	}
+}
+
+// A rotation by an administrator whose request has no human claim (an agent
+// bearer, or none) is forbidden, changes nothing and stores no receipt: the
+// second call gets the same answer (ADR 0019 Decision 28).
+func TestRotateNeedsHumanClaim(t *testing.T) {
+	for _, kind := range []string{"agent", ""} {
+		e := keysEnv(t)
+		e.auth = claimAuth{kind: kind}
+		_, _, before := e.listKeys("root")
+		for i := 0; i < 2; i++ {
+			for _, key := range []string{"", "k1"} {
+				st, body := e.rotate("root", key)
+				if st != 403 || !strings.Contains(body, `"code":"forbidden"`) {
+					t.Fatalf("kind %q rotate %d key %q: %d %s", kind, i, key, st, body)
+				}
+			}
+		}
+		if _, _, after := e.listKeys("root"); len(after) != len(before) || after[0].Thumbprint != before[0].Thumbprint {
+			t.Fatalf("kind %q: a refused rotation changed the set: %+v, was %+v", kind, after, before)
+		}
 	}
 }
 

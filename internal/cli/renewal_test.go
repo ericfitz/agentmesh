@@ -7,12 +7,16 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ericfitz/agentmesh/internal/auth/token"
 	"github.com/ericfitz/agentmesh/internal/bus"
+	"github.com/ericfitz/agentmesh/internal/bus/remote"
 	"github.com/ericfitz/agentmesh/internal/client"
 	"github.com/ericfitz/agentmesh/internal/core"
 	"github.com/ericfitz/agentmesh/internal/core/identities"
+	"github.com/ericfitz/agentmesh/internal/gen"
 	"github.com/ericfitz/agentmesh/internal/store/sqlite"
 	"github.com/ericfitz/agentmesh/internal/testkit"
+	"github.com/ericfitz/agentmesh/internal/trusttest"
 )
 
 // TestForcedRenewalWakesWatchOnce runs a forced renewal through a real server
@@ -66,7 +70,22 @@ func TestForcedRenewalWakesWatchOnce(t *testing.T) {
 		t.Fatalf("the watch answered before the renewal: %+v %v", a.r, a.err)
 	case <-time.After(300 * time.Millisecond):
 	}
-	rot, err := adm.Bus.RotateSigningKey(ctx, bus.RotateSigningKeyInput{})
+	// The forced renewal needs the human claim (ADR 0019 Decision 28) and this
+	// server has no provider: adm's human bearer is signed by a fresh leaf row,
+	// which a listing makes the server load.
+	priv, leaf := trusttest.SQLiteFixture(t, db).Leaf(t, cr, time.Now(), 24*time.Hour)
+	if _, err := adm.Bus.ListSigningKeys(ctx); err != nil {
+		t.Fatal(err)
+	}
+	hb := trusttest.LeafBearerAs(t, priv, leaf, base, "adm", token.KindHuman, "adm@corp.example", time.Now(), time.Hour)
+	hc, err := gen.NewClientWithResponses(base, gen.WithRequestEditorFn(remote.WithBearer(hb)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := adm.Bus.RotateSigningKey(ctx, bus.RotateSigningKeyInput{}); bus.CodeOf(err) != bus.CodeForbidden {
+		t.Fatalf("rotate with the agent bearer: %v, want forbidden", err)
+	}
+	rot, err := remote.New(hc).RotateSigningKey(ctx, bus.RotateSigningKeyInput{})
 	if err != nil {
 		t.Fatalf("rotate: %v", err)
 	}

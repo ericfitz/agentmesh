@@ -25,6 +25,7 @@ const (
 	ReasonUndefined      = "undefined"
 	ReasonNamePrefix     = "name_prefix"
 	ReasonNotAgent       = "not_agent"
+	ReasonNoHumanClaim   = "no_human_claim"
 )
 
 // Decision is the answer of the access check. Code and Text are set only when
@@ -56,7 +57,7 @@ type channelFacts struct {
 }
 
 // serverFacts carries the one configuration value the rule reads.
-type serverFacts struct{ ChannelCreation string }
+type serverFacts struct{ ChannelCreation, CallerKind string }
 
 type sessionFacts struct{ store.Session }
 
@@ -252,9 +253,12 @@ func decideScopeName(p Principal, f scopeNameFacts, a Action) Decision {
 
 func decideServer(p Principal, f serverFacts, a Action) Decision {
 	switch a {
-	case Administer:
+	case Administer, ForceRenewal:
 		if !p.Admin {
 			return deny(bus.CodeForbidden, ReasonNotAdmin, "administrator privilege required")
+		}
+		if a == ForceRenewal && f.CallerKind != string(store.IdentityHuman) {
+			return deny(bus.CodeForbidden, ReasonNoHumanClaim, "a human sign-in is required")
 		}
 		return allowed
 	case CreateChannel:

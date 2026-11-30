@@ -21,6 +21,17 @@ func (c *Core) RequireServerAdmin(ctx context.Context, tx store.Tx, identity str
 	return c.Access.Require(ctx, tx, p, access.Server{}, access.Administer)
 }
 
+// RequireForceRenewal is RequireServerAdmin for the forced renewal: it hands
+// access the caller's kind claim from ctx with the Server object, and access
+// decides (ADR 0019 Decisions 28, 41, 42).
+func (c *Core) RequireForceRenewal(ctx context.Context, tx store.Tx, identity string) error {
+	p, err := access.Resolve(ctx, tx, identity)
+	if err != nil {
+		return err
+	}
+	return c.Access.Require(ctx, tx, p, access.Server{CallerKind: CallerFrom(ctx).Kind}, access.ForceRenewal)
+}
+
 // ChannelByName looks a channel up: validation for a name the name rule
 // refuses (a path parameter feeds it), not_found when it does not exist.
 func (c *Core) ChannelByName(ctx context.Context, tx store.Tx, name string) (store.Channel, error) {

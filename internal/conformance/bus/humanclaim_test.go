@@ -34,7 +34,8 @@ func (h *harness) bearerBuses() func(identity, kind, email string) ab2bus.Bus {
 		h.t.Fatalf("token.NewIssuer: %v", err)
 	}
 	srv := httptest.NewServer(server.New(h.core, server.Options{
-		Auth: server.Bearer{Verifier: token.Verifier{Own: iss}, Now: h.clock.Now},
+		Auth:        server.Bearer{Verifier: token.Verifier{Own: iss}, Now: h.clock.Now},
+		SigningKeys: h.mgr,
 	}))
 	h.t.Cleanup(srv.Close)
 	return func(identity, kind, email string) ab2bus.Bus {

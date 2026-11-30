@@ -17,8 +17,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ericfitz/agentmesh/internal/auth/token"
 	ab2bus "github.com/ericfitz/agentmesh/internal/bus"
+	"github.com/ericfitz/agentmesh/internal/bus/remote"
 	"github.com/ericfitz/agentmesh/internal/client"
+	"github.com/ericfitz/agentmesh/internal/core"
 	"github.com/ericfitz/agentmesh/internal/credential"
 	"github.com/ericfitz/agentmesh/internal/dbtest"
 	"github.com/ericfitz/agentmesh/internal/pki"
@@ -26,6 +29,7 @@ import (
 	"github.com/ericfitz/agentmesh/internal/server/cmd"
 	"github.com/ericfitz/agentmesh/internal/testkit"
 	"github.com/ericfitz/agentmesh/internal/trust"
+	"github.com/ericfitz/agentmesh/internal/trusttest"
 )
 
 // crlRow is the stored leaf CRL row, read and written through the suite's raw
@@ -319,9 +323,23 @@ func TestRestore(t *testing.T) {
 			}
 			return res
 		}
+		// The forced renewal needs the human claim (ADR 0019 Decision 28), and the
+		// token endpoint here has no provider: each renewal goes through a Bus
+		// over a human bearer for pat signed by a fresh leaf row (accepted
+		// once a listing made the server reload, revoked by the renewal itself). The
+		// client's own Bus learns the result in-band, as before.
+		leafCore, err := core.New(rst, core.Defaults(), core.Options{})
+		if err != nil {
+			t.Fatal(err)
+		}
 		rotate := func() ab2bus.SigningKeyRotation {
 			t.Helper()
-			rot, err := b.RotateSigningKey(ctx, ab2bus.RotateSigningKeyInput{})
+			priv, leaf := fix.Leaf(t, leafCore, time.Now(), 24*time.Hour)
+			if _, err := b.ListSigningKeys(ctx); err != nil { // the reload that makes the new leaf known
+				t.Fatalf("ListSigningKeys: %v", err)
+			}
+			hb := trusttest.LeafBearerAs(t, priv, leaf, issuer, "pat", token.KindHuman, "pat@corp.example", time.Now(), time.Hour)
+			rot, err := remote.New(srv.clientWith(t, hb)).RotateSigningKey(ctx, ab2bus.RotateSigningKeyInput{})
 			if err != nil {
 				t.Fatalf("RotateSigningKey: %v", err)
 			}

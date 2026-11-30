@@ -489,3 +489,37 @@ func TestEmptyNameOnChannelWithoutCreator(t *testing.T) {
 		}
 	}
 }
+
+// TestDecideForceRenewal: the forced renewal needs the administrator flag and
+// the request's human claim; Administer ignores the claim (ADR 0019
+// Decisions 28, 41, 42).
+func TestDecideForceRenewal(t *testing.T) {
+	admin := Principal{Name: "root", Kind: store.IdentityAgent, Admin: true}
+	plain := Principal{Name: "pat", Kind: store.IdentityAgent}
+	human, agent := string(store.IdentityHuman), string(store.IdentityAgent)
+	rows := []struct {
+		name   string
+		p      Principal
+		claim  string
+		allow  bool
+		reason string
+	}{
+		{"flag and human", admin, human, true, ""},
+		{"flag and agent", admin, agent, false, ReasonNoHumanClaim},
+		{"flag and empty claim", admin, "", false, ReasonNoHumanClaim},
+		{"no flag and human", plain, human, false, ReasonNotAdmin},
+		{"no flag and agent", plain, agent, false, ReasonNotAdmin},
+	}
+	for _, c := range rows {
+		d := decide(c.p, serverFacts{CallerKind: c.claim}, ForceRenewal)
+		if d.Allowed != c.allow || d.Reason != c.reason || (!c.allow && d.Code != bus.CodeForbidden) {
+			t.Errorf("%s: ForceRenewal = %+v, want allowed %v reason %q", c.name, d, c.allow, c.reason)
+		}
+		if !c.allow && c.reason == ReasonNoHumanClaim && d.Text != "a human sign-in is required" {
+			t.Errorf("%s: text %q", c.name, d.Text)
+		}
+		if a := decide(c.p, serverFacts{CallerKind: c.claim}, Administer); a.Allowed != c.p.Admin {
+			t.Errorf("%s: Administer = %+v, want allowed %v whatever the claim", c.name, a, c.p.Admin)
+		}
+	}
+}

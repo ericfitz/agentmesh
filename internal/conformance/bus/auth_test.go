@@ -6,6 +6,7 @@ import (
 	"crypto"
 	"crypto/ed25519"
 	"crypto/rand"
+	"crypto/x509"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -22,6 +23,7 @@ import (
 
 	"github.com/ericfitz/agentmesh/internal/auth/assertion"
 	"github.com/ericfitz/agentmesh/internal/auth/keys"
+	"github.com/ericfitz/agentmesh/internal/auth/token"
 	ab2bus "github.com/ericfitz/agentmesh/internal/bus"
 	"github.com/ericfitz/agentmesh/internal/bus/remote"
 	"github.com/ericfitz/agentmesh/internal/core"
@@ -411,6 +413,15 @@ func TestAuthEndToEnd(t *testing.T) {
 		// applies to the API form).
 		t.Run("signing-key-rotation", func(t *testing.T) {
 			before := root.bearer // signed by the leaf the server issued at its start
+			// The forced renewal needs the human claim (ADR 0019 Decision 28):
+			// a human bearer for the administrator, signed by a leaf another
+			// replica issued (the rotation revokes it with the others).
+			humanBus := func(priv ed25519.PrivateKey, leaf *x509.Certificate) *remote.Bus {
+				return remote.New(newClient(trusttest.LeafBearerAs(t, priv, leaf, issuerURL, "root", token.KindHuman, "root@corp.example", time.Now(), time.Hour)))
+			}
+			hpriv, hleaf := trust.Leaf(t, c, time.Now(), 24*time.Hour)
+			_, err := root.bus.RotateSigningKey(ctx, ab2bus.RotateSigningKeyInput{})
+			codeOf(t, err, ab2bus.CodeForbidden) // an agent bearer, administrator or not
 			set, err := root.bus.ListSigningKeys(ctx)
 			if err != nil || len(set.Keys) < 1 || set.Keys[0].State != ab2bus.SigningKeyCurrent || set.Keys[0].Thumbprint != serverKID {
 				t.Fatalf("ListSigningKeys = %+v, %v; want the server's leaf current first", set, err)
@@ -418,7 +429,7 @@ func TestAuthEndToEnd(t *testing.T) {
 			// The rotation revokes every listed leaf that is not revoked yet (the
 			// count is derived: other subtests may have added leaves).
 			wantRevoked := liveKeys(set.Keys)
-			rot, err := root.bus.RotateSigningKey(ctx, ab2bus.RotateSigningKeyInput{})
+			rot, err := humanBus(hpriv, hleaf).RotateSigningKey(ctx, ab2bus.RotateSigningKeyInput{})
 			if err != nil || rot.Current.Thumbprint == serverKID || len(rot.Revoked) != len(wantRevoked) || !revokedHas(rot.Revoked, serverKID) {
 				t.Fatalf("RotateSigningKey = %+v, %v; want a new current leaf and %s revoked", rot, err, serverKID)
 			}
@@ -455,8 +466,8 @@ func TestAuthEndToEnd(t *testing.T) {
 				t.Fatalf("a bearer from another replica's leaf = %d %s, want 200", status, body)
 			}
 			// root.bus carries the bearer the first rotation revoked; the second
-			// goes through a Bus over the bearer from the exchange.
-			rev, err := remote.New(newClient(fresh)).RotateSigningKey(ctx, ab2bus.RotateSigningKeyInput{})
+			// goes through a human bearer signed by the other replica's leaf.
+			rev, err := humanBus(kpriv, kleaf).RotateSigningKey(ctx, ab2bus.RotateSigningKeyInput{})
 			if err != nil || len(rev.Revoked) != len(wantRevoked2) || !revokedHas(rev.Revoked, rot.Current.Thumbprint) || !revokedHas(rev.Revoked, pki.Thumbprint(kleaf.Raw)) {
 				t.Fatalf("second RotateSigningKey = %+v, %v; want %s and the other replica's leaf revoked", rev, err, rot.Current.Thumbprint)
 			}

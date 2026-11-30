@@ -269,19 +269,20 @@ case_partition_widened() {
   contains wide 'not fuzzing /v1/admin/bridges (no Slack bridge in the campaign server; ADR 0018)'
   contains wide 'not fuzzing /v1/admin/bridges/{channel} (no Slack bridge in the campaign server; ADR 0018)'
   local p
-  for p in /v1/admin/reset /v1/admin/signing-keys/rotate '/v1/admin/identities/{identity}/reset-credential'; do
+  for p in /v1/admin/reset '/v1/admin/identities/{identity}/reset-credential'; do
     grep -q -x -F -e "--paths=$p" "$FAKE_LOG" 2>/dev/null || fail "no single-path run of $p"
   done
-  [ "$(count_lines '^--paths=' "$FAKE_LOG")" -eq 4 ] || fail "want 4 runs (3 destructive plus the main one)"
+  [ "$(count_lines '^--paths=' "$FAKE_LOG")" -eq 3 ] || fail "want 3 runs (2 destructive plus the main one)"
   [ "$(count_lines '^--skipPaths=' "$FAKE_LOG")" -eq 0 ] || fail "--skipPaths= was passed with --paths"
   local main
   main=,$(grep -E '^--paths=.*,' "$FAKE_LOG" | head -n 1 | sed 's/^--paths=//'),
-  for p in /v1/admin/reset /v1/admin/signing-keys/rotate '/v1/admin/identities/{identity}/reset-credential' \
+  for p in /v1/admin/reset '/v1/admin/identities/{identity}/reset-credential' \
     /v1/admin/bridges '/v1/admin/bridges/{channel}'; do
     case "$main" in *",$p,"*) fail "the main run holds $p" ;; esac
   done
+  case "$main" in *,/v1/admin/signing-keys/rotate,*) ;; *) fail "the main run lacks /v1/admin/signing-keys/rotate (fuzzed with the rest since ADR 0019 Decision 28)" ;; esac
   # The destructive runs killed a fixture and were still classified (Finding 1).
-  contains wide '8 finding(s) not covered'
+  contains wide '6 finding(s) not covered'
   if grep -q -F 'harness failed' "$TMP/cap/wide.out"; then fail "a destructive run was judged by the fixture check"; fi
 }
 

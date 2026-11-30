@@ -114,7 +114,7 @@ func TestHealthSigning(t *testing.T) {
 	if _, err := e.tr.InstallRootCRL(ctx, crl); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := e.mgr.RotateSigningKey(ctx, "root", bus.RotateSigningKeyInput{}); err != nil {
+	if _, err := e.mgr.RotateSigningKey(core.WithCaller(ctx, core.Caller{Kind: "human", Email: "root@example.test"}), "root", bus.RotateSigningKeyInput{}); err != nil {
 		t.Fatal(err)
 	}
 	if err := e.mgr.Reload(ctx); err != nil {

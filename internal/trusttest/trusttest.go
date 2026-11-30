@@ -271,7 +271,7 @@ func (f *Fixture) InstallStore(t testing.TB, st store.Store) {
 
 var (
 	sqliteMu   sync.Mutex
-	sqliteSets = map[string][]string{}
+	sqliteSets = map[string]*Fixture{}
 )
 
 // SQLiteSets makes a fixture on the real clock, installs its intermediate into
@@ -282,10 +282,17 @@ var (
 // (under t.TempDir), so the cache never outlives the fixture it names.
 func SQLiteSets(t testing.TB, path string) []string {
 	t.Helper()
+	return SQLiteFixture(t, path).Sets()
+}
+
+// SQLiteFixture is the fixture SQLiteSets made for path (made and installed by
+// the first call), for a test that also signs bearers with a leaf of it.
+func SQLiteFixture(t testing.TB, path string) *Fixture {
+	t.Helper()
 	sqliteMu.Lock()
 	defer sqliteMu.Unlock()
-	if sets, ok := sqliteSets[path]; ok {
-		return sets
+	if f, ok := sqliteSets[path]; ok {
+		return f
 	}
 	f := New(t, time.Time{})
 	st, err := sqlite.Open(context.Background(), path, sqlite.Options{})
@@ -296,14 +303,21 @@ func SQLiteSets(t testing.TB, path string) []string {
 	if err := st.Close(); err != nil {
 		t.Fatalf("trusttest: close: %v", err)
 	}
-	sqliteSets[path] = f.Sets()
-	return sqliteSets[path]
+	sqliteSets[path] = f
+	return f
 }
 
 // LeafBearer signs an access token for identity with the key of a leaf from
 // Leaf (type at+jwt, the leaf's thumbprint as kid and x5t#S256), for issuerURL,
 // issued at iat for life. It is fatal on an error.
 func LeafBearer(t testing.TB, priv ed25519.PrivateKey, leaf *x509.Certificate, issuerURL, identity string, iat time.Time, life time.Duration) string {
+	t.Helper()
+	return LeafBearerAs(t, priv, leaf, issuerURL, identity, token.KindAgent, "", iat, life)
+}
+
+// LeafBearerAs is LeafBearer with the kind claim and, for a human, the email
+// claim a real sign-in would carry.
+func LeafBearerAs(t testing.TB, priv ed25519.PrivateKey, leaf *x509.Certificate, issuerURL, identity, kind, email string, iat time.Time, life time.Duration) string {
 	t.Helper()
 	tp := pki.Thumbprint(leaf.Raw)
 	opts := (&jose.SignerOptions{}).WithType("at+jwt").WithHeader("kid", tp).WithHeader("x5t#S256", tp)
@@ -318,7 +332,8 @@ func LeafBearer(t testing.TB, priv ed25519.PrivateKey, leaf *x509.Certificate, i
 	extra := struct {
 		ClientID string `json:"client_id"`
 		Kind     string `json:"agentmesh_kind"`
-	}{identity, token.KindAgent}
+		Email    string `json:"agentmesh_email,omitempty"`
+	}{identity, kind, email}
 	raw, err := jwt.Signed(signer).Claims(claims).Claims(extra).Serialize()
 	if err != nil {
 		t.Fatalf("trusttest: %v", err)

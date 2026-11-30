@@ -409,9 +409,9 @@ case_down_removes_dir() {
   expect_rc 0 "second down" dn2
 }
 
-SKIP_ARG='--skipPaths=/v1/admin/reset,/v1/admin/signing-keys/rotate,/v1/admin/identities/{identity}/reset-credential,/v1/admin/bridges,/v1/admin/bridges/{channel}'
+SKIP_ARG='--skipPaths=/v1/admin/reset,/v1/admin/identities/{identity}/reset-credential,/v1/admin/bridges,/v1/admin/bridges/{channel}'
 case_skip_paths_vs_paths() {
-  grep -q -x -F -e "$SKIP_ARG" "$TMP/argv-run1.txt" || fail "default run lacks the five-entry $SKIP_ARG"
+  grep -q -x -F -e "$SKIP_ARG" "$TMP/argv-run1.txt" || fail "default run lacks the four-entry $SKIP_ARG"
   grep -q -x -F -e '--paths=/v1/discover' "$TMP/argv-run2.txt" || fail "--paths run lacks --paths=/v1/discover"
   if grep -q -F -e '--skipPaths=' "$TMP/argv-run2.txt"; then fail "--paths run passes --skipPaths="; fi
 

@@ -33,6 +33,7 @@ import (
 	"github.com/ericfitz/agentmesh/internal/server"
 	"github.com/ericfitz/agentmesh/internal/server/cmd"
 	ab2store "github.com/ericfitz/agentmesh/internal/store"
+	"github.com/ericfitz/agentmesh/internal/trusttest"
 )
 
 const replicaIssuer = "http://agentmesh.test"
@@ -662,6 +663,25 @@ func TestReplicasTrust(t *testing.T) {
 		if code, so, se := admin(append(trust, "admins", "add", "-identity", "root")...); code != 0 {
 			t.Fatalf("admins add: %d %s%s", code, so, se)
 		}
+		// The forced renewal needs the human claim (ADR 0019 Decision 28), and
+		// the token endpoint here has no provider: a human bearer for root is
+		// signed by a leaf another replica issued (a row in the Store), which
+		// either replica accepts once a listing made it reload. Every renewal
+		// revokes it, so each call takes a fresh one.
+		leafCore, err := core.New(rst, core.Defaults(), core.Options{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		humanRoot := func(r *replica) *remote.Bus {
+			t.Helper()
+			priv, leaf := fix.Leaf(t, leafCore, time.Now(), 24*time.Hour)
+			_, agentBus := loginEventually(r, root)
+			if _, err := agentBus.ListSigningKeys(ctx); err != nil { // the reload that makes the new leaf known
+				t.Fatalf("ListSigningKeys through %s: %v", r.name, err)
+			}
+			raw := trusttest.LeafBearerAs(t, priv, leaf, replicaIssuer, "root", token.KindHuman, "root@corp.example", time.Now(), time.Hour)
+			return remote.New(r.clientWith(t, raw))
+		}
 
 		// (1) A bearer minted through one replica is accepted by the other, in
 		// both directions: each replica reads the leaves the other stored.
@@ -685,7 +705,9 @@ func TestReplicasTrust(t *testing.T) {
 		// within one reload interval.
 		t.Run("forced-renewal-revokes-across", func(t *testing.T) {
 			bearerOld, rootBusA := loginEventually(a, root)
-			rot, err := rootBusA.RotateSigningKey(ctx, ab2bus.RotateSigningKeyInput{})
+			_, err := rootBusA.RotateSigningKey(ctx, ab2bus.RotateSigningKeyInput{})
+			codeOf(t, err, ab2bus.CodeForbidden) // root's agent bearer
+			rot, err := humanRoot(a).RotateSigningKey(ctx, ab2bus.RotateSigningKeyInput{})
 			if err != nil {
 				t.Fatalf("RotateSigningKey through A: %v", err)
 			}
@@ -726,7 +748,7 @@ func TestReplicasTrust(t *testing.T) {
 			}
 
 			// open note: signing-keys 9
-			if _, err := remote.New(a.clientWith(t, bearer2)).RotateSigningKey(ctx, ab2bus.RotateSigningKeyInput{}); err != nil {
+			if _, err := humanRoot(a).RotateSigningKey(ctx, ab2bus.RotateSigningKeyInput{}); err != nil {
 				t.Fatalf("second rotation through A: %v", err)
 			}
 			if status, body := getChannels(t, a.base, bearer2); status != http.StatusUnauthorized {
@@ -817,8 +839,9 @@ func TestReplicasTrust(t *testing.T) {
 
 			met := false
 			for round := 0; round < 8 && !met; round++ {
-				_, busA := loginEventually(a, root)
-				_, busB := loginEventually(b, root)
+				loginEventually(a, root)
+				loginEventually(b, root)
+				busA, busB := humanRoot(a), humanRoot(b)
 				var errs [2]error
 				var wg sync.WaitGroup
 				start := make(chan struct{})
@@ -852,8 +875,8 @@ func TestReplicasTrust(t *testing.T) {
 				}
 				met = true
 				r := []*replica{a, b}[lost]
-				_, retry := loginEventually(r, root)
-				if _, err := retry.RotateSigningKey(ctx, ab2bus.RotateSigningKeyInput{}); err != nil {
+				loginEventually(r, root)
+				if _, err := humanRoot(r).RotateSigningKey(ctx, ab2bus.RotateSigningKeyInput{}); err != nil {
 					t.Fatalf("the retry of the renewal that met the lock: %v", err)
 				}
 			}
@@ -868,8 +891,8 @@ func TestReplicasTrust(t *testing.T) {
 		// of TestReplicasWake: two servers over one SQLite file share no hints.
 		if e.Name == "postgres" {
 			t.Run("watch-wakes-across-replicas", func(t *testing.T) {
-				_, busA := loginEventually(a, root)
 				_, busB := loginEventually(b, root)
+				busA := humanRoot(a)
 				sess, err := busB.Open(ctx, ab2bus.OpenSessionInput{})
 				if err != nil {
 					t.Fatalf("Open through B: %v", err)

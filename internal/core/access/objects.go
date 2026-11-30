@@ -16,6 +16,7 @@ const (
 	Post          Action = "post"           // channel: Write held by a human (the Slack bridge, ADR 0009 decision 11)
 	Administer    Action = "administer"     // server
 	CreateChannel Action = "create_channel" // server (Decision 93)
+	ForceRenewal  Action = "force_renewal"  // server: the administrator flag and the request's human claim (ADR 0019 Decisions 28, 41, 42)
 	Use           Action = "use"            // session
 	See           Action = "see"            // identity
 	SetStatus     Action = "set_status"     // identity: own identity, agents only (Eric 2026-10-27, agent status decision 4)
@@ -31,7 +32,9 @@ type Object interface{ accessObject() }
 type Channel struct{ ID int64 }
 
 // Server is the server-wide administrator operations and channel creation.
-type Server struct{}
+// CallerKind is the request's kind claim, handed over uninterpreted (only the
+// ForceRenewal action reads it).
+type Server struct{ CallerKind string }
 
 // Session is a session by id.
 type Session struct{ ID string }
