@@ -1798,6 +1798,55 @@ block_trust_gates_fire() {
 	mutate_pen pen-documentation 32473
 }
 
+# --- 42. provenance-gates-fire --------------------------------------------------------
+# Signed human messages (ADR 0019 spec 2 section 9): the provenance-leaf import rule
+# and one mutation per verification rule, client rule and signing rule this plan added.
+# pki-leaf's own probe is block 41's (it expects pki-leaf and provenance-leaf).
+block_provenance_gates_fire() {
+	local label=provenance-gates-fire m=github.com/ericfitz/agentmesh
+	begin
+	m7_probe "$label" internal/provenance/probe_m7.go "$m/internal/oidctest" "deps_violation=$m/internal/provenance imports $m/internal/oidctest" provenance-leaf
+	finish "$label"
+	revert
+	local vf=internal/provenance/verify.go vp=./internal/provenance/ vr='^TestVerifyMatrix$'
+	mutate_unit_block verify-typ "$vf" 'if typ != Type {' 'if false {' \
+		"$vp" "$vr" TestVerifyMatrix/bearer-as-message
+	mutate_unit_block verify-supplied-thumbprint "$vf" 'if pki.Thumbprint(der) != x5t {' 'if false {' \
+		"$vp" "$vr" TestVerifyMatrix/supplied-thumbprint-mismatch
+	mutate_unit_block verify-algorithm "$vf" 'if alg != algorithmOf(leaf) {' 'if false {' \
+		"$vp" "$vr" TestVerifyMatrix/eddsa-over-p256
+	mutate_unit_block verify-chain "$vf" \
+		'v, err := pki.CheckChain([]*x509.Certificate{leaf, im}, t.Root, t.Installation)' \
+		'v, err := pki.Verified{Leaf: leaf, Intermediate: im, NotBefore: leaf.NotBefore, NotAfter: leaf.NotAfter}, error(nil)' \
+		"$vp" "$vr" TestVerifyMatrix/other-installation
+	mutate_unit_block verify-revocation "$vf" 'if t.Revoked.LeafRevoked(leaf, t.Intermediates) {' 'if false {' \
+		"$vp" "$vr" TestVerifyMatrix/revoked-leaf
+	mutate_unit_block verify-slack-time "$vf" 'if errors.Is(err, ErrOriginTime) {' 'if false {' \
+		"$vp" "$vr" TestVerifyMatrix/slack-61s
+	mutate_unit_block verify-seq "$vf" 'if p.Seq != d.Seq {' 'if false {' \
+		"$vp" "$vr" TestVerifyMatrix/wrong-seq
+	mutate_unit_block verify-channel "$vf" 'if p.ChannelID != d.ChannelID {' 'if false {' \
+		"$vp" "$vr" TestVerifyMatrix/wrong-channel
+	mutate_unit_block drop-downgraded internal/client/verify.go \
+		'return bus.Message{Seq: m.Seq, Channel: m.Channel, Dropped: string(reason)}' \
+		'm.SenderKind = bus.IdentityAgent; return m' \
+		./internal/client/ '^TestDroppedNotDowngraded$' TestDroppedNotDowngraded
+	mutate_unit_block open-time-rule internal/client/session.go 'if t < f.OpenedAt {' 'if false {' \
+		./internal/client/ '^TestBeforeSession$' TestBeforeSession
+	mutate_unit_block repeat-rule internal/client/session.go \
+		'if seen(d.HumanSeen, id) || inBatch[id] {' 'if false {' \
+		./internal/client/ '^TestRepeatSilent$' TestRepeatSilent
+	mutate_unit_block slack-id-from-seq internal/client/session.go \
+		'if p.Origin.Source == provenance.SourceSlack {' 'if false {' \
+		./internal/client/ '^TestSlackReingestDropped$' TestSlackReingestDropped
+	mutate_unit_block agent-append-signed internal/core/append.go \
+		'if c.signer != nil && in.SenderKind == store.IdentityHuman {' 'if c.signer != nil {' \
+		./internal/core/ '^TestAppendAgentNotSigned$' TestAppendAgentNotSigned
+	mutate_unit_block renewal-claim-dropped internal/core/access/decide.go \
+		'if a == ForceRenewal && f.CallerKind != string(store.IdentityHuman) {' 'if false {' \
+		./internal/core/access/ '^TestDecideForceRenewal$' TestDecideForceRenewal
+}
+
 block_skip_in_wiring
 block_unit_leak
 block_gen_edited
@@ -1839,6 +1888,7 @@ block_spec_validation_fires
 block_spec_examples_fire
 block_cats_gates_fire
 block_trust_gates_fire
+block_provenance_gates_fire
 
 if [ "$bad" -ne 0 ]; then
 	echo "check-gates-selftest: FAILED"
