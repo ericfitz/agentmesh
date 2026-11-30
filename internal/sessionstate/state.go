@@ -83,12 +83,16 @@ func Write(dataDir string, f File) error {
 		return err
 	}
 	defer unlock()
-	f.Delivery = onDiskDelivery(dataDir, f.Session)
+	d, err := onDiskDelivery(dataDir, f.Session)
+	if err != nil {
+		return err // never replace a file whose delivery members could not be read
+	}
+	f.Delivery = d
 	return writeLocked(dataDir, f)
 }
 
 // lockState takes the short-held exclusive lock of Dir/.state.lock that
-// serializes Write and SetParked, so a re-read-then-replace cannot clobber a
+// serializes Write, SetParked and UpdateDelivery, so a re-read-then-replace cannot clobber a
 // concurrent write. It is never held across a network call.
 func lockState(dataDir string) (func(), error) {
 	if err := os.MkdirAll(Dir(dataDir), 0o700); err != nil {
@@ -217,7 +221,7 @@ func List(dataDir string) ([]File, error) {
 		if e.IsDir() || !strings.HasSuffix(name, ext) {
 			continue
 		}
-		f, err := Read(dataDir, strings.TrimSuffix(name, ext))
+		f, err := ReadHeader(dataDir, strings.TrimSuffix(name, ext))
 		if err != nil {
 			if firstErr == nil {
 				firstErr = err

@@ -41,3 +41,31 @@ func TestCrashLeavesPreviousFile(t *testing.T) {
 		t.Fatalf("%+v, %v", got, err)
 	}
 }
+
+// A read error other than not-exist (here: permission denied) makes Write
+// fail rather than replace the file with an empty Delivery.
+func TestWriteRefusesOnReadError(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores file modes")
+	}
+	dir := t.TempDir()
+	if err := Write(dir, sample("s1")); err != nil {
+		t.Fatal(err)
+	}
+	setDelivery(t, dir, "s1", sampleDelivery())
+	p := filepath.Join(Dir(dir), "s1.json")
+	before, _ := os.ReadFile(p)
+	if err := os.Chmod(p, 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := Write(dir, sample("s1")); err == nil {
+		t.Fatal("Write succeeded over an unreadable file")
+	}
+	if err := os.Chmod(p, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	after, _ := os.ReadFile(p)
+	if !bytes.Equal(before, after) {
+		t.Fatal("the unreadable file was replaced")
+	}
+}

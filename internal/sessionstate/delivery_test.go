@@ -11,6 +11,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/ericfitz/agentmesh/internal/procs"
 )
 
 func sampleDelivery() Delivery {
@@ -324,5 +326,33 @@ func TestLargeStateFile(t *testing.T) {
 	}
 	if _, err := Read(dir, "s2"); err == nil {
 		t.Fatal("Read accepted a malformed human_seen")
+	}
+}
+
+func TestListReadsHeaders(t *testing.T) {
+	dir := t.TempDir()
+	if err := Write(dir, sample("s1")); err != nil {
+		t.Fatal(err)
+	}
+	setDelivery(t, dir, "s1", sampleDelivery())
+	p := filepath.Join(Dir(dir), "s1.json")
+	b, _ := os.ReadFile(p)
+	s := strings.Replace(string(b), `"human_seen": [`, `"human_seen": "not a list", "x_old": [`, 1)
+	i := strings.Index(s, `"x_old"`)
+	j := strings.Index(s, `"known"`)
+	s = s[:i] + s[j:]
+	if err := os.WriteFile(p, []byte(s), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Read(dir, "s1"); err == nil {
+		t.Fatal("Read accepted the malformed member")
+	}
+	all, err := List(dir)
+	if err != nil || len(all) != 1 || !reflect.DeepEqual(all[0].Delivery, Delivery{}) || all[0].Identity != "alice" {
+		t.Fatalf("List = %+v, %v", all, err)
+	}
+	h, ok, err := ForHarness(dir, procs.Ref{Pid: 10, Start: 5})
+	if err != nil || !ok || h.Session != "s1" {
+		t.Fatalf("ForHarness = %+v, %v, %v", h, ok, err)
 	}
 }

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"os"
 	"reflect"
 
 	"github.com/ericfitz/agentmesh/internal/atomicfile"
@@ -50,7 +51,7 @@ func UpdateDelivery(dataDir, session string, fn func(f File, d *Delivery) error)
 	if err := checkSession(session); err != nil {
 		return File{}, err
 	}
-	if _, err := Read(dataDir, session); errors.Is(err, fs.ErrNotExist) {
+	if _, err := os.Stat(path(dataDir, session)); errors.Is(err, fs.ErrNotExist) {
 		return File{}, err // no lock directory or file is created
 	}
 	unlock, err := lockState(dataDir)
@@ -151,17 +152,21 @@ func ReadHeader(dataDir, session string) (File, error) {
 	return f, nil
 }
 
-// onDiskDelivery returns the delivery members of the session's current file;
+// onDiskDelivery returns the delivery members of the session's current file:
 // empty when there is no file or it does not parse (Write replaces such a file
-// whole, as it always did).
-func onDiskDelivery(dataDir, session string) Delivery {
+// whole, as it always did). Any other read error is returned, so Write never
+// drops the members of a file it merely failed to read.
+func onDiskDelivery(dataDir, session string) (Delivery, error) {
 	b, err := atomicfile.Read(path(dataDir, session))
+	if errors.Is(err, fs.ErrNotExist) {
+		return Delivery{}, nil
+	}
 	if err != nil {
-		return Delivery{}
+		return Delivery{}, err
 	}
 	var d Delivery
 	if json.Unmarshal(b, &d) != nil {
-		return Delivery{}
+		return Delivery{}, nil
 	}
-	return d
+	return d, nil
 }
