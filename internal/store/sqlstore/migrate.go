@@ -151,46 +151,156 @@ func readMeta(ctx context.Context, db *sqlx.DB, d Dialect, latest int) (int, err
 	return int(version), nil
 }
 
-var createTableRE = regexp.MustCompile(`(?im)^\s*CREATE\s+(?:VIRTUAL\s+)?TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?([A-Za-z_][A-Za-z0-9_]*)`)
+// createTableRE finds a table-creating statement at the start of a line and
+// captures the table name, which may be quoted ("name", `name`, [name]) and
+// schema-qualified (main.name; the qualifier is dropped). The schema files
+// use neither form today; the pattern still accepts both so a later file
+// cannot make a table vanish from the list silently (the count in
+// TestMigrationTablesCoverSchemaFile would also catch that). Not matched: a
+// statement that does not begin its line, and a CREATE TEMP TABLE.
+var createTableRE = regexp.MustCompile(`(?im)^\s*CREATE\s+(VIRTUAL\s+)?TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?(?:[\w"` + "`" + `\[\]]+\s*\.\s*)?["` + "`" + `\[]?([A-Za-z_][A-Za-z0-9_]*)["` + "`" + `\]]?`)
 
 // CreatedTables lists the tables a schema file creates, in order, so an
 // engine derives Migration.Tables from the embedded file itself.
 func CreatedTables(schemaSQL string) []string {
 	var names []string
 	for _, m := range createTableRE.FindAllStringSubmatch(schemaSQL, -1) {
-		names = append(names, m[1])
+		names = append(names, m[2])
 	}
 	return names
 }
 
+// CreatedColumns maps each table a schema file creates with CREATE TABLE to
+// the names of its columns, so an engine derives Migration.Columns from the
+// embedded file (issue #53). A virtual table (SQLite's fts5) has no entry:
+// its columns are not the file's column definitions. Table constraints
+// (PRIMARY KEY, UNIQUE, FOREIGN KEY, CHECK, CONSTRAINT) are not columns.
+func CreatedColumns(schemaSQL string) map[string][]string {
+	out := map[string][]string{}
+	for _, loc := range createTableRE.FindAllStringSubmatchIndex(schemaSQL, -1) {
+		if loc[2] >= 0 { // VIRTUAL
+			continue
+		}
+		name := schemaSQL[loc[4]:loc[5]]
+		rest := schemaSQL[loc[1]:]
+		open := strings.IndexByte(rest, '(')
+		if open < 0 {
+			continue
+		}
+		var cols []string
+		for _, item := range splitTopLevel(rest[open+1:]) {
+			if c := columnName(item); c != "" {
+				cols = append(cols, c)
+			}
+		}
+		out[name] = cols
+	}
+	return out
+}
+
+// splitTopLevel returns the comma-separated items of a table body that
+// starts just after its opening parenthesis and ends at the matching one,
+// skipping -- comments and single-quoted strings.
+func splitTopLevel(body string) []string {
+	var items []string
+	depth, start := 0, 0
+	for i := 0; i < len(body); i++ {
+		switch c := body[i]; {
+		case c == '-' && i+1 < len(body) && body[i+1] == '-':
+			for i < len(body) && body[i] != '\n' {
+				i++
+			}
+		case c == '\'':
+			for i++; i < len(body); i++ {
+				if body[i] == '\'' {
+					if i+1 < len(body) && body[i+1] == '\'' {
+						i++
+						continue
+					}
+					break
+				}
+			}
+		case c == '(':
+			depth++
+		case c == ')':
+			if depth == 0 {
+				return append(items, body[start:i])
+			}
+			depth--
+		case c == ',' && depth == 0:
+			items = append(items, body[start:i])
+			start = i + 1
+		}
+	}
+	return append(items, body[start:])
+}
+
+var constraintStartRE = regexp.MustCompile(`(?i)^(PRIMARY|UNIQUE|FOREIGN|CHECK|CONSTRAINT)\b`)
+
+// columnName returns the column a definition item declares ("" for a table
+// constraint or an empty item), after dropping leading -- comments.
+func columnName(item string) string {
+	var lines []string
+	for _, l := range strings.Split(item, "\n") {
+		if i := strings.Index(l, "--"); i >= 0 {
+			l = l[:i]
+		}
+		lines = append(lines, l)
+	}
+	t := strings.TrimSpace(strings.Join(lines, " "))
+	if t == "" || constraintStartRE.MatchString(t) {
+		return ""
+	}
+	end := strings.IndexAny(t, " \t\r\n")
+	if end < 0 {
+		end = len(t)
+	}
+	return strings.Trim(t[:end], "\"`[]")
+}
+
 // checkTables refuses a database whose recorded version includes steps whose
-// tables are not all present: an earlier pre-release build created it, and
-// before the first release such a database is recreated, never converted
-// (issue #42; ADR 0004 addendum). One catalog query.
+// tables or columns are not all present: an earlier pre-release build created
+// it, and before the first release such a database is recreated, never
+// converted (issues #42 and #53; ADR 0004 addendum). One catalog query.
 func checkTables(ctx context.Context, db *sqlx.DB, d Dialect, applied []Migration) error {
 	var want []string
+	cols := map[string][]string{}
 	for _, m := range applied {
 		want = append(want, m.Tables...)
+		for t, c := range m.Columns {
+			cols[t] = append(cols[t], c...)
+		}
 	}
 	if len(want) == 0 {
 		return nil
 	}
-	have, err := d.Tables(ctx, db)
+	have, err := d.Columns(ctx, db)
 	if err != nil {
 		return err
 	}
-	present := make(map[string]bool, len(have))
-	for _, n := range have {
-		present[n] = true
-	}
 	var missing []string
 	for _, n := range want {
-		if !present[n] {
+		got, ok := have[n]
+		if !ok {
 			missing = append(missing, n)
+			continue
+		}
+		present := make(map[string]bool, len(got))
+		for _, c := range got {
+			present[c] = true
+		}
+		var lacks []string
+		for _, c := range cols[n] {
+			if !present[c] {
+				lacks = append(lacks, c)
+			}
+		}
+		if len(lacks) > 0 {
+			missing = append(missing, n+" (columns "+strings.Join(lacks, ", ")+")")
 		}
 	}
 	if len(missing) > 0 {
-		return fmt.Errorf("%w (database is at version %d but lacks tables of the current schema: %s)", store.ErrUpgradeNeeded, len(applied), strings.Join(missing, ", "))
+		return fmt.Errorf("%w (database is at version %d but lacks tables or columns of the current schema: %s)", store.ErrUpgradeNeeded, len(applied), strings.Join(missing, ", "))
 	}
 	return nil
 }

@@ -203,12 +203,20 @@ func (dialect) IsEmpty(ctx context.Context, db *sqlx.DB) (bool, error) {
 	return n == 0, nil
 }
 
-func (dialect) Tables(ctx context.Context, db *sqlx.DB) ([]string, error) {
-	var names []string
-	if err := db.SelectContext(ctx, &names, "SELECT table_name FROM information_schema.tables WHERE table_schema = current_schema()"); err != nil {
+// Columns reads the columns of the current schema's base tables.
+func (dialect) Columns(ctx context.Context, db *sqlx.DB) (map[string][]string, error) {
+	var rows []struct {
+		Tbl string `db:"tbl"`
+		Col string `db:"col"`
+	}
+	if err := db.SelectContext(ctx, &rows, "SELECT c.table_name AS tbl, c.column_name AS col FROM information_schema.columns c JOIN information_schema.tables t ON t.table_schema = c.table_schema AND t.table_name = c.table_name WHERE c.table_schema = current_schema() AND t.table_type = 'BASE TABLE'"); err != nil {
 		return nil, err
 	}
-	return names, nil
+	out := map[string][]string{}
+	for _, r := range rows {
+		out[r.Tbl] = append(out[r.Tbl], r.Col)
+	}
+	return out, nil
 }
 
 func (dialect) TableExists(ctx context.Context, db *sqlx.DB, name string) (bool, error) {

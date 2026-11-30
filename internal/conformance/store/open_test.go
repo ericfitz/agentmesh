@@ -415,6 +415,57 @@ func TestOpenRefusesVersionOneMissingTables(t *testing.T) {
 	})
 }
 
+// TestOpenRefusesVersionOneMissingColumns is issue #53: a table that exists
+// at version 1 but lacks a column of the current schema is refused with
+// ErrUpgradeNeeded naming the table and the column, and nothing changes.
+func TestOpenRefusesVersionOneMissingColumns(t *testing.T) {
+	dbtest.ForEachEngine(t, func(t *testing.T, e dbtest.Engine) {
+		s, reopen, rawDSN := openStore(t, e, sqlstore.Options{})
+		_ = s.Close()
+		db := rawDB(t, e, rawDSN)
+
+		execAll(t, db, "ALTER TABLE notices DROP COLUMN message", "ALTER TABLE scopes DROP COLUMN last_activity")
+		for run := 1; run <= 2; run++ {
+			_, err := reopen(sqlstore.Options{})
+			if !errors.Is(err, ab2store.ErrUpgradeNeeded) {
+				t.Fatalf("run %d: err = %v, want ErrUpgradeNeeded", run, err)
+			}
+			for _, want := range []string{"notices (columns message)", "scopes (columns last_activity)", "recreate"} {
+				if !strings.Contains(err.Error(), want) {
+					t.Fatalf("run %d: err %q lacks %q", run, err, want)
+				}
+			}
+			if strings.Contains(err.Error(), "channels") {
+				t.Fatalf("run %d: err %q names a table that is intact", run, err)
+			}
+		}
+	})
+}
+
+// TestMigrationColumnsExistAfterOpen: every column Migration.Columns lists
+// exists after a fresh open, so the column check cannot refuse a database
+// Open just made (the generated size_bytes column included).
+func TestMigrationColumnsExistAfterOpen(t *testing.T) {
+	dbtest.ForEachEngine(t, func(t *testing.T, e dbtest.Engine) {
+		s, reopen, _ := openStore(t, e, sqlstore.Options{})
+		_ = s.Close()
+		s2, err := reopen(sqlstore.Options{})
+		if err != nil {
+			t.Fatalf("reopen: %v", err)
+		}
+		_ = s2.Close()
+		n := 0
+		for _, m := range migrationsFor(e) {
+			for _, cols := range m.Columns {
+				n += len(cols)
+			}
+		}
+		if n < 100 {
+			t.Fatalf("Migration.Columns lists %d columns, want the whole schema", n)
+		}
+	})
+}
+
 // TestMigrationTablesCoverSchemaFile: Migration.Tables, derived from the
 // embedded file, lists every CREATE TABLE of it and each exists after a fresh
 // open (so the table check in Open cannot refuse a database Open just made).

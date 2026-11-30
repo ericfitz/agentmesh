@@ -20,7 +20,7 @@ var schemaFS embed.FS
 // the files must not contain BEGIN or COMMIT.
 func Migrations() []sqlstore.Migration {
 	return []sqlstore.Migration{
-		{Version: 1, Up: runFile("schema/0001_initial.sql"), Tables: schemaTables("schema/0001_initial.sql")},
+		{Version: 1, Up: runFile("schema/0001_initial.sql"), Tables: schemaTables("schema/0001_initial.sql"), Columns: schemaColumns("schema/0001_initial.sql")},
 	}
 }
 
@@ -44,4 +44,13 @@ func schemaTables(name string) []string {
 		panic(err) // the file is embedded: a missing one is a build error
 	}
 	return sqlstore.CreatedTables(string(b))
+}
+
+// schemaColumns derives a step's column lists from its embedded file (issue #53).
+func schemaColumns(name string) map[string][]string {
+	b, err := schemaFS.ReadFile(name)
+	if err != nil {
+		panic(err) // the file is embedded: a missing one is a build error
+	}
+	return sqlstore.CreatedColumns(string(b))
 }

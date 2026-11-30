@@ -27,9 +27,11 @@ type Dialect interface {
 	// "schema_meta" before selecting from it, so ErrNotAgentmesh never
 	// depends on classifying an engine's error.
 	TableExists(ctx context.Context, db *sqlx.DB, name string) (bool, error)
-	// Tables lists the names of the user tables in the database (SQLite: the
-	// main schema; Postgres: the current schema) in one catalog query.
-	Tables(ctx context.Context, db *sqlx.DB) ([]string, error)
+	// Columns maps each user table of the database (SQLite: the main schema;
+	// Postgres: the current schema) to its column names, generated columns
+	// included, in one catalog query. A table is present exactly when it
+	// has a key.
+	Columns(ctx context.Context, db *sqlx.DB) (map[string][]string, error)
 	Stamp(ctx context.Context, db *sqlx.DB) error          // SQLite: PRAGMA application_id; Postgres: no-op
 	CheckStamp(ctx context.Context, db *sqlx.DB) error     // SQLite: ErrNotAgentmesh on mismatch; Postgres: no-op
 	LockMigrations(ctx context.Context, tx *sqlx.Tx) error // SQLite: no-op (immediate tx); Postgres: advisory lock
@@ -65,7 +67,11 @@ type Migration struct {
 	// Open refuses a database at or past this version that lacks one of them
 	// (issue #42); a step with no Tables is not checked.
 	Tables []string
-	Up     func(ctx context.Context, tx *sqlx.Tx) error
+	// Columns maps each table the step creates with CREATE TABLE to its
+	// column names (CreatedColumns of its SQL); Open refuses a table that
+	// lacks one (issue #53). A virtual table has no entry.
+	Columns map[string][]string
+	Up      func(ctx context.Context, tx *sqlx.Tx) error
 }
 
 // Options configures Open.

@@ -212,12 +212,21 @@ func (dialect) IsEmpty(ctx context.Context, db *sqlx.DB) (bool, error) {
 	return n == 0, nil
 }
 
-func (dialect) Tables(ctx context.Context, db *sqlx.DB) ([]string, error) {
-	var names []string
-	if err := db.SelectContext(ctx, &names, "SELECT name FROM sqlite_master WHERE type = 'table'"); err != nil {
+// Columns reads every table's columns with pragma_table_xinfo, which, unlike
+// pragma_table_info, lists generated columns.
+func (dialect) Columns(ctx context.Context, db *sqlx.DB) (map[string][]string, error) {
+	var rows []struct {
+		Tbl string `db:"tbl"`
+		Col string `db:"col"`
+	}
+	if err := db.SelectContext(ctx, &rows, "SELECT m.name AS tbl, p.name AS col FROM sqlite_master m, pragma_table_xinfo(m.name) p WHERE m.type = 'table'"); err != nil {
 		return nil, err
 	}
-	return names, nil
+	out := map[string][]string{}
+	for _, r := range rows {
+		out[r.Tbl] = append(out[r.Tbl], r.Col)
+	}
+	return out, nil
 }
 
 func (dialect) TableExists(ctx context.Context, db *sqlx.DB, name string) (bool, error) {
