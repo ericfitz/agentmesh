@@ -71,7 +71,7 @@ func (b *trustBus) applySession(session, token string, delivered, out []bus.Mess
 		result = noState()
 	} else {
 		_, err := sessionstate.UpdateDelivery(b.dataDir, session, func(f sessionstate.File, d *sessionstate.Delivery) error {
-			if f.Profile != b.profile || f.Identity != b.identity {
+			if f.Profile != b.profile || f.Identity != b.identity || f.OpenedAt <= 0 {
 				return errNoSessionState
 			}
 			result, drops = b.rules(f, d, token, delivered, out, verified, nowMs)

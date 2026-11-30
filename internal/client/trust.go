@@ -374,6 +374,7 @@ func (b *trustBus) Receive(ctx context.Context, in bus.ReceiveInput) (bus.Receiv
 		return r, err
 	}
 	warn := b.apply(r.Trust)
+	r.Dropped = nil // this layer makes the drops of this answer, none carry over
 	if len(r.Messages) > 0 || (b.sessionRules && r.Batch != "") {
 		ms, verified, w, err := b.verify(ctx, r.Messages)
 		if err != nil {

@@ -610,3 +610,36 @@ func TestTwoProcessesOneSession(t *testing.T) {
 func (f *fakeInner) Send(context.Context, bus.SendInput) (bus.SendResult, error) {
 	return bus.SendResult{Seq: f.sendSeq}, nil
 }
+
+// TestOpenedAtZeroRefused: a state file whose opened_at is 0 is bad state, so
+// the session rules treat it as no state (and write nothing).
+func TestOpenedAtZeroRefused(t *testing.T) {
+	s := newSessEnv(t, 0)
+	s.writeState(t, "s2", "agent-1", "lab", 0)
+	path := filepath.Join(sessionstate.Dir(s.dataDir), "s2.json")
+	before, _ := os.ReadFile(path)
+	s.inner.recv = bus.ReceiveResult{Messages: []bus.Message{s.human(t, 1, s.nowMs), agentMsg(2, nil)}, Batch: "t1"}
+	r, err := s.l.Receive(context.Background(), bus.ReceiveInput{Session: "s2"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantSeqs(t, "delivered", r.Messages, 2)
+	wantDropped(t, r, "no_session_state")
+	if after, _ := os.ReadFile(path); string(before) != string(after) {
+		t.Fatal("the file was written")
+	}
+}
+
+// TestEmptyReceiveCarriesNoDropped: a receive with no messages reports no
+// drops, whatever the layer below left in the result.
+func TestEmptyReceiveCarriesNoDropped(t *testing.T) {
+	s := newSessEnv(t, 0)
+	s.inner.recv = bus.ReceiveResult{Dropped: []bus.Dropped{{Channel: "ops", Seq: 9, Reason: "postdated"}}}
+	r, err := s.l.Receive(context.Background(), bus.ReceiveInput{Session: "s1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(r.Messages) != 0 || len(r.Dropped) != 0 {
+		t.Fatalf("messages %d, dropped %v", len(r.Messages), r.Dropped)
+	}
+}
