@@ -583,9 +583,12 @@ func TestStopHookNudge(t *testing.T) {
 			<-stuck // ignores its context
 			return nil, nil
 		})
+		// The stub returns only at cleanup, so getting an answer at all proves
+		// the hook did not wait on it. The bound only catches a hang, and is
+		// far above the budget because the measured span includes setup.
 		start := time.Now()
 		got := n.hook(t)
-		if d := time.Since(start); d > hookBudget {
+		if d := time.Since(start); d > hookBudget+2*time.Second {
 			t.Fatalf("took %v, budget %v", d, hookBudget)
 		}
 		if !strings.HasPrefix(got, "Agentmesh: 1 new message(s) for ") || strings.Contains(got, "set_status") {

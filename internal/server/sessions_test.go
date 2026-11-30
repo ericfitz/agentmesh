@@ -362,13 +362,13 @@ func TestWatchClientGoneReleasesHandler(t *testing.T) {
 
 func TestReceiveIsNonBlocking(t *testing.T) {
 	s := newSessionEnv(t, nil)
-	start := time.Now()
-	r, err := s.client("pat").ReceiveWithResponse(context.Background(), s.session.Id, gen.ReceiveJSONRequestBody{})
+	// An empty receive must answer without waiting for a message. The context
+	// is a hang bound, far above any load; a blocking receive fails on it.
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	r, err := s.client("pat").ReceiveWithResponse(ctx, s.session.Id, gen.ReceiveJSONRequestBody{})
 	if err != nil || r.JSON200 == nil {
 		t.Fatalf("receive: %v %v", err, r)
-	}
-	if d := time.Since(start); d > 100*time.Millisecond {
-		t.Errorf("empty receive took %v", d)
 	}
 	if len(r.JSON200.Messages) != 0 {
 		t.Errorf("messages %v", r.JSON200.Messages)

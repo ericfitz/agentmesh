@@ -464,7 +464,7 @@ that arrived meanwhile.
 `park` and `unpark` act on the harness's primary session (the first one you
 registered without a hint), not on a second session registered with a hint.
 Set `idle` before `agentmesh park`, never after, because `set_status` unparks.
-A `register` with a hint still unparks the primary one. Only the top-level
+Exit 2 from `agentmesh park` means there is no session or state file for this harness (it is not registered here); a handoff treats that as harmless and says nothing about it. A `register` with a hint still unparks the primary one. Only the top-level
 session parks; a subagent never runs `agentmesh park`, because `park` would
 park the parent's session.
 
