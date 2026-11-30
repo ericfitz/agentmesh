@@ -725,8 +725,9 @@ func (e *env) signedBy(t *testing.T, ch *store.Channel, leafID int64, n, dead in
 func TestRotateReportsHumanMessages(t *testing.T) {
 	ctx := context.Background()
 	e, m1 := rotEnv(t)
-	m2 := e.managerOn(t, e.coreOver(t, e.st))
-	m3 := e.managerOn(t, e.coreOver(t, e.st))
+	// Two more managers on the same Store issue the second and third leaf.
+	e.managerOn(t, e.coreOver(t, e.st))
+	e.managerOn(t, e.coreOver(t, e.st))
 	rows := e.leafRows(t)
 	if len(rows) != 3 {
 		t.Fatalf("%d leaf rows, want 3", len(rows))
@@ -734,7 +735,6 @@ func TestRotateReportsHumanMessages(t *testing.T) {
 	var ch store.Channel
 	e.signedBy(t, &ch, rows[0].ID, 3, 1)
 	e.signedBy(t, &ch, rows[1].ID, 1, 0)
-	_, _ = m2, m3
 
 	res, err := rotate(ctx, m1, "k1")
 	if err != nil {
