@@ -304,6 +304,55 @@ func TestReceiveWithSessionFile(t *testing.T) {
 		m.InContext == nil || !*m.InContext || m.Signed != "" {
 		t.Fatalf("message %+v", m)
 	}
+	for _, leak := range []string{`"signed"`, `"certificate"`} {
+		if strings.Contains(out, leak) {
+			t.Fatalf("a delivered message carries %s: %s", leak, out)
+		}
+	}
+}
+
+// TestHistoryAndSearchPrintVerifiedHuman: history and search print a verified
+// human message from its signed payload (content, origin, sender kind) and
+// never the wire members.
+func TestHistoryAndSearchPrintVerifiedHuman(t *testing.T) {
+	e := newTestEnv(t)
+	s := newSigner(t)
+	a := withLayer(t, e, s)
+	a.hist = []bus.Message{s.human(t, 7, false)}
+	a.search = bus.SearchResult{Hits: []bus.SearchHit{{Message: s.human(t, 7, false), Score: 1}}}
+	for name, run := range map[string]func() (int, string, string){
+		"history": func() (int, string, string) { return runCmd(t, e, RunHistory, "ops") },
+		"search":  func() (int, string, string) { return runCmd(t, e, RunSearch, "text") },
+	} {
+		code, out, er := run()
+		if code != 0 {
+			t.Fatalf("%s: %d %s", name, code, er)
+		}
+		var r struct {
+			Messages []bus.Message
+			Hits     []struct{ bus.Message }
+			Dropped  []bus.Dropped
+		}
+		if err := json.Unmarshal([]byte(out), &r); err != nil || len(r.Dropped) != 0 {
+			t.Fatalf("%s output %q: %v", name, out, err)
+		}
+		ms := r.Messages
+		for _, h := range r.Hits {
+			ms = append(ms, h.Message)
+		}
+		if len(ms) != 1 {
+			t.Fatalf("%s printed %d messages: %s", name, len(ms), out)
+		}
+		m := ms[0]
+		if m.Content != humanSecret || m.SenderKind != bus.IdentityHuman || m.Origin == nil || m.Origin.Email != "dana@example.com" || m.Origin.Source != "api" {
+			t.Errorf("%s message %+v", name, m)
+		}
+		for _, leak := range []string{`"signed"`, `"certificate"`} {
+			if strings.Contains(out, leak) {
+				t.Errorf("%s carries %s: %s", name, leak, out)
+			}
+		}
+	}
 }
 
 func TestNoUnverifiedFlag(t *testing.T) {
