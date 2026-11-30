@@ -427,6 +427,21 @@ func (f *Fake) Say(channelID, user, text, threadTS string) slackapi.Message {
 	return f.SaySubtype(channelID, user, text, threadTS, "")
 }
 
+// SayAt is Say with an explicit ts, for a test that needs a post stamped
+// ahead of the bus clock. The ts must be valid and is not checked for order.
+func (f *Fake) SayAt(channelID, user, text, ts string) slackapi.Message {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if !slackapi.ValidTS(ts) {
+		panic(fmt.Sprintf("slackfake: SayAt with invalid ts %q", ts))
+	}
+	c := f.chanFor(channelID)
+	m := slackapi.Message{TS: ts, User: user, Text: text}
+	f.addMessage(c, m)
+	f.enqueue(slackapi.Event{Kind: slackapi.EventMessage, Channel: channelID, User: user, Message: m})
+	return m
+}
+
 // SayBroadcast is Say for a thread reply also sent to the channel
 // (subtype thread_broadcast).
 func (f *Fake) SayBroadcast(channelID, user, text, threadTS string) slackapi.Message {

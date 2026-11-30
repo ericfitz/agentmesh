@@ -392,6 +392,10 @@ func (s *Service) handleMessage(ctx context.Context, channelID string, m slackap
 			in.ReplyTo = &replyTo
 		}
 		var gone bool
+		// The origin is signed with the message (ADR 0019 spec 2 section 4.17):
+		// source slack, the Slack user id, the email Slack reported and the
+		// post's ts. The server refuses a ts more than 60 seconds ahead of its
+		// clock, and a leaf that cannot sign, with a retryable unavailable.
 		_, err := (messaging.Service{Core: s.core}).SendWith(ctx, identity, in, messaging.SendOptions{Source: core.SourceSlack, Origin: &bus.Origin{Source: "slack", SlackUser: u.ID, Email: u.Email, SlackTS: m.TS}, Hook: func(ctx context.Context, tx store.Tx, seq int64) error {
 			gone = false
 			bind, err := s.trust(ctx, tx, b, identity, su)
@@ -472,12 +476,15 @@ const (
 	classInvalid   = "invalid"
 	classForbidden = "forbidden"
 	classRejected  = "rejected" // the write inspector refused the message
-	classRetry     = "retry"    // everything else, a retryable conflict included
+	classRetry     = "retry"    // everything else, a retryable conflict and a refused seal (unavailable) included
 )
 
 // sendErrorClass classifies the error of the send. A retryable conflict (a
 // record that changed twice under inspection) is a retry, never a duplicate;
-// an inspector failure (unavailable) is a retry too.
+// an inspector failure or a refused seal (unavailable: no usable leaf, a Slack
+// ts ahead of the server's clock, a stopped signer) is a retry too. The class
+// keys on the code, never on Retryable, so the message is neither dropped nor
+// recorded in the drop set, and the catch-up cursor stays below it.
 func sendErrorClass(err error) string {
 	var be *bus.Error
 	if !errors.As(err, &be) {

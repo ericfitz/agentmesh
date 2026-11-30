@@ -156,6 +156,7 @@ type harness struct {
 	cfg      core.Config
 	fx       *trusttest.Fixture   // the inproc run's certificate fixture; nil in the local run
 	mgr      *signingkeys.Manager // the inproc run's leaf manager, also the core's trust source and signer; nil in the local run
+	gate     *gateSigner          // the core's signer: the manager behind a switch a test can close; nil in the local run
 
 	reopen func() (ab2store.Store, error)
 	dsn    string // the database the Store opened (SQLite path, or the schema-scoped Postgres DSN)
@@ -224,7 +225,8 @@ func (h *harness) build(s ab2store.Store, o harnessOptions) {
 			h.fx = trusttest.New(h.t, h.clock.Now())
 		}
 		h.mgr = h.fx.Manager(h.t, first)
-		opts.Trust, opts.Signer = h.mgr, h.mgr
+		h.gate = &gateSigner{inner: h.mgr}
+		opts.Trust, opts.Signer = h.mgr, h.gate
 		h.clock.onAdvance = h.stepManager
 	}
 	c, err := core.New(h.store, h.cfg, opts)
@@ -233,6 +235,32 @@ func (h *harness) build(s ab2store.Store, o harnessOptions) {
 	}
 	h.core = c
 }
+
+// gateSigner is the core's signer: the leaf manager, until a test sets fail,
+// which every Sign then answers.
+type gateSigner struct {
+	inner core.Signer
+	mu    sync.Mutex
+	fail  error
+}
+
+func (g *gateSigner) refuse(err error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.fail = err
+}
+
+func (g *gateSigner) Sign(ctx context.Context, m core.HumanMessage) (string, int64, error) {
+	g.mu.Lock()
+	fail := g.fail
+	g.mu.Unlock()
+	if fail != nil {
+		return "", 0, fail
+	}
+	return g.inner.Sign(ctx, m)
+}
+
+func (g *gateSigner) Behind() { g.inner.Behind() }
 
 // stepManager is what the leaf manager's loop does after the clock moved:
 // Step until a leaf can sign (a jump of 721 hours outlives a 168-hour leaf),
