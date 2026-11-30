@@ -207,3 +207,36 @@ func TestAppendMemoryRevisionSigned(t *testing.T) {
 		return nil
 	})
 }
+
+func TestAppendSignsTagsAsStored(t *testing.T) {
+	c, fs, ch := signingCore(t, 5, 5)
+	in := humanIn(ch)
+	in.Tags = []string{"b", "a", "b"}
+	in.Metadata = map[string]string{}
+	seq, _, err := appendOne(t, c, in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := fs.calls[0].Tags; !reflect.DeepEqual(got, []string{"a", "b"}) {
+		t.Errorf("signed tags = %v, want [a b]", got)
+	}
+	if fs.calls[0].Metadata != nil {
+		t.Errorf("signed metadata = %v, want nil when empty", fs.calls[0].Metadata)
+	}
+	if !reflect.DeepEqual(rowOf(t, c, seq).Tags, []string{"a", "b"}) {
+		t.Errorf("stored tags = %v", rowOf(t, c, seq).Tags)
+	}
+	if in.Tags[0] != "b" {
+		t.Error("input tags were modified")
+	}
+}
+
+func TestAppendHumanNeedsChannelName(t *testing.T) {
+	c, fs, ch := signingCore(t, 5, 5)
+	in := humanIn(ch)
+	in.Channel = ""
+	before := maxSeq(t, c)
+	if _, _, err := appendOne(t, c, in); bus.CodeOf(err) != bus.CodeInternal || len(fs.calls) != 0 || maxSeq(t, c) != before {
+		t.Fatalf("Append = %v", err)
+	}
+}

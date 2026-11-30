@@ -3,6 +3,7 @@ package core
 import (
 	"context"
 	"errors"
+	"slices"
 
 	"github.com/ericfitz/agentmesh/internal/bus"
 	"github.com/ericfitz/agentmesh/internal/core/rules"
@@ -74,6 +75,9 @@ func (c *Core) Append(ctx context.Context, tx store.Tx, in AppendInput) (int64, 
 	signing := false
 	if c.signer != nil && in.SenderKind == store.IdentityHuman { // a human append is signed: state, no access decision
 		signing = true
+		if in.Channel == "" {
+			return 0, nil, E(bus.CodeInternal, "human append without a channel name")
+		}
 		if !checkOrigin(in.Origin) {
 			return 0, nil, E(bus.CodeInternal, "human append with a missing or malformed origin")
 		}
@@ -104,10 +108,19 @@ func (c *Core) Append(ctx context.Context, tx store.Tx, in AppendInput) (int64, 
 	}
 	if signing {
 		nm.Seal = func(seq int64) (string, int64, error) {
+			// Tags as stored: sorted, no duplicates, nil when empty (the Store's insert does the same).
+			var tags []string
+			if len(in.Tags) > 0 {
+				tags = slices.Compact(slices.Sorted(slices.Values(in.Tags)))
+			}
+			var md map[string]string
+			if len(in.Metadata) > 0 {
+				md = in.Metadata
+			}
 			return c.signer.Sign(ctx, HumanMessage{
 				Seq: seq, ChannelID: in.ChannelID, Channel: in.Channel, Sender: in.Sender, Session: in.SessionID,
 				Display: in.Display, TS: now, Type: in.Type, Subject: in.Subject, Content: in.Content,
-				ReplyTo: replyTo, Metadata: in.Metadata, Tags: in.Tags, Origin: *in.Origin,
+				ReplyTo: replyTo, Metadata: md, Tags: tags, Origin: *in.Origin,
 			})
 		}
 	}
