@@ -43,7 +43,8 @@ func (m *Manager) Sign(_ context.Context, hm core.HumanMessage) (string, int64, 
 	m.mu.Lock()
 	stopped := m.stopped
 	cur := m.cur
-	ok := m.usable(cur, now)
+	// usable allows the bearer leeway; a signature gets none (spec 1 ruling 13).
+	ok := m.usable(cur, now) && cur.verified.ValidAt(now, 0)
 	m.mu.Unlock()
 	if stopped != "" {
 		return "", 0, unavailable("the server cannot sign: the signing intermediate is stopped ("+stopped+")", false)

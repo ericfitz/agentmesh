@@ -262,3 +262,17 @@ func TestPayloadOf(t *testing.T) {
 		t.Fatalf("V %d kind %q", p.V, p.SenderKind)
 	}
 }
+
+// TestSignClockPastNotAfter: the signer does not sign while its own clock is
+// past the leaf's not-after, even inside the 60 s leeway usable allows, and
+// even when the message time is inside the period.
+func TestSignClockPastNotAfter(t *testing.T) {
+	e, m := rotEnv(t)
+	_, notAfter := m.Current()
+	e.clk.advance(notAfter.Sub(e.clk.now()) + 30*time.Second)
+	if now := time.UnixMilli(e.nowMs()); now.Sub(notAfter) != 30*time.Second {
+		t.Fatalf("clock %v is not 30 s past %v", now, notAfter)
+	}
+	_, _, err := m.Sign(context.Background(), humanMsg(notAfter.Add(-time.Second).UnixMilli()))
+	wantSignUnavailable(t, err, true)
+}
