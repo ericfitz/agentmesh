@@ -162,7 +162,7 @@ func newWakeFilter(environ []string, session string) *wakeFilter {
 	f := &wakeFilter{}
 	if dataDir, err := profile.DataDir(environ); err == nil {
 		f.parked = func() bool {
-			sf, err := sessionstate.Read(dataDir, session)
+			sf, err := sessionstate.ReadHeader(dataDir, session)
 			return err == nil && sf.Parked
 		}
 	}

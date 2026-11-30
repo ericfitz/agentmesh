@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -517,5 +518,96 @@ func TestHintlessRegisterAfterPrimaryClosedElsewhere(t *testing.T) {
 	f, err := sessionstate.Read(e.DataDir, str(again, "session"))
 	if err != nil || !f.Primary {
 		t.Fatalf("replacement not primary: %+v, %v", f, err)
+	}
+}
+
+func seedDelivery(t *testing.T, dir, sid string) sessionstate.Delivery {
+	t.Helper()
+	d := sessionstate.Delivery{
+		HumanSeen: []sessionstate.Seen{{Kind: "api", Seq: 5, TS: 9}, {Kind: "slack", Channel: 3, SlackTS: "1.2"}},
+		Known:     []int64{4, 5},
+		Pending:   &sessionstate.Batch{Token: "b1", Human: []sessionstate.Seen{{Kind: "api", Seq: 6, TS: 10}}},
+	}
+	_, err := sessionstate.UpdateDelivery(dir, sid, func(_ sessionstate.File, got *sessionstate.Delivery) error {
+		*got = d
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return d
+}
+
+func TestRegisterKeepsDelivery(t *testing.T) {
+	e := newTestEnv(t)
+	tbl := newFakeTable()
+	first := startServer(t, e, tbl, "claude-code")
+	reg := first.must(t, "register", nil)
+	sid := str(reg, "session")
+	want := seedDelivery(t, e.DataDir, sid)
+	check := func(step string) {
+		t.Helper()
+		f, err := sessionstate.Read(e.DataDir, sid)
+		if err != nil || !reflect.DeepEqual(f.Delivery, want) {
+			t.Fatalf("%s: delivery %+v, %v; want %+v", step, f.Delivery, err, want)
+		}
+	}
+	// The same server registers again (a /clear takeover keeps the session).
+	first.must(t, "register", nil)
+	check("register again")
+	// A restarted server resumes the session and rewrites the file.
+	tbl.kill(42)
+	second := startServer(t, e, tbl, "claude-code", func(o *mcpserver.Options) { o.Self = 43 })
+	got := second.must(t, "register", nil)
+	if got["resumed"] != true || str(got, "session") != sid {
+		t.Fatalf("resume: %v", got)
+	}
+	if f, _ := sessionstate.Read(e.DataDir, sid); f.MCPPID != 43 {
+		t.Fatalf("file not rewritten: %+v", f)
+	}
+	check("resume")
+}
+
+func TestResumeKeepsDelivery(t *testing.T) {
+	e := newTestEnv(t)
+	tbl := newFakeTable()
+	c := e.conn(t, "pat")
+	s, err := c.Bus.Open(context.Background(), bus.OpenSessionInput{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := startServer(t, e, tbl, "claude-code")
+	r.must(t, "register", map[string]any{"resume_token": s.ResumeToken})
+	want := seedDelivery(t, e.DataDir, s.ID)
+	// An explicit resume again rewrites the file with a new resume token.
+	r.must(t, "register", map[string]any{"resume_token": s.ResumeToken})
+	f, err := sessionstate.Read(e.DataDir, s.ID)
+	if err != nil || !reflect.DeepEqual(f.Delivery, want) {
+		t.Fatalf("delivery %+v, %v; want %+v", f.Delivery, err, want)
+	}
+}
+
+func TestLapsedSessionStartsEmpty(t *testing.T) {
+	e := newTestEnv(t)
+	tbl := newFakeTable()
+	clk := &clock{t: time.Now()}
+	cfg := pinned()
+	cfg.SessionRetentionHours = 1
+	tune := func(o *client.Options) { o.Local = localmode.Opener(localmode.Options{Config: cfg}); o.Now = clk.now }
+	r := startServer(t, e, tbl, "claude-code", func(o *mcpserver.Options) { tune(&o.Client) })
+	sid := str(r.must(t, "register", nil), "session")
+	old, _ := sessionstate.Read(e.DataDir, sid)
+	seedDelivery(t, e.DataDir, sid)
+	clk.advance(2 * time.Hour)
+	c := e.conn(t, "pat", tune)
+	maintenance.New(localmode.Core(c)).Tick(context.Background())
+	_ = r.failure(t, "receive", map[string]any{"session": sid}, bus.CodeSessionLapsed)
+	files, err := sessionstate.List(e.DataDir)
+	if err != nil || len(files) != 1 || files[0].Session == sid {
+		t.Fatalf("files: %+v, %v", files, err)
+	}
+	nf, err := sessionstate.Read(e.DataDir, files[0].Session)
+	if err != nil || !reflect.DeepEqual(nf.Delivery, sessionstate.Delivery{}) || nf.OpenedAt == old.OpenedAt {
+		t.Fatalf("new file: %+v, %v (old opened_at %d)", nf, err, old.OpenedAt)
 	}
 }

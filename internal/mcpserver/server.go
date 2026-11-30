@@ -972,7 +972,7 @@ func (s *server) register(ctx context.Context, req *mcp.CallToolRequest, in regi
 	case sess.Resumed && adopt != nil:
 		base, hadBase = *adopt, true
 	case sess.Resumed:
-		if f, rerr := sessionstate.Read(dataDir, sess.ID); rerr == nil {
+		if f, rerr := sessionstate.ReadHeader(dataDir, sess.ID); rerr == nil {
 			base, hadBase = f, true
 		}
 	case adopt != nil:

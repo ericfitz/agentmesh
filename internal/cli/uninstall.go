@@ -246,7 +246,7 @@ func liveSessionsWith(dataDir string, t procs.Table, readDir func(string) ([]os.
 		if e.IsDir() || !strings.HasSuffix(name, ".json") {
 			continue
 		}
-		f, err := sessionstate.Read(dataDir, strings.TrimSuffix(name, ".json"))
+		f, err := sessionstate.ReadHeader(dataDir, strings.TrimSuffix(name, ".json"))
 		if err != nil {
 			return nil, fmt.Errorf("refusing -purge: cannot tell whether %s is a live session (%v); delete it yourself if no harness uses it, then rerun", filepath.Join(sessionstate.Dir(dataDir), name), err)
 		}

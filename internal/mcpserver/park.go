@@ -80,7 +80,7 @@ func (s *server) unparkSessions(dataDir string, ids []string) {
 // state file is stale after `agentmesh park`, and a rewrite from it must not
 // erase the park.
 func keepParked(dataDir string, f *sessionstate.File) {
-	if d, err := sessionstate.Read(dataDir, f.Session); err == nil {
+	if d, err := sessionstate.ReadHeader(dataDir, f.Session); err == nil {
 		f.Parked = d.Parked
 	}
 }

@@ -5,6 +5,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"strings"
 	"testing"
@@ -40,7 +41,7 @@ func TestStateFileHoldsResumeToken(t *testing.T) {
 		t.Fatal(err)
 	}
 	got, err := Read(dir, "s1")
-	if err != nil || got != want {
+	if err != nil || !reflect.DeepEqual(got, want) {
 		t.Fatalf("Read = %+v, %v; want %+v", got, err, want)
 	}
 	if got.ResumeToken != "tok-s1" {
@@ -267,7 +268,7 @@ func TestWriteAtomicReplacesWhole(t *testing.T) {
 	if err := Write(dir, second); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := Read(dir, "s"); err != nil || got != second {
+	if got, err := Read(dir, "s"); err != nil || !reflect.DeepEqual(got, second) {
 		t.Fatalf("Read = %+v, %v", got, err)
 	}
 	if runtime.GOOS != "windows" { // the open handle still sees the old document
@@ -302,7 +303,7 @@ func TestWriteFailureLeavesPreviousFile(t *testing.T) {
 		t.Fatal("Write into a read-only directory succeeded")
 	}
 	_ = os.Chmod(Dir(dir), 0o700)
-	if got, err := Read(dir, "s"); err != nil || got != first {
+	if got, err := Read(dir, "s"); err != nil || !reflect.DeepEqual(got, first) {
 		t.Fatalf("previous file changed: %+v, %v", got, err)
 	}
 	ents := entries(dir)
@@ -345,7 +346,7 @@ func TestSetParkedKeepsEveryOtherField(t *testing.T) {
 			t.Fatal(err)
 		}
 		want.Parked = true
-		if got != want {
+		if !reflect.DeepEqual(got, want) {
 			t.Fatalf("parked: %+v, want %+v", got, want)
 		}
 	}
@@ -355,7 +356,7 @@ func TestSetParkedKeepsEveryOtherField(t *testing.T) {
 		}
 		got, _ := Read(dir, "s1")
 		want.Parked = false
-		if got != want {
+		if !reflect.DeepEqual(got, want) {
 			t.Fatalf("unparked: %+v, want %+v", got, want)
 		}
 	}

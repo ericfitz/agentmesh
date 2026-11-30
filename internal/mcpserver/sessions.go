@@ -103,7 +103,7 @@ func (s *server) fileFor(dataDir string, r client.Resolved, id string) (sessions
 	if ok {
 		return f, true
 	}
-	f, err := sessionstate.Read(dataDir, id)
+	f, err := sessionstate.ReadHeader(dataDir, id)
 	if err != nil || f.Profile != r.Profile.Name || f.Identity != r.Identity {
 		return sessionstate.File{}, false
 	}
@@ -183,7 +183,7 @@ func (s *server) forgetLocked(dataDir, id string) {
 	f, ok := s.files[id]
 	if !ok {
 		var err error
-		if f, err = sessionstate.Read(dataDir, id); err != nil {
+		if f, err = sessionstate.ReadHeader(dataDir, id); err != nil {
 			return
 		}
 	}

@@ -2,7 +2,9 @@
 // JSON file per session under <dataDir>/sessions, holding the harness
 // reference, the session id, the profile and the resume token, so a restarted
 // MCP server or a CLI invocation under the same harness finds its session
-// (Decision 41). The files are mode 0600 and replaced atomically.
+// (Decision 41), plus the delivery members of the signed-message rules (seen
+// set, known set, pending batch; UpdateDelivery is their one writer). The
+// files are mode 0600 and replaced atomically.
 //
 // It imports internal/atomicfile, internal/filelock, internal/procs, the
 // standard-library-only internal/strictjson and the standard library only.
@@ -43,6 +45,9 @@ type File struct {
 	// Parked: nothing wakes the session (decision 18); see SetParked.
 	Parked   bool  `json:"parked,omitempty"`
 	OpenedAt int64 `json:"opened_at"`
+	// Delivery is the client layer's seen set, known set and pending batch;
+	// only UpdateDelivery changes it (Write carries the on-disk copy over).
+	Delivery
 }
 
 const ext = ".json"
@@ -66,7 +71,9 @@ func path(dataDir, session string) string { return filepath.Join(Dir(dataDir), s
 
 // Write stores f atomically as Dir/<session>.json (mode 0600), creating Dir
 // (mode 0700) when needed. A second Write of the same session replaces the
-// file whole.
+// file whole except for the delivery members: f.Delivery is ignored and the
+// session's on-disk Delivery is carried over, under the lock (only
+// UpdateDelivery writes them; a session with no file starts with none).
 func Write(dataDir string, f File) error {
 	if err := checkSession(f.Session); err != nil {
 		return err
@@ -76,6 +83,7 @@ func Write(dataDir string, f File) error {
 		return err
 	}
 	defer unlock()
+	f.Delivery = onDiskDelivery(dataDir, f.Session)
 	return writeLocked(dataDir, f)
 }
 
@@ -190,7 +198,8 @@ func Remove(dataDir, session string) error {
 	return nil
 }
 
-// List returns every parsable state file ordered by OpenedAt, then Session. An
+// List returns every parsable state file (without its Delivery, as
+// ReadHeader) ordered by OpenedAt, then Session. An
 // unparsable file is skipped; the first such error is returned only when
 // nothing parsed. A missing directory is an empty list.
 func List(dataDir string) ([]File, error) {

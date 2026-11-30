@@ -77,7 +77,7 @@ func locateSession(dataDir, flagSession string, t procs.Table, self int) (locate
 	}
 	if flagSession != "" {
 		l.Session = flagSession
-		f, err := sessionstate.Read(dataDir, flagSession)
+		f, err := sessionstate.ReadHeader(dataDir, flagSession)
 		switch {
 		case err == nil:
 			return withFile(l, f), nil
