@@ -630,6 +630,7 @@ func TestSection24Sequence(t *testing.T) {
 		mcpName  string
 
 		humanSeq1 int64  // the human message of step 13
+		humanSeq2 int64  // the tampered one of step 14
 		stepBatch string // the batch step 13 and 14 hand on
 	)
 	steps := []struct {
@@ -915,14 +916,14 @@ func TestSection24Sequence(t *testing.T) {
 		}},
 		{"14-tampered-human-row-dropped", func(t *testing.T) {
 			secret := "human two, content that must not appear"
-			humanSeq2 := humanSend(t, fx.humanFx, "general", secret)
+			humanSeq2 = humanSend(t, fx.humanFx, "general", secret)
 			tamperSigned(t, fx.sqlite, humanSeq2)
 			var rc humanReceipt
 			mcp2.call(t, "receive", map[string]any{"session": mcpSess, "ack": stepBatch}, &rc)
 			if len(rc.Messages) != 0 || len(rc.Dropped) != 1 || rc.Dropped[0].Seq != humanSeq2 || rc.Dropped[0].Reason != "bad_signature" || rc.Batch == "" {
 				t.Fatalf("receive after a tampered row: %+v, want one dropped entry for seq %d with bad_signature and a batch", rc, humanSeq2)
 			}
-			if strings.Contains(rc.raw, secret) || strings.Contains(rc.raw, "signed") {
+			if strings.Contains(rc.raw, secret) || strings.Contains(rc.raw, `"signed":`) || strings.Contains(rc.raw, `"certificate":`) {
 				t.Fatalf("the dropped message leaked into the result: %s", rc.raw)
 			}
 			stepBatch = rc.Batch
@@ -930,7 +931,7 @@ func TestSection24Sequence(t *testing.T) {
 		{"15-rewound-human-message-silent", func(t *testing.T) {
 			var drained humanReceipt
 			mcp2.call(t, "receive", map[string]any{"session": mcpSess, "ack": stepBatch}, &drained)
-			if len(drained.Messages) != 0 || drained.AckIgnored {
+			if len(drained.Messages) != 0 || len(drained.Dropped) != 0 || drained.AckIgnored {
 				t.Fatalf("acknowledging the tampered batch: %+v", drained)
 			}
 			mcp2.call(t, "unsubscribe", map[string]any{"session": mcpSess, "channel": "general"}, new(json.RawMessage))
@@ -952,10 +953,19 @@ func TestSection24Sequence(t *testing.T) {
 			if agents != 2 {
 				t.Fatalf("the rewound receive shows %d of the agent messages e2e-2 and e2e-3: %s", agents, rc.raw)
 			}
+			// A drop is reported each time it is delivered and never enters the seen
+			// set (spec 4.11, 4.12): the tampered row comes back as one entry.
+			tampered := 0
 			for _, d := range rc.Dropped {
 				if d.Seq == humanSeq1 {
 					t.Fatalf("an entry for the delivered human message: %s", rc.raw)
 				}
+				if d.Seq == humanSeq2 && d.Reason == "bad_signature" {
+					tampered++
+				}
+			}
+			if tampered != 1 || len(rc.Dropped) != 1 {
+				t.Fatalf("the rewound receive's dropped list: %s, want exactly one bad_signature entry for seq %d", rc.raw, humanSeq2)
 			}
 			// Acknowledge everything the rewind brought back, so the identity's mark
 			// is where the later tests expect it (they open sessions at it).
