@@ -158,7 +158,15 @@ func (s *server) resumeLapsed(ctx context.Context, c *client.Conn, id string) (n
 }
 
 // putLocked writes f and records it in the registry; s.smu is held.
+//
+// A record whose file is gone or does not decode strictly (Write would carry no
+// delivery members over) takes a new open time: a record with the old open time
+// and no seen set could not tell a replay from a first delivery (section 4.13,
+// Decision 40). It is Read, not ReadHeader: ReadHeader skips the members.
 func (s *server) putLocked(dataDir string, f sessionstate.File) error {
+	if _, err := sessionstate.Read(dataDir, f.Session); err != nil {
+		f.OpenedAt = s.nowMs()
+	}
 	if err := sessionstate.Write(dataDir, f); err != nil {
 		return fmt.Errorf("writing the session state file: %w", err)
 	}

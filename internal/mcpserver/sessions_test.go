@@ -2,6 +2,7 @@ package mcpserver_test
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -609,5 +610,70 @@ func TestLapsedSessionStartsEmpty(t *testing.T) {
 	nf, err := sessionstate.Read(e.DataDir, files[0].Session)
 	if err != nil || !reflect.DeepEqual(nf.Delivery, sessionstate.Delivery{}) || nf.OpenedAt == old.OpenedAt {
 		t.Fatalf("new file: %+v, %v (old opened_at %d)", nf, err, old.OpenedAt)
+	}
+}
+
+// TestRegisterAfterStateFileLossTakesNewOpenTime: a register that finds its
+// state file gone or unreadable starts a new record (section 4.13), so the
+// open time is new too: a record with the old open time and no seen set
+// would let a replayed human message through (Decision 40).
+func TestRegisterAfterStateFileLossTakesNewOpenTime(t *testing.T) {
+	cases := []struct {
+		name   string
+		damage func(t *testing.T, path string)
+	}{
+		{"deleted", func(t *testing.T, path string) {
+			if err := os.Remove(path); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"not-json", func(t *testing.T, path string) {
+			if err := os.WriteFile(path, []byte("not json"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"malformed-human-seen", func(t *testing.T, path string) {
+			raw, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var m map[string]any
+			if err := json.Unmarshal(raw, &m); err != nil {
+				t.Fatal(err)
+			}
+			m["human_seen"] = "x"
+			raw, _ = json.Marshal(m)
+			if err := os.WriteFile(path, raw, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newTestEnv(t)
+			tbl := newFakeTable()
+			clk := &clock{t: time.Now()}
+			tune := func(o *client.Options) { o.Now = clk.now }
+			r := startServer(t, e, tbl, "claude-code", func(o *mcpserver.Options) { tune(&o.Client) })
+			sid := str(r.must(t, "register", nil), "session")
+			seedDelivery(t, e.DataDir, sid)
+			before, err := sessionstate.Read(e.DataDir, sid)
+			if err != nil {
+				t.Fatal(err)
+			}
+			tc.damage(t, filepath.Join(e.DataDir, "sessions", sid+".json"))
+			clk.advance(time.Minute)
+			out := r.must(t, "register", nil)
+			if str(out, "session") != sid {
+				t.Fatalf("session %s, want %s", str(out, "session"), sid)
+			}
+			after, err := sessionstate.Read(e.DataDir, sid)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if after.OpenedAt <= before.OpenedAt {
+				t.Fatalf("opened_at %d, want later than %d", after.OpenedAt, before.OpenedAt)
+			}
+		})
 	}
 }
