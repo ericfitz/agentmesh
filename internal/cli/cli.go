@@ -115,6 +115,17 @@ func isOSLogin(identity string) bool {
 	return login != "" && identity == login
 }
 
+// emitDone is emit for a command whose action is already complete and
+// idempotent (login, register): on a failed write the message says so, and that
+// running the command again prints the line.
+func emitDone(stdout, stderr io.Writer, text, done string) int {
+	if _, err := io.WriteString(stdout, text); err != nil {
+		_, _ = fmt.Fprintf(stderr, "agentmesh: writing the result to standard output failed: %v; %s completed, only the confirmation line was lost; running the same command again prints it\n", err, done)
+		return 1
+	}
+	return 0
+}
+
 // emit writes a command's result to standard output: a failed write is exit 1
 // with the cause on standard error (issue #44).
 func emit(stdout, stderr io.Writer, text string) int {

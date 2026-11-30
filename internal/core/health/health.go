@@ -163,7 +163,7 @@ const minIntermediateDays = 30
 // signingDegraded applies the rules of section 4.14 to the signing section at
 // nowMs: the intermediate expires within 30 days, the last renewal failed, there
 // is no leaf or it has expired, or signing has stopped (the intermediate expired
-// or its key revoked, or the root expired).
+// or its key revoked, or the root expired or not yet valid).
 func signingDegraded(sg bus.HealthSigning, nowMs int64) bool {
 	return (sg.Intermediate != nil && sg.Intermediate.DaysLeft < minIntermediateDays) ||
 		sg.LastFailureAt != 0 ||

@@ -105,7 +105,7 @@ func TestRegisterCreatesServerProfile(t *testing.T) {
 	// A confirmation that cannot be written is exit 1 (issue #54); the rerun is the recovery.
 	{
 		var errb testkit.LockedBuffer
-		if c := RunRegister(ctx, []string{"-profile", "lab", "-identity", "pat"}, e.Environ, nil, failWriter{}, &errb); c != 1 || !strings.Contains(errb.String(), "broken pipe") {
+		if c := RunRegister(ctx, []string{"-profile", "lab", "-identity", "pat"}, e.Environ, nil, failWriter{}, &errb); c != 1 || !strings.Contains(errb.String(), "broken pipe") || !strings.Contains(errb.String(), "registration completed") {
 			t.Fatalf("broken stdout: code %d, stderr %q", c, errb.String())
 		}
 	}

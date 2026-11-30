@@ -99,6 +99,16 @@ func emit(stdout, stderr io.Writer, text string) int {
 	return 0
 }
 
+// emitDone is emit for register, whose action is already complete and
+// idempotent: the message says only the confirmation line was lost.
+func emitDone(stdout, stderr io.Writer, text string) int {
+	if _, err := io.WriteString(stdout, text); err != nil {
+		_, _ = fmt.Fprintf(stderr, "%s: writing the result to standard output failed: %v; the registration completed, only the confirmation line was lost; running the same command again prints it\n", Binary, err)
+		return 1
+	}
+	return 0
+}
+
 // newFlagSet is the flag set of command name. Its usage, printed for -h and for
 // a flag error, is the flags and then the help topic to read.
 func newFlagSet(name string, stderr io.Writer) *flag.FlagSet {

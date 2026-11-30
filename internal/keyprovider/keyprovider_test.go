@@ -110,6 +110,9 @@ func TestKeyNameDropsCredentialsAndQuery(t *testing.T) {
 		{"hashivault://user:pa#ss@vault.example/key", "vault.example/key"},
 		{"hashivault://user:pa?s#s@vault.example/key?x=1", "vault.example/key"},
 		{"hashivault://user:pa/ss@vault.example/key?x=a@b", "b"},
+		{"hashivault://u:12/w@h.example/p", "h.example/p"},
+		{"hashivault://tok/en@h.example/p", "h.example/p"},
+		{"//user:12/w@h/p", ""},
 		{"not-a-uri", ""},
 		{"", ""},
 	} {

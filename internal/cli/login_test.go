@@ -63,7 +63,7 @@ func TestLoginExchangesAndCaches(t *testing.T) {
 	}
 	{
 		var eb testkit.LockedBuffer
-		if c := RunLogin(ctx, []string{"-profile", "lab"}, e.Environ, nil, failWriter{}, &eb); c != 1 || !strings.Contains(eb.String(), "broken pipe") {
+		if c := RunLogin(ctx, []string{"-profile", "lab"}, e.Environ, nil, failWriter{}, &eb); c != 1 || !strings.Contains(eb.String(), "broken pipe") || !strings.Contains(eb.String(), "login completed") {
 			t.Fatalf("broken stdout: code %d, stderr %q", c, eb.String())
 		}
 	}

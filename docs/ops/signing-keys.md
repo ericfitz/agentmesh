@@ -57,7 +57,7 @@ Every start makes a fresh leaf; the line names its thumbprint and expiry. The pr
 | State at start | Result |
 |---|---|
 | `root_certificate_file` unset, unreadable or not one CA certificate | exit 2: `root_certificate_file is required` |
-| The pinned root has expired | exit 2 |
+| The pinned root has expired or is not yet valid | exit 2 |
 | `installation_name` unset or not a valid name | exit 2: `installation_name is required` |
 | Neither or both of `intermediate_key_file` and `intermediate_key_uri` | exit 2: `one of intermediate_key_file and intermediate_key_uri is required`, `at most one of intermediate_key_file and intermediate_key_uri may be set` |
 | Key file missing, not owner-only or not an ECDSA P-256 key | exit 2: `intermediate.key has mode 0644, which other accounts can read or write, and holds a private key; chmod 600 intermediate.key` |
@@ -232,7 +232,7 @@ Build: `go build -tags azurekms .` (the default binary and the release archives 
 - A bearer expires at the earlier of its lifetime and its leaf's "not after". The server refuses to start (exit 2) when `token_lifetime_seconds` or an issuer's human token lifetime (900 seconds when unset) is more than W/2, so a bearer minted by a healthy process always gets its full lifetime.
 - When the leaf has expired and no renewal has succeeded, the token endpoint answers a retryable 503 `temporarily_unavailable`. Other requests are served as long as their bearer verifies, and on a single server none does (rule 7 above): the bearers it signed expired no later than the leaf.
 - A process never signs outside its leaf's validity period as its own clock sees it; when the clock is outside it, the process treats the leaf as expired and issues a new one. A leaf's "not before" is set 60 seconds back, so a small clock difference does not make it look not yet valid. A verifier refuses a leaf valid for longer than 720 hours plus 60 seconds, the top of `leaf_validity_hours` plus that setback.
-- When the process finds that its intermediate or the root has expired, or that its intermediate key is revoked, it stops issuing and signing, logs it at every reload (`signingkeys: this process no longer issues or signs leaf certificates`, with the reason) and reports it in the health document. A start in that state exits 2.
+- When the process finds that its intermediate has expired, the root has expired or is not yet valid, or that its intermediate key is revoked, it stops issuing and signing, logs it at every reload (`signingkeys: this process no longer issues or signs leaf certificates`, with the reason) and reports it in the health document. A start in that state exits 2.
 - A process that finds its own leaf on the leaf CRL issues a new one at once.
 
 ## Renewing the intermediate certificate, and changing its key
@@ -328,7 +328,7 @@ A client picks the new root CRL up with its next receive, discover or watch wake
 
 The pin is the certificate (Decision 34). A root renewal is a new root to every client, a renewal that keeps the key included, and each client needs `-accept-new-root` on `register` or `login` (on `agentmesh-mcponly`, `register` or `check`). The flag prints the old and the new root and installation name and replaces the pin, the stored chain, the stored CRLs and the kept revocations; it also rebinds the pin to a changed server URL. What happens to history depends on the new certificate: a new root with another key means history signed under the old root no longer verifies for a client that has pinned the new one; a root renewed with the same key and subject name keeps history where its signed time is inside the new certificate's validity period, so a renewed certificate that starts no later than the old one keeps all history, and one that starts later loses the history before its start.
 
-When the root expires, bearers stop, because a bearer's chain is checked at the current time, and each server process stops issuing and signing as it does for an expired intermediate (health `degraded`, the token endpoint answers 503). Signed messages from before the expiry keep verifying, because a message's chain is checked at its signed time. The way out is a new root and `-accept-new-root` on every client, so a root should live long: the root tool's default is ten years, and an outside CA's root may live much less. A start with an expired root exits 2.
+When the root expires, bearers stop, because a bearer's chain is checked at the current time, and each server process stops issuing and signing as it does for an expired intermediate (health `degraded`, the token endpoint answers 503). Signed messages from before the expiry keep verifying, because a message's chain is checked at its signed time. The way out is a new root and `-accept-new-root` on every client, so a root should live long: the root tool's default is ten years, and an outside CA's root may live much less. A start with an expired root, or one before its not-before time, exits 2 (a root that is not yet valid stops signing the same way, with `stopped` `root_not_yet_valid`).
 
 ## When the key service is down
 

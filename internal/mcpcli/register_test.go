@@ -111,7 +111,7 @@ func TestRegisterCredentialAndRerun(t *testing.T) {
 	// idempotent, so the rerun above is the recovery (issue #54).
 	{
 		var e bytes.Buffer
-		if c := Main(context.Background(), args, environ, strings.NewReader(""), failWriter{}, &e); c != 1 || !strings.Contains(e.String(), "broken pipe") {
+		if c := Main(context.Background(), args, environ, strings.NewReader(""), failWriter{}, &e); c != 1 || !strings.Contains(e.String(), "broken pipe") || !strings.Contains(e.String(), "registration completed") {
 			t.Errorf("broken stdout: code %d, stderr %q", c, e.String())
 		}
 	}
