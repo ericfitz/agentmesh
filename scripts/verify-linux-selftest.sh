@@ -240,6 +240,7 @@ dial tcp: lookup proxy.golang.org: no such host'
 case_sigterm() {
   # SIGTERM to the script alone must not wait for the test container (issue #50 minor 2).
   setup_case sigterm
+  rm -f "$CALLS.removed"
   env AGENTMESH_DEV_STATE="$STATE" AGENTMESH_DOCKER="$FAKE" VL_CALLS="$CALLS" VL_TEST_SLEEP=30 \
     AGENTMESH_VERIFY_LINUX_PG_TRIES=3 AGENTMESH_VERIFY_LINUX_POLL_SECONDS=0 \
     bash "$SCRIPT" HEAD >"$OUT" 2>"$ERR" &
@@ -264,6 +265,23 @@ case_sigterm() {
   [ ! -e "$STATE/verify-linux-$SHA.lock" ] || fail "lock remains"
   finish_case
 }
+case_bad_mutex_tries() {
+  setup_case bad-mutex-tries
+  run_script AGENTMESH_DEV_MUTEX_TRIES=abc
+  expect_rc 2
+  expect_msg "AGENTMESH_DEV_MUTEX_TRIES"
+  expect_no_call '^network create'
+  finish_case
+}
+case_zero_pid_lock() {
+  setup_case zero-pid-lock
+  echo "0 $(date +%s)" >"$STATE/verify-linux-$SHA.lock"
+  run_script
+  expect_rc 2
+  expect_msg "is not a lock this script wrote"
+  expect_no_call '^network create'
+  finish_case
+}
 case_dash_commit() {
   setup_case dash-commit
   RC=0
@@ -275,7 +293,7 @@ case_dash_commit() {
   finish_case
 }
 
-for c in docker_down pg_never_ready test_fails container_cannot_run timeout live_lock stale_lock bad_lock happy second_run_reruns bad_commit reused_pid_lock other_user_lock mutex_timeout non_test_failure sigterm dash_commit; do
+for c in docker_down pg_never_ready test_fails container_cannot_run timeout live_lock stale_lock bad_lock happy second_run_reruns bad_commit reused_pid_lock other_user_lock mutex_timeout non_test_failure sigterm dash_commit bad_mutex_tries zero_pid_lock; do
   "case_$c"
 done
 

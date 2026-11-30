@@ -10,6 +10,7 @@ set -euo pipefail
 printf '%s\n' "$*" >>"${VL_CALLS:?}"
 case "${1:-}" in
   info) [ "${VL_INFO_FAIL:-0}" != 1 ] || { echo "Cannot connect to the Docker daemon" >&2; exit 1; } ;;
+  rm) : >"$VL_CALLS.removed" ;;
   exec) [ "${VL_PG_NEVER_READY:-0}" != 1 ] || exit 2 ;;
   run)
     case " $* " in
@@ -18,7 +19,9 @@ case "${1:-}" in
         if [ -n "${VL_TEST_SLEEP:-}" ]; then
           sleep "$VL_TEST_SLEEP" &
           sp=$!
-          trap 'kill "$sp" 2>/dev/null; exit 143' TERM
+          # like the real client: on TERM do not exit until the container is removed (`rm`)
+          # shellcheck disable=SC2154  # n is set inside the trap string
+          trap 'n=0; while [ ! -e "$VL_CALLS.removed" ] && [ "$n" -lt 200 ]; do n=$((n + 1)); sleep 0.1; done; kill "$sp" 2>/dev/null; exit 143' TERM
           wait "$sp"
         fi
         printf '%s\n' "${VL_TEST_LOG:-ok}"

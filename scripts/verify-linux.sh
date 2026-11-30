@@ -64,13 +64,17 @@ cleanup() {
   local rc=$?
   trap '' INT TERM
   trap - EXIT
+  # Remove the containers first: a docker client forwards TERM and waits for the container, so
+  # waiting for CHILD before the removal could block until the run's alarm.
+  if [ "$NET_MADE" = 1 ]; then
+    "$DOCKER" rm -f "$TESTC" "$PG" >/dev/null 2>&1 || true
+  fi
   if [ -n "$CHILD" ]; then
     kill "$CHILD" 2>/dev/null || true
     wait "$CHILD" 2>/dev/null || true
     CHILD=""
   fi
   if [ "$NET_MADE" = 1 ]; then
-    "$DOCKER" rm -f "$TESTC" "$PG" >/dev/null 2>&1 || true
     "$DOCKER" network rm "$NET" >/dev/null 2>&1 || true
   fi
   if [ "$LOCKED" = 1 ]; then devstate_lock_release "$LOCKFILE"; fi

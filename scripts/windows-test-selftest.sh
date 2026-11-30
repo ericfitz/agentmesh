@@ -258,6 +258,43 @@ case_mutex_timeout() {
   finish_case
 }
 
+case_bad_mutex_tries() {
+  setup_case bad-mutex-tries live-lock
+  run_script AGENTMESH_DEV_MUTEX_TRIES=abc
+  expect_rc 2
+  expect_msg "AGENTMESH_DEV_MUTEX_TRIES"
+  expect_not_called revertToSnapshot
+  finish_case
+}
+
+case_zero_pid_lock() {
+  setup_case zero-pid-lock live-lock
+  echo "0 $(date +%s)" >"$STATE/windows-test.lock"
+  run_script
+  expect_rc 2
+  expect_msg "is not a lock this script wrote"
+  expect_not_called revertToSnapshot
+  finish_case
+}
+
+# The leftover VM cannot be stopped: exit 3, the trap retries the stop, and the stale lock stays so
+# the next run tries again instead of refusing a running VM no run owns.
+case_stale_stop_fails() {
+  setup_case stale-stop-fails stale-lock
+  mkdir -p "$CDIR/fx"
+  cp -R "$DATA/stale-lock/." "$CDIR/fx/"
+  echo 1 >"$CDIR/fx/exit.stop"
+  echo "$(dead_pid) 1700000000" >"$STATE/windows-test.lock"
+  run_script WT_CASE_DIR="$CDIR/fx"
+  expect_rc 3
+  [ "$(grep -c '^stop ' "$CALLS")" -ge 2 ] || fail "the trap did not retry the stop: $(vmrun_seq)"
+  expect_not_called revertToSnapshot
+  expect_no_pass
+  [ -f "$STATE/windows-test.lock" ] || fail "the stale lock was dropped although the VM is still running"
+  [ ! -e "$STATE/windows-test.lock.d" ] || fail "mutex remains"
+  finish_case
+}
+
 case_dash_commit() {
   setup_case dash-commit live-lock
   RC=0
@@ -424,7 +461,7 @@ case_revert_fails() {
   finish_case
 }
 
-for c in happy test_fails stale_pass_cleared tools_timeout already_running already_running_other_spelling stale_lock live_lock bad_lock reused_pid_lock other_user_lock mutex_timeout dash_commit \
+for c in happy test_fails stale_pass_cleared tools_timeout already_running already_running_other_spelling stale_lock live_lock bad_lock reused_pid_lock other_user_lock mutex_timeout dash_commit bad_mutex_tries zero_pid_lock stale_stop_fails \
   no_keychain source_vm copy_back_fails sigint run_timeout stale_baseline bad_vm_password \
   bad_guest_password revert_retry revert_fails; do
   "case_$c"

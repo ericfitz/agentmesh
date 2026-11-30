@@ -107,11 +107,10 @@ devstate_lock_holder_live() {
 # timeout return 2 with the message in DEVSTATE_ERR. The caller removes it (rmdir).
 devstate_mutex_take() {
   local tries=${AGENTMESH_DEV_MUTEX_TRIES:-50} n=0
-  case "$tries" in '' | *[!0-9]*)
-    DEVSTATE_ERR="AGENTMESH_DEV_MUTEX_TRIES must be a whole number, got '$tries'"
+  if [[ ! $tries =~ ^[0-9]{1,4}$ ]]; then
+    DEVSTATE_ERR="AGENTMESH_DEV_MUTEX_TRIES must be a whole number of at most 4 digits, got '$tries'"
     return 2
-    ;;
-  esac
+  fi
   until mkdir "$1" 2>/dev/null; do
     n=$((n + 1))
     if [ "$n" -gt "$tries" ]; then
@@ -132,7 +131,7 @@ devstate_lock_inspect() {
   [ -e "$1" ] || return 0
   local lock_pid="" lock_start="" extra=""
   read -r lock_pid lock_start extra <"$1" || true
-  if [[ ! ${lock_pid:-} =~ ^[0-9]+$ ]] || [[ ! ${lock_start:-} =~ ^[0-9]+$ ]] || [ -n "${extra:-}" ]; then
+  if [[ ! ${lock_pid:-} =~ ^[1-9][0-9]*$ ]] || [[ ! ${lock_start:-} =~ ^[0-9]+$ ]] || [ -n "${extra:-}" ]; then
     DEVSTATE_ERR="$1 is not a lock this script wrote (want 'pid start_epoch'); remove it if no run is active"
     return 2
   fi

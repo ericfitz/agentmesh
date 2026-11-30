@@ -57,7 +57,8 @@
 # Other modes: as stated above.
 # Seams: AGENTMESH_PREPUSH_RUNNERS (a directory holding an executable <check> per check, replacing
 # the runners; the bound still applies), AGENTMESH_PREPUSH_GATES_TIMEOUT (whole seconds),
-# AGENTMESH_DEV_STATE (state directory).
+# AGENTMESH_DEV_STATE (state directory), AGENTMESH_PREPUSH_CLEARING_HOLD (test only: a path; the run
+# touches <path>.held inside the stale-lock guard and waits, at most 30 s, for <path>.go).
 #
 # State (Definition of Done D): a second --run of a passed tip prints "already passed" for every
 # check and runs nothing; to force a rerun run the runner itself (make windows-test COMMIT=<sha>,

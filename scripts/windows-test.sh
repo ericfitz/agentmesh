@@ -49,7 +49,7 @@ CALL_TIMEOUT=${AGENTMESH_WINDOWS_TEST_CALL_TIMEOUT:-120}
 POLL_SECONDS=${AGENTMESH_WINDOWS_TEST_POLL_SECONDS:-5}
 EXPECTED_STEPS="vet-arm64 vet-tags-arm64 go-test-arm64 vet-amd64 vet-tags-amd64 go-test-amd64 ps1-parse-5 ps1-parse-7 install-selftest-5 install-5 install-7"
 
-VMPW="" GUESTPW="" STARTED=0 LOCKED=0 CHILD="" LOGDIR="" LOCKFILE="" MUTEX="" START_EPOCH=$(date +%s)
+VMPW="" GUESTPW="" STARTED=0 STALE_STOP=0 LOCKED=0 CHILD="" LOGDIR="" LOCKFILE="" MUTEX="" START_EPOCH=$(date +%s)
 MUTEX_PATH=""
 # WORK holds only vmrun output (never a secret); cleanup removes it.
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/windows-test.XXXXXX")
@@ -84,7 +84,8 @@ cleanup() {
     CHILD=""
   fi
   if [ "$STARTED" = 1 ]; then
-    vm_stop_hard || say "could not power off $VMX; the next run stops it"
+    # for the leftover-VM stop the lock stays: the next run then sees a stale lock and stops the VM
+    vm_stop_hard || { say "could not power off $VMX; the next run stops it"; [ "$STALE_STOP" != 1 ] || LOCKED=0; }
   fi
   if [ "$LOCKED" = 1 ]; then devstate_lock_release "$LOCKFILE"; fi
   [ -z "$MUTEX" ] || rmdir "$MUTEX" 2>/dev/null || true
@@ -222,6 +223,7 @@ rm -f "$STATE/passes/$CHECK/$SHA"
 # so the stop is in vmrun.log (issue #49 minor 5); a failure exits 3 and the trap drops the lock.
 if [ "$STALE" = 1 ] && [ "$RUNNING" = 1 ]; then
   say "powering off the VM the dead run left running"
+  STARTED=1 STALE_STOP=1 # a failed stop is retried by the trap, which keeps the lock when it fails too
   vm_step "stop of the leftover VM" "$CALL_TIMEOUT" host stop "$VMX" hard
 fi
 
