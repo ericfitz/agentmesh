@@ -457,3 +457,37 @@ func TestUnsubscribeSubscribeRewindsSessions(t *testing.T) {
 		}
 	})
 }
+
+// Issue #68: a repeat unsubscribe is a no-op and an unsubscribe leaves the
+// session's tags cursor alone.
+func TestUnsubscribeRepeatAndTagsCursor(t *testing.T) {
+	dbtest.ForEachEngine(t, func(t *testing.T, e dbtest.Engine) {
+		h := newHarness(t, e, harnessOptions{})
+		ch := h.channel("dev", ab2store.KindOrdinary, "pat", nil)
+		b, s := recvOpen(h, "pat", "dev")
+		h.ensureIdentity("kim")
+		h.append(ch, "kim", "", "one")
+		r := recv(t, b, ab2bus.ReceiveInput{Session: s.ID})
+		wantSeqs(t, r, 1)
+		recv(t, b, ab2bus.ReceiveInput{Session: s.ID, Ack: r.Batch})
+		before := sessionRow(h, s.ID)
+		un := func() {
+			if err := b.Unsubscribe(context.Background(), ab2bus.UnsubscribeInput{Channel: "dev"}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		un()
+		un()
+		after := sessionRow(h, s.ID)
+		if after.TagsCursorSeq != before.TagsCursorSeq || after.TagsPendingEndSeq != before.TagsPendingEndSeq {
+			t.Fatalf("tags cursor %+v -> %+v", before, after)
+		}
+		if c := cursorOf(h, s.ID, ch.ID); c.SessionID != "" {
+			t.Fatalf("cursor survived: %+v", c)
+		}
+		if err := b.Subscribe(context.Background(), ab2bus.SubscribeInput{Channel: "dev", From: "oldest"}); err != nil {
+			t.Fatal(err)
+		}
+		wantSeqs(t, recv(t, b, ab2bus.ReceiveInput{Session: s.ID}), 1)
+	})
+}
