@@ -124,3 +124,83 @@ func checkLeafJWKExample(t *testing.T, raw []byte) {
 		t.Errorf("JWKS.keys[0]: x is not an Ed25519 key")
 	}
 }
+
+// TestSpecJWKExamplePublishedKey: the JWK schema is the published key (issue
+// #65), so its example is a leaf certificate's key, not the register key: the
+// same checks as the JWKS example's key, and the member examples agree with it.
+func TestSpecJWKExamplePublishedKey(t *testing.T) {
+	jwk := Spec().Components.Schemas["JWK"].Value
+	ex, ok := jwk.Example.(map[string]any)
+	if !ok {
+		t.Fatalf("JWK example is %T", jwk.Example)
+	}
+	raw, err := json.Marshal(ex)
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkLeafJWKExample(t, raw)
+	reg := Spec().Components.Schemas["RegisterJWK"].Value.Example.(map[string]any)
+	if ex["kid"] == reg["kid"] || ex["x"] == reg["x"] {
+		t.Errorf("JWK example is the register key (kid %v, x %v)", ex["kid"], ex["x"])
+	}
+	for _, name := range []string{"x", "kid", "x5t#S256"} {
+		if got := jwk.Properties[name].Value.Example; got != ex[name] {
+			t.Errorf("JWK.%s example %v differs from the key example's %v", name, got, ex[name])
+		}
+	}
+	if got, _ := json.Marshal(jwk.Properties["x5c"].Value.Example); string(got) != mustJSON(t, ex["x5c"]) {
+		t.Errorf("JWK.x5c example %s differs from the key example's", got)
+	}
+}
+
+func mustJSON(t *testing.T, v any) string {
+	t.Helper()
+	b, err := json.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
+// TestRegisterJWKYIsBase64URL: RegisterJWK.y is ignored for OKP but must still
+// be valid base64url (go-jose decodes it), and its example is its own value, a
+// valid P-256 y coordinate, not a copy of x. RegisterJWK declares neither x5c
+// nor x5t#S256 (the handler refuses them).
+func TestRegisterJWKYIsBase64URL(t *testing.T) {
+	reg := Spec().Components.Schemas["RegisterJWK"].Value
+	for _, name := range []string{"x5c", "x5t#S256"} {
+		if reg.Properties[name] != nil {
+			t.Errorf("RegisterJWK declares %s", name)
+		}
+	}
+	ex := reg.Example.(map[string]any)
+	yEx, _ := reg.Properties["y"].Value.Example.(string)
+	xEx, _ := reg.Properties["x"].Value.Example.(string)
+	if yEx == "" || yEx == xEx {
+		t.Errorf("RegisterJWK.y example %q must be its own value (x is %q)", yEx, xEx)
+	}
+	if b, err := base64.RawURLEncoding.DecodeString(yEx); err != nil || len(b) != 32 {
+		t.Errorf("RegisterJWK.y example %q is not 32 bytes of base64url (%v)", yEx, err)
+	}
+	withY := func(y string) error {
+		m := map[string]any{}
+		for k, v := range ex {
+			m[k] = v
+		}
+		m["y"] = y
+		raw, err := json.Marshal(m)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var jwk jose.JSONWebKey
+		return jwk.UnmarshalJSON(raw)
+	}
+	if err := withY(yEx); err != nil {
+		t.Errorf("OKP key with a valid y: %v", err)
+	}
+	for _, bad := range []string{"not base64url!", "a+b/c=", "!"} {
+		if err := withY(bad); err == nil {
+			t.Errorf("OKP key with y %q: accepted, want a base64url refusal", bad)
+		}
+	}
+}

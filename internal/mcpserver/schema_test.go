@@ -93,3 +93,54 @@ func TestTaskStatusSchemasValidate(t *testing.T) {
 	check("task_list", lst, map[string]any{"channel": "c", "status": ""}, false)
 	check("task_list", lst, map[string]any{"channel": "c"}, true)
 }
+
+// TestWireEnumInputsValidate: the MCP inputs that mirror a wire enum carry it
+// as a schema enum (issue #65, as the task status does): the registered,
+// resolved schemas accept each legal value and refuse any other, the empty
+// string included (omission is the default form).
+func TestWireEnumInputsValidate(t *testing.T) {
+	check := func(name string, sc *jsonschema.Schema, inst map[string]any, ok bool) {
+		t.Helper()
+		rs, err := sc.Resolve(nil)
+		if err != nil {
+			t.Fatalf("%s: resolve: %v", name, err)
+		}
+		if err := rs.Validate(inst); (err == nil) != ok {
+			t.Errorf("%s: %v: err = %v, want ok=%v", name, inst, err, ok)
+		}
+	}
+	entry := func(p any) []any { return []any{map[string]any{"identity": "a", "permissions": []any{p}}} }
+	cases := []struct {
+		tool  string
+		build func(v any) map[string]any
+		good  []string
+	}{
+		{"create_channel", func(v any) map[string]any { return map[string]any{"name": "c", "kind": v} },
+			[]string{"ordinary", "memory", "tasks"}},
+		{"create_channel", func(v any) map[string]any { return map[string]any{"name": "c", "acl": entry(v)} },
+			[]string{"read", "write", "admin"}},
+		{"set_acl", func(v any) map[string]any { return map[string]any{"channel": "c", "entries": entry(v)} },
+			[]string{"read", "write", "admin"}},
+		{"subscribe", func(v any) map[string]any { return map[string]any{"channel": "c", "from": v} },
+			[]string{"now", "oldest"}},
+		{"search", func(v any) map[string]any { return map[string]any{"query": "q", "mode": v} },
+			[]string{"text", "semantic", "both"}},
+		{"set_status", func(v any) map[string]any { return map[string]any{"tag": v, "text": "t"} },
+			func() []string {
+				var o []string
+				for _, g := range bus.SettableStatusTags() {
+					o = append(o, string(g))
+				}
+				return o
+			}()},
+	}
+	for _, c := range cases {
+		sc := registeredSchema(t, c.tool)
+		for _, g := range c.good {
+			check(c.tool, sc, c.build(g), true)
+		}
+		for _, bad := range []string{"bogus", "", "offline"} {
+			check(c.tool, sc, c.build(bad), false)
+		}
+	}
+}

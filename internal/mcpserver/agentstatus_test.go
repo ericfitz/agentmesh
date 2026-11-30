@@ -38,8 +38,9 @@ func TestSetStatusUnknownTagFromServer(t *testing.T) {
 	r := startServer(t, e, newFakeTable(), "claude-code")
 	r.must(t, "register", nil)
 	be := r.failure(t, "set_status", map[string]any{"tag": "bogus", "text": "x"}, bus.CodeValidation)
-	// The spec's enum on the tag refuses it first (issue #30).
-	if !strings.Contains(be.Message, "/tag: value must be one of") {
+	// The tool's input schema enum on the tag refuses it first (issue #65);
+	// the wire spec's enum is the second line (issue #30).
+	if !strings.Contains(be.Message, "/properties/tag: enum: bogus does not equal any of") {
 		t.Fatalf("message = %q", be.Message)
 	}
 }

@@ -5361,10 +5361,14 @@ components:
       example:
         kty: OKP
         crv: Ed25519
-        x: sOdMZWLCddpuUshtE1kZytlM8SPVCfOKjiUO9WHLkVU
-        kid: wd0J3XjfHKG0wuu4k-HnRvW-UuFjVk6WkEjZfccrhtw
+        x: EjV_CeU5I70K3W_WWKhXUG0S0SB9Wfket5hB1CtmBgk
+        kid: zwSrBikCim_ftMfqmb9hdJyUhQVlZvWAizrqYnCW9eA
         alg: EdDSA
         use: sig
+        x5t#S256: zwSrBikCim_ftMfqmb9hdJyUhQVlZvWAizrqYnCW9eA
+        x5c:
+          - MIIBfDCCASKgAwIBAgIR...
+          - MIIBrTCCAVKgAwIBAgIR...
       type: object
       x-go-type: map[string]interface{}
       required: [kty, crv, x]
@@ -5383,7 +5387,7 @@ components:
           description: "The curve (RFC 7518 section 6.2.1.1, RFC 8037): Ed25519 for kty OKP, P-256 for kty EC. Required with both key types. At most 64 bytes."
         x:
           type: string
-          example: sOdMZWLCddpuUshtE1kZytlM8SPVCfOKjiUO9WHLkVU
+          example: EjV_CeU5I70K3W_WWKhXUG0S0SB9Wfket5hB1CtmBgk
           maxLength: 64
           description: "The public key (RFC 7518 section 6.2.1.2, RFC 8037 section 2), base64url without padding: the 32-byte Ed25519 key for OKP, the 32-byte x coordinate for EC. Required with both key types. At most 64 bytes."
         y:
@@ -5392,12 +5396,15 @@ components:
           description: "The y coordinate (RFC 7518 section 6.2.1.3), base64url without padding. Required for kty EC; ignored for OKP. At most 64 bytes."
         kid:
           type: string
-          example: wd0J3XjfHKG0wuu4k-HnRvW-UuFjVk6WkEjZfccrhtw
+          example: zwSrBikCim_ftMfqmb9hdJyUhQVlZvWAizrqYnCW9eA
           maxLength: 64
           description: "The key id. The leaf certificate's thumbprint, equal to x5t#S256. At most 64 bytes."
         x5c:
           type: array
           maxItems: 2
+          example:
+            - MIIBfDCCASKgAwIBAgIR...
+            - MIIBrTCCAVKgAwIBAgIR...
           description: "The certificate chain (RFC 7517 section 4.7) of a key the server publishes: the leaf certificate, then its intermediate's, base64 DER. The server sends it. At most 2 items."
           items:
             type: string
@@ -5405,6 +5412,7 @@ components:
             description: "One certificate, base64 DER. At most 4096 code points."
         x5t#S256:
           type: string
+          example: zwSrBikCim_ftMfqmb9hdJyUhQVlZvWAizrqYnCW9eA
           maxLength: 64
           description: "The SHA-256 thumbprint of the leaf certificate (RFC 7517 section 4.8), base64url without padding; equal to the kid of a key the server publishes. The server sends it. At most 64 bytes."
       additionalProperties: true
@@ -5441,7 +5449,7 @@ components:
           description: "The public key (RFC 7518 section 6.2.1.2, RFC 8037 section 2), base64url without padding: the 32-byte Ed25519 key for OKP, the 32-byte x coordinate for EC. Required with both key types. At most 64 bytes."
         y:
           type: string
-          example: sOdMZWLCddpuUshtE1kZytlM8SPVCfOKjiUO9WHLkVU
+          example: qIc-NYIAck_3DJhDVn3v6S0Bzv73rPJL0ddE9zU-8R4
           maxLength: 64
           description: "The y coordinate (RFC 7518 section 6.2.1.3), base64url without padding. Required for kty EC; ignored for OKP, but it must still be valid base64url. At most 64 bytes."
         kid:
