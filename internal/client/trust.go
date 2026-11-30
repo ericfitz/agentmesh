@@ -374,10 +374,15 @@ func (b *trustBus) Receive(ctx context.Context, in bus.ReceiveInput) (bus.Receiv
 		return r, err
 	}
 	warn := b.apply(r.Trust)
-	if len(r.Messages) > 0 {
-		ms, w, err := b.verify(ctx, r.Messages)
+	if len(r.Messages) > 0 || (b.sessionRules && r.Batch != "") {
+		ms, verified, w, err := b.verify(ctx, r.Messages)
 		if err != nil {
 			return bus.ReceiveResult{}, err
+		}
+		if b.sessionRules {
+			if ms, err = b.applySession(in.Session, r.Batch, r.Messages, ms, verified); err != nil {
+				return bus.ReceiveResult{}, err
+			}
 		}
 		r.Messages, r.Dropped = bus.SplitDropped(ms)
 		warn = joinWarnings(warn, w)

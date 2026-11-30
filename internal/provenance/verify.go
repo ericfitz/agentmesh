@@ -35,6 +35,14 @@ const (
 	WrongChannel       Reason = "wrong_channel"
 )
 
+// The reasons of the session rules (spec 2 section 4.11): the client layer
+// applies them after Verify, so Verify never returns them.
+const (
+	Postdated      Reason = "postdated"
+	BeforeSession  Reason = "before_session"
+	NoSessionState Reason = "no_session_state"
+)
+
 const (
 	algEdDSA = "EdDSA"
 	algES256 = "ES256"

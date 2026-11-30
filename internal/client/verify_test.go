@@ -126,6 +126,8 @@ type fakeInner struct {
 	mem     bus.Message
 	revs    []bus.Message
 	sentNum []*int64
+	acks    []string
+	sendSeq int64
 }
 
 func (f *fakeInner) Receive(_ context.Context, in bus.ReceiveInput) (bus.ReceiveResult, error) {
@@ -133,6 +135,7 @@ func (f *fakeInner) Receive(_ context.Context, in bus.ReceiveInput) (bus.Receive
 	defer f.mu.Unlock()
 	f.calls++
 	f.sentNum = append(f.sentNum, in.TrustNumber)
+	f.acks = append(f.acks, in.Ack)
 	if f.recvFn != nil {
 		return f.recvFn(f.calls), nil
 	}
@@ -183,6 +186,8 @@ type layerCfg struct {
 	noPin    bool
 	inters   bool // the intermediate is applied to the store
 	discover func(env *layerEnv) (trust.Bundle, error)
+	rules    bool             // LayerOptions.SessionRules
+	now      func() time.Time // LayerOptions.Now
 }
 
 func newLayerEnv(t *testing.T, c layerCfg) *layerEnv {
@@ -203,7 +208,7 @@ func newLayerEnv(t *testing.T, c layerCfg) *layerEnv {
 	}
 	o := LayerOptions{
 		Store: e.store, DataDir: e.dataDir, Profile: "lab", Identity: "agent-1", Notice: e.notices.add,
-		Expect: trust.Expect{Server: layerServer},
+		Expect: trust.Expect{Server: layerServer}, SessionRules: c.rules, Now: c.now,
 	}
 	if c.discover != nil {
 		o.Discover = func(context.Context) (trust.Bundle, error) {

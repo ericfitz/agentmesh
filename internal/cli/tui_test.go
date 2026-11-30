@@ -134,18 +134,44 @@ func driveSendAs(t *testing.T, r *runningTUI, sam *client.Conn, identity string,
 	}
 	var got *bus.Message
 	prev := ""
-	waitUntil(t, "sam to receive the TUI's message", 2*time.Second, func() bool {
-		res, err := sam.Bus.Receive(ctx, bus.ReceiveInput{Session: sess.ID, Ack: prev, IncludeOwn: true})
+	already := 0 // history keeps what an earlier TUI of the same test sent
+	if wantKind == bus.IdentityHuman {
+		h, err := sam.Bus.History(ctx, bus.HistoryInput{Channel: "general", Count: 20})
 		if err != nil {
 			t.Fatal(err)
 		}
-		prev = res.Batch
-		for i := range res.Messages {
-			if res.Messages[i].Content == "from the tui" {
-				got = &res.Messages[i]
+		for _, m := range h {
+			if m.Content == "from the tui" {
+				already++
 			}
 		}
-		return got != nil
+	}
+	waitUntil(t, "sam to receive the TUI's message", 2*time.Second, func() bool {
+		msgs := []bus.Message(nil)
+		if wantKind == bus.IdentityHuman {
+			// A session with no state file takes no human message (Decision 44):
+			// sam reads the human's message through history, which applies no
+			// session rule.
+			h, err := sam.Bus.History(ctx, bus.HistoryInput{Channel: "general", Count: 20})
+			if err != nil {
+				t.Fatal(err)
+			}
+			msgs = h
+		} else {
+			res, err := sam.Bus.Receive(ctx, bus.ReceiveInput{Session: sess.ID, Ack: prev, IncludeOwn: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			prev = res.Batch
+			msgs = res.Messages
+		}
+		n := 0
+		for i := range msgs {
+			if msgs[i].Content == "from the tui" {
+				got, n = &msgs[i], n+1
+			}
+		}
+		return n > already
 	})
 	if got.Display != identity+"/macmini" || got.Sender != identity || got.Channel != "general" {
 		t.Fatalf("message %+v, want sender %s, display %s/macmini on general", *got, identity, identity)

@@ -70,10 +70,11 @@ func joinWarnings(a, b string) string {
 // messageOf and each failure by its drop entry. warn is the line of a CRL a
 // lag-clearing discover call had refused. A sender kind other than agent or
 // human is a drop as malformed. The trust store is read once, and again only
-// after the one discover call a lagging failure causes. An error is a trust
+// after the one discover call a lagging failure causes. verified holds the
+// accepted human messages by index. An error is a trust
 // directory that cannot be read: nothing is delivered then, so the batch comes
 // again.
-func (b *trustBus) verify(ctx context.Context, ms []bus.Message) (out []bus.Message, warn string, err error) {
+func (b *trustBus) verify(ctx context.Context, ms []bus.Message) (out []bus.Message, verified map[int]provenance.Verified, warn string, err error) {
 	out = slices.Clone(ms)
 	reasons := map[int]provenance.Reason{}
 	var pending []int
@@ -89,13 +90,13 @@ func (b *trustBus) verify(ctx context.Context, ms []bus.Message) (out []bus.Mess
 		}
 	}
 	if len(pending) == 0 && len(reasons) == 0 {
-		return out, "", nil
+		return out, nil, "", nil
 	}
-	verified := map[int]provenance.Verified{}
+	verified = map[int]provenance.Verified{}
 	if len(pending) > 0 {
 		verified, warn, err = b.verifyHumans(ctx, ms, pending, reasons)
 		if err != nil {
-			return nil, "", err
+			return nil, nil, "", err
 		}
 	}
 	for i := range ms {
@@ -107,7 +108,7 @@ func (b *trustBus) verify(ctx context.Context, ms []bus.Message) (out []bus.Mess
 		}
 	}
 	b.keepLeaves(verified)
-	return out, warn, nil
+	return out, verified, warn, nil
 }
 
 // verifyHumans runs provenance.Verify for the messages at pending, filling
@@ -198,7 +199,7 @@ func (b *trustBus) History(ctx context.Context, in bus.HistoryInput) ([]bus.Mess
 	if err != nil || len(ms) == 0 {
 		return ms, err
 	}
-	out, _, err := b.verify(ctx, ms)
+	out, _, _, err := b.verify(ctx, ms)
 	return out, err
 }
 
@@ -211,7 +212,7 @@ func (b *trustBus) Search(ctx context.Context, in bus.SearchInput) (bus.SearchRe
 	for i, h := range r.Hits {
 		ms[i] = h.Message
 	}
-	out, _, err := b.verify(ctx, ms)
+	out, _, _, err := b.verify(ctx, ms)
 	if err != nil {
 		return bus.SearchResult{}, err
 	}
