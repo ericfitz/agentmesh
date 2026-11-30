@@ -69,6 +69,9 @@ func watchLoop(ctx context.Context, s bus.Sessions, mf *wakeFilter, session, dis
 			continue
 		}
 		floor = max(floor, r.Seq) // a trust wake carries Seq 0: never lower the floor
+		if r.Count == 0 && len(r.Channels) == 0 {
+			continue // a trust-only wake carries no message: nothing to print (#54 item 8)
+		}
 		if mf.drops() {
 			continue // parked (decision 18): no wake, floor advanced
 		}

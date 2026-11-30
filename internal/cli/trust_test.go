@@ -214,6 +214,9 @@ func TestTrustWakeDoesNotSpinWatchLoop(t *testing.T) {
 	if got := heldNumber(t, e); got != 2 {
 		t.Fatalf("held number %d, want 2", got)
 	}
+	if got := out.String(); got != "" {
+		t.Fatalf("a trust-only wake printed %q, want nothing", got)
+	}
 }
 
 func TestGatedNotice(t *testing.T) {
