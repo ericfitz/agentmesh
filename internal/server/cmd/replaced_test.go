@@ -20,6 +20,7 @@ import (
 	"github.com/ericfitz/agentmesh/internal/core/messaging"
 	"github.com/ericfitz/agentmesh/internal/core/notify"
 	"github.com/ericfitz/agentmesh/internal/gen"
+	"github.com/ericfitz/agentmesh/internal/server"
 	"github.com/ericfitz/agentmesh/internal/store"
 	"github.com/ericfitz/agentmesh/internal/store/sqlite"
 )
@@ -30,8 +31,8 @@ const identityHeader = "X-Agentmesh-Test-Identity"
 // header says. Shared by replaced_test.go and longpoll_test.go.
 type headerAuth struct{}
 
-func (headerAuth) Authenticate(r *http.Request) (string, error) {
-	return r.Header.Get(identityHeader), nil
+func (headerAuth) Authenticate(r *http.Request) (server.Authenticated, error) {
+	return server.Authenticated{Identity: r.Header.Get(identityHeader)}, nil
 }
 
 // TestHelperProcess is the re-exec target of startHelper: a server over the

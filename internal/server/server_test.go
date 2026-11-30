@@ -197,13 +197,13 @@ func TestIdentityKeysAreSeparate(t *testing.T) {
 	if got := IdentityFrom(ctx); got != "" {
 		t.Fatalf("IdentityFrom saw the transport's key: %q", got)
 	}
-	id, err := InProcess{}.Authenticate(httptest.NewRequest("GET", "/", nil))
-	if id != "" || err != nil {
-		t.Fatalf("InProcess without the key: %q %v", id, err)
+	au, err := InProcess{}.Authenticate(httptest.NewRequest("GET", "/", nil))
+	if au.Identity != "" || err != nil {
+		t.Fatalf("InProcess without the key: %+v %v", au, err)
 	}
-	id, err = InProcess{}.Authenticate(httptest.NewRequest("GET", "/", nil).WithContext(ctx))
-	if id != "pat" || err != nil {
-		t.Fatalf("InProcess with the key: %q %v", id, err)
+	au, err = InProcess{}.Authenticate(httptest.NewRequest("GET", "/", nil).WithContext(ctx))
+	if au.Identity != "pat" || err != nil {
+		t.Fatalf("InProcess with the key: %+v %v", au, err)
 	}
 	if got := IdentityFrom(WithIdentity(context.Background(), "x")); got != "x" {
 		t.Fatalf("WithIdentity round trip: %q", got)
@@ -212,7 +212,10 @@ func TestIdentityKeysAreSeparate(t *testing.T) {
 
 type authFunc func(*http.Request) (string, error)
 
-func (f authFunc) Authenticate(r *http.Request) (string, error) { return f(r) }
+func (f authFunc) Authenticate(r *http.Request) (Authenticated, error) {
+	id, err := f(r)
+	return Authenticated{Identity: id}, err
+}
 
 func TestAuthenticateErrorIs401(t *testing.T) {
 	e := newEnv(t, envOptions{auth: authFunc(func(*http.Request) (string, error) { return "", errors.New("token expired") })})

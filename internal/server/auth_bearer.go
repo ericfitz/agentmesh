@@ -11,6 +11,7 @@ import (
 	"github.com/go-jose/go-jose/v4/jwt"
 
 	"github.com/ericfitz/agentmesh/internal/auth/token"
+	"github.com/ericfitz/agentmesh/internal/core"
 )
 
 // Bearer authenticates a request by its Authorization: Bearer token (Decisions
@@ -27,17 +28,17 @@ type Bearer struct {
 // Authenticate implements Authenticator. No header gives "" and nil; a header
 // that is not "Bearer <token>" or a token that fails verification is an error
 // whose text carries one reason and never the token.
-func (b Bearer) Authenticate(r *http.Request) (string, error) {
+func (b Bearer) Authenticate(r *http.Request) (Authenticated, error) {
 	h := r.Header.Values("Authorization")
 	if len(h) == 0 {
-		return "", nil
+		return Authenticated{}, nil
 	}
 	if len(h) > 1 {
-		return "", errors.New("malformed Authorization header")
+		return Authenticated{}, errors.New("malformed Authorization header")
 	}
 	raw, ok := bearerToken(h[0])
 	if !ok {
-		return "", errors.New("malformed Authorization header")
+		return Authenticated{}, errors.New("malformed Authorization header")
 	}
 	v := b.Verifier
 	if b.Now != nil {
@@ -45,9 +46,9 @@ func (b Bearer) Authenticate(r *http.Request) (string, error) {
 	}
 	c, err := v.Verify(r.Context(), raw)
 	if err != nil {
-		return "", fmt.Errorf("invalid bearer token: %s", verifyReason(err))
+		return Authenticated{}, fmt.Errorf("invalid bearer token: %s", verifyReason(err))
 	}
-	return c.Subject, nil
+	return Authenticated{Identity: c.Subject, Caller: core.Caller{Kind: c.Kind, Email: c.Email}}, nil
 }
 
 // bearerToken extracts the token of "Bearer <token>": the scheme is matched

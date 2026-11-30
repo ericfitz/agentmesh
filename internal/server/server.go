@@ -139,20 +139,21 @@ func New(c *core.Core, o Options) http.Handler {
 }
 
 // authenticate never refuses by itself. It always writes the identity key
-// (possibly "", and "" on error), stashes an Authenticate error under
+// (possibly "", and "" on error), and the caller beside it (zero on error), stashes an Authenticate error under
 // authErrorKey for the validator's AuthenticationFunc, and records the
 // request's base URL for discovery. The 401 therefore comes from the
 // validator and only for operations that require security: an open operation
 // ignores a bad bearer.
 func authenticate(a Authenticator, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		id, err := a.Authenticate(r)
+		au, err := a.Authenticate(r)
 		ctx := r.Context()
 		if err != nil {
-			id = ""
+			au = Authenticated{}
 			ctx = context.WithValue(ctx, authErrorKey{}, err)
 		}
-		ctx = WithIdentity(ctx, id)
+		ctx = WithIdentity(ctx, au.Identity)
+		ctx = core.WithCaller(ctx, au.Caller)
 		ctx = context.WithValue(ctx, baseURLKey{}, baseURL(r))
 		next.ServeHTTP(w, r.WithContext(ctx))
 	})
