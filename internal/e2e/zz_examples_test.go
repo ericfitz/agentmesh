@@ -260,7 +260,7 @@ func exampleRows() []exRow {
 		// after a leaf has been revoked: a throwaway administrator forces a
 		// renewal first, so the row does not depend on what ran before it.
 		// The replay's own bearer is signed after this, by the new leaf.
-		{op: "discover", status: 200, emptyOK: []string{"/issuers"}, // the e2e servers configure no external issuer
+		{op: "discover", status: 200, // the e2e servers name one issuer (human_test.go)
 			setup: func(c *replay) {
 				saved := c.tg.bearer
 				defer func() { c.tg.bearer = saved }()

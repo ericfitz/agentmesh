@@ -3,13 +3,123 @@
 package e2e_test
 
 import (
+	"context"
+	"encoding/json"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
 	"strings"
+	"sync"
 	"testing"
 	"time"
+
+	"github.com/ericfitz/agentmesh/internal/bus/remote"
+	"github.com/ericfitz/agentmesh/internal/gen"
+	"github.com/ericfitz/agentmesh/internal/oidctest"
 )
+
+// humanFx is what both fixtures share for a human administrator (ADR 0019
+// spec 2 section 9): one fake provider named in the server's issuers setting
+// and one email on the users and admins lists before any sign-in. The
+// provider starts in TestMain, where there is no *testing.T, so mainTB stands
+// in for it.
+type humanFx struct {
+	prov       *oidctest.Provider
+	issuers    string // the value of the issuers setting
+	humanAdmin string // the email on the admins and users lists
+	url        func() string
+	tb         *mainTB
+}
+
+// humanAdminEmail is the administrator both fixtures prepare.
+const humanAdminEmail = "human-admin@e2e.test"
+
+// newHumanFx starts the provider and returns the server settings that name it.
+func newHumanFx() *humanFx {
+	tb := &mainTB{}
+	prov := oidctest.New(tb, oidctest.Options{Audience: "e2e"})
+	issuers, err := json.Marshal([]map[string]any{{
+		"name": "corp", "issuer": prov.URL(), "jwks_uri": prov.JWKSURI(), "audience": "e2e",
+	}})
+	if err != nil {
+		panic(err) // a fixed literal
+	}
+	return &humanFx{prov: prov, issuers: "issuers=" + string(issuers), humanAdmin: humanAdminEmail, tb: tb}
+}
+
+// seed puts the administrator on the users and admins lists with the host
+// commands, against the SQLite file the server uses.
+func (h *humanFx) seed(home, sqlite string) error {
+	for _, list := range []string{"users", "admins"} {
+		r := run(home, "server", "admin", "-sqlite", sqlite, "-set", h.issuers, list, "add", "-issuer", "corp", "-email", h.humanAdmin)
+		if r.code != 0 {
+			return fmt.Errorf("admin %s add: exit %d, stdout %q, stderr %q", list, r.code, r.stdout, r.err)
+		}
+	}
+	return nil
+}
+
+// providerToken is a provider access token for email.
+func (h *humanFx) providerToken(t *testing.T, email string) string {
+	t.Helper()
+	return h.prov.Mint(map[string]any{"email": email, "sub": "sub-" + email})
+}
+
+// exchange exchanges the provider token for email at the server's token
+// endpoint.
+func (h *humanFx) exchange(t *testing.T, email string) (remote.AccessToken, error) {
+	t.Helper()
+	cl, err := gen.NewClientWithResponses(h.url())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return remote.TokenExchange(context.Background(), cl, h.providerToken(t, email))
+}
+
+// humanBearer is the server bearer of the human with email; the exchange must
+// succeed.
+func (h *humanFx) humanBearer(t *testing.T, email string) string {
+	t.Helper()
+	at, err := h.exchange(t, email)
+	if err != nil {
+		t.Fatalf("token exchange for %s: %v", email, err)
+	}
+	return at.Token
+}
+
+// close stops the provider.
+func (h *humanFx) close() { h.tb.runCleanups() }
+
+// mainTB is the slice of testing.TB oidctest.New uses, for a caller with no
+// test (TestMain).
+type mainTB struct {
+	testing.TB
+	mu       sync.Mutex
+	cleanups []func()
+}
+
+func (m *mainTB) Helper() {}
+
+func (m *mainTB) Cleanup(f func()) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.cleanups = append(m.cleanups, f)
+}
+
+func (m *mainTB) Fatalf(format string, args ...any) {
+	panic(fmt.Sprintf(format, args...))
+}
+
+func (m *mainTB) runCleanups() {
+	m.mu.Lock()
+	fs := m.cleanups
+	m.cleanups = nil
+	m.mu.Unlock()
+	for i := len(fs) - 1; i >= 0; i-- {
+		fs[i]()
+	}
+}
 
 // helperEnv marks the child process of startHelper.
 const helperEnv = "AGENTMESH_E2E_HELPER"

@@ -32,6 +32,7 @@ import (
 // validating proxy as fixture 1's (one checker, one violation tally). The
 // slackFx variable is declared beside fx in e2e_test.go.
 type slackFixture struct {
+	*humanFx
 	root, sqlite, home string
 	fake               *slackfake.Fake
 	proxy              *httptest.Server
@@ -45,7 +46,7 @@ type slackFixture struct {
 func (f *slackFixture) serverURL() string { return f.proxy.URL }
 
 func startSlackFixture(root string, check *respcheck.Checker, add func(error)) (*slackFixture, error) {
-	f := &slackFixture{root: root, sqlite: filepath.Join(root, "slack.sqlite"), home: filepath.Join(root, "home-slack"),
+	f := &slackFixture{humanFx: newHumanFx(), root: root, sqlite: filepath.Join(root, "slack.sqlite"), home: filepath.Join(root, "home-slack"),
 		fake: slackfake.New(slackapi.Self{TeamID: "T1", UserID: "UBOT", BotID: "B1"}), // the team id: an empty one makes every user another workspace's
 		done: make(chan struct{}), out: &testkit.LockedBuffer{}, errb: &testkit.LockedBuffer{}}
 	if err := os.MkdirAll(f.home, 0o700); err != nil {
@@ -60,6 +61,7 @@ func startSlackFixture(root string, check *respcheck.Checker, add func(error)) (
 		(*h).ServeHTTP(w, r)
 	}))
 	f.proxy.Start()
+	f.url = f.serverURL
 	ctx, cancel := context.WithCancel(context.Background())
 	f.cancel = cancel
 	ready := make(chan net.Addr, 1)
@@ -70,7 +72,7 @@ func startSlackFixture(root string, check *respcheck.Checker, add func(error)) (
 	}
 	go func() {
 		f.code = cmd.RunWith(ctx, append([]string{"-listen", "127.0.0.1:0", "-registration", "enrollment", "-sqlite", f.sqlite,
-			"-set", "session_retention_hours=1", "-set", "issuer=" + f.proxy.URL}, trust...), nil, f.out, f.errb,
+			"-set", "session_retention_hours=1", "-set", "issuer=" + f.proxy.URL, "-set", f.issuers}, trust...), nil, f.out, f.errb,
 			func(ctx context.Context, c cmd.Config) error {
 				c.Slack = f.fake
 				c.SlackCfg.PostInterval = 100 * time.Millisecond
@@ -89,6 +91,9 @@ func startSlackFixture(root string, check *respcheck.Checker, add func(error)) (
 	case a := <-ready:
 		h := check.Proxy(&url.URL{Scheme: "http", Host: a.String()}, add)
 		f.proxyH.Store(&h)
+		if err := f.seed(f.home, f.sqlite); err != nil {
+			return f, err
+		}
 	case <-f.done:
 		return f, fmt.Errorf("the in-process server exited %d before listening: %s", f.code, f.errb.String())
 	case <-time.After(30 * time.Second):
@@ -112,6 +117,7 @@ func (f *slackFixture) token(t testing.TB) string {
 // stop cancels the server and returns Run's exit code (-1: it did not return
 // in 70 s; Serve's shutdown is bounded at 60 s). It is safe to call twice.
 func (f *slackFixture) stop() int {
+	defer f.close()
 	defer f.proxy.Close()
 	f.cancel()
 	select {

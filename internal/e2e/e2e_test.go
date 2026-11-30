@@ -62,6 +62,7 @@ var (
 // fixture is the server of step 0 and the registrations of step 1, started
 // once in TestMain and stopped after both tests.
 type fixture struct {
+	*humanFx
 	root, sqlite  string
 	homeA, homeB  string
 	homeC         string
@@ -275,7 +276,7 @@ func bootstrapCA(home, dir, sqlite string) ([]string, error) {
 }
 
 func startFixture(root string) (*fixture, error) {
-	f := &fixture{root: root, sqlite: filepath.Join(root, "server.sqlite"),
+	f := &fixture{humanFx: newHumanFx(), root: root, sqlite: filepath.Join(root, "server.sqlite"),
 		homeA: filepath.Join(root, "home-a"), homeB: filepath.Join(root, "home-b"), homeC: filepath.Join(root, "home-c"),
 		srvOut: &testkit.LockedBuffer{}, srvErr: &testkit.LockedBuffer{}, srvDone: make(chan struct{})}
 	for _, h := range []string{f.homeA, f.homeB, f.homeC, filepath.Join(root, "home-server")} {
@@ -297,13 +298,14 @@ func startFixture(root string) (*fixture, error) {
 		(*h).ServeHTTP(w, r)
 	}))
 	f.proxy.Start()
+	f.url = f.serverURL
 	// maintenance_interval_seconds=3600 (the maximum): no maintenance tick runs during the
 	// package, so TestRequestExamples' health row sees an empty /maintenance/jobs on every machine.
 	trust, err := bootstrapCA(filepath.Join(root, "home-server"), filepath.Join(root, "trust"), f.sqlite)
 	if err != nil {
 		return f, err
 	}
-	srvArgs := append([]string{"server", "-listen", "0.0.0.0:0", "-sqlite", f.sqlite, "-set", "session_retention_hours=1", "-set", "maintenance_interval_seconds=3600", "-set", "issuer=" + f.proxy.URL}, trust...)
+	srvArgs := append([]string{"server", "-listen", "0.0.0.0:0", "-sqlite", f.sqlite, "-set", "session_retention_hours=1", "-set", "maintenance_interval_seconds=3600", "-set", "issuer=" + f.proxy.URL, "-set", f.issuers}, trust...)
 	f.srv = exec.Command(binPath, srvArgs...)
 	f.srv.Env = environFor(filepath.Join(root, "home-server"))
 	f.srv.Stdout, f.srv.Stderr = f.srvOut, f.srvErr
@@ -365,12 +367,16 @@ func startFixture(root string) (*fixture, error) {
 	// The control: the same identity registers with a valid token, so the
 	// refusal above is the missing token and nothing else.
 	f.regKimControl = reg(f.homeC, "kim", f.tokens[2], true)
+	if err := f.seed(f.homeA, f.sqlite); err != nil {
+		return f, err
+	}
 	return f, nil
 }
 
 // stopServer sends SIGTERM and returns the server's exit code (-1: it had to
 // be killed). It is safe to call twice.
 func (f *fixture) stopServer() int {
+	defer f.close()
 	defer f.proxy.Close() // after the server is down; Close waits for in-flight proxy calls
 	select {
 	case <-f.srvDone:
