@@ -27,7 +27,7 @@ var countedColumns = map[string][]string{
 	"channel_acl":       {"identity"},
 	"subscriptions":     {"identity"},
 	"session_cursors":   {"session_id"},
-	"messages":          {"sender", "session_id", "type", "subject", "content", "metadata?", "sender_kind"},
+	"messages":          {"sender", "session_id", "type", "subject", "content", "metadata?", "sender_kind", "signed?"},
 	"message_tags":      {"tag"},
 	"embeddings":        {"model", "vector"},
 	"embed_failures":    {"model", "error"},

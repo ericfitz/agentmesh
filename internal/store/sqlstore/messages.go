@@ -23,7 +23,7 @@ import (
 // messageCols is the fixed, alias-qualified column list; every query that
 // selects messages names the table "messages m" and selects exactly
 // messageCols (Tasks 8 and 9 reuse both).
-const messageCols = "m.seq, m.channel_id, m.sender, m.session_id, m.sender_kind, m.created_at, m.type, m.subject, m.content, m.reply_to, m.metadata, m.memory_id, m.revision, m.tombstone, m.tombstone_at"
+const messageCols = "m.seq, m.channel_id, m.sender, m.session_id, m.sender_kind, m.created_at, m.type, m.subject, m.content, m.reply_to, m.metadata, m.memory_id, m.revision, m.tombstone, m.tombstone_at, m.signed, m.leaf_id"
 
 // idChunk bounds the bind variables of one IN list (SQLite allows 32766).
 const idChunk = 500
@@ -44,6 +44,8 @@ type messageRow struct {
 	Revision    *int64         `db:"revision"`
 	Tombstone   bool           `db:"tombstone"`
 	TombstoneAt *int64         `db:"tombstone_at"`
+	Signed      sql.NullString `db:"signed"`
+	LeafID      *int64         `db:"leaf_id"`
 }
 
 func (r messageRow) message() (store.Message, error) {
@@ -51,7 +53,7 @@ func (r messageRow) message() (store.Message, error) {
 		Seq: r.Seq, ChannelID: r.ChannelID, Sender: r.Sender, SessionID: r.SessionID, SenderKind: store.IdentityKind(r.SenderKind),
 		CreatedAt: r.CreatedAt, Type: r.Type, Subject: r.Subject, Content: r.Content,
 		ReplyTo: r.ReplyTo, MemoryID: r.MemoryID, Revision: r.Revision,
-		Tombstone: r.Tombstone, TombstoneAt: r.TombstoneAt,
+		Tombstone: r.Tombstone, TombstoneAt: r.TombstoneAt, Signed: r.Signed.String, LeafID: r.LeafID,
 	}
 	if r.Metadata.Valid {
 		if err := json.Unmarshal([]byte(r.Metadata.String), &m.Metadata); err != nil {
@@ -150,6 +152,17 @@ func (t *tx) AppendMessage(ctx context.Context, m store.NewMessage) (int64, erro
 	if err != nil {
 		return 0, err
 	}
+	var signed, leaf any
+	if m.Seal != nil {
+		blob, leafID, err := m.Seal(seq)
+		if err != nil {
+			return 0, err
+		}
+		if blob == "" || leafID < 1 {
+			return 0, fmt.Errorf("%w: a seal returned an empty blob or a leaf id below 1", store.ErrInvalid)
+		}
+		signed, leaf = blob, leafID
+	}
 	var meta any
 	if len(m.Metadata) > 0 {
 		b, err := json.Marshal(m.Metadata)
@@ -158,10 +171,10 @@ func (t *tx) AppendMessage(ctx context.Context, m store.NewMessage) (int64, erro
 		}
 		meta = string(b)
 	}
-	_, err = t.execW(ctx, `INSERT INTO messages (seq, channel_id, sender, session_id, sender_kind, created_at, type, subject, content, reply_to, metadata, memory_id, revision, tombstone)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, FALSE)`,
+	_, err = t.execW(ctx, `INSERT INTO messages (seq, channel_id, sender, session_id, sender_kind, created_at, type, subject, content, reply_to, metadata, memory_id, revision, tombstone, signed, leaf_id)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, FALSE, ?, ?)`,
 		seq, m.ChannelID, m.Sender, m.SessionID, string(m.SenderKind), m.CreatedAt, m.Type, m.Subject, m.Content,
-		m.ReplyTo, meta, m.MemoryID, m.Revision)
+		m.ReplyTo, meta, m.MemoryID, m.Revision, signed, leaf)
 	if isForeignKey(err) {
 		return 0, fmt.Errorf("%w: channel %d", store.ErrNotFound, m.ChannelID)
 	}
@@ -185,6 +198,14 @@ func (t *tx) AppendMessage(ctx context.Context, m store.NewMessage) (int64, erro
 		return 0, err
 	}
 	return seq, nil
+}
+
+func (t *tx) CountSignedByLeaf(ctx context.Context, leafID int64) (int64, error) {
+	var n int64
+	if err := t.get(ctx, &n, "SELECT count(*) FROM messages WHERE leaf_id = ?", leafID); err != nil {
+		return 0, err
+	}
+	return n, nil
 }
 
 func (t *tx) Message(ctx context.Context, seq int64) (store.Message, error) {

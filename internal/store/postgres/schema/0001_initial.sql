@@ -140,12 +140,15 @@ CREATE TABLE messages (
   fts_subject tsvector GENERATED ALWAYS AS (to_tsvector('simple', regexp_replace(subject, '[^[:alnum:]]+', ' ', 'g'))) STORED,
   fts_content tsvector GENERATED ALWAYS AS (to_tsvector('simple', regexp_replace(content, '[^[:alnum:]]+', ' ', 'g'))) STORED,
   sender_kind TEXT NOT NULL DEFAULT 'agent' CHECK (sender_kind IN ('agent', 'human')),
-  size_bytes BIGINT GENERATED ALWAYS AS (32 + octet_length(sender) + octet_length(session_id) + octet_length(type) + octet_length(subject) + octet_length(content) + coalesce(octet_length(metadata), 0) + octet_length(sender_kind)) STORED
+  signed TEXT NULL,
+  leaf_id BIGINT NULL,
+  size_bytes BIGINT GENERATED ALWAYS AS (32 + octet_length(sender) + octet_length(session_id) + octet_length(type) + octet_length(subject) + octet_length(content) + coalesce(octet_length(metadata), 0) + octet_length(sender_kind) + coalesce(octet_length(signed), 0)) STORED
 );
 CREATE INDEX messages_channel_seq ON messages(channel_id, seq);
 CREATE INDEX messages_memory ON messages(memory_id, tombstone);
 CREATE INDEX messages_tombstone_at ON messages(tombstone_at);
 CREATE INDEX messages_created_at ON messages(created_at);
+CREATE INDEX messages_leaf ON messages (leaf_id) WHERE leaf_id IS NOT NULL;
 -- size_bytes is STORED because Postgres 18 makes an unqualified generated column VIRTUAL, which cannot be indexed.
 CREATE INDEX messages_size ON messages (seq) INCLUDE (size_bytes);
 CREATE INDEX messages_fts_subject ON messages USING GIN (fts_subject);

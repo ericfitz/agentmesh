@@ -47,6 +47,8 @@ type TrustMaterial interface {
 	// TrustCertificates lists the rows of kind by id ascending; empty non-nil.
 	TrustCertificates(ctx context.Context, kind string) ([]TrustCertificate, error)
 	TrustCertificateByThumbprint(ctx context.Context, kind, thumbprint string) (TrustCertificate, bool, error)
+	// TrustCertificatesByID returns the rows with these ids, in any order; an id of no row is skipped.
+	TrustCertificatesByID(ctx context.Context, ids []int64) ([]TrustCertificate, error)
 	// PutCRL inserts the row of (kind, issuer key) or replaces it when c.Number
 	// is higher than the stored one; otherwise ErrConflict. ErrInvalid as for
 	// PutTrustCertificate, and for Number <= 0.
@@ -60,7 +62,8 @@ type TrustMaterial interface {
 	// control notification in the transaction.
 	BumpTrustNumber(ctx context.Context, now int64) (int64, error)
 	// ExpiredLeafCertificates lists at most limit leaf rows with NotAfter below
-	// before, by NotAfter then id. ErrInvalid for limit < 1.
+	// before, by NotAfter then id, skipping every leaf row that a message names
+	// (messages.leaf_id), tombstoned messages included. ErrInvalid for limit < 1.
 	ExpiredLeafCertificates(ctx context.Context, before int64, limit int) ([]TrustCertificate, error)
 	// DeleteTrustCertificates deletes leaf rows by id and returns how many; an id
 	// of any other row is ErrInvalid and nothing is deleted (intermediate rows

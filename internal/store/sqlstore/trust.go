@@ -3,6 +3,7 @@ package sqlstore
 import (
 	"context"
 	"fmt"
+	"slices"
 
 	"github.com/jmoiron/sqlx"
 
@@ -104,6 +105,22 @@ func (t *tx) TrustCertificates(ctx context.Context, kind string) ([]store.TrustC
 	return trustCertificates(rows), nil
 }
 
+func (t *tx) TrustCertificatesByID(ctx context.Context, ids []int64) ([]store.TrustCertificate, error) {
+	out := []store.TrustCertificate{}
+	for chunk := range slices.Chunk(ids, trustDeleteChunk) {
+		q, args, err := sqlx.In("SELECT "+trustColumns+" FROM trust_material WHERE id IN (?) ORDER BY id", chunk)
+		if err != nil {
+			return nil, err
+		}
+		var rows []trustRow
+		if err := t.sel(ctx, &rows, q, args...); err != nil {
+			return nil, err
+		}
+		out = append(out, trustCertificates(rows)...)
+	}
+	return out, nil
+}
+
 func trustCertificates(rows []trustRow) []store.TrustCertificate {
 	out := make([]store.TrustCertificate, 0, len(rows))
 	for _, r := range rows {
@@ -203,7 +220,7 @@ func (t *tx) ExpiredLeafCertificates(ctx context.Context, before int64, limit in
 		return nil, fmt.Errorf("%w: expired leaf limit must be at least 1", store.ErrInvalid)
 	}
 	var rows []trustRow
-	if err := t.sel(ctx, &rows, "SELECT "+trustColumns+" FROM trust_material WHERE kind = 'leaf' AND not_after < ? ORDER BY not_after, id LIMIT ?", before, limit); err != nil {
+	if err := t.sel(ctx, &rows, "SELECT "+trustColumns+" FROM trust_material WHERE kind = 'leaf' AND not_after < ? AND NOT EXISTS (SELECT 1 FROM messages m WHERE m.leaf_id = trust_material.id) ORDER BY not_after, id LIMIT ?", before, limit); err != nil {
 		return nil, err
 	}
 	return trustCertificates(rows), nil

@@ -19,6 +19,8 @@ type Message struct {
 	Tombstone              bool
 	TombstoneAt            *int64
 	Tags                   []string
+	Signed                 string // the compact JWS; "" when the row has none
+	LeafID                 *int64 // the trust_material row of the signing leaf
 }
 
 // NewMessage is the input of AppendMessage; the Store assigns Seq.
@@ -34,6 +36,11 @@ type NewMessage struct {
 	Metadata               map[string]string
 	MemoryID, Revision     *int64
 	Tags                   []string
+	// Seal, when set, is called once, after the seq is allocated and before the
+	// row is inserted. The row is stored with what it returns. An error from it
+	// is returned unchanged and nothing is stored. An empty blob or a leaf id
+	// below 1 is ErrInvalid.
+	Seal func(seq int64) (signed string, leafID int64, err error)
 }
 
 // RowOverheadBytes is the fixed per-row cost added to the counted columns of
@@ -85,6 +92,8 @@ type Messages interface {
 	// AppendMessage: Append only; NextSeq, insert, tags, dialect NotifyAppend.
 	AppendMessage(ctx context.Context, m NewMessage) (int64, error)
 	Message(ctx context.Context, seq int64) (Message, error) // tombstoned rows too; ErrNotFound
+	// CountSignedByLeaf counts the rows whose leaf_id is leafID, tombstoned rows included.
+	CountSignedByLeaf(ctx context.Context, leafID int64) (int64, error)
 	// MessagesAfter: live, ascending, f applied before limit.
 	MessagesAfter(ctx context.Context, channelID, afterSeq int64, f MessageFilter, limit int) ([]Message, error)
 	// MessagesInRange: live, fromSeq <= seq <= toSeq, every pattern matched

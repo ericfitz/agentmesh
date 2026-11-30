@@ -138,12 +138,15 @@ CREATE TABLE messages (
   tombstone INTEGER NOT NULL DEFAULT 0 CHECK (tombstone IN (0, 1)),
   tombstone_at INTEGER NULL,
   sender_kind TEXT NOT NULL DEFAULT 'agent' CHECK (sender_kind IN ('agent', 'human')),
-  size_bytes INTEGER GENERATED ALWAYS AS (32 + length(CAST(sender AS BLOB)) + length(CAST(session_id AS BLOB)) + length(CAST(type AS BLOB)) + length(CAST(subject AS BLOB)) + length(CAST(content AS BLOB)) + coalesce(length(CAST(metadata AS BLOB)), 0) + length(CAST(sender_kind AS BLOB))) VIRTUAL
+  signed TEXT NULL,
+  leaf_id INTEGER NULL,
+  size_bytes INTEGER GENERATED ALWAYS AS (32 + length(CAST(sender AS BLOB)) + length(CAST(session_id AS BLOB)) + length(CAST(type AS BLOB)) + length(CAST(subject AS BLOB)) + length(CAST(content AS BLOB)) + coalesce(length(CAST(metadata AS BLOB)), 0) + length(CAST(sender_kind AS BLOB)) + coalesce(length(CAST(signed AS BLOB)), 0)) VIRTUAL
 );
 CREATE INDEX messages_channel_seq ON messages(channel_id, seq);
 CREATE INDEX messages_memory ON messages(memory_id, tombstone);
 CREATE INDEX messages_tombstone_at ON messages(tombstone_at);
 CREATE INDEX messages_created_at ON messages(created_at);
+CREATE INDEX messages_leaf ON messages (leaf_id) WHERE leaf_id IS NOT NULL;
 CREATE VIRTUAL TABLE messages_fts USING fts5(subject, content, content='messages', content_rowid='seq', tokenize='unicode61 remove_diacritics 0');
 CREATE TRIGGER messages_ai AFTER INSERT ON messages BEGIN
   INSERT INTO messages_fts(rowid, subject, content) VALUES (new.seq, new.subject, new.content);
