@@ -103,7 +103,10 @@ func authedCall(t *testing.T, base, bearer, method, path, body string) (int, any
 func TestHumanSignIn(t *testing.T) {
 	// The send runs on the in-process server only: a human message signed by
 	// the binary server's leaf would make the signing-key-rotation workflow's
-	// `revoked/0/human_messages == 0` fail (api/arazzo.yaml).
+	// `revoked/0/human_messages == 0` fail (api/arazzo.yaml). The guard is the
+	// send field below, not a check: the workflow's own criterion fails the
+	// package if a send is ever added for the binary server, and a second
+	// check here would only repeat it.
 	servers := []struct {
 		name string
 		h    *humanFx

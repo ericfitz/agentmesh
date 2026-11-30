@@ -295,10 +295,10 @@ func TestNoStoredRowVerified(t *testing.T) {
 		if _, err := f.admin.RotateSigningKey(ctx, ab2bus.RotateSigningKeyInput{}); err != nil {
 			t.Fatalf("RotateSigningKey: %v", err)
 		}
-		if _, err := f.agent.Edit(ctx, ab2bus.EditMemoryInput{ID: *mem.MemoryID, Content: strp("edited by an agent")}); err != nil {
+		if _, err := f.agent.Edit(ctx, ab2bus.EditMemoryInput{ID: *mem.MemoryID, Content: taskPtr("edited by an agent")}); err != nil {
 			t.Fatalf("Edit after the renewal: %v", err)
 		}
-		if _, err := f.agent.Update(ctx, ab2bus.TaskPatch{ID: task.ID, Description: strp("updated by an agent")}); err != nil {
+		if _, err := f.agent.Update(ctx, ab2bus.TaskPatch{ID: task.ID, Description: taskPtr("updated by an agent")}); err != nil {
 			t.Fatalf("Update after the renewal: %v", err)
 		}
 		if _, err := f.agent.Claim(ctx, ab2bus.TaskClaimInput{ID: task.ID, LeasedUntil: f.h.taskLeaseIn(time.Hour)}); err != nil {
@@ -308,7 +308,7 @@ func TestNoStoredRowVerified(t *testing.T) {
 			t.Fatalf("Release after the renewal: %v", err)
 		}
 		// The renewed manager signs a human's write again at once.
-		if _, err := f.dana.Update(ctx, ab2bus.TaskPatch{ID: task.ID, Description: strp("by the human")}); err != nil {
+		if _, err := f.dana.Update(ctx, ab2bus.TaskPatch{ID: task.ID, Description: taskPtr("by the human")}); err != nil {
 			t.Fatalf("a human's Update after the renewal: %v", err)
 		}
 		f.h.checkEveryRow()

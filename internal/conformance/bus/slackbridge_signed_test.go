@@ -101,6 +101,22 @@ func TestSlackTimestampAhead(t *testing.T) {
 	})
 }
 
+// TestSlackTimestampAtLeeway: a post stamped exactly 60 seconds ahead of the
+// bus clock is inside the allowance (the rule refuses only more than 60
+// seconds) and is ingested at once.
+func TestSlackTimestampAtLeeway(t *testing.T) {
+	dbtest.ForEachEngine(t, func(t *testing.T, e dbtest.Engine) {
+		f := signedFix(t, e)
+		m := f.fake.SayAt(f.sl, "U1", "on the edge", "1700000060.000000")
+		f.want(m, slackbridge.OutcomeSent)
+		got := f.human()
+		if len(got) != 1 || got[0].Content != "on the edge" {
+			t.Fatalf("human rows = %+v", got)
+		}
+		f.h.verifyRow(got[0])
+	})
+}
+
 // TestSlackReingest: with the post's bridge_messages row gone, the next pass
 // stores a second row with a new seq and ts and the same signed slack_ts; the
 // server does not stop it (section 4.17).
@@ -142,12 +158,14 @@ func TestSlackReingest(t *testing.T) {
 	})
 }
 
-// TestSlackLeafExpired: with the signer refusing, the post is retried, never
+// TestSlackSignerRefusalRetried: with the signer refusing (the harness's gate
+// signer answers unavailable, standing in for an expired leaf or a stopped
+// intermediate; it does not age a real leaf), the post is retried, never
 // dropped, whatever the refusal (sendErrorClass keys on the code unavailable,
 // not on Retryable, so a stopped signer's non-retryable refusal is retried too:
 // the bridge outlives an operator's repair), and it is ingested once the signer
 // works again.
-func TestSlackLeafExpired(t *testing.T) {
+func TestSlackSignerRefusalRetried(t *testing.T) {
 	dbtest.ForEachEngine(t, func(t *testing.T, e dbtest.Engine) {
 		for _, c := range []struct {
 			name      string

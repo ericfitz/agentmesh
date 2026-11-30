@@ -1098,6 +1098,9 @@ func TestReplicasHumanMessages(t *testing.T) {
 
 		t.Run("forced-renewal-on-a-moves-b-to-a-new-leaf", func(t *testing.T) {
 			oldLeaf := leafOf(firstSeq)
+			// root is the administrator; a forced renewal also needs the request's
+			// human claim (ADR 0019 Decision 28), which humanBus adds to root's
+			// bearer. An agent bearer for root would be forbidden.
 			rot, err := humanBus(a, "root", "root@corp.example").RotateSigningKey(ctx, ab2bus.RotateSigningKeyInput{})
 			if err != nil {
 				t.Fatalf("RotateSigningKey through A: %v", err)

@@ -107,6 +107,8 @@ func (m *mainTB) Cleanup(f func()) {
 	m.cleanups = append(m.cleanups, f)
 }
 
+// Fatalf panics: TestMain has no test to fail, and the panic stops the package
+// before any test runs, with the provider's message.
 func (m *mainTB) Fatalf(format string, args ...any) {
 	panic(fmt.Sprintf(format, args...))
 }

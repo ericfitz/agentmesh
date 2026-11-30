@@ -57,7 +57,9 @@ func (h *harness) checkEveryRow() (humans int) {
 // TestSignedCoverage: every write path signs exactly the human rows
 // (section 4.2): a human's send, memory edit, task create, an update that
 // re-ranks two siblings, claim and release; an agent's send, memory edit and
-// task update; a reclaim and the bridge's not-invited text stay unsigned.
+// task update. The reclaim is covered by TestReclaimUnderHumanCallerIsAgent
+// and the bridge's not-invited text by TestBridgeNoticeUnsigned: both stay
+// unsigned.
 func TestSignedCoverage(t *testing.T) {
 	dbtest.ForEachEngine(t, func(t *testing.T, e dbtest.Engine) {
 		ctx := context.Background()
@@ -85,7 +87,7 @@ func TestSignedCoverage(t *testing.T) {
 			if err != nil || res.MemoryID == nil {
 				t.Fatalf("Send to memory = %+v, %v", res, err)
 			}
-			if _, err := b.Edit(ctx, ab2bus.EditMemoryInput{ID: *res.MemoryID, Content: strp("fact, edited")}); err != nil {
+			if _, err := b.Edit(ctx, ab2bus.EditMemoryInput{ID: *res.MemoryID, Content: taskPtr("fact, edited")}); err != nil {
 				t.Fatalf("Edit: %v", err)
 			}
 		}
@@ -101,7 +103,7 @@ func TestSignedCoverage(t *testing.T) {
 		if _, err := human.Release(ctx, ab2bus.TaskReleaseInput{ID: made.ID}); err != nil {
 			t.Fatalf("Release: %v", err)
 		}
-		if _, err := agent.Update(ctx, ab2bus.TaskPatch{ID: made.ID, Description: strp("by the agent")}); err != nil {
+		if _, err := agent.Update(ctx, ab2bus.TaskPatch{ID: made.ID, Description: taskPtr("by the agent")}); err != nil {
 			t.Fatalf("agent Update: %v", err)
 		}
 		for i, b := range []ab2bus.Bus{human, agent} {
@@ -129,8 +131,6 @@ func TestSignedCoverage(t *testing.T) {
 		}
 	})
 }
-
-func strp(s string) *string { return &s }
 
 // TestReclaimUnderHumanCallerIsAgent (Review Focus 1): a system write made
 // inside a human's request stays an unsigned agent row. A human's task list

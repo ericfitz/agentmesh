@@ -263,7 +263,7 @@ func exampleRows() []exRow {
 		// forced renewal needs the human claim (ADR 0019 Decision 28), so the
 		// fixture's human administrator signs it. The replay's own bearer is
 		// signed after this, by the new leaf.
-		{op: "discover", status: 200, // the e2e servers name one issuer (human_test.go)
+		{op: "discover", status: 200, // the e2e servers name one issuer (newHumanFx in helper_test.go)
 			setup: func(c *replay) {
 				saved := c.tg.bearer
 				defer func() { c.tg.bearer = saved }()

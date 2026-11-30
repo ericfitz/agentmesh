@@ -49,8 +49,10 @@ func (h *harness) layerOptions(identity string) client.LayerOptions {
 }
 
 // layered puts the client trust layer over inner.
-// A harness whose Core has no trust source (a test replaced the Core) gets
-// inner as it is.
+// A harness whose Core has no trust source gets inner as it is: local mode
+// (Core.Trust() is nil there, no leaf signs and no message carries a blob to
+// verify) or a test that replaced the Core. The layer has nothing to check in
+// either case; a server-mode harness with signing always has a source.
 func (h *harness) layered(inner ab2bus.Bus, identity string) ab2bus.Bus {
 	if h.core.Trust() == nil {
 		return inner

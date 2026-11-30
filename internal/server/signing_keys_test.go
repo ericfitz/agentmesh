@@ -135,7 +135,8 @@ func TestRotateNeedsHumanClaim(t *testing.T) {
 		for i := 0; i < 2; i++ {
 			for _, key := range []string{"", "k1"} {
 				st, body := e.rotate("root", key)
-				if st != 403 || !strings.Contains(body, `"code":"forbidden"`) {
+				// The detail is what api/cats-false-positives.yaml matches (rule for rotateSigningKey).
+				if st != 403 || !strings.Contains(body, `"code":"forbidden"`) || !strings.Contains(body, `"detail":"a human sign-in is required"`) {
 					t.Fatalf("kind %q rotate %d key %q: %d %s", kind, i, key, st, body)
 				}
 			}
