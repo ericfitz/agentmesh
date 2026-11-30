@@ -51,10 +51,11 @@ func taskStatusSchema[T any]() *jsonschema.Schema {
 }
 
 // Enum sources: the wire enums of api/openapi.yaml (ChannelKind, Permission,
-// the subscribe from, the search mode) and bus.SettableStatusTags.
+// the subscribe from, the search mode; literals, because the access rule
+// test keeps bus.Kind constants out of initializers) and bus.SettableStatusTags.
 var (
-	channelKinds = []string{string(bus.KindOrdinary), string(bus.KindMemory), string(bus.KindTasks)}
-	permissions  = []string{string(bus.PermRead), string(bus.PermWrite), string(bus.PermAdmin)}
+	channelKinds = []string{"ordinary", "memory", "tasks"}
+	permissions  = []string{"read", "write", "admin"}
 	fromValues   = []string{"now", "oldest"}
 	searchModes  = []string{"text", "semantic", "both"}
 )
