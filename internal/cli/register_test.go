@@ -102,6 +102,13 @@ func TestRegisterCreatesServerProfile(t *testing.T) {
 	if after, _ := os.ReadFile(credPath); string(after) != string(before) {
 		t.Fatal("the second run replaced the credential")
 	}
+	// A confirmation that cannot be written is exit 1 (issue #54); the rerun is the recovery.
+	{
+		var errb testkit.LockedBuffer
+		if c := RunRegister(ctx, []string{"-profile", "lab", "-identity", "pat"}, e.Environ, nil, failWriter{}, &errb); c != 1 || !strings.Contains(errb.String(), "broken pipe") {
+			t.Fatalf("broken stdout: code %d, stderr %q", c, errb.String())
+		}
+	}
 	// The identity is inferred from the profile on the next run too.
 	if code, _, errs = register("-profile", "lab"); code != 0 {
 		t.Fatalf("third register: code %d %q", code, errs)

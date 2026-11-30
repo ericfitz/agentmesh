@@ -1,6 +1,8 @@
 package mcpcli
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
 	"net/http"
 	"os"
@@ -104,6 +106,14 @@ func TestRegisterCredentialAndRerun(t *testing.T) {
 	code, out, errs = run(args, environ)
 	if code != 0 || out != "registered pat at "+base+" (existing key)\n" || errs != "" {
 		t.Fatalf("second run: code %d, stdout %q, stderr %q", code, out, errs)
+	}
+	// The confirmation that cannot be written is exit 1; the registration is
+	// idempotent, so the rerun above is the recovery (issue #54).
+	{
+		var e bytes.Buffer
+		if c := Main(context.Background(), args, environ, strings.NewReader(""), failWriter{}, &e); c != 1 || !strings.Contains(e.String(), "broken pipe") {
+			t.Errorf("broken stdout: code %d, stderr %q", c, e.String())
+		}
 	}
 	if _, err := os.Stat(filepath.Join(configDir, "credentials")); !os.IsNotExist(err) {
 		t.Errorf("credentials directory exists (err %v): -credential writes no credential or pending file", err)

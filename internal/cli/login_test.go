@@ -61,6 +61,12 @@ func TestLoginExchangesAndCaches(t *testing.T) {
 	if code := RunLogin(ctx, []string{"-profile", "lab"}, e.Environ, nil, out, errb); code != 0 {
 		t.Fatalf("login: %d %s", code, errb.String())
 	}
+	{
+		var eb testkit.LockedBuffer
+		if c := RunLogin(ctx, []string{"-profile", "lab"}, e.Environ, nil, failWriter{}, &eb); c != 1 || !strings.Contains(eb.String(), "broken pipe") {
+			t.Fatalf("broken stdout: code %d, stderr %q", c, eb.String())
+		}
+	}
 	line := regexp.MustCompile(`^logged in as pat at (\S+) \(token expires (\S+)\)\n$`).FindStringSubmatch(out.String())
 	if line == nil {
 		t.Fatalf("login output %q", out.String())

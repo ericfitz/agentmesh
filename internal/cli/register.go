@@ -71,6 +71,5 @@ func RunRegister(ctx context.Context, args []string, environ []string, stdin io.
 	if out.Created {
 		state = "created"
 	}
-	_, _ = fmt.Fprintf(stdout, "registered %s at %s (%s)\n", out.Identity, out.Server, state)
-	return 0
+	return emit(stdout, stderr, fmt.Sprintf("registered %s at %s (%s)\n", out.Identity, out.Server, state))
 }

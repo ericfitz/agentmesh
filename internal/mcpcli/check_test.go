@@ -1,6 +1,8 @@
 package mcpcli
 
 import (
+	"bytes"
+	"context"
 	"fmt"
 	"net"
 	"os"
@@ -63,6 +65,14 @@ func TestCheckSteps(t *testing.T) {
 		!strings.HasPrefix(got[1], "ok   health: ") || !strings.HasSuffix(got[1], " (probe tier)") ||
 		got[2] != "next: agentmesh-mcponly register -server "+base+" -identity NAME" {
 		t.Errorf("no identity: code %d, stdout %q, stderr %q", code, out, errs)
+	}
+
+	// The next: hint that cannot be written is exit 1 with the cause (issue #54).
+	{
+		var e bytes.Buffer
+		if c := Main(context.Background(), []string{"check", "-server", base}, environ, strings.NewReader(""), failWriter{}, &e); c != 1 || !strings.Contains(e.String(), "broken pipe") {
+			t.Errorf("check next: hint, broken stdout: code %d, stderr %q", c, e.String())
+		}
 	}
 
 	// After register: six ok lines.

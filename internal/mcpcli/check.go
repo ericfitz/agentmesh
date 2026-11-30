@@ -184,8 +184,7 @@ func runCheck(ctx context.Context, args []string, environ []string, _ io.Reader,
 	r, err := client.Resolve(o)
 	if err != nil {
 		if errors.Is(err, profile.ErrIdentityRequired) {
-			_, _ = fmt.Fprintf(stdout, "next: %s register -server %s -identity NAME\n", Binary, server)
-			return 0
+			return emit(stdout, stderr, fmt.Sprintf("next: %s register -server %s -identity NAME\n", Binary, server))
 		}
 		return rep.fail("identity", err.Error(), resolveFix(err))
 	}

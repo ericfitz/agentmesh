@@ -63,8 +63,7 @@ func RunLogin(ctx context.Context, args []string, environ []string, stdin io.Rea
 	if !ok {
 		return fail(stderr, errors.New("the token was minted but the token cache holds no entry for it"))
 	}
-	_, _ = fmt.Fprintf(stdout, "logged in as %s at %s (token expires %s)\n", c.Resolved.Identity, e.Discovery.Issuer, e.ExpiresAt.UTC().Format(time.RFC3339))
-	return 0
+	return emit(stdout, stderr, fmt.Sprintf("logged in as %s at %s (token expires %s)\n", c.Resolved.Identity, e.Discovery.Issuer, e.ExpiresAt.UTC().Format(time.RFC3339)))
 }
 
 // loginHuman always runs the browser sign-in (never the cached session) and
@@ -92,6 +91,5 @@ func loginHuman(ctx context.Context, o client.Options, p profile.Profile, stdout
 	if !ok {
 		return fail(stderr, errors.New("the sign-in succeeded but the session cache holds no entry for it"))
 	}
-	_, _ = fmt.Fprintf(stdout, "logged in as %s at %s (token expires %s)\n", s.Identity, c.Resolved.Profile.Server, s.ExpiresAt.UTC().Format(time.RFC3339))
-	return 0
+	return emit(stdout, stderr, fmt.Sprintf("logged in as %s at %s (token expires %s)\n", s.Identity, c.Resolved.Profile.Server, s.ExpiresAt.UTC().Format(time.RFC3339)))
 }
