@@ -25,7 +25,7 @@ From his comment on issue #56: option A. New standard-library-only leaf `interna
 - The retry bound stays 5 retries and 150 ms (waits of 10, 20, 30, 40 and 50 ms): `internal/sessionstate` chose it to fit the hooks' 500 ms budget.
 - `profile`, `repoconfig`, `auth/keys` and `pki/rootca` gain the retry. Through `keys.WriteFile` so do the credential files and both bearer caches of `internal/credential`.
 - Modes are unchanged: 0644 for `.local/agentmesh.json`, 0600 for the five others.
-- `keys.WriteFile` errors become `keys: write <path>: <cause>`; they named the step before, and no test or caller reads the step.
+- `keys.WriteFile` errors become `keys: write: <cause>` (the cause, a path error, names the path once; #60 item 4); they named the step before, and no test or caller reads the step.
 - `keyprovider.CreateKeyFile` and `rootca.createKeyFile` are not moved: they create exclusively with `os.Link` and never replace.
 
 ## Plan rulings of the reader side (not Eric's; he may overrule)

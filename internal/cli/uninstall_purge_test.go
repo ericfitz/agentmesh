@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -765,5 +766,58 @@ func TestUnexpectedEntriesRefusesNonDirectory(t *testing.T) {
 	}
 	if got, err := unexpectedEntries(filepath.Join(t.TempDir(), "missing"), nil); err != nil || got != nil {
 		t.Fatalf("missing: got %v, err %v, want none", got, err)
+	}
+}
+
+// sessionStartingReader serves the answer and, as it is read, starts a live
+// session in the data directory: a session that opens between the question
+// and the answer.
+type sessionStartingReader struct {
+	io.Reader
+	start func()
+	done  bool
+}
+
+func (r *sessionStartingReader) Read(p []byte) (int, error) {
+	if !r.done {
+		r.done = true
+		r.start()
+	}
+	return r.Reader.Read(p)
+}
+
+func TestUninstallPurgeRefusesSessionStartedAfterQuestion(t *testing.T) {
+	f := newUninstFixture(t)
+	putPurgeContent(t, f)
+	tbl := newFakeTable()
+	stdin := &sessionStartingReader{Reader: strings.NewReader("yes\n"), start: func() {
+		tbl.set(4242, 1, 5, "agentmesh")
+		if err := sessionstate.Write(f.e.DataDir, sessionstate.File{Session: "late", DisplayName: "late", MCPPID: 4242}); err != nil {
+			t.Error(err)
+		}
+	}}
+	var out bytes.Buffer
+	err := Uninstall(UninstallOptions{InstallOptions: f.opts(), Purge: true, Stdin: stdin, Procs: tbl}, &out)
+	if err == nil || !strings.Contains(err.Error(), "1 live agentmesh session") {
+		t.Fatalf("err = %v, want a live-session refusal\n%s", err, out.String())
+	}
+	if !strings.Contains(out.String(), "Type yes") {
+		t.Errorf("the question was not asked:\n%s", out.String())
+	}
+	purgeKept(t, f)
+}
+
+// With stdin not a terminal nothing echoes the Enter, so the prompt's line is
+// ended after the answer is read.
+func TestUninstallPurgeEndsPromptLineOnPipe(t *testing.T) {
+	f := newUninstFixture(t)
+	putPurgeContent(t, f)
+	out, err := purgeWith(t, f, "yes\n", newFakeTable())
+	if err != nil {
+		t.Fatal(err)
+	}
+	i := strings.Index(out, "Type yes to continue: ")
+	if i < 0 || !strings.HasPrefix(out[i+len("Type yes to continue: "):], "\n") {
+		t.Errorf("no newline after the prompt:\n%q", out)
 	}
 }

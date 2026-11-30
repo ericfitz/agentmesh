@@ -52,6 +52,8 @@ func TestWriteFileAtomicAndMode(t *testing.T) {
 
 	if err := WriteFile(filepath.Join(dir, "missing", "key.pem"), []byte("x")); err == nil {
 		t.Error("write into a missing directory succeeded")
+	} else if strings.Count(err.Error(), "missing") != 1 {
+		t.Errorf("error %q should name the path once", err)
 	}
 	noTemps(t, dir)
 	// A rename that fails (target is a non-empty directory) leaves no temp file.

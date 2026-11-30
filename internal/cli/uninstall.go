@@ -182,6 +182,9 @@ func (in *installer) confirmPurge(plan []purgeDir, stdin io.Reader, t procs.Tabl
 	if stdin != nil {
 		line, _ = bufio.NewReader(io.LimitReader(stdin, 4096)).ReadString('\n')
 	}
+	if !stdinIsTerminal(stdin) {
+		_, _ = fmt.Fprintln(in.out) // no echoed Enter: end the prompt's line
+	}
 	if strings.TrimRight(line, "\r\n") != "yes" {
 		in.say("")
 		return nil, errors.New("purge cancelled; the harness steps above ran, nothing in the config or data directories was deleted")
@@ -761,4 +764,15 @@ func withoutHookCommands(entry any, cmds []string) (any, bool) {
 	}
 	out["hooks"] = kept
 	return out, true
+}
+
+// stdinIsTerminal reports whether r is a character device (a terminal echoes
+// the Enter that answers the prompt; a pipe or a file does not).
+func stdinIsTerminal(r io.Reader) bool {
+	f, ok := r.(*os.File)
+	if !ok {
+		return false
+	}
+	fi, err := f.Stat()
+	return err == nil && fi.Mode()&os.ModeCharDevice != 0
 }

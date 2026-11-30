@@ -35,8 +35,8 @@ func TestReadOwnerOnly(t *testing.T) {
 	if _, err := ReadOwnerOnly(dir, "x"); err == nil || !strings.Contains(err.Error(), "not a regular file") {
 		t.Errorf("a directory: %v", err)
 	}
-	if _, err := ReadOwnerOnly(filepath.Join(dir, "absent"), "x"); err == nil || !strings.Contains(err.Error(), "absent") {
-		t.Errorf("a missing file: %v", err)
+	if _, err := ReadOwnerOnly(filepath.Join(dir, "absent"), "x"); err == nil || strings.Count(err.Error(), "absent") != 1 {
+		t.Errorf("a missing file: %v (want the path once)", err)
 	}
 	if err := os.Chmod(path, 0o644); err != nil {
 		t.Fatal(err)

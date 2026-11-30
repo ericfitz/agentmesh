@@ -312,9 +312,9 @@ func TestWriteFailureLeavesPreviousFile(t *testing.T) {
 	}
 }
 
-// TestWriteAtomicRemovesTempOnFailure fails writeAtomic after the temp file
-// exists (the rename target is a non-empty directory) and checks that no temp
-// file is left behind.
+// TestWriteAtomicRemovesTempOnFailure makes atomicfile.Write fail after the
+// temp file exists (the rename target is a non-empty directory) and checks that
+// no temp file is left behind.
 func TestWriteAtomicRemovesTempOnFailure(t *testing.T) {
 	dir := t.TempDir()
 	target := filepath.Join(Dir(dir), "s.json")
