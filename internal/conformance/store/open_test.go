@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
+	"sort"
 	"strings"
 	"sync"
 	"testing"
@@ -442,27 +444,61 @@ func TestOpenRefusesVersionOneMissingColumns(t *testing.T) {
 	})
 }
 
-// TestMigrationColumnsExistAfterOpen: every column Migration.Columns lists
-// exists after a fresh open, so the column check cannot refuse a database
-// Open just made (the generated size_bytes column included).
-func TestMigrationColumnsExistAfterOpen(t *testing.T) {
+// TestMigrationColumnsMatchCatalog: for every table Migration.Columns lists,
+// the column set equals the live catalog's after a fresh open (generated
+// columns included), so a parser gap or an extra column in the file fails here.
+func TestMigrationColumnsMatchCatalog(t *testing.T) {
 	dbtest.ForEachEngine(t, func(t *testing.T, e dbtest.Engine) {
-		s, reopen, _ := openStore(t, e, sqlstore.Options{})
+		s, _, rawDSN := openStore(t, e, sqlstore.Options{})
 		_ = s.Close()
-		s2, err := reopen(sqlstore.Options{})
-		if err != nil {
-			t.Fatalf("reopen: %v", err)
+		db := rawDB(t, e, rawDSN)
+		q := "SELECT name FROM pragma_table_xinfo('%s')"
+		if e.Name == "postgres" {
+			q = "SELECT column_name FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = '%s'"
 		}
-		_ = s2.Close()
-		n := 0
+		tables := 0
 		for _, m := range migrationsFor(e) {
-			for _, cols := range m.Columns {
-				n += len(cols)
+			for tbl, cols := range m.Columns {
+				tables++
+				rows, err := db.Query(fmt.Sprintf(q, tbl))
+				if err != nil {
+					t.Fatal(err)
+				}
+				var live []string
+				for rows.Next() {
+					var c string
+					if err := rows.Scan(&c); err != nil {
+						t.Fatal(err)
+					}
+					live = append(live, c)
+				}
+				_ = rows.Close()
+				want := append([]string(nil), cols...)
+				sort.Strings(want)
+				sort.Strings(live)
+				if !reflect.DeepEqual(want, live) {
+					t.Errorf("table %s: Columns %v, catalog %v", tbl, want, live)
+				}
 			}
 		}
-		if n < 100 {
-			t.Fatalf("Migration.Columns lists %d columns, want the whole schema", n)
+		if tables != 30 {
+			t.Errorf("Columns covers %d tables, want 30", tables)
 		}
+	})
+}
+
+// TestOpenAcceptsExtraColumn: a column the current schema does not define is
+// not a refusal (the check is for missing columns only).
+func TestOpenAcceptsExtraColumn(t *testing.T) {
+	dbtest.ForEachEngine(t, func(t *testing.T, e dbtest.Engine) {
+		s, reopen, rawDSN := openStore(t, e, sqlstore.Options{})
+		_ = s.Close()
+		execAll(t, rawDB(t, e, rawDSN), "ALTER TABLE notices ADD COLUMN extra TEXT")
+		s2, err := reopen(sqlstore.Options{})
+		if err != nil {
+			t.Fatalf("reopen with an extra column: %v", err)
+		}
+		_ = s2.Close()
 	})
 }
 

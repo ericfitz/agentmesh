@@ -69,7 +69,9 @@ type Migration struct {
 	Tables []string
 	// Columns maps each table the step creates with CREATE TABLE to its
 	// column names (CreatedColumns of its SQL); Open refuses a table that
-	// lacks one (issue #53). A virtual table has no entry.
+	// lacks one (issue #53). Columns come only from CREATE TABLE statements, so
+	// a later step that adds a column with ALTER TABLE ADD COLUMN is not
+	// checked unless its Columns say so. A virtual table has no entry.
 	Columns map[string][]string
 	Up      func(ctx context.Context, tx *sqlx.Tx) error
 }
