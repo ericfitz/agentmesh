@@ -95,6 +95,24 @@ type Message struct {
 	// MatchedTags is set on a delivery through a tag subscription: the tags
 	// of the sets the message satisfied.
 	MatchedTags []string `json:"matched_tags,omitempty"`
+	// ChannelID is the id of the channel the message is on; a client of a
+	// server compares it with the signed channel id of a human message.
+	ChannelID int64 `json:"channel_id,omitempty"` // wire
+	// Signed is the compact JWS of a human message from a server.
+	Signed string `json:"signed,omitempty"` // wire
+	// Certificate is the signing leaf, base64 DER, on one message of an answer
+	// for each leaf it names.
+	Certificate string `json:"certificate,omitempty"` // wire
+	// Origin is read from the verified payload by the client under the Bus.
+	Origin *Origin `json:"origin,omitempty"` // client
+	// InContext is set on receive only, by the client.
+	InContext *bool `json:"in_context,omitempty"` // client
+	// Renamed marks a message whose signed channel name differs from the
+	// delivered one; set by the client.
+	Renamed bool `json:"renamed,omitempty"` // client
+	// Dropped is the reason a client did not deliver a human message; the
+	// entry then sets only Seq and Channel.
+	Dropped string `json:"dropped,omitempty"` // client
 }
 
 // Gap reports sequence numbers a receiver will never see because retention

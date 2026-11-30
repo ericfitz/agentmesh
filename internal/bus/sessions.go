@@ -83,6 +83,10 @@ type ReceiveResult struct {
 	// TrustNumber and Trust are as Session's.
 	TrustNumber *int64
 	Trust       *TrustBundle
+	// Dropped lists every drop of this answer but a repeat; made by the client.
+	Dropped []Dropped
+	// TrustWarning is a refused CRL, for the agent to pass on; made by the client.
+	TrustWarning string
 }
 
 // MaxWatchTimeout is the longest timeout one Watch call accepts; the server

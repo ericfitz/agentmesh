@@ -1176,8 +1176,14 @@ type JWKS struct {
 
 // Message A delivered, read or searched message: sender, session, channel, sequence number, subject, content, tags and, on a memory channel, the memory id and revision.
 type Message struct {
+	// Certificate The signing leaf certificate, base64 DER, on one message of the response for each leaf the response names.
+	Certificate *string `json:"certificate,omitempty"`
+
 	// Channel The name of the channel the message is on.
 	Channel string `json:"channel"`
+
+	// ChannelId The id of the channel the message is on; a client compares it with the signed channel id of a human message.
+	ChannelId int64 `json:"channel_id"`
 
 	// Content The text of the message.
 	Content string `json:"content"`
@@ -1214,6 +1220,9 @@ type Message struct {
 
 	// Session The id of the sending session; absent when the message names none.
 	Session *string `json:"session,omitempty"`
+
+	// Signed The compact JWS of a message a human sent, made by a server; absent on every other message. A client of a server verifies it and reads the message from its payload.
+	Signed *string `json:"signed,omitempty"`
 
 	// Subject A one-line subject the sender gave; empty when none.
 	Subject string `json:"subject"`

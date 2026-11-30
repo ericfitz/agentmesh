@@ -92,3 +92,17 @@ func TestMarshalLen(t *testing.T) {
 		t.Fatalf("MarshalLen = %d, want %d", MarshalLen(v), len(j))
 	}
 }
+
+// TestEnvelopeUpperBoundUnchanged pins the bound of a fixed message to the
+// value it had before channel_id, signed and certificate joined bus.Message
+// (Plan ruling 6): their omitempty tags keep the measure, and so
+// max_message_kib, as it was.
+func TestEnvelopeUpperBoundUnchanged(t *testing.T) {
+	m := bus.Message{Channel: "dev", Sender: "dana", SenderKind: bus.IdentityHuman, Session: "s1", Display: "dana", Type: "t", Subject: "subj", Content: "hello", Tags: []string{"a", "b"}}
+	if got := EnvelopeUpperBound(m, false); got != 204 {
+		t.Errorf("EnvelopeUpperBound = %d, want %d", got, 204)
+	}
+	if got := EnvelopeUpperBound(m, true); got != 269 {
+		t.Errorf("EnvelopeUpperBound (memory kind) = %d, want %d", got, 269)
+	}
+}

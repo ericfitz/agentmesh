@@ -1343,6 +1343,7 @@ paths:
               example:
                 - seq: 42
                   channel: release-train
+                  channel_id: 3
                   sender: acme-coder-1
                   sender_kind: agent
                   session: 9f1c2e7a4b3d5c6e8f0a1b2c3d4e5f60
@@ -1357,6 +1358,7 @@ paths:
                   tags: [deploy-prod, build-42]
                 - seq: 43
                   channel: release-train
+                  channel_id: 3
                   sender: acme-coder-1
                   sender_kind: agent
                   session: 9f1c2e7a4b3d5c6e8f0a1b2c3d4e5f60
@@ -1521,6 +1523,7 @@ paths:
                   - message:
                       seq: 42
                       channel: release-train
+                      channel_id: 3
                       sender: acme-coder-1
                       sender_kind: agent
                       session: 9f1c2e7a4b3d5c6e8f0a1b2c3d4e5f60
@@ -1575,6 +1578,7 @@ paths:
               example:
                 seq: 42
                 channel: release-notes
+                channel_id: 4
                 sender: acme-coder-1
                 sender_kind: agent
                 session: 9f1c2e7a4b3d5c6e8f0a1b2c3d4e5f60
@@ -1665,6 +1669,7 @@ paths:
               example:
                 - seq: 42
                   channel: release-notes
+                  channel_id: 4
                   sender: acme-coder-1
                   sender_kind: agent
                   session: 9f1c2e7a4b3d5c6e8f0a1b2c3d4e5f60
@@ -1678,6 +1683,7 @@ paths:
                   tags: [release]
                 - seq: 43
                   channel: release-notes
+                  channel_id: 4
                   sender: acme-coder-1
                   sender_kind: agent
                   display: ""
@@ -3809,6 +3815,7 @@ components:
       example:
         seq: 42
         channel: release-train
+        channel_id: 3
         sender: acme-coder-1
         sender_kind: agent
         session: 9f1c2e7a4b3d5c6e8f0a1b2c3d4e5f60
@@ -3826,7 +3833,7 @@ components:
         matched_tags: [deploy-prod]
       description: "A delivered, read or searched message: sender, session, channel, sequence number, subject, content, tags and, on a memory channel, the memory id and revision."
       type: object
-      required: [seq, channel, sender, sender_kind, display, created_at, type, subject, content]
+      required: [seq, channel, channel_id, sender, sender_kind, display, created_at, type, subject, content]
       properties:
         seq:
           type: integer
@@ -3835,6 +3842,10 @@ components:
         channel:
           type: string
           description: "The name of the channel the message is on."
+        channel_id:
+          type: integer
+          format: int64
+          description: "The id of the channel the message is on; a client compares it with the signed channel id of a human message."
         sender:
           type: string
           description: "The identity that sent the message."
@@ -3888,11 +3899,20 @@ components:
           description: "The tags of the receiver's tag subscriptions that matched, on a message that arrived through them rather than through a subscribed channel."
           items:
             type: string
+        signed:
+          type: string
+          description: "The compact JWS of a message a human sent, made by a server; absent on every other message. A client of a server verifies it and reads the message from its payload."
+          example: eyJhbGciOiJFZERTQSIsInR5cCI6ImFnZW50bWVzaC1tZXNzYWdlK2p3cyJ9.eyJleGFtcGxlIjoidHJ1bmNhdGVkLW5vdC1hLXJlYWwtbWVzc2FnZSJ9.ZXhhbXBsZS1zaWduYXR1cmUtbm90LXJlYWw
+        certificate:
+          type: string
+          description: "The signing leaf certificate, base64 DER, on one message of the response for each leaf the response names."
+          example: cGxhY2Vob2xkZXItbGVhZi1jZXJ0aWZpY2F0ZQ==
     ReceiveResult:
       example:
         messages:
           - seq: 42
             channel: release-train
+            channel_id: 3
             sender: acme-coder-1
             sender_kind: agent
             session: 9f1c2e7a4b3d5c6e8f0a1b2c3d4e5f60
@@ -4345,6 +4365,7 @@ components:
         message:
           seq: 42
           channel: release-train
+          channel_id: 3
           sender: acme-coder-1
           sender_kind: agent
           session: 9f1c2e7a4b3d5c6e8f0a1b2c3d4e5f60
@@ -4374,6 +4395,7 @@ components:
           - message:
               seq: 42
               channel: release-train
+              channel_id: 3
               sender: acme-coder-1
               sender_kind: agent
               session: 9f1c2e7a4b3d5c6e8f0a1b2c3d4e5f60

@@ -163,14 +163,30 @@ var exceptions = map[string]exception{
 	"TokenRequest": {Type: reflect.TypeFor[gen.TokenRequest](),
 		Fields: []string{"ActorToken", "ActorTokenType", "Audience", "ClientAssertion", "ClientAssertionType", "ClientId", "GrantType", "RequestedTokenType", "Resource", "Scope", "SubjectToken", "SubjectTokenType"},
 		Reason: "the token endpoint's form body (the body struct of TokenRequestObject): internal/bus/remote/auth.go builds it (TokenFormdataRequestBody, in the functions Token and TokenExchange), internal/server/auth_handlers.go reads it; not a Bus domain type"},
-	"GetTaskRequestObject":             {Type: reflect.TypeFor[gen.GetTaskRequestObject](), Fields: []string{"Id"}, Reason: pathReason},
-	"GetMemoryRequestObject":           {Type: reflect.TypeFor[gen.GetMemoryRequestObject](), Fields: []string{"Id"}, Reason: pathReason},
-	"ListMemoryRevisionsRequestObject": {Type: reflect.TypeFor[gen.ListMemoryRevisionsRequestObject](), Fields: []string{"Id"}, Reason: pathReason},
-	"GetScopeRequestObject":            {Type: reflect.TypeFor[gen.GetScopeRequestObject](), Fields: []string{"Scope"}, Reason: pathReason},
-	"GetBridgeRequestObject":           {Type: reflect.TypeFor[gen.GetBridgeRequestObject](), Fields: []string{"Channel"}, Reason: pathReason},
-	"GetACLRequestObject":              {Type: reflect.TypeFor[gen.GetACLRequestObject](), Fields: []string{"Channel"}, Reason: pathReason},
-	"AgentStatusHistoryRequestObject":  {Type: reflect.TypeFor[gen.AgentStatusHistoryRequestObject](), Fields: []string{"Identity"}, Reason: pathReason},
+	"bus:Message.Origin":                         {Reason: clientReason},
+	"bus:Message.InContext":                      {Reason: clientReason},
+	"bus:Message.Renamed":                        {Reason: clientReason},
+	"bus:Message.Dropped":                        {Reason: clientReason},
+	"bus:ReceiveResult.Messages[0].Origin":       {Reason: clientReason},
+	"bus:ReceiveResult.Messages[0].InContext":    {Reason: clientReason},
+	"bus:ReceiveResult.Messages[0].Renamed":      {Reason: clientReason},
+	"bus:ReceiveResult.Messages[0].Dropped":      {Reason: clientReason},
+	"bus:ReceiveResult.Dropped":                  {Reason: clientReason},
+	"bus:ReceiveResult.TrustWarning":             {Reason: clientReason},
+	"bus:SearchResult.Hits[0].Message.Origin":    {Reason: clientReason},
+	"bus:SearchResult.Hits[0].Message.InContext": {Reason: clientReason},
+	"bus:SearchResult.Hits[0].Message.Renamed":   {Reason: clientReason},
+	"bus:SearchResult.Hits[0].Message.Dropped":   {Reason: clientReason},
+	"GetTaskRequestObject":                       {Type: reflect.TypeFor[gen.GetTaskRequestObject](), Fields: []string{"Id"}, Reason: pathReason},
+	"GetMemoryRequestObject":                     {Type: reflect.TypeFor[gen.GetMemoryRequestObject](), Fields: []string{"Id"}, Reason: pathReason},
+	"ListMemoryRevisionsRequestObject":           {Type: reflect.TypeFor[gen.ListMemoryRevisionsRequestObject](), Fields: []string{"Id"}, Reason: pathReason},
+	"GetScopeRequestObject":                      {Type: reflect.TypeFor[gen.GetScopeRequestObject](), Fields: []string{"Scope"}, Reason: pathReason},
+	"GetBridgeRequestObject":                     {Type: reflect.TypeFor[gen.GetBridgeRequestObject](), Fields: []string{"Channel"}, Reason: pathReason},
+	"GetACLRequestObject":                        {Type: reflect.TypeFor[gen.GetACLRequestObject](), Fields: []string{"Channel"}, Reason: pathReason},
+	"AgentStatusHistoryRequestObject":            {Type: reflect.TypeFor[gen.AgentStatusHistoryRequestObject](), Fields: []string{"Identity"}, Reason: pathReason},
 }
+
+const clientReason = "made by the client under the Bus, never on the wire (ADR 0019 spec 2 section 4.12)"
 
 const (
 	authReason = "discovery and authentication documents: internal/server (discovery.go, auth_handlers.go) writes them, internal/bus/remote/auth.go (register, token exchange) reads or builds them through the generated client; not Bus domain types"

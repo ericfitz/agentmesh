@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
 
 	"github.com/ericfitz/agentmesh/internal/bus"
@@ -15,6 +16,11 @@ import (
 func (c *Core) ToBusMessages(ctx context.Context, tx store.Tx, ms []store.Message) ([]bus.Message, error) {
 	names := map[int64]string{}
 	display := map[string]string{}
+	certs, err := c.leafCertificates(ctx, tx, ms)
+	if err != nil {
+		return nil, err
+	}
+	sent := map[int64]bool{}
 	out := make([]bus.Message, 0, len(ms))
 	for _, m := range ms {
 		name, ok := names[m.ChannelID]
@@ -46,8 +52,40 @@ func (c *Core) ToBusMessages(ctx context.Context, tx store.Tx, ms []store.Messag
 			Seq: m.Seq, Channel: name, Sender: m.Sender, SenderKind: bus.IdentityKind(m.SenderKind), Session: m.SessionID, Display: d,
 			CreatedAt: m.CreatedAt, Type: m.Type, Subject: m.Subject, Content: m.Content,
 			ReplyTo: m.ReplyTo, Metadata: m.Metadata, MemoryID: m.MemoryID, Revision: m.Revision,
-			Tags: m.Tags,
+			Tags: m.Tags, ChannelID: m.ChannelID, Signed: m.Signed,
 		})
+		// The certificate rides on the first message of the call for each
+		// leaf (Plan ruling 5): the callers cut a prefix, so it is never cut
+		// away while a message of its leaf stays.
+		if m.LeafID != nil && !sent[*m.LeafID] {
+			sent[*m.LeafID] = true
+			out[len(out)-1].Certificate = certs[*m.LeafID]
+		}
+	}
+	return out, nil
+}
+
+// leafCertificates reads the DER of every leaf the rows name, base64, by
+// trust_material id; a leaf with no row is absent.
+func (c *Core) leafCertificates(ctx context.Context, tx store.Tx, ms []store.Message) (map[int64]string, error) {
+	var ids []int64
+	seen := map[int64]bool{}
+	for _, m := range ms {
+		if m.LeafID != nil && !seen[*m.LeafID] {
+			seen[*m.LeafID] = true
+			ids = append(ids, *m.LeafID)
+		}
+	}
+	out := make(map[int64]string, len(ids))
+	if len(ids) == 0 {
+		return out, nil
+	}
+	rows, err := tx.TrustCertificatesByID(ctx, ids)
+	if err != nil {
+		return nil, FromStore(err)
+	}
+	for _, r := range rows {
+		out[r.ID] = base64.StdEncoding.EncodeToString(r.DER)
 	}
 	return out, nil
 }

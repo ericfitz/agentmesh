@@ -68,7 +68,8 @@ func FromGenMessage(m gen.Message) (ab2bus.Message, error) {
 		Display: m.Display, CreatedAt: m.CreatedAt, Type: m.Type, Subject: m.Subject,
 		Content: m.Content, ReplyTo: m.ReplyTo, Metadata: deref(m.Metadata),
 		MemoryID: m.MemoryId, Revision: m.Revision, Tags: deref(m.Tags),
-		MatchedTags: deref(m.MatchedTags),
+		MatchedTags: deref(m.MatchedTags), ChannelID: m.ChannelId, Signed: deref(m.Signed),
+		Certificate: deref(m.Certificate),
 	}, nil
 }
 
@@ -78,7 +79,8 @@ func toGenMessage(m ab2bus.Message) gen.Message {
 		Display: m.Display, CreatedAt: m.CreatedAt, Type: m.Type, Subject: m.Subject,
 		Content: m.Content, ReplyTo: m.ReplyTo, Metadata: mapPtr(m.Metadata),
 		MemoryId: m.MemoryID, Revision: m.Revision, Tags: slicePtr(m.Tags),
-		MatchedTags: slicePtr(m.MatchedTags),
+		MatchedTags: slicePtr(m.MatchedTags), ChannelId: m.ChannelID, Signed: strPtr(m.Signed),
+		Certificate: strPtr(m.Certificate),
 	}
 }
 

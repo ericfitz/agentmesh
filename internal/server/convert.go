@@ -21,6 +21,7 @@ func toGenMessage(m bus.Message) gen.Message {
 		Seq: m.Seq, Channel: m.Channel, Sender: m.Sender, SenderKind: gen.MessageSenderKind(m.SenderKind), Display: m.Display,
 		CreatedAt: m.CreatedAt, Type: m.Type, Subject: m.Subject, Content: m.Content,
 		ReplyTo: m.ReplyTo, MemoryId: m.MemoryID, Revision: m.Revision,
+		ChannelId: m.ChannelID, Signed: optStr(m.Signed), Certificate: optStr(m.Certificate),
 	}
 	if m.Session != "" {
 		s := m.Session
