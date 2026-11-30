@@ -140,7 +140,14 @@ build_dumps() {
 
 # deps_dump prints the path of the deps dump for the current TAGS.
 deps_dump() {
-	if [ -z "$TAGS" ]; then printf '%s' "$DUMPDIR/deps.0"; else printf '%s' "$DUMPDIR/deps.1"; fi
+	if [ -z "$TAGS" ]; then
+		printf '%s' "$DUMPDIR/deps.0"
+	elif [ "$TAGS" = "$M7_TAGS" ]; then
+		printf '%s' "$DUMPDIR/deps.1"
+	else
+		echo "m7-exit-checks: TAGS '$TAGS' is neither the default build nor M7_TAGS '$M7_TAGS'" >&2
+		exit 2
+	fi
 }
 
 # AWK_CLOSURE reads a deps dump ("<path> <imports...>" per line). Variables:
@@ -150,7 +157,8 @@ deps_dump() {
 # are walked in import-path order; the closure of each is its DFS post-order
 # (self last), as `go list -deps` prints it. Standard library packages (no dot
 # in the first path element) are never walked. An exact pattern that matches
-# no package is an error (exit 2), as it is for go list.
+# no package is an error (exit 2), as it is for go list; so is a wildcard that
+# matches none, because a typo in a pattern would otherwise disable its rule.
 # shellcheck disable=SC2016  # awk program: no shell expansion wanted
 AWK_CLOSURE='
 function isstd(p,   a) { split(p, a, "/"); return index(a[1], ".") == 0 }
@@ -172,7 +180,9 @@ END {
 		p = mods[i]
 		if (wild ? under(p, base) : p == base) sel[++ns] = p
 	}
-	if (ns == 0 && !wild) { print "no package matches " base > "/dev/stderr"; exit 2 }
+	if (ns == 0) { print "no package matches " base (wild ? "/..." : "") > "/dev/stderr"; exit 2 }
+	# Sorted by import path string; go list walks directories, so only the
+	# order of several violation lines can differ (siblings a-b and a/b).
 	for (i = 2; i <= ns; i++) {
 		v = sel[i]
 		for (j = i - 1; j >= 1 && sel[j] > v; j--) sel[j + 1] = sel[j]
@@ -214,7 +224,7 @@ closure_rule() {
 	esac
 	for entry in "$@"; do list="$list $entry"; done
 	out="$(awk -v mode="$mode" -v mod="$MOD" -v base="$base" -v wild="$wild" -v rule="$rule" -v list="$list" "$AWK_CLOSURE" "$(deps_dump)")" || {
-		echo "m7-exit-checks: go list $pattern failed" >&2
+		echo "m7-exit-checks: rule $rule: pattern $pattern matched no package" >&2
 		exit 2
 	}
 	if [ -n "$out" ]; then
@@ -332,10 +342,11 @@ import_check() {
 	# rootca also writes its files through internal/atomicfile (ADR 0021).
 	check_allowlist pki-leaf ./internal/pki "$MOD/internal/pki"
 	check_allowlist pki-leaf ./internal/pki/rootca "$MOD/internal/pki" "$MOD/internal/atomicfile"
-	# The client's trust store imports the standard library, internal/filelock
-	# internal/pki and internal/atomicfile. The rule lists the dependencies of the platform it runs
-	# on: internal/filelock imports no golang.org/x/sys on Unix, while its
-	# Windows build imports golang.org/x/sys/windows, so this rule is for Unix.
+	# The client's trust store imports the standard library, internal/filelock,
+	# internal/pki and internal/atomicfile. The rule lists the dependencies of
+	# the platform it runs on: internal/filelock imports no golang.org/x/sys on
+	# Unix, while its Windows build imports golang.org/x/sys/windows, so this
+	# rule is for Unix.
 	check_allowlist trust-leaf ./internal/trust "$MOD/internal/trust" "$MOD/internal/filelock" "$MOD/internal/pki" "$MOD/internal/atomicfile"
 	check_allowlist provenance-leaf ./internal/provenance "$MOD/internal/provenance" "$MOD/internal/pki" github.com/go-jose/go-jose/v4
 	local tags

@@ -415,8 +415,10 @@ m7_stub_pkg() {
 # slackapi/slackgo (the importer scan); core and the clients never import
 # slackapi or slack-go. The signing key provider rules: keyprovider and kmsfake
 # are allowlisted leaves, the consumers never import a backend package, and a
-# tagged file cannot hide an import (the tagged pass). An import go list cannot resolve must exit 2, never
-# pass as a package with no imports.
+# tagged file cannot hide an import (the tagged pass). An import go list
+# cannot resolve must exit 2, never pass as a package with no imports. A rule
+# pattern that matches no package, and a tag set the script does not know,
+# must exit 2 as well.
 block_m7_deps_rule_fires() {
 	local label=m7-deps-rule-fires m=github.com/ericfitz/agentmesh log="$tmp/b22z.log" rc=0
 	begin
@@ -492,6 +494,24 @@ block_m7_deps_rule_fires() {
 		problem "$label" "an unresolvable import: exit $rc, expected 2: $(tail -n 3 "$log" | tr '\n' ' ')"
 	fi
 	rm -f "$wt/internal/core/notify/probe_m7.go"
+	# A wildcard pattern that matches no package (a typo) must not pass.
+	if mutate_file "$label" scripts/m7-exit-checks.sh "check_deps store-no-core './internal/store/...' internal/core" "check_deps store-no-core './internal/stor/...' internal/core"; then
+		rc=0
+		bash "$wt/scripts/m7-exit-checks.sh" --deps-only >"$log" 2>&1 || rc=$?
+		[ "$rc" -eq 2 ] || problem "$label" "a wildcard pattern matching no package: exit $rc, expected 2: $(tail -n 3 "$log" | tr '\n' ' ')"
+		grep -qF -- 'pattern ./internal/stor/... matched no package' "$log" || problem "$label" "a wildcard pattern matching no package: log lacks the pattern: $(tail -n 3 "$log" | tr '\n' ' ')"
+	fi
+	revert
+	# A tag set that is neither the default nor M7_TAGS must not pass.
+	# shellcheck disable=SC2016  # the anchor is literal text
+	if mutate_file "$label" scripts/m7-exit-checks.sh 'TAGS="$tags"' 'TAGS="bogus"'; then
+		rc=0
+		bash "$wt/scripts/m7-exit-checks.sh" --deps-only >"$log" 2>&1 || rc=$?
+		[ "$rc" -eq 2 ] || problem "$label" "an unknown tag set: exit $rc, expected 2: $(tail -n 3 "$log" | tr '\n' ' ')"
+		grep -qF -- "TAGS 'bogus' is neither" "$log" || problem "$label" "an unknown tag set: log lacks the message: $(tail -n 3 "$log" | tr '\n' ' ')"
+	fi
+	revert
+	rc=0
 	if bash "$wt/scripts/m7-exit-checks.sh" --deps-only >"$log" 2>&1; then
 		grep -qF 'deps_ok=1' "$log" || problem "$label" "clean tree: exit 0 without deps_ok=1"
 	else
