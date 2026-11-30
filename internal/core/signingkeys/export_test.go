@@ -4,7 +4,9 @@ import (
 	"context"
 
 	"github.com/ericfitz/agentmesh/internal/bus"
+	"github.com/ericfitz/agentmesh/internal/core"
 	"github.com/ericfitz/agentmesh/internal/pki"
+	"github.com/ericfitz/agentmesh/internal/provenance"
 )
 
 // BusLeaf is busLeaf.
@@ -27,3 +29,6 @@ func SetRunParkedHook(f func()) { runParkedHook = f }
 // SetTrustReadHook sets the function Run calls before each read of the stored
 // trust number that a hint causes (nil clears it).
 func SetTrustReadHook(f func()) { trustReadHook = f }
+
+// PayloadOf is payloadOf.
+func PayloadOf(hm core.HumanMessage) provenance.Payload { return payloadOf(hm) }

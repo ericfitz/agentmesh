@@ -9,6 +9,7 @@ import (
 	"crypto/x509"
 	"errors"
 	"fmt"
+	"io"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -69,14 +70,20 @@ type leafKey struct {
 	gen        uint64 // the load generation at the swap
 	issuedAt   time.Time
 	thumbprint string
+	rowID      int64 // the id of the leaf's trust_material row
 	verified   pki.Verified
 	signer     leafSigner
 }
 
-// leafSigner signs with an in-memory Ed25519 key; it is a token.ContextSigner.
+// leafSigner signs with an in-memory Ed25519 key; it is a token.ContextSigner
+// and a crypto.Signer (provenance.Sign takes the latter).
 type leafSigner struct{ priv ed25519.PrivateKey }
 
 func (s leafSigner) Public() crypto.PublicKey { return s.priv.Public() }
+
+func (s leafSigner) Sign(r io.Reader, digest []byte, opts crypto.SignerOpts) ([]byte, error) {
+	return s.priv.Sign(r, digest, opts)
+}
 
 func (s leafSigner) SignContext(ctx context.Context, digest []byte, opts crypto.SignerOpts) ([]byte, error) {
 	if err := ctx.Err(); err != nil {
@@ -119,6 +126,8 @@ type Manager struct {
 	// due and Run waits on.
 	stopped string
 	wake    chan struct{}
+	// behind: Behind was called and the next Step reloads first (guarded by mu).
+	behind bool
 
 	// bundle is the snapshot of the last load (Bundle). It is read without mu, so
 	// a reader never waits for a load that holds mu across a Store read.
@@ -359,13 +368,16 @@ func (m *Manager) issueLocked(ctx context.Context) error {
 	}
 	// No trust lock: a leaf row is append-only under a random serial and does not
 	// change the trust number (section 4.9: the bundle carries no leaf).
+	var rowID int64
 	err = m.trust.Store.Tx(ctx, func(ctx context.Context, tx store.Tx) error {
-		_, err := tx.PutTrustCertificate(ctx, pl.row)
+		var err error
+		rowID, err = tx.PutTrustCertificate(ctx, pl.row)
 		return err
 	})
 	if err != nil {
 		return core.FromStore(err)
 	}
+	pl.key.rowID = rowID
 	if notify := m.adopt(pl); notify != nil {
 		notify()
 	}

@@ -158,9 +158,11 @@ func (m *Manager) RotateSigningKey(ctx context.Context, admin string, in bus.Rot
 					return err
 				}
 				revoked := revokedOf(entries, newly)
-				if _, err := tx.PutTrustCertificate(ctx, pl.row); err != nil {
+				id, err := tx.PutTrustCertificate(ctx, pl.row)
+				if err != nil {
 					return err
 				}
+				pl.key.rowID = id
 				if err := tx.PutCRL(ctx, crl); err != nil {
 					return err
 				}

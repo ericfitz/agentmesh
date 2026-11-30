@@ -67,9 +67,9 @@ func (m *Manager) Step(ctx context.Context) time.Time {
 	now := m.trust.Now()
 
 	m.mu.Lock()
-	reloadDue := m.lastReload.IsZero() || !now.Before(m.lastReload.Add(token.ReloadInterval)) || now.Before(m.lastReload)
+	reloadDue := m.behind || m.lastReload.IsZero() || !now.Before(m.lastReload.Add(token.ReloadInterval)) || now.Before(m.lastReload)
 	if reloadDue {
-		m.lastReload = now
+		m.lastReload, m.behind = now, false
 	}
 	m.mu.Unlock()
 	if reloadDue {

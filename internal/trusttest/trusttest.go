@@ -154,7 +154,8 @@ func (f *Fixture) Install(t testing.TB, c *core.Core) {
 
 // Manager starts a leaf manager over c: it installs the fixture's intermediate
 // when c's Store holds none, then calls signingkeys.New with a leaf validity of
-// 168 hours. It is fatal on an error.
+// 168 hours. It is fatal on an error. The Manager is also the core.Signer a
+// server passes to core.Options (it signs human messages with its current leaf).
 func (f *Fixture) Manager(t testing.TB, c *core.Core) *signingkeys.Manager {
 	t.Helper()
 	ctx := context.Background()
