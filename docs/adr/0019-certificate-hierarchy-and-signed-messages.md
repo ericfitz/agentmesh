@@ -288,7 +288,7 @@ The spec 2 plan (`docs/superpowers/plans/2026-11-29-adr-0019-spec-2-signed-human
 - Plan ruling 18: the state file's delivery members have one writer (`sessionstate.Delivery`, `UpdateDelivery`), replacing "take them from disk first".
 - Plan ruling 19: an answer without a batch token moves nothing.
 - Plan ruling 20: the seen entries are `{"k":"api","seq":N,"ts":MS}` and `{"k":"slack","ch":ID,"slack_ts":"..."}`; `known` is cut from the front to 4096.
-- Plan ruling 21: a state file that cannot be written fails the receive with a retryable `unavailable` naming the file, and delivers nothing.
+- Plan ruling 21: a state file that cannot be written fails the receive with an `unavailable` naming the file, and delivers nothing. The plan's line 65 says not retryable; the build answers retryable (`internal/client/session.go:85`), and the documents follow the build.
 - Plan ruling 22: the client's drop log is `<data dir>/logs/provenance.log`, one line per process and message, never content.
 - Plan ruling 23: `/v1/admin/signing-keys/rotate` leaves the CATS skip list; `ROTATE_NEEDS_HUMAN_403` replaces the rule for the revoked own bearer.
 - Plan ruling 24: tests mint human bearers with the fixture's own issuer; `internal/e2e` gets a fake provider and exchanges a provider token.

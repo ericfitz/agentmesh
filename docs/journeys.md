@@ -423,7 +423,7 @@ Actor: administrator. An administrator bridges a channel of an open scope to a p
 
 ### J10 Signing key rotation (rank 11, low; depends on J1)
 
-Actor: administrator. An administrator lists the server's signing leaves, forces a renewal (a renewal always revokes every other unexpired leaf under the installation's intermediate key), exchanges a fresh client assertion for a new bearer, and lists again to see the new current leaf.
+Actor: administrator. An administrator lists the server's signing leaves, forces a renewal (a renewal always revokes every other unexpired leaf under the installation's intermediate key), signs in again for a new bearer, and lists again to see the new current leaf.
 
 1. listSigningKeys (this process's current leaf first); rotateSigningKey (a forced renewal: the answer names the new current leaf and each revoked leaf with its `human_messages` count, the human messages that leaf signed, tombstoned ones included; the bearers a revoked leaf signed stop verifying, so the administrator signs in again for a new bearer); token; listSigningKeys with the new bearer. The server needs the trust settings, with the intermediate key in a file or a key service; local mode answers 503 `unavailable`, not retryable.
 
