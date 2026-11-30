@@ -295,7 +295,8 @@ case_stale_stop_fails() {
   finish_case
 }
 
-# A normal run whose final power-off fails keeps the lock: the next run sees it stale and stops the VM.
+# A normal run whose final power-off fails while vmrun list shows no VM (a powered-off VM cannot be
+# stopped) leaves nothing to repair: the lock is released. (stale-stop-fails holds the running case.)
 case_final_stop_fails() {
   setup_case final-stop-fails copy-back-fails
   mkdir -p "$CDIR/fx"
@@ -304,8 +305,8 @@ case_final_stop_fails() {
   run_script WT_CASE_DIR="$CDIR/fx"
   expect_rc 3
   expect_no_pass
-  [ -f "$STATE/windows-test.lock" ] || fail "the lock was dropped although the stop failed"
-  [ ! -e "$STATE/windows-test.lock.d" ] || fail "mutex remains"
+  expect_msg "is not running"
+  expect_no_lock
   finish_case
 }
 
@@ -441,8 +442,7 @@ case_bad_vm_password() {
   expect_msg "agentmesh-windows-test"
   expect_msg "vm-encryption"
   expect_msg "security add-generic-password -U -s agentmesh-windows-test -a vm-encryption"
-  # the trap's hard stop is refused too, so the lock stays for the next run to repair
-  [ -f "$STATE/windows-test.lock" ] || fail "the lock was dropped although the stop failed"
+  expect_no_lock
   expect_no_pass
   finish_case
 }

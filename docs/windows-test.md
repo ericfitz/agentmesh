@@ -117,7 +117,10 @@ snapshot section). A lock whose PID is dead, or whose PID a younger process reus
 the lock, powers the VM off if it is running (logged in `vmrun.log`) and proceeds.
 The lock logic is shared with `verify-linux.sh` in `scripts/lib/devstate.sh`; a PID
 of another user counts as live. SIGINT and SIGTERM power the VM off and
-remove the lock; SIGKILL leaves both, which the next run repairs as above. The
+remove the lock. If that power-off fails and `vmrun list` still shows the VM (or
+cannot be read), the lock stays, so the next run sees a stale lock and stops the VM;
+if the VM is not listed there is nothing to repair and the lock goes. SIGKILL leaves
+both the VM and the lock, which the next run repairs as above. The
 lock is written under a short mutex directory `windows-test.lock.d`; a run killed
 with SIGKILL inside that few-millisecond window leaves it and the next run says
 which directory to remove.
@@ -129,13 +132,16 @@ which directory to remove.
 - 2: usage or a precondition failed: no vmrun, no VM, missing or wrong Keychain
   item or password, source VM path, VM already running, live lock, malformed lock.
 - 3: infrastructure failure: guest operations never ready, a guest copy failed, the job or a
-  vmrun call timed out, the results are incomplete or malformed. The VM is
-  powered off and no pass is recorded.
+  vmrun call timed out, the results are incomplete or malformed. No pass is
+  recorded. The script powers the VM off; if that fails while the VM runs, the
+  lock stays and the next run stops the VM first.
 
 Environment: `AGENTMESH_WINDOWS_TEST_TOOLS_TIMEOUT` (600 s),
 `AGENTMESH_WINDOWS_TEST_RUN_TIMEOUT` (2700 s), `AGENTMESH_WINDOWS_TEST_CALL_TIMEOUT`
 (120 s), `AGENTMESH_WINDOWS_TEST_POLL_SECONDS` (5), `AGENTMESH_VMRUN`,
-`AGENTMESH_SECURITY`, `AGENTMESH_WINDOWS_TEST_VMX`, `AGENTMESH_DEV_STATE`.
+`AGENTMESH_SECURITY`, `AGENTMESH_WINDOWS_TEST_VMX`, `AGENTMESH_DEV_STATE`,
+`AGENTMESH_DEV_MUTEX_TRIES` (50 polls, 0.1 s apart, for the lock's mutex directory;
+1 to 4 digits).
 
 ## Tests
 

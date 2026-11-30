@@ -84,8 +84,17 @@ cleanup() {
     CHILD=""
   fi
   if [ "$STARTED" = 1 ]; then
-    # when the stop fails the lock stays: the next run then sees a stale lock and stops the VM
-    vm_stop_hard || { say "could not power off $VMX; the next run stops it"; LOCKED=0; }
+    # When the stop fails and the VM is (or may be) still running, the lock stays: the next run then
+    # sees a stale lock and stops the VM. A VM that is not listed (a failed revert or start, a wrong
+    # password: a stop of a powered-off VM fails) leaves nothing to repair, so the lock goes.
+    if ! vm_stop_hard; then
+      if ! vm 60 "$WORK/list.out" none list || vm_listed "$WORK/list.out"; then
+        say "could not power off $VMX; the next run stops it"
+        LOCKED=0
+      else
+        say "the stop failed but $VMX is not running"
+      fi
+    fi
   fi
   if [ "$LOCKED" = 1 ]; then devstate_lock_release "$LOCKFILE"; fi
   [ -z "$MUTEX" ] || rmdir "$MUTEX" 2>/dev/null || true
@@ -146,6 +155,15 @@ vm_stop_hard() {
   return "$rc"
 }
 
+# vm_listed LISTFILE: return 0 when the vmrun list output names the test VM (vmx_norm, set below).
+vm_listed() {
+  local listed
+  while IFS= read -r listed || [ -n "$listed" ]; do
+    case "$listed" in /*) [ "$(norm "$listed")" != "$vmx_norm" ] || return 0 ;; esac
+  done <"$1"
+  return 1
+}
+
 # ---- 1. resolve the commit and check preconditions ----
 COMMIT_ARG=${1:-HEAD}
 case "$COMMIT_ARG" in -*) die 2 "COMMIT must not start with '-': '$COMMIT_ARG'" ;; esac
@@ -188,9 +206,7 @@ MUTEX=$MUTEX_PATH
 
 vm 60 "$WORK/list.out" none list || die 2 "vmrun list failed: $(head -c 300 "$WORK/list.out" | tr '\n' ' ')"
 RUNNING=0
-while IFS= read -r listed || [ -n "$listed" ]; do
-  case "$listed" in /*) [ "$(norm "$listed")" != "$vmx_norm" ] || RUNNING=1 ;; esac
-done <"$WORK/list.out"
+vm_listed "$WORK/list.out" && RUNNING=1
 
 STALE=0
 lock_rc=0
@@ -220,7 +236,7 @@ find "$LOGDIR" -mindepth 1 -delete
 rm -f "$STATE/passes/$CHECK/$SHA"
 
 # The VM a dead run left running is stopped here, with the lock held and the log open,
-# so the stop is in vmrun.log (issue #49 minor 5); a failure exits 3 and the trap drops the lock.
+# so the stop is in vmrun.log (issue #49 minor 5); a failure exits 3 and the trap retries the stop and keeps the lock while the VM runs.
 if [ "$STALE" = 1 ] && [ "$RUNNING" = 1 ]; then
   say "powering off the VM the dead run left running"
   STARTED=1 # a failed stop is retried by the trap, which keeps the lock when it fails too

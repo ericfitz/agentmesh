@@ -569,7 +569,7 @@ for sig in INT TERM; do
   RC=0
   # perl restores SIGINT, which a background job of a non-interactive shell ignores
   # shellcheck disable=SC2016  # perl code, not shell
-  (cd "$HREPO" && env AGENTMESH_DEV_STATE="$STATE" AGENTMESH_PREPUSH_RUNNERS="$RUNNERS" PP_CALLS="$CALLS" \
+  (cd "$HREPO" && exec env AGENTMESH_DEV_STATE="$STATE" AGENTMESH_PREPUSH_RUNNERS="$RUNNERS" PP_CALLS="$CALLS" \
     AGENTMESH_PREPUSH_CLEARING_HOLD="$hold" \
     perl -e '$SIG{INT} = "DEFAULT"; exec @ARGV' bash "$SCRIPT" --run "$TIPG" "$TIPB") >"$OUT" 2>&1 &
   runpid=$!
@@ -585,6 +585,38 @@ for sig in INT TERM; do
   [ "$RC" != 0 ] || fail "exit 0 after SIG$sig"
   [ ! -e "$STATE/gates-selftest.lock.d.clearing" ] || fail "SIG$sig leaked the .clearing guard"
   expect_no_calls
+  finish
+done
+
+# SIGTERM to --run alone must not wait for the foreground runner (up to the 5400 s bound): the runner is
+# killed, the gates lock and the guard are released.
+for tc in windows-test:TIPB:C0:3137 gates-selftest:TIPG:TIPB:3138; do
+  IFS=: read -r chk tipv basev secs <<<"$tc"
+  setup_hook "run-term-$chk"
+  svar=PP_SLEEP_${chk//-/_}
+  RC=0
+  (cd "$HREPO" && exec env AGENTMESH_DEV_STATE="$STATE" AGENTMESH_PREPUSH_RUNNERS="$RUNNERS" PP_CALLS="$CALLS" \
+    "$svar=$secs" bash "$SCRIPT" --run "${!tipv}" "${!basev}") >"$OUT" 2>&1 &
+  runpid=$!
+  n=0
+  until [ -s "$CALLS" ]; do
+    n=$((n + 1))
+    if [ "$n" -gt 150 ]; then fail "the runner never started"; break; fi
+    sleep 0.1
+  done
+  kill -TERM "$runpid" 2>/dev/null || true
+  n=0
+  while kill -0 "$runpid" 2>/dev/null; do
+    n=$((n + 1))
+    if [ "$n" -gt 100 ]; then fail "still running 10 s after SIGTERM"; kill -KILL "$runpid" 2>/dev/null || true; break; fi
+    sleep 0.1
+  done
+  wait "$runpid" || RC=$?
+  [ "$RC" = 143 ] || fail "exit $RC after SIGTERM, want 143"
+  ! pgrep -f "sleep $secs" >/dev/null || { fail "the runner was left running"; pkill -f "sleep $secs" || true; }
+  expect_no_lock
+  [ ! -e "$STATE/gates-selftest.lock.d.clearing" ] || fail "the .clearing guard is left behind"
+  expect_no_pass "$chk" "${!tipv}"
   finish
 done
 

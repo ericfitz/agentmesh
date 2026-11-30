@@ -40,15 +40,17 @@ if (-not (Test-Path -LiteralPath (Join-Path $Src '.git'))) {
 }
 
 # Staleness probe: every module go.sum names (a line whose version is not a /go.mod hash)
-# must have a download directory in the module cache; one missing means the baseline
-# predates a dependency change.
+# must have its version's zip in the module cache (cache\download\<module>\@v\<version>.zip,
+# module path and version escaped the way go does); one missing means the baseline predates
+# a dependency change or a version bump.
 $gomodcache = go env GOMODCACHE
 $missing = $false
 foreach ($line in (Get-Content -LiteralPath (Join-Path $Src 'go.sum'))) {
     $parts = $line -split ' '
     if ($parts.Count -lt 2 -or $parts[1].EndsWith('/go.mod')) { continue }
     $escaped = [regex]::Replace($parts[0], '[A-Z]', { param($m) '!' + $m.Value.ToLower() })
-    $cache = Join-Path $gomodcache ('cache\download\' + ($escaped -replace '/', '\') + '\@v')
+    $escapedVer = [regex]::Replace($parts[1], '[A-Z]', { param($m) '!' + $m.Value.ToLower() })
+    $cache = Join-Path $gomodcache ('cache\download\' + ($escaped -replace '/', '\') + '\@v\' + $escapedVer + '.zip')
     if (-not (Test-Path -LiteralPath $cache)) { $missing = $true; break }
 }
 if ($missing) { Add-Result 'GOMODCACHE-MISS' }

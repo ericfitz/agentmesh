@@ -278,6 +278,22 @@ take_gates_lock() { # return 1 with a message when the lock cannot be taken
   GATES_LOCK=$dir
 }
 
+# run_child CMD...: run CMD in the background and wait for it, so a SIGINT or SIGTERM reaches the
+# traps at once instead of after the runner (bash defers a trap while a foreground command runs).
+# Sets CHILD_RC; stop_child (from the EXIT trap) terminates the runner and waits for its own cleanup.
+CHILD_PID="" CHILD_RC=0
+run_child() {
+  "$@" &
+  CHILD_PID=$!
+  CHILD_RC=0
+  wait "$CHILD_PID" || CHILD_RC=$?
+  CHILD_PID=""
+}
+stop_child() {
+  [ -z "$CHILD_PID" ] || { kill -TERM "$CHILD_PID" 2>/dev/null || true; wait "$CHILD_PID" 2>/dev/null || true; }
+  CHILD_PID=""
+}
+
 # run_check CHECK TIP: run one runner and record its pass; return 1 on a failure (reported here).
 run_check() {
   local check=$1 tip=$2 runner rc=0 logdir
@@ -289,11 +305,13 @@ run_check() {
       err "FAILED: $check at $tip (lock not taken)"
       return 1
     fi
-    perl -e 'alarm shift; exec @ARGV' "$GATES_TIMEOUT" bash "$runner" "$tip" </dev/null >"$logdir/run.log" 2>&1 || rc=$?
+    run_child perl -e 'alarm shift; exec @ARGV' "$GATES_TIMEOUT" bash "$runner" "$tip" </dev/null >"$logdir/run.log" 2>&1
+    rc=$CHILD_RC
     release_gates_lock
     tail -n 5 "$logdir/run.log"
   else
-    bash "$runner" "$tip" </dev/null || rc=$?
+    run_child bash "$runner" "$tip" </dev/null
+    rc=$CHILD_RC
   fi
   if [ "$rc" -ne 0 ]; then
     err "FAILED: $check at $tip (exit $rc); logs: $logdir"
@@ -317,7 +335,7 @@ main_run() { # main_run [TIP [BASE]]
     base=$(default_base "$tip") || die 1 "there is no merge-base of $tip with origin/main; name the base: make pre-push-checks TIP=$tip BASE=<sha>"
   fi
   # a signal exits through the EXIT trap, so neither the lock nor the stale-lock guard leaks (#60 item 6)
-  trap 'release_gates_lock; release_gates_clearing' EXIT
+  trap 'stop_child; release_gates_lock; release_gates_clearing' EXIT
   trap 'exit 130' INT
   trap 'exit 143' TERM
   local sel

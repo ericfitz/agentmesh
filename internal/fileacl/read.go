@@ -10,9 +10,9 @@ import (
 
 // ReadOwnerOnly reads a regular file that only its owner can read or write:
 // Unix mode 0600 or narrower, CheckOwnerOnly on Windows (where a mode means
-// nothing). The check runs on the open file descriptor, so the bytes read are
-// those of the file that was checked (no gap between a stat by path and the
-// read). A symlink is followed and the target is checked. what names the
+// nothing). On Unix the check runs on the open file descriptor, so the bytes
+// read are those of the file that was checked (no gap between a stat by path
+// and the read); on Windows CheckOwnerOnly checks by path. A symlink is followed and the target is checked. what names the
 // content in the refusal ("a private key"); the error names the path and the
 // fix.
 func ReadOwnerOnly(path, what string) ([]byte, error) {
