@@ -139,8 +139,8 @@ func New(c *core.Core, o Options) http.Handler {
 }
 
 // authenticate never refuses by itself. It always writes the identity key
-// (possibly "", and "" on error), and the caller beside it (zero on error), stashes an Authenticate error under
-// authErrorKey for the validator's AuthenticationFunc, and records the
+// (possibly "", and "" on error), and the caller beside it (zero on error),
+// stashes an Authenticate error under authErrorKey for the validator's AuthenticationFunc, and records the
 // request's base URL for discovery. The 401 therefore comes from the
 // validator and only for operations that require security: an open operation
 // ignores a bad bearer.

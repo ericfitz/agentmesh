@@ -60,6 +60,11 @@ func TestInProcessHasNoCaller(t *testing.T) {
 	if id != "pat" || c != (core.Caller{}) {
 		t.Fatalf("identity %q caller %+v", id, c)
 	}
+	// A caller already on the incoming context is not carried through.
+	r = r.WithContext(core.WithCaller(r.Context(), core.Caller{Kind: "human", Email: "x@example.com"}))
+	if _, c, _ = callerProbe(t, InProcess{}, r); c != (core.Caller{}) {
+		t.Fatalf("InProcess kept an incoming caller %+v", c)
+	}
 	if _, c, _ = callerProbe(t, RefuseAll{}, httptest.NewRequest("GET", "/", nil)); c != (core.Caller{}) {
 		t.Fatalf("RefuseAll caller %+v", c)
 	}
