@@ -3,6 +3,7 @@ package signingkeys_test
 import (
 	"context"
 	"crypto/x509"
+	"errors"
 	"fmt"
 	"reflect"
 	"testing"
@@ -60,9 +61,7 @@ func wantSignUnavailable(t *testing.T, err error, retryable bool) {
 }
 
 func asBus(err error, be **bus.Error) bool {
-	e, ok := err.(*bus.Error)
-	*be = e
-	return ok
+	return errors.As(err, be)
 }
 
 func TestManagerSign(t *testing.T) {
@@ -169,13 +168,13 @@ func TestSignSlackTime(t *testing.T) {
 	}
 }
 
-func TestSignMalformedSlackTimeIsInternal(t *testing.T) {
+func TestSignMalformedSlackTimeIsValidation(t *testing.T) {
 	e, m := rotEnv(t)
 	hm := humanMsg(e.nowMs())
 	hm.Origin = bus.Origin{Source: "slack", Email: "a@example.com", SlackUser: "U1", SlackTS: "bad"}
 	_, _, err := m.Sign(context.Background(), hm)
-	if got := bus.CodeOf(err); got != bus.CodeInternal {
-		t.Fatalf("code %q (%v), want internal", got, err)
+	if got := bus.CodeOf(err); got != bus.CodeValidation {
+		t.Fatalf("code %q (%v), want validation (never internal: No-500 rule)", got, err)
 	}
 }
 

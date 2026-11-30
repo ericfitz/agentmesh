@@ -186,7 +186,7 @@ func TestAppendNoSigner(t *testing.T) {
 	if m := rowOf(t, c, seq); m.SenderKind != store.IdentityHuman || m.Signed != "" || m.LeafID != nil {
 		t.Errorf("row = %+v", m)
 	}
-	// TrustNumber is not read: a core with no signer must not need a trust source.
+	// A core with no signer has no trust source to read: Signer() is nil.
 	if c.Signer() != nil {
 		t.Error("Signer() not nil")
 	}

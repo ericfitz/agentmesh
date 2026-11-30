@@ -37,7 +37,7 @@ func unavailable(msg string, retryable bool) error {
 // copy the current leaf. A stopped manager answers a non-retryable unavailable
 // (an operator must act); every other refusal is a retryable unavailable, except
 // a payload provenance.Sign refuses for a reason other than the Slack time, which
-// is a programming or input error (internal).
+// is a programming error (internal); a malformed Slack timestamp is validation.
 func (m *Manager) Sign(_ context.Context, hm core.HumanMessage) (string, int64, error) {
 	now := m.trust.Now()
 	m.mu.Lock()
@@ -54,6 +54,12 @@ func (m *Manager) Sign(_ context.Context, hm core.HumanMessage) (string, int64, 
 	}
 	if !cur.verified.ValidAt(time.UnixMilli(hm.TS), 0) {
 		return "", 0, unavailable("the message time is outside the signing certificate's validity period", true)
+	}
+	// provenance.Sign is authoritative for every payload rule (Check, CheckOriginTime);
+	// the one pre-check here only gives a malformed slack_ts, which comes from
+	// outside the process, its proper status instead of internal.
+	if hm.Origin.Source == provenance.SourceSlack && !provenance.ValidSlackTS(hm.Origin.SlackTS) {
+		return "", 0, core.E(bus.CodeValidation, "the Slack timestamp %q is not ten digits, a dot and six digits", hm.Origin.SlackTS)
 	}
 	signed, err := provenance.Sign(payloadOf(hm), cur.verified.Leaf, cur.signer)
 	if err != nil {
