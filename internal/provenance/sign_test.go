@@ -2,6 +2,7 @@ package provenance
 
 import (
 	"crypto/ecdsa"
+	"crypto/ed25519"
 	"crypto/elliptic"
 	"crypto/rand"
 	"encoding/json"
@@ -103,5 +104,16 @@ func TestSignRefusesAKeyThatIsNotTheLeafs(t *testing.T) {
 	}
 	if tok, err := Sign(apiPayload(), f.leaf, other); err == nil || tok != "" {
 		t.Errorf("signed with a key that is not the leaf's: %q %v", tok, err)
+	}
+}
+
+func TestSignRefusesASecondKeyOfTheSameType(t *testing.T) {
+	f := newFixture(t)
+	_, other, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tok, err := Sign(apiPayload(), f.leaf, other); err == nil || tok != "" {
+		t.Errorf("signed with a second Ed25519 key: %q %v", tok, err)
 	}
 }

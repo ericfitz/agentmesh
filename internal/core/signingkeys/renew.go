@@ -54,8 +54,9 @@ func failureLine(err error) string {
 // returns when to call it again: the earliest of the next reload
 // (token.ReloadInterval after the last one), the renewal time and a pending
 // retry (Plan ruling 13). A Behind call (the stored trust number is above this
-// process's) makes the next Step reload first, whatever the interval. The result is never before the core's now and never
-// more than token.ReloadInterval after it.
+// process's) makes the next Step reload first, whatever the interval. The
+// result is never before the core's now and never more than
+// token.ReloadInterval after it.
 //
 // The next leaf is issued at the current leaf's issue time plus W/2 and signs
 // from then on. After a failed issue the next attempt is one eighth of the time
