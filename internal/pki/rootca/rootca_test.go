@@ -439,7 +439,7 @@ func TestConcurrentSign(t *testing.T) {
 func pkixName(cn string) pkix.Name { return pkix.Name{CommonName: cn} }
 
 func noRestrict(string) error { return nil }
-func noCheck(string) error    { return nil }
+func noCheck(path string) ([]byte, error) { return os.ReadFile(path) }
 
 // The injected hooks (ADR 0019 rule pki-leaf: this package may not import
 // internal/fileacl). A nil hook is refused, never defaulted.
@@ -530,15 +530,31 @@ func assertNoTemp(t *testing.T, dir string) {
 
 func TestNilCheckRefused(t *testing.T) {
 	dir := newDir(t)
-	if _, err := Sign(dir, csrFor(t, newKey(t), "inst-a"), 0, false, t0, nil); err == nil || !strings.Contains(err.Error(), "check is nil") {
+	if _, err := Sign(dir, csrFor(t, newKey(t), "inst-a"), 0, false, t0, nil); err == nil || !strings.Contains(err.Error(), "read is nil") {
 		t.Fatalf("Sign nil check: %v", err)
 	}
 	cert, err := Sign(dir, csrFor(t, newKey(t), "inst-a"), 0, false, t0, noCheck)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := Revoke(dir, cert, t0, nil); err == nil || !strings.Contains(err.Error(), "check is nil") {
+	if _, _, err := Revoke(dir, cert, t0, nil); err == nil || !strings.Contains(err.Error(), "read is nil") {
 		t.Fatalf("Revoke nil check: %v", err)
+	}
+}
+
+// A nil reader is refused up front, also where the key is not read: a repeat
+// Revoke whose CRL is current returns before rootKey runs (#54 item 11).
+func TestNilReadRefusedWithoutReadingKey(t *testing.T) {
+	dir := newDir(t)
+	cert, err := Sign(dir, csrFor(t, newKey(t), "inst-a"), 0, false, t0, noCheck)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := Revoke(dir, cert, t0, noCheck); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := Revoke(dir, cert, t0, nil); err == nil || !strings.Contains(err.Error(), "read is nil") {
+		t.Fatalf("repeat Revoke with a current CRL and a nil reader: %v", err)
 	}
 }
 
@@ -551,7 +567,7 @@ func TestKeyFailingCheckRefused(t *testing.T) {
 		t.Fatal(err)
 	}
 	var seen []string
-	deny := func(p string) error { seen = append(seen, p); return errors.New("exposed to others") }
+	deny := func(p string) ([]byte, error) { seen = append(seen, p); return nil, errors.New("exposed to others") }
 	before := read(t, filepath.Join(dir, "state.json"))
 	if _, err := Sign(dir, csrFor(t, newKey(t), "inst-b"), 0, false, t0, deny); err == nil || !strings.Contains(err.Error(), "exposed to others") {
 		t.Fatalf("Sign with a failing check: %v", err)

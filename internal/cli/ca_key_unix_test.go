@@ -9,6 +9,12 @@ import (
 	"testing"
 )
 
+// caReadKeyErr is the error of the root key reader, for the mode table.
+func caReadKeyErr(path string) error {
+	_, err := caReadKey(path)
+	return err
+}
+
 func TestCheckOwnerOnlyKeyMode(t *testing.T) {
 	dir := t.TempDir()
 	key := filepath.Join(dir, "root.key")
@@ -19,7 +25,7 @@ func TestCheckOwnerOnlyKeyMode(t *testing.T) {
 		if err := os.Chmod(key, mode); err != nil {
 			t.Fatal(err)
 		}
-		if err := checkOwnerOnlyKey(key); err != nil {
+		if err := caReadKeyErr(key); err != nil {
 			t.Errorf("mode %o refused: %v", mode, err)
 		}
 	}
@@ -27,14 +33,14 @@ func TestCheckOwnerOnlyKeyMode(t *testing.T) {
 		if err := os.Chmod(key, mode); err != nil {
 			t.Fatal(err)
 		}
-		if err := checkOwnerOnlyKey(key); err == nil || !strings.Contains(err.Error(), "chmod 600") {
+		if err := caReadKeyErr(key); err == nil || !strings.Contains(err.Error(), "chmod 600") {
 			t.Errorf("mode %o: %v", mode, err)
 		}
 	}
-	if err := checkOwnerOnlyKey(filepath.Join(dir, "absent")); err == nil {
+	if err := caReadKeyErr(filepath.Join(dir, "absent")); err == nil {
 		t.Error("a missing file passed")
 	}
-	if err := checkOwnerOnlyKey(dir); err == nil || !strings.Contains(err.Error(), "not a regular file") {
+	if err := caReadKeyErr(dir); err == nil || !strings.Contains(err.Error(), "not a regular file") {
 		t.Errorf("a directory: %v", err)
 	}
 	// A symlink is followed: the target's mode counts.
@@ -45,7 +51,7 @@ func TestCheckOwnerOnlyKeyMode(t *testing.T) {
 	if err := os.Symlink(key, link); err != nil {
 		t.Fatal(err)
 	}
-	if err := checkOwnerOnlyKey(link); err == nil {
+	if err := caReadKeyErr(link); err == nil {
 		t.Error("a symlink to a 0644 file passed")
 	}
 }

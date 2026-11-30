@@ -53,9 +53,9 @@ func TestCASignRevokeRefuseExposedKey(t *testing.T) {
 		t.Fatalf("sign: %d %s", code, errs)
 	}
 	cert := caWrite(t, tmp, "a.pem", []byte(out))
-	orig := caCheck
-	t.Cleanup(func() { caCheck = orig })
-	caCheck = func(string) error { return errors.New("exposed to others") }
+	orig := caReadKey
+	t.Cleanup(func() { caReadKey = orig })
+	caReadKey = func(string) ([]byte, error) { return nil, errors.New("exposed to others") }
 	for _, args := range [][]string{{"sign", "-dir", dir, csr}, {"revoke", "-dir", dir, cert}} {
 		code, _, errs := runCA(t, args...)
 		if code != 1 || !strings.Contains(errs, "exposed to others") {

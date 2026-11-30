@@ -10,7 +10,6 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"runtime"
 	"time"
 
 	"github.com/ericfitz/agentmesh/internal/fileacl"
@@ -118,40 +117,14 @@ func caEmit(stdout, stderr io.Writer, b []byte, hint string) int {
 	return 0
 }
 
-// caRestrict and caCheck are the root key hooks rootca requires (it may not
-// import internal/fileacl: ADR 0019, rule pki-leaf). Variables so a test can
-// observe them.
+// caRestrict and caReadKey are the root key hooks rootca requires (it may not
+// import internal/fileacl: ADR 0019, rule pki-leaf). caReadKey reads root.key
+// through the owner-only check on the open file (fileacl.ReadOwnerOnly).
+// Variables so a test can observe them.
 var (
 	caRestrict = fileacl.OwnerOnly
-	caCheck    = checkOwnerOnlyKey
+	caReadKey  = func(path string) ([]byte, error) { return fileacl.ReadOwnerOnly(path, "the root private key") }
 )
-
-// checkOwnerOnlyKey accepts root.key only when no other account can read or
-// write it: Unix mode 0600 or narrower, fileacl.CheckOwnerOnly on Windows
-// (where a mode means nothing). A symlink is followed and the target checked.
-// The message names the fix.
-func checkOwnerOnlyKey(path string) error {
-	fi, err := os.Stat(path)
-	if err != nil {
-		return err
-	}
-	if !fi.Mode().IsRegular() {
-		return fmt.Errorf("%s is not a regular file", path)
-	}
-	if runtime.GOOS == "windows" {
-		if err := fileacl.CheckOwnerOnly(path); err != nil {
-			if errors.Is(err, fileacl.ErrExposed) {
-				return fmt.Errorf("%s: %w; restrict it with: %s", path, err, fileacl.WindowsFix(path))
-			}
-			return fmt.Errorf("check %s: %w", path, err)
-		}
-		return nil
-	}
-	if perm := fi.Mode().Perm(); perm&^0o600 != 0 {
-		return fmt.Errorf("%s has mode %#o, which other accounts can read or write, and holds the root private key; chmod 600 %s", path, perm, path)
-	}
-	return nil
-}
 
 func runCAInit(args []string, stdout, stderr io.Writer) int {
 	var dir, name string
@@ -194,7 +167,7 @@ func runCASign(args []string, stdout, stderr io.Writer) int {
 		_, _ = fmt.Fprintf(stderr, "agentmesh ca: %s: %v\n", rest[0], err)
 		return 2
 	}
-	cert, err := rootca.Sign(dir, csr, days, same, time.Now(), caCheck)
+	cert, err := rootca.Sign(dir, csr, days, same, time.Now(), caReadKey)
 	if err != nil {
 		return caFail(stderr, err)
 	}
@@ -225,7 +198,7 @@ func runCARevoke(args []string, stdout, stderr io.Writer) int {
 		_, _ = fmt.Fprintf(stderr, "agentmesh ca: %s: %v\n", rest[0], err)
 		return 2
 	}
-	crl, revoked, err := rootca.Revoke(dir, cert, time.Now(), caCheck)
+	crl, revoked, err := rootca.Revoke(dir, cert, time.Now(), caReadKey)
 	if err != nil {
 		return caFail(stderr, err)
 	}

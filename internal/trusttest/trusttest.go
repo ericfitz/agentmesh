@@ -346,5 +346,5 @@ func LeafBearerAs(t testing.TB, priv ed25519.PrivateKey, leaf *x509.Certificate,
 // and internal/cli's do).
 func NoRestrict(string) error { return nil }
 
-// NoCheck is the no-op counterpart of NoRestrict for reading root.key.
-func NoCheck(string) error { return nil }
+// NoCheck is the unchecked counterpart of NoRestrict for reading root.key.
+func NoCheck(path string) ([]byte, error) { return os.ReadFile(path) }

@@ -139,17 +139,11 @@ func createKeyFile(path string, data []byte, restrict func(path string) error) e
 	return nil
 }
 
-// rootKey reads root.key after check accepts it (the caller passes the
-// owner-only check: Unix mode or fileacl.CheckOwnerOnly). check is required.
-func rootKey(dir string, check func(path string) error) (crypto.Signer, error) {
-	if check == nil {
-		return nil, errors.New("rootca: check is nil")
-	}
-	keyPath := filepath.Join(dir, "root.key")
-	if err := check(keyPath); err != nil {
-		return nil, fmt.Errorf("rootca: %w", err)
-	}
-	b, err := os.ReadFile(keyPath)
+// rootKey reads root.key through read (the caller passes the owner-only reader:
+// fileacl.ReadOwnerOnly, which checks the open file). read is required; Sign
+// and Revoke refuse a nil one before anything else.
+func rootKey(dir string, read func(path string) ([]byte, error)) (crypto.Signer, error) {
+	b, err := read(filepath.Join(dir, "root.key"))
 	if err != nil {
 		return nil, fmt.Errorf("rootca: %w", err)
 	}
@@ -172,7 +166,10 @@ func rootKey(dir string, check func(path string) error) (crypto.Signer, error) {
 // records it in state.json before returning it. A name already recorded for
 // another key is refused unless sameInstallation is set (Decision 37, Ruling
 // 43); a renewal (the recorded key) and a new name need no flag.
-func Sign(dir string, csr *x509.CertificateRequest, days int, sameInstallation bool, now time.Time, check func(path string) error) (*x509.Certificate, error) {
+func Sign(dir string, csr *x509.CertificateRequest, days int, sameInstallation bool, now time.Time, read func(path string) ([]byte, error)) (*x509.Certificate, error) {
+	if read == nil {
+		return nil, errors.New("rootca: read is nil")
+	}
 	if days < 0 {
 		return nil, refuse("days is %d, want 0 or more", days)
 	}
@@ -202,7 +199,7 @@ func Sign(dir string, csr *x509.CertificateRequest, days int, sameInstallation b
 	if err != nil {
 		return nil, err
 	}
-	key, err := rootKey(dir, check)
+	key, err := rootKey(dir, read)
 	if err != nil {
 		return nil, err
 	}
@@ -255,7 +252,10 @@ func Sign(dir string, csr *x509.CertificateRequest, days int, sameInstallation b
 // call newly revoked (empty on a repeat, which returns the current CRL with
 // its number unchanged). state.json is replaced before root.crl, so a rerun
 // after a failure completes the CRL.
-func Revoke(dir string, cert *x509.Certificate, now time.Time, check func(path string) error) (crlDER []byte, revoked []string, err error) {
+func Revoke(dir string, cert *x509.Certificate, now time.Time, read func(path string) ([]byte, error)) (crlDER []byte, revoked []string, err error) {
+	if read == nil {
+		return nil, nil, errors.New("rootca: read is nil")
+	}
 	thumb := pki.Thumbprint(cert.Raw)
 	ski, err := pki.SubjectKeyID(cert.PublicKey)
 	if err != nil {
@@ -304,7 +304,7 @@ func Revoke(dir string, cert *x509.Certificate, now time.Time, check func(path s
 	} else {
 		// The key is read (and checked) before state.json changes, so a
 		// refused key leaves nothing recorded.
-		if key, err = rootKey(dir, check); err != nil {
+		if key, err = rootKey(dir, read); err != nil {
 			return nil, nil, err
 		}
 		st.CRLNumber = pki.NextNumber(now, st.CRLNumber)
@@ -313,7 +313,7 @@ func Revoke(dir string, cert *x509.Certificate, now time.Time, check func(path s
 		}
 	}
 	if key == nil {
-		if key, err = rootKey(dir, check); err != nil {
+		if key, err = rootKey(dir, read); err != nil {
 			return nil, nil, err
 		}
 	}
