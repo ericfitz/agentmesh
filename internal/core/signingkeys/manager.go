@@ -193,7 +193,9 @@ func (m *Manager) usable(l *leafKey, now time.Time) bool {
 	return l.gen == m.gen
 }
 
-// canSign is usable with no leeway: a bearer or a message is signed only while
+// canSign is usable with no leeway (usable keeps token.Leeway, which is for
+// verification: a bearer or message just past its period still verifies, but
+// is never signed): a bearer or a message is signed only while
 // the clock is inside the leaf's period (spec 1 ruling 13). Caller holds mu.
 func (m *Manager) canSign(l *leafKey, now time.Time) bool {
 	return m.usable(l, now) && l.verified.ValidAt(now, 0)

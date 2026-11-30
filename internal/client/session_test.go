@@ -617,7 +617,10 @@ func TestOpenedAtZeroRefused(t *testing.T) {
 	s := newSessEnv(t, 0)
 	s.writeState(t, "s2", "agent-1", "lab", 0)
 	path := filepath.Join(sessionstate.Dir(s.dataDir), "s2.json")
-	before, _ := os.ReadFile(path)
+	before, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
 	s.inner.recv = bus.ReceiveResult{Messages: []bus.Message{s.human(t, 1, s.nowMs), agentMsg(2, nil)}, Batch: "t1"}
 	r, err := s.l.Receive(context.Background(), bus.ReceiveInput{Session: "s2"})
 	if err != nil {
@@ -625,7 +628,7 @@ func TestOpenedAtZeroRefused(t *testing.T) {
 	}
 	wantSeqs(t, "delivered", r.Messages, 2)
 	wantDropped(t, r, "no_session_state")
-	if after, _ := os.ReadFile(path); string(before) != string(after) {
+	if after, rerr := os.ReadFile(path); rerr != nil || string(before) != string(after) {
 		t.Fatal("the file was written")
 	}
 }

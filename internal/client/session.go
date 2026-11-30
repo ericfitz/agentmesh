@@ -58,7 +58,6 @@ func (b *trustBus) applySession(session, token string, delivered, out []bus.Mess
 	// noState: every verified human message is dropped, the rest is delivered.
 	noState := func() []bus.Message {
 		res := slices.Clone(out)
-		drops = nil
 		for i := range out {
 			if _, ok := verified[i]; ok {
 				res[i] = dropped(delivered[i], provenance.NoSessionState)

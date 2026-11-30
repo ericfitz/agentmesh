@@ -65,16 +65,19 @@ func (s Store) heldLeaves() ([]*x509.Certificate, error) {
 	}
 	cs, err := parseCertsPEM(b)
 	if err != nil {
-		return nil, fmt.Errorf("trust: %s: %w", s.path(leavesFile), err)
+		return nil, fmt.Errorf("trust: %s is corrupt (delete it to rebuild the cache): %w", s.path(leavesFile), err)
 	}
 	if len(cs) == 0 && len(b) > 0 {
-		return nil, fmt.Errorf("trust: %s holds no certificate", s.path(leavesFile))
+		return nil, fmt.Errorf("trust: %s holds no certificate (delete it to rebuild the cache)", s.path(leavesFile))
 	}
 	return cs, nil
 }
 
 // KeepLeaf adds a leaf certificate that verified to leaves.pem; one already
 // held is not written again. With no pin it is an error and nothing is written.
+// The pin is read under the lock but the leaf was verified before it: if the
+// pin changed in between, a leaf of the old root may be kept. That is harmless:
+// every reader verifies a held leaf against the current pin again.
 func (s Store) KeepLeaf(c *x509.Certificate) error {
 	if c == nil {
 		return errors.New("trust: no leaf certificate to keep")

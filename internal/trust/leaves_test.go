@@ -140,4 +140,7 @@ func TestLeavesUnreadable(t *testing.T) {
 	if !strings.Contains(err.Error(), leavesFile) {
 		t.Fatalf("error does not name the file: %v", err)
 	}
+	if !strings.Contains(err.Error(), "delete it to rebuild the cache") {
+		t.Fatalf("error does not give the remedy: %v", err)
+	}
 }
