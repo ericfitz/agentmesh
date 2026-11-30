@@ -30,7 +30,7 @@
 # slack-go-importers, awskms-importers, hashivault-importers, gcpkms-importers,
 # azurekms-importers,
 # slackbridge-isolation, slack-consumers, keyprovider-leaf,
-# keyprovider-consumers, pki-leaf, trust-leaf); the self-test
+# keyprovider-consumers, pki-leaf, trust-leaf, provenance-leaf); the self-test
 # (scripts/check-gates-selftest.sh) requires each probe to trip exactly one
 # rule, except the internal/atomicfile probe, which trips exactly
 # keyprovider-leaf, pki-leaf and trust-leaf (each of the three allows
@@ -334,6 +334,7 @@ import_check() {
 	# on: internal/filelock imports no golang.org/x/sys on Unix, while its
 	# Windows build imports golang.org/x/sys/windows, so this rule is for Unix.
 	check_allowlist trust-leaf ./internal/trust "$MOD/internal/trust" "$MOD/internal/filelock" "$MOD/internal/pki" "$MOD/internal/atomicfile"
+	check_allowlist provenance-leaf ./internal/provenance "$MOD/internal/provenance" "$MOD/internal/pki" github.com/go-jose/go-jose/v4
 	local tags
 	for tags in "" "$M7_TAGS"; do
 		TAGS="$tags"
