@@ -37,6 +37,9 @@ type Options struct {
 	// Trust is the verified in-memory trust material (server mode); nil in
 	// local mode, where session open and receive attach no trust.
 	Trust TrustSource
+	// Signer signs human appends (server mode); nil in local mode, where a
+	// human append is stored unsigned.
+	Signer Signer
 }
 
 // Core is the rule engine over a Store. Safe for concurrent use.
@@ -61,6 +64,7 @@ type Core struct {
 
 	inspector Inspector
 	trust     TrustSource
+	signer    Signer
 	// inspectMu guards the inspection notice state (inspect.go).
 	inspectMu    sync.Mutex
 	inspectState inspectState
@@ -94,7 +98,7 @@ func New(s store.Store, cfg Config, opts Options) (*Core, error) {
 	if err != nil {
 		return nil, err
 	}
-	c := &Core{Store: s, Cfg: cfg, Owner: owner, now: opts.Now, notifier: opts.Notifier, embedder: opts.Embedder, Log: opts.Logger, inspector: opts.Inspector, trust: opts.Trust}
+	c := &Core{Store: s, Cfg: cfg, Owner: owner, now: opts.Now, notifier: opts.Notifier, embedder: opts.Embedder, Log: opts.Logger, inspector: opts.Inspector, trust: opts.Trust, signer: opts.Signer}
 	if c.now == nil {
 		c.now = time.Now
 	}

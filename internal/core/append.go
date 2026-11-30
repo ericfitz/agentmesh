@@ -30,6 +30,9 @@ type AppendInput struct {
 	// TaskRow marks a row of a tasks-kind channel: it is a memory row but gets
 	// no memory_access row (v1 ADR 0013).
 	TaskRow bool
+	// Origin is where a human message came from. Required when SenderKind is
+	// human and the core has a signer; otherwise it must be nil.
+	Origin *bus.Origin
 }
 
 // EnvelopeSize is the worst-case wire size of the message (v1
@@ -68,6 +71,23 @@ func (c *Core) Append(ctx context.Context, tx store.Tx, in AppendInput) (int64, 
 		// A programming error: every writer holds the access.Resolve result.
 		return 0, nil, E(bus.CodeInternal, "append with sender kind %q", in.SenderKind)
 	}
+	signing := false
+	if c.signer != nil && in.SenderKind == store.IdentityHuman { // a human append is signed: state, no access decision
+		signing = true
+		if !checkOrigin(in.Origin) {
+			return 0, nil, E(bus.CodeInternal, "human append with a missing or malformed origin")
+		}
+		stored, err := tx.TrustNumber(ctx)
+		if err != nil {
+			return 0, nil, FromStore(err)
+		}
+		if c.trust != nil && stored > c.trust.Bundle().TrustNumber {
+			c.signer.Behind()
+			return 0, nil, &bus.Error{Code: bus.CodeUnavailable, Message: "the server's trust material changed; retry", Retryable: true}
+		}
+	} else if in.Origin != nil {
+		return 0, nil, E(bus.CodeInternal, "append with an origin on a message that is not signed")
+	}
 	replyTo := in.ReplyTo
 	if replyTo != nil {
 		root, err := c.resolveReplyTo(ctx, tx, in.ChannelID, *replyTo)
@@ -77,11 +97,21 @@ func (c *Core) Append(ctx context.Context, tx store.Tx, in AppendInput) (int64, 
 		replyTo = &root
 	}
 	now := c.NowMs()
-	seq, err := tx.AppendMessage(ctx, store.NewMessage{
+	nm := store.NewMessage{
 		ChannelID: in.ChannelID, Sender: in.Sender, SenderKind: in.SenderKind, SessionID: in.SessionID, CreatedAt: now,
 		Type: in.Type, Subject: in.Subject, Content: in.Content, ReplyTo: replyTo,
 		Metadata: in.Metadata, Tags: in.Tags,
-	})
+	}
+	if signing {
+		nm.Seal = func(seq int64) (string, int64, error) {
+			return c.signer.Sign(ctx, HumanMessage{
+				Seq: seq, ChannelID: in.ChannelID, Channel: in.Channel, Sender: in.Sender, Session: in.SessionID,
+				Display: in.Display, TS: now, Type: in.Type, Subject: in.Subject, Content: in.Content,
+				ReplyTo: replyTo, Metadata: in.Metadata, Tags: in.Tags, Origin: *in.Origin,
+			})
+		}
+	}
+	seq, err := tx.AppendMessage(ctx, nm)
 	if err != nil {
 		return 0, nil, FromStore(err)
 	}
