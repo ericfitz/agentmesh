@@ -88,7 +88,7 @@ func schemeList() string {
 
 // KeyName is the part of an external key URI that is safe to print: what
 // follows "://" without any user info, query or fragment ("" when the URI has
-// no "://"; "?" and "#" in the user info must be percent-encoded). A URI may
+// no "://"). A URI may
 // carry credentials or a token, so logs and messages name the key with this and
 // never print the URI.
 func KeyName(uri string) string {
@@ -96,17 +96,18 @@ func KeyName(uri string) string {
 	if !ok {
 		return ""
 	}
-	if i := strings.IndexAny(rest, "?#"); i >= 0 {
-		rest = rest[:i]
-	}
-	// The user info ends at the last "@" before the query: a password may hold
-	// "/" or "@", so the authority is not cut at the first "/". An empty
-	// authority ("scheme:///path") has none. A key name that holds "@" loses
-	// what precedes it, which errs on the side of printing less.
+	// The user info ends at the last "@" of the whole value, query and fragment
+	// included: a password may hold "/", "@", "?" or "#", so neither the first
+	// "/" nor the first "?" or "#" bounds it. An empty authority
+	// ("scheme:///path") has none. A key name or query that holds "@" loses what
+	// precedes it, which errs on the side of printing less.
 	if !strings.HasPrefix(rest, "/") {
 		if i := strings.LastIndex(rest, "@"); i >= 0 {
 			rest = rest[i+1:]
 		}
+	}
+	if i := strings.IndexAny(rest, "?#"); i >= 0 {
+		rest = rest[:i]
 	}
 	return rest
 }

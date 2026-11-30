@@ -104,7 +104,12 @@ func TestKeyNameDropsCredentialsAndQuery(t *testing.T) {
 		{"hashivault://user:pa/ss/word@vault.example/key", "vault.example/key"},
 		{"hashivault://user:p@ss@vault.example/key", "vault.example/key"},
 		{"hashivault://token@vault.example/key", "vault.example/key"},
-		{"hashivault://user:pa/ss@vault.example/key?x=a@b", "vault.example/key"},
+		// A raw "?" or "#" in the password must not end the userinfo early
+		// (issue #54); an "@" in the query errs on the side of printing less.
+		{"hashivault://user:pa?ss@vault.example/key", "vault.example/key"},
+		{"hashivault://user:pa#ss@vault.example/key", "vault.example/key"},
+		{"hashivault://user:pa?s#s@vault.example/key?x=1", "vault.example/key"},
+		{"hashivault://user:pa/ss@vault.example/key?x=a@b", "b"},
 		{"not-a-uri", ""},
 		{"", ""},
 	} {

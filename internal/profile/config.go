@@ -491,7 +491,12 @@ func LoopbackHost(host string) bool { return loopbackHost(host) }
 // precedes the last "@" of its authority part, or is named only as unparseable
 // when no "://" shows where that part starts.
 func RedactURL(s string) string {
-	if u, err := url.Parse(s); err == nil && (u.Opaque == "" || !strings.Contains(u.Opaque, "@")) {
+	// An "@" in the parsed query or fragment may be the end of user info whose
+	// password held a raw "?" or "#" (RFC 3986 wants them encoded): the parse
+	// then took "user:partial" for the host, so the value is treated as
+	// unparseable and loses everything up to its last "@".
+	if u, err := url.Parse(s); err == nil && !strings.Contains(u.Opaque, "@") &&
+		!strings.Contains(u.RawQuery, "@") && !strings.Contains(u.Fragment, "@") {
 		u.User = nil
 		if u.RawQuery != "" || u.ForceQuery {
 			u.RawQuery = "..."
@@ -510,11 +515,11 @@ func RedactURL(s string) string {
 		return s
 	}
 	rest := s[i+3:]
-	if j := strings.IndexAny(rest, "?#"); j >= 0 {
-		rest = rest[:j] + "?..."
-	}
 	if at := strings.LastIndex(rest, "@"); at >= 0 {
 		rest = rest[at+1:]
+	}
+	if j := strings.IndexAny(rest, "?#"); j >= 0 {
+		rest = rest[:j] + "?..."
 	}
 	return s[:i+3] + rest
 }
