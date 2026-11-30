@@ -109,6 +109,8 @@ type Model struct {
 
 	msgs         map[string][]bus.Message
 	chanIDs      map[int64]string             // channel name by channel_id, learned from the messages read (Plan ruling 16)
+	unfiled      map[int64][]bus.Message      // renamed human messages whose channel id is not known yet, by channel_id
+	idProbed     map[string]bool              // channels whose first history page was loaded to learn their id
 	tasks        map[string][]bus.TaskSummary // task channel name -> its current tree
 	taskOpen     map[int64]bool               // task id -> its detail block is expanded
 	taskExpanded map[int64]bool               // task id -> its direct children are shown (children start collapsed)
@@ -186,6 +188,8 @@ func New(c *client, th Theme, h Host) Model {
 		kinds:        map[string]bus.Kind{},
 		msgs:         map[string][]bus.Message{},
 		chanIDs:      map[int64]string{},
+		unfiled:      map[int64][]bus.Message{},
+		idProbed:     map[string]bool{},
 		tasks:        map[string][]bus.TaskSummary{},
 		taskOpen:     map[int64]bool{},
 		taskExpanded: map[int64]bool{},
@@ -303,11 +307,16 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			cmds = append(cmds, m.statusCmd()) // a channel created from the prompt shows up in the rail
 		}
 	case historyMsg:
+		if msg.err != nil && msg.probe {
+			break // a probe that fails only leaves the messages parked
+		}
 		if msg.err != nil {
 			cmds = append(cmds, m.showToast("history: "+errText(msg.err)))
 			break
 		}
-		m.loaded[msg.channel] = true
+		if !msg.probe {
+			m.loaded[msg.channel] = true
+		}
 		// A prepend shifts
 		// indices; keep the cursor on the same message. On a task channel
 		// m.cursor indexes taskRows(selName()), not rows(selName()) -- tasksMsg
@@ -325,6 +334,16 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		prevLines := 0
 		if msg.prepend && msg.channel == m.selName() {
 			prevLines = m.stream.TotalLineCount()
+		}
+		if msg.probe {
+			// Only the id is wanted: the page itself is not added, so the
+			// rail's unread counts and a later first visit are unchanged.
+			msg.msgs = m.release(m.learn(msg.channel, msg.msgs))
+			if len(msg.msgs) > 0 {
+				m.addMessages(msg.channel, msg.msgs)
+				m.refreshStream()
+			}
+			break
 		}
 		msg.msgs = m.file(msg.channel, msg.msgs)
 		m.addMessages(msg.channel, msg.msgs)
@@ -651,10 +670,18 @@ func (m *Model) updateNormal(msg tea.Msg) tea.Cmd {
 		}
 		if rs := m.rows(m.selName()); m.cursor >= 0 && m.cursor < len(rs) {
 			target := rs[m.cursor].msg
+			if target.Dropped != "" {
+				return m.showToast("a message that was not delivered cannot be answered")
+			}
 			m.replyTo = &target
-		} else if n := len(rs); n > 0 {
-			target := rs[n-1].msg
-			m.replyTo = &target
+		} else {
+			for i := len(rs) - 1; i >= 0; i-- {
+				if rs[i].msg.Dropped == "" {
+					target := rs[i].msg
+					m.replyTo = &target
+					break
+				}
+			}
 		}
 		m.layout()
 		m.mode = modeInsert
@@ -1220,44 +1247,117 @@ func (m *Model) showSelected() tea.Cmd {
 // duplicates (a message can arrive via history and receive both).
 func (m *Model) addMessages(ch string, in []bus.Message) {
 	all := append(append([]bus.Message{}, m.msgs[ch]...), in...)
-	sort.Slice(all, func(i, j int) bool { return all[i].Seq < all[j].Seq })
+	sort.SliceStable(all, func(i, j int) bool { return all[i].Seq < all[j].Seq })
 	out := all[:0]
 	for i, x := range all {
-		if i == 0 || x.Seq != all[i-1].Seq {
+		switch {
+		case i == 0 || x.Seq != out[len(out)-1].Seq:
 			out = append(out, x)
+		case out[len(out)-1].Dropped != "" && x.Dropped == "":
+			// The message verified later than its placeholder was drawn.
+			out[len(out)-1] = x
 		}
 	}
 	m.msgs[ch] = out
 }
 
-// file learns the channel id of each message and files a human message whose
-// signed channel name differs from the delivered one (Renamed) under the
-// channel whose id it carries; one whose channel the TUI has read nothing of
-// keeps the signed name (Plan ruling 16). pane, when set, is the channel the
-// messages were asked for (history), which names every id they carry. It
-// returns a copy.
-func (m *Model) file(pane string, in []bus.Message) []bus.Message {
+// learn records the channel id of each message and returns the ids it named
+// (or renamed). pane, when set, is the channel the messages were asked for
+// (history), which names every id they carry.
+func (m *Model) learn(pane string, in []bus.Message) []int64 {
+	var ids []int64
 	for _, x := range in {
 		if x.ChannelID == 0 || x.Dropped != "" {
 			continue
 		}
+		name := ""
 		switch {
 		case pane != "":
-			m.chanIDs[x.ChannelID] = pane
+			name = pane
 		case !x.Renamed:
-			m.chanIDs[x.ChannelID] = x.Channel
+			name = x.Channel
+		default:
+			continue
+		}
+		if m.chanIDs[x.ChannelID] != name {
+			m.chanIDs[x.ChannelID] = name
+			ids = append(ids, x.ChannelID)
 		}
 	}
-	out := make([]bus.Message, len(in))
-	for i, x := range in {
-		if x.Renamed && x.ChannelID != 0 {
-			if name, ok := m.chanIDs[x.ChannelID]; ok {
-				x.Channel = name
-			}
+	return ids
+}
+
+// release returns the parked messages of ids, each named by its id's channel.
+func (m *Model) release(ids []int64) []bus.Message {
+	var out []bus.Message
+	for _, id := range ids {
+		name, ok := m.chanIDs[id]
+		if !ok {
+			continue
 		}
-		out[i] = x
+		for _, x := range m.unfiled[id] {
+			x.Channel = name
+			out = append(out, x)
+		}
+		delete(m.unfiled, id)
 	}
 	return out
+}
+
+// file learns the channel ids of in and files a human message whose signed
+// channel name differs from the delivered one (Renamed) under the channel whose
+// id it carries (Plan ruling 16). One whose id is not known is parked, not
+// filed under the signed name (no rail row has it), and is released when a
+// later read names the id; probeIDs asks for that read. It returns a copy,
+// plus any parked message the read released.
+func (m *Model) file(pane string, in []bus.Message) []bus.Message {
+	learned := m.learn(pane, in)
+	out := make([]bus.Message, 0, len(in))
+	for _, x := range in {
+		if x.Renamed && x.ChannelID != 0 {
+			name, ok := m.chanIDs[x.ChannelID]
+			if !ok {
+				m.unfiled[x.ChannelID] = append(m.unfiled[x.ChannelID], x)
+				continue
+			}
+			x.Channel = name
+		}
+		out = append(out, x)
+	}
+	return append(out, m.release(learned)...)
+}
+
+// named is x with the channel its id now names, when it is renamed and known;
+// it parks nothing (a search hit is shown under the delivered name until then).
+func (m *Model) named(x bus.Message) bus.Message {
+	if x.Renamed && x.ChannelID != 0 {
+		if name, ok := m.chanIDs[x.ChannelID]; ok {
+			x.Channel = name
+		}
+	}
+	return x
+}
+
+// probeIDs loads one history page of each rail channel whose id is not known
+// while a message is parked, so the page teaches the id and releases it. A
+// channel is probed once; task lists and tag panes are not read through history.
+func (m *Model) probeIDs() []tea.Cmd {
+	if len(m.unfiled) == 0 {
+		return nil
+	}
+	known := map[string]bool{}
+	for _, name := range m.chanIDs {
+		known[name] = true
+	}
+	var cmds []tea.Cmd
+	for _, c := range m.channels {
+		if known[c.Name] || m.idProbed[c.Name] || m.loaded[c.Name] || isTagPane(c.Name) || m.isTasks(c.Name) || m.c.noAccess(c.Name) {
+			continue
+		}
+		m.idProbed[c.Name] = true
+		cmds = append(cmds, m.loadIDProbe(c.Name))
+	}
+	return cmds
 }
 
 func (m *Model) onBatch(res bus.ReceiveResult) tea.Cmd {
@@ -1304,6 +1404,7 @@ func (m *Model) onBatch(res bus.ReceiveResult) tea.Cmd {
 			}
 		}
 	}
+	cmds = append(cmds, m.probeIDs()...)
 	for _, g := range res.Gaps {
 		m.gaps[g.Channel] = append(m.gaps[g.Channel], g)
 		m.gapCount++
@@ -1385,6 +1486,13 @@ func (m *Model) setChannels(chans []bus.Channel, tags [][]string, from string) t
 	for _, c := range chans {
 		m.kinds[c.Name] = c.Kind
 	}
+	// A channel id learned under a name the list no longer has is stale (the
+	// channel was renamed or deleted): forget it, so it is learned again.
+	for id, name := range m.chanIDs {
+		if _, ok := m.kinds[name]; !ok {
+			delete(m.chanIDs, id)
+		}
+	}
 	// Tag sets are rail entries too (a "tags" section under the channels):
 	// synthetic, never subscribed on the bus, drawn as chips, rendered from
 	// the messages already loaded for the ordinary and memory channels.
@@ -1405,6 +1513,7 @@ func (m *Model) setChannels(chans []bus.Channel, tags [][]string, from string) t
 			cmds = append(cmds, m.subscribeCmd(c, from))
 		}
 	}
+	cmds = append(cmds, m.probeIDs()...)
 	// Only auto-select a first channel while nothing has picked one yet.
 	if m.sel < 0 && len(m.channels) > 0 {
 		// A selected session row stays selected: the channel only becomes
@@ -1479,6 +1588,16 @@ func (m *Model) loadHistory(ch string, before *int64) tea.Cmd {
 			c.markNoAccess(ch)
 		}
 		return historyMsg{channel: ch, msgs: ms, prepend: before != nil, err: err}
+	}
+}
+
+// loadIDProbe fetches the newest page of ch for the channel id it carries.
+func (m *Model) loadIDProbe(ch string) tea.Cmd {
+	c := m.c
+	return func() tea.Msg {
+		top := int64(math.MaxInt64)
+		ms, err := c.b.History(c.ctx, bus.HistoryInput{Channel: ch, Before: &top, Count: historyPage})
+		return historyMsg{channel: ch, msgs: ms, err: err, probe: true}
 	}
 }
 

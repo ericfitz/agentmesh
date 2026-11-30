@@ -1,6 +1,8 @@
 package tui
 
 import (
+	"context"
+	"slices"
 	"strings"
 	"testing"
 
@@ -94,12 +96,95 @@ func TestRenamedHumanMessageStaysInItsPane(t *testing.T) {
 	if _, ok := f.m.msgs["old-name"]; ok {
 		t.Fatal("a pane was opened for the old name")
 	}
-	// A channel read nothing of keeps the signed name.
-	other := humanMsg("elsewhere", 99, 5, "api", "dana@example.com")
-	other.Renamed = true
-	_, _ = f.m.Update(batchMsg{res: bus.ReceiveResult{Messages: []bus.Message{other}}})
-	if len(f.m.msgs["elsewhere"]) != 1 {
-		t.Fatalf("unknown id should fall back to the signed name: %v", f.m.msgs)
+}
+
+// pagedBus answers History from canned pages, whatever the core holds.
+type pagedBus struct {
+	bus.Bus
+	pages map[string][]bus.Message
+}
+
+func (p pagedBus) History(ctx context.Context, in bus.HistoryInput) ([]bus.Message, error) {
+	if ms, ok := p.pages[in.Channel]; ok {
+		return ms, nil
+	}
+	return p.Bus.History(ctx, in)
+}
+
+// A renamed message whose id nothing has named yet is parked, not filed under
+// the signed name (no rail row has it); one history page of the channels with
+// an unknown id teaches the id and releases it (plan ruling 16).
+func TestRenamedUnknownIDParkedThenFiled(t *testing.T) {
+	pages := map[string][]bus.Message{"fresh": {humanMsg("fresh", 9, 60, "api", "dana@example.com")}}
+	f := newFixtureWith(t, func(b bus.Bus) bus.Bus { return pagedBus{Bus: b, pages: pages} }, Host{})
+	f.setRailChannels(bus.Channel{Name: "dev", Kind: bus.KindOrdinary}, bus.Channel{Name: "fresh", Kind: bus.KindOrdinary})
+	old := humanMsg("old-fresh", 9, 81, "api", "dana@example.com")
+	old.Renamed = true
+	f.send(batchMsg{res: bus.ReceiveResult{Messages: []bus.Message{old}}})
+	if _, ok := f.m.msgs["old-fresh"]; ok {
+		t.Fatal("a pane was opened for the signed name")
+	}
+	var got []int64
+	for _, x := range f.m.msgs["fresh"] {
+		if x.Channel != "fresh" {
+			t.Errorf("released message is in channel %q", x.Channel)
+		}
+		got = append(got, x.Seq)
+	}
+	if !slices.Equal(got, []int64{81}) {
+		t.Fatalf("fresh holds seqs %v, want only the released 81 (the probe page itself is not added)", got)
+	}
+	if len(f.m.unfiled) != 0 {
+		t.Fatalf("still parked: %v", f.m.unfiled)
+	}
+}
+
+// A mapping learned before a rename is not used after the list changes.
+func TestChannelIDsPrunedOnSetChannels(t *testing.T) {
+	f := newFixture(t)
+	f.m.chanIDs[7], f.m.chanIDs[8] = "dev", "gone"
+	f.setRailChannels(bus.Channel{Name: "dev", Kind: bus.KindOrdinary})
+	if _, ok := f.m.chanIDs[8]; ok {
+		t.Fatal("the id of a channel the list no longer has was kept")
+	}
+	if f.m.chanIDs[7] != "dev" {
+		t.Fatal("the id of a listed channel was dropped")
+	}
+}
+
+func TestReplyToPlaceholderRefused(t *testing.T) {
+	f := newFixture(t)
+	ch := f.m.selName()
+	f.m.addMessages(ch, []bus.Message{{Seq: 90, Channel: ch, Dropped: "signature_invalid"}})
+	f.m.refreshStream()
+	f.m.mode = modeNormal
+	f.m.replyTo = nil
+	rs := f.m.rows(ch)
+	f.m.cursor = slices.IndexFunc(rs, func(r row) bool { return r.msg.Seq == 90 })
+	if f.m.cursor < 0 {
+		t.Fatal("no placeholder row")
+	}
+	f.key("r")
+	if f.m.replyTo != nil || f.m.mode != modeNormal {
+		t.Fatalf("replyTo %v, mode %v: a placeholder was made the target", f.m.replyTo, f.m.mode)
+	}
+}
+
+func TestAddMessagesPrefersVerified(t *testing.T) {
+	ph := bus.Message{Seq: 5, Channel: "dev", Dropped: "unknown_certificate"}
+	ok := humanMsg("dev", 1, 5, "api", "dana@example.com")
+	for name, in := range map[string][]bus.Message{"placeholder first": {ph, ok}, "verified first": {ok, ph}} {
+		f := newFixture(t)
+		f.m.addMessages("dev", in)
+		var seq5 []bus.Message
+		for _, x := range f.m.msgs["dev"] {
+			if x.Seq == 5 {
+				seq5 = append(seq5, x)
+			}
+		}
+		if len(seq5) != 1 || seq5[0].Dropped != "" {
+			t.Errorf("%s: seq 5 rows %+v, want the verified one", name, seq5)
+		}
 	}
 }
 
