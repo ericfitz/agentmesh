@@ -833,7 +833,15 @@ func TestSection24Sequence(t *testing.T) {
 				t.Fatal("no mcp process from step 10")
 			}
 			sendAs(t, homeB, "sam", "third from sam", "-subject", "e2e-3", "-key", "e2e-3")
-			logPath := filepath.Join(dataDir(homeA), "logs", "hook.log")
+			readHookLogs := func() []byte { // hook-<pid>.log of every hook process
+				var all []byte
+				m, _ := filepath.Glob(filepath.Join(dataDir(homeA), "logs", "hook-*.log"))
+				for _, f := range m {
+					b, _ := os.ReadFile(f)
+					all = append(all, b...)
+				}
+				return all
+			}
 			var r result
 			for attempt := range 2 {
 				if attempt > 0 {
@@ -844,19 +852,17 @@ func TestSection24Sequence(t *testing.T) {
 					break
 				}
 			}
-			if lg, err := os.ReadFile(logPath); err == nil {
-				hookLogErr = string(lg)
-			}
+			hookLogErr = string(readHookLogs())
 			var out struct {
 				Decision string `json:"decision"`
 				Reason   string `json:"reason"`
 			}
 			if err := json.Unmarshal([]byte(r.stdout), &out); err != nil {
-				t.Fatalf("stop-hook: exit %d, stdout %q, stderr %q, hook.log %q", r.code, r.stdout, r.err, hookLogErr)
+				t.Fatalf("stop-hook: exit %d, stdout %q, stderr %q, hook log %q", r.code, r.stdout, r.err, hookLogErr)
 			}
 			if r.code != 0 || out.Decision != "block" ||
 				!strings.Contains(out.Reason, "1 new message(s) for "+mcpName) || !strings.Contains(out.Reason, "background `agentmesh wait`") {
-				t.Fatalf("stop-hook: exit %d, %+v, hook.log %q", r.code, out, hookLogErr)
+				t.Fatalf("stop-hook: exit %d, %+v, hook log %q", r.code, out, hookLogErr)
 			}
 			if !strings.HasPrefix(out.Reason, "Agentmesh: you have no status; call set_status. ") {
 				t.Fatalf("stop-hook with no status: reason %q lacks the nudge prefix", out.Reason)
@@ -879,9 +885,9 @@ func TestSection24Sequence(t *testing.T) {
 			if silent.code != 0 || silent.stdout != "" {
 				t.Fatalf("stop-hook after the ack: exit %d, stdout %q", silent.code, silent.stdout)
 			}
-			lg, _ := os.ReadFile(logPath)
+			lg := readHookLogs()
 			if string(lg) != logBefore {
-				t.Fatalf("the silent hook fell open: hook.log grew from %q to %q", logBefore, lg)
+				t.Fatalf("the silent hook fell open: hook log grew from %q to %q", logBefore, lg)
 			}
 		}},
 		{"12-watch-ends-only-by-signal", func(t *testing.T) {

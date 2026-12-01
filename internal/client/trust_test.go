@@ -211,10 +211,14 @@ func TestFirstContactPinsAndSaysSo(t *testing.T) {
 	e := trustEnv(t, base, nil)
 	registerServerProfile(t, e, base, "pat")
 	var n notices
-	mustOpen(t, e, &n, nil)
+	lg, recs := newRecs()
+	mustOpen(t, e, &n, func(o *Options) { o.Logger = lg })
 	pin, ok, err := trustStore(e).Pinned()
 	if err != nil || !ok {
 		t.Fatalf("no pin after first contact: %v %v", ok, err)
+	}
+	if r := recs.find(t, "root pinned"); len(r) != 1 || r[0]["level"] != "INFO" || r[0]["root"] != pin.Thumbprint || r[0]["profile"] != "lab" {
+		t.Fatalf("records %q", recs.raw())
 	}
 	want := fmt.Sprintf("pinned root %s, installation %s, for profile lab (%s)", pin.Thumbprint, pin.Installation, base)
 	if got := n.all(); len(got) != 1 || got[0] != want {
@@ -254,7 +258,11 @@ func TestDifferentRootStops(t *testing.T) {
 	}
 
 	var n3 notices
-	mustOpen(t, e, &n3, func(o *Options) { o.AcceptNewRoot = true })
+	lg, recs := newRecs()
+	mustOpen(t, e, &n3, func(o *Options) { o.AcceptNewRoot = true; o.Logger = lg })
+	if r := recs.find(t, "root replaced"); len(r) != 1 || r[0]["level"] != "WARN" || r[0]["old_root"] != rootA.thumb() || r[0]["new_root"] != rootB.thumb() {
+		t.Fatalf("records %q", recs.raw())
+	}
 	got := n3.all()
 	if len(got) != 1 || !strings.Contains(got[0], rootA.thumb()) || !strings.Contains(got[0], rootB.thumb()) || !strings.Contains(got[0], "inst-one") {
 		t.Fatalf("notices %q: want the old and new thumbprints and names", got)
@@ -551,11 +559,20 @@ func (b *numberBus) Watch(_ context.Context, in bus.WatchInput) (bus.WatchResult
 // (the discover bundle applied at trust number 1).
 func pinnedLayer(t *testing.T, root testRoot, n *notices) (*trustBus, *numberBus, *testkit.ProfileEnv) {
 	t.Helper()
-	return pinnedLayerAt(t, root, n, "http://127.0.0.1:1")
+	l, nb, e, _ := pinnedLayerRecs(t, root, n, "http://127.0.0.1:1")
+	return l, nb, e
 }
 
 func pinnedLayerAt(t *testing.T, root testRoot, n *notices, server string) (*trustBus, *numberBus, *testkit.ProfileEnv) {
 	t.Helper()
+	l, nb, e, _ := pinnedLayerRecs(t, root, n, server)
+	return l, nb, e
+}
+
+// pinnedLayerRecs also returns the records of the layer's logger.
+func pinnedLayerRecs(t *testing.T, root testRoot, n *notices, server string) (*trustBus, *numberBus, *testkit.ProfileEnv, *logRecs) {
+	t.Helper()
+	lg, recs := newRecs()
 	e := testkit.NewProfileEnv(t)
 	r := Resolved{Profile: profile.Profile{Name: "lab", Mode: profile.ModeServer, Server: server}, ConfigDir: e.Config, DataDir: e.Data}
 	st := trust.Store{Dir: trust.Dir(e.Config, "lab")}
@@ -568,10 +585,10 @@ func pinnedLayerAt(t *testing.T, root testRoot, n *notices, server string) (*tru
 	}
 	nb := &numberBus{server: 1, bundle: func(n int64) *bus.TrustBundle { return &bus.TrustBundle{TrustNumber: n} }}
 	l := NewLayer(nb, LayerOptions{
-		Store: st, DataDir: e.Data, Profile: "lab", Notice: n.add,
+		Store: st, DataDir: e.Data, Profile: "lab", Notice: n.add, Logger: lg,
 		Expect: trust.Expect{Server: server},
 	})
-	return l.(*trustBus), nb, e
+	return l.(*trustBus), nb, e, recs
 }
 
 // After a renewal the server's number is new: a waiting watch wakes once, the
@@ -623,7 +640,7 @@ func TestRefusedCRLIsLogged(t *testing.T) {
 	ctx := context.Background()
 	root := newTestRoot(t, "root")
 	var n notices
-	l, nb, e := pinnedLayer(t, root, &n)
+	l, nb, _, recs := pinnedLayerRecs(t, root, &n, "http://127.0.0.1:1")
 	crls := map[int64][]byte{7: root.crl(t, 7), 3: root.crl(t, 3)}
 	nb.bundle = func(num int64) *bus.TrustBundle {
 		return &bus.TrustBundle{TrustNumber: num, RootCRL: crls[map[int64]int64{2: 7, 3: 3}[num]]}
@@ -649,9 +666,13 @@ func TestRefusedCRLIsLogged(t *testing.T) {
 	if len(got) != 1 || got[0] != wantNotice {
 		t.Fatalf("notices %q", got)
 	}
-	log, err := os.ReadFile(filepath.Join(e.Data, "logs", "trust.log"))
-	if err != nil || strings.Count(string(log), "\n") != 1 || !strings.Contains(string(log), "number 3 is below the held number 7") {
-		t.Fatalf("trust.log %q, %v", log, err)
+	refused := recs.find(t, "CRL refused")
+	if len(refused) != 1 || refused[0]["level"] != "WARN" || refused[0]["profile"] != "lab" ||
+		refused[0]["got"] != float64(3) || refused[0]["held"] != float64(7) {
+		t.Fatalf("records %q", recs.raw())
+	}
+	if applied := recs.find(t, "trust bundle applied"); len(applied) == 0 || applied[0]["level"] != "INFO" {
+		t.Fatalf("no bundle record: %q", recs.raw())
 	}
 	if after, _ := os.ReadFile(filepath.Join(l.store.Dir, "root.crl")); string(after) != string(heldCRL) {
 		t.Fatal("the held CRL changed")

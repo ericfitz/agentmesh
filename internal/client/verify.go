@@ -177,8 +177,7 @@ func (b *trustBus) verifyHumans(ctx context.Context, ms []bus.Message, pending [
 
 // logTrustFailure records a discover call a lagging message caused that failed.
 func (b *trustBus) logTrustFailure(err error) {
-	line := "profile " + b.profile + ": a message needed newer trust and the discover call failed: " + strings.TrimSpace(err.Error())
-	appendTrustLog(b.dataDir, line)
+	b.log.Warn("a message needed newer trust and the discover call failed", "profile", b.profile, "err", strings.TrimSpace(err.Error()))
 }
 
 // keepLeaves adds each leaf that verified to the store's cache. It runs only
@@ -191,7 +190,7 @@ func (b *trustBus) keepLeaves(verified map[int]provenance.Verified) {
 		}
 		seen[v.Thumbprint] = true
 		if err := b.store.KeepLeaf(v.Leaf); err != nil {
-			appendTrustLog(b.dataDir, "profile "+b.profile+": keeping leaf "+v.Thumbprint+" failed: "+err.Error())
+			b.log.Warn("keeping a leaf certificate failed", "profile", b.profile, "leaf", v.Thumbprint, "err", err.Error())
 		}
 	}
 }

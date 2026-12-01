@@ -249,7 +249,7 @@ func TestStopHookSilentCases(t *testing.T) {
 	setIdle(t, pat.Bus, sess.ID)
 	good := sessionstate.File{Session: sess.ID, Identity: "pat", Profile: "default", DisplayName: sess.DisplayName, ResumeToken: sess.ResumeToken,
 		HarnessPID: testHarness.Pid, HarnessStart: testHarness.Start, Primary: true, OpenedAt: 1}
-	logPath := filepath.Join(e.DataDir, "logs", "hook.log")
+	logPath := hookLogPath(e.DataDir)
 	logLines := func() []string {
 		b, err := os.ReadFile(logPath)
 		if err != nil {
@@ -274,7 +274,7 @@ func TestStopHookSilentCases(t *testing.T) {
 		}
 	}
 	if _, err := os.Stat(logPath); err == nil {
-		t.Fatalf("hook.log exists after silent-by-design runs: %v", logLines())
+		t.Fatalf("hook log exists after silent-by-design runs: %v", logLines())
 	}
 
 	// Failures: nothing on stdout, exit 0, exactly one log line naming the stage.
@@ -303,7 +303,7 @@ func TestStopHookSilentCases(t *testing.T) {
 			t.Fatalf("%s: exit %d stdout %q", st.name, code, out)
 		}
 		lines := logLines()
-		if len(lines) != i+1 || !strings.Contains(lines[i], " "+st.stage+": ") || !strings.Contains(lines[i], "pid=") {
+		if len(lines) != i+1 || !strings.Contains(lines[i], `"stage":"`+st.stage+`"`) || !strings.Contains(lines[i], `"msg":"hook fell open"`) || !strings.Contains(lines[i], `"pid":`) {
 			t.Fatalf("%s: log %q, want %d lines, the last naming %q", st.name, lines, i+1, st.stage)
 		}
 	}
@@ -311,7 +311,7 @@ func TestStopHookSilentCases(t *testing.T) {
 	// and no ACL is set on the hook log.
 	unix := runtime.GOOS != "windows"
 	if fi, err := os.Stat(logPath); err != nil || unix && fi.Mode().Perm() != 0o600 {
-		t.Fatalf("hook.log: %v, %v", fi, err)
+		t.Fatalf("hook log: %v, %v", fi, err)
 	}
 	if fi, err := os.Stat(filepath.Dir(logPath)); err != nil || unix && fi.Mode().Perm() != 0o700 {
 		t.Fatalf("logs dir: %v, %v", fi, err)
@@ -360,9 +360,9 @@ func TestStopHookFailsOpenWithinBudget(t *testing.T) {
 	default:
 		t.Fatal("the server saw no request: the budget did not cut a request short")
 	}
-	b, err := os.ReadFile(filepath.Join(e.DataDir, "logs", "hook.log"))
+	b, err := os.ReadFile(hookLogPath(e.DataDir))
 	if err != nil || !strings.Contains(string(b), "budget") {
-		t.Fatalf("hook.log %q, %v", b, err)
+		t.Fatalf("hook log %q, %v", b, err)
 	}
 }
 
@@ -397,9 +397,9 @@ func TestRunHookBudgetCutsWorkThatIgnoresContext(t *testing.T) {
 	if d := time.Since(start); code != 0 || so.String() != "" || d > hookBudget+2*time.Second {
 		t.Fatalf("exit %d stdout %q after %v", code, so.String(), d)
 	}
-	b, err := os.ReadFile(filepath.Join(e.DataDir, "logs", "hook.log"))
-	if err != nil || !strings.Contains(string(b), " budget: ") {
-		t.Fatalf("hook.log %q, %v", b, err)
+	b, err := os.ReadFile(hookLogPath(e.DataDir))
+	if err != nil || !strings.Contains(string(b), `"stage":"budget"`) {
+		t.Fatalf("hook log %q, %v", b, err)
 	}
 }
 
@@ -450,7 +450,7 @@ func (n *nudgeEnv) hook(t *testing.T) string {
 
 func (n *nudgeEnv) logLines(t *testing.T) []string {
 	t.Helper()
-	b, err := os.ReadFile(filepath.Join(n.e.DataDir, "logs", "hook.log"))
+	b, err := os.ReadFile(hookLogPath(n.e.DataDir))
 	if err != nil {
 		return nil
 	}
@@ -571,7 +571,7 @@ func TestStopHookNudge(t *testing.T) {
 		if !strings.HasPrefix(got, "Agentmesh: 1 new message(s) for ") || strings.Contains(got, "set_status") {
 			t.Fatalf("reason %q", got)
 		}
-		if l := n.logLines(t); len(l) != 1 || !strings.Contains(l[0], " status: ") {
+		if l := n.logLines(t); len(l) != 1 || !strings.Contains(l[0], `"stage":"status"`) {
 			t.Fatalf("log %q", l)
 		}
 	})
@@ -598,7 +598,7 @@ func TestStopHookNudge(t *testing.T) {
 		if !strings.HasPrefix(got, "Agentmesh: 1 new message(s) for ") || strings.Contains(got, "set_status") {
 			t.Fatalf("reason %q", got)
 		}
-		if l := n.logLines(t); len(l) != 1 || !strings.Contains(l[0], " status: ") {
+		if l := n.logLines(t); len(l) != 1 || !strings.Contains(l[0], `"stage":"status"`) {
 			t.Fatalf("log %q", l)
 		}
 	})
@@ -609,7 +609,7 @@ func TestStopHookNudge(t *testing.T) {
 		if got := n.hook(t); got != "" {
 			t.Fatalf("reason %q", got)
 		}
-		if l := n.logLines(t); len(l) != 1 || !strings.Contains(l[0], " open: ") {
+		if l := n.logLines(t); len(l) != 1 || !strings.Contains(l[0], `"stage":"open"`) {
 			t.Fatalf("log %q", l)
 		}
 	})

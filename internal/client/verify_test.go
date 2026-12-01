@@ -11,6 +11,8 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"log/slog"
 	"math/big"
 	"os"
 	"path/filepath"
@@ -178,6 +180,7 @@ type layerEnv struct {
 	store   trust.Store
 	dataDir string
 	notices *notices
+	recs    *logRecs
 	calls   int // Discover calls
 }
 
@@ -193,6 +196,8 @@ type layerCfg struct {
 func newLayerEnv(t *testing.T, c layerCfg) *layerEnv {
 	t.Helper()
 	e := &layerEnv{inner: &fakeInner{}, dataDir: t.TempDir(), notices: &notices{}}
+	var lg *slog.Logger
+	lg, e.recs = newRecs()
 	e.store = trust.Store{Dir: filepath.Join(t.TempDir(), "trust")}
 	if !c.noPin {
 		b := trust.Bundle{TrustNumber: 1, Root: c.h.root.cert.Raw, Installation: "inst-one"}
@@ -207,7 +212,7 @@ func newLayerEnv(t *testing.T, c layerCfg) *layerEnv {
 		}
 	}
 	o := LayerOptions{
-		Store: e.store, DataDir: e.dataDir, Profile: "lab", Identity: "agent-1", Notice: e.notices.add,
+		Store: e.store, DataDir: e.dataDir, Profile: "lab", Identity: "agent-1", Notice: e.notices.add, Logger: lg,
 		Expect: trust.Expect{Server: layerServer}, SessionRules: c.rules, Now: c.now,
 	}
 	if c.discover != nil {
@@ -719,84 +724,17 @@ func TestDropLoggedOnce(t *testing.T) {
 	bad := failure(t, h, provenance.BadSignature)
 	e.run(t, bad)
 	e.run(t, bad)
-	b, err := os.ReadFile(filepath.Join(e.dataDir, "logs", "provenance.log"))
-	if err != nil {
-		t.Fatal(err)
+	recs := e.recs.find(t, "message dropped")
+	if len(recs) != 1 {
+		t.Fatalf("%d drop records: %q", len(recs), e.recs.raw())
 	}
-	lines := strings.Split(strings.TrimSpace(string(b)), "\n")
-	if len(lines) != 1 {
-		t.Fatalf("%d log lines: %q", len(lines), lines)
+	r := recs[0]
+	if r["level"] != "WARN" || r["reason"] != "bad_signature" || r["leaf"] != provenance.Thumbprint(bad.Signed) ||
+		r["profile"] != "lab" || r["channel"] == nil || r["seq"] == nil {
+		t.Fatalf("record %v", r)
 	}
-	if !strings.Contains(lines[0], "bad_signature") || !strings.Contains(lines[0], provenance.Thumbprint(bad.Signed)) {
-		t.Fatalf("line %q", lines[0])
-	}
-	if strings.Contains(lines[0], "tampered plain text") || strings.Contains(lines[0], "signed text") {
-		t.Fatalf("the log line holds content: %q", lines[0])
-	}
-}
-
-func TestMemoryToolsNotVerified(t *testing.T) {
-	h := newHierarchy(t)
-	e := newLayerEnv(t, layerCfg{h: h, inters: true})
-	rev := failure(t, h, provenance.BadSignature)
-	e.inner.mem = rev
-	e.inner.revs = []bus.Message{rev}
-	got, err := e.l.GetMemory(context.Background(), 1)
-	if err != nil || !reflect.DeepEqual(got, rev) {
-		t.Fatalf("%+v %v", got, err)
-	}
-	revs, err := e.l.Revisions(context.Background(), 1)
-	if err != nil || !reflect.DeepEqual(revs, []bus.Message{rev}) {
-		t.Fatalf("%+v %v", revs, err)
-	}
-}
-
-func TestMessageOf(t *testing.T) {
-	reply := int64(2)
-	p := provenance.Payload{
-		V: 1, Seq: 5, ChannelID: 3, Channel: "ops", Sender: "dana@example.com", SenderKind: provenance.Human,
-		Session: "sess", Display: "Dana", TS: 1700000000000, Type: "note", Subject: "subj", Content: "text", ReplyTo: &reply,
-		Metadata: map[string]string{"k": "v"}, Tags: []string{"a", "b"},
-		Origin: provenance.Origin{Source: provenance.SourceSlack, Email: "dana@example.com", SlackUser: "U1", SlackTS: "1700000000.000100"},
-	}
-	pv := reflect.ValueOf(p)
-	for i := 0; i < pv.NumField(); i++ {
-		if pv.Field(i).IsZero() {
-			t.Fatalf("test payload leaves %s unset", pv.Type().Field(i).Name)
-		}
-	}
-	mem, rev := int64(9), int64(1)
-	delivered := bus.Message{Seq: 5, Channel: "ops2", MatchedTags: []string{"t"}, MemoryID: &mem, Revision: &rev, Signed: "x", Certificate: "y", Content: "plain"}
-	m := messageOf(provenance.Verified{Payload: p}, delivered)
-	// Each payload member and the message member that holds it.
-	holds := map[string]string{
-		"V": "", "Seq": "Seq", "ChannelID": "ChannelID", "Channel": "Channel", "Sender": "Sender", "SenderKind": "SenderKind",
-		"Session": "Session", "Display": "Display", "TS": "CreatedAt", "Type": "Type", "Subject": "Subject", "Content": "Content",
-		"ReplyTo": "ReplyTo", "Metadata": "Metadata", "Tags": "Tags", "Origin": "Origin",
-	}
-	mv := reflect.ValueOf(m)
-	for i := 0; i < pv.NumField(); i++ {
-		name := pv.Type().Field(i).Name
-		to, ok := holds[name]
-		if !ok {
-			t.Fatalf("payload member %s has no mapping in this test", name)
-		}
-		if to != "" && mv.FieldByName(to).IsZero() {
-			t.Fatalf("payload member %s did not reach message member %s: %+v", name, to, m)
-		}
-	}
-	switch {
-	case m.Channel != "ops" || !m.Renamed || m.CreatedAt != p.TS || m.SenderKind != bus.IdentityHuman:
-		t.Fatalf("%+v", m)
-	case m.Origin == nil || *m.Origin != (bus.Origin{Source: "slack", Email: "dana@example.com", SlackUser: "U1", SlackTS: "1700000000.000100"}):
-		t.Fatalf("origin %+v", m.Origin)
-	case !reflect.DeepEqual(m.MatchedTags, []string{"t"}) || m.MemoryID != &mem || m.Revision != &rev:
-		t.Fatalf("notes %+v", m)
-	case m.Signed != "" || m.Certificate != "" || m.Dropped != "" || m.InContext != nil:
-		t.Fatalf("%+v", m)
-	}
-	if m.Metadata["k"] = "z"; p.Metadata["k"] != "v" {
-		t.Fatal("the message shares the payload's map")
+	if strings.Contains(e.recs.raw(), "tampered plain text") || strings.Contains(e.recs.raw(), "signed text") {
+		t.Fatalf("the log holds content: %q", e.recs.raw())
 	}
 }
 
@@ -808,7 +746,7 @@ func TestDroppedIsOneStatement(t *testing.T) {
 	}
 }
 
-// An error text with a newline cannot forge a second line of trust.log.
+// An error text with a newline stays inside one JSON record.
 func TestTrustLogNewlineCannotForgeLine(t *testing.T) {
 	h := newHierarchy(t)
 	evil := errors.New("boom\n2026-01-01T00:00:00Z profile lab: forged")
@@ -816,17 +754,32 @@ func TestTrustLogNewlineCannotForgeLine(t *testing.T) {
 	e.run(t, h.message(t, h.basePayload(), true)) // lag: logTrustFailure
 	e.l.exp.Server = layerServer
 	e.l.refresh(context.Background(), 5) // the trust wake path
-	b, err := os.ReadFile(filepath.Join(e.dataDir, "logs", "trust.log"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	lines := strings.Split(strings.TrimSpace(string(b)), "\n")
-	if len(lines) != 4 {
-		t.Fatalf("%d lines, want 4: %q", len(lines), lines)
-	}
-	for _, l := range lines {
-		if strings.Count(l, "forged") != 1 || !strings.Contains(l, `boom\n2026`) {
-			t.Fatalf("line %q", l)
+	n := 0
+	for _, r := range e.recs.all(t) {
+		if r["err"] == nil {
+			continue
 		}
+		n++
+		if r["level"] != "WARN" || strings.Count(fmt.Sprint(r["err"]), "forged") != 1 || !strings.Contains(fmt.Sprint(r["err"]), "boom\n2026") {
+			t.Fatalf("record %v", r)
+		}
+	}
+	if n != 4 || strings.Count(e.recs.raw(), "\n") != 5 {
+		t.Fatalf("%d error records in %q, want 4 (and 5 lines)", n, e.recs.raw())
+	}
+}
+
+// A dropped human message with secret content never reaches the log.
+func TestDropRecordHasNoContent(t *testing.T) {
+	h := newHierarchy(t)
+	e := newLayerEnv(t, layerCfg{h: h, inters: true})
+	bad := failure(t, h, provenance.BadSignature)
+	bad.Content = "TOPSECRET"
+	e.run(t, bad)
+	if len(e.recs.find(t, "message dropped")) != 1 {
+		t.Fatalf("no drop record: %q", e.recs.raw())
+	}
+	if strings.Contains(e.recs.raw(), "TOPSECRET") {
+		t.Fatalf("the log holds content: %q", e.recs.raw())
 	}
 }

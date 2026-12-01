@@ -1,7 +1,6 @@
 package client
 
 import (
-	"fmt"
 	"strconv"
 	"sync"
 
@@ -33,15 +32,15 @@ func firstDrop(key string) bool {
 	return true
 }
 
-// logDrop writes one line to <data dir>/logs/provenance.log the first time this
-// process drops the message m (the delivered one) for reason: the profile, the
-// channel as delivered, the seq, the reason and the leaf thumbprint the blob
-// names, never the content (spec 4.12).
+// logDrop records a Warn "message dropped" the first time this process drops
+// the message m (the delivered one) for reason: the profile, the channel as
+// delivered, the seq, the reason and the leaf thumbprint the blob names, never
+// the content (spec 4.12).
 func (b *trustBus) logDrop(m bus.Message, reason provenance.Reason) {
 	key := b.store.Dir + "\x00" + m.Channel + "\x00" + strconv.FormatInt(m.Seq, 10) + "\x00" + string(reason)
 	if !firstDrop(key) {
 		return
 	}
-	appendLog(b.dataDir, "provenance.log", fmt.Sprintf("profile %s: dropped message %d on channel %q: %s (leaf %s)",
-		b.profile, m.Seq, m.Channel, reason, provenance.Thumbprint(m.Signed)))
+	b.log.Warn("message dropped", "profile", b.profile, "channel", m.Channel, "seq", m.Seq,
+		"reason", string(reason), "leaf", provenance.Thumbprint(m.Signed))
 }

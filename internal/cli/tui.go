@@ -88,7 +88,7 @@ func RunTUI(ctx context.Context, args []string, environ []string, stdin io.Reade
 	if conn == nil {
 		return code
 	}
-	screenUp() // trust notices after this point go to trust.log only
+	screenUp() // trust notices after this point reach the diagnostic log only
 	defer func() { _ = conn.Close() }()
 	if conn.Human != nil {
 		// The screen belongs to the TUI from here on: a sign-in that a 401
@@ -233,7 +233,7 @@ func tuiSettings(s profile.TUISettings) tui.Settings {
 
 // gatedNotice is a trust Notice that writes to stderr until up is called; the
 // TUI owns the screen from then on, and the lines that follow (a refused CRL)
-// reach trust.log only.
+// reach the diagnostic log only.
 func gatedNotice(stderr io.Writer) (notice func(line string), up func()) {
 	var mu sync.Mutex
 	on := false

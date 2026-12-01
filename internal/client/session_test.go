@@ -2,12 +2,10 @@ package client
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
-	"strings"
 	"testing"
 	"time"
 
@@ -123,15 +121,6 @@ func wantDropped(t *testing.T, r bus.ReceiveResult, reasons ...string) {
 	}
 }
 
-func provLog(t *testing.T, dir string) string {
-	t.Helper()
-	b, err := os.ReadFile(filepath.Join(dir, "logs", "provenance.log"))
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		t.Fatal(err)
-	}
-	return string(b)
-}
-
 func TestBeforeSession(t *testing.T) {
 	s := newSessEnv(t, 0)
 	r := s.receive(t, "t1", s.human(t, 1, s.opened-1), s.human(t, 2, s.opened))
@@ -148,8 +137,8 @@ func TestBeforeSessionReported(t *testing.T) {
 	if d := r.Dropped[0]; d.Channel != "ops" || d.Seq != 7 || d.Reason != "before_session" {
 		t.Fatalf("%+v", d)
 	}
-	if !strings.Contains(provLog(t, s.dataDir), "before_session") {
-		t.Fatalf("no log line: %q", provLog(t, s.dataDir))
+	if recs := s.recs.find(t, "message dropped"); len(recs) != 1 || recs[0]["reason"] != "before_session" {
+		t.Fatalf("drop records: %q", s.recs.raw())
 	}
 }
 
@@ -190,8 +179,8 @@ func TestRepeatSilent(t *testing.T) {
 	if len(r.Messages) != 0 || len(r.Dropped) != 0 || r.Batch != "t2" {
 		t.Fatalf("%+v", r)
 	}
-	if got := provLog(t, s.dataDir); got != "" {
-		t.Fatalf("a repeat was logged: %q", got)
+	if got := s.recs.find(t, "message dropped"); len(got) != 0 {
+		t.Fatalf("a repeat was logged: %q", s.recs.raw())
 	}
 }
 

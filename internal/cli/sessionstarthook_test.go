@@ -4,7 +4,6 @@ import (
 	"context"
 	"os"
 	"os/user"
-	"path/filepath"
 	"strings"
 	"testing"
 
@@ -26,7 +25,7 @@ func TestSessionStartHook(t *testing.T) {
 		return code, so.String()
 	}
 
-	// No identity resolves: silent, exit 0, one line in hook.log.
+	// No identity resolves: silent, exit 0, one record in the hook log.
 	e.writeProfile(t, profile.Profile{Name: "default", Mode: profile.ModeLocal})
 	if code, out := run(e.Environ, `{"cwd":""}`); code != 0 || out != "" {
 		t.Fatalf("no identity: exit %d stdout %q", code, out)
@@ -56,7 +55,7 @@ func TestSessionStartHook(t *testing.T) {
 			t.Errorf("input %q: exit %d stdout %q", in, code, out)
 		}
 	}
-	if log, err := os.ReadFile(filepath.Join(e.DataDir, "logs", "hook.log")); err != nil || !strings.Contains(string(log), " resolve: ") {
-		t.Fatalf("hook.log lacks the resolve line: %v\n%s", err, log)
+	if log, err := os.ReadFile(hookLogPath(e.DataDir)); err != nil || !strings.Contains(string(log), `"stage":"resolve"`) {
+		t.Fatalf("hook log lacks the resolve line: %v\n%s", err, log)
 	}
 }

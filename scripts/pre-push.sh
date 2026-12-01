@@ -31,7 +31,7 @@
 #                   .PHONY do not count. The comparison is of each gate block at BASE and at TIP.
 #   windows-test    *.ps1, release/testdata/stub/**, release/agentmesh-release-ed25519.pub, go.mod, go.sum,
 #                   *_windows*.go, a .go file outside internal/e2e/ whose //go:build line contains windows,
-#                   internal/{procs,credential,sessionstate,fileacl,filelock,atomicfile,logfile}/**,
+#                   internal/{procs,credential,sessionstate,fileacl,filelock,atomicfile,diaglog}/**,
 #                   internal/{trust,profile,repoconfig,auth/keys,pki/rootca}/** (they depend on the
 #                   Windows retry in internal/atomicfile; Eric 2026-11-30, issue #72), scripts/lib/devstate.sh,
 #                   scripts/windows-test.sh, scripts/windows-test/**
@@ -160,7 +160,7 @@ select_checks() {
       Makefile) mk=1 ;;
     esac
     case "$f" in
-      *.ps1 | release/testdata/stub/* | release/agentmesh-release-ed25519.pub | go.mod | go.sum | *_windows*.go | internal/procs/* | internal/credential/* | internal/sessionstate/* | internal/fileacl/* | internal/filelock/* | internal/atomicfile/* | internal/logfile/* | internal/trust/* | internal/profile/* | internal/repoconfig/* | internal/auth/keys/* | internal/pki/rootca/* | scripts/lib/devstate.sh | scripts/windows-test.sh | scripts/windows-test/*)
+      *.ps1 | release/testdata/stub/* | release/agentmesh-release-ed25519.pub | go.mod | go.sum | *_windows*.go | internal/procs/* | internal/credential/* | internal/sessionstate/* | internal/fileacl/* | internal/filelock/* | internal/atomicfile/* | internal/diaglog/* | internal/trust/* | internal/profile/* | internal/repoconfig/* | internal/auth/keys/* | internal/pki/rootca/* | scripts/lib/devstate.sh | scripts/windows-test.sh | scripts/windows-test/*)
         [ -n "$hit_w" ] || hit_w="$f matches the Windows paths"
         ;;
     esac

@@ -55,7 +55,7 @@ func RunPark(ctx context.Context, args []string, environ []string, stdin io.Read
 // RunUnpark is `agentmesh unpark [-session ID]` (decision 18), the
 // UserPromptSubmit hook: it clears the session's parked mark. It prints
 // nothing and always exits 0, falling open within hookBudget and leaving one
-// line in hook.log on a failure; a session with no state file is not a
+// line in hook-<pid>.log on a failure; a session with no state file is not a
 // failure. Unparking a session that is not parked succeeds.
 func RunUnpark(ctx context.Context, args []string, environ []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	code := runHook(ctx, environ, stdout, func(context.Context) hookResult {

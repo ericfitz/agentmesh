@@ -6,10 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/url"
-	"os"
-	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -17,7 +16,6 @@ import (
 	"github.com/ericfitz/agentmesh/internal/bus"
 	"github.com/ericfitz/agentmesh/internal/bus/remote"
 	"github.com/ericfitz/agentmesh/internal/gen"
-	"github.com/ericfitz/agentmesh/internal/logfile"
 	"github.com/ericfitz/agentmesh/internal/profile"
 	"github.com/ericfitz/agentmesh/internal/trust"
 )
@@ -37,6 +35,7 @@ func ensureTrust(ctx context.Context, o Options, r Resolved, plain *gen.ClientWi
 	st := trust.Store{Dir: trust.Dir(r.ConfigDir, p.Name)}
 	exp := trust.Expect{Server: p.Server, RootThumbprint: p.RootThumbprint, Installation: p.Installation}
 	say := notifier(o)
+	log := loggerOf(o.Logger)
 
 	if p.InsecureHTTP && insecureTransport(p.Server) {
 		say("profile %s: insecure_http is on; the connection to %s is not protected", p.Name, p.Server)
@@ -82,6 +81,7 @@ func ensureTrust(ctx context.Context, o Options, r Resolved, plain *gen.ClientWi
 	if err != nil {
 		var me *trust.MismatchError
 		if errors.As(err, &me) {
+			log.Warn("root change refused", "profile", p.Name, "server", p.Server, "err", err.Error())
 			return st, resolveErr(fmt.Errorf("profile %q: %w", p.Name, err))
 		}
 		return st, resolveErr(fmt.Errorf("profile %q: trust directory %s: %w", p.Name, st.Dir, err))
@@ -90,14 +90,18 @@ func ensureTrust(ctx context.Context, o Options, r Resolved, plain *gen.ClientWi
 	case acc.Replaced:
 		say("profile %s: replaced pinned root %s, installation %s, server %s, with root %s, installation %s, server %s",
 			p.Name, acc.Old.Thumbprint, acc.Old.Installation, acc.Old.Server, acc.New.Thumbprint, acc.New.Installation, acc.New.Server)
+		log.Warn("root replaced", "profile", p.Name, "old_root", acc.Old.Thumbprint, "old_installation", acc.Old.Installation, "old_server", acc.Old.Server,
+			"new_root", acc.New.Thumbprint, "new_installation", acc.New.Installation, "new_server", acc.New.Server)
 	case acc.First:
 		say("pinned root %s, installation %s, for profile %s (%s)", acc.New.Thumbprint, acc.New.Installation, p.Name, p.Server)
+		log.Info("root pinned", "profile", p.Name, "root", acc.New.Thumbprint, "installation", acc.New.Installation, "server", p.Server)
 	}
 	rep, err := st.Apply(b)
 	if err != nil {
 		return st, resolveErr(fmt.Errorf("profile %q: trust directory %s: %w", p.Name, st.Dir, err))
 	}
-	reportRefused(noticeOf(o), p.Name, r.DataDir, rep)
+	logApplied(log, p.Name, b)
+	reportRefused(noticeOf(o), log, p.Name, rep)
 	return st, nil
 }
 
@@ -185,10 +189,10 @@ func noticeOf(o Options) func(string) {
 	return func(string) {}
 }
 
-// reportRefused says each refused CRL once on the notice and once in
-// <data dir>/logs/trust.log, with both numbers, and returns the lines joined
-// ("" when none) for a receive answer's TrustWarning.
-func reportRefused(say func(string), profileName, dataDir string, rep trust.Report) string {
+// reportRefused says each refused CRL once on the notice and once as a Warn
+// record, with both numbers, and returns the lines joined ("" when none) for a
+// receive answer's TrustWarning.
+func reportRefused(say func(string), log *slog.Logger, profileName string, rep trust.Report) string {
 	var lines []string
 	for _, c := range rep.Refused {
 		which := "root"
@@ -197,29 +201,24 @@ func reportRefused(say func(string), profileName, dataDir string, rep trust.Repo
 		}
 		line := fmt.Sprintf("profile %s: the server's %s CRL number %d is below the held number %d; it was refused", profileName, which, c.Got, c.Held)
 		say(line)
-		appendTrustLog(dataDir, line)
+		log.Warn("CRL refused", "profile", profileName, "crl", which, "got", c.Got, "held", c.Held)
 		lines = append(lines, line)
 	}
 	return strings.Join(lines, "; ")
 }
 
-// appendTrustLog is best effort: a log that cannot be written never fails a call.
-func appendTrustLog(dataDir, line string) { appendLog(dataDir, "trust.log", line) }
+// logApplied records a stored bundle: its trust number and what it carried.
+func logApplied(log *slog.Logger, profileName string, b trust.Bundle) {
+	log.Info("trust bundle applied", "profile", profileName, "trust_number", b.TrustNumber,
+		"intermediates", len(b.Intermediates), "root_crl", len(b.RootCRL) > 0, "leaf_crls", len(b.LeafCRLs))
+}
 
-// appendLog writes one timestamped line to <data dir>/logs/<name> through
-// logfile, which rotates it at the cap (issue #71).
-func appendLog(dataDir, name, line string) {
-	if dataDir == "" {
-		return
+// loggerOf is l, or a logger that discards.
+func loggerOf(l *slog.Logger) *slog.Logger {
+	if l != nil {
+		return l
 	}
-	dir := filepath.Join(dataDir, "logs")
-	if os.MkdirAll(dir, 0o700) != nil {
-		return
-	}
-	// One line per call: an embedded newline (an error text from a server)
-	// must not forge a second log line.
-	line = strings.NewReplacer("\r", "\\r", "\n", "\\n").Replace(line)
-	_ = logfile.Append(filepath.Join(dir, name), []byte(fmt.Sprintf("%s %s\n", time.Now().UTC().Format(time.RFC3339), line)))
+	return slog.New(slog.DiscardHandler)
 }
 
 // wrapTrust puts the layer on b for a server profile. With no pin (NoDiscover
@@ -229,7 +228,7 @@ func wrapTrust(b bus.Bus, st trust.Store, o Options, r Resolved, plain *gen.Clie
 	p := r.Profile
 	lo := LayerOptions{
 		Store: st, DataDir: r.DataDir, Profile: p.Name, Identity: r.Identity, SessionRules: sessionRules,
-		Now: o.Now, Notice: noticeOf(o),
+		Now: o.Now, Notice: noticeOf(o), Logger: o.Logger,
 		Expect: trust.Expect{Server: p.Server, RootThumbprint: p.RootThumbprint, Installation: p.Installation},
 	}
 	if plain != nil {
@@ -248,6 +247,7 @@ type LayerOptions struct {
 	Now          func() time.Time                                // nil: time.Now
 	Discover     func(ctx context.Context) (trust.Bundle, error) // nil: no second try
 	Notice       func(line string)
+	Logger       *slog.Logger // nil: no records
 	// Expect is what a discover answer must satisfy before it is stored; the
 	// zero value expects the pinned server URL only.
 	Expect trust.Expect
@@ -264,7 +264,7 @@ func NewLayer(inner bus.Bus, o LayerOptions) bus.Bus {
 		o.Notice = func(string) {}
 	}
 	return &trustBus{
-		Bus: inner, store: o.Store, dataDir: o.DataDir, profile: o.Profile, identity: o.Identity,
+		Bus: inner, store: o.Store, log: loggerOf(o.Logger), dataDir: o.DataDir, profile: o.Profile, identity: o.Identity,
 		sessionRules: o.SessionRules, now: o.Now, discover: o.Discover, notice: o.Notice, exp: o.Expect,
 	}
 }
@@ -282,6 +282,7 @@ type trustBus struct {
 	sessionRules bool
 	now          func() time.Time
 	notice       func(string)
+	log          *slog.Logger
 	exp          trust.Expect
 	// discover is the unauthenticated discover call; nil: no refresh.
 	discover func(ctx context.Context) (trust.Bundle, error)
@@ -334,11 +335,12 @@ func (b *trustBus) apply(tb *bus.TrustBundle) string {
 	if err != nil {
 		line := fmt.Sprintf("profile %s: storing the trust bundle in %s failed: %v", b.profile, b.store.Dir, err)
 		b.notice(line)
-		appendTrustLog(b.dataDir, line)
+		b.log.Warn("storing the trust bundle failed", "profile", b.profile, "dir", b.store.Dir, "err", err.Error())
 		return ""
 	}
 	b.clearWake()
-	return reportRefused(b.notice, b.profile, b.dataDir, rep)
+	logApplied(b.log, b.profile, toTrustBundle(*tb))
+	return reportRefused(b.notice, b.log, b.profile, rep)
 }
 
 func (b *trustBus) clearWake() {
@@ -427,8 +429,8 @@ func (b *trustBus) Watch(ctx context.Context, in bus.WatchInput) (bus.WatchResul
 
 // refresh is the discover half of a trust wake for the server number num; it
 // reports whether the bundle stored is the one the wake was for (a bundle of
-// another number is stored all the same, but counts as a failure). A failure is a notice and a trust.log
-// line once per server number, never an error: the wake itself must reach the
+// another number is stored all the same, but counts as a failure). A failure is a notice and a Warn
+// record once per server number, never an error: the wake itself must reach the
 // caller.
 func (b *trustBus) refresh(ctx context.Context, num int64) bool {
 	fail := func(format string, a ...any) bool {
@@ -439,7 +441,7 @@ func (b *trustBus) refresh(ctx context.Context, num int64) bool {
 		if !again {
 			line := fmt.Sprintf("profile %s: after a trust wake, "+format, append([]any{b.profile}, a...)...)
 			b.notice(line)
-			appendTrustLog(b.dataDir, line)
+			b.log.Warn("trust wake refresh failed", "profile", b.profile, "err", fmt.Sprintf(format, a...))
 		}
 		return false
 	}
@@ -489,5 +491,6 @@ func (b *trustBus) discoverAndStore(ctx context.Context) (trust.Bundle, string, 
 		return trust.Bundle{}, "", &storeError{fmt.Sprintf("storing the trust bundle in %s failed: %v", b.store.Dir, err)}
 	}
 	b.clearWake()
-	return bundle, reportRefused(b.notice, b.profile, b.dataDir, rep), nil
+	logApplied(b.log, b.profile, bundle)
+	return bundle, reportRefused(b.notice, b.log, b.profile, rep), nil
 }

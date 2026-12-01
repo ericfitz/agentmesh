@@ -313,7 +313,7 @@ func TestSweepRunsAtStart(t *testing.T) {
 	}
 	dead := filepath.Join(dir, "mcp-2147483000.log")
 	unknown := filepath.Join(dir, "mcp-2147483001.log") // the table cannot tell: kept
-	other := filepath.Join(dir, "hook.log")
+	other := filepath.Join(dir, "other.log")
 	for _, p := range []string{dead, unknown, other} {
 		if err := os.WriteFile(p, []byte("x\n"), 0o600); err != nil {
 			t.Fatal(err)

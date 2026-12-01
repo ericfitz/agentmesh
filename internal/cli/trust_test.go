@@ -7,9 +7,9 @@ import (
 	"crypto/elliptic"
 	"crypto/rand"
 	"encoding/json"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -153,6 +153,12 @@ func newWakeServer(t *testing.T) *wakeServer {
 // moves the server to number 2.
 func wakeConn(t *testing.T, e *testEnv, w *wakeServer) *client.Conn {
 	t.Helper()
+	return wakeConnLog(t, e, w, nil)
+}
+
+// wakeConnLog is wakeConn with an injected logger.
+func wakeConnLog(t *testing.T, e *testEnv, w *wakeServer, lg *slog.Logger) *client.Conn {
+	t.Helper()
 	e.writeProfile(t, profile.Profile{Name: "lab", Mode: profile.ModeServer, Server: w.URL})
 	key, err := keys.Generate(keys.EdDSA)
 	if err != nil {
@@ -161,7 +167,7 @@ func wakeConn(t *testing.T, e *testEnv, w *wakeServer) *client.Conn {
 	if err := (credential.Store{Dir: profile.CredentialDir(e.ConfigDir, "lab")}).Save("pat", key); err != nil {
 		t.Fatal(err)
 	}
-	c := e.conn(t, "pat", func(o *client.Options) { o.Profile = "lab" })
+	c := e.conn(t, "pat", func(o *client.Options) { o.Profile = "lab"; o.Logger = lg })
 	w.number.Store(2)
 	return c
 }
@@ -249,13 +255,23 @@ func TestRegisterRefusalLeavesNoPendingKey(t *testing.T) {
 	}
 }
 
-func trustLogLines(t *testing.T, e *testEnv) int {
+// refreshFailures counts the "trust wake refresh failed" records in buf.
+func refreshFailures(t *testing.T, buf *testkit.LockedBuffer) int {
 	t.Helper()
-	b, err := os.ReadFile(filepath.Join(e.DataDir, "logs", "trust.log"))
-	if err != nil {
-		return 0
+	n := 0
+	for _, line := range strings.Split(strings.TrimSpace(buf.String()), "\n") {
+		if line == "" {
+			continue
+		}
+		var r map[string]any
+		if err := json.Unmarshal([]byte(line), &r); err != nil {
+			t.Fatalf("not a JSON record: %q", line)
+		}
+		if r["msg"] == "trust wake refresh failed" && r["level"] == "WARN" {
+			n++
+		}
 	}
-	return strings.Count(string(b), "\n")
+	return n
 }
 
 // A refresh that fails after a trust wake (discover answers 503, or answers
@@ -271,7 +287,8 @@ func TestFailedRefreshDoesNotSpin(t *testing.T) {
 			t.Run(tc.name+"/"+loop, func(t *testing.T) {
 				e := newTestEnv(t)
 				w := newWakeServer(t)
-				c := wakeConn(t, e, w)
+				var recs testkit.LockedBuffer
+				c := wakeConnLog(t, e, w, slog.New(slog.NewJSONHandler(&recs, nil)))
 				w.mode.Store(tc.mode)
 				base := w.discovers.Load()
 				ctx, cancel := context.WithTimeout(context.Background(), 600*time.Millisecond)
@@ -292,8 +309,8 @@ func TestFailedRefreshDoesNotSpin(t *testing.T) {
 				if n := w.discovers.Load() - base; n > 1 {
 					t.Fatalf("%d discover calls after the wake, want at most 1", n)
 				}
-				if n := trustLogLines(t, e); n != 1 {
-					t.Fatalf("%d trust.log lines, want 1", n)
+				if n := refreshFailures(t, &recs); n != 1 {
+					t.Fatalf("%d refresh failure records, want 1: %q", n, recs.String())
 				}
 				if got := heldNumber(t, e); got != 1 {
 					t.Fatalf("stored number %d, want 1 (unchanged)", got)

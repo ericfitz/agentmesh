@@ -6,8 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"syscall"
@@ -199,5 +201,40 @@ func TestUsageListsServerAdmin(t *testing.T) {
 	var errb bytes.Buffer
 	if code := run([]string{"server", "admin"}, nil, io.Discard, &errb); code != 2 || !strings.Contains(errb.String(), "subcommand is required") {
 		t.Fatalf("server admin: exit %d, stderr %q", code, errb.String())
+	}
+}
+
+// TestNoUnboundedLogsRemain fails when non-test Go code under internal/ or cmd/
+// imports the deleted internal/logfile or names one of the retired shared log
+// files (ADR 0022: the client logs through internal/diaglog, one file per
+// process).
+func TestNoUnboundedLogsRemain(t *testing.T) {
+	retired := []string{"internal/logfile", "hook.log", "trust.log", "provenance.log", "AGENTMESH_LOG_MAX_BYTES", "AGENTMESH_LOG_FILES"}
+	var hits []string
+	for _, root := range []string{"internal", "cmd"} {
+		err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			if d.IsDir() || !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
+				return nil
+			}
+			b, err := os.ReadFile(path)
+			if err != nil {
+				return err
+			}
+			for _, lit := range retired {
+				if bytes.Contains(b, []byte(lit)) {
+					hits = append(hits, path+": "+lit)
+				}
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(hits) > 0 {
+		t.Fatalf("retired log names remain:\n%s", strings.Join(hits, "\n"))
 	}
 }

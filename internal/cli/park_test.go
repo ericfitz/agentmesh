@@ -95,12 +95,12 @@ func TestUnparkIsSilentAndExits0Always(t *testing.T) {
 		}
 	}
 	logLines := func() string {
-		b, _ := os.ReadFile(filepath.Join(e.DataDir, "logs", "hook.log"))
+		b, _ := os.ReadFile(hookLogPath(e.DataDir))
 		return string(b)
 	}
 	run("no state file")
 	if l := logLines(); l != "" {
-		t.Fatalf("no session for the harness is not a failure, but hook.log has %q", l)
+		t.Fatalf("no session for the harness is not a failure, but hook log has %q", l)
 	}
 	run("-session without a file", "-session", "nope")
 	run("a bad flag", "-nope")
@@ -112,15 +112,15 @@ func TestUnparkIsSilentAndExits0Always(t *testing.T) {
 	}
 	run("an unreadable file", "-session", "bad")
 	if logLines() == "" {
-		t.Fatal("a real failure left no line in hook.log")
+		t.Fatal("a real failure left no line in hook log")
 	}
-	if err := os.Remove(filepath.Join(e.DataDir, "logs", "hook.log")); err != nil {
+	if err := os.Remove(hookLogPath(e.DataDir)); err != nil {
 		t.Fatal(err)
 	}
 	processTable = newFakeTable() // no harness found: errHarnessGone
 	run("no harness")
 	if l := logLines(); l != "" {
-		t.Fatalf("a gone harness is not a failure, but hook.log has %q", l)
+		t.Fatalf("a gone harness is not a failure, but hook log has %q", l)
 	}
 }
 
@@ -226,8 +226,8 @@ func TestUnparkHeldOpenStdinDoesNotHang(t *testing.T) {
 	if f, _ := sessionstate.Read(e.DataDir, sess.ID); f.Parked {
 		t.Fatal("still parked")
 	}
-	if b, err := os.ReadFile(filepath.Join(e.DataDir, "logs", "hook.log")); err == nil && len(b) > 0 {
-		t.Fatalf("hook.log is not empty: %q", b)
+	if b, err := os.ReadFile(hookLogPath(e.DataDir)); err == nil && len(b) > 0 {
+		t.Fatalf("hook log is not empty: %q", b)
 	}
 }
 

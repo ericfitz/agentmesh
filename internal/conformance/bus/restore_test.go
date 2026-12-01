@@ -4,9 +4,8 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
-	"errors"
 	"fmt"
-	"io/fs"
+	"log/slog"
 	"net"
 	"os"
 	"path/filepath"
@@ -248,7 +247,9 @@ func TestRestore(t *testing.T) {
 		if err := (credential.Store{Dir: profile.CredentialDir(env.Config, "lab")}).Save("pat", pat.key); err != nil {
 			t.Fatal(err)
 		}
-		conn, err := client.Open(ctx, client.Options{Environ: env.Environ, Cwd: env.Home, Profile: "lab", Identity: "pat"})
+		var logBuf testkit.LockedBuffer
+		conn, err := client.Open(ctx, client.Options{Environ: env.Environ, Cwd: env.Home, Profile: "lab", Identity: "pat",
+			Logger: slog.New(slog.NewJSONHandler(&logBuf, nil))})
 		if err != nil {
 			t.Fatalf("client.Open: %v", err)
 		}
@@ -296,16 +297,9 @@ func TestRestore(t *testing.T) {
 		}
 		refusedLines := func() []string {
 			t.Helper()
-			raw, err := os.ReadFile(filepath.Join(env.Data, "logs", "trust.log"))
-			if errors.Is(err, fs.ErrNotExist) {
-				return nil
-			}
-			if err != nil {
-				t.Fatal(err)
-			}
 			var out []string
-			for _, l := range strings.Split(string(raw), "\n") {
-				if strings.Contains(l, "was refused") {
+			for _, l := range strings.Split(logBuf.String(), "\n") {
+				if strings.Contains(l, `"msg":"CRL refused"`) {
 					out = append(out, l)
 				}
 			}
@@ -407,18 +401,18 @@ func TestRestore(t *testing.T) {
 			}
 		})
 
-		// (2) The older CRL is refused, once, in trust.log; the kept revocations
+		// (2) The older CRL is refused, once, in the log; the kept revocations
 		// still hold what c2 listed and the recorded number is the server's.
 		t.Run("older-crl-refused-once", func(t *testing.T) {
 			if lines := refusedLines(); len(lines) != 1 ||
-				!strings.Contains(lines[0], fmt.Sprintf("CRL number %d is below the held number %d", c1.number, c2.number)) {
-				t.Fatalf("trust.log refusal lines = %q, want one naming %d below %d", lines, c1.number, c2.number)
+				!strings.Contains(lines[0], fmt.Sprintf(`"got":%d,"held":%d`, c1.number, c2.number)) {
+				t.Fatalf("log refusal records = %q, want one naming %d below %d", lines, c1.number, c2.number)
 			}
 			if got := receive(); got.Trust != nil {
 				t.Fatalf("a second Receive carried a bundle again: %+v", got.Trust)
 			}
 			if lines := refusedLines(); len(lines) != 1 {
-				t.Fatalf("after another Receive trust.log has %d refusal lines, want 1: %q", len(lines), lines)
+				t.Fatalf("after another Receive the log has %d refusal lines, want 1: %q", len(lines), lines)
 			}
 			if !keptRevoked(serialX) || !keptRevoked(rot1.Current.Serial) {
 				t.Fatalf("the client's kept revocations lost a serial number c2 listed")
@@ -449,7 +443,7 @@ func TestRestore(t *testing.T) {
 				t.Fatalf("the client does not list %s, which the accepted CRL revoked", rot2.Current.Serial)
 			}
 			if lines := refusedLines(); len(lines) != 1 {
-				t.Fatalf("trust.log has %d refusal lines, want still 1: %q", len(lines), lines)
+				t.Fatalf("the log has %d refusal lines, want still 1: %q", len(lines), lines)
 			}
 		})
 

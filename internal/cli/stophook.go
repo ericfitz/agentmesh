@@ -6,14 +6,13 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
 	"strings"
 	"time"
 
 	"github.com/ericfitz/agentmesh/internal/bus"
 	"github.com/ericfitz/agentmesh/internal/client"
 	"github.com/ericfitz/agentmesh/internal/client/localmode"
-	"github.com/ericfitz/agentmesh/internal/logfile"
+	"github.com/ericfitz/agentmesh/internal/diaglog"
 	"github.com/ericfitz/agentmesh/internal/profile"
 )
 
@@ -29,23 +28,23 @@ type stopHookInput struct {
 	StopHookActiveGrok bool   `json:"stopHookActive"`
 }
 
-// hookLog appends one fall-open diagnostic line to <data dir>/logs/hook.log:
-// `<RFC 3339> pid=<pid> <stage>: <err>`. One shared file, so a misconfigured
-// host does not gain a file per stop; a line is under PIPE_BUF, so appends
-// from two hooks do not interleave. logfile rotates it at the cap (issue #71)
-// with a non-blocking lock, so the hook never waits. Any failure to write is
-// ignored: the hook's exit is 0 either way.
+// hookLog records one fall-open failure as an Error record `hook fell open`
+// (stage, err) in <data dir>/logs/hook-<pid>.log through diaglog (ADR 0022).
+// The file is created here, on the first failure, so a successful hook leaves
+// nothing behind. The open is a local file create and the write is one record,
+// so the hook never waits on it. Any failure to open or write is ignored: the
+// hook's exit is 0 either way. The error text is capped at 1000 bytes.
 func hookLog(dataDir, stage string, err error) {
-	dir := filepath.Join(dataDir, "logs")
-	if os.MkdirAll(dir, 0o700) != nil {
+	log, _, closeLog, oerr := diaglog.Open(diaglog.Options{DataDir: dataDir, Kind: "hook", Pid: os.Getpid()})
+	if oerr != nil {
 		return
 	}
-	msg := strings.Join(strings.Fields(err.Error()), " ")
+	defer closeLog()
+	msg := err.Error()
 	if len(msg) > 1000 {
 		msg = msg[:1000]
 	}
-	_ = logfile.Append(filepath.Join(dir, "hook.log"),
-		[]byte(fmt.Sprintf("%s pid=%d %s: %s\n", time.Now().Format(time.RFC3339), os.Getpid(), stage, msg)))
+	log.Error("hook fell open", "stage", stage, "err", msg)
 }
 
 // hookResult is what a hook's work produced: the bytes for stdout, or the
@@ -214,7 +213,7 @@ func blockResult(reason string) hookResult {
 
 // stopNudgeFor takes the status read's answer if it arrives before ctx ends
 // and builds the nudge from the bound identity's entry; a failed or late read
-// leaves one hook.log line (stage status) and no nudge. Nothing is read, and
+// leaves one hook-<pid>.log record (stage status) and no nudge. Nothing is read, and
 // nothing logged, when the nudge could not apply anyway.
 func stopNudgeFor(ctx context.Context, ch <-chan statusResult, environ []string, identity string, staleMinutes int) string {
 	var res statusResult
@@ -247,7 +246,7 @@ func stopNudgeFor(ctx context.Context, ch <-chan statusResult, environ []string,
 // the session's watch floor are waiting it prints
 // {"decision":"block","reason":...} so the harness keeps the agent working;
 // otherwise nothing. It always exits 0, falling open on any failure within
-// hookBudget and leaving one line in hook.log. It never blocks a stop the
+// hookBudget and leaving one record in hook-<pid>.log. It never blocks a stop the
 // harness is already continuing because of a Stop hook. Its only write is the
 // resume of a lapsed session.
 func RunStopHook(ctx context.Context, args []string, environ []string, stdin io.Reader, stdout, stderr io.Writer) int {

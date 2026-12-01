@@ -1,32 +1,68 @@
 package cli
 
 import (
+	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
+	"strings"
 	"testing"
 )
 
-// hook.log is bounded (issue #71).
-func TestHookLogIsBounded(t *testing.T) {
-	t.Setenv("AGENTMESH_LOG_MAX_BYTES", "2000")
-	t.Setenv("AGENTMESH_LOG_FILES", "2")
-	dir := t.TempDir()
-	for i := 0; i < 500; i++ {
-		hookLog(dir, "resolve", errors.New("no identity resolves for this directory"))
+// hookLogPath is where this process's hook failures go (ADR 0022).
+func hookLogPath(dataDir string) string {
+	return filepath.Join(dataDir, "logs", fmt.Sprintf("hook-%d.log", os.Getpid()))
+}
+
+// A hook that succeeds leaves no file and no logs directory.
+func TestHookSuccessLeavesNoFile(t *testing.T) {
+	e := newTestEnv(t)
+	var out strings.Builder
+	if code := runHook(t.Context(), e.Environ, &out, func(_ context.Context) hookResult { return hookResult{out: []byte("ok\n")} }); code != 0 || out.String() != "ok\n" {
+		t.Fatalf("exit %d out %q", code, out.String())
 	}
-	p := filepath.Join(dir, "logs", "hook.log")
-	if _, err := os.Stat(p + ".1"); err != nil {
-		t.Fatalf("hook.log did not rotate: %v", err)
+	if code := runHook(t.Context(), e.Environ, &out, func(_ context.Context) hookResult { return hookResult{} }); code != 0 {
+		t.Fatalf("exit %d", code)
 	}
-	if _, err := os.Stat(p + ".2"); err == nil {
-		t.Fatal("hook.log kept more than 2 files")
+	if _, err := os.Stat(filepath.Join(e.DataDir, "logs")); err == nil {
+		t.Fatal("a successful hook created the logs directory")
 	}
-	st, err := os.Stat(p)
+}
+
+// A failure writes one Error record `hook fell open` with stage and err to
+// hook-<pid>.log, mode 0600, and the hook still exits 0.
+func TestHookFailureWritesHookLog(t *testing.T) {
+	e := newTestEnv(t)
+	var out strings.Builder
+	code := runHook(t.Context(), e.Environ, &out, func(_ context.Context) hookResult {
+		return hookResult{stage: "resolve", err: errors.New("no identity resolves\nfor this directory " + strings.Repeat("x", 2000))}
+	})
+	if code != 0 || out.String() != "" {
+		t.Fatalf("exit %d out %q", code, out.String())
+	}
+	b, err := os.ReadFile(hookLogPath(e.DataDir))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if st.Size() > 2300 {
-		t.Fatalf("hook.log is %d bytes", st.Size())
+	lines := strings.Split(strings.TrimSpace(string(b)), "\n")
+	if len(lines) != 1 {
+		t.Fatalf("%d lines: %q", len(lines), lines)
+	}
+	var r map[string]any
+	if err := json.Unmarshal([]byte(lines[0]), &r); err != nil {
+		t.Fatalf("not JSON: %q: %v", lines[0], err)
+	}
+	msg, _ := r["err"].(string)
+	if r["level"] != "ERROR" || r["msg"] != "hook fell open" || r["stage"] != "resolve" || r["kind"] != "hook" ||
+		!strings.HasPrefix(msg, "no identity resolves\nfor this directory") || len(msg) != 1000 {
+		t.Fatalf("record %v (err length %d)", r, len(msg))
+	}
+	if runtime.GOOS != "windows" {
+		if fi, err := os.Stat(hookLogPath(e.DataDir)); err != nil || fi.Mode().Perm() != 0o600 {
+			t.Fatalf("mode %v, %v", fi, err)
+		}
 	}
 }

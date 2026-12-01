@@ -6,7 +6,6 @@ import (
 	"io/fs"
 	"path/filepath"
 	"slices"
-	"strconv"
 
 	"github.com/ericfitz/agentmesh/internal/bus"
 	"github.com/ericfitz/agentmesh/internal/provenance"
@@ -60,7 +59,7 @@ func (b *trustBus) applySession(session, token string, delivered, out []bus.Mess
 		res := slices.Clone(out)
 		// The state file can vanish (fs.ErrNotExist) after rules ran in the update
 		// callback and set drops; without this reset the same drops would be
-		// appended twice and logged twice in provenance.log.
+		// appended twice and logged twice.
 		drops = nil
 		for i := range out {
 			if _, ok := verified[i]; ok {
@@ -217,7 +216,7 @@ func (b *trustBus) Send(ctx context.Context, in bus.SendInput) (bus.SendResult, 
 		return nil
 	})
 	if uerr != nil && !errors.Is(uerr, fs.ErrNotExist) && !errors.Is(uerr, errNoSessionState) {
-		appendLog(b.dataDir, "provenance.log", "profile "+b.profile+": recording sent message "+strconv.FormatInt(r.Seq, 10)+" in session "+in.Session+" failed: "+uerr.Error())
+		b.log.Warn("recording a sent message failed", "profile", b.profile, "seq", r.Seq, "session", in.Session, "err", uerr.Error())
 	}
 	return r, err
 }

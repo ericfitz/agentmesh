@@ -118,7 +118,7 @@ func TestUninstallPurgeSymlinkedDirs(t *testing.T) {
 func TestUninstallPurgeRefusesStrangers(t *testing.T) {
 	f := newUninstFixture(t)
 	for _, p := range []string{filepath.Join(f.e.ConfigDir, "credentials", "default", "pat"), filepath.Join(f.e.ConfigDir, "config.json.bak"),
-		filepath.Join(f.e.DataDir, "agentmesh.sqlite-wal"), filepath.Join(f.e.DataDir, "logs", "hook.log")} {
+		filepath.Join(f.e.DataDir, "agentmesh.sqlite-wal"), filepath.Join(f.e.DataDir, "logs", "hook-4242.log")} {
 		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
 			t.Fatal(err)
 		}
@@ -156,7 +156,7 @@ func TestUninstallPurgeAcceptsAgentmeshContent(t *testing.T) {
 	for _, rel := range []string{
 		"config/config.json.bak", "config/config.json.tmp-0123456789abcdef", "config/credentials/default/pat", "config/trust/default/root.pem",
 		"data/agentmesh.sqlite", "data/agentmesh.sqlite-wal", "data/agentmesh.sqlite-shm", "data/tokens/default/pat.json",
-		"data/sessions/.state.lock", "data/logs/hook.log",
+		"data/sessions/.state.lock", "data/logs/hook-4242.log",
 	} {
 		p := filepath.Join(filepath.Dir(f.e.ConfigDir), filepath.FromSlash(rel))
 		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {

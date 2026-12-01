@@ -55,4 +55,4 @@ auth-token-not-selected | internal/auth/token/x.go | none
 pki-rootca | internal/pki/rootca/x.go | windows-test
 pki-not-selected | internal/pki/x.go | none
 devstate-lib | scripts/lib/devstate.sh | windows-test,verify-linux
-logfile | internal/logfile/x.go | windows-test
+diaglog | internal/diaglog/x.go | windows-test
