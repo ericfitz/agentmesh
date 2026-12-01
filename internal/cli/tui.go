@@ -2,12 +2,18 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
+	"log/slog"
+	"os"
 	"path/filepath"
 	"sync"
+	"time"
 
 	"github.com/ericfitz/agentmesh/internal/client"
+	"github.com/ericfitz/agentmesh/internal/diaglog"
+	"github.com/ericfitz/agentmesh/internal/procs"
 	"github.com/ericfitz/agentmesh/internal/profile"
 	"github.com/ericfitz/agentmesh/internal/tui"
 )
@@ -21,7 +27,7 @@ var testOpenBrowser func(string) error
 // exactly as testClientOptions pins the Conn.
 var testTUIOptions func(*tui.Options)
 
-// RunTUI is `agentmesh tui [-profile P] [-identity I]`. Ported from v1
+// RunTUI is `agentmesh tui [-profile P] [-identity I] [-log-file PATH]`. Ported from v1
 // main.go's tui case at 906dec8, without -config and -as: the identity is
 // chosen by Decision 71 like every command. It runs the TUI over the Bus of
 // client.Open (local or server mode) and runs the maintenance loop in local
@@ -31,6 +37,7 @@ func RunTUI(ctx context.Context, args []string, environ []string, stdin io.Reade
 	fs := newFlagSet("tui", stderr)
 	o := client.Options{Environ: environ, Maintenance: true}
 	client.Flags(fs, &o)
+	logFile := fs.String("log-file", "", "diagnostic log file (default: AGENTMESH_LOG_FILE, then <data dir>/logs/tui-<pid>.log)")
 	if err := fs.Parse(args); err != nil {
 		return parseExit(err)
 	}
@@ -60,6 +67,9 @@ func RunTUI(ctx context.Context, args []string, environ []string, stdin io.Reade
 		o.FallbackIdentity = osUserName()
 	}
 	o.HumanIdentity = true
+	log, closeLog := openTUILog(o.Environ, *logFile, stderr)
+	defer closeLog()
+	o.Logger = log
 	notice, screenUp := gatedNotice(stderr)
 	o.Notice = notice
 	conn, code := open(ctx, o, stderr)
@@ -124,6 +134,45 @@ func RunTUI(ctx context.Context, args []string, environ []string, stdin io.Reade
 		return fail(stderr, err)
 	}
 	return 0
+}
+
+// openTUILog opens the TUI's per-process diagnostic log (kind "tui") and
+// sweeps the logs of dead processes. It runs before the screen comes up, so an
+// unwritable path prints one line on stderr and the TUI continues with a
+// discard logger; the sweep reports through the log only.
+func openTUILog(environ []string, path string, stderr io.Writer) (*slog.Logger, func()) {
+	dataDir, err := profile.DataDir(environ)
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "agentmesh: tui: log file not writable: %v; continuing without a log\n", err)
+		return slog.New(slog.DiscardHandler), func() {}
+	}
+	self := os.Getpid()
+	log, opened, closeLog, err := diaglog.Open(diaglog.Options{DataDir: dataDir, Kind: "tui", Pid: self, Path: path, Environ: environ})
+	if err != nil {
+		shown := path
+		if shown == "" {
+			shown = filepath.Join(dataDir, "logs", fmt.Sprintf("tui-%d.log", self))
+		}
+		_, _ = fmt.Fprintf(stderr, "agentmesh: tui: log file %s not writable: %v; continuing without a log\n", shown, err)
+		log, closeLog = slog.New(slog.DiscardHandler), func() {}
+	} else {
+		log.Info("tui started", "log", opened)
+	}
+	// Only a definite procs.ErrGone makes a pid dead: a table that cannot tell
+	// leaves the file (ADR 0022 decision 3), and our own pid is alive.
+	alive := func(pid int) bool {
+		if pid == self {
+			return true
+		}
+		_, err := procs.System.StartTime(pid)
+		return !errors.Is(err, procs.ErrGone)
+	}
+	if n, err := diaglog.Sweep(filepath.Join(dataDir, "logs"), alive, time.Now()); err != nil {
+		log.Warn("sweeping the diagnostic logs failed", "err", err)
+	} else if n > 0 {
+		log.Info("swept diagnostic logs", "removed", n)
+	}
+	return log, closeLog
 }
 
 // describe is the health overlay's mode line.
