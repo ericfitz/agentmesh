@@ -16,6 +16,8 @@
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$HERE/.." && pwd)"
+# shellcheck source=scripts/lib/devstate.sh
+source "$REPO_ROOT/scripts/lib/devstate.sh"
 PUB="$REPO_ROOT/release/agentmesh-release-ed25519.pub"
 WORK=""
 FX=""
@@ -92,7 +94,7 @@ remove_containers() {
     done
 }
 cleanup() {
-    if [[ -n "$SERVER_PID" ]]; then kill "$SERVER_PID" 2>/dev/null || true; fi
+    if [[ -n "$SERVER_PID" ]]; then devstate_stop_child "$SERVER_PID"; fi
     remove_containers
     [[ -z "$WORK" ]] || rm -rf "${WORK:?}"
 }
@@ -425,7 +427,7 @@ self_test() {
     assert "server serves SHA256SUMS" "curl -fsS http://127.0.0.1:$PORT/valid/releases/download/v9.0.1/SHA256SUMS | cmp -s - '$FX/valid/v9.0.1/SHA256SUMS'"
     redirect_cases
     local pid="$SERVER_PID"
-    kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true
+    devstate_stop_child "$pid"
     assert "server stopped" "! kill -0 $pid 2>/dev/null"
     SERVER_PID=""
     local w="$WORK"; cleanup; trap - EXIT

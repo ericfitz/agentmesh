@@ -479,6 +479,16 @@ case_invalid_stop_grace_is_refused() {
   finish_case
 }
 
+# The cleanup budget assumes CALL_TIMEOUT <= 120 s; a larger value is refused (issue #75).
+case_call_timeout_above_budget_is_refused() {
+  setup_case call-timeout-above-budget-is-refused happy
+  run_script AGENTMESH_WINDOWS_TEST_CALL_TIMEOUT=121
+  expect_rc 2
+  expect_msg "AGENTMESH_WINDOWS_TEST_CALL_TIMEOUT"
+  expect_not_called start
+  finish_case
+}
+
 case_run_timeout() {
   setup_case run-timeout
   run_script AGENTMESH_WINDOWS_TEST_RUN_TIMEOUT=2
@@ -540,7 +550,7 @@ case_revert_fails() {
 }
 
 for c in happy test_fails stale_pass_cleared tools_timeout already_running already_running_other_spelling stale_lock live_lock bad_lock reused_pid_lock other_user_lock mutex_timeout dash_commit bad_mutex_tries zero_pid_lock stale_stop_fails final_stop_fails \
-  no_keychain source_vm copy_back_fails sigint term_ignoring_child_is_killed stop_grace_is_capped invalid_stop_grace_is_refused run_timeout stale_baseline bad_vm_password \
+  no_keychain source_vm copy_back_fails sigint term_ignoring_child_is_killed stop_grace_is_capped invalid_stop_grace_is_refused call_timeout_above_budget_is_refused run_timeout stale_baseline bad_vm_password \
   bad_guest_password revert_retry revert_fails; do
   "case_$c"
 done

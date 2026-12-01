@@ -412,6 +412,17 @@ case_sigterm_cleans_up() {
   return 0
 }
 
+case_invalid_stop_grace_is_refused() {
+  # A bad AGENTMESH_STOP_GRACE is exit 2, as in verify-linux.sh and windows-test.sh (issue #75).
+  local v
+  for v in abc -1 1.5; do
+    RC=0
+    (cd "$WT" && AGENTMESH_STOP_GRACE=$v CATS_BIN=$WT/scripts/testdata/cats-fake/cats TMPDIR=$HOOKTMP bash scripts/cats-precommit.sh) >"$TMP/cap/grace.out" 2>&1 || RC=$?
+    expect_rc 2 grace
+    contains grace 'AGENTMESH_STOP_GRACE must be a whole number of seconds'
+  done
+}
+
 case_term_ignoring_harness_is_killed() {
   # A harness that ignores TERM must not hold the hook's cleanup past AGENTMESH_STOP_GRACE (issue #74).
   stage_with edit_subject
@@ -468,6 +479,7 @@ run_case missing-curl case_missing_curl_or_bash_guard
 run_case prunes-kept-reports case_prunes_kept_reports
 run_case real-git-commit case_real_git_commit
 run_case sigterm-cleans-up case_sigterm_cleans_up
+run_case invalid-stop-grace-is-refused case_invalid_stop_grace_is_refused
 run_case term-ignoring-harness-is-killed case_term_ignoring_harness_is_killed
 run_case shellcheck case_shellcheck
 

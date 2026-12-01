@@ -41,6 +41,12 @@ fi
 # shellcheck source=/dev/null
 . "$(dirname "${BASH_SOURCE[0]}")/lib/devstate.sh"
 
+case "${AGENTMESH_STOP_GRACE:-30}" in '' | *[!0-9]*)
+  echo "cats-precommit: AGENTMESH_STOP_GRACE must be a whole number of seconds, got '${AGENTMESH_STOP_GRACE}'" >&2
+  exit 2
+  ;;
+esac
+
 ROOT=$(git rev-parse --show-toplevel)
 cd "$ROOT"
 

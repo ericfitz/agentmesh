@@ -72,6 +72,8 @@ for v in TOOLS_TIMEOUT RUN_TIMEOUT CALL_TIMEOUT POLL_SECONDS; do
 done
 case "$STOP_GRACE" in '' | *[!0-9]*) die 2 "AGENTMESH_STOP_GRACE must be a whole number of seconds, got '$STOP_GRACE'" ;; esac
 [ "$STOP_GRACE" -le 10 ] || STOP_GRACE=10
+# The cleanup budget is STOP_GRACE (at most 10 s) + vm_stop_hard (CALL_TIMEOUT); pre-push waits 150 s.
+[ "$CALL_TIMEOUT" -le 120 ] || die 2 "AGENTMESH_WINDOWS_TEST_CALL_TIMEOUT must be at most 120 seconds (the cleanup budget must stay under pre-push's 150 s wait), got '$CALL_TIMEOUT'"
 [ $# -le 1 ] || die 2 "usage: windows-test.sh [COMMIT]"
 
 keychain_help() { # ACCOUNT WHAT

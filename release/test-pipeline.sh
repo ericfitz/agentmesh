@@ -53,6 +53,8 @@ set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd "$HERE/.." && pwd)"
+# shellcheck source=scripts/lib/devstate.sh
+source "$ROOT/scripts/lib/devstate.sh"
 USAGE='usage: test-pipeline.sh [--self-test]'
 TAG=v0.0.1
 VERSION=0.0.1
@@ -94,8 +96,7 @@ stop_server_in() { # <dir>: kill the server whose pid file is <dir>/server.pid
     [[ -f "$f" ]] || return 0
     pid="$(cat "$f")"
     if [[ "$pid" =~ ^[0-9]+$ ]]; then
-        kill "$pid" 2>/dev/null || true
-        wait "$pid" 2>/dev/null || true
+        devstate_stop_child "$pid"
     fi
     rm -f "$f"
 }
@@ -390,8 +391,7 @@ start_server() {
             fi
             sleep 0.1
         done
-        kill "$pid" 2>/dev/null || true
-        wait "$pid" 2>/dev/null || true
+        devstate_stop_child "$pid"
         rm -f "$WORK/server.pid"
     done
     return 1

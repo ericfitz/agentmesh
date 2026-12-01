@@ -17,6 +17,8 @@
 set -euo pipefail
 
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
+# shellcheck source=scripts/lib/devstate.sh
+. "$ROOT/scripts/lib/devstate.sh"
 HARNESS=$ROOT/scripts/cats-harness.sh
 FAKE=$ROOT/scripts/testdata/cats-fake/cats
 EXPECT=$ROOT/scripts/testdata/cats-harness
@@ -49,8 +51,7 @@ cleanup() {
   local rc=$? stray=0
   trap - EXIT INT TERM
   if [ -n "$BG" ]; then
-    kill "$BG" 2>/dev/null || true
-    wait "$BG" 2>/dev/null || true
+    devstate_stop_child "$BG" # bounded: TERM, then KILL after AGENTMESH_STOP_GRACE (issue #75)
   fi
   if [ -d "$TMP" ]; then
     local d pid
