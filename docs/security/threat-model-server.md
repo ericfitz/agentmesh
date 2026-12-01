@@ -1,6 +1,6 @@
 # agentmesh server mode: threat model and security definitions
 
-Status: Phase 1 initial security assessment, 2026-11-08. Scope: `agentmesh server` and what crosses its trust boundaries (agents and humans over HTTP, the store, the external identity provider, the Slack bridge, the write-inspection webhook, the embedding endpoint and the external key providers). Mirrored in TMI threat model `f2112cb4-d8dc-457e-8e2f-6b1e540b6f1f`. Brought up to date for the built server-signed human messages (ADR 0019 spec 2) on 2026-11-30; the facts of that update were checked against the tree at the commit that carries this edit.
+Status: Phase 1 initial security assessment, 2026-11-08. Scope: `agentmesh server` and what crosses its trust boundaries (agents and humans over HTTP, the store, the external identity provider, the Slack bridge, the write-inspection webhook, the embedding endpoint and the external key providers). Brought up to date for the built server-signed human messages (ADR 0019 spec 2) on 2026-11-30; the facts of that update were checked against the tree at the commit that carries this edit.
 
 Out of scope: local mode (a SQLite file on one host with the in-process transport), the client host (credential files, bearer caches, hooks, session state files), and the release and signing pipeline. Each needs its own model.
 
