@@ -301,8 +301,8 @@ func TestRunFlags(t *testing.T) {
 	}
 }
 
-// The server logs through a slog logger on stderr (lease failures, job errors),
-// and net/http's own errors go through it too.
+// The server logs through a slog JSON logger on stdout (lease failures, job
+// errors; ADR 0022), and net/http's own errors go through it too.
 func TestRunConfiguresLogging(t *testing.T) {
 	var got Config
 	var out, errb bytes.Buffer
@@ -315,11 +315,11 @@ func TestRunConfiguresLogging(t *testing.T) {
 		t.Fatal("Run passed no Logger: the server would log nothing")
 	}
 	got.Logger.Warn("lease trouble")
-	if !strings.Contains(errb.String(), "lease trouble") {
-		t.Fatalf("stderr %q lacks the logged line", errb.String())
+	if !strings.Contains(out.String(), "lease trouble") {
+		t.Fatalf("stdout %q lacks the logged line", out.String())
 	}
-	if strings.Contains(out.String(), "lease trouble") {
-		t.Fatalf("stdout %q: logs belong on stderr", out.String())
+	if strings.Contains(errb.String(), "lease trouble") {
+		t.Fatalf("stderr %q: logs belong on stdout", errb.String())
 	}
 	if got.Registration != "open" || got.Issuer == nil || got.Listener == nil {
 		t.Fatalf("Config %+v: want registration open, an issuer and the bound listener", got)

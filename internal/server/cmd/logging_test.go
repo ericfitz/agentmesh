@@ -1,0 +1,154 @@
+package cmd
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"io"
+	"os"
+	"path/filepath"
+	"regexp"
+	"runtime"
+	"strings"
+	"testing"
+)
+
+// logRun runs the server through run with a stub serve function, logs one
+// record through the Config's Logger and returns the exit code and the three
+// outputs. extra are further flags.
+func logRun(t *testing.T, environ []string, extra ...string) (code int, out, errs string) {
+	t.Helper()
+	var o, e bytes.Buffer
+	serve := func(_ context.Context, c Config) error {
+		c.Logger.Warn("lease trouble", "attempt", 3)
+		return nil
+	}
+	args := append([]string{"-listen", "127.0.0.1:0", "-sqlite", filepath.Join(t.TempDir(), "ab.db")}, extra...)
+	code = run(context.Background(), withTrust(t, environ, args), environ, &o, &e, serve)
+	return code, o.String(), e.String()
+}
+
+var logTimeRE = regexp.MustCompile(`^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$`)
+
+func decodeRecord(t *testing.T, line string) map[string]any {
+	t.Helper()
+	var m map[string]any
+	if err := json.Unmarshal([]byte(line), &m); err != nil {
+		t.Fatalf("not a JSON record: %q: %v", line, err)
+	}
+	return m
+}
+
+func TestServerLogsJSONToStdout(t *testing.T) {
+	code, out, errs := logRun(t, nil)
+	if code != 0 || errs != "" {
+		t.Fatalf("exit %d, stderr %q", code, errs)
+	}
+	m := decodeRecord(t, strings.TrimSpace(out))
+	if m["msg"] != "lease trouble" || m["level"] != "WARN" || m["attempt"] != float64(3) {
+		t.Fatalf("record %v", m)
+	}
+	if ts, _ := m["time"].(string); !logTimeRE.MatchString(ts) {
+		t.Fatalf("time %q is not UTC RFC 3339 with milliseconds", m["time"])
+	}
+}
+
+func TestServerLogFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "logs", "server.log")
+	code, out, errs := logRun(t, nil, "-log-file", path)
+	if code != 0 || errs != "" {
+		t.Fatalf("exit %d, stderr %q", code, errs)
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m := decodeRecord(t, strings.TrimSpace(string(b))); m["msg"] != "lease trouble" {
+		t.Fatalf("record %v", m)
+	}
+	if out != "" {
+		t.Fatalf("stdout %q, want empty with log_file set", out)
+	}
+	if runtime.GOOS != "windows" {
+		fi, _ := os.Stat(path)
+		di, _ := os.Stat(filepath.Dir(path))
+		if fi.Mode().Perm() != 0o600 || di.Mode().Perm() != 0o700 {
+			t.Fatalf("file %v, directory %v, want 0600 and 0700", fi.Mode().Perm(), di.Mode().Perm())
+		}
+	}
+}
+
+func TestServerStdoutEmptyWhenLogFileSet(t *testing.T) {
+	// The environment variable form; a warning at start (cfg.Warnings) is a
+	// log record too, so it must reach the file and not stdout.
+	path := filepath.Join(t.TempDir(), "s.log")
+	code, out, errs := logRun(t, []string{"AGENTMESH_SERVER_LOG_FILE=" + path, "AGENTMESH_SERVER_LOG_LEVEL=debug"})
+	if code != 0 || out != "" || errs != "" {
+		t.Fatalf("exit %d, stdout %q, stderr %q", code, out, errs)
+	}
+	if b, _ := os.ReadFile(path); !strings.Contains(string(b), "lease trouble") {
+		t.Fatalf("file %q lacks the record", b)
+	}
+}
+
+func TestServerLogFileUnwritableExits2(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("directory modes")
+	}
+	dir := t.TempDir()
+	blocker := filepath.Join(dir, "blocker")
+	if err := os.WriteFile(blocker, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(blocker, "sub", "server.log") // a file where a directory must be
+	code, out, errs := logRun(t, nil, "-log-file", path)
+	if code != 2 {
+		t.Fatalf("exit %d, want 2 (stderr %q)", code, errs)
+	}
+	if want := `agentmesh server: log_file "` + path + `" is not writable: `; !strings.Contains(errs, want) {
+		t.Fatalf("stderr %q lacks %q", errs, want)
+	}
+	if out != "" {
+		t.Fatalf("stdout %q", out)
+	}
+}
+
+type spyWriter struct {
+	io.WriteCloser
+	closed *int
+}
+
+func (s spyWriter) Close() error { *s.closed++; return s.WriteCloser.Close() }
+
+func TestServerLogFileClosedOnShutdown(t *testing.T) {
+	closed := 0
+	orig := openLogWriter
+	t.Cleanup(func() { openLogWriter = orig })
+	openLogWriter = func(path string) io.WriteCloser { return spyWriter{orig(path), &closed} }
+	if code, _, errs := logRun(t, nil, "-log-file", filepath.Join(t.TempDir(), "c.log")); code != 0 {
+		t.Fatalf("exit %d: %s", code, errs)
+	}
+	if closed != 1 {
+		t.Fatalf("log writer closed %d times after run returned, want 1", closed)
+	}
+}
+
+func TestServerLogFileRelativePathAbsolutized(t *testing.T) {
+	dir := t.TempDir()
+	t.Chdir(dir)
+	var gotPath string
+	orig := openLogWriter
+	t.Cleanup(func() { openLogWriter = orig })
+	openLogWriter = func(path string) io.WriteCloser { gotPath = path; return orig(path) }
+	if code, _, errs := logRun(t, nil, "-log-file", "rel/server.log"); code != 0 {
+		t.Fatalf("exit %d: %s", code, errs)
+	}
+	want, _ := filepath.EvalSymlinks(dir)
+	got, _ := filepath.EvalSymlinks(filepath.Dir(filepath.Dir(gotPath)))
+	if !filepath.IsAbs(gotPath) || got != want || filepath.Base(gotPath) != "server.log" {
+		t.Fatalf("writer path %q, want %s/rel/server.log", gotPath, want)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "rel", "server.log")); err != nil {
+		t.Fatal(err)
+	}
+}

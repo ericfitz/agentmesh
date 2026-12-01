@@ -108,7 +108,11 @@ func run(ctx context.Context, args []string, environ []string, stdout, stderr io
 		return fail(2, "issuer is required when listen is a unix socket (set issuer)")
 	}
 
-	logger := newLogger(cfg, stderr)
+	logger, closeLog, err := newLogger(cfg, stdout)
+	if err != nil {
+		return fail(2, "%v", err)
+	}
+	defer closeLog()
 	for _, w := range cfg.Warnings() {
 		logger.Warn(w)
 	}

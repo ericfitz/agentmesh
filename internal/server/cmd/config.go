@@ -19,6 +19,7 @@ import (
 // flags holds the flag values `server` and `server admin` share (choice 14).
 type flags struct {
 	Config, Listen, Registration, SQLite, Postgres string
+	LogFile                                        string
 	Set                                            []string // each "name=value"
 }
 
@@ -44,6 +45,7 @@ func flagSet(name string, f *flags, withListen bool) *flag.FlagSet {
 	if withListen {
 		fs.StringVar(&f.Listen, "listen", "", "address to listen on: host:port or unix:<path>")
 		fs.StringVar(&f.Registration, "registration", "", "registration mode: open or enrollment")
+		fs.StringVar(&f.LogFile, "log-file", "", "write log records to this file (rotated) instead of standard output")
 	}
 	return fs
 }
@@ -54,11 +56,11 @@ func (f *flags) overrides(fs *flag.FlagSet) (config.Overrides, error) {
 	o := config.Overrides{}
 	named := map[string]string{
 		"listen": f.Listen, "registration": f.Registration,
-		"sqlite": f.SQLite, "postgres": f.Postgres,
+		"sqlite": f.SQLite, "postgres": f.Postgres, "log-file": f.LogFile,
 	}
 	fs.Visit(func(fl *flag.Flag) {
 		if v, ok := named[fl.Name]; ok {
-			o[fl.Name] = v
+			o[strings.ReplaceAll(fl.Name, "-", "_")] = v
 		}
 	})
 	for _, kv := range f.Set {
@@ -85,7 +87,7 @@ func openFromConfig(ctx context.Context, f *flags, fs *flag.FlagSet, environ []s
 	if err != nil {
 		return cfg, nil, cc, err
 	}
-	st, err = openStore(ctx, cfg, newLogger(cfg, stderr))
+	st, err = openStore(ctx, cfg, adminLogger(cfg, stderr))
 	if err != nil {
 		return cfg, nil, cc, err
 	}
@@ -110,8 +112,9 @@ func loadConfig(f *flags, fs *flag.FlagSet, environ []string) (cfg config.Config
 	return cfg, cc, nil
 }
 
-// newLogger is the text logger on stderr at cfg's log level.
-func newLogger(cfg config.Config, stderr io.Writer) *slog.Logger {
+// adminLogger is the text logger of the host commands: stdout carries their
+// result document, so their store warnings stay on stderr at cfg's log level.
+func adminLogger(cfg config.Config, stderr io.Writer) *slog.Logger {
 	return slog.New(slog.NewTextHandler(stderr, &slog.HandlerOptions{Level: logLevel(cfg.LogLevel)}))
 }
 

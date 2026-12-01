@@ -115,7 +115,31 @@ Columns: setting, environment variable, type, default, bounds (inclusive; from `
 | `slack_max_message_chars` | `AGENTMESH_SERVER_SLACK_MAX_MESSAGE_CHARS` | int | `3000` | 200 to 3000 (3000 is Slack's limit for a section's text). A longer bus message is cut and ends with a note pointing to agentmesh. |
 | `slack_canvas_enabled` | `AGENTMESH_SERVER_SLACK_CANVAS_ENABLED` | bool | `true` | `true` or `false`. Whether every live bridge's Slack channel carries the read-only scope canvas (tasks and memories). Ignored without the token files. See `slack-bridge.md`. |
 | `slack_canvas_coalesce_seconds` | `AGENTMESH_SERVER_SLACK_CANVAS_COALESCE_SECONDS` | int | `30` | 5 to 600. How long after the first change the canvas of a scope is rebuilt; changes in the window join one rebuild. |
-| `log_level` | `AGENTMESH_SERVER_LOG_LEVEL` | string | `"info"` | `debug`, `info`, `warn` or `error`. Logs are text on stderr. |
+| `log_level` | `AGENTMESH_SERVER_LOG_LEVEL` | string | `"info"` | `debug`, `info`, `warn` or `error`. Log records are JSON lines on standard output unless `log_file` is set; see "Logging" below. |
+| `log_file` | `AGENTMESH_SERVER_LOG_FILE` | string | `(unset)` | Flag `-log-file`. A file the server writes its log records to instead of standard output (a relative path is made absolute at start). Rotated at 100 MiB, 5 backups, 30 days, not compressed. One process per file. An unwritable path exits 2. |
+
+### Logging
+
+The server writes its log records as JSON lines (`time` as UTC RFC 3339 with milliseconds, `level`, `msg` and the attributes) to standard output at `log_level`. Standard output also carries two plain-text start-up lines that are not log records: `agentmesh server listening on ...` and, on a non-local listener with no `issuer`, the `issuer is unset` notice. A collector should skip a line that does not start with `{`. Usage text and start-up errors go to standard error, and the exit codes are unchanged (2 for a configuration error, 1 for a runtime error). The host commands (`server admin ...`) keep their store warnings, as text, on standard error, because standard output carries their result.
+
+Keeping, rotating and shipping standard output is the platform's job, not the server's:
+
+- **Docker.** Use the `local` or `json-file` logging driver with `max-size` and `max-file`, so the host's disk does not fill:
+
+  ```yaml
+  services:
+    agentmesh:
+      image: agentmesh:local
+      logging:
+        driver: local          # or json-file
+        options:
+          max-size: "50m"
+          max-file: "5"
+  ```
+
+- **A collector.** Fluent Bit, Vector or the OpenTelemetry Collector can read the container's output (or the service's) and send it to files, object storage, Kafka or a log service, parsing each line as JSON.
+- **systemd.** A unit's standard output goes to journald (`journalctl -u agentmesh -o cat` prints the JSON lines); journald's own size and age limits apply.
+- **A bare process with `log_file`.** Set `log_file` (flag `-log-file`) and the server writes the records only to that file, nothing from the logger reaches standard output. The server creates the directory (mode 0700) and the file (mode 0600) at start, makes a relative path absolute, and exits 2 with `log_file "<path>" is not writable: <error>` when it cannot. The file rotates at 100 MiB and keeps 5 backups for at most 30 days, uncompressed; a backup is named `<name>-<timestamp>.<ext>` beside the file. Rotation renames the file, so give every process its own `log_file`: replicas must not share one.
 
 ### Write inspection
 

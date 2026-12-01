@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -291,5 +292,41 @@ func TestLoadVerifiedEmailFields(t *testing.T) {
 		if _, err := Load(writeFile(t, body), nil, nil); err == nil {
 			t.Errorf("%s accepted", name)
 		}
+	}
+}
+
+func TestLogFileSettingPrecedence(t *testing.T) {
+	path := writeFile(t, `{"sqlite":"/x.db","log_file":"/f.log"}`)
+	env := []string{"AGENTMESH_SERVER_LOG_FILE=/e.log"}
+	for _, tc := range []struct {
+		name    string
+		file    string
+		environ []string
+		o       Overrides
+		want    string
+	}{
+		{"default", "", nil, nil, ""},
+		{"file", path, nil, nil, "/f.log"},
+		{"env over file", path, env, nil, "/e.log"},
+		{"flag over env", path, env, Overrides{"log_file": "/g.log"}, "/g.log"},
+		{"-set form", path, env, Overrides{"log_file": "/s.log"}, "/s.log"},
+	} {
+		o := tc.o
+		if tc.file == "" {
+			o = Overrides{"sqlite": "/x.db"}
+		}
+		c, err := Load(tc.file, tc.environ, o)
+		if err != nil || c.LogFile != tc.want {
+			t.Errorf("%s: LogFile %q, %v; want %q", tc.name, c.LogFile, err, tc.want)
+		}
+	}
+}
+
+func TestSettingsListsLogFile(t *testing.T) {
+	if !slices.Contains(Settings(), "log_file") || EnvName("log_file") != "AGENTMESH_SERVER_LOG_FILE" {
+		t.Fatalf("Settings() %v, env %s", Settings(), EnvName("log_file"))
+	}
+	if Default().LogFile != "" {
+		t.Fatalf("log_file defaults to %q, want unset", Default().LogFile)
 	}
 }

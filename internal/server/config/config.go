@@ -121,6 +121,9 @@ type Config struct {
 	SlackCanvasCoalesceSeconds int    `json:"slack_canvas_coalesce_seconds"`
 
 	LogLevel string `json:"log_level"`
+	// LogFile, when set, sends the server's log records to that file (rotated
+	// by lumberjack) instead of standard output (ADR 0022).
+	LogFile string `json:"log_file"`
 }
 
 // Default returns the defaults; the core values come from core.Defaults.

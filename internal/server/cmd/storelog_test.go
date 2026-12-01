@@ -24,7 +24,12 @@ func TestStoreLogsToConfiguredLogger(t *testing.T) {
 		storetest.ScopedAdminRaw(t, db, "rogue", "acme")
 		cfg := config.Config{SQLite: db}
 		var logs testkit.LockedBuffer
-		st, err := openStore(ctx, cfg, newLogger(cfg, &logs))
+		logger, closeLog, err := newLogger(cfg, &logs)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer closeLog()
+		st, err := openStore(ctx, cfg, logger)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -39,7 +44,7 @@ func TestStoreLogsToConfiguredLogger(t *testing.T) {
 		if got.Scope != "" || !got.Admin {
 			t.Fatalf("read %+v, want an unscoped administrator", got)
 		}
-		if s := logs.String(); !strings.Contains(s, storetest.NormalizationError) || !strings.Contains(s, "identity=rogue") {
+		if s := logs.String(); !strings.Contains(s, storetest.NormalizationError) || !strings.Contains(s, `"identity":"rogue"`) {
 			t.Fatalf("the configured logger has %q, want the normalization error naming rogue", s)
 		}
 	})
