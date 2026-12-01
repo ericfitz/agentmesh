@@ -114,6 +114,21 @@ func TestRenamedFiledUnderDeliveredChannel(t *testing.T) {
 	}
 }
 
+// The signed name is itself a live rail channel (signed "ops", delivered on
+// "ops2", both on the rail): the message files under the delivered channel
+// only, never under the channel its signed payload names.
+func TestRenamedSignedNameThatIsALiveChannel(t *testing.T) {
+	f := newFixture(t)
+	f.setRailChannels(bus.Channel{Name: "ops", Kind: bus.KindOrdinary}, bus.Channel{Name: "ops2", Kind: bus.KindOrdinary})
+	f.send(batchMsg{res: bus.ReceiveResult{Messages: []bus.Message{renamedMsg("ops", "ops2", 11, 90)}}})
+	if n := len(f.m.msgs["ops"]); n != 0 {
+		t.Fatalf("the signed channel ops holds %d message(s), want none", n)
+	}
+	if len(f.m.msgs["ops2"]) != 1 || f.m.msgs["ops2"][0].Seq != 90 {
+		t.Fatalf("ops2 holds %v", f.m.msgs["ops2"])
+	}
+}
+
 // A tasks channel does not load through history, so only the delivered name
 // can file a renamed message there.
 func TestRenamedFiledUnderTasksChannel(t *testing.T) {

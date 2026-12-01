@@ -1,7 +1,9 @@
 package bus
 
 import (
+	"encoding/json"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -39,5 +41,17 @@ func TestSplitDroppedHits(t *testing.T) {
 	kept, dropped = SplitDroppedHits(nil)
 	if kept == nil || dropped == nil || len(kept) != 0 || len(dropped) != 0 {
 		t.Fatalf("nil input: %#v %#v", kept, dropped)
+	}
+}
+
+// DeliveredChannel is client-only: it never appears in marshaled output, so
+// the signed payload and the wire cannot carry it.
+func TestDeliveredChannelIsNotMarshaled(t *testing.T) {
+	b, err := json.Marshal(Message{Channel: "a", DeliveredChannel: "secret-delivered"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(b), "secret-delivered") || strings.Contains(strings.ToLower(string(b)), "deliveredchannel") {
+		t.Fatalf("DeliveredChannel is in the JSON: %s", b)
 	}
 }

@@ -2,6 +2,7 @@ package slackbridge
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"path/filepath"
 	"strings"
@@ -93,6 +94,9 @@ func bridgeState(t *testing.T, st store.Store, b store.Bridge, m slackapi.Messag
 			return err
 		}
 		_, err = tx.BridgeMessageByTS(ctx, b.ID, m.TS)
+		if err != nil && !errors.Is(err, store.ErrNotFound) {
+			return err // a read error is not "not mapped"
+		}
 		mapped = err == nil
 		return nil
 	}); err != nil {
