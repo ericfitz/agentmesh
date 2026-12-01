@@ -283,7 +283,7 @@ The spec 2 plan (`docs/superpowers/plans/2026-11-29-adr-0019-spec-2-signed-human
 - Plan ruling 13: every refusal to sign is a retryable `unavailable` so that the Slack bridge retries and never records a drop (the controller refined this with a stopped manager: see P1 below).
 - Plan ruling 14: the Bus suite's `inproc` run uses a test-only authenticator and a layer built without session rules; the claim matrix runs over TCP.
 - Plan ruling 15: the layer is always put on a server profile; with no pin every human message is dropped as `untrusted_chain`.
-- Plan ruling 16: the channel name of a built message is the payload's (Decision 11); `renamed` says the delivery names it otherwise, and the TUI files such a message by its channel id.
+- Plan ruling 16: the channel name of a built message is the payload's (Decision 11); `renamed` says the delivery names it otherwise, and the TUI files such a message by its channel id. **Changed by Eric, 2026-11-30 (Option A, issue #70):** the client also sets `DeliveredChannel` (`json:"-"`) to the delivered name and the TUI files by it, so no channel id is mapped; this closes the gaps of the id-mapping fix (a page of only dropped placeholders, tasks channels).
 - Plan ruling 17: MCP and CLI `receive`, `history` and `search` always print a `dropped` array; CLI `history` prints `{"messages": [...], "dropped": [...]}` where it printed a bare array; `bus.SplitDropped` is the one helper.
 - Plan ruling 18: the state file's delivery members have one writer (`sessionstate.Delivery`, `UpdateDelivery`), replacing "take them from disk first".
 - Plan ruling 19: an answer without a batch token moves nothing.

@@ -505,14 +505,14 @@ func TestRenamed(t *testing.T) {
 	m.Channel = "ops2"
 	p := e.run(t, m)
 	for where, got := range map[string]bus.Message{"receive": p.recv.Messages[0], "history": p.hist[0], "search": p.search.Hits[0].Message} {
-		if got.Channel != "ops" || !got.Renamed {
+		if got.Channel != "ops" || !got.Renamed || got.DeliveredChannel != "ops2" {
 			t.Fatalf("%s: %+v", where, got)
 		}
 	}
 	// A message under its own name is not renamed.
 	p = e.run(t, h.message(t, h.basePayload(), true))
-	if p.hist[0].Renamed {
-		t.Fatal("renamed without a rename")
+	if p.hist[0].Renamed || p.hist[0].DeliveredChannel != "ops" {
+		t.Fatal("renamed without a rename, or the delivered name is not set")
 	}
 }
 

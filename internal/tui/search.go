@@ -95,11 +95,7 @@ func (m *Model) runSearch() tea.Cmd {
 // is left between the hit and whatever was already loaded (the historyMsg
 // handler keeps the cursor on the hit across both loads).
 func (m *Model) jumpTo(hit bus.Message) tea.Cmd {
-	released := m.release(m.learn("", []bus.Message{hit}))
-	hit = m.named(hit)
-	for _, x := range released {
-		m.addMessages(x.Channel, []bus.Message{x})
-	}
+	hit = filed([]bus.Message{hit})[0]
 	var cmds []tea.Cmd
 	for i, c := range m.channels {
 		if c.Name == hit.Channel {
@@ -133,7 +129,7 @@ func (m Model) viewSearch() string {
 	start, end := window(m.search.cursor, len(hits), visible)
 	for i := start; i < end; i++ {
 		hit := hits[i]
-		hit.Message = m.named(hit.Message)
+		hit.Message = filed([]bus.Message{hit.Message})[0]
 		hc := m.channelOf(hit.Channel)
 		mark := m.chanStyle(hc).Render(channelIcon(hc))
 		rev := ""

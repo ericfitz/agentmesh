@@ -44,6 +44,8 @@ func messageOf(v provenance.Verified, delivered bus.Message) bus.Message {
 		MemoryID:    delivered.MemoryID,
 		Revision:    delivered.Revision,
 		Renamed:     delivered.Channel != p.Channel,
+
+		DeliveredChannel: delivered.Channel,
 	}
 	if p.ReplyTo != nil {
 		r := *p.ReplyTo

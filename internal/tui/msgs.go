@@ -54,7 +54,6 @@ type (
 		msgs    []bus.Message
 		prepend bool
 		err     error
-		probe   bool // read only to learn the channel id (Model.probeIDs)
 	}
 	// sentMsg reports a Send.
 	sentMsg struct {

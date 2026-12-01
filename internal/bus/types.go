@@ -110,6 +110,12 @@ type Message struct {
 	// Renamed marks a message whose signed channel name differs from the
 	// delivered one; set by the client.
 	Renamed bool `json:"renamed,omitempty"` // client
+	// DeliveredChannel is the channel the delivery named, set by the client on
+	// a verified human message, where Channel is the signed name; a consumer
+	// that files a message by channel uses it (Eric 2026-11-30, issue #70,
+	// ADR 0019 addendum). Empty on any other message, whose Channel is the
+	// delivered name. Never serialized.
+	DeliveredChannel string `json:"-"` // client
 	// Dropped is the reason a client did not deliver a human message; the
 	// entry then sets only Seq and Channel.
 	Dropped string `json:"dropped,omitempty"` // client

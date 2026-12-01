@@ -1,7 +1,6 @@
 package tui
 
 import (
-	"context"
 	"slices"
 	"strings"
 	"testing"
@@ -82,98 +81,63 @@ func TestDroppedPlaceholder(t *testing.T) {
 	}
 }
 
-// A search hit for a renamed human message shows the channel its id names now,
-// as the message view does, not the name it was signed under.
-func TestSearchRowShowsCurrentChannelName(t *testing.T) {
+// renamedMsg is a verified human message signed under old and delivered under
+// delivered (Option A, Eric 2026-11-30: the client sets DeliveredChannel).
+func renamedMsg(old, delivered string, id, seq int64) bus.Message {
+	x := humanMsg(old, id, seq, "api", "dana@example.com")
+	x.Renamed = true
+	x.DeliveredChannel = delivered
+	return x
+}
+
+// A renamed message is filed under the channel it was delivered on, with no
+// channel id learned first and no history read, and no pane opens for the
+// signed name.
+func TestRenamedFiledUnderDeliveredChannel(t *testing.T) {
 	f := newFixture(t)
-	f.samSend("dev", "hello")
-	f.receive(t)
-	_, _ = f.m.Update(batchMsg{res: bus.ReceiveResult{Messages: []bus.Message{humanMsg("dev", 7, 70, "api", "dana@example.com")}}})
-	old := humanMsg("old-name", 7, 71, "api", "dana@example.com")
-	old.Renamed = true
-	f.m.search.hits = []bus.SearchHit{{Message: old}}
-	f.m.search.ran = true
-	f.m.mode = modeSearch
-	v := stripANSI(f.m.viewSearch())
-	if !strings.Contains(v, "dev #71") || strings.Contains(v, "old-name") {
-		t.Fatalf("search row does not show the current channel name:\n%s", v)
-	}
-}
-
-func TestRenamedHumanMessageStaysInItsPane(t *testing.T) {
-	f := newFixture(t)
-	// A message read normally teaches the id of dev.
-	m1 := humanMsg("dev", 7, 70, "api", "dana@example.com")
-	_, _ = f.m.Update(batchMsg{res: bus.ReceiveResult{Messages: []bus.Message{m1}}})
-	// After a rename, a message signed under the old name carries id 7.
-	old := humanMsg("old-name", 7, 71, "api", "dana@example.com")
-	old.Renamed = true
-	_, _ = f.m.Update(batchMsg{res: bus.ReceiveResult{Messages: []bus.Message{old}}})
-	got := false
-	for _, x := range f.m.msgs["dev"] {
-		if x.Seq == 71 && x.Channel == "dev" {
-			got = true
-		}
-	}
-	if !got {
-		t.Fatalf("renamed message not filed under dev: %v", f.m.msgs["dev"])
-	}
-	if _, ok := f.m.msgs["old-name"]; ok {
-		t.Fatal("a pane was opened for the old name")
-	}
-}
-
-// pagedBus answers History from canned pages, whatever the core holds.
-type pagedBus struct {
-	bus.Bus
-	pages map[string][]bus.Message
-}
-
-func (p pagedBus) History(ctx context.Context, in bus.HistoryInput) ([]bus.Message, error) {
-	if ms, ok := p.pages[in.Channel]; ok {
-		return ms, nil
-	}
-	return p.Bus.History(ctx, in)
-}
-
-// A renamed message whose id nothing has named yet is parked, not filed under
-// the signed name (no rail row has it); one history page of the channels with
-// an unknown id teaches the id and releases it (plan ruling 16).
-func TestRenamedUnknownIDParkedThenFiled(t *testing.T) {
-	pages := map[string][]bus.Message{"fresh": {humanMsg("fresh", 9, 60, "api", "dana@example.com")}}
-	f := newFixtureWith(t, func(b bus.Bus) bus.Bus { return pagedBus{Bus: b, pages: pages} }, Host{})
-	f.setRailChannels(bus.Channel{Name: "dev", Kind: bus.KindOrdinary}, bus.Channel{Name: "fresh", Kind: bus.KindOrdinary})
-	old := humanMsg("old-fresh", 9, 81, "api", "dana@example.com")
-	old.Renamed = true
-	f.send(batchMsg{res: bus.ReceiveResult{Messages: []bus.Message{old}}})
+	f.setRailChannels(bus.Channel{Name: "fresh", Kind: bus.KindOrdinary})
+	f.send(batchMsg{res: bus.ReceiveResult{
+		Messages: []bus.Message{renamedMsg("old-fresh", "fresh", 9, 81)},
+		// A dropped placeholder alone teaches no channel id; it must not matter.
+		Dropped: []bus.Dropped{{Channel: "fresh", Seq: 82, Reason: "signature_invalid"}},
+	}})
 	if _, ok := f.m.msgs["old-fresh"]; ok {
 		t.Fatal("a pane was opened for the signed name")
 	}
 	var got []int64
 	for _, x := range f.m.msgs["fresh"] {
-		if x.Channel != "fresh" {
-			t.Errorf("released message is in channel %q", x.Channel)
-		}
 		got = append(got, x.Seq)
 	}
-	if !slices.Equal(got, []int64{81}) {
-		t.Fatalf("fresh holds seqs %v, want only the released 81 (the probe page itself is not added)", got)
-	}
-	if len(f.m.unfiled) != 0 {
-		t.Fatalf("still parked: %v", f.m.unfiled)
+	slices.Sort(got)
+	if !slices.Equal(got, []int64{81, 82}) {
+		t.Fatalf("fresh holds seqs %v, want 81 and 82", got)
 	}
 }
 
-// A mapping learned before a rename is not used after the list changes.
-func TestChannelIDsPrunedOnSetChannels(t *testing.T) {
+// A tasks channel does not load through history, so only the delivered name
+// can file a renamed message there.
+func TestRenamedFiledUnderTasksChannel(t *testing.T) {
 	f := newFixture(t)
-	f.m.chanIDs[7], f.m.chanIDs[8] = "dev", "gone"
-	f.setRailChannels(bus.Channel{Name: "dev", Kind: bus.KindOrdinary})
-	if _, ok := f.m.chanIDs[8]; ok {
-		t.Fatal("the id of a channel the list no longer has was kept")
+	f.setRailChannels(bus.Channel{Name: "work", Kind: bus.KindTasks})
+	f.send(batchMsg{res: bus.ReceiveResult{Messages: []bus.Message{renamedMsg("old-work", "work", 5, 40)}}})
+	if _, ok := f.m.msgs["old-work"]; ok {
+		t.Fatal("a pane was opened for the signed name")
 	}
-	if f.m.chanIDs[7] != "dev" {
-		t.Fatal("the id of a listed channel was dropped")
+	if len(f.m.msgs["work"]) != 1 || f.m.msgs["work"][0].Channel != "work" {
+		t.Fatalf("work holds %v", f.m.msgs["work"])
+	}
+}
+
+// A search hit for a renamed message shows the delivered channel name.
+func TestSearchRowShowsDeliveredChannelName(t *testing.T) {
+	f := newFixture(t)
+	f.setRailChannels(bus.Channel{Name: "dev", Kind: bus.KindOrdinary})
+	f.m.search.hits = []bus.SearchHit{{Message: renamedMsg("old-name", "dev", 7, 71)}}
+	f.m.search.ran = true
+	f.m.mode = modeSearch
+	v := stripANSI(f.m.viewSearch())
+	if !strings.Contains(v, "dev #71") || strings.Contains(v, "old-name") {
+		t.Fatalf("search row does not show the delivered channel name:\n%s", v)
 	}
 }
 
