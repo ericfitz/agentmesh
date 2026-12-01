@@ -746,6 +746,71 @@ func TestDroppedIsOneStatement(t *testing.T) {
 	}
 }
 
+func TestMemoryToolsNotVerified(t *testing.T) {
+	h := newHierarchy(t)
+	e := newLayerEnv(t, layerCfg{h: h, inters: true})
+	rev := failure(t, h, provenance.BadSignature)
+	e.inner.mem = rev
+	e.inner.revs = []bus.Message{rev}
+	got, err := e.l.GetMemory(context.Background(), 1)
+	if err != nil || !reflect.DeepEqual(got, rev) {
+		t.Fatalf("%+v %v", got, err)
+	}
+	revs, err := e.l.Revisions(context.Background(), 1)
+	if err != nil || !reflect.DeepEqual(revs, []bus.Message{rev}) {
+		t.Fatalf("%+v %v", revs, err)
+	}
+}
+
+func TestMessageOf(t *testing.T) {
+	reply := int64(2)
+	p := provenance.Payload{
+		V: 1, Seq: 5, ChannelID: 3, Channel: "ops", Sender: "dana@example.com", SenderKind: provenance.Human,
+		Session: "sess", Display: "Dana", TS: 1700000000000, Type: "note", Subject: "subj", Content: "text", ReplyTo: &reply,
+		Metadata: map[string]string{"k": "v"}, Tags: []string{"a", "b"},
+		Origin: provenance.Origin{Source: provenance.SourceSlack, Email: "dana@example.com", SlackUser: "U1", SlackTS: "1700000000.000100"},
+	}
+	pv := reflect.ValueOf(p)
+	for i := 0; i < pv.NumField(); i++ {
+		if pv.Field(i).IsZero() {
+			t.Fatalf("test payload leaves %s unset", pv.Type().Field(i).Name)
+		}
+	}
+	mem, rev := int64(9), int64(1)
+	delivered := bus.Message{Seq: 5, Channel: "ops2", MatchedTags: []string{"t"}, MemoryID: &mem, Revision: &rev, Signed: "x", Certificate: "y", Content: "plain"}
+	m := messageOf(provenance.Verified{Payload: p}, delivered)
+	// Each payload member and the message member that holds it.
+	holds := map[string]string{
+		"V": "", "Seq": "Seq", "ChannelID": "ChannelID", "Channel": "Channel", "Sender": "Sender", "SenderKind": "SenderKind",
+		"Session": "Session", "Display": "Display", "TS": "CreatedAt", "Type": "Type", "Subject": "Subject", "Content": "Content",
+		"ReplyTo": "ReplyTo", "Metadata": "Metadata", "Tags": "Tags", "Origin": "Origin",
+	}
+	mv := reflect.ValueOf(m)
+	for i := 0; i < pv.NumField(); i++ {
+		name := pv.Type().Field(i).Name
+		to, ok := holds[name]
+		if !ok {
+			t.Fatalf("payload member %s has no mapping in this test", name)
+		}
+		if to != "" && mv.FieldByName(to).IsZero() {
+			t.Fatalf("payload member %s did not reach message member %s: %+v", name, to, m)
+		}
+	}
+	switch {
+	case m.Channel != "ops" || !m.Renamed || m.CreatedAt != p.TS || m.SenderKind != bus.IdentityHuman:
+		t.Fatalf("%+v", m)
+	case m.Origin == nil || *m.Origin != (bus.Origin{Source: "slack", Email: "dana@example.com", SlackUser: "U1", SlackTS: "1700000000.000100"}):
+		t.Fatalf("origin %+v", m.Origin)
+	case !reflect.DeepEqual(m.MatchedTags, []string{"t"}) || m.MemoryID != &mem || m.Revision != &rev:
+		t.Fatalf("notes %+v", m)
+	case m.Signed != "" || m.Certificate != "" || m.Dropped != "" || m.InContext != nil:
+		t.Fatalf("%+v", m)
+	}
+	if m.Metadata["k"] = "z"; p.Metadata["k"] != "v" {
+		t.Fatal("the message shares the payload's map")
+	}
+}
+
 // An error text with a newline stays inside one JSON record.
 func TestTrustLogNewlineCannotForgeLine(t *testing.T) {
 	h := newHierarchy(t)
