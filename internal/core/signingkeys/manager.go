@@ -160,10 +160,12 @@ func New(ctx context.Context, o Options) (*Manager, error) {
 		return nil, fmt.Errorf("signingkeys: the leaf validity is %s, want %s to %s", o.LeafValidity, MinLeafValidity, MaxLeafValidity)
 	}
 	m := &Manager{trust: o.Trust, validity: o.LeafValidity, onChange: o.OnChange, wake: make(chan struct{}, 1)}
-	if err := m.reloadAtStart(ctx); err != nil {
+	verified, err := m.reloadAtStart(ctx)
+	if err != nil {
 		return nil, err
 	}
-	if err := m.issue(ctx); err != nil {
+	// The start rules ran once, in the reload; the first issue reuses its Pick.
+	if err := m.issueVerified(ctx, verified); err != nil {
 		return nil, err
 	}
 	return m, nil
@@ -306,6 +308,9 @@ func (m *Manager) reloadLocked(ctx context.Context) (changed bool, err error) {
 // check applies the start rules to what Pick found (the manager writes no
 // matching rule of its own: Plan ruling 12).
 func (t Trust) check(p Picked, mat Material) error {
+	if startCheckHook != nil {
+		startCheckHook()
+	}
 	now := t.Now()
 	if now.Before(t.Root.NotBefore) {
 		return fmt.Errorf("%w: it is valid from %s", ErrRootNotYetValid, t.Root.NotBefore.UTC().Format(time.RFC3339))
@@ -363,7 +368,15 @@ func (t Trust) signerFor(ctx context.Context, p Picked) (keyprovider.Signer, err
 func (m *Manager) issue(ctx context.Context) error {
 	m.issueMu.Lock()
 	defer m.issueMu.Unlock()
-	return m.issueLocked(ctx)
+	return m.issueLocked(ctx, nil)
+}
+
+// issueVerified is issue for New, which already picked and checked the
+// intermediate (verified; nil makes the issue do both).
+func (m *Manager) issueVerified(ctx context.Context, verified *Picked) error {
+	m.issueMu.Lock()
+	defer m.issueMu.Unlock()
+	return m.issueLocked(ctx, verified)
 }
 
 // issueLocked is issue for a caller that holds issueMu. A leaf it inserts while
@@ -372,11 +385,11 @@ func (m *Manager) issue(ctx context.Context) error {
 // lands after), and stays unrevoked: this is the spec's behavior (section 4.8
 // step 5 lists the rows present when the CRL is built), and the leaf is the
 // issuer's own, made after the revocation was decided (issue #44, M5).
-func (m *Manager) issueLocked(ctx context.Context) error {
+func (m *Manager) issueLocked(ctx context.Context, verified *Picked) error {
 	m.mu.Lock()
 	mat := m.mat
 	m.mu.Unlock()
-	pl, err := m.mintLeaf(ctx, mat)
+	pl, err := m.mintLeaf(ctx, mat, verified)
 	if err != nil {
 		return err
 	}
@@ -411,15 +424,21 @@ type pendingLeaf struct {
 // the intermediate, an Ed25519 key in memory, pki.IssueLeaf with the
 // intermediate's signer under SignTimeout and the chain check of the new leaf
 // at the current time. It writes nothing and changes no state of the manager
-// (RotateSigningKey stores the row inside its own transaction). Caller holds
-// issueMu.
-func (m *Manager) mintLeaf(ctx context.Context, mat Material) (pendingLeaf, error) {
-	p, err := m.trust.Pick(ctx, mat)
-	if err != nil {
-		return pendingLeaf{}, err
-	}
-	if err := m.trust.check(p, mat); err != nil {
-		return pendingLeaf{}, err
+// (RotateSigningKey stores the row inside its own transaction). verified is
+// the Picked a start already checked over mat (nil: pick and check here, as a
+// renewal and a rotation do). Caller holds issueMu.
+func (m *Manager) mintLeaf(ctx context.Context, mat Material, verified *Picked) (pendingLeaf, error) {
+	var p Picked
+	if verified != nil {
+		p = *verified
+	} else {
+		var err error
+		if p, err = m.trust.Pick(ctx, mat); err != nil {
+			return pendingLeaf{}, err
+		}
+		if err := m.trust.check(p, mat); err != nil {
+			return pendingLeaf{}, err
+		}
 	}
 	now := m.trust.Now()
 

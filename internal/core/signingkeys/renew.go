@@ -112,7 +112,7 @@ func (m *Manager) renewLocked(ctx context.Context) {
 		return
 	}
 
-	err := m.issueLocked(ctx)
+	err := m.issueLocked(ctx, nil)
 	now = m.trust.Now()
 	m.mu.Lock()
 	defer m.mu.Unlock()

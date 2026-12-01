@@ -64,8 +64,14 @@ type checkReport struct {
 	errw io.Writer
 }
 
-func (c *checkReport) ok(step, format string, a ...any) {
-	_, _ = fmt.Fprintf(c.out, "ok   %s: %s\n", step, fmt.Sprintf(format, a...))
+// ok prints an ok line. It reports false after it wrote the cause to standard
+// error when the line cannot be written; the caller then exits 1 (issue #72).
+func (c *checkReport) ok(step, format string, a ...any) bool {
+	if _, err := fmt.Fprintf(c.out, "ok   %s: %s\n", step, fmt.Sprintf(format, a...)); err != nil {
+		_, _ = fmt.Fprintf(c.errw, "%s: check: writing the %s line to standard output failed: %v\n", Binary, step, err)
+		return false
+	}
+	return true
 }
 
 // fail prints the FAIL line and the stderr summary and returns exit code 1.
@@ -173,13 +179,17 @@ func runCheck(ctx context.Context, args []string, environ []string, _ io.Reader,
 	if err := client.EnsureServerTrust(ctx, o, hc); err != nil {
 		return rep.fail("reach", err.Error(), trustFix(err, server, selectedProfile(o)))
 	}
-	rep.ok("reach", "%s (server %s, protocol %s)", server, info.ServerVersion, info.ProtocolVersion)
+	if !rep.ok("reach", "%s (server %s, protocol %s)", server, info.ServerVersion, info.ProtocolVersion) {
+		return 1
+	}
 
 	h, err := client.ProbeHealth(ctx, hc, server)
 	if err != nil {
 		return rep.fail("health", codeDetail(err), "ask the server's operator: its store does not answer")
 	}
-	rep.ok("health", "%s (%s tier)", h.Status, h.Tier)
+	if !rep.ok("health", "%s (%s tier)", h.Status, h.Tier) {
+		return 1
+	}
 
 	r, err := client.Resolve(o)
 	if err != nil {
@@ -193,7 +203,9 @@ func runCheck(ctx context.Context, args []string, environ []string, _ io.Reader,
 	if err := mcpserver.IdentityGuard(o, osUserName(), Binary+" serve"); err != nil {
 		return rep.fail("identity", err.Error(), fmt.Sprintf("register another name, not the OS login name, with %s register -server %s -identity NAME, and use that name in the harness's MCP config", Binary, server))
 	}
-	rep.ok("identity", "%s (%s)", identity, r.IdentitySource)
+	if !rep.ok("identity", "%s (%s)", identity, r.IdentitySource) {
+		return 1
+	}
 
 	registerFix := fmt.Sprintf("%s register -server %s -identity %s", Binary, server, identity)
 	switch {
@@ -201,9 +213,13 @@ func runCheck(ctx context.Context, args []string, environ []string, _ io.Reader,
 		if _, _, err := credential.LoadFile(o.Credential); err != nil {
 			return rep.fail("credential", err.Error(), credentialFix(err, o.Credential, registerFix))
 		}
-		rep.ok("credential", "%s", o.Credential)
+		if !rep.ok("credential", "%s", o.Credential) {
+			return 1
+		}
 	case len(r.Profile.CredentialProcess) > 0:
-		rep.ok("credential", "credential_process %s", r.Profile.CredentialProcess[0])
+		if !rep.ok("credential", "credential_process %s", r.Profile.CredentialProcess[0]) {
+			return 1
+		}
 	case !r.Credentials.Exists(identity):
 		return rep.fail("credential", fmt.Sprintf("no credential for %q in profile %q", identity, r.Profile.Name), registerFix)
 	default:
@@ -211,7 +227,9 @@ func runCheck(ctx context.Context, args []string, environ []string, _ io.Reader,
 		if _, _, err := r.Credentials.Load(identity); err != nil {
 			return rep.fail("credential", err.Error(), credentialFix(err, path, registerFix))
 		}
-		rep.ok("credential", "%s", path)
+		if !rep.ok("credential", "%s", path) {
+			return 1
+		}
 	}
 
 	conn, err := client.Open(ctx, o)
@@ -225,7 +243,9 @@ func runCheck(ctx context.Context, args []string, environ []string, _ io.Reader,
 	if _, err := conn.Source.Refresh(ctx); err != nil {
 		return rep.fail("token", codeDetail(err), busFix(err, server, identity))
 	}
-	rep.ok("token", "exchanged a bearer for %s", identity)
+	if !rep.ok("token", "exchanged a bearer for %s", identity) {
+		return 1
+	}
 
 	ah, err := conn.Bus.Health(ctx)
 	if err != nil {
@@ -234,7 +254,9 @@ func runCheck(ctx context.Context, args []string, environ []string, _ io.Reader,
 	if ah.Tier != bus.TierIdentity && ah.Tier != bus.TierAdmin {
 		return rep.fail("access", fmt.Sprintf("the server answered at the %s tier, not the identity tier", ah.Tier), Binary+" help troubleshoot")
 	}
-	rep.ok("access", "health at the %s tier", ah.Tier)
+	if !rep.ok("access", "health at the %s tier", ah.Tier) {
+		return 1
+	}
 	return 0
 }
 

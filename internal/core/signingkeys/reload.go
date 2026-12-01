@@ -45,37 +45,45 @@ type reloaded struct {
 // trust number or the published set changed. It never issues (Plan ruling 33):
 // it also runs inside LoadKeys, on a request's goroutine, and inside
 // RotateSigningKey, which holds the issuing mutex.
-func (m *Manager) Reload(ctx context.Context) error { return m.reload(ctx, false) }
+func (m *Manager) Reload(ctx context.Context) error {
+	_, err := m.reload(ctx, false)
+	return err
+}
 
 // reloadAtStart is Reload for New. When the start rules refuse what Pick found
 // (no intermediate installed, expired, revoked, the root expired or not yet
 // valid) it returns that error before any reaction runs, so the log carries no
 // "no longer issues" line for a process that never issued: the caller's error
-// names the cause. Otherwise it behaves as Reload.
-func (m *Manager) reloadAtStart(ctx context.Context) error { return m.reload(ctx, true) }
+// names the cause. Otherwise it behaves as Reload. It returns what Pick found
+// and the start rules accepted, for New to hand to the first issue (nil when
+// Pick failed: the issue then picks and checks for itself).
+func (m *Manager) reloadAtStart(ctx context.Context) (*Picked, error) { return m.reload(ctx, true) }
 
 // reload is the one body of Reload and reloadAtStart; atStart adds the start
-// rules' check (Trust.check) between Pick and the reactions.
-func (m *Manager) reload(ctx context.Context, atStart bool) error {
+// rules' check (Trust.check) between Pick and the reactions. At start it
+// returns the Picked that passed the check.
+func (m *Manager) reload(ctx context.Context, atStart bool) (*Picked, error) {
 	// Pick reads the key file: it runs between two holds of mu, on the loaded
 	// material (LoadKeys keeps one hold, as it needs the set from it).
 	m.mu.Lock()
 	l, err := m.loadLocked(ctx)
 	m.mu.Unlock()
 	if err != nil {
-		return err
+		return nil, err
 	}
 	p, perr := m.trust.Pick(ctx, l.mat)
+	var verified *Picked
 	if atStart && perr == nil {
 		if err := m.trust.check(p, l.mat); err != nil {
-			return err
+			return nil, err
 		}
+		verified = &p
 	}
 	m.mu.Lock()
 	r := m.reactLocked(l, p, perr)
 	m.mu.Unlock()
 	m.finishReload(ctx, r)
-	return nil
+	return verified, nil
 }
 
 // stopReason is why a manager over p and mat may not issue at now, or "". The

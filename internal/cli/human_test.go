@@ -195,3 +195,16 @@ func TestLoginHumanIdentityRefused(t *testing.T) {
 		t.Fatalf("local: exit %d stderr %q", code, errb.String())
 	}
 }
+
+// A confirmation line that cannot be written is exit 1 with the cause on
+// standard error and the login named as completed (issue #72, #54 item 5).
+func TestLoginHumanStdoutFailure(t *testing.T) {
+	ctx := context.Background()
+	e := newTestEnv(t)
+	startHumanServer(t, e, "lab")
+	var eb testkit.LockedBuffer
+	code := RunLogin(ctx, []string{"-profile", "lab", "-human"}, e.Environ, nil, failWriter{}, &eb)
+	if code != 1 || !strings.HasPrefix(eb.String(), "agentmesh: pinned root ") || !strings.Contains(eb.String(), "agentmesh: writing the result to standard output failed: broken pipe") || !strings.Contains(eb.String(), "login completed") {
+		t.Fatalf("code %d, stderr %q", code, eb.String())
+	}
+}

@@ -17,6 +17,9 @@ import (
 // verification Load makes.
 var chainCheckHook func()
 
+// startCheckHook, when set (export_test.go), is called on entry to Trust.check.
+var startCheckHook func()
+
 type chainKey struct{ leaf, intermediate string }
 
 type chainResult struct {

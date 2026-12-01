@@ -16,6 +16,10 @@ func BusLeaf(v pki.Verified, state string) bus.SigningKey { return busLeaf(v, st
 // (nil clears it): the tests count chain verifications through it.
 func SetChainCheckHook(f func()) { chainCheckHook = f }
 
+// SetStartCheckHook sets the function Trust.check calls on entry (nil
+// clears it): the tests count the start rules' verifications through it.
+func SetStartCheckHook(f func()) { startCheckHook = f }
+
 // Issue issues one leaf the way a renewal does (tests only; Step is the production path).
 func (m *Manager) Issue(ctx context.Context) error { return m.issue(ctx) }
 

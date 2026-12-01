@@ -601,6 +601,30 @@ func TestSnapshotPublishedAfterPick(t *testing.T) {
 	})
 }
 
+// The start rules (Trust.check) run once across New: the verified Pick goes to
+// the first issue (issue #72, #54 item 2). A renewal verifies for itself.
+func TestStartChecksTrustOnce(t *testing.T) {
+	e := newEnv(t)
+	e.f.Install(t, e.c)
+	var calls atomic.Int32
+	signingkeys.SetStartCheckHook(func() { calls.Add(1) })
+	t.Cleanup(func() { signingkeys.SetStartCheckHook(nil) })
+	m, err := signingkeys.New(context.Background(), signingkeys.Options{Trust: e.tr, LeafValidity: week})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := calls.Load(); n != 1 {
+		t.Fatalf("Trust.check ran %d times across New, want 1", n)
+	}
+	calls.Store(0)
+	if err := m.Issue(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if n := calls.Load(); n != 1 {
+		t.Fatalf("Trust.check ran %d times across a renewal, want 1", n)
+	}
+}
+
 // A start with no intermediate installed fails with ErrNoIntermediate and says
 // nothing about a stop: "no longer issues ... intermediate_expired" would
 // name the wrong cause (issue #44).

@@ -134,7 +134,7 @@ func (m *Manager) RotateSigningKey(ctx context.Context, admin string, in bus.Rot
 		mat := m.mat
 		m.mu.Unlock()
 
-		pl, err := m.mintLeaf(ctx, mat)
+		pl, err := m.mintLeaf(ctx, mat, nil)
 		if err != nil {
 			return issueFailure(t.Log, err)
 		}
