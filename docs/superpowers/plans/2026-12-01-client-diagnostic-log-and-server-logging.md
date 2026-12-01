@@ -120,7 +120,7 @@
 - Consumes: `diaglog.Open`; `client.Options.Log *slog.Logger` (added in Task 7, so this task adds the field if absent: nil means discard).
 
 - [ ] **Step 1:** Test `TestTUIOpensDiagnosticLog` (testOpenBrowser style fixtures: after `RunTUI` returns, `logs/tui-<pid>.log` exists) and `TestTUILogFileFlag`; run: FAIL.
-- [ ] **Step 2:** Implement; trust notices that today go to stderr stay on stderr before the screen comes up and go only to the log after (`screenUp()` boundary keeps its meaning).
+- [ ] **Step 2:** Implement; the tui also runs `diaglog.Sweep` at start (add `TestTUISweepsStaleLogs`); trust notices that today go to stderr stay on stderr before the screen comes up and go only to the log after (`screenUp()` boundary keeps its meaning).
 - [ ] **Step 3:** Run `go test ./internal/cli/... ./internal/tui/...` and `bash scripts/m8-exit-checks.sh --deps-only`; expect PASS.
 - [ ] **Step 4:** Commit `feat(tui): per-process diagnostic log`.
 
