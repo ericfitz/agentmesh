@@ -23,7 +23,7 @@ import (
 	"github.com/ericfitz/agentmesh/internal/profile"
 )
 
-// Bounds of `logs -n` (ADR 0022 decision 7).
+// Bounds of `logs -n` (ADR 0022 plan ruling 7).
 const (
 	logsDefaultCount = 100
 	logsMaxCount     = 10000
@@ -94,7 +94,7 @@ func parseLogsLine(line []byte, file string) (map[string]json.RawMessage, bool) 
 }
 
 // RunLogs is `agentmesh logs [-follow] [-kind mcp|tui|hook] [-pid N] [-n COUNT]`
-// (ADR 0022 decision 7): it lists the client's diagnostic files and prints
+// (ADR 0022 plan ruling 7): it lists the client's diagnostic files and prints
 // their last records, or with -follow the records that arrive. It takes
 // neither -profile nor -identity. Exit 3 is a signal during -follow.
 func RunLogs(ctx context.Context, args []string, environ []string, _ io.Reader, stdout, stderr io.Writer) int {

@@ -68,9 +68,9 @@ func Run(ctx context.Context, o Options) error {
 		log.Info("swept session state files", "removed", n)
 	}
 
-	// The diagnostic logs of dead processes and old backups go too. Only a
+	// The diagnostic logs of dead processes older than 7 days and old backups go too. Only a
 	// definite procs.ErrGone makes a pid dead: a table that cannot tell leaves
-	// the file (ADR 0022 decision 3), and the process's own pid is alive.
+	// the file (ADR 0022 plan ruling 3), and the process's own pid is alive.
 	alive := procs.AliveFunc(o.Table, self)
 	if n, err := diaglog.Sweep(filepath.Join(dataDir, "logs"), alive, time.Now()); err != nil {
 		log.Warn("sweeping the diagnostic logs failed", "err", err)

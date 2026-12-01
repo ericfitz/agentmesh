@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ericfitz/agentmesh/internal/client"
 	"github.com/ericfitz/agentmesh/internal/procs"
@@ -85,16 +86,24 @@ func TestTUISweepsStaleLogs(t *testing.T) {
 	}
 	dead := filepath.Join(dir, "mcp-2147483000.log") // no such process
 	own := filepath.Join(dir, fmt.Sprintf("hook-%d.log", os.Getpid()))
-	for _, p := range []string{dead, own} {
+	deadFresh := filepath.Join(dir, "hook-2147483002.log") // gone, but younger than 7 days: kept
+	for _, p := range []string{dead, own, deadFresh} {
 		if err := os.WriteFile(p, []byte("x\n"), 0o600); err != nil {
 			t.Fatal(err)
 		}
+	}
+	old := time.Now().Add(-8 * 24 * time.Hour)
+	if err := os.Chtimes(dead, old, old); err != nil {
+		t.Fatal(err)
 	}
 	if _, code := tuiUpAndQuit(t, e, "-identity", "eric"); code != 0 {
 		t.Fatalf("exit %d", code)
 	}
 	if _, err := os.Stat(dead); !os.IsNotExist(err) {
-		t.Errorf("dead pid's log not swept: %v", err)
+		t.Errorf("dead pid's old log not swept: %v", err)
+	}
+	if _, err := os.Stat(deadFresh); err != nil {
+		t.Errorf("dead pid's fresh log removed: %v", err)
 	}
 	if _, err := os.Stat(own); err != nil {
 		t.Errorf("own pid's log removed: %v", err)
@@ -194,8 +203,12 @@ func TestTUISweepKeepsUndecidedPid(t *testing.T) {
 	}
 	dead := filepath.Join(dir, "mcp-2147483000.log")
 	unknown := filepath.Join(dir, "mcp-2147483001.log")
+	old := time.Now().Add(-8 * 24 * time.Hour)
 	for _, p := range []string{dead, unknown} {
 		if err := os.WriteFile(p, []byte("x\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(p, old, old); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -203,7 +216,7 @@ func TestTUISweepKeepsUndecidedPid(t *testing.T) {
 		t.Fatalf("exit %d", code)
 	}
 	if _, err := os.Stat(dead); !os.IsNotExist(err) {
-		t.Errorf("gone pid's log not swept: %v", err)
+		t.Errorf("gone pid's old log not swept: %v", err)
 	}
 	if _, err := os.Stat(unknown); err != nil {
 		t.Errorf("undecided pid's log removed: %v", err)

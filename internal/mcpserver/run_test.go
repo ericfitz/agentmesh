@@ -314,22 +314,29 @@ func TestSweepRunsAtStart(t *testing.T) {
 	dead := filepath.Join(dir, "mcp-2147483000.log")
 	unknown := filepath.Join(dir, "mcp-2147483001.log") // the table cannot tell: kept
 	other := filepath.Join(dir, "other.log")
-	for _, p := range []string{dead, unknown, other} {
+	deadFresh := filepath.Join(dir, "mcp-2147483002.log") // gone, but younger than 7 days: kept
+	old := time.Now().Add(-8 * 24 * time.Hour)
+	for _, p := range []string{dead, unknown, other, deadFresh} {
 		if err := os.WriteFile(p, []byte("x\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, p := range []string{dead, unknown, other} {
+		if err := os.Chtimes(p, old, old); err != nil {
 			t.Fatal(err)
 		}
 	}
 	r, _ := helperSession(t, e, "AGENTMESH_MCP_HELPER_TABLE=sweep")
 	r.must(t, "register", nil)
 	if _, err := os.Stat(dead); !os.IsNotExist(err) {
-		t.Errorf("gone pid's log not swept: %v", err)
+		t.Errorf("gone pid's old log not swept: %v", err)
 	}
-	for _, p := range []string{unknown, other} {
+	for _, p := range []string{unknown, other, deadFresh} {
 		if _, err := os.Stat(p); err != nil {
 			t.Errorf("%s was removed: %v", p, err)
 		}
 	}
-	if got := logFiles(t, e); len(got) != 2 { // own + the unknown pid's
+	if got := logFiles(t, e); len(got) != 3 { // own + the unknown pid's + the fresh gone pid's
 		t.Errorf("log files: %v", got)
 	}
 }

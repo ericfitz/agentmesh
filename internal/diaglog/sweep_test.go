@@ -24,22 +24,36 @@ func TestSweepRemovesDeadAndOld(t *testing.T) {
 	dir := t.TempDir()
 	now := time.Now()
 	fresh := now.Add(-time.Hour)
-	dead := filepath.Join(dir, "mcp-100.log")
-	deadBackup := filepath.Join(dir, "mcp-100-2026-12-01T10-00-00.000.log")
-	oldLive := filepath.Join(dir, "tui-200-2026-11-01T10-00-00.000.log") // old backup of a live pid
-	touch(t, dead, fresh)
-	touch(t, deadBackup, fresh)
-	touch(t, oldLive, now.Add(-8*24*time.Hour))
+	old := now.Add(-8 * 24 * time.Hour)
+	deadOld := filepath.Join(dir, "mcp-100.log")
+	deadOldBackup := filepath.Join(dir, "mcp-100-2026-11-01T10-00-00.000.log")
+	deadOldHook := filepath.Join(dir, "hook-101.log")
+	deadFresh := filepath.Join(dir, "mcp-102.log")
+	deadFreshHook := filepath.Join(dir, "hook-103.log")
+	deadFreshBackup := filepath.Join(dir, "tui-104-2026-12-01T10-00-00.000.log")
+	oldLiveBackup := filepath.Join(dir, "tui-200-2026-11-01T10-00-00.000.log") // old backup of a live pid
+	touch(t, deadOld, old)
+	touch(t, deadOldBackup, old)
+	touch(t, deadOldHook, old)
+	touch(t, deadFresh, fresh)
+	touch(t, deadFreshHook, fresh)
+	touch(t, deadFreshBackup, fresh)
+	touch(t, oldLiveBackup, old)
 	n, err := Sweep(dir, func(pid int) bool { return pid == 200 }, now)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if n != 3 {
-		t.Fatalf("removed = %d, want 3", n)
+	if n != 4 {
+		t.Fatalf("removed = %d, want 4", n)
 	}
-	for _, p := range []string{dead, deadBackup, oldLive} {
+	for _, p := range []string{deadOld, deadOldBackup, deadOldHook, oldLiveBackup} {
 		if exists(p) {
 			t.Fatalf("%s survived", p)
+		}
+	}
+	for _, p := range []string{deadFresh, deadFreshHook, deadFreshBackup} {
+		if !exists(p) {
+			t.Fatalf("%s (dead pid, younger than %d days) was removed", p, MaxAgeDays)
 		}
 	}
 }
