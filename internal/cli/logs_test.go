@@ -8,28 +8,11 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 	"testing"
 	"time"
+
+	"github.com/ericfitz/agentmesh/internal/testkit"
 )
-
-// logsOut is a goroutine-safe buffer for the follow tests.
-type logsOut struct {
-	mu sync.Mutex
-	b  bytes.Buffer
-}
-
-func (o *logsOut) Write(p []byte) (int, error) {
-	o.mu.Lock()
-	defer o.mu.Unlock()
-	return o.b.Write(p)
-}
-
-func (o *logsOut) String() string {
-	o.mu.Lock()
-	defer o.mu.Unlock()
-	return o.b.String()
-}
 
 // logsDoc is the non-follow document.
 type logsDoc struct {
@@ -108,7 +91,8 @@ func TestLogsSkipsCorruptLines(t *testing.T) {
 	e := newTestEnv(t)
 	dir := filepath.Join(e.DataDir, "logs")
 	_ = os.MkdirAll(dir, 0o700)
-	body := "garbage\n{\"time\":\"2026-12-01T10:00:00.000Z\",\"msg\":\"ok\"}\n{\"truncated\n[1,2]\n\n{\"time\":\"2026-12-01T10:00:01.000Z\",\"msg\":\"ok2\"}"
+	long := `{"time":"2026-12-01T10:00:00.500Z","msg":"long","pad":"` + strings.Repeat("z", 100<<10) + `"}`
+	body := "garbage\n{\"time\":\"2026-12-01T10:00:00.000Z\",\"msg\":\"ok\"}\n{\"truncated\n" + long + "\n[1,2]\n\n{\"time\":\"2026-12-01T10:00:01.000Z\",\"msg\":\"ok2\"}"
 	if err := os.WriteFile(filepath.Join(dir, "hook-7.log"), []byte(body), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -120,7 +104,7 @@ func TestLogsSkipsCorruptLines(t *testing.T) {
 	if err := json.Unmarshal(out.Bytes(), &d); err != nil {
 		t.Fatal(err)
 	}
-	if len(d.Records) != 2 || d.Records[0]["msg"] != "ok" || d.Records[1]["msg"] != "ok2" {
+	if len(d.Records) != 3 || d.Records[0]["msg"] != "ok" || d.Records[1]["msg"] != "long" || d.Records[2]["msg"] != "ok2" {
 		t.Errorf("records %v", d.Records)
 	}
 }
@@ -234,7 +218,7 @@ func TestLogsRejectsBadFlagValues(t *testing.T) {
 		if out.Len() != 0 {
 			t.Errorf("%v: stdout %q", args, out.String())
 		}
-		if args[0] != "extra" && !strings.Contains(errb.String(), "agentmesh: logs: ") && !strings.Contains(errb.String(), "invalid value") {
+		if !strings.HasPrefix(errb.String(), "agentmesh: logs: ") {
 			t.Errorf("%v: stderr %q", args, errb.String())
 		}
 	}
@@ -253,13 +237,13 @@ func TestLogsStdoutFailure(t *testing.T) {
 
 // startFollow starts `logs -follow` with a short poll interval and returns its
 // output and a stop func that cancels it and returns the exit code.
-func startFollow(t *testing.T, e *testEnv, args ...string) (*logsOut, func() int) {
+func startFollow(t *testing.T, e *testEnv, args ...string) (*testkit.LockedBuffer, func() int) {
 	t.Helper()
 	old := logsPollInterval
 	logsPollInterval = 5 * time.Millisecond
 	t.Cleanup(func() { logsPollInterval = old })
 	ctx, cancel := context.WithCancel(context.Background())
-	out := &logsOut{}
+	out := &testkit.LockedBuffer{}
 	done := make(chan int, 1)
 	go func() {
 		var errb bytes.Buffer
@@ -280,7 +264,7 @@ func startFollow(t *testing.T, e *testEnv, args ...string) (*logsOut, func() int
 // appendUntil appends a record carrying marker to path (create or append) on
 // every attempt until out contains marker, or fails at the deadline. It makes
 // no assumption about when the follower took its snapshot.
-func appendUntil(t *testing.T, out *logsOut, path, marker string, rewrite bool) {
+func appendUntil(t *testing.T, out *testkit.LockedBuffer, path, marker string, rewrite bool) {
 	t.Helper()
 	deadline := time.Now().Add(10 * time.Second)
 	for i := 0; time.Now().Before(deadline); i++ {
@@ -313,6 +297,7 @@ func TestLogsFollowSeesAppend(t *testing.T) {
 	_ = os.WriteFile(hist, []byte(`{"time":"2026-12-01T09:00:00.000Z","msg":"history"}`+"\n"), 0o600)
 	out, stop := startFollow(t, e, "-kind", "mcp")
 	appendUntil(t, out, hist, "appended", false)
+	appendUntil(t, out, hist, "long-"+strings.Repeat("q", 100<<10), false)
 	appendUntil(t, out, filepath.Join(dir, "mcp-2.log"), "newfile", false) // a file created later
 	_ = os.WriteFile(filepath.Join(dir, "tui-3.log"), []byte(`{"msg":"filtered-out"}`+"\n"), 0o600)
 	if code := stop(); code != 3 {
@@ -355,5 +340,64 @@ func TestLogsFollowSurvivesRotation(t *testing.T) {
 	}
 	if code := stop(); code != 3 {
 		t.Errorf("exit %d, want 3", code)
+	}
+}
+
+// countOf counts the occurrences of marker in the follower's output.
+func countOf(out *testkit.LockedBuffer, marker string) int {
+	return strings.Count(out.String(), `"msg":"`+marker+`"`)
+}
+
+// A lumberjack rotation renames the followed file to a backup name and creates
+// a new file under the old name: the unread tail prints once, nothing printed
+// before is printed again, and the new file is read from its start.
+func TestLogsFollowRenameAndCreateRotation(t *testing.T) {
+	e := newTestEnv(t)
+	dir := filepath.Join(e.DataDir, "logs")
+	_ = os.MkdirAll(dir, 0o700)
+	path := filepath.Join(dir, "mcp-1.log")
+	_ = os.WriteFile(path, []byte(`{"msg":"history"}`+"\n"), 0o600)
+	out, stop := startFollow(t, e)
+	appendUntil(t, out, path, "ready", false) // the follower is up; its repeats are not counted
+	once := func(marker string, file string) {
+		f, err := os.OpenFile(file, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _ = f.WriteString(`{"msg":"` + marker + `"}` + "\n")
+		_ = f.Close()
+	}
+	once("before", path)
+	waitFor := func(marker string) {
+		deadline := time.Now().Add(10 * time.Second)
+		for countOf(out, marker) == 0 {
+			if time.Now().After(deadline) {
+				t.Fatalf("%q never printed: %q", marker, out.String())
+			}
+			time.Sleep(2 * time.Millisecond)
+		}
+	}
+	waitFor("before")
+	// Appending once more and renaming at once leaves the follower an unread
+	// tail or none, depending on timing; both must print the marker once.
+	once("tail", path)
+	if err := os.Rename(path, filepath.Join(dir, "mcp-1-2026-12-01T10-00-02.000.log")); err != nil {
+		t.Fatal(err)
+	}
+	once("fresh", path)
+	waitFor("fresh")
+	waitFor("tail")
+	once("after", path)
+	waitFor("after")
+	if code := stop(); code != 3 {
+		t.Errorf("exit %d, want 3", code)
+	}
+	for _, m := range []string{"before", "tail", "fresh", "after"} {
+		if n := countOf(out, m); n != 1 {
+			t.Errorf("%q printed %d times: %q", m, n, out.String())
+		}
+	}
+	if countOf(out, "history") != 0 {
+		t.Errorf("history printed: %q", out.String())
 	}
 }

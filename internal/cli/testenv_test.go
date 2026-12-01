@@ -1,7 +1,7 @@
 package cli
 
-// This file is the one package-level test fixture of package cli. Tasks 6, 8,
-// 9 and 10 add no package-level test helper of their own.
+// This file holds the shared test fixture of package cli; a helper only one
+// test file uses lives in that file.
 //
 // newTestEnv sets package-level variables (testClientOptions, processTable,
 // selfPID, procs.HarnessPollInterval) and restores them in t.Cleanup, so no

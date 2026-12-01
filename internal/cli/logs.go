@@ -103,8 +103,15 @@ func RunLogs(ctx context.Context, args []string, environ []string, _ io.Reader, 
 	kind := fs.String("kind", "", "only files of this kind: mcp, tui or hook")
 	pid := fs.Int("pid", 0, "only files of this process id")
 	n := fs.Int("n", logsDefaultCount, fmt.Sprintf("print the last COUNT records (1 to %d; not with -follow)", logsMaxCount))
+	var usage bytes.Buffer
+	fs.SetOutput(&usage)
 	if err := fs.Parse(args); err != nil {
-		return parseExit(err)
+		if errors.Is(err, flag.ErrHelp) {
+			_, _ = io.Copy(stderr, &usage)
+			return 0
+		}
+		_, _ = fmt.Fprintf(stderr, "agentmesh: logs: %v\n%s", err, usage.String())
+		return 2
 	}
 	set := map[string]bool{}
 	fs.Visit(func(f *flag.Flag) { set[f.Name] = true })
@@ -251,7 +258,7 @@ func followLogs(ctx context.Context, dir string, filter logsFilter, stdout, stde
 			seen[p] = true
 			st := states[p]
 			if st == nil {
-				st = &followState{} // a new file: from its start
+				st = adoptRenamed(states, seen, p)
 				states[p] = st
 			}
 			lines := st.poll(p)
@@ -313,4 +320,23 @@ func (st *followState) poll(path string) [][]byte {
 	}
 	st.partial = append([]byte(nil), buf[last+1:]...)
 	return bytes.Split(buf[:last], []byte{'\n'})
+}
+
+// adoptRenamed returns the state of a path new to the follower: when it is the
+// followed file under a new name (lumberjack renamed it to a backup), that
+// file's state moves to the new name so only its unread tail prints; otherwise
+// it is a new file, read from its start. A state is moved only from a path that
+// is gone or is no longer the same file.
+func adoptRenamed(states map[string]*followState, seen map[string]bool, path string) *followState {
+	fi, err := os.Stat(path)
+	if err == nil {
+		for old, st := range states {
+			if seen[old] || st.info == nil || !os.SameFile(st.info, fi) {
+				continue
+			}
+			delete(states, old)
+			return st
+		}
+	}
+	return &followState{}
 }

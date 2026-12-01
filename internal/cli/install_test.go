@@ -1,9 +1,8 @@
 package cli
 
 // These tests configure harnesses only under temp dirs: Home is always
-// newTestEnv's temp home, never the real one. No package-level helper is
-// added (the fixture is testenv_test.go), so each test builds its fake
-// harness CLI from closures.
+// newTestEnv's temp home, never the real one. The shared fixture is
+// testenv_test.go; each test builds its fake harness CLI from closures.
 
 import (
 	"bytes"
