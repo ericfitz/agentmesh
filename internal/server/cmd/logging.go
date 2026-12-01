@@ -6,7 +6,6 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
-	"runtime"
 
 	"gopkg.in/natefinch/lumberjack.v2"
 
@@ -53,9 +52,10 @@ func newLogger(cfg config.Config, stdout io.Writer) (*slog.Logger, func(), error
 	return slog.New(h), closeFn, nil
 }
 
-// probeLogFile creates the directory (0700) and the file (0600) now, because
-// lumberjack opens lazily and a bad path must fail the start, not the first
-// record.
+// probeLogFile creates the directory (0700) and, when it is missing, the file
+// (0600) now, because lumberjack opens lazily and a bad path must fail the
+// start, not the first record. An existing file keeps its mode (an operator
+// may set 0640 for a log shipper) and its content (a restart appends).
 func probeLogFile(path string) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
@@ -64,13 +64,7 @@ func probeLogFile(path string) error {
 	if err != nil {
 		return err
 	}
-	if err := f.Close(); err != nil {
-		return err
-	}
-	if runtime.GOOS != "windows" {
-		return os.Chmod(path, 0o600)
-	}
-	return nil
+	return f.Close()
 }
 
 // utcMillis writes the time as UTC RFC 3339 with milliseconds, the format of

@@ -152,3 +152,35 @@ func TestServerLogFileRelativePathAbsolutized(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestServerLogFileKeepsExistingModeAndAppends(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("file modes")
+	}
+	path := filepath.Join(t.TempDir(), "s.log")
+	if err := os.WriteFile(path, []byte("earlier\n"), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(path, 0o640); err != nil {
+		t.Fatal(err)
+	}
+	if code, _, errs := logRun(t, nil, "-log-file", path); code != 0 {
+		t.Fatalf("exit %d: %s", code, errs)
+	}
+	if fi, _ := os.Stat(path); fi.Mode().Perm() != 0o640 {
+		t.Fatalf("mode %v, want the existing 0640 kept", fi.Mode().Perm())
+	}
+}
+
+func TestServerLogFileAppendsOnSecondRun(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "s.log")
+	for range 2 {
+		if code, _, errs := logRun(t, nil, "-log-file", path); code != 0 {
+			t.Fatalf("exit %d: %s", code, errs)
+		}
+	}
+	b, _ := os.ReadFile(path)
+	if n := strings.Count(string(b), "lease trouble"); n != 2 {
+		t.Fatalf("file holds %d records after two starts, want 2: %q", n, b)
+	}
+}

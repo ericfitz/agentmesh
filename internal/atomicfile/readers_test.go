@@ -30,6 +30,10 @@ func TestReadersGoThroughAtomicfile(t *testing.T) {
 		"../cli/uninstall.go os.ReadFile": 1,
 		// A CSR or certificate file the operator names.
 		"../cli/ca.go os.ReadFile": 1,
+		// Diagnostic log files are written by lumberjack, never replaced through
+		// atomicfile.Write, so the Windows rename retry does not apply.
+		"../cli/logs.go os.ReadFile": 1,
+		"../cli/logs.go os.Open":     1,
 	}
 	dirs := []string{"../profile", "../repoconfig", "../auth/keys", "../credential", "../pki/rootca", "../sessionstate", "../trust", "../cli"}
 	found := map[string]int{}

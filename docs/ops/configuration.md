@@ -139,7 +139,7 @@ Keeping, rotating and shipping standard output is the platform's job, not the se
 
 - **A collector.** Fluent Bit, Vector or the OpenTelemetry Collector can read the container's output (or the service's) and send it to files, object storage, Kafka or a log service, parsing each line as JSON.
 - **systemd.** A unit's standard output goes to journald (`journalctl -u agentmesh -o cat` prints the JSON lines); journald's own size and age limits apply.
-- **A bare process with `log_file`.** Set `log_file` (flag `-log-file`) and the server writes the records only to that file, nothing from the logger reaches standard output. The server creates the directory (mode 0700) and the file (mode 0600) at start, makes a relative path absolute, and exits 2 with `log_file "<path>" is not writable: <error>` when it cannot. The file rotates at 100 MiB and keeps 5 backups for at most 30 days, uncompressed; a backup is named `<name>-<timestamp>.<ext>` beside the file. Rotation renames the file, so give every process its own `log_file`: replicas must not share one.
+- **A bare process with `log_file`.** Set `log_file` (flag `-log-file`) and the server writes the records only to that file, nothing from the logger reaches standard output. The server creates the directory (mode 0700) and the file (mode 0600) at start, makes a relative path absolute (an existing file keeps its mode and a restart appends to it), and exits 2 with `log_file "<path>" is not writable: <error>` when it cannot. The file rotates at 100 MiB and keeps 5 backups for at most 30 days, uncompressed; a backup is named `<name>-<timestamp>.<ext>` beside the file. Rotation renames the file, so give every process its own `log_file`: replicas must not share one.
 
 ### Write inspection
 
