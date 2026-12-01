@@ -326,7 +326,7 @@ parts of the choices below. The choice numbers are the plan's
   `Open{ResumeToken}` from the state file and peeks again, the only write a
   hook ever makes. The whole run is bounded by 500 ms; any failure falls open
   (exit 0, nothing on stdout) and appends a line to
-  `<data dir>/logs/hook.log`. Tests: `TestStopHookPeeksWithoutSideEffects`,
+  `<data dir>/logs/hook.log` (Superseded by ADR 0022 (diagnostic logging).). Tests: `TestStopHookPeeksWithoutSideEffects`,
   `TestStopHookCountsUnackedBatch`; `internal/e2e` step `11-stop-hook` blocks
   once for a new message and prints nothing after the MCP client acks.
 - **Choice 9, `watch` and `wait`, and item 4.** Both need a session: `-session

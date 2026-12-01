@@ -37,6 +37,8 @@ From his comment on issue #56: option A. New standard-library-only leaf `interna
 
 ## Addendum: bounded client log files (issue #71, 2026-11-30)
 
+Superseded by ADR 0022 (diagnostic logging).
+
 Decisions (Eric, 2026-11-30, human-made):
 
 - The client's three diagnostic logs (`hook.log`, `trust.log`, `provenance.log`) are bounded by a rotator of our own, `internal/logfile` (standard library and `internal/filelock` only), not by a new module.

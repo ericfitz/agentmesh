@@ -248,7 +248,7 @@ The spec 1 plan (`docs/superpowers/plans/2026-11-12-adr-0019-spec-1-certificate-
 - Ruling 16: the wire shape of the health document's `signing` section.
 - Ruling 17: the Bus type names, with `bus.RevokedLeaf` as one `revoked` entry.
 - Ruling 18: hooks do not call discover (`client.Options.NoDiscover`); the client layer reads the held trust number from the trust store at each call.
-- Ruling 19: the first-contact line, the `insecure_http` line and a refused CRL go to `Options.Notice` and `trust.log`, never to standard output.
+- Ruling 19 (Superseded by ADR 0022 (diagnostic logging).): the first-contact line, the `insecure_http` line and a refused CRL go to `Options.Notice` and `trust.log`, never to standard output.
 - Ruling 20: the files of the client's trust store, with `state.json`, `revoked.json` and `.lock`.
 - Ruling 21: the output of the host commands, one line per item with stable words first.
 - Ruling 22: `make verify` gains `scripts/m7-exit-checks.sh --deps-only`.
@@ -289,7 +289,7 @@ The spec 2 plan (`docs/superpowers/plans/2026-11-29-adr-0019-spec-2-signed-human
 - Plan ruling 19: an answer without a batch token moves nothing.
 - Plan ruling 20: the seen entries are `{"k":"api","seq":N,"ts":MS}` and `{"k":"slack","ch":ID,"slack_ts":"..."}`; `known` is cut from the front to 4096.
 - Plan ruling 21: a state file that cannot be written fails the receive with an `unavailable` naming the file, and delivers nothing. The plan's line 65 says not retryable; the build answers retryable (`internal/client/session.go:85`), and the documents follow the build.
-- Plan ruling 22: the client's drop log is `<data dir>/logs/provenance.log`, one line per process and message, never content. Since issue #71 (2026-11-30) it is bounded by `internal/logfile` (default 1 MiB, two files; see the ADR 0021 addendum).
+- Plan ruling 22 (Superseded by ADR 0022 (diagnostic logging).): the client's drop log is `<data dir>/logs/provenance.log`, one line per process and message, never content. Since issue #71 (2026-11-30) it is bounded by `internal/logfile` (default 1 MiB, two files; see the ADR 0021 addendum).
 - Plan ruling 23: `/v1/admin/signing-keys/rotate` leaves the CATS skip list; `ROTATE_NEEDS_HUMAN_403` replaces the rule for the revoked own bearer.
 - Plan ruling 24: tests mint human bearers with the fixture's own issuer; `internal/e2e` gets a fake provider and exchanges a provider token.
 - Plan ruling 25: the TUI's root thumbprint reaches it as `tui.Options.RootThumbprint`; the status line shows its first 12 characters.
