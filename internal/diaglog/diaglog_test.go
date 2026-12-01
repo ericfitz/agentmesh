@@ -135,6 +135,13 @@ func TestRotationBounded(t *testing.T) {
 			t.Fatal(err)
 		}
 		if len(files) <= MaxBackups+1 && len(files) >= 2 {
+			if !isWindows() {
+				for _, f := range files {
+					if fi, err := os.Stat(f); err == nil && fi.Mode().Perm() != 0o600 {
+						t.Fatalf("%s mode %v", f, fi.Mode().Perm())
+					}
+				}
+			}
 			return
 		}
 		if time.Now().After(deadline) {
@@ -161,5 +168,94 @@ func TestOpenUnwritablePath(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), bad) {
 		t.Fatalf("error %q does not name %q", err, bad)
+	}
+}
+
+func TestOpenRejectsBadKindAndPid(t *testing.T) {
+	dir := t.TempDir()
+	cases := []Options{
+		{Kind: "../x", Pid: 1}, {Kind: "", Pid: 1}, {Kind: "foo", Pid: 1}, {Kind: "MCP", Pid: 1},
+		{Kind: "mcp", Pid: 0}, {Kind: "mcp", Pid: -5},
+	}
+	for _, o := range cases {
+		o.DataDir = dir
+		lg, _, c, err := Open(o)
+		if err == nil {
+			c()
+			t.Fatalf("%+v accepted", o)
+		}
+		if lg != nil || c != nil {
+			t.Fatalf("%+v: want nil logger and close", o)
+		}
+		if o.Pid <= 0 && !strings.Contains(err.Error(), "pid") {
+			t.Fatalf("%+v: error %q does not name pid", o, err)
+		}
+		if o.Pid > 0 && !strings.Contains(err.Error(), "kind") {
+			t.Fatalf("%+v: error %q does not name kind", o, err)
+		}
+	}
+	// an explicit Path skips both checks
+	_, _, c, err := Open(Options{Kind: "", Pid: 0, Path: filepath.Join(dir, "x", "own.log")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c()
+}
+
+func TestOpenTightensModes(t *testing.T) {
+	if isWindows() {
+		t.Skip("modes are not enforced on Windows")
+	}
+	data := t.TempDir()
+	logs := filepath.Join(data, "logs")
+	if err := os.Mkdir(logs, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(logs, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(logs, "mcp-9.log")
+	if err := os.WriteFile(file, []byte("old\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(file, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, _, c, err := Open(Options{DataDir: data, Kind: "mcp", Pid: 9})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c()
+	if fi, _ := os.Stat(logs); fi.Mode().Perm() != 0o700 {
+		t.Fatalf("dir mode %v", fi.Mode().Perm())
+	}
+	if fi, _ := os.Stat(file); fi.Mode().Perm() != 0o600 {
+		t.Fatalf("file mode %v", fi.Mode().Perm())
+	}
+	// explicit path: the user's directory is left alone, the file is tightened
+	udir := filepath.Join(data, "user")
+	if err := os.Mkdir(udir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(udir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	ufile := filepath.Join(udir, "own.log")
+	if err := os.WriteFile(ufile, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(ufile, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, _, c, err = Open(Options{Path: ufile})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c()
+	if fi, _ := os.Stat(udir); fi.Mode().Perm() != 0o755 {
+		t.Fatalf("user dir mode changed to %v", fi.Mode().Perm())
+	}
+	if fi, _ := os.Stat(ufile); fi.Mode().Perm() != 0o600 {
+		t.Fatalf("user file mode %v", fi.Mode().Perm())
 	}
 }

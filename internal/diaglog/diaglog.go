@@ -8,6 +8,8 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"regexp"
+	"runtime"
 	"strings"
 	"sync"
 
@@ -27,7 +29,14 @@ const EnvLogFile = "AGENTMESH_LOG_FILE"
 // maxSizeMiB is the rotation size; tests lower it (lumberjack counts whole MiB).
 var maxSizeMiB = MaxSizeMiB
 
-// Options selects the log file.
+// kinds is the one set of file kinds, shared by Open's check and Sweep's pattern.
+const kinds = "mcp|tui|hook"
+
+var kindRe = regexp.MustCompile(`^(` + kinds + `)$`)
+
+// Options selects the log file. Several processes sharing one explicit Path
+// (or AGENTMESH_LOG_FILE) are unsupported: lumberjack rotates by rename and is
+// not safe for multiple writer processes.
 type Options struct {
 	DataDir string
 	Kind    string // mcp, tui or hook
@@ -38,7 +47,9 @@ type Options struct {
 
 // Open resolves the path (Path, else AGENTMESH_LOG_FILE in Environ, else
 // <DataDir>/logs/<Kind>-<Pid>.log), creates its directory (0700) and the file
-// (0600), and returns a JSON logger carrying pid and kind, the path and a
+// (0600 on create, then enforced with a chmod except on Windows; on the default
+// path the logs directory is chmodded 0700, on an explicit path only the file,
+// never the user's directory), and returns a JSON logger carrying pid and kind, the path and a
 // close func that closes the writer and keeps the file. On error the path is
 // named and the logger and close func are nil.
 func Open(o Options) (*slog.Logger, string, func(), error) {
@@ -46,7 +57,14 @@ func Open(o Options) (*slog.Logger, string, func(), error) {
 	if path == "" {
 		path = envValue(o.Environ, EnvLogFile)
 	}
-	if path == "" {
+	defaultPath := path == ""
+	if defaultPath {
+		if !kindRe.MatchString(o.Kind) {
+			return nil, "", nil, fmt.Errorf("diaglog: kind %q is not one of %s", o.Kind, kinds)
+		}
+		if o.Pid <= 0 {
+			return nil, "", nil, fmt.Errorf("diaglog: pid %d is not positive", o.Pid)
+		}
 		path = filepath.Join(o.DataDir, "logs", fmt.Sprintf("%s-%d.log", o.Kind, o.Pid))
 	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
@@ -59,6 +77,16 @@ func Open(o Options) (*slog.Logger, string, func(), error) {
 	}
 	if err := f.Close(); err != nil {
 		return nil, "", nil, fmt.Errorf("diaglog: open log file %s: %w", path, err)
+	}
+	if runtime.GOOS != "windows" {
+		if defaultPath {
+			if err := os.Chmod(filepath.Dir(path), 0o700); err != nil {
+				return nil, "", nil, fmt.Errorf("diaglog: restrict log directory of %s: %w", path, err)
+			}
+		}
+		if err := os.Chmod(path, 0o600); err != nil {
+			return nil, "", nil, fmt.Errorf("diaglog: restrict log file %s: %w", path, err)
+		}
 	}
 	w := &lumberjack.Logger{
 		Filename:   path,

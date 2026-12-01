@@ -26,7 +26,7 @@ func TestSweepRemovesDeadAndOld(t *testing.T) {
 	fresh := now.Add(-time.Hour)
 	dead := filepath.Join(dir, "mcp-100.log")
 	deadBackup := filepath.Join(dir, "mcp-100-2026-12-01T10-00-00.000.log")
-	oldLive := filepath.Join(dir, "tui-200.log")
+	oldLive := filepath.Join(dir, "tui-200-2026-11-01T10-00-00.000.log") // old backup of a live pid
 	touch(t, dead, fresh)
 	touch(t, deadBackup, fresh)
 	touch(t, oldLive, now.Add(-8*24*time.Hour))
@@ -85,7 +85,7 @@ func TestSweepIgnoresSymlinkAndOutsiders(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	others := []string{"hook.log", "notes.txt", "mcp-abc.log", "mcp-5.log.bak", "mcp-5-garbage.log", "-5.log"}
+	others := []string{"hook.log", "notes.txt", "mcp-abc.log", "mcp-5.log.bak", "mcp-5-garbage.log", "-5.log", "foo-5.log"}
 	for _, n := range others {
 		touch(t, filepath.Join(dir, n), old)
 	}
@@ -121,5 +121,25 @@ func TestListSorted(t *testing.T) {
 	}
 	if got, err := List(filepath.Join(dir, "nope")); err != nil || len(got) != 0 {
 		t.Fatalf("missing: %v %v", got, err)
+	}
+}
+
+func TestSweepLiveCurrentFileKeptRegardlessOfAge(t *testing.T) {
+	dir := t.TempDir()
+	now := time.Now()
+	old := now.Add(-30 * 24 * time.Hour)
+	cur := filepath.Join(dir, "mcp-400.log")
+	backup := filepath.Join(dir, "mcp-400-2026-11-01T10-00-00.000.log")
+	touch(t, cur, old)
+	touch(t, backup, old)
+	n, err := Sweep(dir, func(int) bool { return true }, now)
+	if err != nil || n != 1 {
+		t.Fatalf("n=%d err=%v", n, err)
+	}
+	if !exists(cur) {
+		t.Fatal("live current file removed")
+	}
+	if exists(backup) {
+		t.Fatal("old backup survived")
 	}
 }

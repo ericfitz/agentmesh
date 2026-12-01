@@ -12,12 +12,13 @@ import (
 	"time"
 )
 
-// fileName matches <kind>-<pid>.log and lumberjack's backup
+// fileName matches <kind>-<pid>.log (kind: mcp, tui or hook) and lumberjack's backup
 // <kind>-<pid>-<2006-01-02T15-04-05.000>.log.
-var fileName = regexp.MustCompile(`^[a-z]+-(\d+)(-\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}\.\d{3})?\.log$`)
+var fileName = regexp.MustCompile(`^(?:` + kinds + `)-(\d+)(-\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}\.\d{3})?\.log$`)
 
-// Sweep removes the log files and backups in dir whose pid is not alive or
-// whose modification time is more than MaxAgeDays before now. It looks only at
+// Sweep removes the log files and backups in dir whose pid is not alive, and
+// the backups of a live pid whose modification time is more than MaxAgeDays
+// before now. The current (unrotated) file of a live pid is kept at any age. It looks only at
 // regular files directly in dir whose names match the pattern: a symlink, a
 // directory or any other name is left alone, and nothing outside dir is
 // touched. A missing dir removes nothing and is not an error.
@@ -46,7 +47,8 @@ func Sweep(dir string, alive func(pid int) bool, now time.Time) (int, error) {
 		if err != nil || !fi.Mode().IsRegular() {
 			continue
 		}
-		if alive(pid) && fi.ModTime().After(cutoff) {
+		backup := m[2] != ""
+		if alive(pid) && (!backup || fi.ModTime().After(cutoff)) {
 			continue
 		}
 		if err := os.Remove(p); err != nil {
