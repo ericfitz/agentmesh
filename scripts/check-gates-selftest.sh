@@ -16,6 +16,37 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 [ $# -le 1 ] || { echo "usage: check-gates-selftest.sh [COMMIT]" >&2; exit 2; }
 COMMIT=${1:-HEAD}
 git -C "$ROOT" rev-parse --verify "$COMMIT^{commit}" >/dev/null 2>&1 || { echo "check-gates-selftest: '$COMMIT' is not a commit" >&2; exit 2; }
+# A SIGTERM or SIGINT must reach the foreground children too (issue #72): bash defers a trap while a
+# foreground command runs, so a signalled run would otherwise orphan a go test child and exit only after
+# it. The outer process runs the real script as CHECK_GATES_SELFTEST_INNER=1 in the background and, on a
+# signal, tells the inner process to exit (its EXIT trap cleans up), terminates the inner process's
+# descendants and waits for the inner cleanup. scripts/check-gates-signal-selftest.sh proves it.
+descendants() { # descendants PID: every descendant PID, deepest first
+	local c
+	for c in $(pgrep -P "$1" 2>/dev/null || true); do
+		descendants "$c"
+		echo "$c"
+	done
+}
+if [ -z "${CHECK_GATES_SELFTEST_INNER:-}" ]; then
+	CHECK_GATES_SELFTEST_INNER=1 bash "${BASH_SOURCE[0]}" "$@" &
+	inner=$!
+	# shellcheck disable=SC2329 # invoked through the traps below
+	stop_inner() { # stop_inner EXIT_CODE
+		local pids p
+		pids=$(descendants "$inner")
+		trap '' TERM INT
+		kill -TERM "$inner" 2>/dev/null || true
+		for p in $pids; do kill -TERM "$p" 2>/dev/null || true; done
+		wait "$inner" 2>/dev/null || true
+		exit "$1"
+	}
+	trap 'stop_inner 143' TERM
+	trap 'stop_inner 130' INT
+	rc=0
+	wait "$inner" || rc=$?
+	exit "$rc"
+fi
 SIM_NAME=agentmesh-ci-sim-selftest
 SIM_PORT=5434
 BAD_DSN='postgres://agentmesh:agentmesh@127.0.0.1:1/agentmesh?sslmode=disable&connect_timeout=2'
@@ -30,6 +61,8 @@ cleanup() {
 	rm -rf "$tmp"
 }
 trap cleanup EXIT
+trap 'exit 143' TERM
+trap 'exit 130' INT
 
 git -C "$ROOT" worktree add --detach "$wt" "$COMMIT" >/dev/null
 

@@ -14,7 +14,8 @@
 # tags); a new remote ref, or a remote sha missing locally (a note is printed), uses the merge-base
 # of the tip and origin/main (when there is no such merge-base the hook refuses the push whatever
 # passes are recorded (fail-closed) and prints the way through: make pre-push-checks TIP=<tip>
-# BASE=<sha>, then git push --no-verify); otherwise the base is the remote sha. For each ref with
+# BASE=<sha>, then git push --no-verify; for a remote sha missing locally the refusal leads with
+# git fetch <remote>, since the remote sha is usually just not fetched); otherwise the base is the remote sha. For each ref with
 # a missing pass the hook prints `make pre-push-checks TIP=<tip>`, adding `BASE=<base>` only when
 # the hook's base is not the merge-base of the tip with origin/main (the default of --run), so
 # the printed command records exactly the checks the hook looks for. Each distinct command is
@@ -22,7 +23,7 @@
 # --run: TIP defaults to HEAD (resolved to a full sha); BASE defaults to the merge-base of TIP and
 # origin/main (exit 1 when there is none: name the base).
 #
-# Path rules (pinned; ratified by Eric 2026-11-19, changed by him 2026-11-20 and 2026-11-21, ADR 0020; scripts/pre-push-selftest.sh encodes them):
+# Path rules (pinned; ratified by Eric 2026-11-19, changed by him 2026-11-20, 2026-11-21 and 2026-11-30, ADR 0020; scripts/pre-push-selftest.sh encodes them):
 #   gates-selftest  scripts/check-gates*.sh, scripts/m*-exit-checks.sh, scripts/ci-gate-negative.sh,
 #                   scripts/ci-sim.sh, scripts/pen-gate*.sh, internal/dbtest/**, or a change inside the
 #                   rule block of a Makefile gate target (verify, check-gates, check-gates-selftest, test,
@@ -30,14 +31,17 @@
 #                   .PHONY do not count. The comparison is of each gate block at BASE and at TIP.
 #   windows-test    *.ps1, release/testdata/stub/**, release/agentmesh-release-ed25519.pub, go.mod, go.sum,
 #                   *_windows*.go, a .go file outside internal/e2e/ whose //go:build line contains windows,
-#                   internal/{procs,credential,sessionstate,fileacl,filelock,atomicfile}/**,
+#                   internal/{procs,credential,sessionstate,fileacl,filelock,atomicfile,logfile}/**,
+#                   internal/{trust,profile,repoconfig,auth/keys,pki/rootca}/** (they depend on the
+#                   Windows retry in internal/atomicfile; Eric 2026-11-30, issue #72), scripts/lib/devstate.sh,
 #                   scripts/windows-test.sh, scripts/windows-test/**
 #                   release/testdata/stub/** and the .pub file are what the guest job reads besides *.ps1
 #                   (release/test-install.ps1); a new read there needs a rule here in the same commit.
 #                   internal/e2e is excluded from the build-line rule because the whole package is
 #                   //go:build !windows.
 #   verify-linux    Dockerfile, go.mod, go.sum, *_linux*.go, *_unix*.go, a .go file whose //go:build line
-#                   contains linux or unix, scripts/verify-linux.sh
+#                   contains linux or unix, scripts/verify-linux.sh, scripts/lib/devstate.sh
+#                   (devstate.sh selects both windows-test and verify-linux; Eric 2026-11-30, issue #72)
 #                   scripts/verify-linux-selftest.sh and scripts/testdata/verify-linux/** never run in the
 #                   container; make verify runs the selftest.
 # A deleted .go file is read at BASE for its build line.
@@ -57,7 +61,8 @@
 # Other modes: as stated above.
 # Seams: AGENTMESH_PREPUSH_RUNNERS (a directory holding an executable <check> per check, replacing
 # the runners; the bound still applies), AGENTMESH_PREPUSH_GATES_TIMEOUT (whole seconds),
-# AGENTMESH_DEV_STATE (state directory), AGENTMESH_PREPUSH_CLEARING_HOLD (test only: a path; the run
+# AGENTMESH_PREPUSH_STOP_GRACE (whole seconds, default 10: after a TERM to a runner at exit or on a
+# signal, the wait before a KILL), AGENTMESH_DEV_STATE (state directory), AGENTMESH_PREPUSH_CLEARING_HOLD (test only: a path; the run
 # touches <path>.held inside the stale-lock guard and waits, at most 30 s, for <path>.go).
 #
 # State (Definition of Done D): a second --run of a passed tip prints "already passed" for every
@@ -152,12 +157,12 @@ select_checks() {
       Makefile) mk=1 ;;
     esac
     case "$f" in
-      *.ps1 | release/testdata/stub/* | release/agentmesh-release-ed25519.pub | go.mod | go.sum | *_windows*.go | internal/procs/* | internal/credential/* | internal/sessionstate/* | internal/fileacl/* | internal/filelock/* | internal/atomicfile/* | scripts/windows-test.sh | scripts/windows-test/*)
+      *.ps1 | release/testdata/stub/* | release/agentmesh-release-ed25519.pub | go.mod | go.sum | *_windows*.go | internal/procs/* | internal/credential/* | internal/sessionstate/* | internal/fileacl/* | internal/filelock/* | internal/atomicfile/* | internal/logfile/* | internal/trust/* | internal/profile/* | internal/repoconfig/* | internal/auth/keys/* | internal/pki/rootca/* | scripts/lib/devstate.sh | scripts/windows-test.sh | scripts/windows-test/*)
         [ -n "$hit_w" ] || hit_w="$f matches the Windows paths"
         ;;
     esac
     case "$f" in
-      Dockerfile | go.mod | go.sum | *_linux*.go | *_unix*.go | scripts/verify-linux.sh)
+      Dockerfile | go.mod | go.sum | *_linux*.go | *_unix*.go | scripts/verify-linux.sh | scripts/lib/devstate.sh)
         [ -n "$hit_l" ] || hit_l="$f matches the Linux paths"
         ;;
     esac
@@ -196,14 +201,21 @@ runner_for() { # runner_for CHECK: print the runner path (a bash script)
   esac
 }
 
-# refuse_no_base TIP MESSAGE...: refuse the push for want of a base. The hook stays closed whether
-# or not passes are recorded: without a base it cannot tell which checks the push needs (issue #51
-# item 1), so the message names the way through.
+# refuse_no_base TIP FETCH_REMOTE MESSAGE...: refuse the push for want of a base. The hook stays closed
+# whether or not passes are recorded: without a base it cannot tell which checks the push needs (issue #51
+# item 1), so the message names the way through. A non-empty FETCH_REMOTE (the remote-sha-missing case:
+# the remote sha is usually just not fetched; Eric 2026-11-30, issue #61) leads with `git fetch <remote>`.
 refuse_no_base() {
-  local tip=$1
-  shift
+  local tip=$1 remote=$2
+  shift 2
   err "$*"
-  err "without a base the hook cannot select or verify the checks, so it refuses; to push anyway, run them against a base you name, then bypass the hook:"
+  if [ -n "$remote" ]; then
+    err "the remote sha is probably just not fetched; fetch it and push again:"
+    printf '%s\n' "  git fetch $remote" >&2
+    err "if there is still no base, run the checks against a base you name, then bypass the hook:"
+  else
+    err "without a base the hook cannot select or verify the checks, so it refuses; to push anyway, run them against a base you name, then bypass the hook:"
+  fi
   printf '%s\n' "  make pre-push-checks TIP=$tip BASE=<sha>" "  git push --no-verify" >&2
   exit 1
 }
@@ -289,9 +301,19 @@ run_child() {
   wait "$CHILD_PID" || CHILD_RC=$?
   CHILD_PID=""
 }
+# stop_child: TERM the runner, wait at most STOP_GRACE seconds for it, then KILL it (a runner that
+# ignores TERM must not hang the push; issue #72). The bound is a watcher process because `wait` has no timeout.
+STOP_GRACE=10
 stop_child() {
-  [ -z "$CHILD_PID" ] || { kill -TERM "$CHILD_PID" 2>/dev/null || true; wait "$CHILD_PID" 2>/dev/null || true; }
+  [ -n "$CHILD_PID" ] || return 0
+  local pid=$CHILD_PID watcher
   CHILD_PID=""
+  kill -TERM "$pid" 2>/dev/null || true
+  perl -e 'sleep shift; kill 9, shift' "$STOP_GRACE" "$pid" &
+  watcher=$!
+  wait "$pid" 2>/dev/null || true
+  kill "$watcher" 2>/dev/null || true
+  wait "$watcher" 2>/dev/null || true
 }
 
 # run_check CHECK TIP: run one runner and record its pass; return 1 on a failure (reported here).
@@ -328,6 +350,8 @@ main_run() { # main_run [TIP [BASE]]
   local tip base c line reason n=0 m=0 failed=""
   GATES_TIMEOUT=${AGENTMESH_PREPUSH_GATES_TIMEOUT-5400}
   [[ $GATES_TIMEOUT =~ ^[1-9][0-9]*$ ]] || die 2 "AGENTMESH_PREPUSH_GATES_TIMEOUT must be a whole number of seconds above 0, got '$GATES_TIMEOUT'"
+  STOP_GRACE=${AGENTMESH_PREPUSH_STOP_GRACE-10}
+  [[ $STOP_GRACE =~ ^[1-9][0-9]*$ ]] || die 2 "AGENTMESH_PREPUSH_STOP_GRACE must be a whole number of seconds above 0, got '$STOP_GRACE'"
   tip=$(git rev-parse --verify "${1:-HEAD}^{commit}" 2>/dev/null) || die 2 "TIP '${1:-HEAD}' is not a commit"
   if [ $# -ge 2 ]; then
     base=$(git rev-parse --verify "$2^{commit}" 2>/dev/null) || die 2 "BASE '$2' is not a commit"
@@ -365,7 +389,8 @@ main_run() { # main_run [TIP [BASE]]
   fi
 }
 
-main_hook() {
+main_hook() { # main_hook [REMOTE URL]
+  local remote=${1:-}
   local lref lsha rref rsha base tip tmp
   tmp=$(mktemp -d "${TMPDIR:-/tmp}/pre-push.XXXXXX")
   # shellcheck disable=SC2064
@@ -387,10 +412,10 @@ main_hook() {
     esac
     tip=$(git rev-parse --verify "$lsha^{commit}" 2>/dev/null) || die 1 "$lref: $lsha is not a commit in this repository"
     if [[ $rsha =~ $ZERO ]]; then
-      base=$(default_base "$tip") || refuse_no_base "$tip" "$rref is new and there is no merge-base of $tip with origin/main"
+      base=$(default_base "$tip") || refuse_no_base "$tip" "" "$rref is new and there is no merge-base of $tip with origin/main"
       say "$rref: new ref, base is the merge-base with origin/main ($base)"
     elif ! git cat-file -e "$rsha^{commit}" 2>/dev/null; then
-      base=$(default_base "$tip") || refuse_no_base "$tip" "$rref: remote sha $rsha is not present locally and there is no merge-base of $tip with origin/main"
+      base=$(default_base "$tip") || refuse_no_base "$tip" "$remote" "$rref: remote sha $rsha is not present locally and there is no merge-base of $tip with origin/main"
       say "note: $rref: remote sha $rsha is not present locally; base is the merge-base with origin/main ($base)"
     else
       base=$rsha
@@ -453,6 +478,6 @@ case "${1:-}" in
   -*) die 2 "unknown option '$1'" ;;
   *)
     [ $# -le 2 ] || die 2 "usage: pre-push.sh [REMOTE URL] < ref lines"
-    main_hook
+    main_hook "$@"
     ;;
 esac

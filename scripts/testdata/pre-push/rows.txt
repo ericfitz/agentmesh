@@ -47,3 +47,12 @@ unix-arch-suffix | internal/x/io_unix_arm64.go | verify-linux
 linux-in-name-only | internal/x/linuxutil.go | none
 linux-selftest-script | scripts/verify-linux-selftest.sh | none
 linux-selftest-testdata | scripts/testdata/verify-linux/docker | none
+trust | internal/trust/x.go | windows-test
+profile | internal/profile/x.go | windows-test
+repoconfig | internal/repoconfig/x.go | windows-test
+auth-keys | internal/auth/keys/x.go | windows-test
+auth-token-not-selected | internal/auth/token/x.go | none
+pki-rootca | internal/pki/rootca/x.go | windows-test
+pki-not-selected | internal/pki/x.go | none
+devstate-lib | scripts/lib/devstate.sh | windows-test,verify-linux
+logfile | internal/logfile/x.go | windows-test

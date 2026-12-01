@@ -55,6 +55,12 @@ The test VM is a fresh Windows 11 arm64 install named `Windows 11 Test VM`, not 
 - Issue #55 minors 5 to 8 are fixed in one batch; issue #55 minor 9 (a late preflight failure reruns every step) stays as designed. Built 2026-11-21.
 - The release preflight drops its own `vet-tags` step: `verify` runs it through `vet-cross`, and the preflight runs `verify` first (overrules controller ruling 2 below). Built 2026-11-21. Section 6 of the design still lists `make vet-tags`; this decision supersedes that line.
 
+## Decisions (Eric, 2026-11-30, human-made)
+
+- Issue #72, path set: `internal/trust/**`, `internal/profile/**`, `internal/repoconfig/**`, `internal/auth/keys/**`, `internal/pki/rootca/**` and `internal/logfile/**` join the windows-test path set (they depend on the Windows retry in `internal/atomicfile`; `logfile` rotation renames files, which can fail on Windows). `scripts/lib/devstate.sh` selects both windows-test and verify-linux.
+- Issue #72, bounds: `stop_child` in `scripts/pre-push.sh` sends TERM, waits `AGENTMESH_PREPUSH_STOP_GRACE` seconds (default 10), then KILL, so a runner that ignores TERM cannot hang a push. `scripts/check-gates-selftest.sh` traps TERM and INT and also terminates its foreground child (`make check-gates-signal-selftest`, part of `verify`).
+- Issue #72's other items (#60 item 1 windows test timing, #54 and the rest) are accepted or leftover and unchanged.
+
 ## Plan rulings of the 2026-11-21 follow-ups (ratified by Eric 2026-11-21)
 
 - `--run` records the pass of every check itself (`windows-test` and `verify-linux` also record their own; recording twice is harmless).
@@ -65,7 +71,7 @@ The test VM is a fresh Windows 11 arm64 install named `Windows 11 Test VM`, not 
 From `docs/superpowers/plans/2026-11-21-decision-followups.md`:
 
 1. The no-base refusal gives its two commands as steps of one way through (run the checks against a named base, then `git push --no-verify`), not as alternatives: the hook refuses before it reads a pass record, so `make pre-push-checks` alone does not open it. Eric's comment on issue #51 says "or".
-2. The second no-base refusal (a remote sha that is not present locally) carries the same lines.
+2. The second no-base refusal (a remote sha that is not present locally) leads with `git fetch <remote>` (the remote sha is usually just not fetched), then carries the same two lines; the new-ref refusal is unchanged (Eric ratified this change on 2026-11-30, issue #61).
 3. The four added selftest cases of issue #51 item 4 are this plan's choice; they pass before and after the change and were shown to fail under a mutation.
 4. Minor 5: the already-running check compares `norm` of each absolute line of `vmrun list` with `norm` of the configured path. `norm` lowercases, so two paths that differ only in case count as one VM; the error is on the refusing side.
 5. Minor 6: the paragraph also covers `ca csr` and the server's read of `intermediate.key`, which have the same two needs, and quotes macOS output only.

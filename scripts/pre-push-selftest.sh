@@ -132,6 +132,8 @@ cat >/dev/null
 echo "$c $1" >>"$PP_CALLS"
 echo "fake $c ran $1"
 svar=PP_SLEEP_${c//-/_}
+ivar=PP_IGNORE_TERM_${c//-/_}
+[ -z "${!ivar:-}" ] || trap "" TERM
 [ -z "${!svar:-}" ] || exec sleep "${!svar}"
 rcvar=PP_RC_${c//-/_}
 exit "${!rcvar:-0}"
@@ -287,6 +289,7 @@ make_pass windows-test "$TIPW"
 run_hook <<<"refs/heads/feat $TIPW refs/heads/feat $ZERO"
 expect_rc 1
 expect_out "refs/heads/feat is new and there is no merge-base of $TIPW with origin/main"
+expect_no_out "git fetch"
 expect_line "  make pre-push-checks TIP=$TIPW BASE=<sha>"
 expect_line "  git push --no-verify"
 expect_no_out "pass recorded"
@@ -299,6 +302,8 @@ git -C "$HREPO" update-ref -d refs/remotes/origin/main
 run_hook <<<"refs/heads/feat $TIPW refs/heads/feat 1234567890123456789012345678901234567890"
 expect_rc 1
 expect_out "is not present locally and there is no merge-base of $TIPW with origin/main"
+expect_out "git fetch origin"
+expect_line "  git fetch origin"
 expect_line "  make pre-push-checks TIP=$TIPW BASE=<sha>"
 expect_line "  git push --no-verify"
 expect_no_calls
@@ -619,6 +624,46 @@ for tc in windows-test:TIPB:C0:3137 gates-selftest:TIPG:TIPB:3138; do
   expect_no_pass "$chk" "${!tipv}"
   finish
 done
+
+# A runner that ignores SIGTERM must not hang --run on a signal: stop_child sends TERM, waits
+# AGENTMESH_PREPUSH_STOP_GRACE seconds, then KILL (issue #72). Without the bound `wait` never returns.
+for chk in windows-test gates-selftest; do
+  setup_hook "run-term-ignored-$chk"
+  svar=PP_SLEEP_${chk//-/_}
+  ivar=PP_IGNORE_TERM_${chk//-/_}
+  tipv=TIPB basev=C0
+  [ "$chk" = gates-selftest ] && tipv=TIPG basev=TIPB
+  RC=0
+  (cd "$HREPO" && exec env AGENTMESH_DEV_STATE="$STATE" AGENTMESH_PREPUSH_RUNNERS="$RUNNERS" PP_CALLS="$CALLS" \
+    AGENTMESH_PREPUSH_STOP_GRACE=2 "$svar=3141" "$ivar=1" bash "$SCRIPT" --run "${!tipv}" "${!basev}") >"$OUT" 2>&1 &
+  runpid=$!
+  n=0
+  until [ -s "$CALLS" ]; do
+    n=$((n + 1))
+    if [ "$n" -gt 150 ]; then fail "the runner never started"; break; fi
+    sleep 0.1
+  done
+  kill -TERM "$runpid" 2>/dev/null || true
+  n=0
+  while kill -0 "$runpid" 2>/dev/null; do
+    n=$((n + 1))
+    if [ "$n" -gt 80 ]; then fail "still running 8 s after SIGTERM (grace 2 s)"; kill -KILL "$runpid" 2>/dev/null || true; break; fi
+    sleep 0.1
+  done
+  wait "$runpid" || RC=$?
+  [ "$RC" = 143 ] || fail "exit $RC after SIGTERM, want 143"
+  ! pgrep -f "sleep 3141" >/dev/null || { fail "the runner was left running"; pkill -KILL -f "sleep 3141" || true; }
+  expect_no_lock
+  expect_no_pass "$chk" "${!tipv}"
+  finish
+done
+
+setup_hook run-bad-stop-grace
+run_run AGENTMESH_PREPUSH_STOP_GRACE=0 -- "$TIPB" "$C0"
+expect_rc 2
+expect_out "AGENTMESH_PREPUSH_STOP_GRACE must be a whole number"
+expect_no_calls
+finish
 
 setup_hook run-lock-no-pid
 mkdir -p "$STATE/gates-selftest.lock.d"

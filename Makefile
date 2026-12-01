@@ -1,4 +1,4 @@
-.PHONY: build build-mcponly build-all vet fmt-check lint test test-conformance test-race tidy-check generate generate-check check-gates check-gates-selftest verify docker-image docker-smoke vet-cross release-check release-lint release-install-check vet-tags spec-lint cats-run cats-selftest pen-check pen-selftest windows-test windows-test-selftest verify-linux verify-linux-selftest hooks-check pre-push-selftest pre-push-checks
+.PHONY: build build-mcponly build-all vet fmt-check lint test test-conformance test-race tidy-check generate generate-check check-gates check-gates-selftest verify docker-image docker-smoke vet-cross release-check release-lint release-install-check vet-tags spec-lint cats-run cats-selftest pen-check pen-selftest windows-test windows-test-selftest verify-linux verify-linux-selftest hooks-check pre-push-selftest check-gates-signal-selftest pre-push-checks
 export CGO_ENABLED=0
 PKGS_UNIT = $$(go list ./... | grep -v '^github.com/ericfitz/agentmesh/internal/conformance')
 
@@ -90,6 +90,7 @@ verify:      ## Done gate (CLAUDE.md): the hooks path, build, the m4, m5, m6, m7
 	$(MAKE) pen-check
 	$(MAKE) vet-cross
 	$(MAKE) pre-push-selftest
+	$(MAKE) check-gates-signal-selftest
 	$(MAKE) verify-linux-selftest
 	$(MAKE) windows-test-selftest
 	@echo "verify: OK"
@@ -115,6 +116,9 @@ verify-linux-selftest: ## scripts/verify-linux.sh against a fake docker (part of
 	bash scripts/verify-linux-selftest.sh
 hooks-check: ## Refuse a clone whose core.hooksPath is not .githooks (first step of verify; passes under GITHUB_ACTIONS=true)
 	bash scripts/pre-push.sh --hooks-check
+check-gates-signal-selftest: ## scripts/check-gates-selftest.sh stops on SIGTERM and SIGINT and kills its foreground child (seconds; part of verify; issue #72)
+	bash scripts/check-gates-signal-selftest.sh
+
 pre-push-selftest: ## scripts/pre-push.sh: the path-rule table, the hook on stdin and --run with fake runners (part of verify)
 	bash scripts/pre-push-selftest.sh
 TIP = HEAD
