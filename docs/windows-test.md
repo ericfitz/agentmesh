@@ -141,7 +141,10 @@ Environment: `AGENTMESH_WINDOWS_TEST_TOOLS_TIMEOUT` (600 s),
 (120 s), `AGENTMESH_WINDOWS_TEST_POLL_SECONDS` (5), `AGENTMESH_VMRUN`,
 `AGENTMESH_SECURITY`, `AGENTMESH_WINDOWS_TEST_VMX`, `AGENTMESH_DEV_STATE`,
 `AGENTMESH_DEV_MUTEX_TRIES` (50 polls, 0.1 s apart, for the lock's mutex directory;
-1 to 4 digits).
+1 to 4 digits), `AGENTMESH_STOP_GRACE` (whole seconds, default and maximum 10: after a TERM or
+an interrupt, how long the cleanup waits for the running `vmrun` call before it kills it; a
+non-number is exit 2; the cleanup then needs at most 10 s plus the 120 s hard stop, under the
+150 s `pre-push.sh` allows).
 
 ## Tests
 

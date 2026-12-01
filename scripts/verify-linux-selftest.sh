@@ -295,6 +295,17 @@ case_term_ignoring_child_is_killed() {
   fi
   finish_case
 }
+case_invalid_stop_grace_is_refused() {
+  setup_case invalid-stop-grace-is-refused
+  local v
+  for v in abc -1 1.5; do
+    run_script AGENTMESH_STOP_GRACE="$v"
+    expect_rc 2
+    expect_msg "AGENTMESH_STOP_GRACE"
+    expect_no_call '^network create'
+  done
+  finish_case
+}
 case_bad_mutex_tries() {
   setup_case bad-mutex-tries
   run_script AGENTMESH_DEV_MUTEX_TRIES=abc
@@ -323,7 +334,7 @@ case_dash_commit() {
   finish_case
 }
 
-for c in docker_down pg_never_ready test_fails container_cannot_run timeout live_lock stale_lock bad_lock happy second_run_reruns bad_commit reused_pid_lock other_user_lock mutex_timeout non_test_failure sigterm term_ignoring_child_is_killed dash_commit bad_mutex_tries zero_pid_lock; do
+for c in docker_down pg_never_ready test_fails container_cannot_run timeout live_lock stale_lock bad_lock happy second_run_reruns bad_commit reused_pid_lock other_user_lock mutex_timeout non_test_failure sigterm term_ignoring_child_is_killed invalid_stop_grace_is_refused dash_commit bad_mutex_tries zero_pid_lock; do
   "case_$c"
 done
 

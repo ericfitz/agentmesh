@@ -23,7 +23,8 @@
 #   leftovers              on EXIT, INT, TERM and HUP the trap stops the running
 #                          harness child, runs `cats-harness.sh down --dir
 #                          "$tmp/harness"` (which stops the campaign server) and
-#                          removes $tmp. SIGKILL of the hook leaves the
+#                          removes $tmp; a harness that ignores TERM is killed after
+#                          AGENTMESH_STOP_GRACE seconds (default 30). SIGKILL of the hook leaves the
 #                          temporary directory and, if a campaign was running,
 #                          its server: the next run uses a fresh --dir and its
 #                          `up` does not reap that server. Stop it with
@@ -36,6 +37,9 @@ if [ "${BASH_VERSINFO[0]}" -lt 4 ] || { [ "${BASH_VERSINFO[0]}" -eq 4 ] && [ "${
   echo "cats-precommit: bash 4.4 or newer is required (this is $BASH_VERSION); put a newer bash first on PATH, or commit with --no-verify to bypass" >&2
   exit 1
 fi
+
+# shellcheck source=/dev/null
+. "$(dirname "${BASH_SOURCE[0]}")/lib/devstate.sh"
 
 ROOT=$(git rev-parse --show-toplevel)
 cd "$ROOT"
@@ -70,8 +74,8 @@ cleanup() {
   local rc=$?
   trap - EXIT INT TERM HUP
   if [ -n "$HPID" ] && kill -0 "$HPID" 2>/dev/null; then
-    kill -TERM "$HPID" 2>/dev/null || true
-    wait "$HPID" 2>/dev/null || true
+    # Bounded (issue #74): TERM, then KILL after AGENTMESH_STOP_GRACE (default 30) seconds.
+    devstate_stop_child "$HPID"
   fi
   if [ -f "$tmp/tree/scripts/cats-harness.sh" ]; then
     bash "$tmp/tree/scripts/cats-harness.sh" down --dir "$tmp/harness" >/dev/null 2>&1 || true

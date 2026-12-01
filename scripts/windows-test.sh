@@ -18,7 +18,9 @@
 # AGENTMESH_WINDOWS_TEST_TOOLS_TIMEOUT (600 s), AGENTMESH_WINDOWS_TEST_RUN_TIMEOUT
 # (2700 s), AGENTMESH_WINDOWS_TEST_CALL_TIMEOUT (120 s, any other vmrun call),
 # AGENTMESH_WINDOWS_TEST_POLL_SECONDS (5, the readiness probe interval),
-# AGENTMESH_DEV_MUTEX_TRIES (50, mutex polls 0.1 s apart).
+# AGENTMESH_DEV_MUTEX_TRIES (50, mutex polls 0.1 s apart), AGENTMESH_STOP_GRACE (whole seconds, at
+# most 10, the default: after a TERM, how long the cleanup waits for a vmrun call before a KILL; it
+# can only lower the cap; a non-number is exit 2).
 #
 # State (Definition of Done D): a second run reverts to the snapshot, so it starts
 # clean. Two runs overlap only as far as the lock: the second is refused, naming the
@@ -47,6 +49,9 @@ TOOLS_TIMEOUT=${AGENTMESH_WINDOWS_TEST_TOOLS_TIMEOUT:-600}
 RUN_TIMEOUT=${AGENTMESH_WINDOWS_TEST_RUN_TIMEOUT:-2700}
 CALL_TIMEOUT=${AGENTMESH_WINDOWS_TEST_CALL_TIMEOUT:-120}
 POLL_SECONDS=${AGENTMESH_WINDOWS_TEST_POLL_SECONDS:-5}
+# Child grace of the cleanup. scripts/pre-push.sh waits 150 s for this script after a TERM, and the
+# cleanup is this grace plus vm_stop_hard (CALL_TIMEOUT, 120 s): 10 + 120 = 130 s, under 150 s.
+STOP_GRACE=${AGENTMESH_STOP_GRACE:-10}
 EXPECTED_STEPS="vet-arm64 vet-tags-arm64 go-test-arm64 vet-amd64 vet-tags-amd64 go-test-amd64 ps1-parse-5 ps1-parse-7 install-selftest-5 install-5 install-7"
 
 VMPW="" GUESTPW="" STARTED=0 LOCKED=0 CHILD="" LOGDIR="" LOCKFILE="" MUTEX="" START_EPOCH=$(date +%s)
@@ -65,6 +70,8 @@ die() { # die CODE MESSAGE...
 for v in TOOLS_TIMEOUT RUN_TIMEOUT CALL_TIMEOUT POLL_SECONDS; do
   case "${!v}" in '' | *[!0-9]*) die 2 "$v must be a whole number of seconds, got '${!v}'" ;; esac
 done
+case "$STOP_GRACE" in '' | *[!0-9]*) die 2 "AGENTMESH_STOP_GRACE must be a whole number of seconds, got '$STOP_GRACE'" ;; esac
+[ "$STOP_GRACE" -le 10 ] || STOP_GRACE=10
 [ $# -le 1 ] || die 2 "usage: windows-test.sh [COMMIT]"
 
 keychain_help() { # ACCOUNT WHAT
@@ -79,7 +86,7 @@ cleanup() {
   trap '' INT TERM
   trap - EXIT
   if [ -n "$CHILD" ]; then
-    devstate_stop_child "$CHILD"
+    devstate_stop_child "$CHILD" "$STOP_GRACE"
     CHILD=""
   fi
   if [ "$STARTED" = 1 ]; then

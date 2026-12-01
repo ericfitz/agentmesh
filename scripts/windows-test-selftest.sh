@@ -416,13 +416,13 @@ case_sigint() {
   finish_case
 }
 
-case_term_ignoring_child_is_killed() {
-  # A vmrun call that ignores TERM must not hold the runner past AGENTMESH_STOP_GRACE (issue #74).
-  setup_case term-ignoring-child-is-killed
+# term_ignoring_run GRACE MAX_SECONDS: AGENTMESH_STOP_GRACE=GRACE, TERM the runner while its job
+# ignores TERM, and require it to exit 143 within MAX_SECONDS with the child gone (issue #74).
+term_ignoring_run() {
+  local grace=$1 max=$2
   : >"$CALLS"
   rm -f "$CALLS.pid"
-  # shellcheck disable=SC2016  # perl code, not shell
-  env AGENTMESH_DEV_STATE="$STATE" AGENTMESH_STOP_GRACE=2 \
+  env AGENTMESH_DEV_STATE="$STATE" AGENTMESH_STOP_GRACE="$grace" \
     AGENTMESH_VMRUN="$DATA/vmrun" AGENTMESH_SECURITY="$DATA/security" \
     AGENTMESH_WINDOWS_TEST_VMX="$VMX" AGENTMESH_WINDOWS_TEST_POLL_SECONDS=1 \
     WT_CASE_DIR="$DATA/$FIXTURE" WT_BASE_DIR="$DATA/happy" WT_CALLS="$CALLS" WT_VMX="$VMX" \
@@ -437,7 +437,7 @@ case_term_ignoring_child_is_killed() {
   n=0
   while kill -0 "$pid" 2>/dev/null; do
     n=$((n + 1))
-    if [ "$n" -gt 100 ]; then fail "the runner was still running 10 s after SIGTERM"; kill -KILL "$pid" 2>/dev/null || true; break; fi
+    if [ "$n" -gt $((max * 10)) ]; then fail "the runner was still running ${max} s after SIGTERM"; kill -KILL "$pid" 2>/dev/null || true; break; fi
     sleep 0.1
   done
   RC=0
@@ -450,6 +450,32 @@ case_term_ignoring_child_is_killed() {
     cp=$(cat "$CALLS.pid")
     if kill -0 "$cp" 2>/dev/null; then fail "the TERM-ignoring child $cp is still running"; kill -KILL "$cp" 2>/dev/null || true; fi
   fi
+}
+
+case_term_ignoring_child_is_killed() {
+  setup_case term-ignoring-child-is-killed
+  term_ignoring_run 2 10
+  finish_case
+}
+
+# Budget (issue #74): scripts/pre-push.sh waits STOP_GRACE (150 s) for this runner after a TERM, and
+# the cleanup is the child grace plus vm_stop_hard (CALL_TIMEOUT, 120 s). The child grace is capped
+# at 10 s, so 10 + 120 = 130 s stays under 150 s; AGENTMESH_STOP_GRACE can only lower it.
+case_stop_grace_is_capped() {
+  setup_case stop-grace-is-capped term-ignoring-child-is-killed
+  term_ignoring_run 1000 20
+  finish_case
+}
+
+case_invalid_stop_grace_is_refused() {
+  setup_case invalid-stop-grace-is-refused happy
+  local v
+  for v in abc -1 1.5; do
+    run_script AGENTMESH_STOP_GRACE="$v"
+    expect_rc 2
+    expect_msg "AGENTMESH_STOP_GRACE"
+    expect_not_called start
+  done
   finish_case
 }
 
@@ -514,7 +540,7 @@ case_revert_fails() {
 }
 
 for c in happy test_fails stale_pass_cleared tools_timeout already_running already_running_other_spelling stale_lock live_lock bad_lock reused_pid_lock other_user_lock mutex_timeout dash_commit bad_mutex_tries zero_pid_lock stale_stop_fails final_stop_fails \
-  no_keychain source_vm copy_back_fails sigint term_ignoring_child_is_killed run_timeout stale_baseline bad_vm_password \
+  no_keychain source_vm copy_back_fails sigint term_ignoring_child_is_killed stop_grace_is_capped invalid_stop_grace_is_refused run_timeout stale_baseline bad_vm_password \
   bad_guest_password revert_retry revert_fails; do
   "case_$c"
 done

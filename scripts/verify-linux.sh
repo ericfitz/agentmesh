@@ -15,7 +15,9 @@
 #
 # Seams: AGENTMESH_DOCKER (default docker), AGENTMESH_DEV_STATE (state dir),
 # AGENTMESH_VERIFY_LINUX_PG_TRIES (60 readiness polls), AGENTMESH_VERIFY_LINUX_POLL_SECONDS (1),
-# AGENTMESH_VERIFY_LINUX_RUN_TIMEOUT (3000 s for the test container), AGENTMESH_DEV_MUTEX_TRIES (50).
+# AGENTMESH_VERIFY_LINUX_RUN_TIMEOUT (3000 s for the test container), AGENTMESH_DEV_MUTEX_TRIES (50),
+# AGENTMESH_STOP_GRACE (30, whole seconds: after a TERM, how long the cleanup waits for the test
+# container's client before a KILL; 0 kills at once; a non-number is exit 2).
 #
 # State (Definition of Done D): a second run clears the commit's logs and recorded
 # pass first and reruns (the record is for the hook, not for this script). Runs
@@ -36,6 +38,7 @@ DOCKER=${AGENTMESH_DOCKER:-docker}
 PG_TRIES=${AGENTMESH_VERIFY_LINUX_PG_TRIES:-60}
 POLL=${AGENTMESH_VERIFY_LINUX_POLL_SECONDS:-1}
 RUN_TIMEOUT=${AGENTMESH_VERIFY_LINUX_RUN_TIMEOUT:-3000}
+STOP_GRACE=${AGENTMESH_STOP_GRACE:-30}
 # Same Chainguard Postgres as scripts/ci-sim.sh.
 PG_IMAGE=cgr.dev/chainguard/postgres:latest@sha256:0926ac7262a2c1963179eb939cd5d610e1be3ecca90b4b5cad8db8df16fab87e
 # golang:1.27.3-bookworm, the multi-arch index digest (docker buildx imagetools inspect, 2026-11-19).
@@ -57,6 +60,7 @@ die() { # die CODE MESSAGE...
 for v in PG_TRIES POLL RUN_TIMEOUT; do
   case "${!v}" in '' | *[!0-9]*) die 2 "$v must be a whole number, got '${!v}'" ;; esac
 done
+case "$STOP_GRACE" in '' | *[!0-9]*) die 2 "AGENTMESH_STOP_GRACE must be a whole number of seconds, got '$STOP_GRACE'" ;; esac
 [ $# -le 1 ] || die 2 "usage: verify-linux.sh [COMMIT]"
 
 # shellcheck disable=SC2329  # runs from the EXIT trap
@@ -70,7 +74,7 @@ cleanup() {
     "$DOCKER" rm -f "$TESTC" "$PG" >/dev/null 2>&1 || true
   fi
   if [ -n "$CHILD" ]; then
-    devstate_stop_child "$CHILD"
+    devstate_stop_child "$CHILD" "$STOP_GRACE"
     CHILD=""
   fi
   if [ "$NET_MADE" = 1 ]; then

@@ -62,7 +62,7 @@
 # Seams: AGENTMESH_PREPUSH_RUNNERS (a directory holding an executable <check> per check, replacing
 # the runners; the bound still applies), AGENTMESH_PREPUSH_GATES_TIMEOUT (whole seconds),
 # AGENTMESH_PREPUSH_STOP_GRACE (whole seconds, default 150: after a TERM to a runner at exit or on a
-# signal, the wait before a KILL; windows-test.sh's cleanup stops the VM hard for up to 120 s), AGENTMESH_DEV_STATE (state directory), AGENTMESH_PREPUSH_CLEARING_HOLD (test only: a path; the run
+# signal, the wait before a KILL; windows-test.sh's cleanup is its child grace, at most 10 s, plus a hard VM stop of up to 120 s: 130 s), AGENTMESH_DEV_STATE (state directory), AGENTMESH_PREPUSH_CLEARING_HOLD (test only: a path; the run
 # touches <path>.held inside the stale-lock guard and waits, at most 30 s, for <path>.go).
 #
 # State (Definition of Done D): a second --run of a passed tip prints "already passed" for every
@@ -306,7 +306,7 @@ run_child() {
 }
 # stop_child: TERM the runner, wait at most STOP_GRACE seconds for it, then KILL it (a runner that
 # ignores TERM must not hang the push; issue #72). The bound is a watcher process because `wait` has no timeout.
-STOP_GRACE=150 # above windows-test.sh's vm_stop_hard bound (CALL_TIMEOUT, 120 s), so its cleanup finishes
+STOP_GRACE=150 # above windows-test.sh's cleanup: child grace (at most 10 s) + vm_stop_hard (CALL_TIMEOUT, 120 s) = 130 s
 stop_child() {
   [ -n "$CHILD_PID" ] || return 0
   local pid=$CHILD_PID watcher

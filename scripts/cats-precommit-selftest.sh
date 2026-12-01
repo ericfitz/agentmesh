@@ -26,7 +26,7 @@ WT=$TMP/wt
 HOOKTMP=$TMP/hooktmp # the hook's TMPDIR: leftovers show up here
 mkdir "$TMP/cap" "$HOOKTMP"
 FAKE_LOG=$TMP/fake.log
-UNDER_TEST=(scripts/cats-precommit.sh scripts/cats-harness.sh .githooks/pre-commit
+UNDER_TEST=(scripts/cats-precommit.sh scripts/cats-harness.sh scripts/lib/devstate.sh .githooks/pre-commit
   scripts/testdata/cats-fake tools/catscheck)
 
 cleanup() {
@@ -412,6 +412,45 @@ case_sigterm_cleans_up() {
   return 0
 }
 
+case_term_ignoring_harness_is_killed() {
+  # A harness that ignores TERM must not hold the hook's cleanup past AGENTMESH_STOP_GRACE (issue #74).
+  stage_with edit_subject
+  cat >"$WT/scripts/cats-harness.sh" <<'STUB'
+#!/usr/bin/env bash
+# the hook asks the harness other questions first (admin-paths and the like): only `run` hangs
+[ "${1:-}" = run ] || exit 0
+echo "$$" >"$STUB_PID_FILE"
+# shellcheck disable=SC2016  # perl code, not shell
+exec perl -e '$SIG{TERM} = "IGNORE"; sleep 60'
+STUB
+  wt add -f scripts/cats-harness.sh
+  rm -f "$TMP/stub.pid"
+  local pid i
+  (cd "$WT" && CATS_BIN=$WT/scripts/testdata/cats-fake/cats CATS_FAKE_LOG=$FAKE_LOG TMPDIR=$HOOKTMP \
+    STUB_PID_FILE="$TMP/stub.pid" AGENTMESH_STOP_GRACE=2 \
+    exec perl -e 'alarm 300; exec @ARGV' bash scripts/cats-precommit.sh) >"$TMP/cap/termign.out" 2>&1 &
+  pid=$!
+  for ((i = 0; i < 150; i++)); do
+    [ -s "$TMP/stub.pid" ] && break
+    sleep 0.2
+  done
+  [ -s "$TMP/stub.pid" ] || fail "the stub harness never started"
+  kill -TERM "$pid" 2>/dev/null || true
+  for ((i = 0; i < 100; i++)); do
+    kill -0 "$pid" 2>/dev/null || break
+    sleep 0.1
+  done
+  if kill -0 "$pid" 2>/dev/null; then fail "the hook was still running 10 s after SIGTERM"; kill -KILL "$pid" 2>/dev/null || true; fi
+  RC=0
+  wait "$pid" || RC=$?
+  [ "$RC" -eq 143 ] || fail "exit $RC after SIGTERM, want 143"
+  if [ -s "$TMP/stub.pid" ] && kill -0 "$(cat "$TMP/stub.pid")" 2>/dev/null; then
+    fail "the TERM-ignoring harness is still running"
+    kill -KILL "$(cat "$TMP/stub.pid")" 2>/dev/null || true
+  fi
+  return 0
+}
+
 HOOK_CATS_BIN=
 run_case no-spec-change case_no_spec_change
 run_case doc-only-skips case_doc_only_skips
@@ -429,6 +468,7 @@ run_case missing-curl case_missing_curl_or_bash_guard
 run_case prunes-kept-reports case_prunes_kept_reports
 run_case real-git-commit case_real_git_commit
 run_case sigterm-cleans-up case_sigterm_cleans_up
+run_case term-ignoring-harness-is-killed case_term_ignoring_harness_is_killed
 run_case shellcheck case_shellcheck
 
 if [ "${#FAILED[@]}" -gt 0 ]; then
