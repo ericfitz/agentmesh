@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -134,6 +135,9 @@ func TestClientNilLoggerIsSafe(t *testing.T) {
 // openWarnEnv returns an env whose SQLite file exists with mode 0644.
 func openWarnEnv(t *testing.T) *testEnv {
 	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows has no Unix mode bits, so sqlite never warns about the database file's permissions")
+	}
 	e := newTestEnv(t)
 	if _, code := tuiUpAndQuit(t, e, "-identity", "eric", "-log-file", filepath.Join(t.TempDir(), "first.log")); code != 0 {
 		t.Fatalf("first run exit %d", code)
