@@ -67,7 +67,7 @@ release-lint: ## actionlint over the workflows and shellcheck over release/, scr
 	shellcheck -s sh install.sh
 release-install-check: ## The installer matrix in Docker (RELEASE_INSTALL_ARGS=--quick for one image; not part of verify; a dispatch-only ci.yml job)
 	bash release/test-install.sh $(RELEASE_INSTALL_ARGS)
-verify:      ## Done gate (CLAUDE.md): the hooks path, build, the m4, m5, m6, m7, m8 and m10 dependency rules, vet, gofmt, lint, spec lint, tidy go.mod, generated-code freshness, unit tests, conformance suites on both engines, gate checks, the enterprise number, cross-platform vet (vet-cross), the three local CI harness selftests
+verify:      ## Done gate (CLAUDE.md): the hooks path, build, the m4, m5, m6, m7, m8 and m10 dependency rules, vet, gofmt, lint, spec lint, tidy go.mod, generated-code freshness, unit tests, conformance suites on both engines, gate checks, the enterprise number, cross-platform vet (vet-cross), the four harness selftests (pre-push, gates signal, verify-linux, windows-test)
 	$(MAKE) hooks-check
 	$(MAKE) build
 	$(MAKE) build-all
@@ -116,7 +116,7 @@ verify-linux-selftest: ## scripts/verify-linux.sh against a fake docker (part of
 	bash scripts/verify-linux-selftest.sh
 hooks-check: ## Refuse a clone whose core.hooksPath is not .githooks (first step of verify; passes under GITHUB_ACTIONS=true)
 	bash scripts/pre-push.sh --hooks-check
-check-gates-signal-selftest: ## scripts/check-gates-selftest.sh stops on SIGTERM and SIGINT and kills its foreground child (seconds; part of verify; issue #72)
+check-gates-signal-selftest: ## scripts/check-gates-selftest.sh stops on SIGTERM, SIGINT, SIGHUP and SIGALRM and kills its foreground child (seconds; part of verify; issue #72)
 	bash scripts/check-gates-signal-selftest.sh
 
 pre-push-selftest: ## scripts/pre-push.sh: the path-rule table, the hook on stdin and --run with fake runners (part of verify)

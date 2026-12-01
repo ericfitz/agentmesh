@@ -289,11 +289,11 @@ The spec 2 plan (`docs/superpowers/plans/2026-11-29-adr-0019-spec-2-signed-human
 - Plan ruling 19: an answer without a batch token moves nothing.
 - Plan ruling 20: the seen entries are `{"k":"api","seq":N,"ts":MS}` and `{"k":"slack","ch":ID,"slack_ts":"..."}`; `known` is cut from the front to 4096.
 - Plan ruling 21: a state file that cannot be written fails the receive with an `unavailable` naming the file, and delivers nothing. The plan's line 65 says not retryable; the build answers retryable (`internal/client/session.go:85`), and the documents follow the build.
-- Plan ruling 22: the client's drop log is `<data dir>/logs/provenance.log`, one line per process and message, never content.
+- Plan ruling 22: the client's drop log is `<data dir>/logs/provenance.log`, one line per process and message, never content. Since issue #71 (2026-11-30) it is bounded by `internal/logfile` (default 1 MiB, two files; see the ADR 0021 addendum).
 - Plan ruling 23: `/v1/admin/signing-keys/rotate` leaves the CATS skip list; `ROTATE_NEEDS_HUMAN_403` replaces the rule for the revoked own bearer.
 - Plan ruling 24: tests mint human bearers with the fixture's own issuer; `internal/e2e` gets a fake provider and exchanges a provider token.
 - Plan ruling 25: the TUI's root thumbprint reaches it as `tui.Options.RootThumbprint`; the status line shows its first 12 characters.
-- Plan ruling 26: the leaf cache is `leaves.pem` in the trust directory, unbounded.
+- Plan ruling 26: the leaf cache is `leaves.pem` in the trust directory. It was unbounded; since issue #71 (2026-11-30, Eric's decision) a leaf certificate is dropped once it has been expired for more than an hour (`internal/trust/leaves.go`, the grace the server uses for a revoked leaf).
 - Plan ruling 27: `scripts/m6-exit-checks.sh` wants 16 sequence steps; `TestReplicasHumanMessages` (2 leaves per engine) is counted by `scripts/m7-exit-checks.sh` as `human_sqlite` and `human_postgres`.
 - Plan ruling 28: `agentmesh signing-keys rotate` on a local profile signs nobody in and answers `unavailable`.
 - Plan ruling 29: the origin's email is the normalized claim for `api` and what Slack reported, unchanged, for `slack`.

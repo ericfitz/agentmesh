@@ -35,6 +35,23 @@ From his comment on issue #56: option A. New standard-library-only leaf `interna
 3. `internal/cli/init.go` (`addProfile`) moves although `internal/cli` is not one of the packages Eric listed: it reads `config.json`.
 4. `TestReadersGoThroughAtomicfile` holds the direct reads that stay, each with its reason. It has no mutation block in `scripts/check-gates-selftest.sh`: the block would select `gates-selftest` (about an hour) for a unit test this task showed failing on the nine files.
 
+## Addendum: bounded client log files (issue #71, 2026-11-30)
+
+Decisions (Eric, 2026-11-30, human-made):
+
+- The client's three diagnostic logs (`hook.log`, `trust.log`, `provenance.log`) are bounded by a rotator of our own, `internal/logfile` (standard library and `internal/filelock` only), not by a new module.
+- Size and file count are configurable (`AGENTMESH_LOG_MAX_BYTES`, `AGENTMESH_LOG_FILES`), default 1 MiB by 2 files.
+- The trust store's `leaves.pem` cache is pruned (it was unbounded; ADR 0019 plan ruling 26).
+
+Plan rulings (implementation choices, NOT Eric's decisions; Eric may overrule):
+
+- At most 10 files, a larger setting is lowered to 10, so a rotation stays inside a hook's 500 ms budget.
+- On Windows a rename of a file another process holds open fails; a rotation retries for at most 100 ms in all, then is skipped and the writer keeps appending (the file can pass its cap).
+- A rotation moves the active file aside (`<name>.rotating`) before it shifts the older files, so a refused rename loses no history; a rotation that cannot finish leaves `<name>.rotating` and the next one completes it.
+- A cached leaf certificate is dropped once expired for more than an hour, the grace the server uses.
+- An unset, malformed or non-positive `AGENTMESH_LOG_MAX_BYTES` or `AGENTMESH_LOG_FILES` silently uses the default: a hook must exit 0 and has no place to report (`docs/install.md` says so).
+- `mcp-<pid>.log` is not rotated (one file per process, deleted on a clean exit); a crashed server leaves it behind.
+
 ## Consequences
 
 - `internal/atomicfile.Write(path, data, perm)` is the one place that renames over a file. It imports the standard library only (`TestImportsStandardLibraryOnly`), and its error is the failing call's own, so each caller adds its prefix.
