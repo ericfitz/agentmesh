@@ -63,21 +63,21 @@
 - [ ] **Step 5:** `atomicfile_windows_test.go`: raise the reader's hold time only if it is within 40% of the retry budget in ADR 0021 (150 ms); otherwise leave and record the measured windows-test timing in the issue comment (no code change). Run `make windows-test-selftest`.
 - [ ] **Step 6:** Commit `fix: verify trust once at start, report stdout write failures (#72)`. After the push, comment on #72 that #49 item 3 (PowerShell rewrite) stays deferred and #60 items 8, 9 and #54 items 7, 9 were ruled earlier, then close #72.
 
-### Task 3: ADR 0022 and the dependency allowlist
+### Task 3: ADR 0022
 
 **Files:**
-- Create: `docs/adr/0022-diagnostic-logging.md`
-- Modify: `go.mod`, `go.sum`, `scripts/m10-exit-checks.sh` (13 to 14 modules, add lumberjack), `CLAUDE.md` (m10 bullet: "exactly the 14 allowlisted modules"), `scripts/check-gates-selftest.sh` (the block that mutates the m10 list, if it counts 13)
+- Create: `docs/adr/0022-diagnostic-logging.md`; modify `docs/adr/README.md` (index row)
+
+(Controller ruling: the dependency allowlist change moved to Task 4.)
 
 - [ ] **Step 1:** Write the ADR with labeled decisions (all "Eric 2026-12-01"): client has no audit log, only a diagnostic log; one file per `mcp` and per `tui` process; slog JSON; lumberjack rotation (5 MB, 2 backups, 7 days retention, no compression, constants not settings); discovery (`-log-file`, `AGENTMESH_LOG_FILE`, state file `log_file`, `agentmesh logs`); hooks log only on failure to `hook-<pid>.log`; trust and provenance events are records in that log (retiring `trust.log`, `provenance.log`, `hook.log`, `internal/logfile`, `AGENTMESH_LOG_MAX_BYTES`, `AGENTMESH_LOG_FILES`); server: JSON slog to stdout, optional `-log-file`; platform handles persistence; OTel and a TUI log view and an MCP tool are follow-up issues. State that ADR 0019 and 0021 log passages and the #71 addendum are superseded.
-- [ ] **Step 2:** `go get gopkg.in/natefinch/lumberjack.v2@latest` and `go mod tidy`; update the m10 script and CLAUDE.md count.
-- [ ] **Step 3:** Run `bash scripts/m10-exit-checks.sh --deps-only`; expect PASS with 14 modules (lumberjack is unused until Task 4, so run `go mod tidy` again after Task 4 if it prunes it).
-- [ ] **Step 4:** Commit `docs: ADR 0022 diagnostic logging; allow lumberjack`.
+- [ ] **Step 2:** Commit `docs: ADR 0022 diagnostic logging`.
 
 ### Task 4: `internal/diaglog` package
 
 **Files:**
 - Create: `internal/diaglog/diaglog.go`, `internal/diaglog/sweep.go`
+- Modify: `go.mod`, `go.sum` (`go get gopkg.in/natefinch/lumberjack.v2@latest`, `go mod tidy`), `scripts/m10-exit-checks.sh` (13 to 14 allowlisted modules, add lumberjack), `CLAUDE.md` (m10 bullet: "exactly the 14 allowlisted modules"), `scripts/check-gates-selftest.sh` (the block that mutates the m10 list, if it counts 13)
 - Test: `internal/diaglog/diaglog_test.go`, `internal/diaglog/sweep_test.go`
 
 **Interfaces:**
@@ -92,7 +92,8 @@
 - [ ] **Step 2:** Run `go test ./internal/diaglog/...`; expect FAIL (package missing).
 - [ ] **Step 3:** Implement. Tests use a package-level `maxSizeMiB` variable defaulting to the constant so rotation is testable.
 - [ ] **Step 4:** Run `go test -race ./internal/diaglog/...`; expect PASS. `GOOS=windows go vet ./internal/diaglog/`.
-- [ ] **Step 5:** Commit `feat(diaglog): per-process rotating slog JSON diagnostic log`.
+- [ ] **Step 5:** `bash scripts/m10-exit-checks.sh --deps-only` and `make tidy-check`; expect PASS with 14 modules (lumberjack is imported by `internal/diaglog`, which `agentmesh-mcponly` reaches only from Task 5 on: if the m10 transitive rule or tidy prunes it before then, move the allowlist edit to Task 5 and say so in the report).
+- [ ] **Step 6:** Commit `feat(diaglog): per-process rotating slog JSON diagnostic log`.
 
 ### Task 5: `agentmesh mcp` (and mcponly `serve`) use diaglog; state file records the path
 
