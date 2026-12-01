@@ -16,11 +16,15 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 [ $# -le 1 ] || { echo "usage: check-gates-selftest.sh [COMMIT]" >&2; exit 2; }
 COMMIT=${1:-HEAD}
 git -C "$ROOT" rev-parse --verify "$COMMIT^{commit}" >/dev/null 2>&1 || { echo "check-gates-selftest: '$COMMIT' is not a commit" >&2; exit 2; }
-# A SIGTERM or SIGINT must reach the foreground children too (issue #72): bash defers a trap while a
-# foreground command runs, so a signalled run would otherwise orphan a go test child and exit only after
-# it. The outer process runs the real script as CHECK_GATES_SELFTEST_INNER=1 in the background and, on a
-# signal, tells the inner process to exit (its EXIT trap cleans up), terminates the inner process's
-# descendants and waits for the inner cleanup. scripts/check-gates-signal-selftest.sh proves it.
+# A SIGTERM, SIGINT, SIGHUP or SIGALRM must reach the foreground children too (issue #72): bash defers a
+# trap while a foreground command runs, so a signalled run would otherwise orphan a go test child and exit
+# only after it. SIGALRM is the 5400 s bound of scripts/pre-push.sh (perl alarm), which signals this outer
+# process only. The outer process runs the real script as CHECK_GATES_SELFTEST_INNER=1 in the background
+# and, on a signal, tells the inner process to exit (its EXIT trap cleans up), terminates the inner
+# process's descendants (listed again while it waits, because the inner script may start a child between
+# the first listing and the TERM) and waits up to 30 s for the inner cleanup before killing what is left.
+# The inner script's own INT trap never fires (a background job of a non-interactive bash starts with
+# SIGINT ignored); the outer process always sends TERM. scripts/check-gates-signal-selftest.sh proves it.
 descendants() { # descendants PID: every descendant PID, deepest first
 	local c
 	for c in $(pgrep -P "$1" 2>/dev/null || true); do
@@ -33,16 +37,25 @@ if [ -z "${CHECK_GATES_SELFTEST_INNER:-}" ]; then
 	inner=$!
 	# shellcheck disable=SC2329 # invoked through the traps below
 	stop_inner() { # stop_inner EXIT_CODE
-		local pids p
-		pids=$(descendants "$inner")
-		trap '' TERM INT
+		local p n=0
+		trap '' TERM INT ALRM HUP
 		kill -TERM "$inner" 2>/dev/null || true
-		for p in $pids; do kill -TERM "$p" 2>/dev/null || true; done
+		while kill -0 "$inner" 2>/dev/null; do
+			for p in $(descendants "$inner"); do kill -TERM "$p" 2>/dev/null || true; done
+			n=$((n + 1))
+			if [ "$n" -gt 300 ]; then # 30 s: a child that ignores TERM
+				for p in $(descendants "$inner") "$inner"; do kill -KILL "$p" 2>/dev/null || true; done
+				break
+			fi
+			sleep 0.1
+		done
 		wait "$inner" 2>/dev/null || true
 		exit "$1"
 	}
 	trap 'stop_inner 143' TERM
 	trap 'stop_inner 130' INT
+	trap 'stop_inner 129' HUP
+	trap 'stop_inner 142' ALRM
 	rc=0
 	wait "$inner" || rc=$?
 	exit "$rc"
@@ -62,7 +75,9 @@ cleanup() {
 }
 trap cleanup EXIT
 trap 'exit 143' TERM
-trap 'exit 130' INT
+trap 'exit 130' INT # never fires in the background inner run (SIGINT is ignored at entry); kept for a direct run
+trap 'exit 129' HUP
+trap 'exit 142' ALRM
 
 git -C "$ROOT" worktree add --detach "$wt" "$COMMIT" >/dev/null
 
