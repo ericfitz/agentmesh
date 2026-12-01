@@ -61,8 +61,8 @@
 # Other modes: as stated above.
 # Seams: AGENTMESH_PREPUSH_RUNNERS (a directory holding an executable <check> per check, replacing
 # the runners; the bound still applies), AGENTMESH_PREPUSH_GATES_TIMEOUT (whole seconds),
-# AGENTMESH_PREPUSH_STOP_GRACE (whole seconds, default 10: after a TERM to a runner at exit or on a
-# signal, the wait before a KILL), AGENTMESH_DEV_STATE (state directory), AGENTMESH_PREPUSH_CLEARING_HOLD (test only: a path; the run
+# AGENTMESH_PREPUSH_STOP_GRACE (whole seconds, default 150: after a TERM to a runner at exit or on a
+# signal, the wait before a KILL; windows-test.sh's cleanup stops the VM hard for up to 120 s), AGENTMESH_DEV_STATE (state directory), AGENTMESH_PREPUSH_CLEARING_HOLD (test only: a path; the run
 # touches <path>.held inside the stale-lock guard and waits, at most 30 s, for <path>.go).
 #
 # State (Definition of Done D): a second --run of a passed tip prints "already passed" for every
@@ -76,8 +76,11 @@
 # the lock directory with a dead PID, which the next run clears under a second mkdir guard
 # (<lock>.clearing) that rereads the PID, so two runs that both found the dead PID cannot remove
 # each other's fresh lock; a clearer killed with SIGKILL leaves .clearing, which the message names (SIGINT and SIGTERM remove it); a
-# gates-selftest killed by its bound leaves what its own header names, and the message names the
-# two commands.
+# gates-selftest killed by its bound is stopped by its own supervisor (its worktree and container are
+# removed; only a KILL leaves what its header names, and the message names the two commands); a runner
+# that outlives the stop grace (150 s after the TERM) is killed with SIGKILL mid-cleanup and leaves what
+# that runner's cleanup would have removed: for windows-test a running VM it started, its devstate lock
+# (the next run's stale-lock path clears it and stops the VM) and its work directory.
 # The hook records no pass and runs no check; it only creates the state directory (devstate_passed)
 # and a temp directory it removes on exit.
 set -euo pipefail
@@ -303,7 +306,7 @@ run_child() {
 }
 # stop_child: TERM the runner, wait at most STOP_GRACE seconds for it, then KILL it (a runner that
 # ignores TERM must not hang the push; issue #72). The bound is a watcher process because `wait` has no timeout.
-STOP_GRACE=10
+STOP_GRACE=150 # above windows-test.sh's vm_stop_hard bound (CALL_TIMEOUT, 120 s), so its cleanup finishes
 stop_child() {
   [ -n "$CHILD_PID" ] || return 0
   local pid=$CHILD_PID watcher
@@ -350,7 +353,7 @@ main_run() { # main_run [TIP [BASE]]
   local tip base c line reason n=0 m=0 failed=""
   GATES_TIMEOUT=${AGENTMESH_PREPUSH_GATES_TIMEOUT-5400}
   [[ $GATES_TIMEOUT =~ ^[1-9][0-9]*$ ]] || die 2 "AGENTMESH_PREPUSH_GATES_TIMEOUT must be a whole number of seconds above 0, got '$GATES_TIMEOUT'"
-  STOP_GRACE=${AGENTMESH_PREPUSH_STOP_GRACE-10}
+  STOP_GRACE=${AGENTMESH_PREPUSH_STOP_GRACE-150}
   [[ $STOP_GRACE =~ ^[1-9][0-9]*$ ]] || die 2 "AGENTMESH_PREPUSH_STOP_GRACE must be a whole number of seconds above 0, got '$STOP_GRACE'"
   tip=$(git rev-parse --verify "${1:-HEAD}^{commit}" 2>/dev/null) || die 2 "TIP '${1:-HEAD}' is not a commit"
   if [ $# -ge 2 ]; then

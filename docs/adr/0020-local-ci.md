@@ -58,8 +58,14 @@ The test VM is a fresh Windows 11 arm64 install named `Windows 11 Test VM`, not 
 ## Decisions (Eric, 2026-11-30, human-made)
 
 - Issue #72, path set: `internal/trust/**`, `internal/profile/**`, `internal/repoconfig/**`, `internal/auth/keys/**`, `internal/pki/rootca/**` and `internal/logfile/**` join the windows-test path set (they depend on the Windows retry in `internal/atomicfile`; `logfile` rotation renames files, which can fail on Windows). `scripts/lib/devstate.sh` selects both windows-test and verify-linux.
-- Issue #72, bounds: `stop_child` in `scripts/pre-push.sh` sends TERM, waits `AGENTMESH_PREPUSH_STOP_GRACE` seconds (default 10), then KILL, so a runner that ignores TERM cannot hang a push. `scripts/check-gates-selftest.sh` traps TERM and INT and also terminates its foreground child (`make check-gates-signal-selftest`, part of `verify`).
+- Issue #72, bounds: `stop_child` in `scripts/pre-push.sh` sends TERM, waits `AGENTMESH_PREPUSH_STOP_GRACE` seconds, then KILL, so a runner that ignores TERM cannot hang a push (the bound is Eric's decision; the value is a plan ruling below). `scripts/check-gates-selftest.sh` traps TERM, INT, HUP and ALRM (the 5400 s bound is a perl alarm that signals only the outer process) and also terminates its foreground child (`make check-gates-signal-selftest`, part of `verify`).
 - Issue #72's other items (#60 item 1 windows test timing, #54 and the rest) are accepted or leftover and unchanged.
+
+## Plan rulings of the 2026-11-30 whole-branch review fixes (NOT Eric's decisions; Eric may overrule)
+
+- The `stop_child` default grace is 150 s, not 10 s: `scripts/windows-test.sh` on TERM runs `vm_stop_hard`, bounded by its 120 s call timeout, and a KILL before that ends the cleanup midway (the VM stays on, the devstate lock and work directory stay; the next run's stale-lock path recovers them). `AGENTMESH_PREPUSH_STOP_GRACE` still overrides it.
+- The gates selftest supervisor waits at most 30 s for its inner run after TERM, then kills the descendants and the inner process.
+- `make check-gates-signal-selftest` puts a fake `docker` first on `PATH` and asserts the cleanup call, so `make verify` never touches the real daemon.
 
 ## Plan rulings of the 2026-11-21 follow-ups (ratified by Eric 2026-11-21)
 
