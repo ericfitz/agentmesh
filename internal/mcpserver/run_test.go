@@ -37,8 +37,11 @@ func (errTable) StartTime(int) (int64, error) { return 0, errors.New("process ta
 func TestMain(m *testing.M) {
 	if os.Getenv("AGENTMESH_MCP_HELPER") == "1" {
 		o := mcpserver.Options{Client: client.Options{Environ: os.Environ(), Local: localmode.Open}, Edition: mcpserver.EditionFull}
-		if os.Getenv("AGENTMESH_MCP_HELPER_TABLE") == "error" {
+		switch os.Getenv("AGENTMESH_MCP_HELPER_TABLE") {
+		case "error":
 			o.Table = errTable{}
+		case "sweep":
+			o.Table = sweepTable{}
 		}
 		o.LogFile = os.Getenv("AGENTMESH_MCP_HELPER_LOGFILE")
 		if err := mcpserver.Run(context.Background(), o); err != nil {
@@ -289,6 +292,19 @@ func TestUnwritableLogFileStartsAnyway(t *testing.T) {
 	}
 }
 
+// sweepTable answers procs.ErrGone for pid 2147483000 and a non-ErrGone error
+// for every other pid.
+type sweepTable struct{}
+
+func (sweepTable) Parent(int) (int, error)  { return 0, errors.New("unsupported") }
+func (sweepTable) Comm(int) (string, error) { return "", errors.New("unsupported") }
+func (sweepTable) StartTime(pid int) (int64, error) {
+	if pid == 2147483000 {
+		return 0, procs.ErrGone
+	}
+	return 0, errors.New("process table unsupported")
+}
+
 func TestSweepRunsAtStart(t *testing.T) {
 	e := newTestEnv(t)
 	dir := filepath.Join(e.DataDir, "logs")
@@ -296,22 +312,39 @@ func TestSweepRunsAtStart(t *testing.T) {
 		t.Fatal(err)
 	}
 	dead := filepath.Join(dir, "mcp-2147483000.log")
+	unknown := filepath.Join(dir, "mcp-2147483001.log") // the table cannot tell: kept
 	other := filepath.Join(dir, "hook.log")
-	for _, p := range []string{dead, other} {
+	for _, p := range []string{dead, unknown, other} {
 		if err := os.WriteFile(p, []byte("x\n"), 0o600); err != nil {
 			t.Fatal(err)
 		}
 	}
-	r, _ := helperSession(t, e, "AGENTMESH_MCP_HELPER_TABLE=error")
+	r, _ := helperSession(t, e, "AGENTMESH_MCP_HELPER_TABLE=sweep")
 	r.must(t, "register", nil)
 	if _, err := os.Stat(dead); !os.IsNotExist(err) {
-		t.Errorf("dead pid's log not swept: %v", err)
+		t.Errorf("gone pid's log not swept: %v", err)
 	}
-	if _, err := os.Stat(other); err != nil {
-		t.Errorf("hook.log was touched: %v", err)
+	for _, p := range []string{unknown, other} {
+		if _, err := os.Stat(p); err != nil {
+			t.Errorf("%s was removed: %v", p, err)
+		}
 	}
-	if got := logFiles(t, e); len(got) != 1 {
-		t.Errorf("own log must survive the sweep: %v", got)
+	if got := logFiles(t, e); len(got) != 2 { // own + the unknown pid's
+		t.Errorf("log files: %v", got)
+	}
+}
+
+func TestStateFileRecordsAbsoluteLogFile(t *testing.T) {
+	e := newTestEnv(t)
+	rel := filepath.Join("relative-logs", "my.log")
+	r, _ := helperSession(t, e, "AGENTMESH_MCP_HELPER_LOGFILE="+rel)
+	sid := str(r.must(t, "register", nil), "session")
+	f, err := sessionstate.Read(e.DataDir, sid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !filepath.IsAbs(f.LogFile) || filepath.Base(f.LogFile) != "my.log" {
+		t.Fatalf("state log_file %q is not the absolute path", f.LogFile)
 	}
 }
 

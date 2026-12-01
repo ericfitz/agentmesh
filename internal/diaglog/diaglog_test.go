@@ -259,3 +259,24 @@ func TestOpenTightensModes(t *testing.T) {
 		t.Fatalf("user file mode %v", fi.Mode().Perm())
 	}
 }
+
+func TestOpenAbsolutizesExplicitPath(t *testing.T) {
+	dir := t.TempDir()
+	t.Chdir(dir)
+	for name, o := range map[string]Options{
+		"flag": {Kind: "mcp", Pid: 1, Path: filepath.Join("rel", "a.log")},
+		"env":  {Kind: "mcp", Pid: 1, Environ: []string{"AGENTMESH_LOG_FILE=" + filepath.Join("rel", "b.log")}},
+	} {
+		_, path, closeFn, err := Open(o)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		closeFn()
+		if !filepath.IsAbs(path) {
+			t.Errorf("%s: returned path %q is not absolute", name, path)
+		}
+		if _, err := os.Stat(path); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}

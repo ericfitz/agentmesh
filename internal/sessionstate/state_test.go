@@ -426,3 +426,24 @@ func TestStateFileLogFileRoundTrip(t *testing.T) {
 		t.Fatalf("empty LogFile must be omitted: %s, %v", b, err)
 	}
 }
+
+func TestLogFileSurvivesParkAndDelivery(t *testing.T) {
+	dir := t.TempDir()
+	f := sample("s1")
+	f.LogFile = "/x/mcp-20.log"
+	if err := Write(dir, f); err != nil {
+		t.Fatal(err)
+	}
+	if err := SetParked(dir, "s1", true); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := Read(dir, "s1"); err != nil || got.LogFile != f.LogFile || !got.Parked {
+		t.Fatalf("after SetParked: %+v, %v", got, err)
+	}
+	if _, err := UpdateDelivery(dir, "s1", func(File, *Delivery) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := Read(dir, "s1"); err != nil || got.LogFile != f.LogFile {
+		t.Fatalf("after UpdateDelivery: %+v, %v", got, err)
+	}
+}

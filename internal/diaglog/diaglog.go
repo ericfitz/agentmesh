@@ -58,6 +58,13 @@ func Open(o Options) (*slog.Logger, string, func(), error) {
 		path = envValue(o.Environ, EnvLogFile)
 	}
 	defaultPath := path == ""
+	if !defaultPath {
+		abs, err := filepath.Abs(path)
+		if err != nil {
+			return nil, "", nil, fmt.Errorf("diaglog: resolve log file path %s: %w", path, err)
+		}
+		path = abs
+	}
 	if defaultPath {
 		if !kindRe.MatchString(o.Kind) {
 			return nil, "", nil, fmt.Errorf("diaglog: kind %q is not one of %s", o.Kind, kinds)
