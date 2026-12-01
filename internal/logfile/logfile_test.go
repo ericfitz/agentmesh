@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -205,12 +206,15 @@ func TestConcurrentProcessesAndGoroutines(t *testing.T) {
 		if name == "x.log.lock" {
 			continue
 		}
-		if name != "x.log" && name != "x.log.1" {
+		if name != "x.log" && name != "x.log.1" && !(runtime.GOOS == "windows" && name == "x.log.rotating") {
 			t.Fatalf("unexpected file %s", name)
 		}
 		// 16 writers; a lost lock race can overshoot by at most one line each.
+		// On Windows a rename of a file the other writers hold open fails and
+		// rotation is skipped (documented), so the size is not bounded there:
+		// only the whole-line check below applies.
 		limit := o.MaxBytes + 16*60 + 60
-		if s := size(t, filepath.Join(dir, name)); s > limit {
+		if s := size(t, filepath.Join(dir, name)); runtime.GOOS != "windows" && s > limit {
 			t.Fatalf("%s is %d bytes, limit %d", name, s, limit)
 		}
 		f, _ := os.Open(filepath.Join(dir, name))
@@ -290,5 +294,108 @@ func TestRenameBudgetIsBounded(t *testing.T) {
 	c2, _ := fakeRename(t, func(int) error { return other })
 	if err := (&budget{left: renameBudget}).rename("a", "b"); err != other || *c2 != 1 {
 		t.Fatalf("err %v, calls %d", err, *c2)
+	}
+}
+
+func write(t *testing.T, path, content string) {
+	t.Helper()
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func read(t *testing.T, path string) string {
+	t.Helper()
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return "<" + err.Error() + ">"
+	}
+	return string(b)
+}
+
+// failingRename makes the renames for which fail returns true answer a
+// non-retryable error, and restores os.Rename when the test ends.
+func failingRename(t *testing.T, fail func(oldpath, newpath string) bool) {
+	t.Helper()
+	old := rename
+	t.Cleanup(func() { rename = old })
+	rename = func(o, n string) error {
+		if fail(o, n) {
+			return errors.New("denied")
+		}
+		return os.Rename(o, n)
+	}
+}
+
+// A rotation whose first rename (the active file) fails changes nothing, and
+// one whose shift fails loses no history and finishes on the next rotation
+// (review finding 8: the old order deleted the oldest file first).
+func TestFailedRotationLosesNothing(t *testing.T) {
+	o := Options{MaxBytes: 10, Files: 3}
+	setup := func(t *testing.T) string {
+		p := filepath.Join(t.TempDir(), "x.log")
+		write(t, p, "active-active\n")
+		write(t, p+".1", "one\n")
+		write(t, p+".2", "two\n")
+		return p
+	}
+	t.Run("active rename refused", func(t *testing.T) {
+		p := setup(t)
+		failingRename(t, func(o, n string) bool { return o == p })
+		rotate(o, p)
+		if read(t, p) != "active-active\n" || read(t, p+".1") != "one\n" || read(t, p+".2") != "two\n" || exists(p+".rotating") {
+			t.Fatalf("history changed: %q %q %q", read(t, p), read(t, p+".1"), read(t, p+".2"))
+		}
+	})
+	t.Run("shift refused then finished", func(t *testing.T) {
+		p := setup(t)
+		failingRename(t, func(o, n string) bool { return o == p+".1" })
+		rotate(o, p)
+		if read(t, p+".1") != "one\n" || read(t, p+".2") != "two\n" || read(t, p+".rotating") != "active-active\n" {
+			t.Fatalf("history lost: %q %q %q", read(t, p+".1"), read(t, p+".2"), read(t, p+".rotating"))
+		}
+		rename = os.Rename
+		write(t, p, "newer-newer-newer\n") // a writer recreated the active file
+		rotate(o, p)
+		if read(t, p+".1") != "active-active\n" || read(t, p+".2") != "one\n" || exists(p+".rotating") {
+			t.Fatalf("not finished: %q %q rotating=%v", read(t, p+".1"), read(t, p+".2"), exists(p+".rotating"))
+		}
+		if read(t, p) != "newer-newer-newer\n" {
+			t.Fatalf("active file touched: %q", read(t, p))
+		}
+	})
+	t.Run("last rename refused", func(t *testing.T) {
+		p := setup(t)
+		failingRename(t, func(o, n string) bool { return n == p+".1" })
+		rotate(o, p)
+		// The shift already replaced .2 (.1 moved there), which is the rotation's
+		// ordinary loss of the oldest file; the active file is kept as .rotating.
+		if exists(p + ".1") {
+			t.Fatalf(".1 should have moved to .2: %q", read(t, p+".1"))
+		}
+		if read(t, p+".rotating") != "active-active\n" || read(t, p+".2") != "one\n" {
+			t.Fatalf("rotating %q, .2 %q", read(t, p+".rotating"), read(t, p+".2"))
+		}
+	})
+}
+
+// With Files=1 the removal of the active file is retried like the renames.
+func TestSingleFileRemoveIsRetried(t *testing.T) {
+	_, slept := fakeRename(t, func(int) error { return nil })
+	oldRemove := remove
+	t.Cleanup(func() { remove = oldRemove })
+	calls := 0
+	remove = func(string) error {
+		calls++
+		if calls < 3 {
+			return errBusy
+		}
+		return nil
+	}
+	p := filepath.Join(t.TempDir(), "x.log")
+	write(t, p, "0123456789\n")
+	rotate(Options{MaxBytes: 5, Files: 1}, p)
+	if calls != 3 || *slept != 30*time.Millisecond {
+		t.Fatalf("remove calls %d, slept %v", calls, *slept)
 	}
 }

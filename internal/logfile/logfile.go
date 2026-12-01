@@ -1,7 +1,7 @@
 // Package logfile appends lines to a log file that stays bounded across
 // processes (issue #71). When the active file has reached its cap, the writer
 // takes a short non-blocking lock, renames x.log to x.log.1 (older files shift
-// up; the oldest is deleted) and appends to a fresh x.log, the rename rotation
+// up; the oldest is replaced) and appends to a fresh x.log, the rename rotation
 // a log collector expects. A writer that cannot get the lock just appends, so a
 // hook never waits; the size is then briefly over the cap, never unbounded.
 //
@@ -15,12 +15,17 @@
 // On Windows a rename of a file another process has open fails; rotate retries
 // it for at most renameBudget in all, then gives up and the writer appends to
 // the active file, so rotation is skipped (never blocked) while the file is held.
+// The active file is moved aside first (as x.log.rotating) so a failed rotation
+// loses no history; a rotation that cannot finish leaves x.log.rotating, which
+// the next one completes.
 //
 // The package imports the standard library and internal/filelock only.
 package logfile
 
 import (
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"strconv"
 	"strings"
@@ -41,6 +46,9 @@ const (
 	// renameBudget is the total sleep a rotation spends retrying renames that
 	// Windows refuses because another process holds the file.
 	renameBudget = 100 * time.Millisecond
+
+	// pendingSuffix names the active file while a rotation moves it aside.
+	pendingSuffix = ".rotating"
 
 	// EnvMaxBytes and EnvFiles override the defaults.
 	EnvMaxBytes = "AGENTMESH_LOG_MAX_BYTES"
@@ -125,19 +133,31 @@ func rotate(o Options, path string) {
 	b := &budget{left: renameBudget}
 	last := o.Files - 1 // number of the oldest rotated file kept
 	if last == 0 {
-		_ = os.Remove(path)
+		_ = b.do(func() error { return remove(path) })
 		return
 	}
-	_ = os.Remove(numbered(path, last))
-	for n := last - 1; n >= 1; n-- {
-		_ = b.rename(numbered(path, n), numbered(path, n+1))
+	// The active file moves aside first, so a refusal (Windows: another process
+	// holds it) changes nothing, and the rotated files shift only once it is
+	// safe. A shift or the last rename that fails leaves the moved file as
+	// path+".rotating", which the next rotation finishes before anything else.
+	pending := path + pendingSuffix
+	if _, err := os.Stat(pending); err != nil {
+		if err := b.rename(path, pending); err != nil {
+			return
+		}
 	}
-	_ = b.rename(path, numbered(path, 1))
+	for n := last - 1; n >= 1; n-- { // each rename replaces the older file
+		if err := b.rename(numbered(path, n), numbered(path, n+1)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return
+		}
+	}
+	_ = b.rename(pending, numbered(path, 1))
 }
 
 // Seams for tests.
 var (
 	rename    = os.Rename
+	remove    = os.Remove
 	sleep     = time.Sleep
 	retryable = isRetryable
 )
@@ -149,7 +169,12 @@ type budget struct{ left time.Duration }
 // another process has the file open), sleeps 10 ms, 20 ms, ... and tries
 // again until the budget is spent. It returns the last error.
 func (b *budget) rename(oldpath, newpath string) error {
-	err := rename(oldpath, newpath)
+	return b.do(func() error { return rename(oldpath, newpath) })
+}
+
+// do runs op, retrying it as rename describes.
+func (b *budget) do(op func() error) error {
+	err := op()
 	for i := 1; err != nil && retryable(err) && b.left > 0; i++ {
 		d := time.Duration(i) * 10 * time.Millisecond
 		if d > b.left {
@@ -157,7 +182,7 @@ func (b *budget) rename(oldpath, newpath string) error {
 		}
 		sleep(d)
 		b.left -= d
-		err = rename(oldpath, newpath)
+		err = op()
 	}
 	return err
 }
