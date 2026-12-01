@@ -1,6 +1,7 @@
 package procs
 
 import (
+	"errors"
 	"os"
 	"strings"
 	"testing"
@@ -57,5 +58,23 @@ func TestSystemGone(t *testing.T) {
 	}
 	if _, err := System.StartTime(pid); err != ErrGone {
 		t.Fatalf("StartTime of gone pid = %v, want ErrGone", err)
+	}
+}
+
+type aliveTable map[int]error
+
+func (aliveTable) Parent(int) (int, error)  { return 0, nil }
+func (aliveTable) Comm(int) (string, error) { return "", nil }
+func (t aliveTable) StartTime(pid int) (int64, error) {
+	return 0, t[pid]
+}
+
+func TestAliveFunc(t *testing.T) {
+	tbl := aliveTable{1: ErrGone, 2: errors.New("cannot tell"), 3: nil, 4: ErrGone}
+	alive := AliveFunc(tbl, 4)
+	for pid, want := range map[int]bool{1: false, 2: true, 3: true, 4: true} {
+		if got := alive(pid); got != want {
+			t.Errorf("pid %d: alive=%v, want %v", pid, got, want)
+		}
 	}
 }

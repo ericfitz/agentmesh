@@ -47,3 +47,17 @@ func Alive(t Table, r Ref) bool {
 	}
 	return r.Start == 0 || start == 0 || start == r.Start
 }
+
+// AliveFunc answers whether a pid may still be running, for the sweeps of
+// diagnostic logs (ADR 0022 decision 3): the caller's own pid is alive, only a
+// definite ErrGone makes a pid dead, and a table that cannot tell (any other
+// error) leaves it alive.
+func AliveFunc(t Table, self int) func(pid int) bool {
+	return func(pid int) bool {
+		if pid == self {
+			return true
+		}
+		_, err := t.StartTime(pid)
+		return !errors.Is(err, ErrGone)
+	}
+}

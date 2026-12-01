@@ -2,7 +2,6 @@ package mcpserver
 
 import (
 	"context"
-	"errors"
 	"log/slog"
 	"os"
 	"os/signal"
@@ -72,13 +71,7 @@ func Run(ctx context.Context, o Options) error {
 	// The diagnostic logs of dead processes and old backups go too. Only a
 	// definite procs.ErrGone makes a pid dead: a table that cannot tell leaves
 	// the file (ADR 0022 decision 3), and the process's own pid is alive.
-	alive := func(pid int) bool {
-		if pid == self {
-			return true
-		}
-		_, err := o.Table.StartTime(pid)
-		return !errors.Is(err, procs.ErrGone)
-	}
+	alive := procs.AliveFunc(o.Table, self)
 	if n, err := diaglog.Sweep(filepath.Join(dataDir, "logs"), alive, time.Now()); err != nil {
 		log.Warn("sweeping the diagnostic logs failed", "err", err)
 	} else if n > 0 {

@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -10,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/ericfitz/agentmesh/internal/client"
+	"github.com/ericfitz/agentmesh/internal/procs"
 	"github.com/ericfitz/agentmesh/internal/testkit"
 )
 
@@ -118,4 +120,92 @@ func TestClientNilLoggerIsSafe(t *testing.T) {
 		t.Fatalf("open with nil Logger failed: %d", code)
 	}
 	_ = conn.Close()
+}
+
+// openWarnEnv returns an env whose SQLite file exists with mode 0644.
+func openWarnEnv(t *testing.T) *testEnv {
+	t.Helper()
+	e := newTestEnv(t)
+	if _, code := tuiUpAndQuit(t, e, "-identity", "eric", "-log-file", filepath.Join(t.TempDir(), "first.log")); code != 0 {
+		t.Fatalf("first run exit %d", code)
+	}
+	db := filepath.Join(e.DataDir, "agentmesh.sqlite")
+	if err := os.Chmod(db, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return e
+}
+
+const openWarning = "readable or writable by other accounts"
+
+func TestTUIOpenWarningOnStderrAndInLog(t *testing.T) {
+	pinTUI(t, 80, 24)
+	e := openWarnEnv(t)
+	path := filepath.Join(t.TempDir(), "w.log")
+	r, code := tuiUpAndQuit(t, e, "-identity", "eric", "-log-file", path)
+	if code != 0 {
+		t.Fatalf("exit %d", code)
+	}
+	if !strings.Contains(r.stderr.String(), openWarning) {
+		t.Errorf("stderr lacks the open warning: %q", r.stderr.String())
+	}
+	if b, _ := os.ReadFile(path); !strings.Contains(string(b), openWarning) {
+		t.Errorf("log lacks the open warning: %q", b)
+	}
+}
+
+func TestTUIOpenWarningWithUnwritableLog(t *testing.T) {
+	pinTUI(t, 80, 24)
+	e := openWarnEnv(t)
+	blocker := filepath.Join(t.TempDir(), "file")
+	if err := os.WriteFile(blocker, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r, code := tuiUpAndQuit(t, e, "-identity", "eric", "-log-file", filepath.Join(blocker, "x.log"))
+	if code != 0 {
+		t.Fatalf("exit %d", code)
+	}
+	if !strings.Contains(r.stderr.String(), openWarning) {
+		t.Errorf("stderr lacks the open warning: %q", r.stderr.String())
+	}
+}
+
+type undecidedTable struct{}
+
+func (undecidedTable) Parent(int) (int, error)  { return 0, errors.New("unsupported") }
+func (undecidedTable) Comm(int) (string, error) { return "", errors.New("unsupported") }
+func (undecidedTable) StartTime(pid int) (int64, error) {
+	if pid == 2147483000 {
+		return 0, procs.ErrGone
+	}
+	return 0, errors.New("process table unsupported")
+}
+
+// A table that cannot tell leaves a file; only ErrGone sweeps it.
+func TestTUISweepKeepsUndecidedPid(t *testing.T) {
+	pinTUI(t, 80, 24)
+	prev := testTUITable
+	testTUITable = undecidedTable{}
+	t.Cleanup(func() { testTUITable = prev })
+	e := newTestEnv(t)
+	dir := filepath.Join(e.DataDir, "logs")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	dead := filepath.Join(dir, "mcp-2147483000.log")
+	unknown := filepath.Join(dir, "mcp-2147483001.log")
+	for _, p := range []string{dead, unknown} {
+		if err := os.WriteFile(p, []byte("x\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, code := tuiUpAndQuit(t, e, "-identity", "eric"); code != 0 {
+		t.Fatalf("exit %d", code)
+	}
+	if _, err := os.Stat(dead); !os.IsNotExist(err) {
+		t.Errorf("gone pid's log not swept: %v", err)
+	}
+	if _, err := os.Stat(unknown); err != nil {
+		t.Errorf("undecided pid's log removed: %v", err)
+	}
 }

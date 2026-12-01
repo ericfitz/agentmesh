@@ -2,13 +2,13 @@ package cli
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/ericfitz/agentmesh/internal/client"
@@ -26,6 +26,10 @@ var testOpenBrowser func(string) error
 // pin Width and Height (a buffer-backed Output never gets a WindowSizeMsg)
 // exactly as testClientOptions pins the Conn.
 var testTUIOptions func(*tui.Options)
+
+// testTUITable is nil in production (procs.System). A test sets it to decide
+// which pids the diagnostic log sweep sees as dead.
+var testTUITable procs.Table
 
 // RunTUI is `agentmesh tui [-profile P] [-identity I] [-log-file PATH]`. Ported from v1
 // main.go's tui case at 906dec8, without -config and -as: the identity is
@@ -67,10 +71,18 @@ func RunTUI(ctx context.Context, args []string, environ []string, stdin io.Reade
 		o.FallbackIdentity = osUserName()
 	}
 	o.HumanIdentity = true
-	log, closeLog := openTUILog(o.Environ, *logFile, stderr)
+	table := procs.System
+	if testTUITable != nil {
+		table = testTUITable
+	}
+	log, closeLog := openTUILog(o.Environ, *logFile, stderr, table)
 	defer closeLog()
-	o.Logger = log
-	notice, screenUp := gatedNotice(stderr)
+	notice, noticeUp := gatedNotice(stderr)
+	// The SQLite open warning reached stderr before the log existed; keep that
+	// and record it in the log too (Warn and above, until the screen is up).
+	tee := &stderrTee{inner: log.Handler(), w: slog.NewTextHandler(stderr, &slog.HandlerOptions{Level: slog.LevelWarn}), up: new(atomic.Bool)}
+	o.Logger = slog.New(tee)
+	screenUp := func() { noticeUp(); tee.up.Store(true) }
 	o.Notice = notice
 	conn, code := open(ctx, o, stderr)
 	if conn == nil {
@@ -140,7 +152,7 @@ func RunTUI(ctx context.Context, args []string, environ []string, stdin io.Reade
 // sweeps the logs of dead processes. It runs before the screen comes up, so an
 // unwritable path prints one line on stderr and the TUI continues with a
 // discard logger; the sweep reports through the log only.
-func openTUILog(environ []string, path string, stderr io.Writer) (*slog.Logger, func()) {
+func openTUILog(environ []string, path string, stderr io.Writer, table procs.Table) (*slog.Logger, func()) {
 	dataDir, err := profile.DataDir(environ)
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "agentmesh: tui: log file not writable: %v; continuing without a log\n", err)
@@ -160,19 +172,45 @@ func openTUILog(environ []string, path string, stderr io.Writer) (*slog.Logger, 
 	}
 	// Only a definite procs.ErrGone makes a pid dead: a table that cannot tell
 	// leaves the file (ADR 0022 decision 3), and our own pid is alive.
-	alive := func(pid int) bool {
-		if pid == self {
-			return true
-		}
-		_, err := procs.System.StartTime(pid)
-		return !errors.Is(err, procs.ErrGone)
-	}
+	alive := procs.AliveFunc(table, self)
 	if n, err := diaglog.Sweep(filepath.Join(dataDir, "logs"), alive, time.Now()); err != nil {
 		log.Warn("sweeping the diagnostic logs failed", "err", err)
 	} else if n > 0 {
 		log.Info("swept diagnostic logs", "removed", n)
 	}
 	return log, closeLog
+}
+
+// stderrTee passes every record to the log and, until the screen is up, also
+// writes Warn and above to stderr, so the SQLite open warning is both shown
+// before the screen and recorded.
+type stderrTee struct {
+	inner slog.Handler
+	w     slog.Handler
+	up    *atomic.Bool
+}
+
+func (h *stderrTee) Enabled(ctx context.Context, l slog.Level) bool {
+	return h.inner.Enabled(ctx, l) || (!h.up.Load() && h.w.Enabled(ctx, l))
+}
+
+func (h *stderrTee) Handle(ctx context.Context, r slog.Record) error {
+	var err error
+	if h.inner.Enabled(ctx, r.Level) {
+		err = h.inner.Handle(ctx, r.Clone())
+	}
+	if !h.up.Load() && h.w.Enabled(ctx, r.Level) {
+		_ = h.w.Handle(ctx, r)
+	}
+	return err
+}
+
+func (h *stderrTee) WithAttrs(a []slog.Attr) slog.Handler {
+	return &stderrTee{inner: h.inner.WithAttrs(a), w: h.w.WithAttrs(a), up: h.up}
+}
+
+func (h *stderrTee) WithGroup(n string) slog.Handler {
+	return &stderrTee{inner: h.inner.WithGroup(n), w: h.w.WithGroup(n), up: h.up}
 }
 
 // describe is the health overlay's mode line.
