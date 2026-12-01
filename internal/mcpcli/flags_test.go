@@ -98,3 +98,14 @@ func TestTrustFlagsAndEnv(t *testing.T) {
 		}
 	}
 }
+
+func TestLogFileFlag(t *testing.T) {
+	var errb strings.Builder
+	o, code := serveOptions([]string{"-log-file", "/x/y.log"}, nil, &errb)
+	if code != -1 || o.LogFile != "/x/y.log" {
+		t.Fatalf("code %d, LogFile %q, stderr %q", code, o.LogFile, errb.String())
+	}
+	if o, code = serveOptions(nil, nil, &errb); code != -1 || o.LogFile != "" {
+		t.Fatalf("default: code %d, LogFile %q", code, o.LogFile)
+	}
+}

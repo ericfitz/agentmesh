@@ -255,7 +255,7 @@ func TestHeaderDocMatchesFile(t *testing.T) {
 	// ReadHeader fills every one of them.
 	dir := t.TempDir()
 	f := sample("s1")
-	f.Parked, f.HarnessClientVersion = true, "9"
+	f.Parked, f.HarnessClientVersion, f.LogFile = true, "9", "/x/mcp-1.log"
 	if err := Write(dir, f); err != nil {
 		t.Fatal(err)
 	}

@@ -94,6 +94,7 @@ type headerDoc struct {
 	Primary              bool   `json:"primary"`
 	Parked               bool   `json:"parked,omitempty"`
 	OpenedAt             int64  `json:"opened_at"`
+	LogFile              string `json:"log_file,omitempty"`
 
 	HumanSeen json.RawMessage `json:"human_seen,omitempty"`
 	Known     json.RawMessage `json:"known,omitempty"`
@@ -106,7 +107,7 @@ func (h headerDoc) file() File {
 		DisplayName: h.DisplayName, ResumeToken: h.ResumeToken,
 		HarnessPID: h.HarnessPID, HarnessStart: h.HarnessStart,
 		HarnessClient: h.HarnessClient, HarnessClientVersion: h.HarnessClientVersion,
-		MCPPID: h.MCPPID, Primary: h.Primary, Parked: h.Parked, OpenedAt: h.OpenedAt,
+		MCPPID: h.MCPPID, Primary: h.Primary, Parked: h.Parked, OpenedAt: h.OpenedAt, LogFile: h.LogFile,
 	}
 }
 

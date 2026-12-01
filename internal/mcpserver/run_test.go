@@ -3,12 +3,14 @@ package mcpserver_test
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -18,6 +20,7 @@ import (
 	"github.com/ericfitz/agentmesh/internal/client"
 	"github.com/ericfitz/agentmesh/internal/client/localmode"
 	"github.com/ericfitz/agentmesh/internal/mcpserver"
+	"github.com/ericfitz/agentmesh/internal/procs"
 	"github.com/ericfitz/agentmesh/internal/sessionstate"
 )
 
@@ -37,6 +40,7 @@ func TestMain(m *testing.M) {
 		if os.Getenv("AGENTMESH_MCP_HELPER_TABLE") == "error" {
 			o.Table = errTable{}
 		}
+		o.LogFile = os.Getenv("AGENTMESH_MCP_HELPER_LOGFILE")
 		if err := mcpserver.Run(context.Background(), o); err != nil {
 			os.Exit(1)
 		}
@@ -128,11 +132,18 @@ func TestRunServesStdio(t *testing.T) {
 		t.Fatalf("log files while running: %v", got)
 	}
 
-	// A clean close removes the log file and keeps the state file.
+	// A clean close keeps both the log file and the state file.
 	if err := r.CS.Close(); err != nil {
 		t.Logf("close: %v", err)
 	}
-	waitFor(t, "the log file to be removed", func() bool { return len(logFiles(t, e)) == 0 })
+	// The log file no longer signals the exit: wait for the server process.
+	waitFor(t, "the first server to exit", func() bool {
+		_, err := procs.System.StartTime(f.MCPPID)
+		return err != nil
+	})
+	if got := logFiles(t, e); len(got) != 1 {
+		t.Fatalf("log files after a clean close: %v", got)
+	}
 	if _, err := sessionstate.Read(e.DataDir, sid); err != nil {
 		t.Fatalf("state file after a clean close: %v", err)
 	}
@@ -171,28 +182,137 @@ func TestRunSurvivesHarnessLookupFailure(t *testing.T) {
 	}
 }
 
-func TestOpenLog(t *testing.T) {
-	dir := t.TempDir()
-	log, closeLog, err := mcpserver.OpenLog(dir, 4242)
+func TestRunWritesDiagnosticLog(t *testing.T) {
+	e := newTestEnv(t)
+	r, stderr := helperSession(t, e)
+	sid := str(r.must(t, "register", nil), "session")
+	sf, err := sessionstate.Read(e.DataDir, sid)
 	if err != nil {
 		t.Fatal(err)
 	}
-	p := filepath.Join(dir, "logs", "mcp-4242.log")
-	log.Info("hello")
-	st, err := os.Stat(p)
+	files := logFiles(t, e)
+	if len(files) != 1 {
+		t.Fatalf("log files while running: %v", files)
+	}
+	var text string
+	waitFor(t, "the start line in the log", func() bool {
+		b, err := os.ReadFile(files[0])
+		text = string(b)
+		return err == nil && strings.Contains(text, "started")
+	})
+	for _, line := range strings.Split(strings.TrimSpace(text), "\n") {
+		var m map[string]any
+		if err := json.Unmarshal([]byte(line), &m); err != nil {
+			t.Fatalf("log line %q is not JSON: %v", line, err)
+		}
+		if m["kind"] != "mcp" {
+			t.Errorf("log line without kind mcp: %s", line)
+		}
+	}
+	if runtime.GOOS != "windows" {
+		if st, err := os.Stat(files[0]); err != nil || st.Mode().Perm() != 0o600 {
+			t.Errorf("log mode: %v, %v", st, err)
+		}
+	}
+	_ = r.CS.Close()
+	waitFor(t, "the server to exit", func() bool { _, err := procs.System.StartTime(sf.MCPPID); return err != nil })
+	if got := logFiles(t, e); len(got) != 1 {
+		t.Fatalf("log files after a clean exit: %v", got)
+	}
+	if stderr.Len() != 0 {
+		t.Errorf("the server wrote to stderr: %q", stderr.String())
+	}
+}
+
+func TestStateFileRecordsLogFile(t *testing.T) {
+	e := newTestEnv(t)
+	r, _ := helperSession(t, e)
+	sid := str(r.must(t, "register", nil), "session")
+	f, err := sessionstate.Read(e.DataDir, sid)
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Windows has no mode bits (a file reads as 0666) and no ACL is set on
-	// the log.
-	if runtime.GOOS != "windows" && st.Mode().Perm() != 0o600 {
-		t.Errorf("log mode %v", st.Mode().Perm())
+	files := logFiles(t, e)
+	if len(files) != 1 || f.LogFile != files[0] {
+		t.Fatalf("state log_file %q, log files %v", f.LogFile, files)
 	}
-	closeLog()
-	if _, err := os.Stat(p); !os.IsNotExist(err) {
-		t.Errorf("log file after close: %v", err)
+}
+
+func TestLogFileFlag(t *testing.T) {
+	e := newTestEnv(t)
+	want := filepath.Join(t.TempDir(), "custom", "my.log")
+	r, _ := helperSession(t, e, "AGENTMESH_MCP_HELPER_LOGFILE="+want)
+	sid := str(r.must(t, "register", nil), "session")
+	f, err := sessionstate.Read(e.DataDir, sid)
+	if err != nil {
+		t.Fatal(err)
 	}
-	closeLog() // a second call does nothing
+	if f.LogFile != want {
+		t.Fatalf("state log_file %q, want %q", f.LogFile, want)
+	}
+	waitFor(t, "the log at the flag path", func() bool {
+		b, err := os.ReadFile(want)
+		return err == nil && strings.Contains(string(b), "started")
+	})
+	if got := logFiles(t, e); len(got) != 0 {
+		t.Errorf("default log files with an explicit path: %v", got)
+	}
+}
+
+func TestUnwritableLogFileStartsAnyway(t *testing.T) {
+	e := newTestEnv(t)
+	// A regular file stands where the directory must be: the path cannot be created.
+	blocker := filepath.Join(t.TempDir(), "blocker")
+	if err := os.WriteFile(blocker, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	bad := filepath.Join(blocker, "sub", "x.log")
+	for name, env := range map[string]string{"flag": "AGENTMESH_MCP_HELPER_LOGFILE=" + bad, "env": "AGENTMESH_LOG_FILE=" + bad} {
+		t.Run(name, func(t *testing.T) {
+			r, stderr := helperSession(t, e, env)
+			sid := str(r.must(t, "register", nil), "session")
+			f, err := sessionstate.Read(e.DataDir, sid)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if f.LogFile != "" {
+				t.Errorf("state log_file %q, want empty", f.LogFile)
+			}
+			if got := logFiles(t, e); len(got) != 0 {
+				t.Errorf("a log file appeared: %v", got)
+			}
+			_ = r.CS.Close()
+			if stderr.Len() != 0 {
+				t.Errorf("the server wrote to stderr: %q", stderr.String())
+			}
+		})
+	}
+}
+
+func TestSweepRunsAtStart(t *testing.T) {
+	e := newTestEnv(t)
+	dir := filepath.Join(e.DataDir, "logs")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	dead := filepath.Join(dir, "mcp-2147483000.log")
+	other := filepath.Join(dir, "hook.log")
+	for _, p := range []string{dead, other} {
+		if err := os.WriteFile(p, []byte("x\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r, _ := helperSession(t, e, "AGENTMESH_MCP_HELPER_TABLE=error")
+	r.must(t, "register", nil)
+	if _, err := os.Stat(dead); !os.IsNotExist(err) {
+		t.Errorf("dead pid's log not swept: %v", err)
+	}
+	if _, err := os.Stat(other); err != nil {
+		t.Errorf("hook.log was touched: %v", err)
+	}
+	if got := logFiles(t, e); len(got) != 1 {
+		t.Errorf("own log must survive the sweep: %v", got)
+	}
 }
 
 // syncBuf is a bytes.Buffer safe for the exec copier goroutine and the test.

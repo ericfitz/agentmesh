@@ -405,3 +405,24 @@ func TestSetParkedDoesNotClobberConcurrentWrites(t *testing.T) {
 		t.Fatalf("after the race: %+v, %v", f, err)
 	}
 }
+
+func TestStateFileLogFileRoundTrip(t *testing.T) {
+	dir := t.TempDir()
+	f := sample("s1")
+	f.LogFile = filepath.Join(dir, "x.log")
+	if err := Write(dir, f); err != nil {
+		t.Fatal(err)
+	}
+	got, err := Read(dir, "s1")
+	if err != nil || got.LogFile != f.LogFile {
+		t.Fatalf("LogFile %q, %v", got.LogFile, err)
+	}
+	g := sample("s2")
+	if err := Write(dir, g); err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(filepath.Join(Dir(dir), "s2.json"))
+	if err != nil || strings.Contains(string(b), "log_file") {
+		t.Fatalf("empty LogFile must be omitted: %s, %v", b, err)
+	}
+}

@@ -301,7 +301,7 @@ type purgeDir struct{ given, resolved string }
 // -wal, -shm and -journal files (profile.SQLitePath, the SQLite engine),
 // tokens/ (internal/client/server.go, internal/credential), sessions/
 // (internal/sessionstate.Dir, with .state.lock and .register.lock inside),
-// logs/ (internal/mcpserver OpenLog, internal/cli hookLog, internal/client
+// logs/ (internal/diaglog, internal/cli hookLog, internal/client
 // trust.log). A name may also carry atomicfile's ".tmp-<16 hex>" suffix or a
 // ".bak" suffix (config.json.bak). Finder's .DS_Store is allowed in both. A
 // profile's "sqlite" database in the data directory (any name) is allowed by

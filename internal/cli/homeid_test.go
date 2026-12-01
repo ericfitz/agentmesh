@@ -161,3 +161,17 @@ func TestConfigIgnoredIdentityNote(t *testing.T) {
 		t.Fatalf("no -identity, no note:\n%s", out)
 	}
 }
+
+func TestMCPLogFileFlag(t *testing.T) {
+	var errb bytes.Buffer
+	o, code := mcpOptions([]string{"-log-file", "/x/y.log", "-profile", "p"}, nil, &errb)
+	if code != -1 || o.LogFile != "/x/y.log" || o.Client.Profile != "p" {
+		t.Fatalf("code %d, %+v, stderr %q", code, o, errb.String())
+	}
+	if o, code = mcpOptions(nil, nil, &errb); code != -1 || o.LogFile != "" {
+		t.Fatalf("default: code %d, LogFile %q", code, o.LogFile)
+	}
+	if _, code = mcpOptions([]string{"extra"}, nil, &errb); code != 2 {
+		t.Fatalf("extra argument: code %d", code)
+	}
+}

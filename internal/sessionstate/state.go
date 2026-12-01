@@ -45,6 +45,9 @@ type File struct {
 	// Parked: nothing wakes the session (decision 18); see SetParked.
 	Parked   bool  `json:"parked,omitempty"`
 	OpenedAt int64 `json:"opened_at"`
+	// LogFile is the path of the MCP server's diagnostic log (ADR 0022); empty
+	// when it has none.
+	LogFile string `json:"log_file,omitempty"`
 	// Delivery is the client layer's seen set, known set and pending batch;
 	// only UpdateDelivery changes it (Write carries the on-disk copy over).
 	Delivery

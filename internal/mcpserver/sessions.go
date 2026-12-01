@@ -167,6 +167,7 @@ func (s *server) putLocked(dataDir string, f sessionstate.File) error {
 	if _, err := sessionstate.Read(dataDir, f.Session); err != nil {
 		f.OpenedAt = s.nowMs()
 	}
+	f.LogFile = s.o.logPath
 	if err := sessionstate.Write(dataDir, f); err != nil {
 		return fmt.Errorf("writing the session state file: %w", err)
 	}

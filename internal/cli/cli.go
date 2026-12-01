@@ -75,29 +75,40 @@ func Main(ctx context.Context, args []string, environ []string, stdin io.Reader,
 	return run(ctx, args[1:], environ, stdin, stdout, stderr)
 }
 
-// runMCP is `agentmesh mcp [-profile P] [-identity I]`: the stdio MCP server.
+// runMCP is `agentmesh mcp [-profile P] [-identity I] [-log-file PATH]`: the stdio MCP server.
 // The protocol owns stdout, so a failure is exit 1 with one line on stderr and
 // nothing on stdout; the server's own diagnostics go to its log file.
 func runMCP(ctx context.Context, args []string, environ []string, _ io.Reader, _, stderr io.Writer) int {
-	fs := newFlagSet("mcp", stderr)
-	o := client.Options{Environ: environ}
-	client.Flags(fs, &o)
-	if err := fs.Parse(args); err != nil {
-		return parseExit(err)
+	opts, code := mcpOptions(args, environ, stderr)
+	if code != -1 {
+		return code
 	}
-	if fs.NArg() != 0 {
-		_, _ = fmt.Fprintf(stderr, "agentmesh mcp: unexpected argument %q\n", fs.Arg(0))
-		return 2
-	}
-	if err := mcpIdentityGuard(o); err != nil {
+	if err := mcpIdentityGuard(opts.Client); err != nil {
 		_, _ = fmt.Fprintln(stderr, err)
 		return 1
 	}
-	o.Local = localmode.Open
-	if err := mcpserver.Run(ctx, mcpserver.Options{Client: o, Edition: mcpserver.EditionFull}); err != nil {
+	opts.Client.Local = localmode.Open
+	if err := mcpserver.Run(ctx, opts); err != nil {
 		return fail(stderr, err)
 	}
 	return 0
+}
+
+// mcpOptions parses `mcp`'s flags into the server's options; the code is -1 to
+// proceed, else the exit code.
+func mcpOptions(args, environ []string, stderr io.Writer) (mcpserver.Options, int) {
+	fs := newFlagSet("mcp", stderr)
+	o := client.Options{Environ: environ}
+	client.Flags(fs, &o)
+	logFile := fs.String("log-file", "", "diagnostic log file (default: AGENTMESH_LOG_FILE, then <data dir>/logs/mcp-<pid>.log)")
+	if err := fs.Parse(args); err != nil {
+		return mcpserver.Options{}, parseExit(err)
+	}
+	if fs.NArg() != 0 {
+		_, _ = fmt.Fprintf(stderr, "agentmesh mcp: unexpected argument %q\n", fs.Arg(0))
+		return mcpserver.Options{}, 2
+	}
+	return mcpserver.Options{Client: o, Edition: mcpserver.EditionFull, LogFile: *logFile}, -1
 }
 
 // mcpIdentityGuard is Decision 16: the agent's server never runs as the OS

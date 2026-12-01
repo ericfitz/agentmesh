@@ -28,6 +28,9 @@ type Options struct {
 	Self    int          // 0: os.Getpid
 	Log     *slog.Logger // nil: Run opens the per-process log file; NewServer discards
 	Edition Edition      // required: selects Instructions and the config prompt
+	LogFile string       // the -log-file value: "": AGENTMESH_LOG_FILE, then <data dir>/logs/mcp-<pid>.log
+
+	logPath string // the path Run's diagnostic log was opened at; "" when Run opened none
 }
 
 // Edition selects the agent-facing text: the full client's (wake by a

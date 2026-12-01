@@ -15,7 +15,7 @@
 # open note: mcp-only-client 9: --deps-only runs inside `make verify` (seconds,
 # no Docker); the m4 to m8 --deps-only runs stay in the gates-selftest job.
 #
-# --deps-only checks three things and prints deps_ok=1 and modules=13 when all
+# --deps-only checks three things and prints deps_ok=1 and modules=14 when all
 # hold; otherwise one line per hit and exit 1:
 #   (a) transitive: every package of `go list -deps ./cmd/agentmesh-mcponly`
 #       that is internal/core/... (except internal/core/notify, a leaf),
@@ -34,8 +34,9 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 MOD=github.com/ericfitz/agentmesh
 BIN=./cmd/agentmesh-mcponly
-# The 13 modules the binary may link (plan Global Constraints; extending the
-# list is Eric's decision, never an implementer's).
+# The 14 modules the binary may link (plan Global Constraints; extending the
+# list is Eric's decision, never an implementer's; lumberjack joined with
+# internal/diaglog, ADR 0022, Eric's ruling 2026-12-01).
 ALLOWED_MODULES=(
 	github.com/apapsch/go-jsonmerge/v2
 	github.com/go-jose/go-jose/v4
@@ -50,6 +51,7 @@ ALLOWED_MODULES=(
 	golang.org/x/sync
 	golang.org/x/sys
 	golang.org/x/time
+	gopkg.in/natefinch/lumberjack.v2
 )
 
 usage() { echo "usage: $0 <e2e.log> | --deps-only" >&2; }

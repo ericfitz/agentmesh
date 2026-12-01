@@ -16,6 +16,7 @@ func serveOptions(args, environ []string, stderr io.Writer) (mcpserver.Options, 
 	fs := newFlagSet("serve", stderr)
 	o := client.Options{Environ: environ}
 	commonFlags(fs, &o)
+	logFile := fs.String("log-file", "", "diagnostic log file (default: AGENTMESH_LOG_FILE, then <data dir>/logs/mcp-<pid>.log)")
 	o.Notice = stderrNotice(stderr)
 	if err := fs.Parse(args); err != nil {
 		return mcpserver.Options{}, parseExit(err)
@@ -28,7 +29,7 @@ func serveOptions(args, environ []string, stderr io.Writer) (mcpserver.Options, 
 		_, _ = fmt.Fprintf(stderr, "%s serve: %v\n", Binary, err)
 		return mcpserver.Options{}, 2
 	}
-	return mcpserver.Options{Client: o, Edition: mcpserver.EditionMCPOnly}, -1
+	return mcpserver.Options{Client: o, Edition: mcpserver.EditionMCPOnly, LogFile: *logFile}, -1
 }
 
 // runServe is `agentmesh-mcponly serve`: the stdio MCP server. The protocol

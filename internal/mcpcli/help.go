@@ -118,6 +118,10 @@ Flags of serve, register, check and config:
                     AGENTMESH_ROOT_THUMBPRINT)
   -installation NAME  the installation name the server must carry (default:
                     AGENTMESH_INSTALLATION)
+Flag of serve only:
+  -log-file PATH    the diagnostic log file (default: AGENTMESH_LOG_FILE, then
+                    <data dir>/logs/mcp-<pid>.log); an unwritable path is
+                    ignored and the server runs without a log
 A server URL must use https; http is accepted for 127.0.0.1, ::1 and localhost.
 The first contact with a server pins its root; the command says which root on
 standard error. A later change of root or installation name stops the command

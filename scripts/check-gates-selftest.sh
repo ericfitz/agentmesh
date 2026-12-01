@@ -1159,7 +1159,7 @@ block_agent_status_rules_fire() {
 
 # --- 33. m10-deps-rule-fires ----------------------------------------------------------
 # Docker-free. scripts/m10-exit-checks.sh --deps-only guards the MCP-only binary:
-# the clean tree passes with 13 modules, a probe that pulls local mode, a Store
+# the clean tree passes with 14 modules, a probe that pulls local mode, a Store
 # engine or an unlisted module into the binary fails naming it, a direct
 # internal/cli import by internal/mcpcli fails (the other direct bans are m6's
 # consumer group), and the one allowed core edge (internal/core/notify) stays
@@ -1197,7 +1197,7 @@ block_m10_deps_rule_fires() {
 	begin
 	if bash "$wt/scripts/m10-exit-checks.sh" --deps-only >"$log" 2>&1; then
 		grep -qF 'deps_ok=1' "$log" || problem "$label" "clean tree: exit 0 without deps_ok=1"
-		grep -qF 'modules=13' "$log" || problem "$label" "clean tree: output lacks modules=13: $(tail -n 3 "$log" | tr '\n' ' ')"
+		grep -qF 'modules=14' "$log" || problem "$label" "clean tree: output lacks modules=14: $(tail -n 3 "$log" | tr '\n' ' ')"
 	else
 		problem "$label" "clean tree: expected exit 0: $(tail -n 3 "$log" | tr '\n' ' ')"
 	fi
