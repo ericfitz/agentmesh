@@ -33,6 +33,7 @@ NNNN" to keep the two series apart.
 | [0019](0019-certificate-hierarchy-and-signed-messages.md) | Certificate hierarchy and signed messages | Accepted (Eric, 2026-11-11 and 2026-11-12; decisions 1 to 50, seven of them superseded by decision 40, which reduces signed messages to human messages); plan rulings are not his; no open question; the extended key usage number is assigned (decision 50: 67669); spec 1 built and merged into `main` (2026-11-16), spec 2 built (2026-11-30); plan rulings 1 to 30 of the spec 2 plan and the controller's rulings are not his |
 | [0020](0020-local-ci.md) | Local CI | Accepted (Eric, 2026-11-15; decisions 1 to 7 and the fresh-VM deviation); the builder's calls were ratified by him on 2026-11-19; six plan rulings pending his review; `windows.yml` was deleted on 2026-11-20 after `make windows-test` passed a real run |
 | [0021](0021-atomic-file-replacement.md) | Atomic file replacement | Accepted (Eric, 2026-11-20 and 2026-11-21); the plan rulings of the write side ratified 2026-11-21; four of the reader side pending his review |
+| [0022](0022-diagnostic-logging.md) | Diagnostic logging | Accepted (Eric, 2026-12-01; decisions 1 to 8); plan rulings 1 to 10 are the controller's and not his; supersedes the log passages of 0019, 0021 (the #71 addendum) and 0003 |
 
 Decisions 60 (TUI in a later milestone), 61 (release tooling in the
 final milestone) and 87 (Scoop and winget in that tooling) are scheduling
