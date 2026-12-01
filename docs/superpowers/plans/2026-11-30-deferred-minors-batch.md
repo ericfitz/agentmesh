@@ -2,7 +2,7 @@
 
 The issues are the requirements: read each with `gh issue view N` (item numbers below refer to the numbered items in each issue body). Eric asked for these to be done autonomously; the rulings below are the controller's, not Eric's.
 
-Controller rulings:
+Controller rulings (ratified by Eric 2026-11-30, with the implementer rulings recorded in the closing report: the RedactURL/KeyName "@" rule and the rootca read hook):
 
 - #48 item 4 (package order differs from go list): accept; add a one-line comment where packages are sorted. Cost if wrong: two violation lines print in another order.
 - #49 item 3 (ConvertFrom-Json per line): change only if a single-pass rewrite is small and keeps the output identical; otherwise leave it and say so. #49 "unproven until the first real run": `make windows-test` has since passed (2026-11-20, 77e9947); the controller's final `make pre-push-checks` runs it again.

@@ -1,6 +1,6 @@
 # ADR 0021: Atomic file replacement
 
-Status: Accepted (Eric, 2026-11-20, issue #56, option A; two rulings ratified 2026-11-21; the five plan rulings ratified 2026-11-21; the reader-side retry decided 2026-11-21, issue #58).
+Status: Accepted (Eric, 2026-11-20, issue #56, option A; two rulings ratified 2026-11-21; the five plan rulings ratified 2026-11-21; the reader-side retry decided 2026-11-21, issue #58; the four reader-side plan rulings ratified 2026-11-30).
 
 Plan: `docs/superpowers/plans/2026-11-21-ci-followups.md` (Task 5); the reader side: `docs/superpowers/plans/2026-11-21-decision-followups.md` (Task 2).
 
@@ -28,7 +28,7 @@ From his comment on issue #56: option A. New standard-library-only leaf `interna
 - `keys.WriteFile` errors become `keys: write: <cause>` (the cause, a path error, names the path once; #60 item 4); they named the step before, and no test or caller reads the step.
 - `keyprovider.CreateKeyFile` and `rootca.createKeyFile` are not moved: they create exclusively with `os.Link` and never replace.
 
-## Plan rulings of the reader side (not Eric's; he may overrule)
+## Plan rulings of the reader side (ratified by Eric 2026-11-30)
 
 1. `internal/atomicfile` also exports `Open(path) (*os.File, error)` with the same retry. `credential.openRegular` checks the type, the mode and the size of the file on the handle it opened, before it reads; `Read` would read a file it has not checked. `Read` is `Open` plus `io.ReadAll`.
 2. What moves is every content read (`os.ReadFile`, `os.Open`) of a file `atomicfile.Write` replaces: eleven sites. `profile.Load` and `cli.addProfile` (`config.json`), `repoconfig.load` (`.local/agentmesh.json`), `credential.openRegular` (credential key files, the pending key, a `-credential` file), `Cache.Load` (bearer cache), `HumanCache.Load` (human session cache), `rootca.loadState` (`state.json`), `rootca.Root` (`root.pem`), `rootca.currentCRL` (`root.crl`), `sessionstate.Read` (`<session>.json`) and `trust.Store.readFile` (the pin, the intermediates, the CRLs, `revoked.json`, the state file). Not moved: `root.key` (created with `os.Link`), the lock files, `os.Stat`, `os.Lstat` and `os.ReadDir`, and files the operator places or names.

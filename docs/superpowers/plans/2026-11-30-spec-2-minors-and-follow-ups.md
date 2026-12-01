@@ -2,7 +2,7 @@
 
 Spec: `docs/superpowers/specs/2026-11-11-signed-messages-design.md` (ADR 0019 spec 2). Issues are the requirements: `gh issue view N` for 69, 65, 66, 67 and 68. This plan groups them into tasks; the item text below is copied from the issues.
 
-Controller rulings (not Eric's; recorded in the ledger):
+Controller rulings (made by the controller; ratified by Eric 2026-11-30, as was the #65 ruling that the MCP enums refuse ""):
 
 - #68 is a bug, not an open decision: spec 2 line 433 says a rewind is "the identity unsubscribes and subscribes again from `oldest`", with no receive between. The fix makes `Unsubscribe` do eagerly what `delivery.load`'s sync repair does lazily: delete the cursors of that identity's sessions for that channel, in the same transaction. Cost if wrong: one small revert.
 - #66: replace wall-clock budgets that include unrelated setup with assertions on the contract (the hook returns while the stubbed read is still blocked; receive returns well before its wait would end). Keep a generous upper bound only to catch hangs.

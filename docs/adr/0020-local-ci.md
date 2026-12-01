@@ -60,7 +60,7 @@ The test VM is a fresh Windows 11 arm64 install named `Windows 11 Test VM`, not 
 - `--run` records the pass of every check itself (`windows-test` and `verify-linux` also record their own; recording twice is harmless).
 - `AGENTMESH_PREPUSH_GATES_TIMEOUT` (whole seconds, default 5400) is a seam, and the alarm applies under the runner seam too, so the selftest proves the bound.
 
-## Plan rulings of the 2026-11-21 decision follow-ups (not Eric's; he may overrule)
+## Plan rulings of the 2026-11-21 decision follow-ups (ratified by Eric 2026-11-30)
 
 From `docs/superpowers/plans/2026-11-21-decision-followups.md`:
 

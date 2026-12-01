@@ -1,6 +1,6 @@
 # ADR 0019: Certificate hierarchy and signed messages
 
-Status: Accepted (Eric, human-made): Decisions 1 to 21 of 2026-11-11 and Decisions 22 to 49 of 2026-11-12 below. Decision 40 reduces spec 2 to human messages and supersedes Decisions 3, 8, 14, 17, 20, 21 and 29; their entries stay in the list, marked. The plan rulings are not Eric's decisions; he may overrule any of them. Open question 29 is settled (Decision 36), and the number it needed from IANA has arrived (Decision 50: 67669), replacing the refused stand-in of Decision 47. Decisions 51 to 53 (2026-11-19) are his rulings on the spec 1 build rulings. No open question remains: Eric answered the four that the rewrite of spec 2 raised (Open questions 55 to 58) with Decisions 43 to 46. Eric approved both specs on 2026-11-11; he approved spec 1's text folding in Decisions 22 to 39 on 2026-11-12 (Decision 49); he approved the spec 2 text that folds in Decisions 22 to 46, its rewrite included, on 2026-11-29 (Decision 54). Spec 1 is built (2026-11-16; plan `docs/superpowers/plans/2026-11-12-adr-0019-spec-1-certificate-hierarchy.md`, branch `adr-0019-spec-1`, merged into `main` by Eric on 2026-11-16); spec 2 is built (2026-11-30; plan `docs/superpowers/plans/2026-11-29-adr-0019-spec-2-signed-human-messages.md`, on `main`; its plan rulings and the controller's rulings are listed under "Plan rulings of the spec 2 plan" and are not Eric's).
+Status: Accepted (Eric, human-made): Decisions 1 to 21 of 2026-11-11 and Decisions 22 to 49 of 2026-11-12 below. Decision 40 reduces spec 2 to human messages and supersedes Decisions 3, 8, 14, 17, 20, 21 and 29; their entries stay in the list, marked. The plan rulings were made by agents; Eric ratified them on 2026-11-30 (human-made), so they are now his. Open question 29 is settled (Decision 36), and the number it needed from IANA has arrived (Decision 50: 67669), replacing the refused stand-in of Decision 47. Decisions 51 to 53 (2026-11-19) are his rulings on the spec 1 build rulings. No open question remains: Eric answered the four that the rewrite of spec 2 raised (Open questions 55 to 58) with Decisions 43 to 46. Eric approved both specs on 2026-11-11; he approved spec 1's text folding in Decisions 22 to 39 on 2026-11-12 (Decision 49); he approved the spec 2 text that folds in Decisions 22 to 46, its rewrite included, on 2026-11-29 (Decision 54). Spec 1 is built (2026-11-16; plan `docs/superpowers/plans/2026-11-12-adr-0019-spec-1-certificate-hierarchy.md`, branch `adr-0019-spec-1`, merged into `main` by Eric on 2026-11-16); spec 2 is built (2026-11-30; plan `docs/superpowers/plans/2026-11-29-adr-0019-spec-2-signed-human-messages.md`, on `main`; its plan rulings and the controller's rulings are listed under "Plan rulings of the spec 2 plan"; Eric ratified them on 2026-11-30).
 
 The design is in two specs: `docs/superpowers/specs/2026-11-11-certificate-hierarchy-design.md` (spec 1, the hierarchy, shippable alone) and `docs/superpowers/specs/2026-11-11-signed-messages-design.md` (spec 2, signed human messages, which depends on spec 1).
 
@@ -149,9 +149,9 @@ Section 3, operations and tests:
 22. Tests: fixtures build a throwaway root in process through the root tool's package; a client verification matrix; renewal and retry on a fake clock including expiry to 503; replicas on both engines; signed append in the Store and Bus conformance suites; the wire, tool coverage, bounds, example and Arazzo gates updated; a new import rule for the verification package with selftest mutations.
 23. If go-jose were not among the 13 modules the MCP-only binary may link, verification would be written against the standard library alone; the allowlist is never extended. Finding: go-jose is on the list (`scripts/m10-exit-checks.sh:41`) and the binary links it today, so verification uses go-jose.
 
-## Plan rulings that are not Eric's decisions
+## Plan rulings (made by agents, ratified by Eric 2026-11-30)
 
-Eric has not decided these. Each is a proposal he may overrule.
+Agents made these rulings. Eric reviewed them on 2026-11-30 and ratified every one, which makes them his.
 
 **A ruling by the coordinating agent, on Decision 19:**
 
@@ -205,7 +205,7 @@ Eric has not decided these. Each is a proposal he may overrule.
 - Ruling 33 (spec 1, for Decision 26): one key means one subject key identifier; the root tool, the outside-CA profile and `ca install` keep that true; no party ever drops an intermediate certificate.
 - Ruling 34 (spec 1, for Decision 27): a CRL number is the larger of the time of issue in Unix milliseconds and the previous number plus one; the client keeps its revocations in `revoked.json`. It kept the trust number a counter compared for equality; changed by Decision 39: the trust number is time-based too.
 - Ruling 35 (spec 1, for Decision 30): the expected root is checked whenever a root would be pinned, and a held pin that differs from it is an error; it names the root only. It left the installation name to the first answer; changed by Decision 38: the installation has an expected-value setting of its own.
-- Ruling 36 (spec 1, for Decision 34): the chain check tests the root's own validity period at the checked time; an expired root is handled as an expired intermediate. Fix-wave addition (2026-11-30, the implementer's ruling, not Eric's decision): a root whose validity has not begun stops signing with the health `stopped` value `root_not_yet_valid`, wired at every site of `root_expired`.
+- Ruling 36 (spec 1, for Decision 34): the chain check tests the root's own validity period at the checked time; an expired root is handled as an expired intermediate. Fix-wave addition (2026-11-30, the implementer's ruling, ratified by Eric 2026-11-30): a root whose validity has not begun stops signing with the health `stopped` value `root_not_yet_valid`, wired at every site of `root_expired`.
 - Ruling 37 (spec 2, for Decision 24): the leeway is 60 seconds for both checks; the failed Slack check is the reason `origin_time`; the signer applies the Slack check too. It made a `ts` ahead of the client's clock the mark `postdated`; rewritten for Decision 40: with the marks gone it is a drop with that reason (spec 2, Ruling 53).
 - Ruling 38 (spec 2, for Decisions 28, 41 and 42): rewritten. It had put the check in the signing key rules and flagged it; Eric moved it into `decide` (Decision 42, which is his). What is left to the plan: the refusal is `forbidden`; the action is one new action on the `Server` object; the claim is handed to `access` uninterpreted and compared there; the administrator flag is tested in the one place it is tested today; `agentmesh signing-keys rotate` uses the human sign-in; spec 1 alone is unchanged.
 - Ruling 39 (spec 2, for Decision 29): dropped. Decision 29 is superseded by Decision 40.
@@ -230,7 +230,7 @@ Eric has not decided these. Each is a proposal he may overrule.
 
 ### Plan rulings of the spec 1 plan
 
-The spec 1 plan (`docs/superpowers/plans/2026-11-12-adr-0019-spec-1-certificate-hierarchy.md`) made these rulings. They are not Eric's decisions and he may overrule any of them. Rulings 1 and 12 of that plan are left out because Eric made them his: Decisions 47 and 48, recorded above. The numbers are the plan's.
+The spec 1 plan (`docs/superpowers/plans/2026-11-12-adr-0019-spec-1-certificate-hierarchy.md`) made these rulings. Eric ratified them on 2026-11-30. Rulings 1 and 12 of that plan are left out because Eric made them his: Decisions 47 and 48, recorded above. The numbers are the plan's.
 
 - Ruling 2: the chain is verified once per reload cycle and its validity period is cached; `pki.VerifyChain` is `CheckChain` followed by `Verified.ValidAt`.
 - Ruling 3: `internal/auth/token` does not import `internal/pki`; a `token.Key` carries the DER chain and its validity period.
@@ -266,7 +266,7 @@ The spec 1 plan (`docs/superpowers/plans/2026-11-12-adr-0019-spec-1-certificate-
 
 ### Plan rulings of the spec 2 plan
 
-The spec 2 plan (`docs/superpowers/plans/2026-11-29-adr-0019-spec-2-signed-human-messages.md`) made these 30 rulings. They are not Eric's decisions and he may overrule any of them; the plan states the cost of each if wrong.
+The spec 2 plan (`docs/superpowers/plans/2026-11-29-adr-0019-spec-2-signed-human-messages.md`) made these 30 rulings. Eric ratified them on 2026-11-30; the plan states the cost of each if wrong.
 
 - Plan ruling 1: the gates of section 9 are `make verify` and `make pre-push-checks` on the final commit, plus `make windows-test` (there is no `windows.yml` and `ci.yml` is dispatch-only).
 - Plan ruling 2: three shapes of one payload (`provenance.Payload`, `core.HumanMessage`, `bus.Origin`), two mappers, each pinned by a test.
@@ -299,7 +299,7 @@ The spec 2 plan (`docs/superpowers/plans/2026-11-29-adr-0019-spec-2-signed-human
 - Plan ruling 29: the origin's email is the normalized claim for `api` and what Slack reported, unchanged, for `slack`.
 - Plan ruling 30: the Arazzo workflow `signing-key-rotation` takes a human administrator's bearer and a fresh provider token for the exchange after the rotation.
 
-The controller's pre-flight rulings of the spec 2 build (also not Eric's):
+The controller's pre-flight rulings of the spec 2 build (ratified by Eric 2026-11-30):
 
 - P1: a stopped signing manager answers a non-retryable `unavailable` (an operator must act); every other refusal to sign is retryable (refines Plan ruling 13).
 - P2: the Slack time rule in the client's session rules is one anchored site, so the selftest can mutate it.
