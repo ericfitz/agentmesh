@@ -144,3 +144,64 @@ func TestLeavesUnreadable(t *testing.T) {
 		t.Fatalf("error does not give the remedy: %v", err)
 	}
 }
+
+// Expired leaves are pruned (issue #71): a leaf expired for more than the
+// grace is dropped when KeepLeaf writes, is not kept when it arrives expired,
+// and is not returned by Material; a message it signed still verifies from the
+// certificate the server attaches.
+func TestKeepLeafPrunesExpired(t *testing.T) {
+	c := newCA(t, "root")
+	in := c.validInter(t, "inst")
+	s := pinned(t, c, "inst")
+	base := time.Now()
+	clock := base
+	now = func() time.Time { return clock }
+	t.Cleanup(func() { now = time.Now })
+	issue := func(at time.Time) *x509.Certificate {
+		pub, _, err := ed25519.GenerateKey(rand.Reader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		l, err := pki.IssueLeaf(in.cert, in.key, pub, at, time.Hour)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return l
+	}
+	a := issue(base)
+	if err := s.KeepLeaf(a); err != nil {
+		t.Fatal(err)
+	}
+	// 90 minutes on: a expired 30 minutes ago, inside the grace: kept.
+	clock = base.Add(90 * time.Minute)
+	b := issue(clock)
+	if err := s.KeepLeaf(b); err != nil {
+		t.Fatal(err)
+	}
+	if m, _, _ := s.Material(); len(m.Leaves) != 2 {
+		t.Fatalf("inside the grace: %d leaves, want 2", len(m.Leaves))
+	}
+	// 3 hours on: a is past the grace; b (expires at +150 min) is inside it.
+	clock = base.Add(3 * time.Hour)
+	m, _, err := s.Material()
+	if err != nil || len(m.Leaves) != 1 || m.Leaf(pki.Thumbprint(b.Raw)) == nil {
+		t.Fatalf("Material after the grace: %d leaves, %v", len(m.Leaves), err)
+	}
+	clock = base.Add(4 * time.Hour) // b is past the grace now too
+	cur := issue(clock)
+	if err := s.KeepLeaf(cur); err != nil {
+		t.Fatal(err)
+	}
+	held, err := s.heldLeaves()
+	if err != nil || len(held) != 1 || !held[0].Equal(cur) {
+		t.Fatalf("file holds %d leaves after a write, %v; want only the current one", len(held), err)
+	}
+	// A leaf that arrives already past the grace is not kept; the file is untouched.
+	old := issue(base)
+	if err := s.KeepLeaf(old); err != nil {
+		t.Fatal(err)
+	}
+	if held, _ := s.heldLeaves(); len(held) != 1 {
+		t.Fatalf("an expired arrival was kept: %d", len(held))
+	}
+}

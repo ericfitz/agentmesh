@@ -207,6 +207,10 @@ agentmesh config -remove       # inside each repository, before you delete the b
 
 `agentmesh-mcponly` has no uninstall: delete its binary and its MCP entry by hand.
 
+## Client log files
+
+The client writes diagnostic logs under `<data dir>/logs/`: `hook.log` (hook fall-open lines), `trust.log` and `provenance.log` (trust and dropped-message notices), and `mcp-<pid>.log` (one per running MCP server, deleted when it exits cleanly). The first three are bounded: when the active file reaches 1 MiB, the next writer renames it to `<name>.1` (replacing an older `.1`) and starts a fresh file, so at most two files of about 1 MiB each exist per log. Writers in different processes share a short non-blocking lock (`<name>.lock`, an empty file that is safe to leave or delete); a writer that does not get it appends anyway, so a hook never waits and the size can exceed the cap by a few lines. Set `AGENTMESH_LOG_MAX_BYTES` (bytes, default 1048576) and `AGENTMESH_LOG_FILES` (files kept in all, the active one included, default 2) to change it; an unset, malformed or non-positive value uses the default. Lowering `AGENTMESH_LOG_FILES` leaves older `.N` files from an earlier setting on disk; delete them by hand. The trust store's `leaves.pem` cache drops a leaf certificate once it has been expired for more than an hour.
+
 ## Or, build from source
 
 Requirements: Go 1.27.

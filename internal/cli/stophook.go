@@ -13,6 +13,7 @@ import (
 	"github.com/ericfitz/agentmesh/internal/bus"
 	"github.com/ericfitz/agentmesh/internal/client"
 	"github.com/ericfitz/agentmesh/internal/client/localmode"
+	"github.com/ericfitz/agentmesh/internal/logfile"
 	"github.com/ericfitz/agentmesh/internal/profile"
 )
 
@@ -31,23 +32,20 @@ type stopHookInput struct {
 // hookLog appends one fall-open diagnostic line to <data dir>/logs/hook.log:
 // `<RFC 3339> pid=<pid> <stage>: <err>`. One shared file, so a misconfigured
 // host does not gain a file per stop; a line is under PIPE_BUF, so appends
-// from two hooks do not interleave. Any failure to write is ignored: the
-// hook's exit is 0 either way.
+// from two hooks do not interleave. logfile rotates it at the cap (issue #71)
+// with a non-blocking lock, so the hook never waits. Any failure to write is
+// ignored: the hook's exit is 0 either way.
 func hookLog(dataDir, stage string, err error) {
 	dir := filepath.Join(dataDir, "logs")
 	if os.MkdirAll(dir, 0o700) != nil {
 		return
 	}
-	f, ferr := os.OpenFile(filepath.Join(dir, "hook.log"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
-	if ferr != nil {
-		return
-	}
-	defer func() { _ = f.Close() }()
 	msg := strings.Join(strings.Fields(err.Error()), " ")
 	if len(msg) > 1000 {
 		msg = msg[:1000]
 	}
-	_, _ = fmt.Fprintf(f, "%s pid=%d %s: %s\n", time.Now().Format(time.RFC3339), os.Getpid(), stage, msg)
+	_ = logfile.Append(filepath.Join(dir, "hook.log"),
+		[]byte(fmt.Sprintf("%s pid=%d %s: %s\n", time.Now().Format(time.RFC3339), os.Getpid(), stage, msg)))
 }
 
 // hookResult is what a hook's work produced: the bytes for stdout, or the

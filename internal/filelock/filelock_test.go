@@ -64,3 +64,28 @@ func TestLockClosedFileErrors(t *testing.T) {
 		t.Fatal("Lock on a closed file must fail")
 	}
 }
+
+// TryLock reports false at once while another handle holds the lock, and true
+// once it is closed.
+func TestTryLockDoesNotBlock(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "x.lock")
+	a := open(t, path)
+	if ok, err := TryLock(a); err != nil || !ok {
+		t.Fatalf("first TryLock = %v, %v", ok, err)
+	}
+	b := open(t, path)
+	defer func() { _ = b.Close() }()
+	start := time.Now()
+	if ok, err := TryLock(b); err != nil || ok {
+		t.Fatalf("second TryLock = %v, %v; want false, nil", ok, err)
+	}
+	if time.Since(start) > time.Second {
+		t.Fatal("TryLock blocked")
+	}
+	if err := a.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := TryLock(b); err != nil || !ok {
+		t.Fatalf("TryLock after close = %v, %v", ok, err)
+	}
+}

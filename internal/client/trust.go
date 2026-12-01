@@ -17,6 +17,7 @@ import (
 	"github.com/ericfitz/agentmesh/internal/bus"
 	"github.com/ericfitz/agentmesh/internal/bus/remote"
 	"github.com/ericfitz/agentmesh/internal/gen"
+	"github.com/ericfitz/agentmesh/internal/logfile"
 	"github.com/ericfitz/agentmesh/internal/profile"
 	"github.com/ericfitz/agentmesh/internal/trust"
 )
@@ -205,6 +206,8 @@ func reportRefused(say func(string), profileName, dataDir string, rep trust.Repo
 // appendTrustLog is best effort: a log that cannot be written never fails a call.
 func appendTrustLog(dataDir, line string) { appendLog(dataDir, "trust.log", line) }
 
+// appendLog writes one timestamped line to <data dir>/logs/<name> through
+// logfile, which rotates it at the cap (issue #71).
 func appendLog(dataDir, name, line string) {
 	if dataDir == "" {
 		return
@@ -213,15 +216,10 @@ func appendLog(dataDir, name, line string) {
 	if os.MkdirAll(dir, 0o700) != nil {
 		return
 	}
-	f, err := os.OpenFile(filepath.Join(dir, name), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
-	if err != nil {
-		return
-	}
 	// One line per call: an embedded newline (an error text from a server)
 	// must not forge a second log line.
 	line = strings.NewReplacer("\r", "\\r", "\n", "\\n").Replace(line)
-	_, _ = fmt.Fprintf(f, "%s %s\n", time.Now().UTC().Format(time.RFC3339), line)
-	_ = f.Close()
+	_ = logfile.Append(filepath.Join(dir, name), []byte(fmt.Sprintf("%s %s\n", time.Now().UTC().Format(time.RFC3339), line)))
 }
 
 // wrapTrust puts the layer on b for a server profile. With no pin (NoDiscover
