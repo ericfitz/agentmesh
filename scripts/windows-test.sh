@@ -79,8 +79,7 @@ cleanup() {
   trap '' INT TERM
   trap - EXIT
   if [ -n "$CHILD" ]; then
-    kill "$CHILD" 2>/dev/null || true
-    wait "$CHILD" 2>/dev/null || true
+    devstate_stop_child "$CHILD"
     CHILD=""
   fi
   if [ "$STARTED" = 1 ]; then

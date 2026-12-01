@@ -6,6 +6,7 @@
 #   VL_TEST_SLEEP=N    the test container sleeps N seconds first
 #   VL_TEST_RC=N       exit status of the test container (default 0)
 #   VL_TEST_LOG=TEXT   what the test container prints (default: ok)
+#   VL_TEST_IGNORE_TERM=1  the test container ignores TERM (records its pid in $VL_CALLS.pid) and sleeps VL_TEST_SLEEP
 set -euo pipefail
 printf '%s\n' "$*" >>"${VL_CALLS:?}"
 case "${1:-}" in
@@ -16,6 +17,11 @@ case "${1:-}" in
     case " $* " in
       *" -d "*) echo fakecontainerid ;;
       *)
+        if [ "${VL_TEST_IGNORE_TERM:-0}" = 1 ]; then
+          echo "$$" >"$VL_CALLS.pid"
+          # shellcheck disable=SC2016  # perl code, not shell
+          exec perl -e '$SIG{TERM} = "IGNORE"; sleep $ARGV[0]' "${VL_TEST_SLEEP:-60}"
+        fi
         if [ -n "${VL_TEST_SLEEP:-}" ]; then
           sleep "$VL_TEST_SLEEP" &
           sp=$!

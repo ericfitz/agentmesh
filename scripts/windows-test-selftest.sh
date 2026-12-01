@@ -416,6 +416,43 @@ case_sigint() {
   finish_case
 }
 
+case_term_ignoring_child_is_killed() {
+  # A vmrun call that ignores TERM must not hold the runner past AGENTMESH_STOP_GRACE (issue #74).
+  setup_case term-ignoring-child-is-killed
+  : >"$CALLS"
+  rm -f "$CALLS.pid"
+  # shellcheck disable=SC2016  # perl code, not shell
+  env AGENTMESH_DEV_STATE="$STATE" AGENTMESH_STOP_GRACE=2 \
+    AGENTMESH_VMRUN="$DATA/vmrun" AGENTMESH_SECURITY="$DATA/security" \
+    AGENTMESH_WINDOWS_TEST_VMX="$VMX" AGENTMESH_WINDOWS_TEST_POLL_SECONDS=1 \
+    WT_CASE_DIR="$DATA/$FIXTURE" WT_BASE_DIR="$DATA/happy" WT_CALLS="$CALLS" WT_VMX="$VMX" \
+    bash "$SCRIPT" HEAD >"$OUT" 2>"$ERR" &
+  local pid=$! n=0
+  until [ -s "$CALLS.pid" ]; do
+    n=$((n + 1))
+    if [ "$n" -gt 150 ]; then fail "the job never started"; break; fi
+    sleep 0.2
+  done
+  kill -TERM "$pid" 2>/dev/null || true
+  n=0
+  while kill -0 "$pid" 2>/dev/null; do
+    n=$((n + 1))
+    if [ "$n" -gt 100 ]; then fail "the runner was still running 10 s after SIGTERM"; kill -KILL "$pid" 2>/dev/null || true; break; fi
+    sleep 0.1
+  done
+  RC=0
+  wait "$pid" || RC=$?
+  expect_rc 143
+  expect_stop_hard
+  expect_no_lock
+  if [ -s "$CALLS.pid" ]; then
+    local cp
+    cp=$(cat "$CALLS.pid")
+    if kill -0 "$cp" 2>/dev/null; then fail "the TERM-ignoring child $cp is still running"; kill -KILL "$cp" 2>/dev/null || true; fi
+  fi
+  finish_case
+}
+
 case_run_timeout() {
   setup_case run-timeout
   run_script AGENTMESH_WINDOWS_TEST_RUN_TIMEOUT=2
@@ -477,7 +514,7 @@ case_revert_fails() {
 }
 
 for c in happy test_fails stale_pass_cleared tools_timeout already_running already_running_other_spelling stale_lock live_lock bad_lock reused_pid_lock other_user_lock mutex_timeout dash_commit bad_mutex_tries zero_pid_lock stale_stop_fails final_stop_fails \
-  no_keychain source_vm copy_back_fails sigint run_timeout stale_baseline bad_vm_password \
+  no_keychain source_vm copy_back_fails sigint term_ignoring_child_is_killed run_timeout stale_baseline bad_vm_password \
   bad_guest_password revert_retry revert_fails; do
   "case_$c"
 done

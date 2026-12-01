@@ -70,8 +70,7 @@ cleanup() {
     "$DOCKER" rm -f "$TESTC" "$PG" >/dev/null 2>&1 || true
   fi
   if [ -n "$CHILD" ]; then
-    kill "$CHILD" 2>/dev/null || true
-    wait "$CHILD" 2>/dev/null || true
+    devstate_stop_child "$CHILD"
     CHILD=""
   fi
   if [ "$NET_MADE" = 1 ]; then

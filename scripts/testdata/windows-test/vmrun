@@ -6,6 +6,7 @@
 #   exit.<command>                  exit code of every call of <command> (stderr gets a line)
 #   once.<command>.out              output of the first call, which then exits 255
 #   sleep.job                       seconds the job's runProgramInGuest sleeps
+#   ignore-term.job                 with sleep.job: the job ignores TERM (pid in $WT_CALLS.pid)
 #   badvp, badgp                    reject the VM or the guest password
 #   results.txt, job.out.txt, logs/ what CopyFileFromGuestToHost copies back
 set -euo pipefail
@@ -77,7 +78,14 @@ case "$cmd" in
   runProgramInGuest)
     case "$*" in
       *job.ps1*)
-        if f=$(fx sleep.job) && [ -n "$f" ]; then exec sleep "$(cat "$f")"; fi
+        if f=$(fx sleep.job) && [ -n "$f" ]; then
+          if [ -n "$(fx ignore-term.job)" ]; then
+            echo "$$" >"$WT_CALLS.pid"
+            # shellcheck disable=SC2016  # perl code, not shell
+            exec perl -e '$SIG{TERM} = "IGNORE"; sleep $ARGV[0]' "$(cat "$f")"
+          fi
+          exec sleep "$(cat "$f")"
+        fi
         ;;
     esac
     ;;

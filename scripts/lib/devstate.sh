@@ -151,3 +151,24 @@ devstate_lock_write() {
 devstate_lock_release() {
   if [ -f "$1" ] && [ "$(cut -d' ' -f1 "$1" 2>/dev/null)" = "$$" ]; then rm -f "$1"; fi
 }
+
+# devstate_stop_child PID [GRACE_SECONDS]: stop a background child of this shell. Sends TERM, polls
+# up to GRACE (default 30, else $AGENTMESH_STOP_GRACE) seconds for it to end, then KILL, and waits
+# for it. Always returns 0. The bound keeps a child that ignores TERM from holding a cleanup
+# trap forever (issue #74); same pattern as the supervisor of scripts/check-gates-selftest.sh.
+devstate_stop_child() {
+  local pid=${1:-} grace=${2:-${AGENTMESH_STOP_GRACE:-30}} n=0
+  [ -n "$pid" ] || return 0
+  case "$grace" in '' | *[!0-9]*) grace=30 ;; esac
+  kill -TERM "$pid" 2>/dev/null || true
+  while kill -0 "$pid" 2>/dev/null; do
+    n=$((n + 1))
+    if [ "$n" -gt $((grace * 10)) ]; then
+      kill -KILL "$pid" 2>/dev/null || true
+      break
+    fi
+    sleep 0.1
+  done
+  wait "$pid" 2>/dev/null || true
+  return 0
+}

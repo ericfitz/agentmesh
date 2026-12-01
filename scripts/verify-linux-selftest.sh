@@ -265,6 +265,36 @@ case_sigterm() {
   [ ! -e "$STATE/verify-linux-$SHA.lock" ] || fail "lock remains"
   finish_case
 }
+case_term_ignoring_child_is_killed() {
+  # A child that ignores TERM must not hold the runner past AGENTMESH_STOP_GRACE (issue #74).
+  setup_case term-ignoring-child-is-killed
+  env AGENTMESH_DEV_STATE="$STATE" AGENTMESH_DOCKER="$FAKE" VL_CALLS="$CALLS" VL_TEST_SLEEP=60 VL_TEST_IGNORE_TERM=1 \
+    AGENTMESH_STOP_GRACE=2 AGENTMESH_VERIFY_LINUX_PG_TRIES=3 AGENTMESH_VERIFY_LINUX_POLL_SECONDS=0 \
+    bash "$SCRIPT" HEAD >"$OUT" 2>"$ERR" &
+  local pid=$! n=0
+  until [ -s "$CALLS.pid" ]; do
+    n=$((n + 1))
+    if [ "$n" -gt 150 ]; then fail "the test container never started"; break; fi
+    sleep 0.1
+  done
+  kill -TERM "$pid" 2>/dev/null || true
+  n=0
+  while kill -0 "$pid" 2>/dev/null; do
+    n=$((n + 1))
+    if [ "$n" -gt 100 ]; then fail "the script was still running 10 s after SIGTERM"; kill -KILL "$pid" 2>/dev/null || true; break; fi
+    sleep 0.1
+  done
+  RC=0
+  wait "$pid" || RC=$?
+  expect_rc 143
+  expect_cleanup
+  if [ -s "$CALLS.pid" ]; then
+    local cp
+    cp=$(cat "$CALLS.pid")
+    if kill -0 "$cp" 2>/dev/null; then fail "the TERM-ignoring child $cp is still running"; kill -KILL "$cp" 2>/dev/null || true; fi
+  fi
+  finish_case
+}
 case_bad_mutex_tries() {
   setup_case bad-mutex-tries
   run_script AGENTMESH_DEV_MUTEX_TRIES=abc
@@ -293,7 +323,7 @@ case_dash_commit() {
   finish_case
 }
 
-for c in docker_down pg_never_ready test_fails container_cannot_run timeout live_lock stale_lock bad_lock happy second_run_reruns bad_commit reused_pid_lock other_user_lock mutex_timeout non_test_failure sigterm dash_commit bad_mutex_tries zero_pid_lock; do
+for c in docker_down pg_never_ready test_fails container_cannot_run timeout live_lock stale_lock bad_lock happy second_run_reruns bad_commit reused_pid_lock other_user_lock mutex_timeout non_test_failure sigterm term_ignoring_child_is_killed dash_commit bad_mutex_tries zero_pid_lock; do
   "case_$c"
 done
 
