@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/ericfitz/agentmesh/internal/pki"
+	"github.com/ericfitz/agentmesh/internal/provenance"
 )
 
 func newLeaf(t testing.TB, in testInter) *x509.Certificate {
@@ -203,5 +204,58 @@ func TestKeepLeafPrunesExpired(t *testing.T) {
 	}
 	if held, _ := s.heldLeaves(); len(held) != 1 {
 		t.Fatalf("an expired arrival was kept: %d", len(held))
+	}
+}
+
+// A message signed by a leaf that was pruned from Material still verifies with
+// the certificate the response supplies, with the clock past the grace: the
+// check uses the message's own time against the leaf's validity (issue #71).
+func TestPrunedLeafStillVerifiesFromSuppliedCertificate(t *testing.T) {
+	c := newCA(t, "root")
+	in := c.validInter(t, "inst")
+	s := pinned(t, c, "inst")
+	if _, err := s.Apply(Bundle{TrustNumber: 2, Intermediates: [][]byte{in.cert.Raw}, RootCRL: c.rootCRL(t, 1)}); err != nil {
+		t.Fatal(err)
+	}
+	base := time.Now().Truncate(time.Millisecond)
+	clock := base
+	now = func() time.Time { return clock }
+	t.Cleanup(func() { now = time.Now })
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	leaf, err := pki.IssueLeaf(in.cert, in.key, pub, base, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	signed, err := provenance.Sign(provenance.Payload{
+		V: 1, Seq: 5, ChannelID: 3, Channel: "ops", Sender: "dana@example.com", SenderKind: provenance.Human,
+		TS: base.Add(10 * time.Minute).UnixMilli(), Content: "signed text",
+		Origin: provenance.Origin{Source: provenance.SourceAPI, Email: "dana@example.com"},
+	}, leaf, priv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.KeepLeaf(leaf); err != nil {
+		t.Fatal(err)
+	}
+	clock = base.Add(4 * time.Hour) // far past the grace
+	// Another leaf's write prunes the old one from the file.
+	if err := s.KeepLeaf(newLeaf(t, in)); err != nil {
+		t.Fatal(err)
+	}
+	m, _, err := s.Material()
+	if err != nil || m.Leaf(pki.Thumbprint(leaf.Raw)) != nil {
+		t.Fatalf("the expired leaf is still held: %v", err)
+	}
+	tr := provenance.Trust{Root: m.Pin.Root, Installation: m.Pin.Installation, Intermediates: m.Intermediates, Revoked: m.Revoked, Leaf: m.Leaf}
+	d := provenance.Delivered{Signed: signed, Seq: 5, ChannelID: 3}
+	if _, r := provenance.Verify(d, nil, tr); r != provenance.UnknownCertificate {
+		t.Fatalf("without the certificate: %q, want %q", r, provenance.UnknownCertificate)
+	}
+	v, r := provenance.Verify(d, [][]byte{leaf.Raw}, tr)
+	if r != "" || v.Payload.Seq != 5 {
+		t.Fatalf("with the supplied certificate: reason %q", r)
 	}
 }

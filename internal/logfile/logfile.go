@@ -8,7 +8,13 @@
 // Configuration lives here and nowhere else: Options, whose defaults are 1 MiB
 // and 2 files in all (the active file and one rotated); the environment
 // variables AGENTMESH_LOG_MAX_BYTES and AGENTMESH_LOG_FILES override them for
-// every writer (an unset, malformed or non-positive value is ignored).
+// every writer (an unset, malformed or non-positive value is ignored; a file
+// count above MaxFiles is lowered to it, so a rotation stays inside a hook's
+// 500 ms budget).
+//
+// On Windows a rename of a file another process has open fails; rotate retries
+// it for at most renameBudget in all, then gives up and the writer appends to
+// the active file, so rotation is skipped (never blocked) while the file is held.
 //
 // The package imports the standard library and internal/filelock only.
 package logfile
@@ -18,6 +24,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/ericfitz/agentmesh/internal/filelock"
 )
@@ -27,6 +34,13 @@ const (
 	DefaultMaxBytes int64 = 1 << 20
 	// DefaultFiles is the number of files kept: the active one plus one rotated.
 	DefaultFiles = 2
+
+	// MaxFiles is the most files kept in all; a larger setting is lowered to it.
+	MaxFiles = 10
+
+	// renameBudget is the total sleep a rotation spends retrying renames that
+	// Windows refuses because another process holds the file.
+	renameBudget = 100 * time.Millisecond
 
 	// EnvMaxBytes and EnvFiles override the defaults.
 	EnvMaxBytes = "AGENTMESH_LOG_MAX_BYTES"
@@ -51,7 +65,7 @@ func FromEnv() Options {
 	if n, err := strconv.Atoi(strings.TrimSpace(os.Getenv(EnvFiles))); err == nil && n > 0 {
 		o.Files = n
 	}
-	return o
+	return o.normalized()
 }
 
 func (o Options) normalized() Options {
@@ -60,6 +74,9 @@ func (o Options) normalized() Options {
 	}
 	if o.Files <= 0 {
 		o.Files = DefaultFiles
+	}
+	if o.Files > MaxFiles {
+		o.Files = MaxFiles
 	}
 	return o
 }
@@ -105,6 +122,7 @@ func rotate(o Options, path string) {
 	if st, err := os.Stat(path); err != nil || st.Size() < o.MaxBytes {
 		return
 	}
+	b := &budget{left: renameBudget}
 	last := o.Files - 1 // number of the oldest rotated file kept
 	if last == 0 {
 		_ = os.Remove(path)
@@ -112,9 +130,36 @@ func rotate(o Options, path string) {
 	}
 	_ = os.Remove(numbered(path, last))
 	for n := last - 1; n >= 1; n-- {
-		_ = os.Rename(numbered(path, n), numbered(path, n+1))
+		_ = b.rename(numbered(path, n), numbered(path, n+1))
 	}
-	_ = os.Rename(path, numbered(path, 1))
+	_ = b.rename(path, numbered(path, 1))
+}
+
+// Seams for tests.
+var (
+	rename    = os.Rename
+	sleep     = time.Sleep
+	retryable = isRetryable
+)
+
+// budget bounds the time one rotation spends retrying renames.
+type budget struct{ left time.Duration }
+
+// rename is os.Rename that, while it fails with a retryable error (Windows:
+// another process has the file open), sleeps 10 ms, 20 ms, ... and tries
+// again until the budget is spent. It returns the last error.
+func (b *budget) rename(oldpath, newpath string) error {
+	err := rename(oldpath, newpath)
+	for i := 1; err != nil && retryable(err) && b.left > 0; i++ {
+		d := time.Duration(i) * 10 * time.Millisecond
+		if d > b.left {
+			d = b.left
+		}
+		sleep(d)
+		b.left -= d
+		err = rename(oldpath, newpath)
+	}
+	return err
 }
 
 func numbered(path string, n int) string { return fmt.Sprintf("%s.%d", path, n) }

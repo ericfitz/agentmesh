@@ -28,6 +28,15 @@ func (invalidSigner) Sign(context.Context, core.HumanMessage) (string, int64, er
 }
 func (invalidSigner) Behind() {}
 
+// unavailableSigner answers the retryable unavailable of a stopped or busy
+// signing manager.
+type unavailableSigner struct{}
+
+func (unavailableSigner) Sign(context.Context, core.HumanMessage) (string, int64, error) {
+	return "", 0, core.E(bus.CodeUnavailable, "signing is unavailable")
+}
+func (unavailableSigner) Behind() {}
+
 // fixedTrust is the TrustSource core.New requires beside a Signer.
 type fixedTrust struct{}
 
@@ -41,12 +50,66 @@ func (fixedTrust) Signing() bus.HealthSigning { return bus.HealthSigning{} }
 // classInvalid branch).
 func TestInvalidSendIsRecordedAndIgnored(t *testing.T) {
 	ctx := context.Background()
+	st, b, s, logs, m := invalidSendFixture(t, invalidSigner{})
+	for pass := 1; pass <= 2; pass++ {
+		got, err := s.handleMessage(ctx, "C1", m, false)
+		if got != OutcomeIgnored || err != nil {
+			t.Fatalf("pass %d: outcome %q, err %v; want %q, nil", pass, got, err, OutcomeIgnored)
+		}
+	}
+	// The classInvalid branch, not s.drop, recorded it: only that branch logs this
+	// line, and only on the first pass (the second stops at the dropped check).
+	if n := strings.Count(logs.String(), "slack message ignored"); n != 1 {
+		t.Fatalf("%d classInvalid log lines, want 1:\n%s", n, logs.String())
+	}
+	dropped, mapped := bridgeState(t, st, b, m)
+	if !dropped || mapped {
+		t.Fatalf("dropped = %v, mapped = %v; want the ts in the drop set and no map row", dropped, mapped)
+	}
+}
+
+// A retryable signer error (unavailable) is not final: OutcomeRetry, nothing
+// recorded in the drop set.
+func TestUnavailableSignerRetriesAndRecordsNoDrop(t *testing.T) {
+	ctx := context.Background()
+	st, b, s, logs, m := invalidSendFixture(t, unavailableSigner{})
+	got, err := s.handleMessage(ctx, "C1", m, false)
+	if got != OutcomeRetry {
+		t.Fatalf("outcome %q, err %v; want %q", got, err, OutcomeRetry)
+	}
+	if strings.Contains(logs.String(), "slack message ignored") {
+		t.Fatalf("an unavailable signer took the classInvalid branch:\n%s", logs.String())
+	}
+	if dropped, mapped := bridgeState(t, st, b, m); dropped || mapped {
+		t.Fatalf("dropped = %v, mapped = %v; want neither", dropped, mapped)
+	}
+}
+
+func bridgeState(t *testing.T, st store.Store, b store.Bridge, m slackapi.Message) (dropped, mapped bool) {
+	t.Helper()
+	if err := st.Read(context.Background(), func(ctx context.Context, tx store.Tx) error {
+		var err error
+		if dropped, err = tx.BridgeDropped(ctx, b.ID, m.TS); err != nil {
+			return err
+		}
+		_, err = tx.BridgeMessageByTS(ctx, b.ID, m.TS)
+		mapped = err == nil
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return dropped, mapped
+}
+
+func invalidSendFixture(t *testing.T, signer core.Signer) (store.Store, store.Bridge, *Service, *testkit.LockedBuffer, slackapi.Message) {
+	t.Helper()
+	ctx := context.Background()
 	st, err := sqlite.Open(ctx, filepath.Join(t.TempDir(), "ab.db"), sqlite.Options{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = st.Close() })
-	c, err := core.New(st, core.Defaults(), core.Options{Now: time.Now, Trust: fixedTrust{}, Signer: invalidSigner{}})
+	c, err := core.New(st, core.Defaults(), core.Options{Now: time.Now, Trust: fixedTrust{}, Signer: signer})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -91,32 +154,5 @@ func TestInvalidSendIsRecordedAndIgnored(t *testing.T) {
 		t.Fatal(err)
 	}
 	m := slackapi.Message{User: "U1", TS: "1700000000.000100", Text: "hello"}
-	for pass := 1; pass <= 2; pass++ {
-		got, err := s.handleMessage(ctx, "C1", m, false)
-		if got != OutcomeIgnored || err != nil {
-			t.Fatalf("pass %d: outcome %q, err %v; want %q, nil", pass, got, err, OutcomeIgnored)
-		}
-	}
-	// The classInvalid branch, not s.drop, recorded it: only that branch logs this line.
-	if !strings.Contains(logs.String(), "slack message ignored") {
-		t.Fatalf("no classInvalid log line:\n%s", logs.String())
-	}
-	var dropped bool
-	var n int
-	if err := st.Read(ctx, func(ctx context.Context, tx store.Tx) error {
-		var err error
-		if dropped, err = tx.BridgeDropped(ctx, b.ID, m.TS); err != nil {
-			return err
-		}
-		_, err = tx.BridgeMessageByTS(ctx, b.ID, m.TS)
-		if err == nil {
-			n = 1
-		}
-		return nil
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if !dropped || n != 0 {
-		t.Fatalf("dropped = %v, mapped = %d; want the ts in the drop set and no map row", dropped, n)
-	}
+	return st, b, s, logs, m
 }

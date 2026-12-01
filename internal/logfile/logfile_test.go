@@ -2,6 +2,7 @@ package logfile
 
 import (
 	"bufio"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -9,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/ericfitz/agentmesh/internal/filelock"
 )
@@ -220,5 +222,73 @@ func TestConcurrentProcessesAndGoroutines(t *testing.T) {
 			}
 		}
 		_ = f.Close()
+	}
+}
+
+func TestFilesAreCapped(t *testing.T) {
+	t.Setenv(EnvFiles, "500")
+	if o := FromEnv(); o.Files != MaxFiles {
+		t.Fatalf("Files = %d, want %d", o.Files, MaxFiles)
+	}
+	p := filepath.Join(t.TempDir(), "x.log")
+	o := Options{MaxBytes: 10, Files: 1000}
+	for i := 0; i < 100; i++ {
+		if err := AppendWith(o, p, []byte("0123456789\n")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !exists(p+".9") || exists(p+".10") {
+		t.Fatalf("want rotated files .1 to .%d only", MaxFiles-1)
+	}
+}
+
+func fakeRename(t *testing.T, fail func(n int) error) (calls *int, slept *time.Duration) {
+	t.Helper()
+	oldR, oldS, oldT := rename, sleep, retryable
+	t.Cleanup(func() { rename, sleep, retryable = oldR, oldS, oldT })
+	calls, slept = new(int), new(time.Duration)
+	rename = func(string, string) error { *calls++; return fail(*calls) }
+	sleep = func(d time.Duration) { *slept += d }
+	retryable = func(err error) bool { return err == errBusy }
+	return calls, slept
+}
+
+var errBusy = errors.New("sharing violation")
+
+// A rename refused twice because another process holds the file succeeds on
+// the third try.
+func TestRenameRetriesAHeldFile(t *testing.T) {
+	calls, slept := fakeRename(t, func(n int) error {
+		if n < 3 {
+			return errBusy
+		}
+		return nil
+	})
+	b := &budget{left: renameBudget}
+	if err := b.rename("a", "b"); err != nil || *calls != 3 || *slept != 30*time.Millisecond {
+		t.Fatalf("err %v, calls %d, slept %v", err, *calls, *slept)
+	}
+}
+
+// A file that stays held gives up inside the budget, shared by all renames of
+// one rotation, and a non-retryable error is not retried.
+func TestRenameBudgetIsBounded(t *testing.T) {
+	calls, slept := fakeRename(t, func(int) error { return errBusy })
+	b := &budget{left: renameBudget}
+	for i := 0; i < 5; i++ {
+		if err := b.rename("a", "b"); err != errBusy {
+			t.Fatalf("err %v", err)
+		}
+	}
+	if *slept != renameBudget || renameBudget >= 300*time.Millisecond {
+		t.Fatalf("slept %v, budget %v", *slept, renameBudget)
+	}
+	if *calls > 10 {
+		t.Fatalf("%d rename calls", *calls)
+	}
+	other := errors.New("no such file")
+	c2, _ := fakeRename(t, func(int) error { return other })
+	if err := (&budget{left: renameBudget}).rename("a", "b"); err != other || *c2 != 1 {
+		t.Fatalf("err %v, calls %d", err, *c2)
 	}
 }

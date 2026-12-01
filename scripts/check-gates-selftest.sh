@@ -1795,6 +1795,7 @@ block_trust_gates_fire() {
 	m7_probe_rules "$label" internal/pki/probe_m7.go "$m/internal/filelock" pki-leaf provenance-leaf
 	m7_probe "$label" internal/pki/rootca/probe_m7.go "$m/internal/oidctest" "deps_violation=$m/internal/pki/rootca imports $m/internal/oidctest" pki-leaf
 	m7_probe "$label" internal/trust/probe_m7.go "$m/internal/oidctest" "deps_violation=$m/internal/trust imports $m/internal/oidctest" trust-leaf
+	m7_probe "$label" internal/logfile/probe_m7.go "$m/internal/oidctest" "deps_violation=$m/internal/logfile imports $m/internal/oidctest" logfile-leaf
 	# internal/atomicfile is allowed by keyprovider-leaf (through auth/keys),
 	# pki-leaf (rootca) and trust-leaf: a dependency it grows trips all three.
 	m7_probe_rules "$label" internal/atomicfile/probe_m7.go "$m/internal/oidctest" keyprovider-leaf pki-leaf trust-leaf

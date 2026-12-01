@@ -22,7 +22,11 @@ func TestHookLogIsBounded(t *testing.T) {
 	if _, err := os.Stat(p + ".2"); err == nil {
 		t.Fatal("hook.log kept more than 2 files")
 	}
-	if st, _ := os.Stat(p); st.Size() > 2300 {
+	st, err := os.Stat(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.Size() > 2300 {
 		t.Fatalf("hook.log is %d bytes", st.Size())
 	}
 }
