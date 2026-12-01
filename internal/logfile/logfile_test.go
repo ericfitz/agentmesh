@@ -206,7 +206,7 @@ func TestConcurrentProcessesAndGoroutines(t *testing.T) {
 		if name == "x.log.lock" {
 			continue
 		}
-		if name != "x.log" && name != "x.log.1" && !(runtime.GOOS == "windows" && name == "x.log.rotating") {
+		if name != "x.log" && name != "x.log.1" && (runtime.GOOS != "windows" || name != "x.log.rotating") {
 			t.Fatalf("unexpected file %s", name)
 		}
 		// 16 writers; a lost lock race can overshoot by at most one line each.
