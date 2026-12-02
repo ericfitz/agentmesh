@@ -115,8 +115,18 @@ Columns: setting, environment variable, type, default, bounds (inclusive; from `
 | `slack_max_message_chars` | `AGENTMESH_SERVER_SLACK_MAX_MESSAGE_CHARS` | int | `3000` | 200 to 3000 (3000 is Slack's limit for a section's text). A longer bus message is cut and ends with a note pointing to agentmesh. |
 | `slack_canvas_enabled` | `AGENTMESH_SERVER_SLACK_CANVAS_ENABLED` | bool | `true` | `true` or `false`. Whether every live bridge's Slack channel carries the read-only scope canvas (tasks and memories). Ignored without the token files. See `slack-bridge.md`. |
 | `slack_canvas_coalesce_seconds` | `AGENTMESH_SERVER_SLACK_CANVAS_COALESCE_SECONDS` | int | `30` | 5 to 600. How long after the first change the canvas of a scope is rebuilt; changes in the window join one rebuild. |
+| `shutdown_delay_seconds` | `AGENTMESH_SERVER_SHUTDOWN_DELAY_SECONDS` | int | `5` | 0 to 60; 0 turns the delay off. On SIGTERM or SIGINT the server answers `GET /v1/health` with 503 `shutting down` (retryable) for this long while every other operation, `GET /v1/discover` included, keeps serving, so a Kubernetes Service stops routing to the replica before the listener closes. Then the listener closes and the drain starts. See "Shutdown" below. |
+| `shutdown_timeout_seconds` | `AGENTMESH_SERVER_SHUTDOWN_TIMEOUT_SECONDS` | int | `20` | 1 to 300. How long the drain waits for in-flight requests after the listener closes, before it closes the remaining connections. Open watches end at once when the drain starts, so there is no cross-check against `watch_max_seconds`. See "Shutdown" below. |
 | `log_level` | `AGENTMESH_SERVER_LOG_LEVEL` | string | `"info"` | `debug`, `info`, `warn` or `error`. Log records are JSON lines on standard output unless `log_file` is set; see "Logging" below. |
 | `log_file` | `AGENTMESH_SERVER_LOG_FILE` | string | `(unset)` | Flag `-log-file`. A file the server writes its log records to instead of standard output (a relative path is made absolute at start). Rotated at 100 MiB, 5 backups, 30 days, not compressed. One process per file. An unwritable path exits 2. |
+
+### Shutdown
+
+On the first SIGTERM or SIGINT the server (1) answers `GET /v1/health` with 503, code `unavailable`, `detail` `shutting down`, `retryable` true, and keeps serving everything else for `shutdown_delay_seconds` (with 0 the step is skipped); (2) ends every open watch with 204 (the answer of a watch that timed out, so clients re-arm against the Service, which routes to another replica) and closes the listener; (3) waits up to `shutdown_timeout_seconds` for in-flight requests, then closes the remaining connections; (4) stops maintenance and the Slack bridge, which release their locks, so another replica takes them without waiting for the lease. A clean shutdown exits 0; a drain that hits the timeout exits 1.
+
+A second SIGTERM or SIGINT at any point skips the rest: the server stops maintenance and the bridge, releases their locks within 5 seconds, and exits 1 at once.
+
+A Kubernetes pod needs `terminationGracePeriodSeconds` of at least `shutdown_delay_seconds` + `shutdown_timeout_seconds` + 5 (30 at the defaults, which is also the Kubernetes default). `deploy.md` has a complete Deployment.
 
 ### Logging
 

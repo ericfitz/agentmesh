@@ -15,7 +15,7 @@ agentmesh server -listen 127.0.0.1:8420 -sqlite /var/lib/agentmesh/agentmesh.db 
 
 There is no default port: `listen` is required, and the server exits 2 with `listen is required` without it. The same goes for the trust settings: without `root_certificate_file`, `installation_name` or one of `intermediate_key_file` and `intermediate_key_uri` the server exits 2 and names the missing setting. On a loopback address (or a `unix:<path>` socket, created mode 0600; on Windows it gets an owner-only ACL) registration defaults to `open` (Decision 20): an agent claims any free name with an unauthenticated `register`. Any other address defaults to `enrollment` (Decision 58, 72); `-registration open|enrollment` overrides either default.
 
-On start the server logs a record with the message `agentmesh server listening on ...` (attributes `address`, `engine`, `registration`, `issuer`, `leaf`, `leaf_not_after`) with the engine, registration mode, issuer and the thumbprint and expiry of the leaf certificate it just made. SIGINT or SIGTERM starts a shutdown that gives in-flight requests up to 60 seconds; a clean shutdown exits 0. Log records are JSON lines on standard output (or in `log_file`); see "Logging" in `configuration.md`.
+On start the server logs a record with the message `agentmesh server listening on ...` (attributes `address`, `engine`, `registration`, `issuer`, `leaf`, `leaf_not_after`) with the engine, registration mode, issuer and the thumbprint and expiry of the leaf certificate it just made. SIGINT or SIGTERM starts a shutdown: `GET /v1/health` answers 503 for `shutdown_delay_seconds` (default 5), then the listener closes and in-flight requests get up to `shutdown_timeout_seconds` (default 20); a clean shutdown exits 0, a second signal exits 1 at once (`configuration.md`, "Shutdown"). Log records are JSON lines on standard output (or in `log_file`); see "Logging" in `configuration.md`.
 
 The SQLite file is created with mode 0600. An existing file readable or writable by group or others is refused: `agentmesh server` and `agentmesh server admin` exit non-zero with an error that names the path and mode; fix it with `chmod 600`. (Local mode, which has no certificates, only warns.) The file runs in WAL mode, so `-wal` and `-shm` files sit next to it.
 
@@ -43,7 +43,7 @@ docker run -d --name agentmesh --user "$(id -u):$(id -g)" -p 127.0.0.1:8420:8420
 
 A container listens on `0.0.0.0`, which is not local, so registration defaults to `enrollment`; the `-registration` flag, passed as the container command, is the override (`agentmesh:local -registration open`). The intermediate key file is mode 0600 and the server refuses a key file other accounts can read, so the container's user must be the file's owner: this example runs the container as the user that made `ca/` (`--user`, as `deploy/docker-compose.yml` does with `AGENTMESH_UID` and `AGENTMESH_GID`), and then that user must be able to write `data/`. Without `--user` the container runs as uid 65532: give the key file to it (`chown 65532:65532 ca/intermediate.key`); a named volume takes the ownership of `/data`, and a bind-mounted data directory must be writable by uid 65532 (`chown 65532:65532 <dir>`). The CA files are only read, so they can be mounted read-only (`:ro`, as above). The container exits 2 with a message when no store, no `listen` or no trust setting is configured.
 
-`docker stop` waits 10 seconds by default before killing; pass `--time 60` (compose: `stop_grace_period: 60s`) to leave the full drain.
+`docker stop` waits 10 seconds by default before killing, and a drain at the defaults takes up to 5 s of delay plus up to 20 s of drain timeout (`configuration.md`, "Shutdown"); pass `--time 30` (compose: `stop_grace_period: 30s`), which is delay + timeout + 5, so the server is never killed mid-drain.
 
 ### The certificates
 
@@ -126,3 +126,119 @@ curl -fsS http://127.0.0.1:8420/v1/health
 ```
 
 The image has no shell or `curl`, so probe from the host or the orchestrator, not from inside the container. The document, its tiers and the 503 are described in [health.md](health.md).
+
+## 6. Kubernetes
+
+The example below is a Deployment and a Service for several replicas over Postgres. It is a starting point: the names, the resource figures and the probe timings are values to adjust, not measurements.
+
+**Postgres only for more than one replica.** Set `replicas` above 1 only over Postgres. Over SQLite run exactly one replica (`replicas: 1`, strategy `Recreate`, the database file on a `ReadWriteOnce` volume at `/data`): two servers over one SQLite file do not share wake-ups (section 4), and a rolling update would run two at once.
+
+**Shutdown.** The server drains itself on SIGTERM (`configuration.md`, "Shutdown"; ADR 0010 addendum): `GET /v1/health` answers 503 `shutting down` for `shutdown_delay_seconds` (default 5) while everything else keeps serving, then open watches end with 204 (clients re-arm and reach another replica), the listener closes and in-flight requests get `shutdown_timeout_seconds` (default 20). The image has no shell, so there is no `preStop` exec hook, and none is needed: the delay does the job of a `preStop` sleep. Three numbers must agree:
+
+- `terminationGracePeriodSeconds` is at least `shutdown_delay_seconds` + `shutdown_timeout_seconds` + 5 (30 at the defaults, which is also the Kubernetes default). Below that the kubelet kills the pod mid-drain.
+- `shutdown_delay_seconds` is more than the readiness probe takes to fail (`periodSeconds` times `failureThreshold`, 2 s in the example) plus the time the endpoint change takes to reach the proxies or the ingress in front of the Service, so no new request is routed to the pod after the listener closes. Raise it, and the grace period with it, when a slow ingress needs longer.
+- Anything between the client and the pod (an ingress, a load balancer) must allow a read timeout above `watch_max_seconds` (section "Behind a reverse proxy").
+
+**Secrets.** The Postgres DSN holds a password, so it comes from a Secret as the environment variable `AGENTMESH_SERVER_POSTGRES` (there is no setting that reads the DSN from a file). The root certificate is public and can sit in a ConfigMap. The intermediate key must be a file with no mode bit outside 0600, which the server checks (`internal/fileacl`): a Secret volume is owned by root, a non-root container cannot read it at mode 0400, and the group-readable mode the kubelet's `fsGroup` handling adds is refused. The example copies the key to an in-memory `emptyDir` in an init container with mode 0600 and owner 65532 (the image itself has no shell, so the init container uses a different image, `busybox`; pin it by digest in your cluster). A key in a key service (`intermediate_key_uri`, `signing-keys.md`) needs no key file at all and is the better choice on a cluster that has workload identity. Run the CA bootstrap of section 2 (`ca csr`, `ca sign`, `ca install` against the same Postgres) once before the first replica starts, for example as a Job; replicas that start without the installed intermediate certificate exit 2.
+
+```yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: agentmesh
+spec:
+  selector: {app: agentmesh}
+  ports:
+    - {name: http, port: 8420, targetPort: http}
+  # No session affinity: any replica serves any request.
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: agentmesh
+spec:
+  replicas: 2                      # more than 1 only over Postgres
+  selector:
+    matchLabels: {app: agentmesh}
+  strategy:
+    type: RollingUpdate
+    rollingUpdate: {maxSurge: 1, maxUnavailable: 0}
+  template:
+    metadata:
+      labels: {app: agentmesh}
+    spec:
+      terminationGracePeriodSeconds: 30     # at least shutdown_delay_seconds + shutdown_timeout_seconds + 5
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532                    # the image's nonroot uid and gid
+        runAsGroup: 65532
+        seccompProfile: {type: RuntimeDefault}
+      initContainers:
+        - name: intermediate-key
+          image: busybox:stable             # pin by digest
+          command: [sh, -c, "cp /secret/intermediate.key /ca/intermediate.key && chmod 600 /ca/intermediate.key && chown 65532:65532 /ca/intermediate.key"]
+          securityContext:
+            runAsUser: 0                    # chown needs it; this container exits before the server starts
+            runAsNonRoot: false
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL], add: [CHOWN]}
+          volumeMounts:
+            - {name: ca-secret, mountPath: /secret, readOnly: true}
+            - {name: ca, mountPath: /ca}
+      containers:
+        - name: agentmesh
+          image: agentmesh:2.0.0            # your registry and tag
+          # The image's entrypoint is /agentmesh server; the settings are environment variables.
+          env:
+            - {name: AGENTMESH_SERVER_LISTEN, value: "0.0.0.0:8420"}
+            - {name: AGENTMESH_SERVER_ISSUER, value: "https://agentmesh.example.com"}   # identical on every replica
+            - {name: AGENTMESH_SERVER_INSTALLATION_NAME, value: example-prod}
+            - {name: AGENTMESH_SERVER_ROOT_CERTIFICATE_FILE, value: /root/root.pem}
+            - {name: AGENTMESH_SERVER_INTERMEDIATE_KEY_FILE, value: /ca/intermediate.key}
+            - {name: AGENTMESH_SERVER_SHUTDOWN_DELAY_SECONDS, value: "5"}
+            - {name: AGENTMESH_SERVER_SHUTDOWN_TIMEOUT_SECONDS, value: "20"}
+            - name: AGENTMESH_SERVER_POSTGRES
+              valueFrom: {secretKeyRef: {name: agentmesh-db, key: dsn}}
+          ports:
+            - {name: http, containerPort: 8420}
+          startupProbe:                     # a first start creates the schema and its first leaf
+            httpGet: {path: /v1/discover, port: http}
+            periodSeconds: 2
+            failureThreshold: 30            # up to 60 s before the kubelet gives up
+          livenessProbe:                    # never touches the database: an outage does not restart pods
+            httpGet: {path: /v1/discover, port: http}
+            periodSeconds: 10
+            timeoutSeconds: 2
+            failureThreshold: 3
+          readinessProbe:                   # 503 while the database is down and while draining
+            httpGet: {path: /v1/health, port: http}
+            periodSeconds: 2
+            timeoutSeconds: 2
+            failureThreshold: 1
+          resources:
+            requests: {cpu: 100m, memory: 128Mi}
+            limits: {memory: 512Mi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true    # nothing to write: Postgres, a TCP listener, logs on standard output
+            capabilities: {drop: [ALL]}
+          volumeMounts:
+            - {name: ca, mountPath: /ca, readOnly: true}
+            - {name: root, mountPath: /root, readOnly: true}
+      volumes:
+        - name: ca-secret
+          secret: {secretName: agentmesh-intermediate-key}
+        - name: ca
+          emptyDir: {medium: Memory}
+        - name: root
+          configMap: {name: agentmesh-root}
+```
+
+What each part is for, and what it costs:
+
+- The probes send no `Authorization` header (a bearer on `/v1/health` is checked, and a stale one is a 401). Liveness on `/v1/discover` keeps answering 200 for the whole delay, so a draining pod is never restarted.
+- The read-only root filesystem works because a server over Postgres, with a TCP listener and logs on standard output, writes no file; the files it can write are the SQLite database, a unix socket's `.lock` file, `log_file` and the output of `ca csr`, so give any of those a writable volume. `make docker-smoke` runs the image with `--read-only` (over SQLite in a writable `/data`) and sends it SIGTERM.
+- A replica that is not ready receives no Service traffic but keeps running; its clients' next watch reaches another replica. A message sent through one replica wakes a watch on another through Postgres `LISTEN`/`NOTIFY` (section 3); a message is never lost to a drain, because the cursor and the acknowledged mark live in the database.
+- Maintenance and the Slack bridge stop at the start of the drain and release their locks, so another replica takes them over without waiting for the lease. A pod killed outright (OOM, node loss) cannot release them: see "Maintenance" and the keepalive note in section 3.
+- Rate limits are per pod (section 3). Give each replica the same `postgres_budget_mib`, `idle_window_hours` and `cleanup_free_percent`.

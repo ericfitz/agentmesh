@@ -97,8 +97,8 @@ for spec in awskms:2:'agentmesh server: awskms:' gcpkms:2:'agentmesh server: gcp
     -e "AGENTMESH_SERVER_INTERMEDIATE_KEY_URI=$scheme://none" "$IMAGE"
 done
 
-echo "step 5: serving container"
-docker run -d --name "$NAME" -p 127.0.0.1::8420 --user "$(id -u):$(id -g)" -v "$DATA:/data" \
+echo "step 5: serving container (read-only root filesystem: docs/ops/deploy.md, Kubernetes)"
+docker run -d --name "$NAME" --read-only -p 127.0.0.1::8420 --user "$(id -u):$(id -g)" -v "$DATA:/data" \
   -e AGENTMESH_SERVER_LISTEN=0.0.0.0:8420 -e AGENTMESH_SERVER_SQLITE=/data/agentmesh.db \
   -e AGENTMESH_SERVER_ROOT_CERTIFICATE_FILE=/data/ca/root.pem \
   -e AGENTMESH_SERVER_INTERMEDIATE_KEY_FILE=/data/intermediate.key \
@@ -159,6 +159,34 @@ case "$logs" in
 esac
 case "$logs" in *', leaf '*) ;; *) fail "the listening line lacks ', leaf ': $logs" ;; esac
 case "$logs" in *'generated signing key'* | *'adopted signing key'*) fail "log has a retired signing key line: $logs" ;; esac
+
+echo "step 8b: SIGTERM drains: health 503 first, discover still 200, exit 0 within the default delay and timeout"
+# The default shutdown_delay_seconds is 5 and shutdown_timeout_seconds 20 (docs/ops/configuration.md, "Shutdown").
+docker kill --signal TERM "$NAME" >/dev/null
+drain_start="$(date +%s)"
+hcode=""
+for _ in $(seq 1 30); do
+  hcode="$(curl -sS -o "$DATA/drain-health.json" -w '%{http_code}' "http://127.0.0.1:$port/v1/health" 2>/dev/null || true)"
+  if [ "$hcode" = 503 ]; then break; fi
+  sleep 0.1
+done
+[ "$hcode" = 503 ] || fail "/v1/health after SIGTERM: want 503, got ${hcode:-no answer}; log: $(docker logs "$NAME" 2>&1)"
+grep -q '"detail":"shutting down"' "$DATA/drain-health.json" || fail "draining health body: $(cat "$DATA/drain-health.json")"
+grep -q '"retryable":true' "$DATA/drain-health.json" || fail "draining health is not retryable: $(cat "$DATA/drain-health.json")"
+code="$(curl -sS -o /dev/null -w '%{http_code}' "http://127.0.0.1:$port/v1/discover" 2>/dev/null || true)"
+[ "$code" = 200 ] || fail "/v1/discover during the delay: want 200, got ${code:-no answer}"
+status=""
+for _ in $(seq 1 40); do
+  status="$(docker inspect --format '{{.State.Status}}' "$NAME")"
+  if [ "$status" = exited ]; then break; fi
+  sleep 1
+done
+[ "$status" = exited ] || fail "the container did not exit within 40 s of SIGTERM"
+got="$(docker inspect --format '{{.State.ExitCode}}' "$NAME")"
+[ "$got" = 0 ] || fail "the drained container exited $got, want 0; log: $(docker logs "$NAME" 2>&1)"
+elapsed=$(($(date +%s) - drain_start))
+[ "$elapsed" -ge 4 ] || fail "the container exited ${elapsed}s after SIGTERM, before the 5 s delay"
+[ "$elapsed" -le 25 ] || fail "the drain took ${elapsed}s, more than the default delay plus timeout"
 
 echo "step 9: compose example validates; its .env is neither committed nor in the build context"
 git -C "$ROOT" check-ignore -q deploy/.env || fail "deploy/.env is not git-ignored"

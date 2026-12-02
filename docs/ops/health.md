@@ -11,14 +11,26 @@ Two probes with different jobs, a tiered document, and four places to read it (H
 
 A database outage fails readiness (503) and never fails liveness, so an orchestrator does not restart a healthy process because Postgres is down. A probe must send no `Authorization` header: a stale or invalid bearer on `/v1/health` is a 401, not the probe tier.
 
-Kubernetes:
+Kubernetes (`deploy.md`, section 6, has the complete Deployment and Service):
 
 ```yaml
+startupProbe:            # a first start creates the schema and its first leaf
+  httpGet: {path: /v1/discover, port: 8420}
+  periodSeconds: 2
+  failureThreshold: 30
 livenessProbe:
   httpGet: {path: /v1/discover, port: 8420}
+  periodSeconds: 10
+  timeoutSeconds: 2
+  failureThreshold: 3
 readinessProbe:
   httpGet: {path: /v1/health, port: 8420}
+  periodSeconds: 2
+  timeoutSeconds: 2
+  failureThreshold: 1
 ```
+
+Readiness is also how a replica leaves the Service on shutdown. On SIGTERM `/v1/health` answers 503 (`detail` `shutting down`, `retryable` true) for `shutdown_delay_seconds` (default 5) while every other operation, `/v1/discover` included, keeps serving; then the listener closes and the drain starts (`configuration.md`, "Shutdown"). Keep the delay longer than `periodSeconds` times `failureThreshold` plus the time the endpoint change takes to reach your proxies, and set `terminationGracePeriodSeconds` to at least the delay plus `shutdown_timeout_seconds` plus 5. The image has no shell, so the drain lives in the server and there is no `preStop` exec hook.
 
 A plain proxy (any health check that accepts a 2xx) points at `/v1/health`; a 503 removes the replica and the next 200 returns it. The image has no shell or `curl` and no Docker `HEALTHCHECK`, so probe from the host or the orchestrator, not from inside the container.
 
@@ -67,6 +79,7 @@ The administrator flag is the one that gates `GET /v1/admin/status` (see `admin-
 - `degraded` when the `capacity`, the `embedding` or the `inspection` notice is set (an `inspection` notice that no replica has rewritten for `inspection_notice_ttl_seconds` no longer counts, and the next successful inspection on any replica clears it whatever its age), this process's last maintenance tick recorded a lock error or a failed job, or (server mode) the intermediate certificate has fewer than 30 days left, the last leaf renewal failed, the current leaf is missing or expired, or signing has stopped (`stopped` is set). Every tier sees the same `status`; only an administrator sees why.
 - `ok` otherwise.
 - Not a document (both this and the 401 are declared responses of the `health` operation in `api/openapi.yaml`): when the store does not answer, the response is a 503 problem (`application/problem+json`) with `code` `unavailable`, `retryable` true and `detail` exactly `store unreachable`. The cause (a driver error that names a host, user or file path) is logged on the server and never sent, because the probe tier is unauthenticated.
+- Also not a document, and also a declared 503 of the `health` operation: from the moment the server is told to shut down (SIGTERM or SIGINT) until its listener closes (`shutdown_delay_seconds`, default 5; 0 skips the window), the response is a 503 problem with `code` `unavailable`, `retryable` true and `detail` exactly `shutting down`. Every other operation, `GET /v1/discover` included, keeps answering in that window.
 
 ## Examples
 

@@ -35,3 +35,21 @@ Issue #11 asks for server health through the REST API, surfaced in the TUI healt
 ## Addendum: declared error responses (issue #33, 2026-11-07)
 
 Decisions 2 and 3 now show in `api/openapi.yaml`: `health` declares 401 (`Unauthorized`, `unauthenticated`, an invalid bearer), 403 (`Forbidden`, `not_registered`) and 503 (`ServiceUnavailable`, `unavailable`, `store unreachable`) beside 400 and 500, and no `default`. Decision 12's pins are unchanged.
+
+## Addendum: draining on shutdown (issue #36, decisions of Eric 2026-11-06)
+
+A replica leaves a Kubernetes Service cleanly on SIGTERM. The probes are unchanged (decision 4: liveness `GET /v1/discover`, readiness `GET /v1/health`; no `/v1/livez`). Decisions 1 to 4 below are Eric's of 2026-11-06, recorded in issue #36; the notes after them are plan rulings, not Eric's.
+
+1. **Long-polls on drain.** When the drain starts, open watches end early with 204, and a waited receive would end with its normal empty batch, as if it had timed out. Clients already re-arm on these, so there are no client changes. The spec says a watch may end early. (The server has no waited receive: `receive` never waits, so only `watch` is affected.)
+2. **Delay setting.** `shutdown_delay_seconds` (`AGENTMESH_SERVER_SHUTDOWN_DELAY_SECONDS`), default 5, range 0 to 60, where 0 turns it off. During the delay `GET /v1/health` answers 503 `shutting down` (retryable) and every other operation keeps serving. `GET /v1/discover` keeps answering 200 until the listener closes.
+3. **Drain timeout.** A new setting `shutdown_timeout_seconds`, 1 to 300, default 20, replaces the 60 s constant. The defaults (5 + 20) fit Kubernetes' default 30 s grace period. The docs require `terminationGracePeriodSeconds` of at least delay + timeout + 5. There is no cross-check against `watch_max_seconds`, since long-polls end at once.
+4. **Second SIGTERM or SIGINT.** Exit at once: skip the rest of the delay and drain, release the maintenance and Slack bridge locks within a short bound, and exit non-zero.
+
+Plan rulings (the agent's, Eric may overrule):
+
+- The 503 is the existing declared `ServiceUnavailable` response of `health` (`code` `unavailable`, `retryable` true), with the fixed `detail` `shutting down`; no new status or code, and the protocol version stays 1.0.0 (pre-release).
+- Order: first signal, health 503 and the delay; then, in one step, open and later watches end with 204, maintenance, the signing key loop and the Slack bridge stop (releasing their locks, so another replica takes them without waiting for the lease) and the listener closes; the drain then waits up to `shutdown_timeout_seconds`. A clean drain exits 0; a drain that hits the timeout closes the remaining connections and exits 1.
+- A watch that reaches the server after the drain started (over a keep-alive connection) is answered 204 at once. An error the session earned (such as `replaced`, 409) is never turned into a 204.
+- "A short bound" for a forced exit is 7 seconds (`cmd.ForceBound`; each lock release is itself bounded at 5 seconds); the binary also exits 1 by itself 15 seconds after the second signal if the server has not returned. `agentmesh server` keeps the signals caught after the first (it used to restore the default action, which killed the process without releasing the locks); every other command keeps the old behavior.
+- State: the steps are one-way and idempotent; a second start over the same database finds the locks released (a clean or forced exit) or expiring on their lease (a kill), and a message is never lost to a drain because the cursor and the acknowledged mark live in the database (`TestReplicasDrain`).
+
