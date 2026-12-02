@@ -112,6 +112,17 @@ func (s *retryOnceStore) Append(ctx context.Context, fn func(context.Context, ab
 	}
 }
 
+// appendCountStore counts the Append calls (one per send attempt).
+type appendCountStore struct {
+	ab2store.Store
+	appends int
+}
+
+func (s *appendCountStore) Append(ctx context.Context, fn func(context.Context, ab2store.Tx) error) error {
+	s.appends++
+	return s.Store.Append(ctx, fn)
+}
+
 // archiveRaceStore archives the bridge inside every Append before the send
 // runs, as a maintenance tick that commits between the lookup and the send.
 type archiveRaceStore struct {
@@ -657,6 +668,47 @@ func TestSlackBridgeInbound(t *testing.T) {
 			want := "> Original *text*\n> second line\n\na late reply"
 			if got[0].Content != want {
 				t.Errorf("content = %q, want %q", got[0].Content, want)
+			}
+		})
+
+		t.Run("root-message-deleted-posts-top-level-and-drops-the-orphan-row", func(t *testing.T) {
+			f := newInFix(t, e)
+			s1, root := f.agentPost("agent root", 0, "")
+			// Retention removes the root's bus message; its map row stays.
+			f.h.tx(func(ctx context.Context, tx ab2store.Tx) error {
+				return tx.DeleteMessages(ctx, []int64{s1})
+			})
+			if _, ok := f.mapRow(root.TS); !ok {
+				t.Fatal("setup: the root's map row is gone")
+			}
+			orig := f.h.core.Store
+			cs := &appendCountStore{Store: orig}
+			f.h.core.Store = cs
+			defer func() { f.h.core.Store = orig }()
+			m := f.fake.Say(f.sl, "U1", "late reply", root.TS)
+			f.want(m, "sent")
+			if cs.appends != 1 {
+				t.Errorf("first reply: %d send attempts, want 1", cs.appends)
+			}
+			got := f.human()
+			if len(got) != 1 || got[0].ReplyTo != nil {
+				t.Fatalf("messages = %+v, want one top-level message", got)
+			}
+			if f.dropped(m.TS) || f.droppedLogs() != 0 {
+				t.Error("the reply was recorded as dropped")
+			}
+			if _, ok := f.mapRow(root.TS); ok {
+				t.Error("the orphaned map row of the root was not deleted")
+			}
+			// A second reply in the thread makes a single send.
+			cs.appends = 0
+			m2 := f.fake.Say(f.sl, "U1", "second reply", root.TS)
+			f.want(m2, "sent")
+			if cs.appends != 1 {
+				t.Errorf("second reply: %d send attempts, want 1 (no failing send first)", cs.appends)
+			}
+			if got = f.human(); len(got) != 2 || got[1].ReplyTo != nil {
+				t.Errorf("messages = %+v, want two top-level messages", got)
 			}
 		})
 

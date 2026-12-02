@@ -594,14 +594,24 @@ func (s *Service) repairOwn(ctx context.Context, b store.Bridge, m slackapi.Mess
 // newest bridged message in the thread before the reply. A root with no map
 // row posted by this app is quoted; any other unmapped root (its author may
 // be unauthorized) is never quoted. out is non-empty when the message is
-// finished (retry).
+// finished (retry). A root whose bus message is gone (retention or eviction)
+// counts as unmapped, and its orphaned map row is deleted (issue #22), so a
+// later reply in the thread does not take a send that must fail first.
 func (s *Service) threadOf(ctx context.Context, b store.Bridge, channelID string, self slackapi.Self, m slackapi.Message) (replyTo, after int64, quote, out string, err error) {
+	var orphan *store.BridgeMessageRef
 	err = s.core.Store.Read(ctx, func(ctx context.Context, tx store.Tx) error {
+		orphan = nil
 		root, err := tx.BridgeMessageByTS(ctx, b.ID, m.ThreadTS)
 		if errors.Is(err, store.ErrNotFound) {
 			return nil
 		}
 		if err != nil {
+			return err
+		}
+		if _, err := tx.Message(ctx, root.Seq); errors.Is(err, store.ErrNotFound) {
+			orphan = &store.BridgeMessageRef{BridgeID: b.ID, Seq: root.Seq}
+			return nil
+		} else if err != nil {
 			return err
 		}
 		replyTo = root.Seq
@@ -611,6 +621,13 @@ func (s *Service) threadOf(ctx context.Context, b store.Bridge, channelID string
 		}
 		return err
 	})
+	if err == nil && orphan != nil {
+		// The delete is conditional (still no message), so a race with an
+		// append of that seq cannot remove a live row.
+		err = s.core.Store.Tx(ctx, func(ctx context.Context, tx store.Tx) error {
+			return tx.DeleteBridgeMessages(ctx, []store.BridgeMessageRef{*orphan})
+		})
+	}
 	if err != nil {
 		return 0, 0, "", OutcomeRetry, err
 	}
