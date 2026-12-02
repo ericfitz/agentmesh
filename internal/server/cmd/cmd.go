@@ -147,7 +147,9 @@ func run(ctx context.Context, args []string, environ []string, stdout, stderr io
 	if issuerURL == "" {
 		issuerURL = "http://" + boundAuthority(cfg.Listen, ln.Addr())
 		if !local {
-			_, _ = fmt.Fprintf(stdout, "issuer is unset: clients will see %s in openid-configuration (set issuer)\n", issuerURL)
+			startupRecord(ctx, logger, slog.LevelWarn,
+				fmt.Sprintf("issuer is unset: clients will see %s in openid-configuration (set issuer)", issuerURL),
+				slog.String("issuer", issuerURL))
 		}
 	}
 
@@ -222,14 +224,29 @@ func run(ctx context.Context, args []string, environ []string, stdout, stderr io
 		},
 		Ready: func(a net.Addr) {
 			thumb, notAfter := manager.Current()
-			_, _ = fmt.Fprintf(stdout, "agentmesh server listening on %s (%s, registration %s, issuer %s, leaf %s until %s)\n",
-				a, engine, mode, issuer.URL(), thumb, notAfter.UTC().Format(time.RFC3339))
+			until := notAfter.UTC().Format(time.RFC3339)
+			startupRecord(ctx, logger, slog.LevelInfo,
+				fmt.Sprintf("agentmesh server listening on %s (%s, registration %s, issuer %s, leaf %s until %s)",
+					a, engine, mode, issuer.URL(), thumb, until),
+				slog.String("address", a.String()), slog.String("engine", engine),
+				slog.String("registration", string(mode)), slog.String("issuer", issuer.URL()),
+				slog.String("leaf", thumb), slog.String("leaf_not_after", until))
 		},
 	})
 	if err != nil {
 		return fail(1, "%v", err)
 	}
 	return 0
+}
+
+// startupRecord writes one of the two start-up records (the listening line and
+// the unset-issuer notice) as a JSON log record. It bypasses log_level, so
+// scripts that wait for the listening record see it at any level; the record
+// goes wherever the logger does (stdout, or log_file).
+func startupRecord(ctx context.Context, l *slog.Logger, level slog.Level, msg string, attrs ...slog.Attr) {
+	r := slog.NewRecord(time.Now(), level, msg, 0)
+	r.AddAttrs(attrs...)
+	_ = l.Handler().Handle(ctx, r)
 }
 
 // storeNotifier is the Notifier Serve gets for cfg's store, and the function

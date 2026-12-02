@@ -75,7 +75,6 @@ ADMIN_PATHS=(/v1/admin/bridges '/v1/admin/bridges/{channel}' /v1/admin/identitie
   /v1/admin/reset /v1/admin/scopes '/v1/admin/scopes/{scope}'
   '/v1/admin/scopes/{scope}/done' /v1/admin/signing-keys
   /v1/admin/signing-keys/rotate /v1/admin/status /v1/admin/usage)
-LISTEN_RE='agentmesh server listening on ([^ ]+) \('
 TOKEN_RE='^token: (abe_[^ ]+)$'
 MARKER=.agentmesh-cats
 CATS_BIN=${CATS_BIN:-cats}
@@ -327,8 +326,9 @@ do_up() {
 
   local i addr=
   for ((i = 0; i < 150; i++)); do
-    if [[ $(cat "$DIR/server.log") =~ $LISTEN_RE ]]; then
-      addr=${BASH_REMATCH[1]}
+    # The listening line is a JSON log record (msg "agentmesh server listening on ...", attribute address).
+    addr=$(jq -Rr 'fromjson? | select(type == "object" and (.msg // "" | startswith("agentmesh server listening on "))) | .address' "$DIR/server.log" 2>/dev/null | head -n 1) || addr=
+    if [ -n "$addr" ]; then
       break
     fi
     kill -0 "$pid" 2>/dev/null || break

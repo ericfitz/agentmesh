@@ -52,7 +52,7 @@ $ agentmesh server -listen 127.0.0.1:8451 -sqlite am.db -set root_certificate_fi
 agentmesh server listening on 127.0.0.1:8451 (sqlite, registration open, issuer http://127.0.0.1:8451, leaf gV3TYWeKtDndfq2snaj89AKT9YPZOmgW_sSNbMzA3Ns until 2026-11-23T05:20:13Z)
 ```
 
-Every start makes a fresh leaf; the line names its thumbprint and expiry. The previous process's leaf stays valid until it expires or is revoked.
+Every start makes a fresh leaf; the line is a JSON log record (shown here as its message) that names its thumbprint and expiry. The previous process's leaf stays valid until it expires or is revoked.
 
 ### Start-up failures
 

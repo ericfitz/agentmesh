@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"net"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -182,5 +183,46 @@ func TestServerLogFileAppendsOnSecondRun(t *testing.T) {
 	b, _ := os.ReadFile(path)
 	if n := strings.Count(string(b), "lease trouble"); n != 2 {
 		t.Fatalf("file holds %d records after two starts, want 2: %q", n, b)
+	}
+}
+
+// TestStartupRecordsAreJSONAndReachLogFile pins that the listening line and the
+// unset-issuer notice are JSON log records: they go to log_file (and so not to
+// stdout) and are written at any log_level (issue #76 item 8).
+func TestStartupRecordsAreJSONAndReachLogFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "s.log")
+	var o, e bytes.Buffer
+	serve := func(_ context.Context, c Config) error {
+		c.Ready(&net.TCPAddr{IP: net.ParseIP("127.0.0.1"), Port: 4242})
+		return nil
+	}
+	args := []string{"-listen", "0.0.0.0:0", "-sqlite", filepath.Join(t.TempDir(), "ab.db"),
+		"-log-file", path, "-set", "log_level=error"}
+	code := run(context.Background(), withTrust(t, nil, args), nil, &o, &e, serve)
+	if code != 0 || o.Len() != 0 || e.Len() != 0 {
+		t.Fatalf("exit %d, stdout %q, stderr %q", code, o.String(), e.String())
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var notice, listening map[string]any
+	for _, line := range strings.Split(strings.TrimSpace(string(b)), "\n") {
+		m := decodeRecord(t, line)
+		msg, _ := m["msg"].(string)
+		switch {
+		case strings.HasPrefix(msg, "issuer is unset: clients will see http://0.0.0.0:"):
+			notice = m
+		case strings.HasPrefix(msg, "agentmesh server listening on 127.0.0.1:4242 ("):
+			listening = m
+		}
+	}
+	if notice == nil || notice["level"] != "WARN" || notice["issuer"] == "" {
+		t.Fatalf("issuer notice record: %v in %q", notice, b)
+	}
+	if listening == nil || listening["level"] != "INFO" || listening["address"] != "127.0.0.1:4242" ||
+		listening["engine"] != "sqlite" || listening["registration"] != "enrollment" ||
+		listening["leaf"] == "" || listening["leaf_not_after"] == "" {
+		t.Fatalf("listening record: %v in %q", listening, b)
 	}
 }

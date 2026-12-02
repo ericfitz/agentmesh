@@ -153,7 +153,7 @@ case "$got" in *added*) ;; *) fail "admins add printed: $got" ;; esac
 echo "step 8: startup log"
 logs="$(docker logs "$NAME" 2>&1)"
 case "$logs" in
-  # the server prints the resolved listener address ([::]:8420 for 0.0.0.0:8420), so match the port and the mode
+  # the server logs the resolved listener address ([::]:8420 for 0.0.0.0:8420), so match the port and the mode
   *':8420 (sqlite, registration open'*) ;;
   *) fail "log lacks the listening line with 'registration open': $logs" ;;
 esac
