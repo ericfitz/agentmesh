@@ -240,13 +240,19 @@ func run(ctx context.Context, args []string, environ []string, stdout, stderr io
 }
 
 // startupRecord writes one of the two start-up records (the listening line and
-// the unset-issuer notice) as a JSON log record. It bypasses log_level, so
-// scripts that wait for the listening record see it at any level; the record
-// goes wherever the logger does (stdout, or log_file).
+// the unset-issuer notice) as a JSON log record at level INFO or WARN. It is
+// written at any log_level (see startupHandler), so scripts that wait for the
+// listening record see it; the record goes wherever the logger does (stdout,
+// or log_file).
 func startupRecord(ctx context.Context, l *slog.Logger, level slog.Level, msg string, attrs ...slog.Attr) {
-	r := slog.NewRecord(time.Now(), level, msg, 0)
-	r.AddAttrs(attrs...)
-	_ = l.Handler().Handle(ctx, r)
+	l.LogAttrs(ctx, startupLevel(level), msg, attrs...)
+}
+
+func startupLevel(l slog.Level) slog.Level {
+	if l >= slog.LevelWarn {
+		return levelStartupWarn
+	}
+	return levelStartupInfo
 }
 
 // storeNotifier is the Notifier Serve gets for cfg's store, and the function

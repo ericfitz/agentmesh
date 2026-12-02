@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"log/slog"
@@ -48,8 +49,47 @@ func newLogger(cfg config.Config, stdout io.Writer) (*slog.Logger, func(), error
 		lw := openLogWriter(path)
 		w, closeFn = lw, func() { _ = lw.Close() }
 	}
-	h := slog.NewJSONHandler(w, &slog.HandlerOptions{Level: logLevel(cfg.LogLevel), ReplaceAttr: utcMillis})
-	return slog.New(h), closeFn, nil
+	h := slog.NewJSONHandler(w, &slog.HandlerOptions{Level: logLevel(cfg.LogLevel), ReplaceAttr: startupLevels})
+	return slog.New(startupHandler{h}), closeFn, nil
+}
+
+// The start-up records (the listening line and the unset-issuer notice) are
+// written at any log_level: they carry one of these two levels, which
+// startupHandler always enables and the handler prints as INFO and WARN.
+const (
+	levelStartupInfo slog.Level = 1000 + iota
+	levelStartupWarn
+)
+
+// startupHandler enables the two start-up levels whatever log_level says; the
+// embedded handler does the rest (it is embedded, not called, so no route
+// site is added for TestNoRoutesOutsideTheDocument).
+type startupHandler struct{ slog.Handler }
+
+func (h startupHandler) Enabled(ctx context.Context, l slog.Level) bool {
+	return l == levelStartupInfo || l == levelStartupWarn || h.Handler.Enabled(ctx, l)
+}
+
+func (h startupHandler) WithAttrs(a []slog.Attr) slog.Handler {
+	return startupHandler{h.Handler.WithAttrs(a)}
+}
+
+func (h startupHandler) WithGroup(n string) slog.Handler {
+	return startupHandler{h.Handler.WithGroup(n)}
+}
+
+// startupLevels is utcMillis plus the names of the two start-up levels.
+func startupLevels(groups []string, a slog.Attr) slog.Attr {
+	if len(groups) == 0 && a.Key == slog.LevelKey {
+		switch a.Value.Any() {
+		case levelStartupInfo:
+			a.Value = slog.StringValue(slog.LevelInfo.String())
+		case levelStartupWarn:
+			a.Value = slog.StringValue(slog.LevelWarn.String())
+		}
+		return a
+	}
+	return utcMillis(groups, a)
 }
 
 // probeLogFile creates the directory (0700) and, when it is missing, the file
