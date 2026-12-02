@@ -226,3 +226,34 @@ func TestStartupRecordsAreJSONAndReachLogFile(t *testing.T) {
 		t.Fatalf("listening record: %v in %q", listening, b)
 	}
 }
+
+// TestLogFileSetPrecedence (issue #76 item 10): -set log_file=X beats the
+// -log-file flag (whatever the order on the command line) and the
+// environment, and -set log_file= (empty) sends the records back to stdout.
+func TestLogFileSetPrecedence(t *testing.T) {
+	dir := t.TempDir()
+	flagPath, setPath, envPath := filepath.Join(dir, "flag.log"), filepath.Join(dir, "set.log"), filepath.Join(dir, "env.log")
+
+	code, out, errs := logRun(t, []string{"AGENTMESH_SERVER_LOG_FILE=" + envPath}, "-set", "log_file="+setPath, "-log-file", flagPath)
+	if code != 0 || out != "" || errs != "" {
+		t.Fatalf("exit %d, stdout %q, stderr %q", code, out, errs)
+	}
+	if b, err := os.ReadFile(setPath); err != nil || !strings.Contains(string(b), "lease trouble") {
+		t.Fatalf("-set path: %q, %v", b, err)
+	}
+	for _, p := range []string{flagPath, envPath} {
+		if _, err := os.Stat(p); !os.IsNotExist(err) {
+			t.Fatalf("%s was opened although -set log_file won: %v", p, err)
+		}
+	}
+
+	code, out, errs = logRun(t, []string{"AGENTMESH_SERVER_LOG_FILE=" + envPath}, "-log-file", flagPath, "-set", "log_file=")
+	if code != 0 || errs != "" || !strings.Contains(out, "lease trouble") {
+		t.Fatalf("empty -set: exit %d, stdout %q, stderr %q", code, out, errs)
+	}
+	for _, p := range []string{flagPath, envPath} {
+		if _, err := os.Stat(p); !os.IsNotExist(err) {
+			t.Fatalf("%s was opened although -set log_file= cleared it: %v", p, err)
+		}
+	}
+}

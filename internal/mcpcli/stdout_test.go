@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
 	"strings"
 	"testing"
 )
@@ -31,6 +32,17 @@ func TestResultWriteFailureIsExit1(t *testing.T) {
 	}
 }
 
+// countWriter counts the Write calls it forwards.
+type countWriter struct {
+	w io.Writer
+	n int
+}
+
+func (c *countWriter) Write(p []byte) (int, error) {
+	c.n++
+	return c.w.Write(p)
+}
+
 // nthFailWriter accepts n-1 writes and fails the nth and every later one.
 type nthFailWriter struct{ n, seen int }
 
@@ -51,7 +63,17 @@ func TestCheckWriteErrors(t *testing.T) {
 	if code, out, errs := run([]string{"register", "-server", base, "-identity", "pat"}, environ); code != 0 {
 		t.Fatalf("register: %d %q %q", code, out, errs)
 	}
-	for n := 1; n <= 6; n++ {
+	// Count the writes of a passing check instead of hard-coding them, so a new
+	// ok line is covered without an edit.
+	var ok bytes.Buffer
+	cw := &countWriter{w: &ok}
+	if code := Main(context.Background(), []string{"check"}, environ, strings.NewReader(""), cw, &bytes.Buffer{}); code != 0 {
+		t.Fatalf("check: exit %d, stdout %q", code, ok.String())
+	}
+	if cw.n < 1 {
+		t.Fatalf("check wrote %d times", cw.n)
+	}
+	for n := 1; n <= cw.n; n++ {
 		var e bytes.Buffer
 		w := &nthFailWriter{n: n}
 		code := Main(context.Background(), []string{"check"}, environ, strings.NewReader(""), w, &e)

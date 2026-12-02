@@ -75,7 +75,7 @@ func RunTUI(ctx context.Context, args []string, environ []string, stdin io.Reade
 	if testTUITable != nil {
 		table = testTUITable
 	}
-	log, closeLog := openTUILog(o.Environ, *logFile, stderr, table)
+	log, closeLog, defaultLog := openTUILog(o.Environ, *logFile, stderr, table)
 	defer closeLog()
 	notice, noticeUp := gatedNotice(stderr)
 	// The SQLite open warning reached stderr before the log existed; keep that
@@ -86,6 +86,12 @@ func RunTUI(ctx context.Context, args []string, environ []string, stdin io.Reade
 	o.Notice = notice
 	conn, code := open(ctx, o, stderr)
 	if conn == nil {
+		// A start that failed before the screen leaves no per-pid log behind (issue
+		// #76 item 10): the error is on stderr. A file the user named stays.
+		closeLog()
+		if defaultLog != "" {
+			_ = os.Remove(defaultLog)
+		}
 		return code
 	}
 	screenUp() // trust notices after this point reach the diagnostic log only
@@ -151,12 +157,14 @@ func RunTUI(ctx context.Context, args []string, environ []string, stdin io.Reade
 // openTUILog opens the TUI's per-process diagnostic log (kind "tui") and
 // sweeps the logs of dead processes. It runs before the screen comes up, so an
 // unwritable path prints one line on stderr and the TUI continues with a
-// discard logger; the sweep reports through the log only.
-func openTUILog(environ []string, path string, stderr io.Writer, table procs.Table) (*slog.Logger, func()) {
+// discard logger; the sweep reports through the log only. The third result is
+// the default per-pid path when that is the file in use, else "" (a named file,
+// or no log).
+func openTUILog(environ []string, path string, stderr io.Writer, table procs.Table) (*slog.Logger, func(), string) {
 	dataDir, err := profile.DataDir(environ)
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "agentmesh: tui: log file not writable: %v; continuing without a log\n", err)
-		return slog.New(slog.DiscardHandler), func() {}
+		return slog.New(slog.DiscardHandler), func() {}, ""
 	}
 	self := os.Getpid()
 	log, opened, closeLog, err := diaglog.Open(diaglog.Options{DataDir: dataDir, Kind: "tui", Pid: self, Path: path, Environ: environ})
@@ -178,7 +186,11 @@ func openTUILog(environ []string, path string, stderr io.Writer, table procs.Tab
 	} else if n > 0 {
 		log.Info("swept diagnostic logs", "removed", n)
 	}
-	return log, closeLog
+	own := ""
+	if def := filepath.Join(dataDir, "logs", fmt.Sprintf("tui-%d.log", self)); err == nil && opened == def {
+		own = opened
+	}
+	return log, closeLog, own
 }
 
 // stderrTee passes every record to the log and, until the screen is up, also

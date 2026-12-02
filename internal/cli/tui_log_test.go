@@ -14,6 +14,7 @@ import (
 
 	"github.com/ericfitz/agentmesh/internal/client"
 	"github.com/ericfitz/agentmesh/internal/procs"
+	"github.com/ericfitz/agentmesh/internal/profile"
 	"github.com/ericfitz/agentmesh/internal/testkit"
 )
 
@@ -224,5 +225,31 @@ func TestTUISweepKeepsUndecidedPid(t *testing.T) {
 	}
 	if _, err := os.Stat(unknown); err != nil {
 		t.Errorf("undecided pid's log removed: %v", err)
+	}
+}
+
+// TestTUIFailedStartRemovesItsLog (issue #76 item 10): a start that fails
+// before the screen leaves no tui-<pid>.log in the logs directory; a file named
+// with -log-file stays.
+func TestTUIFailedStartRemovesItsLog(t *testing.T) {
+	pinTUI(t, 80, 24)
+	e := newTestEnv(t)
+	e.writeProfile(t, profile.Profile{Name: "lab", Mode: profile.ModeServer, Server: "http://127.0.0.1:1"}) // no oidc: the open fails
+	def := filepath.Join(e.DataDir, "logs", fmt.Sprintf("tui-%d.log", os.Getpid()))
+	var errb testkit.LockedBuffer
+	if code := RunTUI(context.Background(), []string{"-profile", "lab"}, e.Environ, strings.NewReader(""), io.Discard, &errb); code != 2 {
+		t.Fatalf("exit %d, stderr %q", code, errb.String())
+	}
+	if _, err := os.Stat(def); !os.IsNotExist(err) {
+		t.Errorf("the failed start left %s: %v", def, err)
+	}
+
+	named := filepath.Join(t.TempDir(), "mine.log")
+	errb = testkit.LockedBuffer{}
+	if code := RunTUI(context.Background(), []string{"-profile", "lab", "-log-file", named}, e.Environ, strings.NewReader(""), io.Discard, &errb); code != 2 {
+		t.Fatalf("exit %d, stderr %q", code, errb.String())
+	}
+	if _, err := os.Stat(named); err != nil {
+		t.Errorf("a named log file was removed: %v", err)
 	}
 }

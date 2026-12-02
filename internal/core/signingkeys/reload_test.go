@@ -623,6 +623,15 @@ func TestStartChecksTrustOnce(t *testing.T) {
 	if n := calls.Load(); n != 1 {
 		t.Fatalf("Trust.check ran %d times across a renewal, want 1", n)
 	}
+	// A forced renewal re-verifies for itself too (issue #76 item 10).
+	e.admin(t, "root")
+	calls.Store(0)
+	if _, err := rotate(context.Background(), m, "check-once"); err != nil {
+		t.Fatal(err)
+	}
+	if n := calls.Load(); n != 1 {
+		t.Fatalf("Trust.check ran %d times across RotateSigningKey, want 1", n)
+	}
 }
 
 // A start with no intermediate installed fails with ErrNoIntermediate and says
