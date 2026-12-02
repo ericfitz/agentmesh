@@ -93,7 +93,7 @@ func TestAuthEndToEnd(t *testing.T) {
 		done := make(chan int, 1)
 		trust := serverTrust(t, st)
 		go func() {
-			done <- cmd.Run(ctx, append([]string{"-listen", "0.0.0.0:0", storeFlag, dsn}, trust.Sets()...), nil, &stdout, &stderr)
+			done <- cmd.Run(ctx, append([]string{"-listen", "0.0.0.0:0", storeFlag, dsn, "-set", "shutdown_delay_seconds=0"}, trust.Sets()...), nil, &stdout, &stderr)
 		}()
 		stopped := false
 		stop := func() {

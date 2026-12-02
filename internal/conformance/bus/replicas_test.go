@@ -69,7 +69,8 @@ func startReplica(t *testing.T, ctx context.Context, name string, e dbtest.Engin
 		storeFlag = "-postgres"
 	}
 	args := []string{"-listen", "127.0.0.1:0", storeFlag, dsn, "-registration", "open",
-		"-set", "issuer=" + replicaIssuer, "-set", "watch_merge_seconds=1", "-set", "watch_max_seconds=5"}
+		"-set", "issuer=" + replicaIssuer, "-set", "watch_merge_seconds=1", "-set", "watch_max_seconds=5",
+		"-set", "shutdown_delay_seconds=0"} // these tests cancel and expect Run back within 5 s
 	args = append(args, extra...)
 	go func() { r.done <- cmd.Run(ctx, args, nil, &r.stdout, &r.stderr) }()
 	deadline := time.Now().Add(30 * time.Second)
