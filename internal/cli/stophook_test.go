@@ -577,7 +577,11 @@ func TestStopHookNudge(t *testing.T) {
 	})
 	t.Run("status read blocks past the budget", func(t *testing.T) {
 		prev := hookBudget
-		hookBudget = 300 * time.Millisecond
+		// The budget clock covers setup (open, peek) as well as the stalled
+		// read, so it is wide enough that a loaded machine (-race, parallel
+		// packages) still reaches the status step before it expires (#79).
+		// The test takes about 80% of it, the status deadline.
+		hookBudget = 3 * time.Second
 		t.Cleanup(func() { hookBudget = prev })
 		n := newNudgeEnv(t, true)
 		n.send(t)
