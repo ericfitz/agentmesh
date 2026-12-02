@@ -112,7 +112,12 @@ func (a *api) Watch(ctx context.Context, req gen.WatchRequestObject) (gen.WatchR
 	if err != nil {
 		return nil, err
 	}
-	r, err := a.delivery.Watch(ctx, IdentityFrom(ctx), in)
+	wctx, stop := a.opts.Drain.longPollContext(ctx)
+	defer stop()
+	r, err := a.delivery.Watch(wctx, IdentityFrom(ctx), in)
+	if endedByDrain(ctx, wctx, err) {
+		return gen.Watch204Response{}, nil // the drain ended the wait: as a timeout (issue #36)
+	}
 	if err != nil {
 		return nil, err // replaced is a *bus.Error: the hook writes the 409
 	}

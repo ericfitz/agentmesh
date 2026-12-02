@@ -39,6 +39,22 @@ func Run(ctx context.Context, args []string, environ []string, stdout, stderr io
 	return run(ctx, args, environ, stdout, stderr, Serve)
 }
 
+type abortKey struct{}
+
+// WithAbort returns a context for Run that carries the channel a second
+// shutdown signal closes (Config.Abort): the first signal cancels the
+// context, the second closes abort and the server exits at once (issue #36,
+// ADR 0010 addendum). A context without it never aborts.
+func WithAbort(ctx context.Context, abort <-chan struct{}) context.Context {
+	return context.WithValue(ctx, abortKey{}, abort)
+}
+
+// AbortFrom is the channel WithAbort stored, nil when there is none.
+func AbortFrom(ctx context.Context) <-chan struct{} {
+	ch, _ := ctx.Value(abortKey{}).(<-chan struct{})
+	return ch
+}
+
 // RunWith is Run with the serving function injected. The e2e fixture of
 // internal/e2e uses it to put the Slack fake (internal/slackapi/slackfake)
 // in Config.Slack before Serve runs; the binary's main calls Run. It is
@@ -215,6 +231,10 @@ func run(ctx context.Context, args []string, environ []string, stdout, stderr io
 		Embedder:     embedder,
 		Inspector:    inspector,
 		Slack:        slackClient,
+
+		ShutdownDelay:   time.Duration(cfg.ShutdownDelaySeconds) * time.Second,
+		ShutdownTimeout: time.Duration(cfg.ShutdownTimeoutSeconds) * time.Second,
+		Abort:           AbortFrom(ctx),
 		SlackCfg: slackbridge.Config{
 			ArchiveAfterDone: time.Duration(cfg.SlackArchiveAfterDoneHours) * time.Hour,
 			MaxMessageChars:  cfg.SlackMaxMessageChars,

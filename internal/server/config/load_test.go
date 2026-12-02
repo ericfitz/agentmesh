@@ -45,6 +45,8 @@ func TestPrecedenceTable(t *testing.T) {
 		{"channel_creation", `"admins"`, "open", "admins", func(c Config) string { return c.ChannelCreation }},
 		{"slack_canvas_enabled", "false", "true", "false", func(c Config) string { return strconv.FormatBool(c.SlackCanvasEnabled) }},
 		{"slack_canvas_coalesce_seconds", "10", "20", "30", func(c Config) string { return strconv.Itoa(c.SlackCanvasCoalesceSeconds) }},
+		{"shutdown_delay_seconds", "10", "20", "30", func(c Config) string { return strconv.Itoa(c.ShutdownDelaySeconds) }},
+		{"shutdown_timeout_seconds", "10", "20", "30", func(c Config) string { return strconv.Itoa(c.ShutdownTimeoutSeconds) }},
 		{"issuers", issuersA, issuersB, issuersC, func(c Config) string { return c.Issuers[0].Audience }},
 		{"default_acl", aclA, aclB, aclC, func(c Config) string { return c.DefaultACL[0].Identity + ":" + c.DefaultACL[0].Permissions[0] }},
 	}

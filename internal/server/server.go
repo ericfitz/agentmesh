@@ -50,6 +50,9 @@ type Options struct {
 	// SigningKeys serves the signing key operations (issue #6). nil: every
 	// one answers unavailable (not retryable) with bus.SigningKeysNotConfigured.
 	SigningKeys SigningKeys
+	// Drain is the shutdown state (issue #36): health answers 503 and watches
+	// end early once its steps start. nil: the server never drains.
+	Drain *Drain
 }
 
 var (

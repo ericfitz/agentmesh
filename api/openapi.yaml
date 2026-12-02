@@ -160,10 +160,15 @@ paths:
         the same status. A bearer the server rejects is 401 and is
         never the probe tier; a valid bearer whose identity no longer exists is 403
         not_registered; a store that does not answer is 503 unavailable with the
-        detail store unreachable and never a document. Open operation. The bearer is
-        optional, and the tier is decided by the administrator flag. Writes nothing.
-        No idempotency key: a read has nothing to repeat. Source: ADR 0010, Decision
-        73, spec 3.1.
+        detail store unreachable and never a document. A server that has been told
+        to shut down answers 503 unavailable, retryable, with the detail shutting
+        down, from that moment until its listener closes (shutdown_delay_seconds,
+        default 5), so a load balancer or Kubernetes stops routing to it before it
+        refuses connections; every other operation keeps serving in that window.
+        Open operation. The bearer is optional, and the tier is decided by the
+        administrator flag. Writes nothing. No idempotency key: a read has nothing
+        to repeat. Source: ADR 0010, Decision 73, spec 3.1, ADR 0010 addendum
+        (draining, issue #36).
       responses:
         "200":
           description: The health document, as the caller's tier may see it.
@@ -369,6 +374,12 @@ paths:
         higher; call receive to bring the bundle. It answers 200 with seq,
         count and channels, or 204 when the wait ended with nothing new. The wait is
         cut to watch_max_seconds (default 50), which also applies to a timeout of 0.
+        A watch may also end early, before its timeout, with the same 204: the
+        server does so for every open watch when it starts to shut down (after
+        shutdown_delay_seconds), and a watch that arrives later is answered 204 at
+        once. Treat a 204 as "nothing new yet" and arm the next watch; the next call
+        reaches another replica. No message is lost or delivered twice, because a
+        watch delivers nothing.
         A newer watch on the same session replaces this one, which answers 409
         replaced and must not retry. A watch delivers and acknowledges nothing: call
         receive to read. Any registered identity. Only the caller's own sessions.
@@ -3279,8 +3290,8 @@ components:
                     enum: [internal]
     ServiceUnavailable:
       description: >-
-        The store or a dependency is unavailable; the request may be retried.
-        code: unavailable.
+        The store or a dependency is unavailable, or the server is shutting down
+        (GET /v1/health only); the request may be retried. code: unavailable.
       content:
         application/problem+json:
           example:

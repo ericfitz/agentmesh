@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ericfitz/agentmesh/internal/server/cmd"
 	"github.com/ericfitz/agentmesh/internal/version"
 )
 
@@ -236,5 +237,92 @@ func TestNoUnboundedLogsRemain(t *testing.T) {
 	}
 	if len(hits) > 0 {
 		t.Fatalf("retired log names remain:\n%s", strings.Join(hits, "\n"))
+	}
+}
+
+// TestServerSignalHelper is the child process of TestServerSecondSignal: it
+// stands in for `agentmesh server` between the first signal and the second.
+func TestServerSignalHelper(t *testing.T) {
+	if os.Getenv("AGENTMESH_TEST_SERVER_SIGNAL_HELPER") != "1" {
+		t.Skip("child process of TestServerSecondSignal")
+	}
+	forceExitAfter = time.Second
+	ctx := serverSignalContext()
+	fmt.Println("ready")
+	<-ctx.Done()
+	fmt.Println("canceled")
+	<-cmd.AbortFrom(ctx)
+	fmt.Println("aborted")
+	time.Sleep(time.Minute) // a server that never returns: the forced exit must end the process
+}
+
+// The first signal cancels the context and the process stays alive (the
+// server delays and drains); the second closes the abort channel (the server
+// releases its locks and exits 1) and, if nothing returns, the process exits 1
+// by itself after forceExitAfter (issue #36, ADR 0010 addendum decision 4).
+func TestServerSecondSignal(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("SIGINT cannot be delivered to a child process on Windows")
+	}
+	child := exec.Command(os.Args[0], "-test.run=^TestServerSignalHelper$")
+	child.Env = append(os.Environ(), "AGENTMESH_TEST_SERVER_SIGNAL_HELPER=1")
+	stdout, err := child.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := child.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = child.Process.Kill() })
+	lines := make(chan string, 16)
+	go func() {
+		defer close(lines)
+		sc := bufio.NewScanner(stdout)
+		for sc.Scan() {
+			lines <- sc.Text()
+		}
+	}()
+	waitLine := func(want string) {
+		t.Helper()
+		timeout := time.After(10 * time.Second)
+		for {
+			select {
+			case l, ok := <-lines:
+				if !ok {
+					t.Fatalf("child exited before printing %q", want)
+				}
+				if l == want {
+					return
+				}
+			case <-timeout:
+				t.Fatalf("child did not print %q", want)
+			}
+		}
+	}
+	waitLine("ready")
+	if err := child.Process.Signal(syscall.SIGINT); err != nil {
+		t.Fatal(err)
+	}
+	waitLine("canceled")
+	// The first signal does not end the process (default handling stays off).
+	select {
+	case l := <-lines:
+		t.Fatalf("child printed %q after one signal", l)
+	case <-time.After(300 * time.Millisecond):
+	}
+	if err := child.Process.Signal(syscall.SIGTERM); err != nil {
+		t.Fatal(err)
+	}
+	waitLine("aborted")
+	exited := make(chan error, 1)
+	go func() { exited <- child.Wait() }()
+	select {
+	case err := <-exited:
+		var ee *exec.ExitError
+		if !errors.As(err, &ee) || ee.ExitCode() != 1 {
+			t.Fatalf("child ended with %v, want exit 1", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the process did not exit after the second signal")
 	}
 }

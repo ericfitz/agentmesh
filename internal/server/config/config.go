@@ -20,6 +20,15 @@ import (
 // issuer's human_token_lifetime_seconds.
 const MaxTokenLifetimeSeconds = 86400
 
+// The shutdown settings' defaults and ranges (issue #36, ADR 0010 addendum,
+// Eric 2026-11-06).
+const (
+	DefaultShutdownDelaySeconds   = 5
+	DefaultShutdownTimeoutSeconds = 20
+	MaxShutdownDelaySeconds       = 60
+	MaxShutdownTimeoutSeconds     = 300
+)
+
 // Issuer is one external token issuer (Decision 57, spec 5.1): a corporate
 // identity provider whose tokens are exchanged for own bearers.
 type Issuer struct {
@@ -120,6 +129,12 @@ type Config struct {
 	SlackCanvasEnabled         bool   `json:"slack_canvas_enabled"`
 	SlackCanvasCoalesceSeconds int    `json:"slack_canvas_coalesce_seconds"`
 
+	// Shutdown (issue #36, ADR 0010 addendum): on SIGTERM or SIGINT the server
+	// answers /v1/health 503 for ShutdownDelaySeconds (0: no delay), then
+	// closes the listener and drains for at most ShutdownTimeoutSeconds.
+	ShutdownDelaySeconds   int `json:"shutdown_delay_seconds"`
+	ShutdownTimeoutSeconds int `json:"shutdown_timeout_seconds"`
+
 	LogLevel string `json:"log_level"`
 	// LogFile, when set, sends the server's log records to that file (rotated
 	// by lumberjack) instead of standard output (ADR 0022).
@@ -134,6 +149,9 @@ func Default() Config {
 		JWKSRefreshSeconds:   300,
 
 		LeafValidityHours: 168,
+
+		ShutdownDelaySeconds:   DefaultShutdownDelaySeconds,
+		ShutdownTimeoutSeconds: DefaultShutdownTimeoutSeconds,
 
 		DefaultACL:      shippedDefault(),
 		ChannelCreation: d.ChannelCreation,
@@ -299,6 +317,12 @@ func (c Config) Validate() error {
 	}
 	if err := cc.Validate(); err != nil {
 		return err
+	}
+	if c.ShutdownDelaySeconds < 0 || c.ShutdownDelaySeconds > MaxShutdownDelaySeconds {
+		return fmt.Errorf("shutdown_delay_seconds must be between 0 and %d, got %d", MaxShutdownDelaySeconds, c.ShutdownDelaySeconds)
+	}
+	if c.ShutdownTimeoutSeconds < 1 || c.ShutdownTimeoutSeconds > MaxShutdownTimeoutSeconds {
+		return fmt.Errorf("shutdown_timeout_seconds must be between 1 and %d, got %d", MaxShutdownTimeoutSeconds, c.ShutdownTimeoutSeconds)
 	}
 	switch c.LogLevel {
 	case "debug", "info", "warn", "error":

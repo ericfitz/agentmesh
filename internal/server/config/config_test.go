@@ -289,6 +289,14 @@ func TestSlackSettings(t *testing.T) {
 		{"coalesce 5", func(c *Config) { c.SlackCanvasCoalesceSeconds = 5 }, ""},
 		{"coalesce 600", func(c *Config) { c.SlackCanvasCoalesceSeconds = 600 }, ""},
 		{"coalesce 601", func(c *Config) { c.SlackCanvasCoalesceSeconds = 601 }, "slack_canvas_coalesce_seconds"},
+		{"delay -1", func(c *Config) { c.ShutdownDelaySeconds = -1 }, "shutdown_delay_seconds"},
+		{"delay 0 is off", func(c *Config) { c.ShutdownDelaySeconds = 0 }, ""},
+		{"delay 60", func(c *Config) { c.ShutdownDelaySeconds = 60 }, ""},
+		{"delay 61", func(c *Config) { c.ShutdownDelaySeconds = 61 }, "shutdown_delay_seconds"},
+		{"timeout 0", func(c *Config) { c.ShutdownTimeoutSeconds = 0 }, "shutdown_timeout_seconds"},
+		{"timeout 1", func(c *Config) { c.ShutdownTimeoutSeconds = 1 }, ""},
+		{"timeout 300", func(c *Config) { c.ShutdownTimeoutSeconds = 300 }, ""},
+		{"timeout 301", func(c *Config) { c.ShutdownTimeoutSeconds = 301 }, "shutdown_timeout_seconds"},
 	}
 	for _, tc := range cases {
 		c := valid()

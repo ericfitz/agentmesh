@@ -14,6 +14,11 @@ import (
 // it; a credential the Authenticator rejected is a 401 here (spec 2026-10-25,
 // agent decision 2), never the probe tier.
 func (a *api) Health(ctx context.Context, _ gen.HealthRequestObject) (gen.HealthResponseObject, error) {
+	// While the server drains the probe fails first, before the listener
+	// closes (issue #36); the detail is fixed text.
+	if a.opts.Drain.isNotReady() {
+		return nil, &bus.Error{Code: bus.CodeUnavailable, Retryable: true, Message: ShuttingDown}
+	}
 	if err := authErrorFrom(ctx); err != nil {
 		return nil, core.E(bus.CodeUnauthenticated, "invalid credential: %s", err.Error())
 	}

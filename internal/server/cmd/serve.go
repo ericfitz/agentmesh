@@ -61,6 +61,19 @@ type Config struct {
 	Slack    slackapi.Client
 	SlackCfg slackbridge.Config
 
+	// ShutdownDelay is how long, after ctx is done, the server answers health
+	// 503 while it keeps serving, before the listener closes (setting
+	// shutdown_delay_seconds; 0: none). ShutdownTimeout is how long the drain
+	// waits for in-flight requests (setting shutdown_timeout_seconds; 0:
+	// DefaultShutdownTimeout). Issue #36, ADR 0010 addendum.
+	ShutdownDelay   time.Duration
+	ShutdownTimeout time.Duration
+	// Abort, when non-nil, is closed by a second shutdown signal: Serve then
+	// skips the rest of the delay and the drain, stops maintenance and the
+	// Slack bridge (releasing their locks within ForceBound) and returns
+	// ErrForcedShutdown.
+	Abort <-chan struct{}
+
 	// OnTick, when non-nil, is called after every maintenance Tick from the
 	// maintenance goroutine.
 	OnTick func(ran bool, report []maintenance.JobResult)
@@ -68,10 +81,19 @@ type Config struct {
 
 const (
 	defaultReadTimeout = 30 * time.Second
-	shutdownTimeout    = 60 * time.Second
+	// DefaultShutdownTimeout is the drain bound when Config.ShutdownTimeout is
+	// 0 (the setting's own default is the same 20 s).
+	DefaultShutdownTimeout = 20 * time.Second
 	// releaseTimeout bounds the maintenance lock release at shutdown.
 	releaseTimeout = 5 * time.Second
+	// ForceBound bounds how long a forced shutdown (second signal) waits for
+	// maintenance and the Slack bridge to release their locks.
+	ForceBound = 7 * time.Second
 )
+
+// ErrForcedShutdown is what Serve returns after a second shutdown signal; the
+// command exits 1 on it.
+var ErrForcedShutdown = errors.New("server: shutdown forced by a second signal")
 
 // httpServer builds the http.Server with choice 15's values. WriteTimeout is
 // 0: the watch handler's own deadline bounds a long-poll. net/http's own
@@ -97,8 +119,15 @@ func httpServer(c Config, h http.Handler) *http.Server {
 
 // Serve runs the server until ctx is done. Start-up order (choice 14):
 // core.New, EnsureGeneral, the maintenance goroutine, Listen (unless
-// Config.Listener is set), Ready, http.Server. It returns nil after a clean Shutdown (60 s) and after the
-// maintenance goroutine has returned.
+// Config.Listener is set), Ready, http.Server.
+//
+// Shutdown (issue #36, ADR 0010 addendum): once ctx is done, health answers
+// 503 "shutting down" for Config.ShutdownDelay while everything else serves;
+// then open watches end with 204, maintenance and the Slack bridge stop (they
+// release their locks) and the listener closes; the drain waits up to
+// Config.ShutdownTimeout. Serve returns nil after a clean drain and after the
+// maintenance goroutine has returned, the Shutdown error after a drain that
+// timed out, and ErrForcedShutdown after Config.Abort closed.
 //
 // State (Definition of Done D): a second start over the same store finds the
 // migrations at their version and general present, so it writes nothing; two
@@ -164,9 +193,11 @@ func Serve(ctx context.Context, c Config) error {
 		bridges = br
 	}
 
-	mctx, stopMaint := context.WithCancel(ctx)
+	// mctx is not derived from ctx: the first signal must not stop maintenance
+	// during the delay, and the drain stops it explicitly (stopBackground).
+	mctx, stopMaint := context.WithCancel(context.WithoutCancel(ctx))
 	var wg sync.WaitGroup
-	defer func() { stopMaint(); wg.Wait() }()
+	defer stopBackground(cr.Log, stopMaint, &wg, 0)
 	m := maintenance.New(cr)
 	if br != nil {
 		m.Archiver = br
@@ -229,7 +260,8 @@ func Serve(ctx context.Context, c Config) error {
 	if c.Ready != nil {
 		c.Ready(ln.Addr())
 	}
-	opts := server.Options{Auth: c.Auth, Logger: c.Logger, Registration: c.Registration, Issuer: c.Issuer, External: c.External, Bridges: bridges}
+	drain := server.NewDrain()
+	opts := server.Options{Auth: c.Auth, Logger: c.Logger, Registration: c.Registration, Issuer: c.Issuer, External: c.External, Bridges: bridges, Drain: drain}
 	// Only a non-nil service: a typed-nil interface would panic instead of
 	// answering unavailable.
 	if c.SigningKeys != nil {
@@ -244,16 +276,81 @@ func Serve(ctx context.Context, c Config) error {
 		return err
 	case <-ctx.Done():
 	}
-	sctx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
-	defer cancel()
-	if err := srv.Shutdown(sctx); err != nil {
+	return shutdown(c, cr.Log, srv, drain, errc, stopMaint, &wg)
+}
+
+// shutdown is Serve's end: the delay, then the drain (see Serve). A second
+// signal (c.Abort) at any point skips what is left.
+func shutdown(c Config, log *slog.Logger, srv *http.Server, drain *server.Drain, errc <-chan error, stopMaint context.CancelFunc, wg *sync.WaitGroup) error {
+	forced := func() error {
 		_ = srv.Close()
-		return err
+		stopBackground(log, stopMaint, wg, ForceBound)
+		return ErrForcedShutdown
+	}
+	log.Info("shutting down", "delay", c.ShutdownDelay.String())
+	drain.NotReady()
+	if c.ShutdownDelay > 0 {
+		t := time.NewTimer(c.ShutdownDelay)
+		defer t.Stop()
+		select {
+		case <-t.C:
+		case <-c.Abort:
+			return forced()
+		case err := <-errc:
+			return err // the server failed during the delay
+		}
+	}
+	timeout := c.ShutdownTimeout
+	if timeout <= 0 {
+		timeout = DefaultShutdownTimeout
+	}
+	sctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	drain.EndLongPolls()
+	// Maintenance and the bridge release their locks now, so another replica
+	// takes them over without waiting for the lease; the listener closes in
+	// parallel.
+	done := make(chan error, 1)
+	go func() { done <- srv.Shutdown(sctx) }()
+	bg := make(chan struct{})
+	go func() { stopBackground(log, stopMaint, wg, 0); close(bg) }()
+	select {
+	case err := <-done:
+		if err != nil {
+			_ = srv.Close()
+			return err
+		}
+	case <-c.Abort:
+		return forced()
+	}
+	select {
+	case <-bg:
+	case <-c.Abort:
+		return forced()
 	}
 	if err := <-errc; err != nil && !errors.Is(err, http.ErrServerClosed) {
 		return err
 	}
 	return nil
+}
+
+// stopBackground stops maintenance, the Slack bridge and the signing-key loop
+// and waits for them to return (they release their locks on the way out). A
+// bound above 0 limits the wait; it is logged when it passes. A second call
+// is harmless.
+func stopBackground(log *slog.Logger, stop context.CancelFunc, wg *sync.WaitGroup, bound time.Duration) {
+	stop()
+	if bound <= 0 {
+		wg.Wait()
+		return
+	}
+	done := make(chan struct{})
+	go func() { wg.Wait(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(bound):
+		log.Error("background jobs did not stop in time; their locks are left to expire", "bound", bound.String())
+	}
 }
 
 // logTick writes the Debug line of one maintenance tick.
