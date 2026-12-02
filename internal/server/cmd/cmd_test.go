@@ -37,6 +37,23 @@ import (
 
 var listeningRE = regexp.MustCompile(`agentmesh server listening on (\S+) \((sqlite|postgres), registration (\S+), issuer (\S+), leaf (\S+) until (\S+)\)`)
 
+// startupMessages returns the "msg" of each JSON record on stdout, one per
+// line, so a match is on the decoded text: a Windows path in the record is
+// escaped (C:\\Users) and a regexp over the raw line would not equal it.
+func startupMessages(out string) string {
+	var b strings.Builder
+	for _, line := range strings.Split(out, "\n") {
+		var rec struct {
+			Msg string `json:"msg"`
+		}
+		if json.Unmarshal([]byte(line), &rec) == nil && rec.Msg != "" {
+			b.WriteString(rec.Msg)
+			b.WriteByte('\n')
+		}
+	}
+	return b.String()
+}
+
 // running is one `agentmesh server` started through Run in a goroutine.
 type running struct {
 	t                                       *testing.T
@@ -75,7 +92,7 @@ func (r *running) waitReady() *running {
 	r.t.Helper()
 	deadline := time.Now().Add(10 * time.Second)
 	for time.Now().Before(deadline) {
-		if m := listeningRE.FindStringSubmatch(r.stdout.String()); m != nil {
+		if m := listeningRE.FindStringSubmatch(startupMessages(r.stdout.String())); m != nil {
 			r.addr, r.engine, r.mode, r.issuer, r.leaf, r.until = m[1], m[2], m[3], m[4], m[5], m[6]
 			return r
 		}
