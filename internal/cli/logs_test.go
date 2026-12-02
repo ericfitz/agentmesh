@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ericfitz/agentmesh/internal/diaglog"
 	"github.com/ericfitz/agentmesh/internal/testkit"
 )
 
@@ -399,5 +400,47 @@ func TestLogsFollowRenameAndCreateRotation(t *testing.T) {
 	}
 	if countOf(out, "history") != 0 {
 		t.Errorf("history printed: %q", out.String())
+	}
+}
+
+// TestLogsBadFlagMessagePrintedOnce: an unknown flag prints the error once
+// (with the command prefix) followed by the usage (issue #76 item 5).
+func TestLogsBadFlagMessagePrintedOnce(t *testing.T) {
+	e := newTestEnv(t)
+	var out, errb bytes.Buffer
+	if code := RunLogs(context.Background(), []string{"-bogus"}, e.Environ, nil, &out, &errb); code != 2 {
+		t.Fatalf("exit %d, want 2", code)
+	}
+	if n := strings.Count(errb.String(), "flag provided but not defined: -bogus"); n != 1 {
+		t.Fatalf("error printed %d times: %q", n, errb.String())
+	}
+	if !strings.HasPrefix(errb.String(), "agentmesh: logs: ") || !strings.Contains(errb.String(), "Usage of agentmesh logs:") {
+		t.Fatalf("stderr %q", errb.String())
+	}
+}
+
+func TestLogsHelpExitsZero(t *testing.T) {
+	e := newTestEnv(t)
+	var out, errb bytes.Buffer
+	if code := RunLogs(context.Background(), []string{"-h"}, e.Environ, nil, &out, &errb); code != 0 {
+		t.Fatalf("exit %d, want 0", code)
+	}
+	if out.Len() != 0 || !strings.Contains(errb.String(), "Usage of agentmesh logs:") || !strings.Contains(errb.String(), "-kind") {
+		t.Fatalf("stdout %q, stderr %q", out.String(), errb.String())
+	}
+}
+
+// TestLogsKnowsEveryDiaglogKind: every kind diaglog exports is listed and
+// accepted by -kind, so a new kind is never swept but unlisted.
+func TestLogsKnowsEveryDiaglogKind(t *testing.T) {
+	for _, k := range diaglog.Kinds {
+		if !logsFileName.MatchString(k + "-7.log") {
+			t.Errorf("kind %q: logsFileName does not match", k)
+		}
+		e := newTestEnv(t)
+		var out, errb bytes.Buffer
+		if code := RunLogs(context.Background(), []string{"-kind", k}, e.Environ, nil, &out, &errb); code != 0 {
+			t.Errorf("-kind %s: exit %d, stderr %q", k, code, errb.String())
+		}
 	}
 }

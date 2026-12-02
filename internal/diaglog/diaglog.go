@@ -29,17 +29,27 @@ const EnvLogFile = "AGENTMESH_LOG_FILE"
 // maxSizeMiB is the rotation size; tests lower it (lumberjack counts whole MiB).
 var maxSizeMiB = MaxSizeMiB
 
-// kinds is the one set of file kinds, shared by Open's check and Sweep's pattern.
-const kinds = "mcp|tui|hook"
+// Kinds is the one list of file kinds, shared by Open's check, Sweep's pattern
+// and `agentmesh logs`; a new kind is added here only.
+var Kinds = []string{"mcp", "tui", "hook"}
+
+// kinds is Kinds as an alternation for the file-name patterns.
+var kinds = strings.Join(Kinds, "|")
 
 var kindRe = regexp.MustCompile(`^(` + kinds + `)$`)
 
-// Options selects the log file. Several processes sharing one explicit Path
-// (or AGENTMESH_LOG_FILE) are unsupported: lumberjack rotates by rename and is
-// not safe for multiple writer processes.
+// Options selects the log file. AGENTMESH_LOG_FILE is inherited by every
+// session's agentmesh mcp (and by every hook and tui started from the same
+// environment), so an explicit Path or AGENTMESH_LOG_FILE names a file those
+// processes share by construction. On Unix the appends interleave, but
+// lumberjack rotates by rename and is not safe for several writer processes:
+// on Windows, once the file reaches 5 MiB, a rotation fails while another
+// process holds it open and the writes fail. Use a per-process path (the
+// default, or a name that carries the pid) unless one process owns the
+// variable; Open does not refuse a shared target (issue #76 item 3).
 type Options struct {
 	DataDir string
-	Kind    string // mcp, tui or hook
+	Kind    string // one of Kinds
 	Pid     int
 	Path    string   // explicit path (the -log-file flag), wins over Environ
 	Environ []string // KEY=VALUE entries; AGENTMESH_LOG_FILE is read from it
@@ -47,11 +57,13 @@ type Options struct {
 
 // Open resolves the path (Path, else AGENTMESH_LOG_FILE in Environ, else
 // <DataDir>/logs/<Kind>-<Pid>.log), creates its directory (0700) and the file
-// (0600 on create, then enforced with a chmod except on Windows; on the default
-// path the logs directory is chmodded 0700, on an explicit path only the file,
-// never the user's directory), and returns a JSON logger carrying pid and kind, the path and a
-// close func that closes the writer and keeps the file. On error the path is
-// named and the logger and close func are nil.
+// (0600 on create), and returns a JSON logger carrying pid and kind, the path
+// and a close func that closes the writer and keeps the file. On the default
+// path the logs directory and the file are then chmodded 0700 and 0600; an
+// explicit path is never chmodded (issue #76 item 2): an existing target keeps
+// its mode, as the server's log_file does, and a symlink or device such as
+// /dev/null is left untouched. On error the path is named and the logger and
+// close func are nil.
 func Open(o Options) (*slog.Logger, string, func(), error) {
 	path := o.Path
 	if path == "" {
@@ -91,8 +103,10 @@ func Open(o Options) (*slog.Logger, string, func(), error) {
 				return nil, "", nil, fmt.Errorf("diaglog: restrict log directory of %s: %w", path, err)
 			}
 		}
-		if err := os.Chmod(path, 0o600); err != nil {
-			return nil, "", nil, fmt.Errorf("diaglog: restrict log file %s: %w", path, err)
+		if defaultPath {
+			if err := os.Chmod(path, 0o600); err != nil {
+				return nil, "", nil, fmt.Errorf("diaglog: restrict log file %s: %w", path, err)
+			}
 		}
 	}
 	w := &lumberjack.Logger{

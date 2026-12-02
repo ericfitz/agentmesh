@@ -14,8 +14,10 @@ import (
 	"os/signal"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
@@ -35,7 +37,7 @@ var logsPollInterval = 250 * time.Millisecond
 
 // logsFileName is the name of a diagnostic file or lumberjack backup:
 // <kind>-<pid>.log or <kind>-<pid>-<timestamp>.log (see internal/diaglog).
-var logsFileName = regexp.MustCompile(`^(mcp|tui|hook)-(\d+)(?:-\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}\.\d{3})?\.log$`)
+var logsFileName = regexp.MustCompile(`^(` + strings.Join(diaglog.Kinds, "|") + `)-(\d+)(?:-\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}\.\d{3})?\.log$`)
 
 // logsFile is one entry of the document's files member.
 type logsFile struct {
@@ -100,11 +102,21 @@ func parseLogsLine(line []byte, file string) (map[string]json.RawMessage, bool) 
 func RunLogs(ctx context.Context, args []string, environ []string, _ io.Reader, stdout, stderr io.Writer) int {
 	fs := newFlagSet("logs", stderr)
 	follow := fs.Bool("follow", false, "print records as they are appended, until interrupted")
-	kind := fs.String("kind", "", "only files of this kind: mcp, tui or hook")
+	kindList := strings.Join(diaglog.Kinds, ", ")
+	kind := fs.String("kind", "", "only files of this kind: "+kindList)
 	pid := fs.Int("pid", 0, "only files of this process id")
 	n := fs.Int("n", logsDefaultCount, fmt.Sprintf("print the last COUNT records (1 to %d; not with -follow)", logsMaxCount))
+	// The flag package prints the parse error and then the usage to its output;
+	// both go to a buffer, and only the usage is kept, so a bad flag prints
+	// the error once (with the command prefix) followed by the usage.
 	var usage bytes.Buffer
-	fs.SetOutput(&usage)
+	fs.SetOutput(io.Discard)
+	fs.Usage = func() {
+		fs.SetOutput(&usage)
+		_, _ = fmt.Fprintf(&usage, "Usage of %s:\n", fs.Name())
+		fs.PrintDefaults()
+		fs.SetOutput(io.Discard)
+	}
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			_, _ = io.Copy(stderr, &usage)
@@ -122,8 +134,8 @@ func RunLogs(ctx context.Context, args []string, environ []string, _ io.Reader, 
 	switch {
 	case fs.NArg() != 0:
 		return bad("unexpected argument %q", fs.Arg(0))
-	case set["kind"] && *kind != "mcp" && *kind != "tui" && *kind != "hook":
-		return bad("-kind %q is not one of mcp, tui, hook", *kind)
+	case set["kind"] && !slices.Contains(diaglog.Kinds, *kind):
+		return bad("-kind %q is not one of %s", *kind, kindList)
 	case set["pid"] && *pid < 1:
 		return bad("-pid %d must be a positive process id", *pid)
 	case set["n"] && (*n < 1 || *n > logsMaxCount):
@@ -327,6 +339,14 @@ func (st *followState) poll(path string) [][]byte {
 // file's state moves to the new name so only its unread tail prints; otherwise
 // it is a new file, read from its start. A state is moved only from a path that
 // is gone or is no longer the same file.
+//
+// The scan runs on the paths in the order the caller lists them (sorted by
+// name, diaglog.List). When rotation renames the live file to a backup and
+// makes a fresh live file in the same poll, the backup name
+// (<kind>-<pid>-<timestamp>.log) sorts before the live name
+// (<kind>-<pid>.log), so the backup is adopted first and the new live file
+// then reads from its start; the other order would hand the old state to the
+// live path. The dependence is on that name order.
 func adoptRenamed(states map[string]*followState, seen map[string]bool, path string) *followState {
 	fi, err := os.Stat(path)
 	if err == nil {

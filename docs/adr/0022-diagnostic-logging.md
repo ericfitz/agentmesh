@@ -49,3 +49,9 @@ The client stays a thin API-client wrapper and all business logic is in the serv
 - ADR 0003's mention of `hook.log` for the hooks' failures (the failure file is `hook-<pid>.log`).
 
 Plan Task 10 adds a one-line "superseded by ADR 0022" pointer at each of these passages.
+
+## Addendum: follow-up rulings (issue #76, Eric 2026-12-02)
+
+- An explicit target (`-log-file`, `AGENTMESH_LOG_FILE`) is never chmodded by the client: an existing file keeps its mode, as the server's `log_file` does, a new file is created 0600, and a symlink or device such as `/dev/null` is left untouched. The default path's directory (0700) and file (0600) are still enforced.
+- `AGENTMESH_LOG_FILE` is inherited by every session's `mcp`, so the explicit file is shared by construction. On Windows a rotation at 5 MiB can fail while another process holds the file. This is documented, not refused; per-process paths are recommended (`docs/install.md`, `docs/ops/configuration.md`, the `diaglog.Options` comment).
+- The server's two start-up lines (the listening line and the `issuer is unset` notice) are JSON log records written at any `log_level`, and with `log_file` set they go to the file.

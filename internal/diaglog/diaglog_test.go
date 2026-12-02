@@ -232,7 +232,7 @@ func TestOpenTightensModes(t *testing.T) {
 	if fi, _ := os.Stat(file); fi.Mode().Perm() != 0o600 {
 		t.Fatalf("file mode %v", fi.Mode().Perm())
 	}
-	// explicit path: the user's directory is left alone, the file is tightened
+	// explicit path: neither the user's directory nor the existing file is chmodded
 	udir := filepath.Join(data, "user")
 	if err := os.Mkdir(udir, 0o755); err != nil {
 		t.Fatal(err)
@@ -255,8 +255,61 @@ func TestOpenTightensModes(t *testing.T) {
 	if fi, _ := os.Stat(udir); fi.Mode().Perm() != 0o755 {
 		t.Fatalf("user dir mode changed to %v", fi.Mode().Perm())
 	}
-	if fi, _ := os.Stat(ufile); fi.Mode().Perm() != 0o600 {
-		t.Fatalf("user file mode %v", fi.Mode().Perm())
+	if fi, _ := os.Stat(ufile); fi.Mode().Perm() != 0o644 {
+		t.Fatalf("existing explicit file mode changed to %v, want 0644 kept", fi.Mode().Perm())
+	}
+}
+
+// TestOpenExplicitTargetModes (issue #76 item 2): a new explicit file is
+// created 0600; a symlink to an existing file leaves the target's mode alone;
+// /dev/null is not touched.
+func TestOpenExplicitTargetModes(t *testing.T) {
+	if isWindows() {
+		t.Skip("modes are not enforced on Windows")
+	}
+	dir := t.TempDir()
+	fresh := filepath.Join(dir, "fresh.log")
+	_, _, c, err := Open(Options{Path: fresh})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c()
+	if fi, _ := os.Stat(fresh); fi.Mode().Perm() != 0o600 {
+		t.Fatalf("new explicit file mode %v, want 0600", fi.Mode().Perm())
+	}
+
+	target := filepath.Join(dir, "target.log")
+	if err := os.WriteFile(target, nil, 0o640); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(target, 0o640); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(dir, "link.log")
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+	_, _, c, err = Open(Options{Path: link})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c()
+	if fi, _ := os.Stat(target); fi.Mode().Perm() != 0o640 {
+		t.Fatalf("symlink target mode changed to %v, want 0640", fi.Mode().Perm())
+	}
+
+	before, err := os.Stat(os.DevNull)
+	if err != nil {
+		t.Skip(err)
+	}
+	_, _, c, err = Open(Options{Path: os.DevNull})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c()
+	after, _ := os.Stat(os.DevNull)
+	if after.Mode() != before.Mode() {
+		t.Fatalf("%s mode changed from %v to %v", os.DevNull, before.Mode(), after.Mode())
 	}
 }
 
