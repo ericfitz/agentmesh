@@ -81,7 +81,10 @@ VMPW=$(security find-generic-password -s agentmesh-windows-test -a vm-encryption
 
 1. Start the VM and log in as `test` (`"$VMRUN" -T fusion -vp "$VMPW" start "$VMX"`; with
    the Fusion window if you prefer).
-2. In the guest, as `test`, from a current checkout: `go mod download`, then warm
+2. In the guest, as `test`, from a current checkout: `go mod download`, then
+   `go mod download <module>@<version>` for every `go.sum` line that does not end in
+   `/go.mod` (a bare `go mod download` skips modules the staleness probe of `job.ps1`
+   still requires, so `GOMODCACHE-MISS` stays), then warm
    the build cache: `go vet ./...`, the same with
    `-tags awskms,gcpkms,azurekms,hashivault`, and `go test -run XXX ./...`, each
    for `GOARCH` arm64 and amd64.
@@ -93,7 +96,7 @@ VMPW=$(security find-generic-password -s agentmesh-windows-test -a vm-encryption
    "$VMRUN" -T fusion -vp "$VMPW" snapshot "$VMX" Baseline
    ```
 
-`snapshot` and `revertToSnapshot` can fail once with "Cannot read the virtual
+`deleteSnapshot`, `snapshot` and `revertToSnapshot` can fail once with "Cannot read the virtual
 machine configuration file"; the script retries a revert once, so do the same by
 hand.
 
