@@ -199,10 +199,24 @@ func (h *stderrTee) Handle(ctx context.Context, r slog.Record) error {
 	if h.inner.Enabled(ctx, r.Level) {
 		err = h.inner.Handle(ctx, r.Clone())
 	}
-	if !h.up.Load() && h.w.Enabled(ctx, r.Level) {
+	if !h.up.Load() && h.w.Enabled(ctx, r.Level) && !recordShown(r) {
 		_ = h.w.Handle(ctx, r)
 	}
 	return err
+}
+
+// recordShown is true for a record that carries client.AttrShown: the user
+// already saw its text as a notice or an error, so stderr gets it once.
+func recordShown(r slog.Record) bool {
+	shown := false
+	r.Attrs(func(a slog.Attr) bool {
+		if a.Key == client.AttrShown {
+			shown = true
+			return false
+		}
+		return true
+	})
+	return shown
 }
 
 func (h *stderrTee) WithAttrs(a []slog.Attr) slog.Handler {

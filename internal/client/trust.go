@@ -81,7 +81,7 @@ func ensureTrust(ctx context.Context, o Options, r Resolved, plain *gen.ClientWi
 	if err != nil {
 		var me *trust.MismatchError
 		if errors.As(err, &me) {
-			log.Warn("root change refused", "profile", p.Name, "server", p.Server, "err", err.Error())
+			log.Warn("root change refused", AttrShown, true, "profile", p.Name, "server", p.Server, "err", err.Error())
 			return st, resolveErr(fmt.Errorf("profile %q: %w", p.Name, err))
 		}
 		return st, resolveErr(fmt.Errorf("profile %q: trust directory %s: %w", p.Name, st.Dir, err))
@@ -90,7 +90,7 @@ func ensureTrust(ctx context.Context, o Options, r Resolved, plain *gen.ClientWi
 	case acc.Replaced:
 		say("profile %s: replaced pinned root %s, installation %s, server %s, with root %s, installation %s, server %s",
 			p.Name, acc.Old.Thumbprint, acc.Old.Installation, acc.Old.Server, acc.New.Thumbprint, acc.New.Installation, acc.New.Server)
-		log.Warn("root replaced", "profile", p.Name, "old_root", acc.Old.Thumbprint, "old_installation", acc.Old.Installation, "old_server", acc.Old.Server,
+		log.Warn("root replaced", AttrShown, true, "profile", p.Name, "old_root", acc.Old.Thumbprint, "old_installation", acc.Old.Installation, "old_server", acc.Old.Server,
 			"new_root", acc.New.Thumbprint, "new_installation", acc.New.Installation, "new_server", acc.New.Server)
 	case acc.First:
 		say("pinned root %s, installation %s, for profile %s (%s)", acc.New.Thumbprint, acc.New.Installation, p.Name, p.Server)
@@ -161,6 +161,12 @@ func insecureTransport(server string) bool {
 	return err == nil && u.Scheme == "http" && !profile.LoopbackHost(u.Hostname())
 }
 
+// AttrShown is the attribute of a trust record whose text the user already got
+// on the notice (or as the returned error): a handler that also prints Warn
+// records to stderr (the TUI's, before its screen is up) skips such a record,
+// so the warning is printed once (issue #76 item 4).
+const AttrShown = "shown"
+
 func notifier(o Options) func(format string, a ...any) {
 	return func(format string, a ...any) {
 		if o.Notice != nil {
@@ -201,7 +207,7 @@ func reportRefused(say func(string), log *slog.Logger, profileName string, rep t
 		}
 		line := fmt.Sprintf("profile %s: the server's %s CRL number %d is below the held number %d; it was refused", profileName, which, c.Got, c.Held)
 		say(line)
-		log.Warn("CRL refused", "profile", profileName, "crl", which, "got", c.Got, "held", c.Held)
+		log.Warn("CRL refused", AttrShown, true, "profile", profileName, "crl", which, "got", c.Got, "held", c.Held)
 		lines = append(lines, line)
 	}
 	return strings.Join(lines, "; ")
@@ -335,7 +341,7 @@ func (b *trustBus) apply(tb *bus.TrustBundle) string {
 	if err != nil {
 		line := fmt.Sprintf("profile %s: storing the trust bundle in %s failed: %v", b.profile, b.store.Dir, err)
 		b.notice(line)
-		b.log.Warn("storing the trust bundle failed", "profile", b.profile, "dir", b.store.Dir, "err", err.Error())
+		b.log.Warn("storing the trust bundle failed", AttrShown, true, "profile", b.profile, "dir", b.store.Dir, "err", err.Error())
 		return ""
 	}
 	b.clearWake()
@@ -441,7 +447,7 @@ func (b *trustBus) refresh(ctx context.Context, num int64) bool {
 		if !again {
 			line := fmt.Sprintf("profile %s: after a trust wake, "+format, append([]any{b.profile}, a...)...)
 			b.notice(line)
-			b.log.Warn("trust wake refresh failed", "profile", b.profile, "err", fmt.Sprintf(format, a...))
+			b.log.Warn("trust wake refresh failed", AttrShown, true, "profile", b.profile, "err", fmt.Sprintf(format, a...))
 		}
 		return false
 	}
