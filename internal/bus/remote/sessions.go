@@ -29,7 +29,7 @@ func OpenSessionRequest(in ab2bus.OpenSessionInput) gen.OpenSessionRequestObject
 func FromGenSession(s gen.Session) ab2bus.Session {
 	out := ab2bus.Session{
 		ID: s.Id, Identity: s.Identity, DisplayName: s.DisplayName,
-		ResumeToken: s.ResumeToken, Resumed: s.Resumed,
+		ResumeToken: s.ResumeToken, Resumed: s.Resumed, ServerTime: s.ServerTime,
 		TrustNumber: s.TrustNumber, Trust: fromGenTrust(s.Trust),
 	}
 	for _, c := range s.RejectedCursors {

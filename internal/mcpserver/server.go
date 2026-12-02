@@ -213,11 +213,32 @@ func (s *server) dataDir() (string, error) {
 	return d, nil
 }
 
-func (s *server) nowMs() int64 {
+func (s *server) now() time.Time {
 	if s.o.Client.Now != nil {
-		return s.o.Client.Now().UnixMilli()
+		return s.o.Client.Now()
 	}
-	return time.Now().UnixMilli()
+	return time.Now()
+}
+
+func (s *server) nowMs() int64 { return s.now().UnixMilli() }
+
+// reportSkew records the clock skew of one registration in the diagnostic log
+// and fills the clock members of out, with a warning when the skew exceeds the
+// leeway (issue #38). Diagnostic only: nothing is corrected.
+func (s *server) reportSkew(out *registerOut, sess bus.Session, sent, received time.Time) {
+	if sess.ServerTime <= 0 {
+		return
+	}
+	skew := client.ClockSkew(sent, received, sess.ServerTime)
+	ms := skew.Milliseconds()
+	out.ServerTime, out.ClockSkewMs = sess.ServerTime, &ms
+	mid := sess.ServerTime - ms // the client's clock at the request's midpoint
+	if w := client.SkewWarning(skew, sess.ServerTime, mid); w != "" {
+		out.ClockWarning = w
+		s.log.Warn("clock skew above the leeway", "skew_ms", ms, "server_time", sess.ServerTime, "client_time", mid, "session", sess.ID)
+		return
+	}
+	s.log.Info("clock skew", "skew_ms", ms, "server_time", sess.ServerTime, "client_time", mid, "session", sess.ID)
 }
 
 // do runs f against the Bus and renders its result.
@@ -327,6 +348,14 @@ type registerOut struct {
 	Pending         []pendingOut  `json:"pending"`
 	RejectedCursors []rejectedOut `json:"rejected_cursors"`
 	Others          []identityOut `json:"others"`
+	// ServerTime, ClockSkewMs and ClockWarning are the clock diagnostic (issue
+	// #38): the server's clock in Unix milliseconds, the server's minus the
+	// client's in milliseconds at the request's midpoint, and a warning only
+	// when the skew exceeds provenance.Leeway. All three are omitted when the
+	// server reported no time.
+	ServerTime   int64  `json:"server_time,omitempty"`
+	ClockSkewMs  *int64 `json:"clock_skew_ms,omitempty"`
+	ClockWarning string `json:"clock_warning,omitempty"`
 }
 
 type healthOut struct {
@@ -580,7 +609,7 @@ func waitDuration(sec float64) (time.Duration, error) {
 }
 
 func (s *server) addTools(srv *mcp.Server) {
-	mcp.AddTool(srv, &mcp.Tool{Name: "register", Description: "Agentmesh: open a session for your profile's identity. Returns session (pass it on receive, and on send so the message is attributed to this session), identity, display_name, resume_token, resumed, pending (message counts per subscribed channel), rejected_cursors (offered cursors that were not adopted, each with a reason) and others (the identities with live sessions, each with its status (tag, text, problem, display_name, set_at) when it has set one). Without a hint the call resumes this harness's main session (resumed=true) after a restart of the MCP server and on a repeated register, such as after the conversation is cleared; resuming ignores offered cursors and redelivers any batch you did not ack; a hint, a short role label such as reviewer, always opens a new session named identity/hint. Pass resume_token to resume a specific session, and cursors to offer positions you kept."},
+	mcp.AddTool(srv, &mcp.Tool{Name: "register", Description: "Agentmesh: open a session for your profile's identity. Returns session (pass it on receive, and on send so the message is attributed to this session), identity, display_name, resume_token, resumed, pending (message counts per subscribed channel), server_time and clock_skew_ms (the server's clock in Unix milliseconds and its difference from yours; clock_warning is present only when the difference exceeds 60 seconds, and then human messages will be dropped as postdated or before_session: tell your operator), rejected_cursors (offered cursors that were not adopted, each with a reason) and others (the identities with live sessions, each with its status (tag, text, problem, display_name, set_at) when it has set one). Without a hint the call resumes this harness's main session (resumed=true) after a restart of the MCP server and on a repeated register, such as after the conversation is cleared; resuming ignores offered cursors and redelivers any batch you did not ack; a hint, a short role label such as reviewer, always opens a new session named identity/hint. Pass resume_token to resume a specific session, and cursors to offer positions you kept."},
 		s.register)
 	mcp.AddTool(srv, &mcp.Tool{Name: "close_session", Description: "Agentmesh: close a session for good. Its display name is freed and it can never be resumed. Without it a session just lapses and register without a hint resumes it."},
 		func(ctx context.Context, req *mcp.CallToolRequest, in sessionIn) (*mcp.CallToolResult, any, error) {
@@ -1018,6 +1047,7 @@ func (s *server) register(ctx context.Context, req *mcp.CallToolRequest, in regi
 			token = adopt.ResumeToken
 		}
 	}
+	sent := s.now()
 	sess, err := conn.Bus.Open(ctx, bus.OpenSessionInput{Hint: in.Hint, ResumeToken: token, Cursors: cursors})
 	if err != nil && adopt != nil && (bus.CodeOf(err) == bus.CodeSessionClosed || bus.CodeOf(err) == bus.CodeNotFound) {
 		// The remembered session was closed elsewhere: its file is dead weight.
@@ -1025,11 +1055,13 @@ func (s *server) register(ctx context.Context, req *mcp.CallToolRequest, in regi
 		s.forgetLocked(dataDir, adopt.Session)
 		_ = sessionstate.Remove(dataDir, adopt.Session)
 		adopt = nil
+		sent = s.now()
 		sess, err = conn.Bus.Open(ctx, bus.OpenSessionInput{Hint: in.Hint, Cursors: cursors})
 	}
 	if err != nil {
 		return result(nil, err)
 	}
+	received := s.now()
 
 	var base sessionstate.File
 	hadBase := false
@@ -1081,6 +1113,7 @@ func (s *server) register(ctx context.Context, req *mcp.CallToolRequest, in regi
 	for _, r := range sess.RejectedCursors {
 		out.RejectedCursors = append(out.RejectedCursors, rejectedOut{Channel: r.Channel, Reason: r.Reason})
 	}
+	s.reportSkew(&out, sess, sent, received)
 	ids, ierr := conn.Bus.Identities(ctx)
 	if ierr != nil {
 		s.log.Warn("listing identities for register failed", "err", ierr)

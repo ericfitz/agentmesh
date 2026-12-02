@@ -44,6 +44,7 @@ func sessionToGen(s ab2bus.Session) gen.Session {
 		ResumeToken: s.ResumeToken, Resumed: s.Resumed,
 		Pending:         make([]gen.PendingChannel, 0, len(s.Pending)),
 		RejectedCursors: make([]gen.RejectedCursor, 0, len(s.RejectedCursors)),
+		ServerTime:      s.ServerTime,
 		TrustNumber:     s.TrustNumber, Trust: trustToGen(s.Trust),
 	}
 	for _, p := range s.Pending {

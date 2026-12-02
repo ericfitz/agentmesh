@@ -47,6 +47,9 @@ type Session struct {
 	Resumed         bool
 	RejectedCursors []RejectedCursor
 	Pending         []PendingChannel
+	// ServerTime is the server's clock when it answered, Unix milliseconds
+	// (issue #38; diagnostic only). 0 means not reported.
+	ServerTime int64
 	// TrustNumber is the server's trust number, and Trust the bundle when the
 	// client's number was absent or differed (ADR 0019 section 4.9). Both are
 	// nil from a local Bus.

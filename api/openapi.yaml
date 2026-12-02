@@ -205,8 +205,11 @@ paths:
         number the server has assigned); that channel then starts at the
         acknowledged position (Decision 44). pending counts, for each subscribed
         channel the caller may receive, the messages above the session's position,
-        up to receive_max_count. A resume answers 201 like a new session. Any
-        registered identity. Side effects: creates the session row and its cursors
+        up to receive_max_count. server_time is the server's clock when it
+        answered (Unix milliseconds): the client compares it with its own clock
+        to report clock skew above the 60 s leeway of the signed-message checks,
+        and never shifts a time comparison by it. A resume answers 201 like a new
+        session. Any registered identity. Side effects: creates the session row and its cursors
         (a fresh open), or renews the lease (a resume). No idempotency key: a
         retried open creates another session, and the first, never used, lapses and
         the retention sweep removes it; resume with the token you hold instead.
@@ -3711,15 +3714,16 @@ components:
         pending:
           - channel: general
             pending: 2
+        server_time: 1794096000000
         trust_number: 1794096000000
         trust:
           trust_number: 1794096000000
           intermediates: [cGxhY2Vob2xkZXItaW50ZXJtZWRpYXRlLWNlcnRpZmljYXRl]
           root_crl: cGxhY2Vob2xkZXItcm9vdC1jcmw=
           leaf_crls: [cGxhY2Vob2xkZXItbGVhZi1jcmw=]
-      description: "An opened session: its id, identity and display name, the resume token, whether an existing session was resumed, the rejected cursors, the pending counts and the server's trust number. The trust bundle, without the root and the installation name, is present when the request's trust number was absent or differed from the server's."
+      description: "An opened session: its id, identity and display name, the resume token, whether an existing session was resumed, the rejected cursors, the pending counts, the server's clock and the server's trust number. The trust bundle, without the root and the installation name, is present when the request's trust number was absent or differed from the server's."
       type: object
-      required: [id, identity, display_name, resume_token, resumed, rejected_cursors, pending]
+      required: [id, identity, display_name, resume_token, resumed, rejected_cursors, pending, server_time]
       properties:
         id:
           type: string
@@ -3746,6 +3750,10 @@ components:
           description: "One entry for each subscribed channel the caller may receive, with the messages waiting on it."
           items:
             $ref: "#/components/schemas/PendingChannel"
+        server_time:
+          type: integer
+          format: int64
+          description: "The server's clock when it answered, in Unix milliseconds. It is diagnostic only: the client compares it with its own clock (allowing for the round trip) to report clock skew above the 60 s leeway of the signed-message checks, and never shifts a time comparison by it."
         trust_number:
           type: integer
           format: int64

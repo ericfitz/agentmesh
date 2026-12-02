@@ -305,6 +305,7 @@ var busMembers = map[string]map[string]string{
 		"RejectedCursors": "used",
 		"ResumeToken":     "used",
 		"Resumed":         "used",
+		"ServerTime":      "used",
 		"Trust":           "hidden: carried under the Bus by internal/client",
 		"TrustNumber":     "hidden: carried under the Bus by internal/client",
 	},
