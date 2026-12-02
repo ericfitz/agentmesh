@@ -34,6 +34,7 @@ NNNN" to keep the two series apart.
 | [0020](0020-local-ci.md) | Local CI | Accepted (Eric, 2026-11-15; decisions 1 to 7 and the fresh-VM deviation); the builder's calls were ratified by him on 2026-11-19; six plan rulings pending his review; `windows.yml` was deleted on 2026-11-20 after `make windows-test` passed a real run |
 | [0021](0021-atomic-file-replacement.md) | Atomic file replacement | Accepted (Eric, 2026-11-20 and 2026-11-21); the plan rulings of the write side ratified 2026-11-21; four of the reader side pending his review |
 | [0022](0022-diagnostic-logging.md) | Diagnostic logging | Accepted (Eric, 2026-12-01; decisions 1 to 8); plan rulings 1 to 10 are the controller's and not his; supersedes the log passages of 0019, 0021 (the #71 addendum) and 0003 |
+| [0023](0023-server-observability.md) | Server observability (OpenTelemetry bridge and event stream) | Proposed (issue #77); the survey and recommendation are the controller's, nothing is decided |
 
 Decisions 60 (TUI in a later milestone), 61 (release tooling in the
 final milestone) and 87 (Scoop and winget in that tooling) are scheduling
