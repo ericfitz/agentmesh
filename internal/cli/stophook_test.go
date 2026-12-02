@@ -240,6 +240,8 @@ func TestStopHookCountsUnackedBatch(t *testing.T) {
 
 func TestStopHookSilentCases(t *testing.T) {
 	e := newTestEnv(t)
+	t.Cleanup(func(q time.Duration) func() { return func() { hookLogQuiet = q } }(hookLogQuiet))
+	hookLogQuiet = 0 // every failure is written; the throttle has its own test
 	ctx := context.Background()
 	pat := e.conn(t, "pat")
 	sess, err := pat.Bus.Open(ctx, bus.OpenSessionInput{})

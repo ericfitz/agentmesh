@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -28,13 +29,43 @@ type stopHookInput struct {
 	StopHookActiveGrok bool   `json:"stopHookActive"`
 }
 
+// hookLogQuiet is how long a hook failure silences the next ones: a failure
+// is written only when no hook-*.log in the log directory (a backup counts)
+// changed within this window, so a long outage leaves about six files an hour
+// instead of one per turn per agent (issue #80, Eric 2026-12-02).
+// A var so a test that needs every failure written can set it to zero.
+var hookLogQuiet = 10 * time.Minute
+
+// hookLogRecent reports whether a hook log in dir changed within hookLogQuiet
+// of now. A directory that does not read counts as not recent (the write is
+// then tried, and ignored if it fails).
+func hookLogRecent(dir string, now time.Time) bool {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return false
+	}
+	for _, e := range entries {
+		if !e.Type().IsRegular() || !strings.HasPrefix(e.Name(), "hook-") || !strings.HasSuffix(e.Name(), ".log") {
+			continue
+		}
+		if fi, err := e.Info(); err == nil && now.Sub(fi.ModTime()) < hookLogQuiet {
+			return true
+		}
+	}
+	return false
+}
+
 // hookLog records one fall-open failure as an Error record `hook fell open`
 // (stage, err) in <data dir>/logs/hook-<pid>.log through diaglog (ADR 0022).
 // The file is created here, on the first failure, so a successful hook leaves
 // nothing behind. The open is a local file create and the write is one record,
-// so the hook never waits on it. Any failure to open or write is ignored: the
+// so the hook never waits on it. It writes nothing when a hook log changed in
+// the last hookLogQuiet. Any failure to open or write is ignored: the
 // hook's exit is 0 either way. The error text is capped at 1000 bytes.
 func hookLog(dataDir, stage string, err error) {
+	if hookLogRecent(filepath.Join(dataDir, "logs"), time.Now()) {
+		return
+	}
 	log, _, closeLog, oerr := diaglog.Open(diaglog.Options{DataDir: dataDir, Kind: "hook", Pid: os.Getpid()})
 	if oerr != nil {
 		return

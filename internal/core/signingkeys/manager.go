@@ -366,13 +366,12 @@ func (t Trust) signerFor(ctx context.Context, p Picked) (keyprovider.Signer, err
 // does not change the trust number. issueMu is held throughout and mu only to
 // read the snapshot and to swap the leaf in.
 func (m *Manager) issue(ctx context.Context) error {
-	m.issueMu.Lock()
-	defer m.issueMu.Unlock()
-	return m.issueLocked(ctx, nil)
+	return m.issueVerified(ctx, nil)
 }
 
 // issueVerified is issue for New, which already picked and checked the
-// intermediate (verified; nil makes the issue do both).
+// intermediate (verified; nil makes the issue do both). It is the one lock
+// wrapper around issueLocked.
 func (m *Manager) issueVerified(ctx context.Context, verified *Picked) error {
 	m.issueMu.Lock()
 	defer m.issueMu.Unlock()
