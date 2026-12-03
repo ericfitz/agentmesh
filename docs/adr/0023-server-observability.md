@@ -1,6 +1,6 @@
 # ADR 0023: Server observability (OpenTelemetry bridge and event stream)
 
-Status: Proposed (issue #77). Nothing here is decided: the options survey and the recommendation are the controller's (Claude, 2026-12-01), written for Eric to accept, change or reject. No code accompanies it.
+Status: Accepted in part (issue #77). Eric decided 2026-12-03: accept Recommendation 1 (OTel SDK in the server only, disabled by default, with the import rule) and defer Recommendation 2 (no event stream now; revisit when a concrete consumer appears). The options survey and recommendation are the controller's (Claude, 2026-12-01). No code accompanies it; the OTel dependency, import rule and operator docs are a follow-up issue.
 
 ## Context
 
@@ -31,7 +31,11 @@ Question 2, event stream:
 2. Event stream: do not build one now. If a consumer appears, start with the reserved system channel on the existing Bus (second option), which needs no new transport; adopt a Collector-to-Kafka pipeline for operators who want logs in Kafka. Revisit a dedicated outbox only for a stated at-least-once requirement.
 3. Out of scope and unchanged: the client takes no OTel; ADR 0022 Decisions 1 to 7 stand.
 
-## Open questions for Eric
+## Decision (Eric, 2026-12-03)
+
+"Accept 1, defer 2." Recommendation 1 stands as written (including the new third-party dependency family in the server binary, open question 2). Recommendation 2 is deferred: no event stream, system channel or outbox is built until a consumer is stated. Open questions 1, 3 and 4 were not answered separately; Recommendation 1 already says the exporter is disabled by default and configurable only.
+
+## Open questions for Eric (as posed)
 
 1. Is there a concrete consumer of server traces, metrics or events today, or is this speculative? (If speculative, accept only the import rule and defer the rest.)
 2. Do you accept a new third-party dependency family (OTel) in the server binary?
