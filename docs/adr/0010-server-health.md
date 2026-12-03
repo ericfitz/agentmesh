@@ -45,7 +45,7 @@ A replica leaves a Kubernetes Service cleanly on SIGTERM. The probes are unchang
 3. **Drain timeout.** A new setting `shutdown_timeout_seconds`, 1 to 300, default 20, replaces the 60 s constant. The defaults (5 + 20) fit Kubernetes' default 30 s grace period. The docs require `terminationGracePeriodSeconds` of at least delay + timeout + 5. There is no cross-check against `watch_max_seconds`, since long-polls end at once.
 4. **Second SIGTERM or SIGINT.** Exit at once: skip the rest of the delay and drain, release the maintenance and Slack bridge locks within a short bound, and exit non-zero.
 
-Plan rulings (the agent's, Eric may overrule):
+Plan rulings (the agent's; Eric reviewed and ratified all four on 2026-12-03: the 503 reuse, the order, the 204 rule and the 7 s bound):
 
 - The 503 is the existing declared `ServiceUnavailable` response of `health` (`code` `unavailable`, `retryable` true), with the fixed `detail` `shutting down`; no new status or code, and the protocol version stays 1.0.0 (pre-release).
 - Order: first signal, health 503 and the delay; then, in one step, open and later watches end with 204, maintenance, the signing key loop and the Slack bridge stop (releasing their locks, so another replica takes them without waiting for the lease) and the listener closes; the drain then waits up to `shutdown_timeout_seconds`. A clean drain exits 0; a drain that hits the timeout closes the remaining connections and exits 1.
