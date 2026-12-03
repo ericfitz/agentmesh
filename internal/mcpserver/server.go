@@ -371,6 +371,11 @@ type healthOut struct {
 	Notices         *[]noticeOut          `json:"notices,omitempty"`
 	Maintenance     *healthMaintenanceOut `json:"maintenance,omitempty"`
 	Signing         *healthSigningOut     `json:"signing,omitempty"`
+	// ClockSkewMs and ClockWarning are the client's own measurement (issue
+	// #81), set only by HealthJSONWithSkew (the CLI); the server sends neither
+	// and the MCP health tool leaves them out.
+	ClockSkewMs  *int64 `json:"clock_skew_ms,omitempty"`
+	ClockWarning string `json:"clock_warning,omitempty"`
 }
 
 type healthCertificateOut struct {
@@ -450,6 +455,15 @@ type healthJobOut struct {
 // HealthJSON is the health document in its tool (and wire) shape, for the
 // CLI's `health` command to print.
 func HealthJSON(h bus.Health) any { return healthToOut(h) }
+
+// HealthJSONWithSkew is HealthJSON plus the client's measured clock skew in
+// milliseconds (the server's clock minus the client's) and, when it exceeds
+// the leeway, the warning (issue #81). Diagnostic only.
+func HealthJSONWithSkew(h bus.Health, skewMs int64, warning string) any {
+	o := healthToOut(h)
+	o.ClockSkewMs, o.ClockWarning = &skewMs, warning
+	return o
+}
 
 // healthToOut maps the Bus document to its tool shape. Arrays at the admin
 // tier (notices, jobs) are present and empty, never null; below it they are

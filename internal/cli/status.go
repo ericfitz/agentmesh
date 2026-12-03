@@ -54,10 +54,19 @@ func RunStatus(ctx context.Context, args []string, environ []string, stdin io.Re
 		}
 	}
 
+	// Clock skew (issue #81): best effort, a server profile only; a failed
+	// health call prints nothing, as the calls above already failed first.
+	sent := cmd.now()
+	hd, herr := c.Bus.Health(ctx)
+	received := cmd.now()
+
 	var b []byte
 	p := func(format string, a ...any) { b = fmt.Appendf(b, format, a...) }
 	p("profile: %s (%s, %s)\n", c.Resolved.Profile.Name, c.Resolved.Profile.Mode, where)
 	p("identity: %s\n", c.Resolved.Identity)
+	if herr == nil {
+		b = append(b, skewLines(c, hd, sent, received)...)
+	}
 	n := 0
 	for _, id := range ids {
 		n += len(id.Sessions)
