@@ -1,6 +1,6 @@
 # ADR 0026: Slack bridge token rotation
 
-Status: Proposed (issue #23; blocked on Eric's decisions). The issue body is the design input; nothing is decided or built.
+Status: Accepted 2026-12-03 (issue #23; see the decisions at the end). The design brief follows; nothing is built.
 
 ## Context
 
@@ -18,3 +18,14 @@ The bridge reads two static token files at start and requires an `xoxb-` bot tok
 ## Consequences
 
 Schema goes into `0001_initial.sql` in place on both engines (pre-release rule). `slackfake` gains expiry and refresh-token rotation. Setup and recovery text goes into `docs/ops/slack-bridge.md`.
+
+## Eric's decisions of 2026-12-03
+
+1. Storage: a Store row written in the transaction that consumes the old refresh token.
+2. Refresher: the holder of the `slack-bridge` Store lock.
+3. Bootstrap: a host command seeds the row.
+4. The `xapp-` token is treated as static; confirm against a real Slack app before the design brief is frozen.
+5. Failure states confirmed as proposed.
+6. Refresh margin: one hour before expiry.
+
+The design brief and the ADR 0009 addendum follow.

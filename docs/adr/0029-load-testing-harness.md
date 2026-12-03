@@ -1,6 +1,6 @@
 # ADR 0029: Load-testing harness and integrity verification
 
-Status: Proposed (issue #31; blocked on issue #37 and on the decisions below). Nothing is decided or built.
+Status: Accepted 2026-12-03 (issue #31; see the decisions at the end). Nothing is built.
 
 ## Context
 
@@ -16,3 +16,12 @@ Issue #31 specifies a load generator, a seeding tool and a verifier ("no data lo
 ## Recommendation
 
 Wait for ADR 0024. Then build in the issue's order: ledger and verifier with mutation tests first (Definition of Done C), then the generator, then seeding, then fault runs.
+
+## Eric's decisions of 2026-12-03
+
+1. Seeding goes through the API (the trade-off against seeding the Store directly is written in the docs).
+2. The harness is a test-tagged package run by `go test`, not a third binary.
+3. Manual only; no CI job.
+4. Fault runs only against a throwaway server the harness starts itself.
+
+Unblocked by ADR 0024 (accepted).

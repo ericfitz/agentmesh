@@ -1,6 +1,6 @@
 # ADR 0024: Server metrics for Prometheus and Kubernetes
 
-Status: Proposed (issue #37; blocked on one open question). Eric's decisions of 2026-11-06 stand as recorded in the issue; this ADR transcribes them and raises the one question ADR 0023 reopened. Nothing here is built.
+Status: Accepted 2026-12-03 (issue #37; see Eric's decisions of 2026-12-03 at the end). Nothing here is built.
 
 ## Context
 
@@ -26,3 +26,7 @@ Decisions 2 to 4 are independent of the answer and need no change.
 ## Consequences
 
 Option A drops the narrow port (OTel is the port) and changes the import rule from a new one to the existing `otel-confined`. Option B adds a dependency and a `prometheus-confined` rule. Either way #31 waits on this issue.
+
+## Eric's decisions of 2026-12-03
+
+1. Option A: build the #37 metric set on the OpenTelemetry metrics API already in the server, served to Prometheus through the OTel Prometheus exporter on `metrics_listen`. This supersedes decision 1 of 2026-11-06 (client_golang); no narrow port, the existing `otel-confined` import rule applies. Decisions 2 to 4 stand.

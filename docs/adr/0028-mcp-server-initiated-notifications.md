@@ -1,6 +1,6 @@
 # ADR 0028: MCP server-initiated notifications
 
-Status: Proposed (issue #13; blocked on Eric's decisions). Nothing is decided or built.
+Status: Accepted 2026-12-03 as option A for now (issue #13; measure harness support first). Nothing is built.
 
 ## Context
 
@@ -25,3 +25,7 @@ A until a harness is shown to act on the notification: the value is only real if
 1. Is a harness-verified need required before building (recommended), or build B speculatively?
 2. If B: may the MCP server serve resources, which changes `Instructions` and the 26-tool-only coverage tables?
 3. Should the notification replace `wait` on harnesses that act on it, or only supplement it?
+
+## Eric's decisions of 2026-12-03
+
+1. A harness-verified need is required before building: measure first (a small test server against Claude Code, Codex and Grok), then choose B. Questions 2 and 3 apply only if B is chosen later.

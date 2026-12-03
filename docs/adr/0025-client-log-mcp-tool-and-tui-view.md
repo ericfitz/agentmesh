@@ -1,6 +1,6 @@
 # ADR 0025: MCP tool and TUI view for the client diagnostic log
 
-Status: Proposed (issue #78; blocked on Eric's decisions). Nothing is decided or built.
+Status: Accepted 2026-12-03 as option A (issue #78; see the decision at the end).
 
 ## Context
 
@@ -23,3 +23,7 @@ A for now. The agent can already run `agentmesh logs` through its shell, and the
 1. Is there a concrete need for model-readable logs inside MCP, or is `agentmesh logs` enough?
 2. If B: may the tool return records to the model, and should it be limited to the session's own log, error level and above, with a size cap?
 3. If C: may the TUI allowlist grow by one injected reader?
+
+## Eric's decisions of 2026-12-03
+
+Option A: no MCP tool and no TUI view; `agentmesh logs` stays.

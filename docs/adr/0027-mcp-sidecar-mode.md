@@ -1,6 +1,6 @@
 # ADR 0027: Sidecar mode for the mcp-only client
 
-Status: Proposed (issue #21; blocked: the issue is postponed until there is a need, and the decisions are Eric's). Nothing is decided or built.
+Status: Proposed, postponed 2026-12-03 (issue #21; waits for a need). Nothing is decided or built.
 
 ## Context
 
@@ -19,3 +19,7 @@ Issue #21 (split from #12, 2026-10-27) runs the mcp-only client's MCP server as 
 ## Recommendation
 
 Do not build it now. The issue itself says to wait for a need. The simpler designs already shipped (the mcp-only client per ADR 0015, and the certificate hierarchy of ADR 0019) cover the cases seen so far; if a need appears, answer the brief's section 5 then.
+
+## Eric's decisions of 2026-12-03
+
+Stays postponed until there is a need; the seven decisions are unanswered.
