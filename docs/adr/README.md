@@ -35,6 +35,12 @@ NNNN" to keep the two series apart.
 | [0021](0021-atomic-file-replacement.md) | Atomic file replacement | Accepted (Eric, 2026-11-20 and 2026-11-21); the plan rulings of the write side ratified 2026-11-21; four of the reader side pending his review |
 | [0022](0022-diagnostic-logging.md) | Diagnostic logging | Accepted (Eric, 2026-12-01; decisions 1 to 8); plan rulings 1 to 10 are the controller's and not his; supersedes the log passages of 0019, 0021 (the #71 addendum) and 0003 |
 | [0023](0023-server-observability.md) | Server observability (OpenTelemetry bridge and event stream) | Proposed (issue #77); the survey and recommendation are the controller's, nothing is decided |
+| [0024](0024-server-metrics-endpoint.md) | Server metrics for Prometheus and Kubernetes | Proposed (issue #37), blocked on Eric; nothing is decided |
+| [0025](0025-client-log-mcp-tool-and-tui-view.md) | MCP tool and TUI view for the client diagnostic log | Proposed (issue #78), blocked on Eric; nothing is decided |
+| [0026](0026-slack-token-rotation.md) | Slack bridge token rotation | Proposed (issue #23), blocked on Eric; nothing is decided |
+| [0027](0027-mcp-sidecar-mode.md) | Sidecar mode for the mcp-only client | Proposed (issue #21), blocked on Eric; nothing is decided |
+| [0028](0028-mcp-server-initiated-notifications.md) | MCP server-initiated notifications | Proposed (issue #13), blocked on Eric; nothing is decided |
+| [0029](0029-load-testing-harness.md) | Load-testing harness and integrity verification | Proposed (issue #31), blocked on Eric; nothing is decided |
 
 Decisions 60 (TUI in a later milestone), 61 (release tooling in the
 final milestone) and 87 (Scoop and winget in that tooling) are scheduling
