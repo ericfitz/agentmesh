@@ -25,6 +25,9 @@ var repositoryWorkflows = []string{
 	"bridges",
 	"bridges-inbound-remove",
 	"signing-key-rotation",
+	"human-sign-in",
+	"human-follow-bus",
+	"human-answer-agent",
 }
 
 // TestLoadRepositoryDocument loads the repository's Arazzo document: every

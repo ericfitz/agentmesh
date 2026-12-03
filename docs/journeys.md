@@ -366,7 +366,7 @@ Actor: agent. An agent sets its one-line status in its session, lists every iden
 
 ## Human user journeys
 
-Journeys whose actor is a person signed in through a corporate provider (the TUI on a server profile). J12 to J14 were approved by Eric 2026-11-19; no Arazzo workflow covers them yet.
+Journeys whose actor is a person signed in through a corporate provider (the TUI on a server profile). J12 to J14 were approved by Eric 2026-11-19; the workflows `human-sign-in`, `human-follow-bus` and `human-answer-agent` of `api/arazzo.yaml` cover them.
 
 ### J12 Human sign-in (rank 12, high; depends on nothing)
 

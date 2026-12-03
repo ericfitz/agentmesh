@@ -126,8 +126,8 @@ func str(t *testing.T, out map[string]any, name string) string {
 	return s
 }
 
-// TestArazzoWorkflows runs the workflows of api/arazzo.yaml (the six
-// journeys of docs/journeys.md as twelve workflows) against both e2e fixtures:
+// TestArazzoWorkflows runs the workflows of api/arazzo.yaml (the journeys of
+// docs/journeys.md as fifteen workflows) against both e2e fixtures:
 // the binary's server (no Slack) and the in-process server with the Slack fake.
 // Every request crosses the validating proxy, so runMain's violation and
 // Skipped checks cover these responses too.
@@ -176,11 +176,11 @@ func TestArazzoWorkflows(t *testing.T) {
 	mustRun(t, slackFx.home, "server", "admin", "-sqlite", slackFx.sqlite, "admins", "add", "-identity", "arazzo-j9-root")
 	boot := two.run(t, "admin-bootstrap", "admin-bootstrap", map[string]any{
 		"admin_bearer": jroot, "scope": "j9wf", "agent_name": "j9wf-coder", "human_email": "j9@example.test"})
-	human := str(t, boot, "human_identity")
+	humanID := str(t, boot, "human_identity")
 	slackFx.fake.AddUser(slackapi.User{ID: "U2", TeamID: "T1", Email: "j9@example.test", DisplayName: "J9"})
 	br := two.run(t, "bridges", "bridges", map[string]any{
 		"admin_bearer": jroot, "admin_identity": "arazzo-j9-root", "scope": str(t, boot, "scope"),
-		"channel": "j9wf-room", "slack_name": "j9wf-room", "human_identity": human})
+		"channel": "j9wf-room", "slack_name": "j9wf-room", "human_identity": humanID})
 	slackID := str(t, br, "slack_channel_id")
 	seq := br["seq"]
 
@@ -217,7 +217,7 @@ func TestArazzoWorkflows(t *testing.T) {
 			return false
 		}
 		for _, m := range ms {
-			if m.Content == inboundText && m.Sender == human && m.SenderKind == "human" {
+			if m.Content == inboundText && m.Sender == humanID && m.SenderKind == "human" {
 				return true
 			}
 		}
@@ -225,6 +225,26 @@ func TestArazzoWorkflows(t *testing.T) {
 	})
 	two.run(t, "bridges-inbound-remove", "bridges-inbound-remove", map[string]any{
 		"admin_bearer": jroot, "channel": "j9wf-room", "after": seq})
+
+	// The human journeys (J12 to J14) run on this server, which never rotates:
+	// the human's reply is a signed message, and the rotation of fixture 1
+	// reports and revokes the messages of the leaf it replaces. The person is
+	// admitted on the host first (a users entry), then signs in through the
+	// fixture's fake provider.
+	const humanEmail = "arazzo-human@e2e.test"
+	if r := run(slackFx.home, "server", "admin", "-sqlite", slackFx.sqlite, "-set", slackFx.issuers, "users", "add", "-issuer", "corp", "-email", humanEmail); r.code != 0 {
+		t.Fatalf("users add %s: exit %d, stdout %q, stderr %q", humanEmail, r.code, r.stdout, r.err)
+	}
+	_, _, humanJWK := freshKeyJWK(t)
+	signIn := two.run(t, "human-sign-in", "human-sign-in", map[string]any{
+		"subject_token": slackFx.providerToken(t, humanEmail), "second_subject_token": slackFx.providerToken(t, humanEmail),
+		"identity": humanEmail, "public_key_jwk": humanJWK, "enrollment_token": slackFx.token(t)})
+	humanBearer := str(t, signIn, "access_token")
+	agent := two.register(t, "arazzo-j13-agent", slackFx.token(t))
+	two.run(t, "human-follow-bus", "human-follow-bus", map[string]any{
+		"agent_bearer": agent, "human_bearer": humanBearer, "channel": "j13-room", "memory_channel": "j13-memory"})
+	two.run(t, "human-answer-agent", "human-answer-agent", map[string]any{
+		"agent_bearer": agent, "human_bearer": humanBearer, "channel": "j14-room"})
 
 	// Every workflow of the document ran against one server or the other.
 	for _, wf := range doc.Workflows {

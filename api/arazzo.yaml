@@ -3,9 +3,11 @@ info:
   title: agentmesh
   summary: The customer journeys of the agentmesh HTTP API as Arazzo workflows.
   description: >-
-    One workflow per journey of docs/journeys.md (J1 to J11; J9 is two
+    One workflow per journey of docs/journeys.md (J1 to J14; J9 is two
     workflows, because an Arazzo step is one request and the Slack message is
-    injected between the outbound and the inbound half). The runner is
+    injected between the outbound and the inbound half). J12 to J14 are the
+    human journeys: the bearers come from the token exchange of a provider
+    access token (the fake provider of internal/oidctest). The runner is
     internal/arazzotest, which supports steps bound by operationId, path,
     query and header parameters, JSON and form bodies, $inputs, $steps,
     $statusCode and $response.body#/pointer, == and != criteria against
@@ -1608,3 +1610,567 @@ workflows:
     outputs:
       previous_thumbprint: $steps.list-signing-keys.outputs.thumbprint
       current_thumbprint: $steps.rotate.outputs.thumbprint
+
+  # J12: Human sign-in.
+  - workflowId: human-sign-in
+    summary: Exchange a provider access token for a human bearer, twice, and fail to register a key
+    description: >-
+      A person admitted on the host (a users entry matches the email) signs in
+      at the corporate provider, outside this API, and presents the provider's
+      access token with the token-exchange grant. The first exchange creates the
+      human's identity and answers a short-lived bearer; a second exchange of a
+      fresh provider token answers a bearer for the same identity. The
+      identity is named by the email, and a human cannot register a key: the
+      register operation answers 403 forbidden. The provider is the fake one of
+      internal/oidctest.
+    dependsOn: [register-and-login]
+    inputs:
+      type: object
+      required: [subject_token, second_subject_token, identity, public_key_jwk, enrollment_token]
+      properties:
+        subject_token:
+          type: string
+          description: An access token of the corporate provider for the person.
+        second_subject_token:
+          type: string
+          description: A second, fresh access token for the same person.
+        identity:
+          type: string
+          description: The human's identity, the email address on the users list.
+        public_key_jwk:
+          type: object
+          description: A public key as a JWK object, for the refused registration.
+        enrollment_token:
+          type: string
+          description: A token from `agentmesh server admin enrollment create`, for the refused registration.
+    steps:
+      - stepId: exchange
+        description: Exchange the provider's access token for a human bearer (the first sign-in creates the identity).
+        operationId: token
+        requestBody:
+          contentType: application/x-www-form-urlencoded
+          payload:
+            grant_type: urn:ietf:params:oauth:grant-type:token-exchange
+            subject_token_type: urn:ietf:params:oauth:token-type:access_token
+            subject_token: $inputs.subject_token
+        successCriteria:
+          - condition: $statusCode == 200
+          - condition: $response.body#/token_type == "Bearer"
+        outputs:
+          access_token: $response.body#/access_token
+      - stepId: exchange-again
+        description: A second exchange answers a bearer for the same identity.
+        operationId: token
+        requestBody:
+          contentType: application/x-www-form-urlencoded
+          payload:
+            grant_type: urn:ietf:params:oauth:grant-type:token-exchange
+            subject_token_type: urn:ietf:params:oauth:token-type:access_token
+            subject_token: $inputs.second_subject_token
+        successCriteria:
+          - condition: $statusCode == 200
+        outputs:
+          access_token: $response.body#/access_token
+      - stepId: status
+        description: The bearer is a registered identity's, so health answers at the identity tier.
+        operationId: health
+        parameters:
+          - name: Authorization
+            in: header
+            value: "Bearer {$steps.exchange.outputs.access_token}"
+        successCriteria:
+          - condition: $statusCode == 200
+          - condition: $response.body#/tier == "identity"
+      - stepId: register-refused
+        description: A human identity cannot register a key under the human's name.
+        operationId: register
+        requestBody:
+          contentType: application/json
+          payload:
+            identity: $inputs.identity
+            public_key_jwk: $inputs.public_key_jwk
+            enrollment_token: $inputs.enrollment_token
+        successCriteria:
+          - condition: $statusCode == 403
+    outputs:
+      access_token: $steps.exchange.outputs.access_token
+
+  # J13: Follow the bus as a human.
+  - workflowId: human-follow-bus
+    summary: A signed-in human opens a session, lists channels, reads history and a memory, receives, lists the status board and closes
+    description: >-
+      An agent prepares the room (its own steps carry the agent's bearer): an
+      ordinary channel with one message, a memory channel with one memory and a
+      status of needs-human. The human opens a session with a hint, lists the
+      channels, reads the channel's history, subscribes to the memory channel
+      from the oldest message and receives (a human receives memory channels;
+      only agents are withheld them), acknowledges the batch on the next
+      receive, reads the memory and its revisions, lists the agent status board
+      and closes the session.
+    dependsOn: [human-sign-in]
+    inputs:
+      type: object
+      required: [agent_bearer, human_bearer, channel, memory_channel]
+      properties:
+        agent_bearer:
+          type: string
+          description: An agent's bearer.
+        human_bearer:
+          type: string
+          description: The human's bearer (the output of human-sign-in).
+        channel:
+          type: string
+          description: A channel name unique to this run.
+        memory_channel:
+          type: string
+          description: A memory channel name unique to this run.
+    steps:
+      - stepId: create-channel
+        description: The agent creates the channel.
+        operationId: createChannel
+        parameters:
+          - name: Authorization
+            in: header
+            value: "Bearer {$inputs.agent_bearer}"
+        requestBody:
+          contentType: application/json
+          payload:
+            name: $inputs.channel
+        successCriteria:
+          - condition: $statusCode == 201
+      - stepId: agent-send
+        description: The agent posts a message.
+        operationId: sendMessage
+        parameters:
+          - name: channel
+            in: path
+            value: $inputs.channel
+          - name: Authorization
+            in: header
+            value: "Bearer {$inputs.agent_bearer}"
+        requestBody:
+          contentType: application/json
+          payload:
+            subject: arazzo human
+            content: an update for the human
+        successCriteria:
+          - condition: $statusCode == 201
+      - stepId: create-memory-channel
+        description: The agent creates the memory channel.
+        operationId: createChannel
+        parameters:
+          - name: Authorization
+            in: header
+            value: "Bearer {$inputs.agent_bearer}"
+        requestBody:
+          contentType: application/json
+          payload:
+            name: $inputs.memory_channel
+            kind: memory
+        successCriteria:
+          - condition: $statusCode == 201
+      - stepId: write-memory
+        description: The agent writes a memory.
+        operationId: sendMessage
+        parameters:
+          - name: channel
+            in: path
+            value: $inputs.memory_channel
+          - name: Authorization
+            in: header
+            value: "Bearer {$inputs.agent_bearer}"
+        requestBody:
+          contentType: application/json
+          payload:
+            subject: arazzo human memory
+            content: a memory for the human
+        successCriteria:
+          - condition: $statusCode == 201
+        outputs:
+          memory_id: $response.body#/memory_id
+      - stepId: agent-session
+        description: The agent opens a session to set a status in.
+        operationId: openSession
+        parameters:
+          - name: Authorization
+            in: header
+            value: "Bearer {$inputs.agent_bearer}"
+        requestBody:
+          contentType: application/json
+          payload: {}
+        successCriteria:
+          - condition: $statusCode == 201
+        outputs:
+          session: $response.body#/id
+      - stepId: agent-status
+        description: The agent asks for help.
+        operationId: setAgentStatus
+        parameters:
+          - name: session
+            in: path
+            value: $steps.agent-session.outputs.session
+          - name: Authorization
+            in: header
+            value: "Bearer {$inputs.agent_bearer}"
+        requestBody:
+          contentType: application/json
+          payload:
+            tag: needs-human
+            text: waiting for the human
+            problem: the arazzo human journey needs an answer
+        successCriteria:
+          - condition: $statusCode == 200
+      - stepId: open-session
+        description: The human opens a session with a hint.
+        operationId: openSession
+        parameters:
+          - name: Authorization
+            in: header
+            value: "Bearer {$inputs.human_bearer}"
+        requestBody:
+          contentType: application/json
+          payload:
+            hint: arazzo-host
+        successCriteria:
+          - condition: $statusCode == 201
+        outputs:
+          session: $response.body#/id
+      - stepId: list-channels
+        description: The human's channels.
+        operationId: listChannels
+        parameters:
+          - name: Authorization
+            in: header
+            value: "Bearer {$inputs.human_bearer}"
+        successCriteria:
+          - condition: $statusCode == 200
+      - stepId: history
+        description: The channel's history holds the agent's message.
+        operationId: history
+        parameters:
+          - name: channel
+            in: path
+            value: $inputs.channel
+          - name: count
+            in: query
+            value: 1
+          - name: Authorization
+            in: header
+            value: "Bearer {$inputs.human_bearer}"
+        successCriteria:
+          - condition: $statusCode == 200
+          - condition: $response.body#/0/content == "an update for the human"
+          - condition: $response.body#/0/sender_kind == "agent"
+      - stepId: subscribe
+        description: The human subscribes to the memory channel from the oldest message.
+        operationId: subscribe
+        parameters:
+          - name: channel
+            in: path
+            value: $inputs.memory_channel
+          - name: Authorization
+            in: header
+            value: "Bearer {$inputs.human_bearer}"
+        requestBody:
+          contentType: application/json
+          payload:
+            from: oldest
+        successCriteria:
+          - condition: $statusCode == 204
+      - stepId: receive
+        description: The human receives the memory channel's message.
+        operationId: receive
+        parameters:
+          - name: session
+            in: path
+            value: $steps.open-session.outputs.session
+          - name: Authorization
+            in: header
+            value: "Bearer {$inputs.human_bearer}"
+        requestBody:
+          contentType: application/json
+          payload:
+            count: 10
+            channels: [$inputs.memory_channel]
+        successCriteria:
+          - condition: $statusCode == 200
+          - condition: $response.body#/messages/0/content == "a memory for the human"
+        outputs:
+          batch: $response.body#/batch
+      - stepId: ack
+        description: Acknowledge the batch on the next receive.
+        operationId: receive
+        parameters:
+          - name: session
+            in: path
+            value: $steps.open-session.outputs.session
+          - name: Authorization
+            in: header
+            value: "Bearer {$inputs.human_bearer}"
+        requestBody:
+          contentType: application/json
+          payload:
+            ack: $steps.receive.outputs.batch
+            count: 10
+            channels: [$inputs.memory_channel]
+        successCriteria:
+          - condition: $statusCode == 200
+          - condition: $response.body#/ack_ignored == false
+      - stepId: read-memory
+        description: The human reads the memory.
+        operationId: getMemory
+        parameters:
+          - name: id
+            in: path
+            value: $steps.write-memory.outputs.memory_id
+          - name: Authorization
+            in: header
+            value: "Bearer {$inputs.human_bearer}"
+        successCriteria:
+          - condition: $statusCode == 200
+          - condition: $response.body#/content == "a memory for the human"
+      - stepId: revisions
+        description: The memory's revisions.
+        operationId: listMemoryRevisions
+        parameters:
+          - name: id
+            in: path
+            value: $steps.write-memory.outputs.memory_id
+          - name: Authorization
+            in: header
+            value: "Bearer {$inputs.human_bearer}"
+        successCriteria:
+          - condition: $statusCode == 200
+          - condition: $response.body#/0/revision == 1
+      - stepId: statuses
+        description: The status board, where the agent's needs-human counts toward the human's attention.
+        operationId: listAgentStatuses
+        parameters:
+          - name: Authorization
+            in: header
+            value: "Bearer {$inputs.human_bearer}"
+        successCriteria:
+          - condition: $statusCode == 200
+      - stepId: close-session
+        description: Close the session.
+        operationId: closeSession
+        parameters:
+          - name: session
+            in: path
+            value: $steps.open-session.outputs.session
+          - name: Authorization
+            in: header
+            value: "Bearer {$inputs.human_bearer}"
+        successCriteria:
+          - condition: $statusCode == 204
+    outputs:
+      memory_id: $steps.write-memory.outputs.memory_id
+
+  # J14: Answer an agent as a human.
+  - workflowId: human-answer-agent
+    summary: An agent asks for help, the human answers in the thread, the agent receives the answer as a human's
+    description: >-
+      An agent opens a session and subscribes to a channel, sets the status
+      needs-human with a problem and sends its question. The human lists the
+      status board, finds the question in the channel's history and replies
+      with reply_to set to the question's sequence number. The agent receives
+      the batch (the question, which the session's subscription from the
+      oldest message delivers too, then the reply: sender_kind human, the
+      reply_to of the question, signed by the server), acknowledges the batch and sets its status back to
+      implementing.
+    dependsOn: [register-and-login, human-sign-in]
+    inputs:
+      type: object
+      required: [agent_bearer, human_bearer, channel]
+      properties:
+        agent_bearer:
+          type: string
+          description: An agent's bearer.
+        human_bearer:
+          type: string
+          description: The human's bearer (the output of human-sign-in).
+        channel:
+          type: string
+          description: A channel name unique to this run.
+    steps:
+      - stepId: create-channel
+        description: The agent creates the channel.
+        operationId: createChannel
+        parameters:
+          - name: Authorization
+            in: header
+            value: "Bearer {$inputs.agent_bearer}"
+        requestBody:
+          contentType: application/json
+          payload:
+            name: $inputs.channel
+        successCriteria:
+          - condition: $statusCode == 201
+      - stepId: open-session
+        description: The agent opens a session.
+        operationId: openSession
+        parameters:
+          - name: Authorization
+            in: header
+            value: "Bearer {$inputs.agent_bearer}"
+        requestBody:
+          contentType: application/json
+          payload: {}
+        successCriteria:
+          - condition: $statusCode == 201
+        outputs:
+          session: $response.body#/id
+      - stepId: subscribe
+        description: The agent subscribes to the channel.
+        operationId: subscribe
+        parameters:
+          - name: channel
+            in: path
+            value: $inputs.channel
+          - name: Authorization
+            in: header
+            value: "Bearer {$inputs.agent_bearer}"
+        requestBody:
+          contentType: application/json
+          payload:
+            from: oldest
+        successCriteria:
+          - condition: $statusCode == 204
+      - stepId: ask-status
+        description: The agent sets the status needs-human with a problem.
+        operationId: setAgentStatus
+        parameters:
+          - name: session
+            in: path
+            value: $steps.open-session.outputs.session
+          - name: Authorization
+            in: header
+            value: "Bearer {$inputs.agent_bearer}"
+        requestBody:
+          contentType: application/json
+          payload:
+            tag: needs-human
+            text: waiting for an answer
+            problem: which database should the arazzo journey use
+        successCriteria:
+          - condition: $statusCode == 200
+      - stepId: ask
+        description: The agent sends its question.
+        operationId: sendMessage
+        parameters:
+          - name: channel
+            in: path
+            value: $inputs.channel
+          - name: Authorization
+            in: header
+            value: "Bearer {$inputs.agent_bearer}"
+        requestBody:
+          contentType: application/json
+          payload:
+            subject: question
+            content: which database should the arazzo journey use
+        successCriteria:
+          - condition: $statusCode == 201
+        outputs:
+          seq: $response.body#/seq
+      - stepId: board
+        description: The human lists the status board.
+        operationId: listAgentStatuses
+        parameters:
+          - name: Authorization
+            in: header
+            value: "Bearer {$inputs.human_bearer}"
+        successCriteria:
+          - condition: $statusCode == 200
+      - stepId: find-question
+        description: The human finds the question in the channel's history.
+        operationId: history
+        parameters:
+          - name: channel
+            in: path
+            value: $inputs.channel
+          - name: count
+            in: query
+            value: 1
+          - name: Authorization
+            in: header
+            value: "Bearer {$inputs.human_bearer}"
+        successCriteria:
+          - condition: $statusCode == 200
+          - condition: $response.body#/0/content == "which database should the arazzo journey use"
+      - stepId: reply
+        description: The human replies in the thread.
+        operationId: sendMessage
+        parameters:
+          - name: channel
+            in: path
+            value: $inputs.channel
+          - name: Authorization
+            in: header
+            value: "Bearer {$inputs.human_bearer}"
+        requestBody:
+          contentType: application/json
+          payload:
+            subject: answer
+            content: use SQLite
+            reply_to: $steps.ask.outputs.seq
+        successCriteria:
+          - condition: $statusCode == 201
+      - stepId: receive
+        description: The agent receives the answer, from a human.
+        operationId: receive
+        parameters:
+          - name: session
+            in: path
+            value: $steps.open-session.outputs.session
+          - name: Authorization
+            in: header
+            value: "Bearer {$inputs.agent_bearer}"
+        requestBody:
+          contentType: application/json
+          payload:
+            count: 10
+        successCriteria:
+          - condition: $statusCode == 200
+          - condition: $response.body#/messages/1/content == "use SQLite"
+          - condition: $response.body#/messages/1/sender_kind == "human"
+        outputs:
+          batch: $response.body#/batch
+      - stepId: ack
+        description: The agent acknowledges the batch.
+        operationId: receive
+        parameters:
+          - name: session
+            in: path
+            value: $steps.open-session.outputs.session
+          - name: Authorization
+            in: header
+            value: "Bearer {$inputs.agent_bearer}"
+        requestBody:
+          contentType: application/json
+          payload:
+            ack: $steps.receive.outputs.batch
+            count: 10
+        successCriteria:
+          - condition: $statusCode == 200
+          - condition: $response.body#/ack_ignored == false
+      - stepId: resume-status
+        description: The agent sets its status back to implementing.
+        operationId: setAgentStatus
+        parameters:
+          - name: session
+            in: path
+            value: $steps.open-session.outputs.session
+          - name: Authorization
+            in: header
+            value: "Bearer {$inputs.agent_bearer}"
+        requestBody:
+          contentType: application/json
+          payload:
+            tag: implementing
+            text: continuing with SQLite
+        successCriteria:
+          - condition: $statusCode == 200
+          - condition: $response.body#/tag == "implementing"
+    outputs:
+      question_seq: $steps.ask.outputs.seq
