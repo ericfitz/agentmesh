@@ -1,6 +1,6 @@
 # ADR 0023: Server observability (OpenTelemetry bridge and event stream)
 
-Status: Accepted in part (issue #77). Eric decided 2026-12-03: accept Recommendation 1 (OTel SDK in the server only, disabled by default, with the import rule) and defer Recommendation 2 (no event stream now; revisit when a concrete consumer appears). The options survey and recommendation are the controller's (Claude, 2026-12-01). No code accompanies it; the OTel dependency, import rule and operator docs are a follow-up issue.
+Status: Accepted in part (issue #77). Eric decided 2026-12-03: accept Recommendation 1 (OTel SDK in the server only, disabled by default, with the import rule) and defer Recommendation 2 (no event stream now; revisit when a concrete consumer appears). The options survey and recommendation are the controller's (Claude, 2026-12-01). Recommendation 1 was implemented in issue #82 (`internal/server/telemetry`, rule `otel-confined`, `docs/ops/configuration.md` "Telemetry"); the exporter ships configurable and off (open question 4), and the rule is stricter than written: only the telemetry package imports OpenTelemetry. Nothing of recommendation 2 is built.
 
 ## Context
 

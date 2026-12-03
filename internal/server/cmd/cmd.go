@@ -25,9 +25,11 @@ import (
 	"github.com/ericfitz/agentmesh/internal/core/signingkeys"
 	"github.com/ericfitz/agentmesh/internal/server"
 	"github.com/ericfitz/agentmesh/internal/server/config"
+	"github.com/ericfitz/agentmesh/internal/server/telemetry"
 	"github.com/ericfitz/agentmesh/internal/slackapi"
 	"github.com/ericfitz/agentmesh/internal/slackapi/slackgo"
 	"github.com/ericfitz/agentmesh/internal/slackbridge"
+	"github.com/ericfitz/agentmesh/internal/version"
 )
 
 // Run is `agentmesh server` (Decision 85): the configuration comes from the
@@ -129,6 +131,24 @@ func run(ctx context.Context, args []string, environ []string, stdout, stderr io
 		return fail(2, "%v", err)
 	}
 	defer closeLog()
+	// Telemetry (ADR 0023, issue #82): off unless an OTLP endpoint variable is
+	// set; the exporters read the process environment, so so does this. A
+	// refused OTEL_* value is a configuration error. The bridge is a second log
+	// handler: the JSON path above is never replaced.
+	tel, err := telemetry.Setup(ctx, os.Getenv, version.Version)
+	if err != nil {
+		return fail(2, "%v", err)
+	}
+	defer func() {
+		fctx, cancel := context.WithTimeout(context.Background(), telemetry.ShutdownBound)
+		defer cancel()
+		_ = tel.Shutdown(fctx)
+	}()
+	logger = slog.New(tel.LogHandler(logger.Handler()))
+	var wrapHandler func(http.Handler) http.Handler // nil when telemetry is off
+	if tel != nil {
+		wrapHandler = tel.WrapHandler
+	}
 	for _, w := range cfg.Warnings() {
 		logger.Warn(w)
 	}
@@ -231,6 +251,7 @@ func run(ctx context.Context, args []string, environ []string, stdout, stderr io
 		Embedder:     embedder,
 		Inspector:    inspector,
 		Slack:        slackClient,
+		WrapHandler:  wrapHandler,
 
 		ShutdownDelay:   time.Duration(cfg.ShutdownDelaySeconds) * time.Second,
 		ShutdownTimeout: time.Duration(cfg.ShutdownTimeoutSeconds) * time.Second,

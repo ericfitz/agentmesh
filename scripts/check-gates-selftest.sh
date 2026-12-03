@@ -486,6 +486,11 @@ block_m7_deps_rule_fires() {
 	m7_probe "$label" internal/cli/probe_m7.go "$m/internal/slackapi" "deps_violation=$m/internal/cli imports $m/internal/slackapi" slack-consumers
 	m7_probe "$label" internal/cli/probe_m7.go "$m/internal/slackapi/slackgo" "deps_violation=$m/internal/cli imports $m/internal/slackapi/slackgo" slack-consumers
 	m7_probe "$label" internal/oidctest/probe_m7.go github.com/slack-go/slack "deps_violation=$m/internal/oidctest imports github.com/slack-go/slack" slack-go-importers
+	m7_probe "$label" internal/oidctest/probe_m7.go go.opentelemetry.io/otel "deps_violation=$m/internal/oidctest imports go.opentelemetry.io/otel" otel-confined
+	m7_probe "$label" internal/oidctest/probe_m7.go go.opentelemetry.io/otel/sdk/trace "deps_violation=$m/internal/oidctest imports go.opentelemetry.io/otel" otel-confined
+	m7_probe "$label" internal/oidctest/probe_m7.go go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp "deps_violation=$m/internal/oidctest imports go.opentelemetry.io/contrib" otel-confined
+	m7_probe "$label" internal/server/cmd/probe_m7.go go.opentelemetry.io/otel "deps_violation=$m/internal/server/cmd imports go.opentelemetry.io/otel" otel-confined
+	m7_probe "$label" internal/oidctest/probe_m7_x_test.go go.opentelemetry.io/otel "deps_violation=$m/internal/oidctest imports go.opentelemetry.io/otel" otel-confined oidctest_test
 	m7_probe "$label" internal/oidctest/probe_m7.go github.com/slack-go/slack/socketmode "deps_violation=$m/internal/oidctest imports github.com/slack-go/slack" slack-go-importers
 	# A test file (internal and external) and a GOOS-suffixed file of any
 	# package other than slackgo count too.

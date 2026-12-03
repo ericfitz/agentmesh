@@ -34,7 +34,8 @@
 # slack-go-importers, awskms-importers, hashivault-importers, gcpkms-importers,
 # azurekms-importers,
 # slackbridge-isolation, slack-consumers, keyprovider-leaf,
-# keyprovider-consumers, pki-leaf, trust-leaf, provenance-leaf, diaglog-leaf); the self-test
+# keyprovider-consumers, pki-leaf, trust-leaf, provenance-leaf, diaglog-leaf,
+# otel-confined); the self-test
 # (scripts/check-gates-selftest.sh) requires each probe to trip exactly one
 # rule, except the internal/atomicfile probe, which trips exactly
 # keyprovider-leaf, pki-leaf and trust-leaf (each of the three allows
@@ -297,6 +298,13 @@ import_check() {
 	check_allowlist slackapi-allowlist ./internal/slackapi "$MOD/internal/slackapi"
 	check_allowlist slackapi-allowlist ./internal/slackapi/slackfake "$MOD/internal/slackapi"
 	check_importers slack-go-importers github.com/slack-go/slack "$MOD/internal/slackapi/slackgo"
+	# OpenTelemetry (ADR 0023, issue #82) is imported by internal/server/telemetry
+	# alone, so neither the client binaries nor the core, the Bus, the Store or the
+	# rest of the server can grow a dependency on it (a stricter reading of the
+	# ADR's "internal/server/... and internal/server/cmd": the command reaches it
+	# through the telemetry package).
+	check_importers otel-confined go.opentelemetry.io/otel "$MOD/internal/server/telemetry"
+	check_importers otel-confined go.opentelemetry.io/contrib "$MOD/internal/server/telemetry"
 	# An external key backend and the SDKs it links are imported by its adapter
 	# package alone (the tagged file in internal/server/cmd imports the adapter,
 	# not the SDK).

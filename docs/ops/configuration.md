@@ -153,6 +153,24 @@ Keeping, rotating and shipping standard output is the platform's job, not the se
 - **systemd.** A unit's standard output goes to journald (`journalctl -u agentmesh -o cat` prints the JSON lines); journald's own size and age limits apply.
 - **A bare process with `log_file`.** Set `log_file` (flag `-log-file`) and the server writes the records only to that file, nothing from the logger reaches standard output. The server creates the directory (mode 0700) and the file (mode 0600) at start, makes a relative path absolute (an existing file keeps its mode and a restart appends to it), and exits 2 with `log_file "<path>" is not writable: <error>` when it cannot. The file rotates at 100 MiB and keeps 5 backups for at most 30 days, uncompressed; a backup is named `<name>-<timestamp>.<ext>` beside the file. Rotation renames the file, so give every process its own `log_file`: replicas must not share one.
 
+### Telemetry (OpenTelemetry)
+
+The server can export request traces, request metrics and its log records over OTLP/HTTP (ADR 0023, issue #82). It is **off by default**: nothing is exported, no extra goroutine runs and the log path is unchanged until an endpoint is set. It is configured with the standard OpenTelemetry environment variables, not with `AGENTMESH_SERVER_*` settings, and it is read from the process environment only (the file and the flags have no telemetry entries). The client binaries have no telemetry.
+
+- `OTEL_EXPORTER_OTLP_ENDPOINT`: base URL of an OTLP/HTTP collector, for example `http://collector:4318`. Setting it turns on all three signals.
+- `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`, `OTEL_EXPORTER_OTLP_METRICS_ENDPOINT`, `OTEL_EXPORTER_OTLP_LOGS_ENDPOINT`: the full URL for one signal; setting only these turns on only those signals.
+- `OTEL_TRACES_EXPORTER`, `OTEL_METRICS_EXPORTER`, `OTEL_LOGS_EXPORTER`: `otlp` (the default) or `none`, to switch one signal off while the endpoint is set.
+- `OTEL_SDK_DISABLED`: `true` turns everything off whatever else is set; `false` or unset changes nothing.
+- `OTEL_SERVICE_NAME`: the `service.name` resource attribute; default `agentmesh-server`.
+- The other `OTEL_EXPORTER_OTLP_*` variables (headers, timeout, certificate, compression) are read by the exporters as the OpenTelemetry specification defines them.
+
+- **Refused values.** The server exits 2 naming the variable for `OTEL_SDK_DISABLED` other than `true` or `false`, an exporter other than `otlp` or `none`, and any protocol variable (`OTEL_EXPORTER_OTLP_PROTOCOL` or the per-signal ones) other than `http/protobuf`: gRPC and JSON are not in this build.
+- **Traces and metrics** come from the `otelhttp` handler wrapper: one server span per request (its name is the HTTP method; the request URL is an attribute and can carry a channel name or an identifier) and the standard HTTP server metrics (request duration, request and response body sizes, active requests), with the W3C `traceparent` header continued. Headers and message content are never attributes. `GET /v1/health` and `GET /v1/discover` are left out, so probes do not drown real requests.
+- **Logs.** The `slog` records also go to the `otelslog` bridge, as a second handler: JSON on standard output (or `log_file`) is unchanged and written whatever the collector does, and `log_level` governs both.
+- **Failure.** Exporter start does not dial. An unreachable or failing collector drops telemetry and never fails a start, a request or a log write. On shutdown the server flushes for up to 5 seconds after the drain.
+- **Docker and the release archives** ship with telemetry configurable and off.
+- **Import rule.** Only `internal/server/telemetry` imports OpenTelemetry (`scripts/m7-exit-checks.sh`, rule `otel-confined`), so the client binaries, the core and the Store cannot depend on it.
+
 ### Write inspection
 
 When `inspection_endpoint` is set, every inspected content write (`send`, `edit_memory`, `task_create`, and a `task_update` that changes the subject, description or metadata) is sent to that webhook before it commits, and the inspector can refuse it. Every inspected record leaves the server process, so use `https` and an inspector you trust. The request, the verdict, the failure modes and the replica behavior are in [inspection.md](inspection.md).

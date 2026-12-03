@@ -77,6 +77,10 @@ type Config struct {
 	// OnTick, when non-nil, is called after every maintenance Tick from the
 	// maintenance goroutine.
 	OnTick func(ran bool, report []maintenance.JobResult)
+
+	// WrapHandler, when non-nil, wraps the server's HTTP handler (request
+	// spans and metrics: internal/server/telemetry, ADR 0023). Nil: none.
+	WrapHandler func(http.Handler) http.Handler
 }
 
 const (
@@ -267,7 +271,11 @@ func Serve(ctx context.Context, c Config) error {
 	if c.SigningKeys != nil {
 		opts.SigningKeys = c.SigningKeys
 	}
-	srv := httpServer(c, server.New(cr, opts))
+	handler := server.New(cr, opts)
+	if c.WrapHandler != nil {
+		handler = c.WrapHandler(handler)
+	}
+	srv := httpServer(c, handler)
 
 	errc := make(chan error, 1)
 	go func() { errc <- srv.Serve(ln) }()
