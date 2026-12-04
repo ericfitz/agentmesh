@@ -96,7 +96,7 @@ func codeDetail(err error) string {
 func busFix(err error, server, identity string) string {
 	switch bus.CodeOf(err) {
 	case bus.CodeUnauthenticated:
-		return fmt.Sprintf("%s register -server %s -identity %s (if %s already holds another key, an administrator runs agentmesh server admin reset-credential %s first)", Binary, server, identity, identity, identity)
+		return fmt.Sprintf("%s register -server %s -identity %s (if %s already holds another key, an administrator runs agentmesh-server admin reset-credential %s first)", Binary, server, identity, identity, identity)
 	case bus.CodeUnavailable:
 		return "retry later; the server is busy or its store is down"
 	}

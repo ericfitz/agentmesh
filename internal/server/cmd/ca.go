@@ -18,7 +18,7 @@ import (
 	"github.com/ericfitz/agentmesh/internal/store"
 )
 
-const caUsage = "usage: agentmesh server admin ca csr [-out FILE] | install CERT_FILE | install-crl CRL_FILE | status"
+const caUsage = "usage: " + Program + " admin ca csr [-out FILE] | install CERT_FILE | install-crl CRL_FILE | status"
 
 // caCommand parses `ca csr|install|install-crl|status` (ADR 0019 section 4.4).
 //

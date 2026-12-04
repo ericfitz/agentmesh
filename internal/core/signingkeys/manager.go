@@ -37,7 +37,7 @@ const (
 var (
 	// ErrNoIntermediate: no stored intermediate matches the configured key.
 	ErrNoIntermediate = errors.New("signingkeys: no stored intermediate certificate matches the configured intermediate key: " +
-		"make a request with `agentmesh server admin ca csr`, have the root sign it, and store the certificate with `agentmesh server admin ca install`")
+		"make a request with `agentmesh-server admin ca csr`, have the root sign it, and store the certificate with `agentmesh-server admin ca install`")
 	// ErrIntermediateExpired: the matching intermediates are all outside their validity.
 	ErrIntermediateExpired = errors.New("signingkeys: every intermediate certificate of the configured key is expired or not yet valid")
 	// ErrIntermediateRevoked: the stored root CRL revokes the configured key.

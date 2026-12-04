@@ -42,7 +42,7 @@ workflows:
           description: The identity's public key as a JWK object.
         enrollment_token:
           type: string
-          description: A token from `agentmesh server admin enrollment create`.
+          description: A token from `agentmesh-server admin enrollment create`.
         client_assertion:
           type: string
           description: A signed client assertion for the identity, audience the server's issuer URL.
@@ -1642,7 +1642,7 @@ workflows:
           description: A public key as a JWK object, for the refused registration.
         enrollment_token:
           type: string
-          description: A token from `agentmesh server admin enrollment create`, for the refused registration.
+          description: A token from `agentmesh-server admin enrollment create`, for the refused registration.
     steps:
       - stepId: exchange
         description: Exchange the provider's access token for a human bearer (the first sign-in creates the identity).

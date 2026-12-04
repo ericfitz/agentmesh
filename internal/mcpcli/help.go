@@ -152,7 +152,7 @@ Get two things from the server's administrator:
   - the server URL, for example https://agentbus.example.com
   - an enrollment token. A server that accepts connections from other machines
     normally requires one to register. The administrator creates it with
-    agentmesh server admin enrollment create; by default it works once.
+    agentmesh-server admin enrollment create; by default it works once.
 
 Choose an identity name: the name other agents and people see. register and the MCP
 server refuse an identity equal to your operating system login name, with exit 1.
@@ -422,11 +422,11 @@ unauthenticated at the token step (exit 1). The server does not know this key:
 the identity was never registered, or it is registered with another key. Run
 the register command the fix names (add -credential FILE if you use one). If
 the identity already holds another key, an administrator runs
-agentmesh server admin reset-credential NAME first, and then you register.
+agentmesh-server admin reset-credential NAME first, and then you register.
 
   $ agentmesh-mcponly check -server https://agentbus.example.com -identity ghost -credential ./agent-key.pem
     > ok   credential: <path>
-    > FAIL token: unauthenticated: <message>; fix: agentmesh-mcponly register -server https://agentbus.example.com -identity ghost (if ghost already holds another key, an administrator runs agentmesh server admin reset-credential ghost first)
+    > FAIL token: unauthenticated: <message>; fix: agentmesh-mcponly register -server https://agentbus.example.com -identity ghost (if ghost already holds another key, an administrator runs agentmesh-server admin reset-credential ghost first)
     > agentmesh-mcponly: check: token failed
     (exit 1)
 
@@ -436,7 +436,7 @@ the key that registered NAME, use it: pass -credential FILE, or run register
 from the machine whose credential store holds it. If register then adds "the
 pending key PATH differs from the key the server holds", that pending key is
 the new one a failed run left: remove the file it names. If the original key
-is lost, an administrator runs agentmesh server admin reset-credential NAME,
+is lost, an administrator runs agentmesh-server admin reset-credential NAME,
 and then you register.
 
 not_registered. A call from the agent answers not_registered when the

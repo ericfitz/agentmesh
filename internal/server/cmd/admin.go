@@ -25,7 +25,7 @@ const adminSubcommands = "users and admins (add, remove, list), reset-credential
 
 const makeAdminReplaced = "make-admin was replaced by: admins add -identity NAME (admins remove -identity NAME)"
 
-const createIdentityUsage = `usage: agentmesh server admin create-identity NAME [-scope S]
+const createIdentityUsage = `usage: ` + Program + ` admin create-identity NAME [-scope S]
 
 Creates a keyless row for an identity that will register a key later; in open
 mode any registrant may bind a key to a keyless name that is not an
@@ -53,18 +53,18 @@ type hostEnv struct {
 
 type adminAction func(context.Context, hostEnv, io.Writer) error
 
-// RunAdmin is `agentmesh server admin`: host commands against the Store with
+// RunAdmin is `agentmesh-server admin`: host commands against the Store with
 // no listener and no credential. Exit codes: 0 success or -h, 1 runtime or
 // service error, 2 flag, configuration or usage error. listen and registration
 // are never consulted. Ported from v1 main.go (run's subcommand dispatch,
 // parseExit).
 func RunAdmin(ctx context.Context, args []string, environ []string, stdout, stderr io.Writer) int {
 	var f flags
-	fs := flagSet("agentmesh server admin", &f, false)
+	fs := flagSet(Program+" admin", &f, false)
 	var usage bytes.Buffer
 	fs.SetOutput(&usage)
 	fs.Usage = func() {
-		_, _ = fmt.Fprintf(&usage, "usage: agentmesh server admin [flags] SUBCOMMAND [args]\nsubcommands: %s\n", adminSubcommands)
+		_, _ = fmt.Fprintf(&usage, "usage: "+Program+" admin [flags] SUBCOMMAND [args]\nsubcommands: %s\n", adminSubcommands)
 		fs.PrintDefaults()
 	}
 	if code, done := parseFlags(fs, args, &usage, stdout, stderr); done {
@@ -72,7 +72,7 @@ func RunAdmin(ctx context.Context, args []string, environ []string, stdout, stde
 	}
 	rest := fs.Args()
 	if len(rest) == 0 {
-		_, _ = fmt.Fprintf(stderr, "agentmesh server admin: a subcommand is required: %s\n", adminSubcommands)
+		_, _ = fmt.Fprintf(stderr, Program+" admin: a subcommand is required: %s\n", adminSubcommands)
 		return 2
 	}
 	sub, subArgs := rest[0], rest[1:]
@@ -103,7 +103,7 @@ func RunAdmin(ctx context.Context, args []string, environ []string, stdout, stde
 	case "ca":
 		run, code, done = caCommand(subArgs, stdout, stderr)
 	default:
-		_, _ = fmt.Fprintf(stderr, "agentmesh server admin: unknown subcommand %q; subcommands: %s\n", sub, adminSubcommands)
+		_, _ = fmt.Fprintf(stderr, Program+" admin: unknown subcommand %q; subcommands: %s\n", sub, adminSubcommands)
 		return 2
 	}
 	if done {
@@ -112,7 +112,7 @@ func RunAdmin(ctx context.Context, args []string, environ []string, stdout, stde
 
 	cfg, st, cc, err := openFromConfig(ctx, &f, fs, environ, stderr)
 	if err != nil {
-		_, _ = fmt.Fprintf(stderr, "agentmesh server admin: %v\n", err)
+		_, _ = fmt.Fprintf(stderr, Program+" admin: %v\n", err)
 		var ce *configError
 		if errors.As(err, &ce) {
 			return 2
@@ -122,7 +122,7 @@ func RunAdmin(ctx context.Context, args []string, environ []string, stdout, stde
 	defer func() { _ = st.Close() }()
 	c, err := core.New(st, cc, core.Options{})
 	if err != nil {
-		_, _ = fmt.Fprintf(stderr, "agentmesh server admin: %v\n", err)
+		_, _ = fmt.Fprintf(stderr, Program+" admin: %v\n", err)
 		return 1
 	}
 	env := hostEnv{
@@ -135,7 +135,7 @@ func RunAdmin(ctx context.Context, args []string, environ []string, stdout, stde
 	}
 	out := &stickyWriter{w: stdout}
 	if err := run(ctx, env, out); err != nil {
-		_, _ = fmt.Fprintf(stderr, "agentmesh server admin %s: %v\n", sub, err)
+		_, _ = fmt.Fprintf(stderr, Program+" admin %s: %v\n", sub, err)
 		var ce *configError
 		if errors.As(err, &ce) {
 			return 2
@@ -143,7 +143,7 @@ func RunAdmin(ctx context.Context, args []string, environ []string, stdout, stde
 		return 1
 	}
 	if out.err != nil {
-		_, _ = fmt.Fprintf(stderr, "agentmesh server admin %s: writing the result to standard output failed: %v; %s\n", sub, out.err, committedHint(sub, subArgs))
+		_, _ = fmt.Fprintf(stderr, Program+" admin %s: writing the result to standard output failed: %v; %s\n", sub, out.err, committedHint(sub, subArgs))
 		return 1
 	}
 	return 0
@@ -183,7 +183,7 @@ func committedHint(sub string, args []string) string {
 
 // referenceCommand parses `users|admins add|remove|list`.
 func referenceCommand(list string, args []string, stdout, stderr io.Writer) (adminAction, int, bool) {
-	use := fmt.Sprintf("usage: agentmesh server admin %s add|remove|list [-issuer NAME] [-email V | -group V | -subject V | -identity NAME]", list)
+	use := fmt.Sprintf("usage: "+Program+" admin %s add|remove|list [-issuer NAME] [-email V | -group V | -subject V | -identity NAME]", list)
 	if len(args) == 0 {
 		_, _ = fmt.Fprintln(stderr, use)
 		return nil, 2, true
@@ -263,7 +263,7 @@ func resetCredentialCommand(args []string, stdout, stderr io.Writer) (adminActio
 		return nil, code, true
 	}
 	if len(pos) != 1 {
-		_, _ = fmt.Fprintln(stderr, "usage: agentmesh server admin reset-credential NAME")
+		_, _ = fmt.Fprintln(stderr, "usage: "+Program+" admin reset-credential NAME")
 		return nil, 2, true
 	}
 	name := pos[0]
@@ -324,7 +324,7 @@ func createHumanCommand(args []string, stdout, stderr io.Writer) (adminAction, i
 		return nil, code, true
 	}
 	if len(pos) != 1 {
-		_, _ = fmt.Fprintln(stderr, "usage: agentmesh server admin create-human EMAIL")
+		_, _ = fmt.Fprintln(stderr, "usage: "+Program+" admin create-human EMAIL")
 		return nil, 2, true
 	}
 	email := pos[0]
@@ -344,7 +344,7 @@ func createHumanCommand(args []string, stdout, stderr io.Writer) (adminAction, i
 
 // enrollmentCommand parses `enrollment create|list|revoke`.
 func enrollmentCommand(args []string, stdout, stderr io.Writer) (adminAction, int, bool) {
-	const use = "usage: agentmesh server admin enrollment create [-identity NAME] [-expires 24h] [-uses 1] | list | revoke ID"
+	const use = "usage: " + Program + " admin enrollment create [-identity NAME] [-expires 24h] [-uses 1] | list | revoke ID"
 	if len(args) == 0 {
 		_, _ = fmt.Fprintln(stderr, use)
 		return nil, 2, true
@@ -413,7 +413,7 @@ func enrollmentCommand(args []string, stdout, stderr io.Writer) (adminAction, in
 			return nil, code, true
 		}
 		if len(pos) != 1 {
-			_, _ = fmt.Fprintln(stderr, "usage: agentmesh server admin enrollment revoke ID")
+			_, _ = fmt.Fprintln(stderr, "usage: "+Program+" admin enrollment revoke ID")
 			return nil, 2, true
 		}
 		id := pos[0]
@@ -439,7 +439,7 @@ func orAny(identity string) string {
 }
 
 func subFlags(name string) (*flag.FlagSet, *bytes.Buffer) {
-	fs := flag.NewFlagSet("agentmesh server admin "+name, flag.ContinueOnError)
+	fs := flag.NewFlagSet(Program+" admin "+name, flag.ContinueOnError)
 	buf := &bytes.Buffer{}
 	fs.SetOutput(buf)
 	return fs, buf
@@ -450,7 +450,7 @@ func parseFlags(fs *flag.FlagSet, args []string, usage *bytes.Buffer, stdout, st
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			if _, err := io.Copy(stdout, usage); err != nil {
-				_, _ = fmt.Fprintf(stderr, "agentmesh server admin: writing the usage to standard output failed: %v\n", err)
+				_, _ = fmt.Fprintf(stderr, Program+" admin: writing the usage to standard output failed: %v\n", err)
 				return 1, true
 			}
 			return 0, true
@@ -476,7 +476,7 @@ func parseInterleaved(fs *flag.FlagSet, buf *bytes.Buffer, args []string, stdout
 	}
 }
 
-const signingKeyUsage = "usage: agentmesh server admin signing-key list | rotate | revoke -cert FILE | -serial S"
+const signingKeyUsage = "usage: " + Program + " admin signing-key list | rotate | revoke -cert FILE | -serial S"
 
 // signingKeyCommand parses `signing-key list|rotate|revoke` (ADR 0019 sections
 // 4.8 and 4.13): the commands act on leaf certificates under the configured

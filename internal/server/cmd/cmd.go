@@ -32,9 +32,9 @@ import (
 	"github.com/ericfitz/agentmesh/internal/version"
 )
 
-// Run is `agentmesh server` (Decision 85): the configuration comes from the
+// Run is `agentmesh-server` (Decision 85): the configuration comes from the
 // -config file, the AGENTMESH_SERVER_* variables in environ and the flags,
-// and `server admin ...` dispatches to RunAdmin. Exit codes: 0 clean shutdown
+// and `admin ...` dispatches to RunAdmin. Exit codes: 0 clean shutdown
 // or -h, 1 runtime error, 2 flag or configuration error. Ported from v1
 // main.go (run's subcommand dispatch, flag.ContinueOnError, parseExit).
 func Run(ctx context.Context, args []string, environ []string, stdout, stderr io.Writer) int {
@@ -83,14 +83,18 @@ func run(ctx context.Context, args []string, environ []string, stdout, stderr io
 		return RunAdmin(ctx, args[1:], environ, stdout, stderr)
 	}
 	var f flags
-	fs := flagSet("agentmesh server", &f, true)
+	fs := flagSet(Program, &f, true)
 	var usage bytes.Buffer
 	fs.SetOutput(&usage)
+	fs.Usage = func() {
+		_, _ = fmt.Fprintf(&usage, "usage: %s [flags] | admin [flags] SUBCOMMAND [args] | version\n", Program)
+		fs.PrintDefaults()
+	}
 	if code, done := parseFlags(fs, args, &usage, stdout, stderr); done {
 		return code
 	}
 	fail := func(code int, format string, a ...any) int {
-		_, _ = fmt.Fprintf(stderr, "agentmesh server: "+format+"\n", a...)
+		_, _ = fmt.Fprintf(stderr, Program+": "+format+"\n", a...)
 		return code
 	}
 	if fs.NArg() > 0 {

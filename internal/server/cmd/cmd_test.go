@@ -843,3 +843,26 @@ func TestRunWithInjectsServe(t *testing.T) {
 		t.Fatalf("exit %d, serve calls %d, Slack nil %v, registration %q; stderr %q", code, calls, slackNil, mode, errb.String())
 	}
 }
+
+// TestUsageNamesTheBinary: the usage lines and error prefixes name
+// agentmesh-server, the binary that holds these commands (ADR 0030 Decision 6).
+func TestUsageNamesTheBinary(t *testing.T) {
+	code, out, _ := runOnce(nil, "-h")
+	if code != 0 {
+		t.Fatalf("-h: exit %d", code)
+	}
+	if want := "usage: agentmesh-server [flags] | admin [flags] SUBCOMMAND [args] | version\n"; !strings.HasPrefix(out, want) {
+		t.Errorf("-h stdout %q does not start with %q", out, want)
+	}
+	if !strings.Contains(out, "-listen") {
+		t.Errorf("-h stdout lacks -listen: %q", out)
+	}
+	code, _, errs := runOnce(nil, "admin")
+	if code != 2 || !strings.HasPrefix(errs, "agentmesh-server admin: a subcommand is required: ") {
+		t.Errorf("admin: exit %d, stderr %q", code, errs)
+	}
+	code, _, errs = runOnce(nil, "bogus")
+	if code != 2 || errs != "agentmesh-server: unexpected argument \"bogus\"\n" {
+		t.Errorf("bogus: exit %d, stderr %q", code, errs)
+	}
+}

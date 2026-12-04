@@ -132,7 +132,7 @@ func TestNewStartStates(t *testing.T) {
 			if !errors.Is(err, signingkeys.ErrNoIntermediate) {
 				t.Fatalf("%s: err = %v", step, err)
 			}
-			for _, want := range []string{"agentmesh server admin ca csr", "ca install"} {
+			for _, want := range []string{"agentmesh-server admin ca csr", "ca install"} {
 				if !strings.Contains(err.Error(), want) {
 					t.Fatalf("%s: %q does not name %q", step, err, want)
 				}

@@ -100,7 +100,7 @@ func TestCheckSteps(t *testing.T) {
 	code, out, errs = run([]string{"check", "-server", base, "-identity", "nobody", "-credential", key}, environ2)
 	got = lines(out)
 	if code != 1 || len(got) != 5 || !strings.HasPrefix(got[4], "FAIL token: unauthenticated:") ||
-		!strings.HasSuffix(got[4], "fix: agentmesh-mcponly register -server "+base+" -identity nobody (if nobody already holds another key, an administrator runs agentmesh server admin reset-credential nobody first)") ||
+		!strings.HasSuffix(got[4], "fix: agentmesh-mcponly register -server "+base+" -identity nobody (if nobody already holds another key, an administrator runs agentmesh-server admin reset-credential nobody first)") ||
 		strings.TrimSpace(noPin(errs)) != "agentmesh-mcponly: check: token failed" {
 		t.Errorf("unregistered key: code %d, stdout %q, stderr %q", code, out, errs)
 	}

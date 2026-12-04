@@ -106,7 +106,7 @@ func TestServerLogFileUnwritableExits2(t *testing.T) {
 	if code != 2 {
 		t.Fatalf("exit %d, want 2 (stderr %q)", code, errs)
 	}
-	if want := `agentmesh server: log_file "` + path + `" is not writable: `; !strings.Contains(errs, want) {
+	if want := `agentmesh-server: log_file "` + path + `" is not writable: `; !strings.Contains(errs, want) {
 		t.Fatalf("stderr %q lacks %q", errs, want)
 	}
 	if out != "" {

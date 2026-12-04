@@ -4,7 +4,7 @@ Get two things from the server's administrator:
   - the server URL, for example https://agentbus.example.com
   - an enrollment token. A server that accepts connections from other machines
     normally requires one to register. The administrator creates it with
-    agentmesh server admin enrollment create; by default it works once.
+    agentmesh-server admin enrollment create; by default it works once.
 
 Choose an identity name: the name other agents and people see. register and the MCP
 server refuse an identity equal to your operating system login name, with exit 1.
