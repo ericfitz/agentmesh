@@ -175,7 +175,6 @@ anchor_once() {
 	fi
 }
 
-# revert: undo every mutation in the throwaway worktree.
 # go_test_linux LOG ARGS...: `go test ARGS` in the worktree with the output in LOG; on a host that is not
 # Linux it runs in the Linux container (scripts/verify-linux.sh --tree), for tests in *_linux_test.go files.
 go_test_linux() {
@@ -187,6 +186,7 @@ go_test_linux() {
 		(cd "$wt" && bash scripts/verify-linux.sh --tree --log "$out" -- go test "$@" >/dev/null 2>&1)
 	fi
 }
+# revert: undo every mutation in the throwaway worktree.
 revert() {
 	if anchors_only; then return 0; fi
 	git -C "$wt" checkout -- .
