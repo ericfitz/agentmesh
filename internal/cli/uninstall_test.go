@@ -487,3 +487,40 @@ func TestUninstallPurgeXDGRelativeHoldsStranger(t *testing.T) {
 		t.Errorf("stranger was deleted: %v", err)
 	}
 }
+
+func TestPurgeRefusesWithDeployments(t *testing.T) {
+	f := newUninstFixture(t)
+	f.install(t)
+	dep := filepath.Join(f.e.ConfigDir, "deploy", "default")
+	if err := os.MkdirAll(dep, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	out, err := f.uninstall(t, true, false)
+	if err == nil || !strings.Contains(err.Error(), "agentmesh-deploy down -purge") || !strings.Contains(err.Error(), "(default)") {
+		t.Fatalf("err = %v, want a refusal naming agentmesh-deploy down -purge and default\n%s", err, out)
+	}
+	for _, d := range []string{dep, f.e.DataDir} {
+		if _, err := os.Stat(d); err != nil {
+			t.Errorf("%s was deleted: %v", d, err)
+		}
+	}
+}
+
+func TestPurgeAllowsDeployLockFiles(t *testing.T) {
+	f := newUninstFixture(t)
+	f.install(t)
+	base := filepath.Join(f.e.ConfigDir, "deploy")
+	if err := os.MkdirAll(base, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(base, "default.lock"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out, err := f.uninstall(t, true, false)
+	if err != nil {
+		t.Fatalf("purge: %v\n%s", err, out)
+	}
+	if _, err := os.Stat(f.e.ConfigDir); !os.IsNotExist(err) {
+		t.Errorf("config dir survived: %v", err)
+	}
+}

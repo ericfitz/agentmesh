@@ -307,7 +307,7 @@ type purgeDir struct{ given, resolved string }
 // profile's "sqlite" database in the data directory (any name) is allowed by
 // profileDatabases.
 var (
-	configDirNames = []string{"config.json", "credentials", "trust", ".DS_Store"}
+	configDirNames = []string{"config.json", "credentials", "trust", "deploy", ".DS_Store"}
 	dataDirNames   = []string{"agentmesh.sqlite", "agentmesh.sqlite-wal", "agentmesh.sqlite-shm", "agentmesh.sqlite-journal", "tokens", "sessions", "logs", ".DS_Store"}
 	purgeSuffix    = regexp.MustCompile(`(\.bak|\.tmp-[0-9a-f]{16})$`)
 )
@@ -347,6 +347,15 @@ func (in *installer) planPurge() ([]purgeDir, error) {
 		if d.dir == data {
 			allowed = append(slices.Clone(allowed), profileDatabases(cfg, resolved)...)
 		}
+		if d.dir == cfg {
+			names, err := deployments(resolved)
+			if err != nil {
+				return nil, err
+			}
+			if len(names) > 0 {
+				return nil, fmt.Errorf("refusing -purge: %s holds agentmesh-deploy deployments (%s): remove each with agentmesh-deploy down -purge -name NAME first; nothing was deleted", filepath.Join(resolved, "deploy"), strings.Join(names, ", "))
+			}
+		}
 		strangers, err := unexpectedEntries(resolved, allowed)
 		if err != nil {
 			return nil, err
@@ -357,6 +366,25 @@ func (in *installer) planPurge() ([]purgeDir, error) {
 		plan = append(plan, purgeDir{given: abs, resolved: resolved})
 	}
 	return plan, nil
+}
+
+// deployments lists the deployment state directories under <cfg>/deploy
+// (agentmesh-deploy's; its lock files are plain files and do not count).
+func deployments(cfg string) ([]string, error) {
+	entries, err := os.ReadDir(filepath.Join(cfg, "deploy"))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var names []string
+	for _, e := range entries {
+		if e.IsDir() {
+			names = append(names, e.Name())
+		}
+	}
+	return names, nil
 }
 
 // profileDatabases names the SQLite files (with their -wal, -shm and -journal

@@ -16,17 +16,21 @@ const Program = "agentmesh-deploy"
 
 type command func(ctx context.Context, args, environ []string, stdin io.Reader, stdout, stderr io.Writer) int
 
-// commands is the dispatch table; later tasks add up, down, status, logs and
-// admin to it and to commandHelp.
+// commands is the dispatch table.
 var commands = map[string]command{
-	"ca": runCA,
-	"up": runUp,
+	"ca":   runCA,
+	"up":   runUp,
+	"down": runDown, "status": runStatus, "logs": runLogs, "admin": runAdmin,
 }
 
 // commandHelp is one line per entry of commands (TestUsageListsEveryCommand).
 var commandHelp = map[string]string{
-	"ca": "the offline root CA tool: init, sign, revoke",
-	"up": "create the trust material and start the server: [-name N] [-postgres DSN] [-port N] [-listen ADDR] [-image REF] [-human EMAIL] [-dex-port N] [-wait D] [-set name=value]...",
+	"ca":     "the offline root CA tool: init, sign, revoke",
+	"down":   "stop the deployment, keeping its volumes and trust material; -purge removes them after a typed yes: [-name N] [-purge]",
+	"status": "show the deployment and whether it answers (exit 1 when not): [-name N]",
+	"logs":   "show a service's log: [-name N] [-follow] [-n N] [server|postgres|dex]",
+	"admin":  "run an agentmesh-server admin command in the running server; /dev/stdin reads this tool's standard input: [-name N] ARGS...",
+	"up":     "create the trust material and start the server: [-name N] [-postgres DSN] [-port N] [-listen ADDR] [-image REF] [-human EMAIL] [-dex-port N] [-wait D] [-set name=value]...",
 }
 
 // usage is the first line (every command, then version and help) and one line
