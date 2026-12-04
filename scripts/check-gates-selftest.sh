@@ -368,6 +368,10 @@ block_deps_rule_fires() {
 	deps_probe "$label" internal/bus/remote/probe_m4.go github.com/getkin/kin-openapi/openapi3 "deps_violation=$m/internal/bus/remote imports github.com/getkin/kin-openapi"
 	deps_probe "$label" cmd/agentmesh-mcponly/probe_m4.go "$m/internal/respcheck" "deps_violation=$m/cmd/agentmesh-mcponly imports $m/internal/respcheck"
 	deps_probe "$label" probe_m4.go "$m/internal/respcheck" "deps_violation=$m imports $m/internal/respcheck"
+	deps_probe "$label" cmd/agentmesh-server/probe_m4.go "$m/internal/respcheck" "deps_violation=$m/cmd/agentmesh-server imports $m/internal/respcheck"
+	deps_probe "$label" probe_m4.go "$m/internal/bus/local" "deps_violation=$m imports $m/internal/bus/local"
+	deps_probe "$label" cmd/agentmesh-mcponly/probe_m4.go "$m/internal/bus/local" "deps_violation=$m/cmd/agentmesh-mcponly imports $m/internal/bus/local"
+	deps_probe "$label" cmd/agentmesh-server/probe_m4.go "$m/internal/bus/local" "deps_violation=$m/cmd/agentmesh-server imports $m/internal/bus/local"
 	if bash "$wt/scripts/m4-exit-checks.sh" --deps-only >"$log" 2>&1; then
 		grep -qF 'deps_ok=1' "$log" || problem "$label" "clean tree: exit 0 without deps_ok=1"
 	else
@@ -1598,6 +1602,7 @@ block_spec_validation_fires() {
 	begin
 	deps_probe m4-arazzotest-rule-fires probe_m4.go "$m/internal/arazzotest" "deps_violation=$m imports $m/internal/arazzotest"
 	deps_probe m4-arazzotest-rule-fires cmd/agentmesh-mcponly/probe_m4.go "$m/internal/arazzotest" "deps_violation=$m/cmd/agentmesh-mcponly imports $m/internal/arazzotest"
+	deps_probe m4-arazzotest-rule-fires cmd/agentmesh-server/probe_m4.go "$m/internal/arazzotest" "deps_violation=$m/cmd/agentmesh-server imports $m/internal/arazzotest"
 	finish m4-arazzotest-rule-fires
 	mutate_rm_block arazzo-refusal-fixture-missing internal/arazzotest/testdata/refuse-operation-path.arazzo.yaml \
 		./internal/arazzotest/ '^TestRefusalCoverage$' TestRefusalCoverage 'refusals table names'
@@ -1822,6 +1827,7 @@ block_trust_gates_fire() {
 	m7_probe_rules "$label" internal/atomicfile/probe_m7.go "$m/internal/oidctest" keyprovider-leaf pki-leaf trust-leaf
 	deps_probe "$label" probe_m4.go "$m/internal/trusttest" "deps_violation=$m imports $m/internal/trusttest"
 	deps_probe "$label" cmd/agentmesh-mcponly/probe_m4.go "$m/internal/trusttest" "deps_violation=$m/cmd/agentmesh-mcponly imports $m/internal/trusttest"
+	deps_probe "$label" cmd/agentmesh-server/probe_m4.go "$m/internal/trusttest" "deps_violation=$m/cmd/agentmesh-server imports $m/internal/trusttest"
 	finish "$label"
 	revert
 	# the pen gate's selftest, unmutated: six cases, six passed
@@ -1923,6 +1929,48 @@ block_provenance_gates_fire() {
 		./internal/core/access/ '^TestDecideForceRenewal$' TestDecideForceRenewal
 }
 
+# --- 43. m11-deps-rule-fires ----------------------------------------------------------
+# Docker-free. The client import rule of ADR 0030 Proposal 5
+# (scripts/m11-exit-checks.sh): the `full` clause bans internal/store/...
+# (the contract package included), internal/server/..., internal/core/... and
+# pgx from ./cmd/agentmesh-mcponly, except internal/core/notify; the `interim`
+# clause bans what the split removed from the client at the module root (the
+# server command, the Postgres engine, pgx's stdlib package) until plan 3 moves
+# it under `full`. Each probe adds one import; the script must exit 1 and print
+# the binary, the package and the clause.
+block_m11_deps_rule_fires() {
+	local label=m11-deps-rule-fires m=github.com/ericfitz/agentmesh log="$tmp/b43z.log" rc args
+	local s=m11-exit-checks.sh
+	begin
+	if bash "$wt/scripts/$s" --deps-only >"$log" 2>&1; then
+		grep -qF 'deps_ok=1' "$log" || problem "$label" "clean tree: exit 0 without deps_ok=1"
+	else
+		problem "$label" "clean tree: expected exit 0: $(tail -n 3 "$log" | tr '\n' ' ')"
+	fi
+	deps_probe "$label" internal/mcpcli/probe_m11.go "$m/internal/store/sqlstore" "deps_violation=$m/cmd/agentmesh-mcponly links $m/internal/store/sqlstore [rule full]" "$s"
+	deps_probe "$label" internal/mcpcli/probe_m11.go "$m/internal/server" "deps_violation=$m/cmd/agentmesh-mcponly links $m/internal/server [rule full]" "$s"
+	deps_probe "$label" internal/mcpcli/probe_m11.go "$m/internal/core/rules" "deps_violation=$m/cmd/agentmesh-mcponly links $m/internal/core/rules [rule full]" "$s"
+	deps_probe "$label" internal/mcpcli/probe_m11.go github.com/jackc/pgx/v5/pgconn "deps_violation=$m/cmd/agentmesh-mcponly links github.com/jackc/pgx/v5/pgconn [rule full]" "$s"
+	deps_probe "$label" internal/mcpcli/probe_m11.go "$m/internal/store" "deps_violation=$m/cmd/agentmesh-mcponly links $m/internal/store [rule full]" "$s"
+	deps_probe "$label" probe_m11.go "$m/internal/server/cmd" "deps_violation=$m links $m/internal/server/cmd [rule interim]" "$s"
+	deps_probe "$label" probe_m11.go "$m/internal/store/postgres" "deps_violation=$m links $m/internal/store/postgres [rule interim]" "$s"
+	deps_probe "$label" probe_m11.go github.com/jackc/pgx/v5/stdlib "deps_violation=$m links github.com/jackc/pgx/v5/stdlib [rule interim]" "$s"
+	printf 'package mcpcli\n\nimport _ "%s"\n' "$m/internal/core/notify" >"$wt/internal/mcpcli/probe_m11.go"
+	rc=0
+	bash "$wt/scripts/$s" --deps-only >"$log" 2>&1 || rc=$?
+	if [ "$rc" -ne 0 ]; then problem "$label" "internal/core/notify probe: exit $rc, expected 0: $(tail -n 3 "$log" | tr '\n' ' ')"; fi
+	rm -f "$wt/internal/mcpcli/probe_m11.go"
+	for args in "" "x" "--deps-only extra"; do
+		rc=0
+		# shellcheck disable=SC2086 # the cases are word lists
+		bash "$wt/scripts/$s" $args >"$log" 2>&1 || rc=$?
+		if [ "$rc" -ne 2 ]; then problem "$label" "arguments '$args': exit $rc, expected 2 (usage)"; fi
+		grep -qF 'usage:' "$log" || problem "$label" "arguments '$args': no usage line: $(tail -n 2 "$log" | tr '\n' ' ')"
+	done
+	finish "$label"
+	revert
+}
+
 block_skip_in_wiring
 block_unit_leak
 block_gen_edited
@@ -1965,6 +2013,7 @@ block_spec_examples_fire
 block_cats_gates_fire
 block_trust_gates_fire
 block_provenance_gates_fire
+block_m11_deps_rule_fires
 
 if [ "$bad" -ne 0 ]; then
 	echo "check-gates-selftest: FAILED"

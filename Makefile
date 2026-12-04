@@ -70,13 +70,14 @@ release-lint: ## actionlint over the workflows and shellcheck over release/, scr
 	shellcheck -s sh install.sh
 release-install-check: ## The installer matrix in Docker (RELEASE_INSTALL_ARGS=--quick for one image; not part of verify; a dispatch-only ci.yml job)
 	bash release/test-install.sh $(RELEASE_INSTALL_ARGS)
-verify:      ## Done gate (CLAUDE.md): the hooks path, build, the m4, m5, m6, m7, m8 and m10 dependency rules, vet, gofmt, lint, spec lint, tidy go.mod, generated-code freshness, unit tests, conformance suites on both engines, gate checks, the enterprise number, cross-platform vet (vet-cross), the four harness selftests (pre-push, gates signal, verify-linux, windows-test)
+verify:      ## Done gate (CLAUDE.md): the hooks path, build (the client, the MCP-only client and the server), the m4, m5, m6, m7, m8 and m10 dependency rules, the m11 client import rule, vet, gofmt, lint, spec lint, tidy go.mod, generated-code freshness, unit tests, conformance suites on both engines, gate checks, the enterprise number, cross-platform vet (vet-cross), the four harness selftests (pre-push, gates signal, verify-linux, windows-test)
 	$(MAKE) hooks-check
 	$(MAKE) build
 	$(MAKE) build-all
 	$(MAKE) build-mcponly
 	$(MAKE) build-server
 	bash scripts/m10-exit-checks.sh --deps-only
+	bash scripts/m11-exit-checks.sh --deps-only
 	bash scripts/m5-exit-checks.sh --deps-only
 	bash scripts/m6-exit-checks.sh --deps-only
 	bash scripts/m4-exit-checks.sh --deps-only
