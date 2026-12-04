@@ -59,11 +59,11 @@ The test VM is a fresh Windows 11 arm64 install named `Windows 11 Test VM`, not 
 
 - Issue #72, path set (the `internal/logfile/**` part: Superseded by ADR 0022 (diagnostic logging).): `internal/trust/**`, `internal/profile/**`, `internal/repoconfig/**`, `internal/auth/keys/**`, `internal/pki/rootca/**` and `internal/logfile/**` join the windows-test path set (they depend on the Windows retry in `internal/atomicfile`; `logfile` rotation renames files, which can fail on Windows). `scripts/lib/devstate.sh` selects both windows-test and verify-linux.
 - Issue #72, bounds: `stop_child` in `scripts/pre-push.sh` sends TERM, waits `AGENTMESH_PREPUSH_STOP_GRACE` seconds, then KILL, so a runner that ignores TERM cannot hang a push (the bound is Eric's decision; the value is a plan ruling below). `scripts/check-gates-selftest.sh` traps TERM, INT, HUP and ALRM (the 5400 s bound is a perl alarm that signals only the outer process) and also terminates its foreground child (`make check-gates-signal-selftest`, part of `verify`).
-- Issue #87 (Eric, 2026-12-04): `api/arazzo.yaml` and `api/openapi.yaml` join the `gates-selftest` path rule (the selftest's mutations anchor on them), and `make verify` checks every anchor a covered helper of `scripts/check-gates-selftest.sh` checks (`anchors-check`, the `--anchors-only` mode; the script header lists the uncovered blocks; `check-gates-anchors-selftest` proves it).
 - Issue #72's other items (#60 item 1 windows test timing, #54 and the rest) are accepted or leftover and unchanged.
 
 ## Decisions (Eric, 2026-12-04, human-made)
 
+- Issue #87 (Eric, 2026-12-04): `api/arazzo.yaml` and `api/openapi.yaml` join the `gates-selftest` path rule (the selftest's mutations anchor on them), and `make verify` checks every anchor a covered helper of `scripts/check-gates-selftest.sh` checks (`anchors-check`, the `--anchors-only` mode; the script header lists the uncovered blocks; `check-gates-anchors-selftest` proves it).
 - ADR 0030 addendum: the windows-test rule drops the server-only paths (`SERVER_ONLY_DIRS` in `scripts/pre-push.sh`, checked by `make platform-check`); the guest job vets and tests the native packages only, and `vet-cross` and `vet-tags` build nothing of the server for Windows.
 
 ## Plan rulings of the 2026-11-30 whole-branch review fixes (NOT Eric's decisions; Eric may overrule)

@@ -102,3 +102,23 @@ func TestHelpVersionRefuseArguments(t *testing.T) {
 		}
 	}
 }
+
+func TestCommandHelpFlag(t *testing.T) {
+	for _, cmd := range []string{"up", "down", "status", "logs", "admin"} {
+		for _, h := range []string{"-h", "-help", "--help"} {
+			code, out, errs := runMain(cmd, h)
+			if code != 0 || errs != "" || !strings.Contains(out, "usage: agentmesh-deploy "+cmd) || !strings.Contains(out, "AGENTMESH_DEPLOY_POSTGRES") {
+				t.Errorf("%s %s: %d %q %q", cmd, h, code, out, errs)
+			}
+		}
+	}
+}
+
+func TestUsageNotes(t *testing.T) {
+	u := usage()
+	for _, w := range []string{"AGENTMESH_DEPLOY_POSTGRES", "AGENTMESH_DOCKER", "keeps the value recorded", `-postgres ""`, `-human ""`, "-set name="} {
+		if !strings.Contains(u, w) {
+			t.Errorf("usage lacks %q", w)
+		}
+	}
+}

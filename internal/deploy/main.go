@@ -46,7 +46,24 @@ func usage() string {
 	for _, n := range names {
 		fmt.Fprintf(&b, "  %-8s %s\n", n, commandHelp[n])
 	}
+	b.WriteString(notes)
 	return b.String()
+}
+
+// notes is what the per-command lines cannot say.
+const notes = `
+Environment:
+  AGENTMESH_DEPLOY_POSTGRES  the -postgres URL, which keeps its password off the command line
+  AGENTMESH_DOCKER           the docker binary to run (default: docker)
+
+up remembers what it was given: a flag you do not give keeps the value recorded by the
+last run. To clear one: -postgres "" (back to the sibling Postgres), -human "" (no human
+sign-in), -set name= (drop a setting).
+`
+
+// commandUsage is the help of one command: its line and the notes.
+func commandUsage(name string) string {
+	return fmt.Sprintf("usage: %s %s\n  %s\n%s", Program, name, commandHelp[name], notes)
 }
 
 // Main runs one command. Exit codes: 0 done; 2 usage; 1 any other failure
@@ -72,6 +89,12 @@ func Main(ctx context.Context, args, environ []string, stdin io.Reader, stdout, 
 	if !ok {
 		_, _ = fmt.Fprintf(stderr, "%s: unknown command %q\n%s", Program, args[0], usage())
 		return 2
+	}
+	if name := args[0]; name != "ca" && len(args) > 1 {
+		switch args[1] {
+		case "-h", "-help", "--help":
+			return emit(stdout, stderr, commandUsage(name))
+		}
 	}
 	return run(ctx, args[1:], environ, stdin, stdout, stderr)
 }

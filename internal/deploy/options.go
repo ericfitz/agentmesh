@@ -210,15 +210,18 @@ func parseListen(s string) (netip.Addr, error) {
 	return a, nil
 }
 
-// badChar is whether s holds a single quote, a newline, a carriage return or a NUL.
-func badChar(s string) bool { return strings.ContainsAny(s, "'\n\r\x00") }
+// badChar is whether s holds a single quote, a newline, a carriage return or a NUL, or ends in a
+// backslash (Compose reads a backslash and a quote in a single-quoted value as an escaped quote).
+func badChar(s string) bool {
+	return strings.ContainsAny(s, "'\n\r\x00") || strings.HasSuffix(s, "\\")
+}
 
 func checkDSN(dsn string) error {
 	if dsn == "" {
 		return nil
 	}
 	if badChar(dsn) {
-		return usagef("-postgres: the URL holds a single quote, a newline or a NUL")
+		return usagef("-postgres: the URL holds a single quote, a newline or a NUL, or ends in a backslash")
 	}
 	u, err := url.Parse(dsn)
 	if err != nil || (u.Scheme != "postgres" && u.Scheme != "postgresql") || u.Host == "" {
@@ -249,21 +252,21 @@ func checkDSN(dsn string) error {
 
 func checkEmail(e string) error {
 	at := strings.Count(e, "@")
-	bad := at != 1 || strings.HasPrefix(e, "@") || strings.HasSuffix(e, "@")
+	bad := at != 1 || strings.HasPrefix(e, "-") || strings.HasPrefix(e, "@") || strings.HasSuffix(e, "@")
 	for _, r := range e {
 		if r <= ' ' || r == 0x7f || r == '"' || r == '\'' || r == '\\' {
 			bad = true
 		}
 	}
 	if bad {
-		return usagef("-human: want one e-mail address with no space, quote or backslash")
+		return usagef("-human: want one e-mail address with no space, quote or backslash, not starting with -")
 	}
 	return nil
 }
 
 func checkImage(img string) error {
 	if badChar(img) {
-		return usagef("-image: the reference holds a single quote, a newline or a NUL")
+		return usagef("-image: the reference holds a single quote, a newline or a NUL, or ends in a backslash")
 	}
 	for _, r := range img {
 		if r <= ' ' || r == 0x7f || r == '"' || r == '\\' || r == '$' {
@@ -285,7 +288,7 @@ func checkSet(kv string) error {
 		return usagef("-set %s: is set by agentmesh-deploy itself", n)
 	}
 	if badChar(v) {
-		return usagef("-set %s: the value holds a single quote, a newline or a NUL", n)
+		return usagef("-set %s: the value holds a single quote, a newline or a NUL, or ends in a backslash", n)
 	}
 	return nil
 }

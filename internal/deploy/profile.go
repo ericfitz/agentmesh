@@ -1,7 +1,10 @@
 package deploy
 
 import (
+	"encoding/json"
 	"fmt"
+	"net/netip"
+	"net/url"
 	"path/filepath"
 	"reflect"
 
@@ -35,6 +38,34 @@ func wantProfile(o options, thumbprint, installation string) profile.Profile {
 	return p
 }
 
+// registerCommand is the command (and what to add to it) that gives a new
+// profile this deployment's trust settings: -insecure-http off loopback, an
+// enrollment token where the server asks for one, and the oidc block for a human.
+func registerCommand(want profile.Profile) string {
+	cmd := fmt.Sprintf("agentmesh register -profile NAME -server %s -root-thumbprint %s -installation %s",
+		want.Server, want.RootThumbprint, want.Installation)
+	if want.InsecureHTTP {
+		cmd += " -insecure-http"
+	}
+	if u, err := url.Parse(want.Server); err == nil && !loopbackHost(u.Hostname()) {
+		cmd += " -enrollment-token TOKEN (this server is in enrollment mode: create the token with agentmesh-deploy admin enrollment create -identity NAME)"
+	}
+	if want.OIDC != nil {
+		if frag, err := json.Marshal(want.OIDC); err == nil {
+			cmd += fmt.Sprintf("; for agentmesh login -human, put this in that profile's \"oidc\" member of config.json: %s", frag)
+		}
+	}
+	return cmd
+}
+
+func loopbackHost(h string) bool {
+	if h == "localhost" {
+		return true
+	}
+	a, err := netip.ParseAddr(h)
+	return err == nil && a.IsLoopback()
+}
+
 // reconcileProfile compares the "default" entry of <configDir>/config.json with
 // want and writes at most what ruling 8 allows: the whole profile when there is
 // none, else only its oidc block, and only for a profile that already points at
@@ -62,8 +93,8 @@ func reconcileProfile(configDir string, want profile.Profile) (line, notice stri
 		if cur.Mode == profile.ModeServer {
 			who = "a profile for " + profile.RedactURL(cur.Server)
 		}
-		return "", fmt.Sprintf("%s: profile %q in %s is %s; it was not changed. To use this deployment, register under another profile: agentmesh register -profile NAME -server %s -root-thumbprint %s -installation %s",
-			Program, profileName, file, who, want.Server, want.RootThumbprint, want.Installation), nil
+		return "", fmt.Sprintf("%s: profile %q in %s is %s; it was not changed. To use this deployment, register under another profile: %s",
+			Program, profileName, file, who, registerCommand(want)), nil
 	}
 	// An entry that pins no root has nothing to conflict: the client pins on
 	// first contact, and ruling 8 lets up change nothing but oidc.

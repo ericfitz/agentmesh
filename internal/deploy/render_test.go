@@ -251,6 +251,8 @@ func TestRenderRefusesHostileValues(t *testing.T) {
 		func(o *options) { o.PostgresDSN, o.PostgresPassword = "postgres://u@h.example/d'b", "" },
 		func(o *options) { o.Settings = map[string]string{"issuer": "a\x00b"} },
 		func(o *options) { o.PostgresPassword = "pw'x" },
+		func(o *options) { o.Settings = map[string]string{"a": "rm\\"} },
+		func(o *options) { o.PostgresDSN, o.PostgresPassword = "postgres://u@h.example/d\\", "" },
 	} {
 		o := siblingOptions()
 		mod(&o)

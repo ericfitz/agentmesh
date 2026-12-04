@@ -198,3 +198,23 @@ func TestProfileNoRootPinned(t *testing.T) {
 		t.Fatal("root pinned by up")
 	}
 }
+
+func TestRegisterCommandVariants(t *testing.T) {
+	loop := registerCommand(testWant(false))
+	if strings.Contains(loop, "-insecure-http") || strings.Contains(loop, "enrollment") || strings.Contains(loop, "oidc") {
+		t.Fatalf("loopback, no human: %q", loop)
+	}
+	human := registerCommand(testWant(true))
+	for _, w := range []string{`"oidc" member`, `"client_id":"` + dexClientID + `"`, `"redirect_port":8765`, `"scopes":["openid","email","offline_access"]`, "5556"} {
+		if !strings.Contains(human, w) {
+			t.Errorf("human: %q lacks %q", human, w)
+		}
+	}
+	o := options{Listen: "192.0.2.7", Port: 8420, Human: "person@example.com", DexPort: 5556}
+	off := registerCommand(wantProfile(o, thumbA, "deploy-default"))
+	for _, w := range []string{"-server http://192.0.2.7:8420", " -insecure-http", "-enrollment-token TOKEN", "admin enrollment create -identity NAME"} {
+		if !strings.Contains(off, w) {
+			t.Errorf("off loopback: %q lacks %q", off, w)
+		}
+	}
+}

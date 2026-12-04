@@ -34,8 +34,6 @@ type composeData struct {
 	Port                                    string // the published mapping, host side included
 	Sibling, Human                          bool
 	ExtraHosts                              bool
-	DexPort                                 int
-	DexHash                                 string
 }
 
 var funcs = template.FuncMap{"q": quote}
@@ -153,7 +151,7 @@ type envWriter struct {
 func (w *envWriter) line(name, value string) {
 	if badChar(value) {
 		if w.err == nil {
-			w.err = fmt.Errorf("render: the value of %s holds a single quote, a newline or a NUL", name)
+			w.err = fmt.Errorf("render: the value of %s holds a single quote, a newline or a NUL, or ends in a backslash", name)
 		}
 		return
 	}

@@ -137,7 +137,7 @@ $ agentmesh server admin -sqlite am.db -set root_certificate_file=outside-root.p
 agentmesh server admin ca: signingkeys: check failed: extended key usage: the intermediate certificate lacks the agentmesh extended key usage
 ```
 
-Keep the names apart: agentmesh-deploy cannot see the other installations under an outside root. A second installation takes a name of its own, and a key change in one installation keeps its name. To revoke an intermediate, the CA revokes every certificate it issued for the key and publishes a root CRL; then `ca install-crl` (below).
+Keep the names apart: agentmesh cannot see the other installations under an outside root. A second installation takes a name of its own, and a key change in one installation keeps its name. To revoke an intermediate, the CA revokes every certificate it issued for the key and publishes a root CRL; then `ca install-crl` (below).
 
 ## The intermediate key: a file or a key service
 
