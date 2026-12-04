@@ -1,4 +1,4 @@
-.PHONY: build build-mcponly build-server build-all vet fmt-check lint test test-linux test-server test-conformance test-race tidy-check generate generate-check check-gates check-gates-selftest platform-check verify docker-image docker-smoke vet-cross release-check release-lint release-install-check vet-tags spec-lint cats-run cats-selftest pen-check pen-selftest windows-test windows-test-selftest verify-linux verify-linux-selftest hooks-check pre-push-selftest check-gates-signal-selftest pre-push-checks anchors-check check-gates-anchors-selftest
+.PHONY: build build-mcponly build-server build-deploy build-all vet fmt-check lint test test-linux test-server test-conformance test-race tidy-check generate generate-check check-gates check-gates-selftest platform-check verify docker-image docker-smoke vet-cross release-check release-lint release-install-check vet-tags spec-lint cats-run cats-selftest pen-check pen-selftest windows-test windows-test-selftest verify-linux verify-linux-selftest hooks-check pre-push-selftest check-gates-signal-selftest pre-push-checks anchors-check check-gates-anchors-selftest
 export CGO_ENABLED=0
 
 # The packages that build and test on this host (every package on Linux; elsewhere those whose tests link no
@@ -38,6 +38,9 @@ generate-check: generate  ## Fail when internal/gen is not exactly what api/ gen
 VACUUM_MIN_VERSION := 0.36.2
 VACUUM ?= vacuum
 
+build-deploy: ## Build the agentmesh-deploy binary (no cgo; the local deployment tool and the root CA tool)
+	go build -trimpath -o agentmesh-deploy ./cmd/agentmesh-deploy
+
 build-server: ## Build the agentmesh-server binary for Linux (no cgo; it runs on Linux only and ships only in the container image)
 	GOOS=linux go build -trimpath -o agentmesh-server ./cmd/agentmesh-server
 
@@ -63,7 +66,7 @@ vet-cross:   ## go vet and golangci-lint of every package for Linux (amd64, arm6
 	GOOS=linux golangci-lint run ./...
 	@$(call NATIVE,-goos windows); GOOS=windows GOARCH=amd64 go vet $$pk && GOOS=windows GOARCH=arm64 go vet $$pk
 	@$(call NATIVE,-goos windows -dirs); GOOS=windows golangci-lint run $$pk
-	for t in windows/amd64 windows/arm64 darwin/arm64; do GOOS=$${t%/*} GOARCH=$${t#*/} go build . ./cmd/agentmesh-mcponly || exit 1; done
+	for t in windows/amd64 windows/arm64 darwin/arm64; do GOOS=$${t%/*} GOARCH=$${t#*/} go build . ./cmd/agentmesh-mcponly ./cmd/agentmesh-deploy || exit 1; done
 	$(MAKE) vet-tags
 vet-tags:    ## go vet and go build for each external key provider build tag alone and all four together, on linux (the server runs on Linux only)
 	bash scripts/vet-tags.sh
@@ -81,12 +84,13 @@ release-lint: ## actionlint over the workflows and shellcheck over release/, scr
 	shellcheck -s sh install.sh
 release-install-check: ## The installer matrix in Docker (RELEASE_INSTALL_ARGS=--quick for one image; not part of verify; a dispatch-only ci.yml job)
 	bash release/test-install.sh $(RELEASE_INSTALL_ARGS)
-verify:      ## Done gate (CLAUDE.md): the hooks path, build (the client, the MCP-only client and the server), the m4, m5, m6, m7, m8 and m10 dependency rules, the m11 client import rule, platform-check, vet, gofmt, lint, spec lint, tidy go.mod, generated-code freshness, the mutation anchors, unit tests, conformance suites on both engines (on a host that is not Linux, the Linux-only tests run in a container: test-server), gate checks, the enterprise number, cross-platform vet (vet-cross), the five harness selftests (pre-push, gates signal, gates anchors, verify-linux, windows-test)
+verify:      ## Done gate (CLAUDE.md): the hooks path, build (the client, the MCP-only client, the server and the deploy tool), the m4, m5, m6, m7, m8 and m10 dependency rules, the m11 client import rule, platform-check, vet, gofmt, lint, spec lint, tidy go.mod, generated-code freshness, the mutation anchors, unit tests, conformance suites on both engines (on a host that is not Linux, the Linux-only tests run in a container: test-server), gate checks, the enterprise number, cross-platform vet (vet-cross), the five harness selftests (pre-push, gates signal, gates anchors, verify-linux, windows-test)
 	$(MAKE) hooks-check
 	$(MAKE) build
 	$(MAKE) build-all
 	$(MAKE) build-mcponly
 	$(MAKE) build-server
+	$(MAKE) build-deploy
 	bash scripts/m10-exit-checks.sh --deps-only
 	bash scripts/m11-exit-checks.sh --deps-only
 	bash scripts/m5-exit-checks.sh --deps-only

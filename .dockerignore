@@ -5,6 +5,7 @@
 dist
 agentmesh
 agentmesh-server
+agentmesh-deploy
 agentmesh-mcponly
 HANDOFF.md
 **/*.test

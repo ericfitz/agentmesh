@@ -1,0 +1,73 @@
+package deploy
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"sort"
+	"strings"
+
+	"github.com/ericfitz/agentmesh/internal/version"
+)
+
+// Program is the binary's name.
+const Program = "agentmesh-deploy"
+
+type command func(ctx context.Context, args, environ []string, stdin io.Reader, stdout, stderr io.Writer) int
+
+// commands is the dispatch table; later tasks add up, down, status, logs and
+// admin to it and to commandHelp.
+var commands = map[string]command{
+	"ca": runCA,
+}
+
+// commandHelp is one line per entry of commands (TestUsageListsEveryCommand).
+var commandHelp = map[string]string{
+	"ca": "the offline root CA tool: init, sign, revoke",
+}
+
+// usage is the first line (every command, then version and help) and one line
+// per command.
+func usage() string {
+	names := make([]string, 0, len(commands))
+	for n := range commands {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+	var b strings.Builder
+	fmt.Fprintf(&b, "usage: %s <%s> [flags]\n", Program, strings.Join(append(append([]string{}, names...), "version", "help"), "|"))
+	for _, n := range names {
+		fmt.Fprintf(&b, "  %-8s %s\n", n, commandHelp[n])
+	}
+	return b.String()
+}
+
+// Main runs one command. Exit codes: 0 done; 2 usage; 1 any other failure
+// (a command may define more).
+func Main(ctx context.Context, args, environ []string, stdin io.Reader, stdout, stderr io.Writer) int {
+	if len(args) == 0 {
+		_, _ = io.WriteString(stderr, usage())
+		return 2
+	}
+	switch args[0] {
+	case "help", "-h", "--help":
+		return emit(stdout, stderr, usage())
+	case "version", "-v", "--version":
+		return emit(stdout, stderr, version.Version+"\n")
+	}
+	run, ok := commands[args[0]]
+	if !ok {
+		_, _ = fmt.Fprintf(stderr, "%s: unknown command %q\n%s", Program, args[0], usage())
+		return 2
+	}
+	return run(ctx, args[1:], environ, stdin, stdout, stderr)
+}
+
+// emit writes a result to standard output; a failed write is exit 1.
+func emit(stdout, stderr io.Writer, s string) int {
+	if _, err := io.WriteString(stdout, s); err != nil {
+		_, _ = fmt.Fprintf(stderr, "%s: writing to standard output failed: %v\n", Program, err)
+		return 1
+	}
+	return 0
+}
