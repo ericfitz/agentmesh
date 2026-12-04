@@ -3,6 +3,7 @@ package deploy
 import (
 	"context"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -10,7 +11,8 @@ import (
 func TestDockerMissingBinary(t *testing.T) {
 	missing := filepath.Join(t.TempDir(), "no-such-docker")
 	err := newDocker([]string{"AGENTMESH_DOCKER=" + missing}).preflight(context.Background())
-	if err == nil || !strings.Contains(err.Error(), "cannot run") || !strings.Contains(err.Error(), "AGENTMESH_DOCKER") || !strings.Contains(err.Error(), missing) {
+	// The message quotes the path with %q, which doubles a Windows path's backslashes.
+	if err == nil || !strings.Contains(err.Error(), "cannot run") || !strings.Contains(err.Error(), "AGENTMESH_DOCKER") || !strings.Contains(err.Error(), strconv.Quote(missing)) {
 		t.Fatalf("err = %v", err)
 	}
 	_, err = newDocker([]string{"AGENTMESH_DOCKER=" + missing}).output(context.Background(), nil, "ps")
