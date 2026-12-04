@@ -56,3 +56,6 @@ pki-rootca | internal/pki/rootca/x.go | windows-test
 pki-not-selected | internal/pki/x.go | none
 devstate-lib | scripts/lib/devstate.sh | windows-test,verify-linux
 diaglog | internal/diaglog/x.go | windows-test
+api-arazzo | api/arazzo.yaml | gates-selftest
+api-openapi | api/openapi.yaml | gates-selftest
+api-other | api/vacuum-ruleset.yaml | none

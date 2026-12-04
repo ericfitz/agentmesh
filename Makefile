@@ -1,4 +1,4 @@
-.PHONY: build build-mcponly build-server build-all vet fmt-check lint test test-conformance test-race tidy-check generate generate-check check-gates check-gates-selftest verify docker-image docker-smoke vet-cross release-check release-lint release-install-check vet-tags spec-lint cats-run cats-selftest pen-check pen-selftest windows-test windows-test-selftest verify-linux verify-linux-selftest hooks-check pre-push-selftest check-gates-signal-selftest pre-push-checks
+.PHONY: build build-mcponly build-server build-all vet fmt-check lint test test-conformance test-race tidy-check generate generate-check check-gates check-gates-selftest verify docker-image docker-smoke vet-cross release-check release-lint release-install-check vet-tags spec-lint cats-run cats-selftest pen-check pen-selftest windows-test windows-test-selftest verify-linux verify-linux-selftest hooks-check pre-push-selftest check-gates-signal-selftest pre-push-checks anchors-check check-gates-anchors-selftest
 export CGO_ENABLED=0
 PKGS_UNIT = $$(go list ./... | grep -v '^github.com/ericfitz/agentmesh/internal/conformance')
 
@@ -70,7 +70,7 @@ release-lint: ## actionlint over the workflows and shellcheck over release/, scr
 	shellcheck -s sh install.sh
 release-install-check: ## The installer matrix in Docker (RELEASE_INSTALL_ARGS=--quick for one image; not part of verify; a dispatch-only ci.yml job)
 	bash release/test-install.sh $(RELEASE_INSTALL_ARGS)
-verify:      ## Done gate (CLAUDE.md): the hooks path, build (the client, the MCP-only client and the server), the m4, m5, m6, m7, m8 and m10 dependency rules, the m11 client import rule, vet, gofmt, lint, spec lint, tidy go.mod, generated-code freshness, unit tests, conformance suites on both engines, gate checks, the enterprise number, cross-platform vet (vet-cross), the four harness selftests (pre-push, gates signal, verify-linux, windows-test)
+verify:      ## Done gate (CLAUDE.md): the hooks path, build (the client, the MCP-only client and the server), the m4, m5, m6, m7, m8 and m10 dependency rules, the m11 client import rule, vet, gofmt, lint, spec lint, tidy go.mod, generated-code freshness, the mutation anchors, unit tests, conformance suites on both engines, gate checks, the enterprise number, cross-platform vet (vet-cross), the five harness selftests (pre-push, gates signal, gates anchors, verify-linux, windows-test)
 	$(MAKE) hooks-check
 	$(MAKE) build
 	$(MAKE) build-all
@@ -89,6 +89,7 @@ verify:      ## Done gate (CLAUDE.md): the hooks path, build (the client, the MC
 	$(MAKE) spec-lint
 	$(MAKE) tidy-check
 	$(MAKE) generate-check
+	$(MAKE) anchors-check
 	$(MAKE) test
 	$(MAKE) test-conformance
 	$(MAKE) check-gates
@@ -96,6 +97,7 @@ verify:      ## Done gate (CLAUDE.md): the hooks path, build (the client, the MC
 	$(MAKE) vet-cross
 	$(MAKE) pre-push-selftest
 	$(MAKE) check-gates-signal-selftest
+	$(MAKE) check-gates-anchors-selftest
 	$(MAKE) verify-linux-selftest
 	$(MAKE) windows-test-selftest
 	@echo "verify: OK"
@@ -123,6 +125,10 @@ hooks-check: ## Refuse a clone whose core.hooksPath is not .githooks (first step
 	bash scripts/pre-push.sh --hooks-check
 check-gates-signal-selftest: ## scripts/check-gates-selftest.sh stops on SIGTERM, SIGINT, SIGHUP and SIGALRM and kills its foreground child (seconds; part of verify; issue #72)
 	bash scripts/check-gates-signal-selftest.sh
+anchors-check: ## Every mutation anchor of scripts/check-gates-selftest.sh occurs exactly once in the working tree (seconds; part of verify; issue #87)
+	bash scripts/check-gates-selftest.sh --anchors-only
+check-gates-anchors-selftest: ## The anchor-only mode against a clone with broken anchors (part of verify)
+	bash scripts/check-gates-anchors-selftest.sh
 
 pre-push-selftest: ## scripts/pre-push.sh: the path-rule table, the hook on stdin and --run with fake runners (part of verify)
 	bash scripts/pre-push-selftest.sh

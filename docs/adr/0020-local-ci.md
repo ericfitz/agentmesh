@@ -59,6 +59,7 @@ The test VM is a fresh Windows 11 arm64 install named `Windows 11 Test VM`, not 
 
 - Issue #72, path set (the `internal/logfile/**` part: Superseded by ADR 0022 (diagnostic logging).): `internal/trust/**`, `internal/profile/**`, `internal/repoconfig/**`, `internal/auth/keys/**`, `internal/pki/rootca/**` and `internal/logfile/**` join the windows-test path set (they depend on the Windows retry in `internal/atomicfile`; `logfile` rotation renames files, which can fail on Windows). `scripts/lib/devstate.sh` selects both windows-test and verify-linux.
 - Issue #72, bounds: `stop_child` in `scripts/pre-push.sh` sends TERM, waits `AGENTMESH_PREPUSH_STOP_GRACE` seconds, then KILL, so a runner that ignores TERM cannot hang a push (the bound is Eric's decision; the value is a plan ruling below). `scripts/check-gates-selftest.sh` traps TERM, INT, HUP and ALRM (the 5400 s bound is a perl alarm that signals only the outer process) and also terminates its foreground child (`make check-gates-signal-selftest`, part of `verify`).
+- Issue #87 (Eric, 2026-12-04): `api/arazzo.yaml` and `api/openapi.yaml` join the `gates-selftest` path rule (the selftest's mutations anchor on them), and `make verify` checks every mutation anchor of `scripts/check-gates-selftest.sh` (`anchors-check`, the `--anchors-only` mode; `check-gates-anchors-selftest` proves it).
 - Issue #72's other items (#60 item 1 windows test timing, #54 and the rest) are accepted or leftover and unchanged.
 
 ## Plan rulings of the 2026-11-30 whole-branch review fixes (NOT Eric's decisions; Eric may overrule)
@@ -114,4 +115,4 @@ Listed in the session's closing report (the ledger was deleted); commits dd33723
 - `ci.yml` is dispatch-only. `windows.yml` was deleted on 2026-11-20, after `make windows-test` passed a real run (77e9947).
 - The done rule: `make verify` passes locally on the final commit, and `make pre-push-checks` has recorded a pass of every check the push selects, which the pre-push hook verifies.
 - `release/release.sh` runs the preflight (`verify`, `verify-linux`, `windows-test`, the release checks and `m9-exit-checks.sh`) against the tag's commit before publishing.
-- The three harness selftests (`windows-test-selftest`, `verify-linux-selftest`, `pre-push-selftest`) run in `make verify` (issue #55 item 1; about 35 s, measured 2026-11-30).
+- The three harness selftests (`windows-test-selftest`, `verify-linux-selftest`, `pre-push-selftest`) run in `make verify` (issue #55 item 1; about 35 s, measured 2026-11-30), as do `check-gates-signal-selftest` and `check-gates-anchors-selftest`.

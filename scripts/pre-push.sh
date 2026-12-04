@@ -23,9 +23,11 @@
 # --run: TIP defaults to HEAD (resolved to a full sha); BASE defaults to the merge-base of TIP and
 # origin/main (exit 1 when there is none: name the base).
 #
-# Path rules (pinned; ratified by Eric 2026-11-19, changed by him 2026-11-20, 2026-11-21 and 2026-11-30, ADR 0020; scripts/pre-push-selftest.sh encodes them):
+# Path rules (pinned; ratified by Eric 2026-11-19, changed by him 2026-11-20, 2026-11-21, 2026-11-30 and 2026-12-04, ADR 0020; scripts/pre-push-selftest.sh encodes them):
 #   gates-selftest  scripts/check-gates*.sh, scripts/m*-exit-checks.sh, scripts/ci-gate-negative.sh,
-#                   scripts/ci-sim.sh, scripts/pen-gate*.sh, internal/dbtest/**, or a change inside the
+#                   scripts/ci-sim.sh, scripts/pen-gate*.sh, internal/dbtest/**, api/arazzo.yaml,
+#                   api/openapi.yaml (files the selftest's mutations anchor on; Eric 2026-12-04,
+#                   issue #87), or a change inside the
 #                   rule block of a Makefile gate target (verify, check-gates, check-gates-selftest, test,
 #                   test-race, test-conformance, every *-check). A header's ## help text, a variable and
 #                   .PHONY do not count. The comparison is of each gate block at BASE and at TIP.
@@ -154,7 +156,7 @@ select_checks() {
   while IFS= read -r f; do
     [ -n "$f" ] || continue
     case "$f" in
-      scripts/check-gates*.sh | scripts/m*-exit-checks.sh | scripts/ci-gate-negative.sh | scripts/ci-sim.sh | scripts/pen-gate*.sh | internal/dbtest/*)
+      scripts/check-gates*.sh | scripts/m*-exit-checks.sh | scripts/ci-gate-negative.sh | scripts/ci-sim.sh | scripts/pen-gate*.sh | internal/dbtest/* | api/arazzo.yaml | api/openapi.yaml)
         [ -n "$hit_g" ] || hit_g="$f matches the gate script paths"
         ;;
       Makefile) mk=1 ;;

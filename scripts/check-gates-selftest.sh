@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# check-gates-selftest.sh [COMMIT]: self-test of the gate harness (Definition of Done C): one
+# check-gates-selftest.sh [COMMIT | --anchors-only]: self-test of the gate harness (Definition of Done C): one
 # real mutation per check, applied in a throwaway worktree of COMMIT (default HEAD), with the exact expected
 # FAIL/ok vector asserted for scripts/check-gates.sh, plus proofs that
 # scripts/ci-gate-negative.sh and scripts/ci-sim.sh fire.
@@ -10,11 +10,36 @@
 # Overlapping runs are unsupported (fixed container name and port in block 6);
 # a killed run leaves a worktree under $TMPDIR and maybe one container:
 # `git worktree prune` and `docker rm -f agentmesh-ci-sim-selftest` clear them.
+#
+# --anchors-only (issue #87; part of make verify as anchors-check, seconds): checks the working tree
+# instead of a commit and runs nothing. The worktree is a snapshot of the working tree's tracked
+# content (git stash create), and only the blocks that call a covered helper run. Each covered helper
+# (anchor_once) counts the whole-string occurrences of its anchor text in the snapshot and records a
+# problem when the count is not 1, then returns before it writes or tests anything; the probe helpers
+# (deps_probe, m7_probe, m7_probe_rules, m7_stub_pkg) return at once, and every other command of those
+# blocks sits behind `if ! anchors_only`. Covered: mutate_block (so inproc_mutation_block),
+# mutate_auth_block, mutate_replicas_block, mutate_file (so mutate_lint_block), mutate_unit_block,
+# mutate_lint_multi, mutate_pen, sites_probe, mutate_rm_block (the anchor is the file) and
+# mutate_spec_block (the scope line, then the text in its span: one anchor). Not covered, and marked
+# `uncovered` in the block list at the end: the sed mutations of search_mutation_block and the blocks
+# that mutate with sed or awk directly or only add probe files (they have no anchor text that must
+# be unique). The output ends with `check-gates-selftest: anchors OK (N checked)` (exit 0) or
+# `check-gates-selftest: anchors FAILED (N checked)` (exit 1, one `selftest: FAIL` line per bad anchor).
+# Two runs at once use two temporary directories; a killed run leaves a worktree that
+# `git worktree prune` clears.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-[ $# -le 1 ] || { echo "usage: check-gates-selftest.sh [COMMIT]" >&2; exit 2; }
-COMMIT=${1:-HEAD}
+usage="usage: check-gates-selftest.sh [COMMIT | --anchors-only]"
+ANCHORS_ONLY=0
+if [ "${1:-}" = --anchors-only ]; then
+	[ $# -eq 1 ] || { echo "$usage" >&2; exit 2; }
+	ANCHORS_ONLY=1
+	COMMIT=HEAD
+else
+	[ $# -le 1 ] || { echo "$usage" >&2; exit 2; }
+	COMMIT=${1:-HEAD}
+fi
 git -C "$ROOT" rev-parse --verify "$COMMIT^{commit}" >/dev/null 2>&1 || { echo "check-gates-selftest: '$COMMIT' is not a commit" >&2; exit 2; }
 # A SIGTERM, SIGINT, SIGHUP or SIGALRM must reach the foreground children too (issue #72): bash defers a
 # trap while a foreground command runs, so a signalled run would otherwise orphan a go test child and exit
@@ -67,10 +92,12 @@ CHECKS=(postgres-unreachable-fails unit-tests-exclude-conformance no-skip-in-tes
 
 tmp="$(mktemp -d)"
 wt="$tmp/wt"
+anchors_only() { [ "$ANCHORS_ONLY" -eq 1 ]; }
 cleanup() {
 	git -C "$ROOT" worktree remove --force "$wt" >/dev/null 2>&1 || true
 	git -C "$ROOT" worktree prune
-	docker rm -f "$SIM_NAME" >/dev/null 2>&1 || true
+	# a full run may own the container: the anchor-only mode never calls docker
+	if ! anchors_only; then docker rm -f "$SIM_NAME" >/dev/null 2>&1 || true; fi
 	rm -rf "$tmp"
 }
 trap cleanup EXIT
@@ -79,7 +106,12 @@ trap 'exit 130' INT # never fires in the background inner run (SIGINT is ignored
 trap 'exit 129' HUP
 trap 'exit 142' ALRM
 
-git -C "$ROOT" worktree add --detach "$wt" "$COMMIT" >/dev/null
+if anchors_only; then
+	snap=$(git -C "$ROOT" -c user.name=selftest -c user.email=selftest@localhost stash create)
+	git -C "$ROOT" worktree add -q --detach "$wt" "${snap:-HEAD}" >/dev/null
+else
+	git -C "$ROOT" worktree add --detach "$wt" "$COMMIT" >/dev/null
+fi
 
 bad=0
 block_ok=1
@@ -93,10 +125,54 @@ problem() {
 }
 
 begin() { block_ok=1; }
-finish() { if [ "$block_ok" -eq 1 ]; then echo "selftest: ok $1"; fi; }
+finish() {
+	if anchors_only; then return 0; fi
+	if [ "$block_ok" -eq 1 ]; then echo "selftest: ok $1"; fi
+}
+
+anchor_count=0
+# anchor_file LABEL FILE: count one anchor that is the file itself; a problem (return 1) when it is
+# absent from the snapshot.
+anchor_file() {
+	local label="$1" file="$2"
+	anchor_count=$((anchor_count + 1))
+	file_present "$label" "$file"
+}
+# file_present LABEL FILE: a problem (return 1) when $wt/FILE does not exist; a file that exists in
+# the working tree only is untracked, so the snapshot lacks it.
+file_present() {
+	local label="$1" file="$2"
+	[ ! -f "$wt/$file" ] || return 0
+	if [ -e "$ROOT/$file" ]; then
+		problem "$label" "file absent from the snapshot: $file (untracked in the working tree: git add it)"
+	else
+		problem "$label" "file absent from the snapshot: $file"
+	fi
+	return 1
+}
+# anchor_once LABEL FILE FROM: count the whole-string occurrences of FROM in $wt/FILE (length arithmetic,
+# so a multi-line anchor counts right; the file is read so trailing newlines survive), add one to the
+# global anchor_count and record a problem unless the count is 1. Returns 1 on a problem, so every
+# caller uses it in a condition (the script runs under set -e). An empty FROM never occurs.
+anchor_once() {
+	local label="$1" file="$2" from="$3" f="$wt/$2" content rest n=0
+	anchor_count=$((anchor_count + 1))
+	file_present "$label" "$file" || return 1
+	if [ -n "$from" ]; then
+		content="$(cat "$f"; printf x)"
+		content="${content%x}"
+		rest="${content//"$from"/}"
+		n=$(((${#content} - ${#rest}) / ${#from}))
+	fi
+	if [ "$n" -ne 1 ]; then
+		problem "$label" "anchor text occurs $n times (want 1) in $file: $from"
+		return 1
+	fi
+}
 
 # revert: undo every mutation in the throwaway worktree.
 revert() {
+	if anchors_only; then return 0; fi
 	git -C "$wt" checkout -- .
 	git -C "$wt" clean -fd -- internal >/dev/null
 }
@@ -277,8 +353,10 @@ mutate_block() {
 	shift 5
 	local log="$tmp/$label.log" f="$wt/$file" want content
 	begin
-	if ! grep -qF -- "$from" "$f"; then
-		problem "$label" "anchor text absent from $file: $from"
+	if ! anchor_once "$label" "$file" "$from"; then
+		: # the problem is recorded
+	elif anchors_only; then
+		: # the anchor is the whole check in this mode
 	else
 		content="$(cat "$f")"
 		printf '%s\n' "${content//"$from"/"$to"}" >"$tmp/x" && cp "$tmp/x" "$f"
@@ -348,6 +426,7 @@ block_inproc_crosses_the_wire() {
 # deps_probe LABEL FILE IMPORT WANT [SCRIPT]: SCRIPT defaults to m4-exit-checks.sh.
 deps_probe() {
 	local label="$1" file="$2" import="$3" want="$4" script="${5:-m4-exit-checks.sh}" log="$tmp/b12.log" rc=0 pkgname
+	if anchors_only; then return 0; fi
 	pkgname="$(basename "$(dirname "$file")")"
 	case "$file" in cmd/*) pkgname=main ;; esac # a command directory holds package main
 	case "$file" in probe*.go) pkgname=main ;; esac # a root-level file is the agentmesh main package
@@ -411,6 +490,7 @@ block_m5_deps_rule_fires() {
 # "//go:build TAG" line first, so only the scan with that build tag sees it.
 m7_probe() {
 	local label="$1" file="$2" import="$3" want="$4" rule="$5" pkgname="${6:-}" tag="${7:-}" log="$tmp/b22.log" rc=0 other
+	if anchors_only; then return 0; fi
 	[ -n "$pkgname" ] || pkgname="$(basename "$(dirname "$file")")"
 	{
 		[ -z "$tag" ] || printf '//go:build %s\n\n' "$tag"
@@ -433,6 +513,7 @@ m7_probe() {
 m7_probe_rules() {
 	local label="$1" file="$2" import="$3" log="$tmp/b22r.log" rc=0 got want pkgname
 	shift 3
+	if anchors_only; then return 0; fi
 	pkgname="$(basename "$(dirname "$file")")"
 	printf 'package %s\n\nimport _ "%s"\n' "$pkgname" "$import" >"$wt/$file"
 	bash "$wt/scripts/m7-exit-checks.sh" --deps-only >"$log" 2>&1 || rc=$?
@@ -449,6 +530,7 @@ m7_probe_rules() {
 # internal/keyprovider/BACKEND exist (a no-op beside the real package).
 m7_stub_pkg() {
 	local dir="$wt/internal/keyprovider/$1"
+	if anchors_only; then return 0; fi
 	if [ "$2" = create ]; then
 		mkdir -p "$dir"
 		printf 'package %s\n' "$1" >"$dir/probe_m7_pkg.go"
@@ -546,12 +628,14 @@ block_m7_deps_rule_fires() {
 	m7_probe "$label" internal/oidctest/probe_m7_az.go github.com/Azure/azure-sdk-for-go/sdk/azidentity "deps_violation=$m/internal/oidctest imports github.com/Azure/azure-sdk-for-go/sdk/azidentity" azurekms-importers
 	m7_probe "$label" internal/oidctest/probe_m7_az.go github.com/Azure/azure-sdk-for-go/sdk/azcore/policy "deps_violation=$m/internal/oidctest imports github.com/Azure/azure-sdk-for-go/sdk/azcore" azurekms-importers
 	m7_probe "$label" internal/oidctest/probe_m7_az_tagged.go github.com/Azure/azure-sdk-for-go/sdk/azcore/cloud "deps_violation=$m/internal/oidctest imports github.com/Azure/azure-sdk-for-go/sdk/azcore" azurekms-importers "" azurekms
-	printf 'package notify\n\nimport _ "%s"\n' "$m/internal/no/such/package" >"$wt/internal/core/notify/probe_m7.go"
-	bash "$wt/scripts/m7-exit-checks.sh" --deps-only >"$log" 2>&1 || rc=$?
-	if [ "$rc" -ne 2 ]; then
-		problem "$label" "an unresolvable import: exit $rc, expected 2: $(tail -n 3 "$log" | tr '\n' ' ')"
+	if ! anchors_only; then
+		printf 'package notify\n\nimport _ "%s"\n' "$m/internal/no/such/package" >"$wt/internal/core/notify/probe_m7.go"
+		bash "$wt/scripts/m7-exit-checks.sh" --deps-only >"$log" 2>&1 || rc=$?
+		if [ "$rc" -ne 2 ]; then
+			problem "$label" "an unresolvable import: exit $rc, expected 2: $(tail -n 3 "$log" | tr '\n' ' ')"
+		fi
+		rm -f "$wt/internal/core/notify/probe_m7.go"
 	fi
-	rm -f "$wt/internal/core/notify/probe_m7.go"
 	# A wildcard pattern that matches no package (a typo) must not pass.
 	if mutate_file "$label" scripts/m7-exit-checks.sh "check_deps store-no-core './internal/store/...' internal/core" "check_deps store-no-core './internal/stor/...' internal/core"; then
 		rc=0
@@ -571,10 +655,12 @@ block_m7_deps_rule_fires() {
 	fi
 	revert
 	rc=0
-	if bash "$wt/scripts/m7-exit-checks.sh" --deps-only >"$log" 2>&1; then
-		grep -qF 'deps_ok=1' "$log" || problem "$label" "clean tree: exit 0 without deps_ok=1"
-	else
-		problem "$label" "clean tree: expected exit 0: $(tail -n 3 "$log" | tr '\n' ' ')"
+	if ! anchors_only; then
+		if bash "$wt/scripts/m7-exit-checks.sh" --deps-only >"$log" 2>&1; then
+			grep -qF 'deps_ok=1' "$log" || problem "$label" "clean tree: exit 0 without deps_ok=1"
+		else
+			problem "$label" "clean tree: expected exit 0: $(tail -n 3 "$log" | tr '\n' ' ')"
+		fi
 	fi
 	finish "$label"
 	revert
@@ -605,8 +691,10 @@ mutate_auth_block() {
 	local label="$1" file="$2" from="$3" to="$4" want="$5"
 	local log="$tmp/$label.log" f="$wt/$file" content
 	begin
-	if [ "$(grep -cF -- "$from" "$f")" -ne 1 ]; then
-		problem "$label" "anchor text not exactly once in $file: $from"
+	if ! anchor_once "$label" "$file" "$from"; then
+		: # the problem is recorded
+	elif anchors_only; then
+		: # the anchor is the whole check in this mode
 	else
 		content="$(cat "$f")"
 		printf '%s\n' "${content//"$from"/"$to"}" >"$tmp/x" && cp "$tmp/x" "$f"
@@ -650,8 +738,10 @@ mutate_replicas_block() {
 	local label="$1" file="$2" from="$3" to="$4" runre="$5" want="$6"
 	local log="$tmp/$label.log" f="$wt/$file" content
 	begin
-	if [ "$(grep -cF -- "$from" "$f")" -ne 1 ]; then
-		problem "$label" "anchor text not exactly once in $file: $from"
+	if ! anchor_once "$label" "$file" "$from"; then
+		: # the problem is recorded
+	elif anchors_only; then
+		: # the anchor is the whole check in this mode
 	else
 		content="$(cat "$f")"
 		printf '%s\n' "${content//"$from"/"$to"}" >"$tmp/x" && cp "$tmp/x" "$f"
@@ -834,10 +924,8 @@ block_m6_exit_script_fires() {
 # mutate_file LABEL FILE FROM TO: FROM must occur on exactly one line.
 mutate_file() {
 	local label="$1" file="$2" from="$3" to="$4" f="$wt/$2" content
-	if [ "$(grep -cF -- "$from" "$f")" -ne 1 ]; then
-		problem "$label" "anchor text not exactly once in $file: $from"
-		return 1
-	fi
+	anchor_once "$label" "$file" "$from" || return 1
+	if anchors_only; then return 1; fi # the caller's then-branch (the test) never runs
 	content="$(cat "$f")"
 	printf '%s\n' "${content//"$from"/"$to"}" >"$tmp/x" && cp "$tmp/x" "$f"
 	if ! grep -qF -- "$to" "$f"; then
@@ -850,15 +938,17 @@ block_replaced_exit_ignored() {
 	local label=replaced-exit-code-ignored log="$tmp/b24.log" f="$wt/internal/cli/exit.go" before after
 	begin
 	# 1. The replaced exit: `return 3` on the line after the errReplaced case becomes `return 0`.
-	before="$(grep -c 'return 0' "$f" || true)"
-	awk '{ if (prev ~ /case errors.Is\(err, errReplaced\)/ && $0 ~ /return 3/) { sub(/return 3/, "return 0") } print; prev = $0 }' "$f" >"$tmp/x" && cp "$tmp/x" "$f"
-	after="$(grep -c 'return 0' "$f" || true)"
-	if [ "$after" -ne $((before + 1)) ]; then
-		problem "$label" "exit.go mutation changed nothing (return 0 count $before -> $after)"
-	else
-		(cd "$wt" && go test -count=1 -v -run '^TestExitCodeTable$/(wait|watch)-3-replaced$' ./internal/e2e/ >"$log" 2>&1) || true
-		grep -qF -- '--- FAIL: TestExitCodeTable/wait-3-replaced' "$log" || problem "$label" "log lacks '--- FAIL: TestExitCodeTable/wait-3-replaced': $(tail -n 3 "$log" | tr '\n' ' ')"
-		grep -qF -- '--- FAIL: TestExitCodeTable/watch-3-replaced' "$log" || problem "$label" "log lacks '--- FAIL: TestExitCodeTable/watch-3-replaced'"
+	if ! anchors_only; then
+		before="$(grep -c 'return 0' "$f" || true)"
+		awk '{ if (prev ~ /case errors.Is\(err, errReplaced\)/ && $0 ~ /return 3/) { sub(/return 3/, "return 0") } print; prev = $0 }' "$f" >"$tmp/x" && cp "$tmp/x" "$f"
+		after="$(grep -c 'return 0' "$f" || true)"
+		if [ "$after" -ne $((before + 1)) ]; then
+			problem "$label" "exit.go mutation changed nothing (return 0 count $before -> $after)"
+		else
+			(cd "$wt" && go test -count=1 -v -run '^TestExitCodeTable$/(wait|watch)-3-replaced$' ./internal/e2e/ >"$log" 2>&1) || true
+			grep -qF -- '--- FAIL: TestExitCodeTable/wait-3-replaced' "$log" || problem "$label" "log lacks '--- FAIL: TestExitCodeTable/wait-3-replaced': $(tail -n 3 "$log" | tr '\n' ' ')"
+			grep -qF -- '--- FAIL: TestExitCodeTable/watch-3-replaced' "$log" || problem "$label" "log lacks '--- FAIL: TestExitCodeTable/watch-3-replaced'"
+		fi
 	fi
 	revert
 	# 2. A local Watch that cannot see another connection's send: the in-process
@@ -1035,11 +1125,14 @@ block_tui_hint_mutation() {
 # WANT in the gate's log.
 sites_probe() {
 	local label="$1" n="$2" file="$3" from="$4" to="$5" want="$6" log="$tmp/b29.log" f="$wt/$3" content
+	if anchors_only; then
+		if [ -n "$from" ]; then anchor_once "$label" "$file" "$from" || true; fi
+		return 0
+	fi
 	if [ -z "$from" ]; then
 		printf '\n%s\n' "$to" >>"$f"
-	elif [ "$(grep -cF -- "$from" "$f")" -ne 1 ]; then
-		problem "$label" "mutation $n: anchor text not exactly once in $file: $from"
-		return
+	elif ! anchor_once "$label" "$file" "$from"; then
+		return 0
 	else
 		content="$(cat "$f")"
 		printf '%s\n' "${content//"$from"/"$to"}" >"$tmp/x" && cp "$tmp/x" "$f"
@@ -1057,7 +1150,7 @@ sites_probe() {
 block_access_rule_sites_fires() {
 	local label=access-rule-sites-fires log="$tmp/b29z.log" c=internal/core/channels/channels.go
 	begin
-	if ! (cd "$wt" && go test -count=1 -run '^TestAccessRuleSites$' ./internal/core/access/ >"$log" 2>&1); then
+	if ! anchors_only && ! (cd "$wt" && go test -count=1 -run '^TestAccessRuleSites$' ./internal/core/access/ >"$log" 2>&1); then
 		problem "$label" "clean tree: expected PASS: $(tail -n 3 "$log" | tr '\n' ' ')"
 	fi
 	sites_probe "$label" 1 "$c" 'if err := protected(ch, "deleted"); err != nil {' \
@@ -1135,14 +1228,14 @@ block_eviction_message_floor_removed() {
 # text EXTRA) in its log.
 mutate_unit_block() {
 	local label="$1" file="$2" from="$3" to="$4" pkg="$5" run="$6" want="$7" extra="${8:-}"
-	local log="$tmp/$label.log" f="$wt/$file" content rest
+	local log="$tmp/$label.log" f="$wt/$file" content
 	begin
-	content="$(cat "$f")"
-	rest="${content//"$from"/}"
-	# occurrences of FROM as a whole string (grep -c counts lines, so a multi-line anchor would count wrong)
-	if [ "${#from}" -eq 0 ] || [ $(((${#content} - ${#rest}) / ${#from})) -ne 1 ]; then
-		problem "$label" "anchor text not exactly once in $file: $from"
+	if ! anchor_once "$label" "$file" "$from"; then
+		: # the problem is recorded
+	elif anchors_only; then
+		: # the anchor is the whole check in this mode
 	else
+		content="$(cat "$f")"
 		printf '%s\n' "${content//"$from"/"$to"}" >"$tmp/x" && cp "$tmp/x" "$f"
 		if ! grep -qF -- "$to" "$f"; then
 			problem "$label" "mutation changed nothing ($to absent from $file)"
@@ -1361,6 +1454,8 @@ mutate_spec_block() {
 	local label="$1" scope="$2" from="$3" to="$4" pkg="$5" run="$6" want="$7" extra="${8:-}"
 	local log="$tmp/$label.log" f="$wt/api/openapi.yaml" start end total span rest n
 	begin
+	anchor_count=$((anchor_count + 1))
+	file_present "$label" api/openapi.yaml || { finish "$label"; return 0; }
 	start="$(awk -v s="$scope" 'index($0, s) { print NR }' "$f")"
 	if [ -z "$start" ] || [ "$(printf '%s\n' "$start" | wc -l | tr -d ' ')" -ne 1 ]; then
 		problem "$label" "scope not exactly once in api/openapi.yaml: $scope"
@@ -1377,6 +1472,8 @@ mutate_spec_block() {
 	n=$(((${#span} - ${#rest}) / ${#from}))
 	if [ "$n" -ne 1 ]; then
 		problem "$label" "anchor occurs $n times (want 1) in the span of '$scope': $from"
+	elif anchors_only; then
+		: # the scope and the anchor are the whole check in this mode
 	else
 		{
 			sed -n "1,$((start - 1))p" "$f"
@@ -1538,15 +1635,15 @@ mutate_lint_block() {
 # mutate_lint_multi LABEL FILE FROM TO WANT: mutate_lint_block for a FROM of several lines (grep -c
 # counts a line per alternative, so the count is by length arithmetic, as in mutate_spec_block).
 mutate_lint_multi() {
-	local label="$1" file="$2" from="$3" to="$4" want="$5" log="$tmp/$1.log" f="$wt/$2" content rest n
+	local label="$1" file="$2" from="$3" to="$4" want="$5" log="$tmp/$1.log" f="$wt/$2" content
 	begin
-	content="$(cat "$f"; printf x)"
-	content="${content%x}"
-	rest="${content//"$from"/}"
-	n=$(((${#content} - ${#rest}) / ${#from}))
-	if [ "$n" -ne 1 ]; then
-		problem "$label" "anchor occurs $n times (want 1) in $file: $from"
+	if ! anchor_once "$label" "$file" "$from"; then
+		: # the problem is recorded
+	elif anchors_only; then
+		: # the anchor is the whole check in this mode
 	else
+		content="$(cat "$f"; printf x)"
+		content="${content%x}"
 		printf '%s' "${content/"$from"/"$to"}" >"$tmp/x" && cp "$tmp/x" "$f"
 		lint_run "$label" "$want" "$log"
 	fi
@@ -1567,8 +1664,10 @@ lint_run() {
 mutate_rm_block() {
 	local label="$1" file="$2" pkg="$3" run="$4" want="$5" extra="${6:-}" log="$tmp/$1.log"
 	begin
-	if [ ! -f "$wt/$file" ]; then
-		problem "$label" "file absent from the worktree: $file"
+	if ! anchor_file "$label" "$file"; then
+		: # the problem is recorded
+	elif anchors_only; then
+		: # the anchor is the file
 	else
 		rm -f "$wt/$file"
 		(cd "$wt" && go test -count=1 -p 1 -v -run "$run" "$pkg" >"$log" 2>&1) || true
@@ -1590,9 +1689,11 @@ block_spec_validation_fires() {
 		'openapi-tags-alphabetical: off' 'openapi-tags-alphabetical: info' \
 		openapi-tags-alphabetical
 	begin
-	make -C "$wt" spec-lint VACUUM=/nonexistent/vacuum >"$log" 2>&1 || rc=$?
-	[ "$rc" -ne 0 ] || problem spec-lint-hint "spec-lint exited 0 with no vacuum"
-	grep -qF -- 'vacuum is not installed; run: go install github.com/daveshanley/vacuum@v' "$log" || problem spec-lint-hint "log lacks the install hint: $(tail -n 3 "$log" | tr '\n' ' ')"
+	if ! anchors_only; then
+		make -C "$wt" spec-lint VACUUM=/nonexistent/vacuum >"$log" 2>&1 || rc=$?
+		[ "$rc" -ne 0 ] || problem spec-lint-hint "spec-lint exited 0 with no vacuum"
+		grep -qF -- 'vacuum is not installed; run: go install github.com/daveshanley/vacuum@v' "$log" || problem spec-lint-hint "log lacks the install hint: $(tail -n 3 "$log" | tr '\n' ' ')"
+	fi
 	finish spec-lint-hint
 	mutate_spec_block summary-missing 'operationId: listChannels' \
 		'      summary: "List the channels the caller may see"' '' \
@@ -1724,8 +1825,10 @@ cats_selftest_run() {
 }
 
 block_cats_gates_fire() {
-	cats_selftest_run cats-harness-selftest-baseline cats-harness-selftest.sh
-	cats_selftest_run cats-precommit-selftest-baseline cats-precommit-selftest.sh
+	if ! anchors_only; then
+		cats_selftest_run cats-harness-selftest-baseline cats-harness-selftest.sh
+		cats_selftest_run cats-precommit-selftest-baseline cats-precommit-selftest.sh
+	fi
 	revert
 	# 1. summary is no longer stripped: a documentation-only edit reads as a change
 	mutate_unit_block catscheck-summary-not-stripped tools/catscheck/normalize.go \
@@ -1786,8 +1889,10 @@ mutate_pen() {
 	local label="$1" n="$2" f="$wt/internal/pki/eku.go" from='const PrivateEnterpriseNumber = 67669' content code=0
 	local glog="$tmp/$label.gate.log" tlog="$tmp/$label.test.log"
 	begin
-	if [ "$(grep -cxF -- "$from" "$f")" -ne 1 ]; then
-		problem "$label" "anchor line not exactly once in internal/pki/eku.go: $from"
+	if ! anchor_once "$label" internal/pki/eku.go "$from"; then
+		: # the problem is recorded
+	elif anchors_only; then
+		: # the anchor is the whole check in this mode
 	else
 		content="$(cat "$f")"
 		printf '%s\n' "${content//"$from"/"const PrivateEnterpriseNumber = $n"}" >"$tmp/x" && cp "$tmp/x" "$f"
@@ -1834,7 +1939,9 @@ block_trust_gates_fire() {
 	revert
 	# the pen gate's selftest, unmutated: six cases, six passed
 	begin
-	if bash "$wt/scripts/pen-gate-selftest.sh" >"$log" 2>&1; then
+	if anchors_only; then
+		: # runs the pen gate's selftest: not in this mode
+	elif bash "$wt/scripts/pen-gate-selftest.sh" >"$log" 2>&1; then
 		grep -qF '6 run, 6 passed' "$log" || problem pen-selftest "log lacks '6 run, 6 passed': $(tail -n 3 "$log" | tr '\n' ' ')"
 	else
 		problem pen-selftest "exit nonzero: $(tail -n 3 "$log" | tr '\n' ' ')"
@@ -1973,39 +2080,44 @@ block_m11_deps_rule_fires() {
 	revert
 }
 
-block_skip_in_wiring
-block_unit_leak
-block_gen_edited
-block_gen_stray
-block_gen_spec_edited
-block_ci_gate_negative
-block_ci_sim
-block_search_postgres_phrase
-block_search_sqlite_prefix
+# uncovered BLOCK: a block with no anchor text that must be unique (see the header); the anchor-only mode skips it.
+uncovered() {
+	if ! anchors_only; then "$@"; fi
+}
+
+uncovered block_skip_in_wiring
+uncovered block_unit_leak
+uncovered block_gen_edited
+uncovered block_gen_stray
+uncovered block_gen_spec_edited
+uncovered block_ci_gate_negative
+uncovered block_ci_sim
+uncovered block_search_postgres_phrase
+uncovered block_search_sqlite_prefix
 block_acl_check_removed
 block_pending_batch_wakes
-block_inproc_crosses_the_wire
-block_deps_rule_fires
-block_transport_check_fires
+uncovered block_inproc_crosses_the_wire
+uncovered block_deps_rule_fires
+uncovered block_transport_check_fires
 block_bearer_signature_ignored
 block_admin_flag_ignored
-block_m5_deps_rule_fires
+uncovered block_m5_deps_rule_fires
 block_m7_deps_rule_fires
 block_notify_append_removed
 block_advisory_lock_ignored
 block_sqlite_lease_ignored
 block_assertion_replay_ignored
-block_m6_exit_script_fires
+uncovered block_m6_exit_script_fires
 block_replaced_exit_ignored
-block_m8_exit_script_fires
-block_tui_hint_mutation
+uncovered block_m8_exit_script_fires
+uncovered block_tui_hint_mutation
 block_slackbridge_overlap_row
-block_slackbridge_catchup_before_drain
+uncovered block_slackbridge_catchup_before_drain
 block_access_rule_sites_fires
 block_postgres_budget_physical_measure
 block_eviction_message_floor_removed
 block_agent_status_rules_fire
-block_m10_deps_rule_fires
+uncovered block_m10_deps_rule_fires
 block_wire_roundtrip_fires
 block_tool_coverage_fires
 block_error_responses_fire
@@ -2015,8 +2127,16 @@ block_spec_examples_fire
 block_cats_gates_fire
 block_trust_gates_fire
 block_provenance_gates_fire
-block_m11_deps_rule_fires
+uncovered block_m11_deps_rule_fires
 
+if anchors_only; then
+	if [ "$bad" -ne 0 ] || [ "$anchor_count" -eq 0 ]; then
+		echo "check-gates-selftest: anchors FAILED ($anchor_count checked)"
+		exit 1
+	fi
+	echo "check-gates-selftest: anchors OK ($anchor_count checked)"
+	exit 0
+fi
 if [ "$bad" -ne 0 ]; then
 	echo "check-gates-selftest: FAILED"
 	exit 1
