@@ -31,7 +31,7 @@ const (
 	imageRepo      = "ghcr.io/ericfitz/agentmesh-server"
 )
 
-// usageError is a refused input; Main prints it and exits 2.
+// usageError is a refused input; exitCode (main.go) prints it and exits 2.
 type usageError struct{ msg string }
 
 func (e *usageError) Error() string { return e.msg }

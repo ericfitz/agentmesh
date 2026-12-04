@@ -204,7 +204,7 @@ func TestUpSecondRunChangesNothing(t *testing.T) {
 	mustUp(t, f, port)
 	before := snapshot(t, stateDirOf(f, "default"))
 	n := len(f.calls())
-	for i, args := range [][]string{{"-image", "test:1", "-port", fmt.Sprint(port)}, {}} {
+	for i, args := range [][]string{{"-image", "test:1", "-port", fmt.Sprint(port)}, {}, {"-name", "default"}} {
 		code, out, errs := upPlain(f, args...)
 		if code != 0 || !strings.Contains(out, "is already running") || !strings.Contains(out, "nothing changed") {
 			t.Fatalf("run %d: %d %q %q", i, code, out, errs)
@@ -376,6 +376,10 @@ func TestUpDeploysRebuiltImage(t *testing.T) {
 	if !strings.Contains(ids(f.calls()[n:]), "D11") {
 		t.Fatalf("calls: %s", ids(f.calls()[n:]))
 	}
+	code, out, errs := upPlain(f)
+	if code != 0 || !strings.Contains(out, "nothing changed") {
+		t.Fatalf("third up: %d %q %q", code, out, errs)
+	}
 }
 
 func TestUpLostTrustVolume(t *testing.T) {
@@ -532,5 +536,133 @@ func TestUpUsage(t *testing.T) {
 		if n := len(f.calls()); n != 0 {
 			t.Errorf("%v: %d docker calls", args, n)
 		}
+	}
+}
+
+func TestUpRefusesMissingRoot(t *testing.T) {
+	f := newFake(t)
+	port := answering(t)
+	mustUp(t, f, port)
+	dir := stateDirOf(f, "default")
+	if err := os.RemoveAll(filepath.Join(dir, "root")); err != nil {
+		t.Fatal(err)
+	}
+	n := len(f.calls())
+	code, _, errs := upRun(f, port)
+	want := "recorded in " + dir + " but its root CA (" + filepath.Join(dir, "root") + ") is missing"
+	if code != 1 || !strings.Contains(errs, want) || !strings.Contains(errs, "agentmesh-deploy down -purge -name default") {
+		t.Fatalf("%d %q", code, errs)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "root")); err == nil {
+		t.Fatal("a new root was created")
+	}
+	if got := ids(f.calls()[n:]); got != "D1 D2" {
+		t.Fatalf("calls: %s", got)
+	}
+}
+
+func TestUpReplacedRootGetsNewIntermediate(t *testing.T) {
+	f := newFake(t)
+	port := answering(t)
+	mustUp(t, f, port)
+	dir := stateDirOf(f, "default")
+	if err := os.RemoveAll(filepath.Join(dir, "root")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rootca.Init(filepath.Join(dir, "root"), "other root", 0, time.Now(), caRestrict); err != nil {
+		t.Fatal(err)
+	}
+	out := mustUp(t, f, port)
+	if strings.Contains(out, "nothing changed") {
+		t.Fatalf("stdout: %s", out)
+	}
+	root, err := rootca.Root(filepath.Join(dir, "root"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	last := -1
+	for i, c := range f.calls() {
+		if callID(c) == "D10" {
+			last = i
+		}
+	}
+	cert, err := pki.ParseCertificatePEM(f.stdin(last))
+	if err != nil || cert.CheckSignatureFrom(root) != nil {
+		t.Fatalf("the installed intermediate does not chain to the new root: %v", err)
+	}
+}
+
+func TestWaitForServer(t *testing.T) {
+	// Times out within the window.
+	url := fmt.Sprintf("http://127.0.0.1:%d/v1/discover", freePort(t))
+	start := time.Now()
+	if err := waitForServer(context.Background(), url, time.Second); err == nil || time.Since(start) > 5*time.Second {
+		t.Fatalf("timeout: %v after %v", err, time.Since(start))
+	}
+	// Returns on cancel.
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() { time.Sleep(300 * time.Millisecond); cancel() }()
+	start = time.Now()
+	if err := waitForServer(ctx, url, time.Minute); err != context.Canceled || time.Since(start) > 10*time.Second {
+		t.Fatalf("cancel: %v after %v", err, time.Since(start))
+	}
+	// Succeeds when a listener comes up late.
+	port := freePort(t)
+	late := fmt.Sprintf("http://127.0.0.1:%d/v1/discover", port)
+	go func() {
+		time.Sleep(1200 * time.Millisecond)
+		ln, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", port))
+		if err != nil {
+			return
+		}
+		srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(200) })}
+		t.Cleanup(func() { _ = srv.Close() })
+		_ = srv.Serve(ln)
+	}()
+	if err := waitForServer(context.Background(), late, 30*time.Second); err != nil {
+		t.Fatalf("late listener: %v", err)
+	}
+}
+
+func TestProbeIgnoresRedirects(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/discover" {
+			http.Redirect(w, r, "/elsewhere", http.StatusFound)
+			return
+		}
+		w.WriteHeader(200)
+	})}
+	go func() { _ = srv.Serve(ln) }()
+	defer func() { _ = srv.Close() }()
+	if probe(context.Background(), "http://"+ln.Addr().String()+"/v1/discover", 2*time.Second) {
+		t.Fatal("a redirect to a 200 counted as an answer")
+	}
+}
+
+func TestUpInterruptedDuringWait(t *testing.T) {
+	f := newFake(t)
+	port := freePort(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	var o, e bytes.Buffer
+	done := make(chan int, 1)
+	go func() {
+		done <- Main(ctx, []string{"up", "-image", "test:1", "-port", fmt.Sprint(port), "-wait", "5m"}, f.environ(), strings.NewReader(""), &o, &e)
+	}()
+	for deadline := time.Now().Add(60 * time.Second); f.callIndex("D11") < 0 && time.Now().Before(deadline); {
+		time.Sleep(50 * time.Millisecond)
+	}
+	time.Sleep(300 * time.Millisecond)
+	cancel()
+	select {
+	case code := <-done:
+		if code != 1 || strings.Contains(e.String(), "did not answer") || f.callIndex("D15") >= 0 {
+			t.Fatalf("%d %q", code, e.String())
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatal("up did not return after cancel")
 	}
 }

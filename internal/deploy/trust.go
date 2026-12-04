@@ -81,11 +81,15 @@ func (s state) storedIntermediate() (cert *x509.Certificate, ok bool, err error)
 	return c, true, nil
 }
 
-// intermediateFresh is whether intermediate.pem exists with more than 30 days
-// left.
+// intermediateFresh is whether intermediate.pem exists, chains to the root and
+// has more than 30 days left.
 func (s state) intermediateFresh(now time.Time) bool {
 	c, ok, err := s.storedIntermediate()
-	return err == nil && ok && c.NotAfter.After(now.Add(renewBefore))
+	if err != nil || !ok || !c.NotAfter.After(now.Add(renewBefore)) {
+		return false
+	}
+	root, err := rootca.Root(s.rootDir())
+	return err == nil && c.CheckSignatureFrom(root) == nil
 }
 
 // intermediate returns the certificate to install for the request csrPEM: the
@@ -101,7 +105,11 @@ func intermediate(s state, csrPEM []byte, now time.Time) (certPEM []byte, signed
 	if err != nil {
 		return nil, false, err
 	}
-	if ok && stored.NotAfter.After(now.Add(renewBefore)) {
+	root, err := rootca.Root(s.rootDir())
+	if err != nil {
+		return nil, false, err
+	}
+	if ok && stored.NotAfter.After(now.Add(renewBefore)) && stored.CheckSignatureFrom(root) == nil {
 		if pub, isKey := stored.PublicKey.(interface{ Equal(crypto.PublicKey) bool }); isKey && pub.Equal(csr.PublicKey) {
 			return pki.EncodePEM("CERTIFICATE", stored.Raw), false, nil
 		}

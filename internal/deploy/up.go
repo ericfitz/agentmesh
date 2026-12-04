@@ -8,12 +8,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
 	"reflect"
 	"strings"
 	"time"
 
 	"github.com/ericfitz/agentmesh/internal/atomicfile"
+	"github.com/ericfitz/agentmesh/internal/pki/rootca"
 	"github.com/ericfitz/agentmesh/internal/profile"
 	"github.com/ericfitz/agentmesh/internal/version"
 )
@@ -68,15 +70,7 @@ func runUp(ctx context.Context, args, environ []string, _ io.Reader, stdout, std
 	if err == nil {
 		return 0
 	}
-	var u *usageError
-	isUsage := errors.As(err, &u)
-	if !errors.Is(err, errSilent) {
-		_, _ = fmt.Fprintf(stderr, "%s: %v\n", Program, err)
-	}
-	if isUsage {
-		return 2
-	}
-	return 1
+	return exitCode(stderr, err)
 }
 
 func up(ctx context.Context, args, environ []string, stdout, stderr io.Writer) error {
@@ -102,6 +96,12 @@ func up(ctx context.Context, args, environ []string, stdout, stderr io.Writer) e
 	recorded, found, err := s.loadOptions()
 	if err != nil {
 		return err
+	}
+	if found {
+		if _, err := rootca.Root(s.rootDir()); errors.Is(err, fs.ErrNotExist) {
+			return failf("deployment %q is recorded in %s but its root CA (%s) is missing; restore it from a backup, or start over with: %s down -purge -name %s, then up",
+				s.Name, s.Dir, s.rootDir(), Program, s.Name)
+		}
 	}
 	if !found {
 		if err := refuseForeign(ctx, d, s, environ); err != nil {
@@ -249,7 +249,10 @@ func probe(ctx context.Context, url string, timeout time.Duration) bool {
 	if err != nil {
 		return false
 	}
-	client := &http.Client{Transport: &http.Transport{Proxy: nil, DisableKeepAlives: true}}
+	client := &http.Client{
+		Transport:     &http.Transport{Proxy: nil, DisableKeepAlives: true},
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
 	resp, err := client.Do(req)
 	if err != nil {
 		return false
@@ -291,6 +294,9 @@ func (s state) start(ctx context.Context, d docker, o options, wait time.Duratio
 		return err
 	}
 	if err := waitForServer(ctx, o.probeURL(), wait); err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		_, _ = fmt.Fprintf(stderr, "%s: the server did not answer at %s within %s; its last log lines:\n", Program, o.probeURL(), wait)
 		_ = composeRun(ctx, d, s, nil, stderr, stderr, "logs", "--tail", "20", "server")
 		return errSilent
@@ -310,6 +316,9 @@ func (s state) start(ctx context.Context, d docker, o options, wait time.Duratio
 func waitForServer(ctx context.Context, url string, wait time.Duration) error {
 	deadline := time.Now().Add(wait)
 	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		left := time.Until(deadline)
 		if left <= 0 {
 			return errors.New("timeout")

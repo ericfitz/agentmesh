@@ -2,6 +2,7 @@ package deploy
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"sort"
@@ -78,4 +79,20 @@ func emit(stdout, stderr io.Writer, s string) int {
 		return 1
 	}
 	return 0
+}
+
+// exitCode prints err as "agentmesh-deploy: <err>" (unless it is errSilent) and
+// returns its exit code: 2 for a usageError (a refused input), else 1.
+func exitCode(stderr io.Writer, err error) int {
+	if err == nil {
+		return 0
+	}
+	if !errors.Is(err, errSilent) {
+		_, _ = fmt.Fprintf(stderr, "%s: %v\n", Program, err)
+	}
+	var u *usageError
+	if errors.As(err, &u) {
+		return 2
+	}
+	return 1
 }
