@@ -61,8 +61,8 @@ func TestRunRejectsUnknownAndEmpty(t *testing.T) {
 }
 
 // TestSignalContextHelper is the child process of TestSecondSignalExits, not a
-// test of its own: it stands in for `agentmesh server` draining after the
-// first signal.
+// test of its own: it stands in for a client command that is still running after
+// the first signal.
 func TestSignalContextHelper(t *testing.T) {
 	if os.Getenv("AGENTMESH_TEST_SIGNAL_HELPER") != "1" {
 		t.Skip("child process of TestSecondSignalExits")

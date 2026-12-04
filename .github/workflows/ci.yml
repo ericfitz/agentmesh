@@ -81,6 +81,7 @@ jobs:
       - run: bash scripts/m7-exit-checks.sh --deps-only
       - run: bash scripts/m8-exit-checks.sh --deps-only
       - run: bash scripts/m10-exit-checks.sh --deps-only
+      - run: bash scripts/m11-exit-checks.sh --deps-only
       - run: make check-gates-selftest
   m9-exit-selftest: # the release tooling's self-test: real-repo invariants plus six mutations in a throwaway worktree (minutes; builds Go; not part of verify)
     runs-on: ubuntu-latest
