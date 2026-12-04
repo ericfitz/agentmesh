@@ -50,7 +50,7 @@ test-conformance:  ## Store and Bus conformance suites on SQLite and Postgres; -
 	@# the bus suite runs through local.New and through the generated client over the in-process transport (spec 10, Milestone 4 exit)
 	AGENTMESH_BUS_TRANSPORT=inproc go test -count=1 -p 1 -timeout 30m ./internal/conformance/bus/
 check-gates:  ## Prove the negative halves: an unreachable Postgres fails the suites, unit tests exclude the suites, nothing skips, the generator reacts to the schema, the suites fail with no Docker and no variable (needs Docker for the busybox run). On a host that is not Linux the three steps that run server tests run in the Linux container
-	@if [ "$$(go env GOHOSTOS)" = linux ]; then bash scripts/check-gates.sh; else bash scripts/verify-linux.sh --tree -- bash scripts/check-gates.sh --server && bash scripts/check-gates.sh --host; fi
+	@if [ "$$(go env GOHOSTOS)" = linux ]; then bash scripts/check-gates.sh; else rc=0; bash scripts/verify-linux.sh --tree -- bash scripts/check-gates.sh --server || rc=1; bash scripts/check-gates.sh --host || rc=1; exit $$rc; fi
 check-gates-selftest:  ## Prove the gate scripts fire: one mutation per check in a throwaway worktree of COMMIT (default HEAD; minutes; a dispatch-only ci.yml job, not part of verify)
 	bash scripts/check-gates-selftest.sh $(COMMIT)
 docker-image: ## Build the agentmesh-server:local Docker image (not part of verify)
