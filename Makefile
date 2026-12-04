@@ -1,21 +1,31 @@
-.PHONY: build build-mcponly build-server build-all vet fmt-check lint test test-conformance test-race tidy-check generate generate-check check-gates check-gates-selftest verify docker-image docker-smoke vet-cross release-check release-lint release-install-check vet-tags spec-lint cats-run cats-selftest pen-check pen-selftest windows-test windows-test-selftest verify-linux verify-linux-selftest hooks-check pre-push-selftest check-gates-signal-selftest pre-push-checks anchors-check check-gates-anchors-selftest
+.PHONY: build build-mcponly build-server build-all vet fmt-check lint test test-linux test-server test-conformance test-race tidy-check generate generate-check check-gates check-gates-selftest verify docker-image docker-smoke vet-cross release-check release-lint release-install-check vet-tags spec-lint cats-run cats-selftest pen-check pen-selftest windows-test windows-test-selftest verify-linux verify-linux-selftest hooks-check pre-push-selftest check-gates-signal-selftest pre-push-checks anchors-check check-gates-anchors-selftest
 export CGO_ENABLED=0
-PKGS_UNIT = $$(go list ./... | grep -v '^github.com/ericfitz/agentmesh/internal/conformance')
+
+# The packages that build and test on this host (every package on Linux; elsewhere those whose tests link no
+# server-only code: ADR 0030 addendum of 2026-12-04). A failed or empty selection fails the target.
+define NATIVE
+pk="$$(go run ./tools/pkgsets native $(1))" && [ -n "$$pk" ] || { echo "$@: the package selection failed (go run ./tools/pkgsets native)"; exit 1; }
+endef
 
 build:       ## Build the agentmesh binary (no cgo), as the release build will
 	go build -trimpath -o agentmesh .
 build-mcponly: ## Build the agentmesh-mcponly binary (no cgo; the MCP-only client)
 	go build -trimpath -o agentmesh-mcponly ./cmd/agentmesh-mcponly
-build-all:   ## Compile every package
-	go build ./...
-vet:
-	go vet ./...
+build-all:   ## Compile the native packages, and every package for Linux
+	@$(call NATIVE); go build $$pk
+	GOOS=linux go build ./...
+vet:         ## go vet over the native packages (vet-cross vets every package for Linux)
+	@$(call NATIVE); go vet $$pk
 fmt-check:   ## gofmt over this module's Go files (files, never directories: gofmt recurses into a directory argument)
 	@out=$$(gofmt -l $$(go list -f '{{range .GoFiles}}{{$$.Dir}}/{{.}} {{end}}{{range .TestGoFiles}}{{$$.Dir}}/{{.}} {{end}}{{range .XTestGoFiles}}{{$$.Dir}}/{{.}} {{end}}' ./...)); if [ -n "$$out" ]; then echo "gofmt needed:"; echo "$$out"; exit 1; fi
-lint:        ## golangci-lint v2 default linters (no .golangci.yml)
-	golangci-lint run ./...
-test:        ## Unit tests: every package except internal/conformance (no Docker needed)
-	go test $(PKGS_UNIT)
+lint:        ## golangci-lint v2 default linters over the native packages (vet-cross lints every package for Linux)
+	@$(call NATIVE,-dirs); golangci-lint run $$pk
+test:        ## Unit tests of the native packages, without internal/conformance (no Docker needed)
+	@$(call NATIVE); go test $$(printf '%s\n' $$pk | grep -v '^github.com/ericfitz/agentmesh/internal/conformance')
+test-linux:  ## CMD (default: make test test-conformance) on the working tree in a Linux container with a sibling Postgres (needs Docker)
+	bash scripts/verify-linux.sh --tree $(if $(CMD),-- $(CMD))
+test-server: ## Every test that runs on Linux only. On Linux: the conformance suites here (make test ran the rest). Elsewhere: make test-linux
+	@if [ "$$(go env GOHOSTOS)" = linux ]; then $(MAKE) test-conformance; else $(MAKE) test-linux; fi
 test-race:   ## Every package under the race detector, suites included (needs Postgres like verify)
 	go test -race -count=1 ./...
 tidy-check:  ## go.mod and go.sum are tidy (part of verify; also a step of the dispatch-only ci.yml)
@@ -28,8 +38,8 @@ generate-check: generate  ## Fail when internal/gen is not exactly what api/ gen
 VACUUM_MIN_VERSION := 0.36.2
 VACUUM ?= vacuum
 
-build-server: ## Build the agentmesh-server binary (no cgo; the API server, shipped only in the container image)
-	go build -trimpath -o agentmesh-server ./cmd/agentmesh-server
+build-server: ## Build the agentmesh-server binary for Linux (no cgo; it runs on Linux only and ships only in the container image)
+	GOOS=linux go build -trimpath -o agentmesh-server ./cmd/agentmesh-server
 
 spec-lint:   ## vacuum lint of api/openapi.yaml with api/vacuum-ruleset.yaml at fail-severity info (part of verify; needs vacuum $(VACUUM_MIN_VERSION) or newer)
 	@command -v $(VACUUM) >/dev/null 2>&1 || { echo "spec-lint: vacuum is not installed; run: go install github.com/daveshanley/vacuum@v$(VACUUM_MIN_VERSION) (or brew install vacuum; $(VACUUM_MIN_VERSION) or newer)"; exit 1; }
@@ -39,8 +49,8 @@ test-conformance:  ## Store and Bus conformance suites on SQLite and Postgres; -
 	go test -count=1 -p 1 -timeout 30m ./internal/conformance/...
 	@# the bus suite runs through local.New and through the generated client over the in-process transport (spec 10, Milestone 4 exit)
 	AGENTMESH_BUS_TRANSPORT=inproc go test -count=1 -p 1 -timeout 30m ./internal/conformance/bus/
-check-gates:  ## Prove the negative halves: an unreachable Postgres fails the suites, unit tests exclude the suites, nothing skips, the generator reacts to the schema, the suites fail with no Docker and no variable (needs Docker for the busybox run)
-	bash scripts/check-gates.sh
+check-gates:  ## Prove the negative halves: an unreachable Postgres fails the suites, unit tests exclude the suites, nothing skips, the generator reacts to the schema, the suites fail with no Docker and no variable (needs Docker for the busybox run). On a host that is not Linux the three steps that run server tests run in the Linux container
+	@if [ "$$(go env GOHOSTOS)" = linux ]; then bash scripts/check-gates.sh; else bash scripts/verify-linux.sh --tree -- bash scripts/check-gates.sh --server && bash scripts/check-gates.sh --host; fi
 check-gates-selftest:  ## Prove the gate scripts fire: one mutation per check in a throwaway worktree of COMMIT (default HEAD; minutes; a dispatch-only ci.yml job, not part of verify)
 	bash scripts/check-gates-selftest.sh $(COMMIT)
 docker-image: ## Build the agentmesh-server:local Docker image (not part of verify)
@@ -50,6 +60,7 @@ docker-smoke: ## Build the image and smoke-test it with Docker (not part of veri
 vet-cross:   ## go vet for linux and windows on amd64 and arm64, and golangci-lint for windows (ported from v1; part of verify)
 	GOOS=linux GOARCH=amd64 go vet ./...
 	GOOS=linux GOARCH=arm64 go vet ./...
+	GOOS=linux golangci-lint run ./...
 	GOOS=windows GOARCH=amd64 go vet ./...
 	GOOS=windows GOARCH=arm64 go vet ./...
 	GOOS=windows golangci-lint run ./...
@@ -70,7 +81,7 @@ release-lint: ## actionlint over the workflows and shellcheck over release/, scr
 	shellcheck -s sh install.sh
 release-install-check: ## The installer matrix in Docker (RELEASE_INSTALL_ARGS=--quick for one image; not part of verify; a dispatch-only ci.yml job)
 	bash release/test-install.sh $(RELEASE_INSTALL_ARGS)
-verify:      ## Done gate (CLAUDE.md): the hooks path, build (the client, the MCP-only client and the server), the m4, m5, m6, m7, m8 and m10 dependency rules, the m11 client import rule, vet, gofmt, lint, spec lint, tidy go.mod, generated-code freshness, the mutation anchors, unit tests, conformance suites on both engines, gate checks, the enterprise number, cross-platform vet (vet-cross), the five harness selftests (pre-push, gates signal, gates anchors, verify-linux, windows-test)
+verify:      ## Done gate (CLAUDE.md): the hooks path, build (the client, the MCP-only client and the server), the m4, m5, m6, m7, m8 and m10 dependency rules, the m11 client import rule, vet, gofmt, lint, spec lint, tidy go.mod, generated-code freshness, the mutation anchors, unit tests, conformance suites on both engines (on a host that is not Linux, the Linux-only tests run in a container: test-server), gate checks, the enterprise number, cross-platform vet (vet-cross), the five harness selftests (pre-push, gates signal, gates anchors, verify-linux, windows-test)
 	$(MAKE) hooks-check
 	$(MAKE) build
 	$(MAKE) build-all
@@ -91,7 +102,7 @@ verify:      ## Done gate (CLAUDE.md): the hooks path, build (the client, the MC
 	$(MAKE) generate-check
 	$(MAKE) anchors-check
 	$(MAKE) test
-	$(MAKE) test-conformance
+	$(MAKE) test-server
 	$(MAKE) check-gates
 	$(MAKE) pen-check
 	$(MAKE) vet-cross

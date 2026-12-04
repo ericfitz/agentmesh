@@ -6,6 +6,10 @@
 #   VL_TEST_SLEEP=N    the test container sleeps N seconds first
 #   VL_TEST_RC=N       exit status of the test container (default 0)
 #   VL_TEST_LOG=TEXT   what the test container prints (default: ok)
+#   For the test container's `run` call it also records, for the selftest's tree cases: the directory mounted at /src
+#   (its file list in $VL_CALLS.files, a copy in $VL_CALLS.src) and the value of AGENTMESH_TEST_POSTGRES_DSN it was
+#   started with (-e NAME=VALUE: the value; -e NAME: the fake's own environment) in $VL_CALLS.dsn.
+#   VL_NO_SNAPSHOT=1   skip those two records (concurrent fakes would write the same files)
 #   VL_TEST_IGNORE_TERM=1  the test container ignores TERM (records its pid in $VL_CALLS.pid) and sleeps VL_TEST_SLEEP
 set -euo pipefail
 printf '%s\n' "$*" >>"${VL_CALLS:?}"
@@ -17,6 +21,25 @@ case "${1:-}" in
     case " $* " in
       *" -d "*) echo fakecontainerid ;;
       *)
+        prev="" srcdir=""
+        for a in "$@"; do
+          case "$prev" in
+            -v) case "$a" in *:/src:ro) srcdir=${a%:/src:ro} ;; esac ;;
+            -e)
+              case "$a" in
+                AGENTMESH_TEST_POSTGRES_DSN=*) printf '%s\n' "${a#*=}" >"$VL_CALLS.dsn" ;;
+                AGENTMESH_TEST_POSTGRES_DSN) printf '%s\n' "${AGENTMESH_TEST_POSTGRES_DSN-}" >"$VL_CALLS.dsn" ;;
+              esac
+              ;;
+          esac
+          prev=$a
+        done
+        if [ -n "$srcdir" ] && [ -d "$srcdir" ] && [ "${VL_NO_SNAPSHOT:-0}" != 1 ]; then
+          (cd "$srcdir" && find . -type f | sort) >"$VL_CALLS.files"
+          rm -rf "$VL_CALLS.src"
+          mkdir -p "$VL_CALLS.src"
+          cp -R "$srcdir/." "$VL_CALLS.src/"
+        fi
         if [ "${VL_TEST_IGNORE_TERM:-0}" = 1 ]; then
           echo "$$" >"$VL_CALLS.pid"
           # shellcheck disable=SC2016  # perl code, not shell

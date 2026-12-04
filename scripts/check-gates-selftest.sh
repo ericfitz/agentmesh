@@ -22,7 +22,7 @@
 # mutate_lint_multi, mutate_pen, sites_probe, mutate_rm_block (the anchor is the file) and
 # mutate_spec_block (the scope line, then the text in its span: one anchor). Not covered, and marked
 # `uncovered` in the block list at the end (they mutate with sed or awk directly, or only add probe
-# files, so they have no anchor text that must be unique): block_skip_in_wiring, block_unit_leak,
+# files, so they have no anchor text that must be unique): block_skip_in_wiring,
 # block_gen_edited, block_gen_stray, block_gen_spec_edited, block_ci_gate_negative, block_ci_sim,
 # block_search_postgres_phrase and block_search_sqlite_prefix (the sed mutations of
 # search_mutation_block), block_inproc_crosses_the_wire, block_deps_rule_fires,
@@ -225,17 +225,20 @@ block_skip_in_wiring() {
 }
 
 # --- 2. unit-set-leaks-conformance -----------------------------------------------
-# GNU make exports command-line variable overrides through MAKEFLAGS, so the
-# inner `make test` run by check-gates.sh inherits PKGS_UNIT=./...
+# The `test` recipe of the Makefile filters internal/conformance out of the package selection; with
+# the filter gone `make test` runs the suites against check 2's unreachable DSN. (On a host that is
+# not Linux check 2 runs in the Linux container, on the worktree's snapshot.)
 block_unit_leak() {
 	local label=unit-set-leaks-conformance log="$tmp/b2.log"
 	begin
-	run_gates "$log" 'PKGS_UNIT=./...'
-	expect_checks "$label" "$log" unit-tests-exclude-conformance
-	# The gate line carries the failing test's own message (the line after its
-	# "--- FAIL"), not only the test's name: here the unreachable text.
-	grep -q '^FAIL unit-tests-exclude-conformance: .*is unreachable' "$log" ||
-		problem "$label" "the gate line lacks the failing test's message: $(grep '^FAIL unit-tests-exclude-conformance' "$log" | head -n 1 | cut -c 1-400)"
+	if mutate_file "$label" Makefile " | grep -v '^github.com/ericfitz/agentmesh/internal/conformance')" ")"; then
+		run_gates "$log"
+		expect_checks "$label" "$log" unit-tests-exclude-conformance
+		# The gate line carries the failing test's own message (the line after its
+		# "--- FAIL"), not only the test's name: here the unreachable text.
+		grep -q '^FAIL unit-tests-exclude-conformance: .*is unreachable' "$log" ||
+			problem "$label" "the gate line lacks the failing test's message: $(grep '^FAIL unit-tests-exclude-conformance' "$log" | head -n 1 | cut -c 1-400)"
+	fi
 	finish "$label"
 	revert
 }
@@ -2085,13 +2088,63 @@ block_m11_deps_rule_fires() {
 	revert
 }
 
+# --- 44. platform-selection-fires ----------------------------------------------------
+# ADR 0030 addendum of 2026-12-04, plan 2 Task 3. Docker-free. Three mutations and one probe: the
+# package selection of `make test` fails closed (tools/pkgsets native exits 1: the target fails
+# naming the selection), a check_* function that is in no group of scripts/check-gates.sh exits 2,
+# the tree mode of scripts/verify-linux.sh reports a failed container as a pass (its selftest
+# fails naming tree-fail), and, unmutated, the two groups are disjoint and together are the full list.
+block_platform_selection_fires() {
+	local label=platform-selection-fires log="$tmp/b44z.log" rc
+	begin
+	if mutate_file "$label" tools/pkgsets/main.go \
+		'		p, err := native(ls, g)' \
+		$'		if g != "" {\n\t\t\treturn 1\n\t\t}\n\t\tp, err := native(ls, g)'; then
+		rc=0
+		make -C "$wt" test >"$log" 2>&1 || rc=$?
+		[ "$rc" -ne 0 ] || problem "$label" "make test exited 0 although pkgsets native exits 1"
+		grep -qF -- 'the package selection failed' "$log" || problem "$label" "make test: log lacks 'the package selection failed': $(tail -n 3 "$log" | tr '\n' ' ')"
+	fi
+	revert
+	if mutate_file "$label" scripts/check-gates.sh \
+		'check_transport_env() {' \
+		$'check_probe() { :; }\ncheck_transport_env() {'; then
+		rc=0
+		bash "$wt/scripts/check-gates.sh" --list >"$log" 2>&1 || rc=$?
+		[ "$rc" -eq 2 ] || problem "$label" "a step in no group: exit $rc, expected 2: $(tail -n 3 "$log" | tr '\n' ' ')"
+		grep -qF -- 'check_probe is in no group' "$log" || problem "$label" "a step in no group: log lacks 'is in no group': $(tail -n 3 "$log" | tr '\n' ' ')"
+	fi
+	revert
+	if mutate_file "$label" scripts/verify-linux.sh \
+		$'  echo "verify-linux: tree FAILED"\n  exit 1' \
+		$'  echo "verify-linux: tree FAILED"\n  exit 0'; then
+		rc=0
+		AGENTMESH_DOCKER="$wt/scripts/testdata/verify-linux/docker" bash "$wt/scripts/verify-linux-selftest.sh" >"$log" 2>&1 || rc=$?
+		[ "$rc" -ne 0 ] || problem "$label" "the verify-linux selftest passed with a tree failure reported as a pass"
+		grep -qE '^failed:.*tree-fail' "$log" || problem "$label" "the selftest's failures do not name tree-fail: $(tail -n 3 "$log" | tr '\n' ' ')"
+	fi
+	revert
+	if ! anchors_only; then
+		local all server host
+		all=$(bash "$wt/scripts/check-gates.sh" --list | sort) || problem "$label" "check-gates.sh --list failed"
+		server=$(bash "$wt/scripts/check-gates.sh" --list --server | sort) || problem "$label" "check-gates.sh --list --server failed"
+		host=$(bash "$wt/scripts/check-gates.sh" --list --host | sort) || problem "$label" "check-gates.sh --list --host failed"
+		[ -n "$server" ] && [ -n "$host" ] || problem "$label" "a group is empty"
+		[ -z "$(comm -12 <(printf '%s\n' "$server") <(printf '%s\n' "$host"))" ] || problem "$label" "the server and host groups overlap"
+		[ "$(printf '%s\n%s\n' "$server" "$host" | sort)" = "$all" ] || problem "$label" "the two groups together are not the full list"
+		[ "$(printf '%s\n' "$all" | wc -l | tr -d ' ')" = 6 ] || problem "$label" "the full list is not six steps"
+	fi
+	finish "$label"
+	revert
+}
+
 # uncovered BLOCK: a block with no anchor text that must be unique (see the header); the anchor-only mode skips it.
 uncovered() {
 	if ! anchors_only; then "$@"; fi
 }
 
 uncovered block_skip_in_wiring
-uncovered block_unit_leak
+block_unit_leak
 uncovered block_gen_edited
 uncovered block_gen_stray
 uncovered block_gen_spec_edited
@@ -2133,6 +2186,7 @@ block_cats_gates_fire
 block_trust_gates_fire
 block_provenance_gates_fire
 uncovered block_m11_deps_rule_fires
+block_platform_selection_fires
 
 if anchors_only; then
 	if [ "$bad" -ne 0 ] || [ "$anchor_count" -eq 0 ]; then

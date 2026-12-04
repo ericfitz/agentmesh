@@ -334,7 +334,206 @@ case_dash_commit() {
   finish_case
 }
 
-for c in docker_down pg_never_ready test_fails container_cannot_run timeout live_lock stale_lock bad_lock happy second_run_reruns bad_commit reused_pid_lock other_user_lock mutex_timeout non_test_failure sigterm term_ignoring_child_is_killed invalid_stop_grace_is_refused dash_commit bad_mutex_tries zero_pid_lock; do
+# --- tree mode (--tree): the working tree in the container, streamed output, nothing recorded ---
+# make_repo: a fixture repository holding copies of the script and its library, so ROOT is the fixture.
+make_repo() {
+  REPO=$CDIR/repo
+  mkdir -p "$REPO/scripts/lib" "$REPO/sub"
+  cp "$SCRIPT" "$REPO/scripts/verify-linux.sh"
+  cp "$ROOT/scripts/lib/devstate.sh" "$REPO/scripts/lib/devstate.sh"
+  echo tracked >"$REPO/a.txt"
+  echo gone >"$REPO/gone.txt"
+  echo ignored-pattern >"$REPO/.gitignore"
+  echo sub >"$REPO/sub/b.txt"
+  git -C "$REPO" init -q
+  git -C "$REPO" add -A
+  git -C "$REPO" -c user.name=t -c user.email=t@example.com commit -q -m fixture
+}
+run_tree() { # run_tree [env VAR=VALUE]... -- ARGS...
+  RC=0
+  local envs=()
+  while [ $# -gt 0 ] && [ "$1" != -- ]; do envs+=("$1"); shift; done
+  shift
+  env AGENTMESH_DEV_STATE="$STATE" AGENTMESH_DOCKER="$FAKE" VL_CALLS="$CALLS" \
+    AGENTMESH_VERIFY_LINUX_PG_TRIES=3 AGENTMESH_VERIFY_LINUX_POLL_SECONDS=0 \
+    ${envs[@]+"${envs[@]}"} bash "$REPO/scripts/verify-linux.sh" "$@" >"$OUT" 2>"$ERR" || RC=$?
+}
+expect_no_pass_any() { [ -z "$(find "$STATE/passes" -type f 2>/dev/null)" ] || fail "a pass is recorded"; }
+expect_snapshot_gone() { [ -z "$(find "${TMPDIR:-/tmp}" -maxdepth 1 -name 'verify-linux.*' -newer "$CDIR/.start" 2>/dev/null)" ] || fail "a snapshot directory remains"; }
+tree_case() { setup_case "$1"; make_repo; : >"$CDIR/.start"; sleep 1; }
+
+case_tree_ok() {
+  tree_case tree-ok
+  run_tree -- --tree
+  expect_rc 0
+  expect_out "ok"
+  expect_out "verify-linux: tree OK"
+  [ "$(tail -n 1 "$OUT")" = "verify-linux: tree OK" ] || fail "stdout does not end with the verdict"
+  [ "$(grep -c '^run .*--name agentmesh-verify-linux-test-' "$CALLS")" = 1 ] || fail "not exactly one test container run"
+  expect_call '^run .* -v [^ ]+:/src:ro .* make test test-conformance$'
+  expect_call 'POSTGRES_USER=agentmesh'
+  expect_call '-e AGENTMESH_TEST_POSTGRES_DSN=postgres://agentmesh:agentmesh@agentmesh-verify-linux-pg-[0-9]+:5432/'
+  expect_no_pass_any
+  expect_cleanup
+  expect_snapshot_gone
+  finish_case
+}
+case_tree_snapshot() {
+  tree_case tree-snapshot
+  echo edited >"$REPO/a.txt"
+  echo new >"$REPO/untracked.txt"
+  echo ignored-pattern >"$REPO/ignored-pattern"
+  rm "$REPO/gone.txt"
+  run_tree -- --tree
+  expect_rc 0
+  grep -qxF ./untracked.txt "$CALLS.files" || fail "the untracked file is not in the snapshot"
+  grep -qxF ./sub/b.txt "$CALLS.files" || fail "a tracked file in a directory is not in the snapshot"
+  grep -qxF ./ignored-pattern "$CALLS.files" && fail "the ignored file is in the snapshot"
+  grep -qxF ./gone.txt "$CALLS.files" && fail "the deleted file is in the snapshot"
+  grep -q '^\./\.git/' "$CALLS.files" && fail "the snapshot has a .git"
+  [ "$(cat "$CALLS.src/a.txt" 2>/dev/null)" = edited ] || fail "the edit is not in the snapshot"
+  finish_case
+}
+case_tree_fail() {
+  tree_case tree-fail
+  run_tree VL_TEST_RC=1 'VL_TEST_LOG=--- FAIL: TestBar (0.01s)' -- --tree
+  expect_rc 1
+  [ "$(tail -n 1 "$OUT")" = "verify-linux: tree FAILED" ] || fail "stdout does not end with FAILED"
+  expect_out "--- FAIL: TestBar"
+  expect_cleanup
+  expect_no_pass_any
+  expect_snapshot_gone
+  finish_case
+}
+case_tree_infrastructure() {
+  tree_case tree-infrastructure
+  run_tree VL_TEST_RC=125 -- --tree
+  expect_rc 3
+  expect_cleanup
+  finish_case
+}
+case_tree_command() {
+  tree_case tree-command
+  run_tree -- --tree -- go test ./x
+  expect_rc 0
+  expect_call 'go test \./x$'
+  expect_no_call 'make test test-conformance'
+  finish_case
+}
+case_tree_log() {
+  tree_case tree-log
+  run_tree 'VL_TEST_LOG=line from the container' -- --tree --log "$CDIR/out/F"
+  expect_rc 0
+  grep -qxF 'line from the container' "$CDIR/out/F" 2>/dev/null || fail "the log lacks the container's output"
+  finish_case
+}
+case_tree_default_log() {
+  tree_case tree-default-log
+  run_tree 'VL_TEST_LOG=line from the container' -- --tree
+  expect_rc 0
+  grep -qxF 'line from the container' "$STATE"/logs/verify-linux/tree/*.log 2>/dev/null || fail "no log under <state>/logs/verify-linux/tree"
+  finish_case
+}
+case_tree_dsn() {
+  tree_case tree-dsn
+  run_tree AGENTMESH_TEST_POSTGRES_DSN=postgres://u:pw@127.0.0.1:5433/db -- --tree
+  expect_rc 0
+  expect_no_call '^run -d'
+  expect_no_call 'cgr\.dev/chainguard/postgres'
+  [ "$(cat "$CALLS.dsn" 2>/dev/null)" = postgres://u:pw@host.docker.internal:5433/db ] || fail "the container saw '$(cat "$CALLS.dsn" 2>/dev/null)'"
+  grep -q pw "$CALLS" && fail "a recorded argument contains the password"
+  expect_call '^run .*--add-host host\.docker\.internal:host-gateway'
+  expect_call ' -e AGENTMESH_TEST_POSTGRES_DSN '
+  expect_cleanup
+  finish_case
+}
+case_tree_dsn_localhost() {
+  tree_case tree-dsn-localhost
+  run_tree 'AGENTMESH_TEST_POSTGRES_DSN=postgres://agentmesh:agentmesh@localhost:1/agentmesh?sslmode=disable&connect_timeout=2' -- --tree
+  expect_rc 0
+  [ "$(cat "$CALLS.dsn" 2>/dev/null)" = 'postgres://agentmesh:agentmesh@host.docker.internal:1/agentmesh?sslmode=disable&connect_timeout=2' ] || fail "the container saw '$(cat "$CALLS.dsn" 2>/dev/null)'"
+  finish_case
+}
+case_tree_dsn_remote() {
+  tree_case tree-dsn-remote
+  run_tree AGENTMESH_TEST_POSTGRES_DSN=postgres://u:pw@db.example:5432/db -- --tree
+  expect_rc 0
+  expect_no_call '^run -d'
+  [ "$(cat "$CALLS.dsn" 2>/dev/null)" = postgres://u:pw@db.example:5432/db ] || fail "the container saw '$(cat "$CALLS.dsn" 2>/dev/null)'"
+  expect_no_call 'add-host'
+  finish_case
+}
+case_tree_dsn_form() {
+  tree_case tree-dsn-form
+  run_tree 'AGENTMESH_TEST_POSTGRES_DSN=host=127.0.0.1 user=u' -- --tree
+  expect_rc 2
+  expect_msg "AGENTMESH_TEST_POSTGRES_DSN must be a postgres:// URL"
+  expect_no_call '^run'
+  finish_case
+}
+case_tree_overlap() {
+  tree_case tree-overlap
+  local o1=$CDIR/o1 o2=$CDIR/o2 r1=0 r2=0 p1 p2
+  env AGENTMESH_DEV_STATE="$STATE" AGENTMESH_DOCKER="$FAKE" VL_CALLS="$CALLS" VL_TEST_SLEEP=1 VL_NO_SNAPSHOT=1 \
+    AGENTMESH_VERIFY_LINUX_PG_TRIES=3 AGENTMESH_VERIFY_LINUX_POLL_SECONDS=0 \
+    bash "$REPO/scripts/verify-linux.sh" --tree >"$o1" 2>&1 &
+  p1=$!
+  env AGENTMESH_DEV_STATE="$STATE" AGENTMESH_DOCKER="$FAKE" VL_CALLS="$CALLS" VL_TEST_SLEEP=1 VL_NO_SNAPSHOT=1 \
+    AGENTMESH_VERIFY_LINUX_PG_TRIES=3 AGENTMESH_VERIFY_LINUX_POLL_SECONDS=0 \
+    bash "$REPO/scripts/verify-linux.sh" --tree >"$o2" 2>&1 &
+  p2=$!
+  wait "$p1" || r1=$?
+  wait "$p2" || r2=$?
+  [ "$r1" = 0 ] && [ "$r2" = 0 ] || fail "overlapping runs exited $r1 and $r2: $(head -c 300 "$o1" "$o2" | tr '\n' ' ')"
+  [ "$(grep -c '^network create ' "$CALLS")" = 2 ] || fail "two runs did not create two networks"
+  [ "$(grep '^network create ' "$CALLS" | sort -u | wc -l | tr -d ' ')" = 2 ] || fail "two runs shared a network name"
+  finish_case
+}
+case_tree_term() {
+  tree_case tree-term
+  rm -f "$CALLS.removed"
+  env AGENTMESH_DEV_STATE="$STATE" AGENTMESH_DOCKER="$FAKE" VL_CALLS="$CALLS" VL_TEST_SLEEP=30 \
+    AGENTMESH_VERIFY_LINUX_PG_TRIES=3 AGENTMESH_VERIFY_LINUX_POLL_SECONDS=0 \
+    bash "$REPO/scripts/verify-linux.sh" --tree >"$OUT" 2>"$ERR" &
+  local pid=$! n=0
+  until grep -q 'make test' "$CALLS" 2>/dev/null; do
+    n=$((n + 1))
+    if [ "$n" -gt 150 ]; then fail "the test container never started"; break; fi
+    sleep 0.1
+  done
+  kill -TERM "$pid" 2>/dev/null || true
+  n=0
+  while kill -0 "$pid" 2>/dev/null; do
+    n=$((n + 1))
+    if [ "$n" -gt 100 ]; then fail "the script was still running 10 s after SIGTERM"; kill -KILL "$pid" 2>/dev/null || true; break; fi
+    sleep 0.1
+  done
+  RC=0
+  wait "$pid" || RC=$?
+  expect_rc 143
+  expect_cleanup
+  expect_no_pass_any
+  expect_snapshot_gone
+  finish_case
+}
+case_tree_usage() {
+  tree_case tree-usage
+  run_tree -- --tree extra
+  expect_rc 2
+  run_tree -- --log "$CDIR/F"
+  expect_rc 2
+  expect_msg "--log needs --tree"
+  run_tree -- --tree --log
+  expect_rc 2
+  run_tree -- --tree --
+  expect_rc 2
+  run_tree -- HEAD extra
+  expect_rc 2
+  expect_no_call '.'
+  finish_case
+}
+
+for c in docker_down pg_never_ready test_fails container_cannot_run timeout live_lock stale_lock bad_lock happy second_run_reruns bad_commit reused_pid_lock other_user_lock mutex_timeout non_test_failure sigterm term_ignoring_child_is_killed invalid_stop_grace_is_refused dash_commit bad_mutex_tries zero_pid_lock tree_ok tree_snapshot tree_fail tree_infrastructure tree_command tree_log tree_default_log tree_dsn tree_dsn_localhost tree_dsn_remote tree_dsn_form tree_overlap tree_term tree_usage; do
   "case_$c"
 done
 

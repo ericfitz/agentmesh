@@ -29,7 +29,7 @@
 #                   api/openapi.yaml (files the selftest's mutations anchor on; Eric 2026-12-04,
 #                   issue #87), or a change inside the
 #                   rule block of a Makefile gate target (verify, check-gates, check-gates-selftest, test,
-#                   test-race, test-conformance, every *-check). A header's ## help text, a variable and
+#                   test-race, test-conformance, test-server, test-linux, every *-check). A header's ## help text, a variable and
 #                   .PHONY do not count. The comparison is of each gate block at BASE and at TIP.
 #   windows-test    *.ps1, release/testdata/stub/**, release/agentmesh-release-ed25519.pub, go.mod, go.sum,
 #                   *_windows*.go, a .go file outside internal/e2e/ whose //go:build line contains windows,
@@ -123,7 +123,7 @@ gate_blocks() {
   git show "$1:Makefile" 2>/dev/null | awk '
     function isgate(n) {
       return n == "verify" || n == "check-gates" || n == "check-gates-selftest" || n == "test" ||
-        n == "test-race" || n == "test-conformance" || n ~ /-check$/
+        n == "test-race" || n == "test-conformance" || n == "test-server" || n == "test-linux" || n ~ /-check$/
     }
     /^[A-Za-z0-9_.-]+([ \t]+[A-Za-z0-9_.-]+)*[ \t]*:([^=]|$)/ {
       line = $0

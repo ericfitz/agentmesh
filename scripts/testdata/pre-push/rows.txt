@@ -59,3 +59,5 @@ diaglog | internal/diaglog/x.go | windows-test
 api-arazzo | api/arazzo.yaml | gates-selftest
 api-openapi | api/openapi.yaml | gates-selftest
 api-other | api/vacuum-ruleset.yaml | none
+makefile-test-server | Makefile=Makefile.test-server | gates-selftest
+makefile-test-linux | Makefile=Makefile.test-linux | gates-selftest

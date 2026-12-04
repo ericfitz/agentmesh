@@ -1,4 +1,14 @@
 #!/usr/bin/env bash
+# check-gates.sh [--server|--host] [--list]
+#   no group  all six steps
+#   --server  the three steps that run server tests (postgres-unreachable-fails,
+#             unit-tests-exclude-conformance, transport-env-rejects-unknown); on a host that is not
+#             Linux `make check-gates` runs them in the Linux container (ADR 0030 addendum of 2026-12-04)
+#   --host    the other three (no-skip-in-test-wiring, generator-reacts-to-schema, postgres-no-docker-fails)
+#   --list    print the selected step names and run nothing
+# Every check_* function is in exactly one group (exit 2 `check-gates: step <function> is in no group`
+# otherwise); an unknown argument is exit 2.
+#
 # Proves the negative halves of the done gate. Each check prints exactly
 # "ok  <name>" or "FAIL <name>: <why>" (scripts/check-gates-selftest.sh greps
 # these lines, so the format is a contract). Exit 1 when any check failed.
@@ -9,6 +19,7 @@
 # host (checks 3 and 4 need none, nor does check 6: the bus suite exits on an
 # unknown AGENTMESH_BUS_TRANSPORT before dbtest.Run starts anything). All scratch files
 # live in a temp dir removed on exit; nothing is written under the repository.
+# shellcheck disable=SC2329  # the step functions run through the group dispatch at the end
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -146,11 +157,65 @@ check_transport_env() {
 	pass "$name"
 }
 
-check_unreachable
-check_unit_excludes
-check_no_skip
-check_generator
-check_no_docker
-check_transport_env
+# The groups: the steps that run server tests, and the rest. An entry is function=step name; ALL_STEPS is
+# the order of a run without a group.
+SERVER_STEPS=(check_unreachable=postgres-unreachable-fails check_unit_excludes=unit-tests-exclude-conformance check_transport_env=transport-env-rejects-unknown)
+HOST_STEPS=(check_no_skip=no-skip-in-test-wiring check_generator=generator-reacts-to-schema check_no_docker=postgres-no-docker-fails)
+ALL_STEPS=(check_unreachable check_unit_excludes check_no_skip check_generator check_no_docker check_transport_env)
+
+step_name() { # step_name FUNCTION: print the step name, or nothing
+	local e
+	for e in "${SERVER_STEPS[@]}" "${HOST_STEPS[@]}"; do
+		[ "${e%%=*}" != "$1" ] || { printf '%s\n' "${e#*=}"; return 0; }
+	done
+}
+
+usage() {
+	echo "usage: check-gates.sh [--server|--host] [--list]" >&2
+	exit 2
+}
+
+group=all list=0
+for arg in "$@"; do
+	case "$arg" in
+	--server | --host)
+		[ "$group" = all ] || usage
+		group=${arg#--}
+		;;
+	--list) list=1 ;;
+	*) usage ;;
+	esac
+done
+
+# Every step function is in exactly one group, and runs in a full run.
+while IFS= read -r fn; do
+	n=0
+	for e in "${SERVER_STEPS[@]}" "${HOST_STEPS[@]}"; do
+		[ "${e%%=*}" != "$fn" ] || n=$((n + 1))
+	done
+	if [ "$n" != 1 ]; then
+		echo "check-gates: step $fn is in no group" >&2
+		exit 2
+	fi
+done < <(declare -F | awk '$3 ~ /^check_/ { print $3 }')
+
+selected=()
+for fn in "${ALL_STEPS[@]}"; do
+	e=$(step_name "$fn")
+	case "$group" in
+	server) for g in "${SERVER_STEPS[@]}"; do [ "${g%%=*}" != "$fn" ] || selected+=("$fn"); done ;;
+	host) for g in "${HOST_STEPS[@]}"; do [ "${g%%=*}" != "$fn" ] || selected+=("$fn"); done ;;
+	*) [ -z "$e" ] || selected+=("$fn") ;;
+	esac
+done
+[ "${#selected[@]}" -gt 0 ] || { echo "check-gates: no step selected" >&2; exit 2; }
+
+if [ "$list" = 1 ]; then
+	for fn in "${selected[@]}"; do step_name "$fn"; done
+	exit 0
+fi
+for fn in "${selected[@]}"; do
+	"$fn"
+done
 
 exit "$failed"
