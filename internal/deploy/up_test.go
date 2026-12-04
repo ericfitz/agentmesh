@@ -79,6 +79,10 @@ func callID(a []string) string {
 		return "D5"
 	case strings.HasSuffix(j, "cp - server:/trust"):
 		return "D6"
+	case strings.HasSuffix(j, "cp - dex:/etc/dex/deploy"):
+		return "D7"
+	case strings.Contains(j, "exec -T server /agentmesh-server admin create-human "):
+		return "D12"
 	case strings.HasSuffix(j, "up -d --wait postgres"):
 		return "D8"
 	case strings.HasSuffix(j, "admin ca csr"):

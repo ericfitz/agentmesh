@@ -377,6 +377,12 @@ func (o options) url() string {
 	return "http://" + host + ":" + strconv.Itoa(o.Port)
 }
 
+// insecureHTTP is whether a profile for url() needs insecure_http: any address
+// but the default 127.0.0.1 (which url() writes as localhost) and ::1 (ruling 7).
+func (o options) insecureHTTP() bool {
+	return o.Listen != defaultListen && o.Listen != "::1"
+}
+
 func (o options) probeURL() string {
 	return "http://" + net.JoinHostPort(o.Listen, strconv.Itoa(o.Port)) + "/v1/discover"
 }

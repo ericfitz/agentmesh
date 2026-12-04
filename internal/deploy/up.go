@@ -10,6 +10,7 @@ import (
 	"io"
 	"io/fs"
 	"net/http"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"time"
@@ -27,8 +28,28 @@ const (
 )
 
 // afterUp is called on every successful up before the summary; changed is
-// false on the no-op path. Task 11 puts the human and profile steps here.
+// false on the no-op path. It registers the human (D12, only when something
+// changed), reconciles the default profile and names the Dex password file.
 var afterUp = func(ctx context.Context, s state, d docker, o options, thumbprint string, changed bool, stdout, stderr io.Writer) error {
+	if o.Human != "" && changed {
+		if err := composeRun(ctx, d, s, nil, io.Discard, stderr, "exec", "-T", "server", "/agentmesh-server", "admin", "create-human", o.Human); err != nil {
+			return err
+		}
+	}
+	want := wantProfile(o, thumbprint, fmt.Sprintf(installationNameFmt, s.Name))
+	line, notice, err := reconcileProfile(filepath.Dir(s.Base), want)
+	if err != nil {
+		return err
+	}
+	if notice != "" {
+		_, _ = fmt.Fprintln(stderr, notice)
+	}
+	if line != "" {
+		_, _ = fmt.Fprintln(stdout, line)
+	}
+	if o.Human != "" {
+		_, _ = fmt.Fprintf(stdout, "human %s: the Dex password is in %s; sign in with agentmesh login -human\n", o.Human, s.path(dexPasswordFile))
+	}
 	return nil
 }
 
@@ -118,6 +139,9 @@ func up(ctx context.Context, args, environ []string, stdout, stderr io.Writer) e
 			return err
 		}
 		o.PostgresPassword = hex.EncodeToString(b[:])
+	}
+	if o, err = ensureHuman(s, o); err != nil {
+		return err
 	}
 	thumbprint, err := ensureRoot(s, now)
 	if err != nil {
@@ -273,6 +297,19 @@ func (s state) start(ctx context.Context, d docker, o options, wait time.Duratio
 	}
 	if err := composeRun(ctx, d, s, bytes.NewReader(tarball), io.Discard, stderr, "cp", "-", "server:/trust"); err != nil {
 		return err
+	}
+	if o.Human != "" {
+		dexYAML, err := atomicfile.Read(s.path("dex.yaml"))
+		if err != nil {
+			return err
+		}
+		dt, err := dexTar(dexYAML)
+		if err != nil {
+			return err
+		}
+		if err := composeRun(ctx, d, s, bytes.NewReader(dt), io.Discard, stderr, "cp", "-", "dex:/etc/dex/deploy"); err != nil {
+			return err
+		}
 	}
 	if o.PostgresDSN == "" {
 		if err := composeRun(ctx, d, s, nil, io.Discard, stderr, "up", "-d", "--wait", "postgres"); err != nil {
