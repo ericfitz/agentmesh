@@ -204,7 +204,7 @@ func TestRegisterCreatesServerProfile(t *testing.T) {
 	}
 }
 
-// startServer runs `agentmesh server` on a loopback port over db and returns
+// startServer runs `agentmesh-server` on a loopback port over db and returns
 // its base URL.
 func startServer(t *testing.T, db string, extra ...string) string {
 	t.Helper()

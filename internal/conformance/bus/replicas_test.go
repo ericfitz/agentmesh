@@ -48,7 +48,7 @@ const replicaIssuer = "http://agentmesh.test"
 // auth_test.go's.
 var replicaListeningRE = regexp.MustCompile(`listening on (\S+) \((\w+), registration (\w+), issuer (\S+), leaf (\S+) until (\S+)\)`)
 
-// replica is one `agentmesh server` started through cmd.Run.
+// replica is one `agentmesh-server` started through cmd.Run.
 type replica struct {
 	name           string
 	stdout, stderr testkit.LockedBuffer
@@ -195,7 +195,7 @@ type watchOutcome struct {
 }
 
 // TestReplicasWake is the Milestone 7 exit criterion (spec section 10): two
-// `agentmesh server` replicas over one database deliver and wake correctly.
+// `agentmesh-server` replicas over one database deliver and wake correctly.
 // The leaves that need a NOTIFY (3 and 5) exist on postgres only: two servers
 // over one SQLite file share no hints (Milestone 4 choice 14), so on sqlite
 // they could only wait for nothing to happen, which no defect can fail. That
@@ -1165,7 +1165,7 @@ func TestReplicasHumanMessages(t *testing.T) {
 	})
 }
 
-// TestReplicasInspection is the issue #5 replica check: two `agentmesh server`
+// TestReplicasInspection is the issue #5 replica check: two `agentmesh-server`
 // replicas set from inspection_endpoint each call the one inspector for their
 // own writes; a refusal is a 422 inspection_rejected and stores nothing; a
 // failing inspector makes a send retryable unavailable and health degraded. It

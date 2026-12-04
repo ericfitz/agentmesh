@@ -1,7 +1,7 @@
 //go:build !windows
 
 // Package e2e_test is the Milestone 6 exit (spec section 10): the built
-// agentmesh binary, a real `agentmesh server` over TCP and a separate client
+// agentmesh binary, a real `agentmesh-server` over TCP and a separate client
 // data directory per simulated host. The server listens on 0.0.0.0, so it
 // starts in enrollment mode and no client step can register without a token:
 // that is the "another host" condition. Hosts A and B are two HOME
@@ -54,6 +54,7 @@ import (
 
 var (
 	binPath    string
+	serverBin  string // the built agentmesh-server
 	mcpOnlyBin string
 	fx         *fixture
 	slackFx    *slackFixture // fixture 2, slack_test.go
@@ -130,11 +131,16 @@ func exitCodeOf(err error) int {
 	return -2
 }
 
-// runIn runs the binary to completion under home with stdin.
+// runIn runs the agentmesh binary to completion under home with stdin.
 func runIn(home, stdin string, args ...string) result {
+	return runBin(binPath, home, stdin, args...)
+}
+
+// runBin runs bin to completion under home with stdin.
+func runBin(bin, home, stdin string, args ...string) result {
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, binPath, args...)
+	cmd := exec.CommandContext(ctx, bin, args...)
 	cmd.Env = environFor(home)
 	if stdin != "" {
 		cmd.Stdin = strings.NewReader(stdin)
@@ -146,6 +152,19 @@ func runIn(home, stdin string, args ...string) result {
 }
 
 func run(home string, args ...string) result { return runIn(home, "", args...) }
+
+// runServer runs agentmesh-server to completion under home.
+func runServer(home string, args ...string) result { return runBin(serverBin, home, "", args...) }
+
+// mustRunServer is runServer, failing the test unless the exit code is 0.
+func mustRunServer(t testing.TB, home string, args ...string) result {
+	t.Helper()
+	r := runServer(home, args...)
+	if r.code != 0 {
+		t.Fatalf("agentmesh-server %s: exit %d, stdout %q, stderr %q", strings.Join(args, " "), r.code, r.stdout, r.err)
+	}
+	return r
+}
 
 // mustRun is run, failing the test unless the exit code is 0.
 func mustRun(t testing.TB, home string, args ...string) result {
@@ -185,6 +204,14 @@ func runMain(m *testing.M) int {
 	buildOnly.Env = append(os.Environ(), "CGO_ENABLED=0")
 	if out, err := buildOnly.CombinedOutput(); err != nil {
 		fmt.Fprintf(os.Stderr, "e2e: go build agentmesh-mcponly failed: %v\n%s", err, out)
+		return 1
+	}
+	serverBin = filepath.Join(root, "agentmesh-server")
+	buildServer := exec.Command("go", "build", "-trimpath", "-o", serverBin, "./cmd/agentmesh-server")
+	buildServer.Dir = filepath.Join("..", "..")
+	buildServer.Env = append(os.Environ(), "CGO_ENABLED=0")
+	if out, err := buildServer.CombinedOutput(); err != nil {
+		fmt.Fprintf(os.Stderr, "e2e: go build agentmesh-server failed: %v\n%s", err, out)
 		return 1
 	}
 	fx, err = startFixture(root)
@@ -239,7 +266,7 @@ var (
 
 // bootstrapCA gives the server that will run over the SQLite file sqlite a CA,
 // through the built binary alone (ADR 0019 section 7): `ca init` and `ca sign`
-// in dir, `server admin ca csr` and `ca install` against the file. It returns
+// in dir, `agentmesh-server admin ca csr` and `ca install` against the file. It returns
 // the server's three trust settings as arguments. home is any directory the
 // binary may use as its own home. The commands are not idempotent: a second call
 // for one dir fails at `ca init`.
@@ -252,19 +279,23 @@ func bootstrapCA(home, dir, sqlite string) ([]string, error) {
 	}
 	csr := filepath.Join(dir, "intermediate.csr")
 	cert := filepath.Join(dir, "intermediate.pem")
-	admin := func(args ...string) []string {
-		return append(append([]string{"server", "admin", "-sqlite", sqlite}, sets...), append([]string{"ca"}, args...)...)
+	type step struct {
+		bin  string
+		args []string
 	}
-	steps := [][]string{
-		{"ca", "init", "-dir", rootDir},
+	admin := func(args ...string) step {
+		return step{serverBin, append(append([]string{"admin", "-sqlite", sqlite}, sets...), append([]string{"ca"}, args...)...)}
+	}
+	steps := []step{
+		{binPath, []string{"ca", "init", "-dir", rootDir}},
 		admin("csr", "-out", csr),
-		{"ca", "sign", "-dir", rootDir, csr},
+		{binPath, []string{"ca", "sign", "-dir", rootDir, csr}},
 		admin("install", cert),
 	}
-	for i, a := range steps {
-		r := run(home, a...)
+	for i, st := range steps {
+		r := runBin(st.bin, home, "", st.args...)
 		if r.code != 0 {
-			return nil, fmt.Errorf("agentmesh %s: exit %d, stdout %q, stderr %q", strings.Join(a, " "), r.code, r.stdout, r.err)
+			return nil, fmt.Errorf("%s %s: exit %d, stdout %q, stderr %q", filepath.Base(st.bin), strings.Join(st.args, " "), r.code, r.stdout, r.err)
 		}
 		if i == 2 {
 			if err := os.WriteFile(cert, []byte(r.stdout), 0o600); err != nil {
@@ -305,8 +336,8 @@ func startFixture(root string) (*fixture, error) {
 	if err != nil {
 		return f, err
 	}
-	srvArgs := append([]string{"server", "-listen", "0.0.0.0:0", "-sqlite", f.sqlite, "-set", "session_retention_hours=1", "-set", "maintenance_interval_seconds=3600", "-set", "issuer=" + f.proxy.URL, "-set", f.issuers}, trust...)
-	f.srv = exec.Command(binPath, srvArgs...)
+	srvArgs := append([]string{"-listen", "0.0.0.0:0", "-sqlite", f.sqlite, "-set", "session_retention_hours=1", "-set", "maintenance_interval_seconds=3600", "-set", "issuer=" + f.proxy.URL, "-set", f.issuers}, trust...)
+	f.srv = exec.Command(serverBin, srvArgs...)
 	f.srv.Env = environFor(filepath.Join(root, "home-server"))
 	f.srv.Stdout, f.srv.Stderr = f.srvOut, f.srvErr
 	if err := f.srv.Start(); err != nil {
@@ -344,7 +375,7 @@ func startFixture(root string) (*fixture, error) {
 		return f, fmt.Errorf("the server is not in enrollment mode: %s", f.listening)
 	}
 	for i := range f.tokens {
-		r := run(f.homeA, "server", "admin", "-sqlite", f.sqlite, "enrollment", "create")
+		r := runServer(f.homeA, "admin", "-sqlite", f.sqlite, "enrollment", "create")
 		m := tokenRE.FindStringSubmatch(r.stdout)
 		if r.code != 0 || m == nil {
 			return f, fmt.Errorf("enrollment create: exit %d, stdout %q, stderr %q", r.code, r.stdout, r.err)
@@ -405,12 +436,18 @@ type proc struct {
 	code int
 }
 
-// startProc starts the binary under home. It is killed when t ends, so a long
+// startProc starts the agentmesh binary under home. It is killed when t ends, so a long
 // running process belongs to the t of the test that outlives its steps.
 func startProc(t *testing.T, home string, args ...string) *proc {
 	t.Helper()
+	return startProcBin(t, binPath, home, args...)
+}
+
+// startProcBin is startProc for the binary bin.
+func startProcBin(t *testing.T, bin, home string, args ...string) *proc {
+	t.Helper()
 	p := &proc{out: &testkit.LockedBuffer{}, errb: &testkit.LockedBuffer{}, done: make(chan struct{})}
-	p.cmd = exec.Command(binPath, args...)
+	p.cmd = exec.Command(bin, args...)
 	p.cmd.Env = environFor(home)
 	p.cmd.Stdout, p.cmd.Stderr = p.out, p.errb
 	if err := p.cmd.Start(); err != nil {

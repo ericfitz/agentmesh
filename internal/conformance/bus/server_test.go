@@ -13,7 +13,7 @@ import (
 	"github.com/ericfitz/agentmesh/internal/server/cmd"
 )
 
-// TestServerServesBothEngines starts the agentmesh server command's Serve over
+// TestServerServesBothEngines starts the agentmesh-server command's Serve over
 // each engine. It is transport-independent: it runs the same under both
 // AGENTMESH_BUS_TRANSPORT values.
 func TestServerServesBothEngines(t *testing.T) {

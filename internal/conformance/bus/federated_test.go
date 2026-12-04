@@ -24,7 +24,7 @@ import (
 )
 
 // TestFederatedEndToEnd is the federated-identity exit over TCP on each engine
-// (spec 10): the real `agentmesh server` command with a fake OIDC provider
+// (spec 10): the real `agentmesh-server` command with a fake OIDC provider
 // configured as the issuers entry "corp", users and admins entries and a
 // pre-created human added by the host commands. It is transport-independent
 // (it always uses the wire). Seven leaves per engine.

@@ -50,7 +50,7 @@ func (b *testBrowser) open(raw string) error {
 	return nil
 }
 
-// startHumanServer runs `agentmesh server` with prov as the issuer "corp" and
+// startHumanServer runs `agentmesh-server` with prov as the issuer "corp" and
 // the users entry {email corp eric@corp.example}; it returns the base URL.
 func startHumanServer(t *testing.T, prov *oidctest.Provider) string {
 	t.Helper()

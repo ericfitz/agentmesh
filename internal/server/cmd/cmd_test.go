@@ -54,7 +54,7 @@ func startupMessages(out string) string {
 	return b.String()
 }
 
-// running is one `agentmesh server` started through Run in a goroutine.
+// running is one `agentmesh-server` started through Run in a goroutine.
 type running struct {
 	t                                       *testing.T
 	addr, engine, mode, issuer, leaf, until string

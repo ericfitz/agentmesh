@@ -46,7 +46,7 @@ func freePort(t *testing.T) string {
 }
 
 // startTrustServer builds a CA with the binary's own commands (bootstrapCA),
-// starts `agentmesh server` on 127.0.0.1:port and waits for its listening line.
+// starts `agentmesh-server` on 127.0.0.1:port and waits for its listening line.
 func startTrustServer(t *testing.T, port string, extraSets ...string) *trustServer {
 	t.Helper()
 	dir := t.TempDir()
@@ -55,9 +55,9 @@ func startTrustServer(t *testing.T, port string, extraSets ...string) *trustServ
 	if err != nil {
 		t.Fatal(err)
 	}
-	args := append([]string{"server", "-listen", "127.0.0.1:" + port, "-sqlite", s.sqlite, "-set", "maintenance_interval_seconds=3600"}, sets...)
+	args := append([]string{"-listen", "127.0.0.1:" + port, "-sqlite", s.sqlite, "-set", "maintenance_interval_seconds=3600"}, sets...)
 	args = append(args, extraSets...)
-	s.p = startProc(t, s.home, args...)
+	s.p = startProcBin(t, serverBin, s.home, args...)
 	deadline := time.Now().Add(30 * time.Second)
 	for !listeningRE.MatchString(s.p.out.String()) {
 		if code, done := s.p.exited(20 * time.Millisecond); done {
@@ -148,7 +148,7 @@ func TestRotateThenList(t *testing.T) {
 		t.Fatal(err)
 	}
 	mustRun(t, home, "register", "-profile", "lab", "-identity", "rot-admin", "-server", s.url)
-	mustRun(t, s.home, "server", "admin", "-sqlite", s.sqlite, "admins", "add", "-identity", "rot-admin")
+	mustRunServer(t, s.home, "admin", "-sqlite", s.sqlite, "admins", "add", "-identity", "rot-admin")
 	mustRun(t, home, "login", "-profile", "lab", "-identity", "rot-admin")
 
 	type key struct {
@@ -208,7 +208,7 @@ func TestOneShotHistoryAfterRevocation(t *testing.T) {
 	for i, home := range homes {
 		id := fmt.Sprintf("reader-%d", i+1)
 		mustRun(t, home, "register", "-profile", "lab", "-identity", id, "-server", s.url)
-		mustRun(t, s.home, "server", "admin", "-sqlite", s.sqlite, "admins", "add", "-identity", id)
+		mustRunServer(t, s.home, "admin", "-sqlite", s.sqlite, "admins", "add", "-identity", id)
 	}
 	bearer := h.humanBearer(t, h.humanAdmin)
 	if status, body := authedCall(t, s.url, bearer, http.MethodPost, "/v1/channels", `{"name":"human-room"}`); status != http.StatusCreated {

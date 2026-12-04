@@ -31,7 +31,7 @@ import (
 
 var listeningRE = regexp.MustCompile(`listening on (\S+) `)
 
-// startServer runs `agentmesh server` on a loopback port over a temp SQLite
+// startServer runs `agentmesh-server` on a loopback port over a temp SQLite
 // file (open registration) and returns its base URL.
 func startServer(t *testing.T) string {
 	t.Helper()

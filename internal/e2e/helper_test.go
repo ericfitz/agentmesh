@@ -52,7 +52,7 @@ func newHumanFx() *humanFx {
 // commands, against the SQLite file the server uses.
 func (h *humanFx) seed(home, sqlite string) error {
 	for _, list := range []string{"users", "admins"} {
-		r := run(home, "server", "admin", "-sqlite", sqlite, "-set", h.issuers, list, "add", "-issuer", "corp", "-email", h.humanAdmin)
+		r := runServer(home, "admin", "-sqlite", sqlite, "-set", h.issuers, list, "add", "-issuer", "corp", "-email", h.humanAdmin)
 		if r.code != 0 {
 			return fmt.Errorf("admin %s add: exit %d, stdout %q, stderr %q", list, r.code, r.stdout, r.err)
 		}

@@ -16,7 +16,7 @@ import (
 	"github.com/ericfitz/agentmesh/internal/store/sqlstore"
 )
 
-// flags holds the flag values `server` and `server admin` share (choice 14).
+// flags holds the flag values `agentmesh-server` and `agentmesh-server admin` share (choice 14).
 type flags struct {
 	Config, Listen, Registration, SQLite, Postgres string
 	LogFile                                        string
@@ -35,7 +35,7 @@ func (s setFlag) Set(v string) error {
 }
 
 // flagSet defines the shared flags. -listen and -registration exist only when
-// withListen (the server); `server admin` rejects them as unknown.
+// withListen (the server); `agentmesh-server admin` rejects them as unknown.
 func flagSet(name string, f *flags, withListen bool) *flag.FlagSet {
 	fs := flag.NewFlagSet(name, flag.ContinueOnError)
 	fs.StringVar(&f.Config, "config", "", "configuration file (JSON)")

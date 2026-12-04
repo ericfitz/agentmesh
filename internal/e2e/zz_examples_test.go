@@ -188,7 +188,7 @@ func memberStr(t testing.TB, v any, name string) string {
 
 func (c *replay) enrollmentToken(tg *exTarget) string {
 	c.t.Helper()
-	r := mustRun(c.t, tg.home, "server", "admin", "-sqlite", tg.sqlite, "enrollment", "create")
+	r := mustRunServer(c.t, tg.home, "admin", "-sqlite", tg.sqlite, "enrollment", "create")
 	m := tokenRE.FindStringSubmatch(r.stdout)
 	if m == nil {
 		c.t.Fatalf("enrollment create printed %q", r.stdout)
@@ -207,7 +207,7 @@ func (c *replay) signAssertion(key crypto.Signer, kid, identity, audience string
 
 func (c *replay) makeAdmin(tg *exTarget, identity string) {
 	c.t.Helper()
-	mustRun(c.t, tg.home, "server", "admin", "-sqlite", tg.sqlite, "admins", "add", "-identity", identity)
+	mustRunServer(c.t, tg.home, "admin", "-sqlite", tg.sqlite, "admins", "add", "-identity", identity)
 }
 
 // registerAndLogin registers identity on tg by hand (a fresh key, a fresh

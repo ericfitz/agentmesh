@@ -106,7 +106,7 @@ func startSlackFixture(root string, check *respcheck.Checker, add func(error)) (
 // over the same SQLite file).
 func (f *slackFixture) token(t testing.TB) string {
 	t.Helper()
-	r := mustRun(t, f.home, "server", "admin", "-sqlite", f.sqlite, "enrollment", "create")
+	r := mustRunServer(t, f.home, "admin", "-sqlite", f.sqlite, "enrollment", "create")
 	m := tokenRE.FindStringSubmatch(r.stdout)
 	if m == nil {
 		t.Fatalf("enrollment create printed %q", r.stdout)
@@ -159,8 +159,8 @@ func TestSlackBridgeFixture(t *testing.T) {
 
 	// 1. Register an administrator and create the human.
 	mustRun(t, f.home, "register", "-profile", "lab", "-identity", "root", "-server", f.serverURL(), "-enrollment-token", f.token(t))
-	mustRun(t, f.home, "server", "admin", "-sqlite", f.sqlite, "admins", "add", "-identity", "root")
-	hr := mustRun(t, f.home, "server", "admin", "-sqlite", f.sqlite, "create-human", "ann@example.test")
+	mustRunServer(t, f.home, "admin", "-sqlite", f.sqlite, "admins", "add", "-identity", "root")
+	hr := mustRunServer(t, f.home, "admin", "-sqlite", f.sqlite, "create-human", "ann@example.test")
 	human, ok := strings.CutSuffix(strings.TrimSpace(hr.stdout), " created")
 	if !ok || human == "" {
 		t.Fatalf("create-human printed %q", hr.stdout)

@@ -65,7 +65,7 @@ func mintBearer(ctx context.Context, c *gen.ClientWithResponses, issuerURL, name
 }
 
 // TestAuthEndToEnd is the Milestone 5 exit criterion over TCP on each engine
-// (spec section 10): the real `agentmesh server` command, started through
+// (spec section 10): the real `agentmesh-server` command, started through
 // cmd.Run on a non-loopback listen address with no -registration, so the
 // enrollment default is the command's own classification and not a
 // composition of unit tests. It is transport-independent (it always uses the

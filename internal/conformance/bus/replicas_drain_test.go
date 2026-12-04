@@ -15,7 +15,7 @@ import (
 // a replica that drains, or is forced out by a second signal in the middle of
 // a drain, loses no message and delivers none twice, because the cursor and
 // the acknowledged mark live in the database and the clients re-arm against
-// the other replica. Run on both engines; `agentmesh server` is started
+// the other replica. Run on both engines; `agentmesh-server` is started
 // through cmd.Run exactly as the binary does, with the second signal injected
 // through cmd.WithAbort.
 func TestReplicasDrain(t *testing.T) {

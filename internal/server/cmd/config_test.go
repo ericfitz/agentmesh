@@ -332,7 +332,7 @@ func TestRunWarnsOnPlainHTTPJWKS(t *testing.T) {
 	}
 }
 
-// TestServerRefusesReadableSQLite: both `server` and `server admin` refuse a
+// TestServerRefusesReadableSQLite: both `agentmesh-server` and `agentmesh-server admin` refuse a
 // SQLite file readable by group or others, naming the file (post-build
 // decision 8).
 func TestServerRefusesReadableSQLite(t *testing.T) {

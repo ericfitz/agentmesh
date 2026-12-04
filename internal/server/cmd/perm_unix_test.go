@@ -10,7 +10,7 @@ import (
 )
 
 // TestAdminCreatesPrivateDatabase: the Finding 2 probe of the Milestone 5
-// review. `server admin create-identity` on a missing file under umask 022
+// review. `agentmesh-server admin create-identity` on a missing file under umask 022
 // creates it 0600; a 0644 file is refused (exit 1) with stderr naming the path
 // and mode (post-build decision 8).
 func TestAdminCreatesPrivateDatabase(t *testing.T) {
