@@ -9,7 +9,6 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -270,15 +269,22 @@ func TestFakeRequestAndInstall(t *testing.T) {
 	if exit, _, _ := fakeRun(t, f, pemOf(other.Raw), installArgs...); exit != 2 {
 		t.Fatalf("foreign key: %d", exit)
 	}
+	// D17 keeps the key and the installed certificate (the volume stays).
+	fakeRun(t, f, "", "compose", "-p", s.Project, "down", "--remove-orphans")
+	_, outKept, _ := fakeRun(t, f, "", csrArgs...)
+	cskept, err := pki.ParseRequestPEM([]byte(outKept))
+	if err != nil || !cskept.PublicKey.(*ecdsa.PublicKey).Equal(csr.PublicKey) {
+		t.Fatalf("key lost by D17: %v", err)
+	}
+	if _, out, _ := fakeRun(t, f, pemOf(inter.Raw), installArgs...); out != "unchanged "+tp+"\n" {
+		t.Fatalf("install after D17: %q", out)
+	}
 	// The key goes with the trust volume (D18): a new request has a new key.
 	fakeRun(t, f, "", "compose", "-p", s.Project, "down", "-v", "--remove-orphans")
 	_, out3, _ := fakeRun(t, f, "", csrArgs...)
 	csr3, err := pki.ParseRequestPEM([]byte(out3))
 	if err != nil || csr3.PublicKey.(*ecdsa.PublicKey).Equal(csr.PublicKey) {
 		t.Fatalf("key survived D18: %v", err)
-	}
-	if _, err := os.Stat(filepath.Join(f.dir, "state.json")); err != nil {
-		t.Fatal(err)
 	}
 }
 
@@ -306,4 +312,127 @@ func wrap64(der []byte) string {
 		s = s[64:]
 	}
 	return b.String() + s + "\n"
+}
+
+func TestFakeExactTargets(t *testing.T) {
+	f := newFake(t)
+	s := fakeStateDir(t, "services:\n  server:\n  postgres:\n  dex:\nvolumes:\n  trust:\n")
+	fakeRun(t, f, "", s.compose("up", "--no-start", "--remove-orphans")...)
+	tarBytes := string(fakeTar(t, "config.yaml", 0o444, "x"))
+	for _, bad := range []string{"server:/other", "server:/trust/", "server:", "dex:/trust", "postgres:/trust"} {
+		exit, _, errs := fakeRun(t, f, tarBytes, s.compose("cp", "-", bad)...)
+		if exit != 64 || !strings.Contains(errs, "unexpected call") {
+			t.Errorf("%s: %d %q", bad, exit, errs)
+		}
+	}
+	for _, good := range []string{"server:/trust", "dex:/etc/dex/deploy"} {
+		if exit, _, errs := fakeRun(t, f, tarBytes, s.compose("cp", "-", good)...); exit != 0 {
+			t.Errorf("%s: %d %q", good, exit, errs)
+		}
+	}
+}
+
+func TestFakeLogsForm(t *testing.T) {
+	f := newFake(t)
+	s := fakeStateDir(t, twoServiceCompose)
+	for _, good := range [][]string{{"logs", "--tail", "5", "server"}, {"logs", "--follow", "--tail", "100", "postgres"}} {
+		if exit, out, _ := fakeRun(t, f, "", s.compose(good...)...); exit != 0 || out != "fake log line\n" {
+			t.Errorf("%q: %d %q", good, exit, out)
+		}
+	}
+	for _, bad := range [][]string{{"logs", "server"}, {"logs", "--tail", "x", "server"}, {"logs", "--tail", "5", "dex"}, {"logs", "--tail", "5"}, {"logs", "--tail", "5", "server", "extra"}, {"logs", "-f", "--tail", "5", "server"}} {
+		if exit, _, _ := fakeRun(t, f, "", s.compose(bad...)...); exit != 64 {
+			t.Errorf("%q: %d", bad, exit)
+		}
+	}
+}
+
+func TestFakeInstallationNameForms(t *testing.T) {
+	for name, env := range map[string]string{
+		"quoted":   "AGENTMESH_SERVER_INSTALLATION_NAME='deploy-x'\n",
+		"dquoted":  "AGENTMESH_SERVER_INSTALLATION_NAME=\"deploy-x\"\n",
+		"crlf":     "OTHER=1\r\nAGENTMESH_SERVER_INSTALLATION_NAME=deploy-x\r\n",
+		"crlf+qte": "AGENTMESH_SERVER_INSTALLATION_NAME='deploy-x'\r\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFake(t)
+			s := fakeStateDir(t, twoServiceCompose)
+			if err := os.WriteFile(s.path("server.env"), []byte(env), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			exit, out, errs := fakeRun(t, f, "", s.compose("run", "--rm", "--no-deps", "-T", "server", "admin", "ca", "csr")...)
+			if exit != 0 {
+				t.Fatalf("%d %q", exit, errs)
+			}
+			csr, err := pki.ParseRequestPEM([]byte(out))
+			if err != nil || csr.Subject.CommonName != "deploy-x" {
+				t.Fatalf("%v %v", csr, err)
+			}
+		})
+	}
+}
+
+func TestFakeProjectsAreSeparate(t *testing.T) {
+	f := newFake(t)
+	a := fakeStateDir(t, twoServiceCompose)
+	b := fakeStateDir(t, twoServiceCompose)
+	a.Project, b.Project = "agentmesh-deploy-a", "agentmesh-deploy-b"
+	d := newDocker(f.environ())
+	ctx := context.Background()
+	for _, s := range []state{a, b} {
+		fakeRun(t, f, "", s.compose("up", "--no-start", "--remove-orphans")...)
+		fakeRun(t, f, "", s.compose("up", "-d", "--remove-orphans")...)
+	}
+	idB := f.project(b.Project).load().Containers["server"].ID
+	if idA := f.project(a.Project).load().Containers["server"].ID; idA == idB {
+		t.Fatal("two projects share a container id")
+	}
+	fakeRun(t, f, "", "compose", "-p", a.Project, "down", "-v", "--remove-orphans")
+	if got, err := a.services(ctx, d); err != nil || len(got) != 0 {
+		t.Fatalf("a after down: %v %v", got, err)
+	}
+	got, err := b.services(ctx, d)
+	if err != nil || len(got) != 2 {
+		t.Fatalf("b after a's down: %v %v", got, err)
+	}
+	if v := f.project(b.Project).volumes(); len(v) != 2 {
+		t.Fatalf("b's volumes: %v", v)
+	}
+	if v := f.project(a.Project).volumes(); len(v) != 0 {
+		t.Fatalf("a's volumes: %v", v)
+	}
+	// D4 filters by project.
+	if _, out, _ := fakeRun(t, f, "", "volume", "ls", "-q", "--filter", "label=com.docker.compose.project="+b.Project); strings.Contains(out, "-a_") || !strings.Contains(out, "-b_trust") {
+		t.Fatalf("D4: %q", out)
+	}
+	// D13 finds a container of any project by id.
+	if exit, out, _ := fakeRun(t, f, "", "inspect", "--format", "{{.Image}}", idB); exit != 0 || out != "sha256:1\n" {
+		t.Fatalf("D13: %d %q", exit, out)
+	}
+}
+
+func TestFakePostgresRequiresService(t *testing.T) {
+	f := newFake(t)
+	s := fakeStateDir(t, "services:\n  server:\n    image: x\n")
+	exit, _, errs := fakeRun(t, f, "", s.compose("up", "-d", "--wait", "postgres")...)
+	if exit != 1 || !strings.Contains(errs, "no such service: postgres") {
+		t.Fatalf("%d %q", exit, errs)
+	}
+}
+
+func TestFakeCreatedContainerHasImage(t *testing.T) {
+	f := newFake(t)
+	s := fakeStateDir(t, twoServiceCompose)
+	f.set("image_id", "sha256:7")
+	fakeRun(t, f, "", s.compose("up", "--no-start", "--remove-orphans")...)
+	id := f.load().Containers["server"].ID
+	if exit, out, _ := fakeRun(t, f, "", "inspect", "--format", "{{.Image}}", id); exit != 0 || out != "sha256:7\n" {
+		t.Fatalf("D13 on a created container: %d %q", exit, out)
+	}
+	// D11 starting it keeps the id and the image; the image id of a running
+	// server is the control value when it started.
+	fakeRun(t, f, "", s.compose("up", "-d", "--remove-orphans")...)
+	if c := f.load().Containers["server"]; c.ID != id || c.Image != "sha256:7" {
+		t.Fatalf("%+v", c)
+	}
 }

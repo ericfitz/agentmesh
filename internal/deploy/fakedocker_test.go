@@ -16,7 +16,9 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -38,8 +40,16 @@ func TestMain(m *testing.M) {
 // ---- the test side ----
 
 type fake struct {
-	t   testing.TB
-	dir string
+	t    testing.TB
+	dir  string
+	proj string // the project a view holds; "" is the only project the fake knows
+}
+
+// project is a view of the fake that reads one compose project's state.
+func (f *fake) project(name string) *fake {
+	g := *f
+	g.proj = name
+	return &g
 }
 
 // newFake makes a fake docker with its own directory.
@@ -101,12 +111,32 @@ func (f *fake) set(key string, value any) {
 	}
 }
 
+// load reads the view's project; a fake view with no project must hold at most
+// one.
 func (f *fake) load() *fakeState {
-	st, err := loadFakeState(f.dir)
+	f.t.Helper()
+	if f.proj != "" {
+		st, err := loadFakeState(f.dir, f.proj)
+		if err != nil {
+			f.t.Fatal(err)
+		}
+		return st
+	}
+	all, err := loadAllFakeStates(f.dir)
 	if err != nil {
 		f.t.Fatal(err)
 	}
-	return st
+	switch len(all) {
+	case 0:
+		st, _ := loadFakeState(f.dir, "")
+		return st
+	case 1:
+		for _, st := range all {
+			return st
+		}
+	}
+	f.t.Fatal("the fake holds several projects: use project(name)")
+	return nil
 }
 
 // services is service -> state as the fake holds it.
@@ -149,11 +179,32 @@ type fakeState struct {
 	Installed  string // thumbprint of the installed intermediate
 	Humans     []string
 	NextID     int
+	Project    string
 }
 
-func loadFakeState(dir string) (*fakeState, error) {
-	st := &fakeState{Containers: map[string]*fakeContainer{}, Tars: map[string][]fakeEntry{}}
-	b, err := os.ReadFile(filepath.Join(dir, "state.json"))
+func statePath(dir, project string) string { return filepath.Join(dir, "state-"+project+".json") }
+
+// loadAllFakeStates reads every project's state, keyed by project.
+func loadAllFakeStates(dir string) (map[string]*fakeState, error) {
+	paths, err := filepath.Glob(filepath.Join(dir, "state-*.json"))
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]*fakeState{}
+	for _, p := range paths {
+		project := strings.TrimSuffix(strings.TrimPrefix(filepath.Base(p), "state-"), ".json")
+		st, err := loadFakeState(dir, project)
+		if err != nil {
+			return nil, err
+		}
+		out[project] = st
+	}
+	return out, nil
+}
+
+func loadFakeState(dir, project string) (*fakeState, error) {
+	st := &fakeState{Project: project, Containers: map[string]*fakeContainer{}, Tars: map[string][]fakeEntry{}}
+	b, err := os.ReadFile(statePath(dir, project))
 	if errors.Is(err, os.ErrNotExist) {
 		return st, nil
 	}
@@ -177,12 +228,12 @@ func (st *fakeState) save(dir string) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(filepath.Join(dir, "state.json"), b, 0o600)
+	return os.WriteFile(statePath(dir, st.Project), b, 0o600)
 }
 
 func (st *fakeState) newID() string {
 	st.NextID++
-	return fmt.Sprintf("c%04d", st.NextID)
+	return fmt.Sprintf("%s-c%04d", st.Project, st.NextID)
 }
 
 func (st *fakeState) addVolume(v string) {
@@ -276,7 +327,23 @@ func fakeCall(dir string, args []string, stdin []byte, stdout, stderr io.Writer)
 			return ctl.Fail[k], nil
 		}
 	}
-	st, err := loadFakeState(dir)
+	if len(args) == 4 && args[0] == "inspect" && args[1] == "--format" && args[2] == "{{.Image}}" {
+		all, err := loadAllFakeStates(dir)
+		if err != nil {
+			return 0, err
+		}
+		for _, st := range all {
+			for _, c := range st.Containers {
+				if c.ID == args[3] {
+					sayln(stdout, c.Image)
+					return 0, nil
+				}
+			}
+		}
+		sayf(stderr, "Error: No such object: %s\n", args[3])
+		return 1, nil
+	}
+	st, err := loadFakeState(dir, projectOf(args))
 	if err != nil {
 		return 0, err
 	}
@@ -290,6 +357,17 @@ func fakeCall(dir string, args []string, stdin []byte, stdout, stderr io.Writer)
 		}
 	}
 	return code, nil
+}
+
+// projectOf is the compose project a call names, or "".
+func projectOf(args []string) string {
+	if len(args) >= 3 && args[0] == "compose" && args[1] == "-p" {
+		return args[2]
+	}
+	if len(args) == 5 && args[0] == "volume" {
+		return strings.TrimPrefix(args[4], "label=com.docker.compose.project=")
+	}
+	return ""
 }
 
 func eq(a []string, b ...string) bool {
@@ -321,15 +399,6 @@ func fakeAnswer(dir string, args []string, stdin []byte, ctl fakeCtl, st *fakeSt
 	case len(args) == 5 && eq(args[:2], "image", "inspect") && args[2] == "--format" && args[3] == "{{.Id}}":
 		sayln(stdout, ctl.ImageID)
 		return 0, false, nil
-	case len(args) == 4 && args[0] == "inspect" && args[1] == "--format" && args[2] == "{{.Image}}":
-		for _, c := range st.Containers {
-			if c.ID == args[3] {
-				sayln(stdout, c.Image)
-				return 0, false, nil
-			}
-		}
-		sayf(stderr, "Error: No such object: %s\n", args[3])
-		return 1, false, nil
 	case len(args) == 5 && eq(args[:4], "volume", "ls", "-q", "--filter") && strings.HasPrefix(args[4], "label=com.docker.compose.project="):
 		project := strings.TrimPrefix(args[4], "label=com.docker.compose.project=")
 		vols := append([]string{}, st.Volumes...)
@@ -371,11 +440,11 @@ func fakeAnswer(dir string, args []string, stdin []byte, ctl fakeCtl, st *fakeSt
 		reconcile(st, project, compose)
 		for _, svc := range compose.services {
 			if st.Containers[svc] == nil {
-				st.Containers[svc] = &fakeContainer{State: "created", ID: st.newID()}
+				st.Containers[svc] = &fakeContainer{State: "created", ID: st.newID(), Image: ctl.ImageID}
 			}
 		}
 		return 0, true, nil
-	case len(sub) == 3 && sub[0] == "cp" && sub[1] == "-" && (strings.HasPrefix(sub[2], "server:") || strings.HasPrefix(sub[2], "dex:")):
+	case eq(sub, "cp", "-", "server:/trust") || eq(sub, "cp", "-", "dex:/etc/dex/deploy"):
 		svc, _, _ := strings.Cut(sub[2], ":")
 		if st.Containers[svc] == nil {
 			sayf(stderr, "Error: no container for service %q\n", svc)
@@ -402,8 +471,12 @@ func fakeAnswer(dir string, args []string, stdin []byte, ctl fakeCtl, st *fakeSt
 		st.Tars[svc] = entries
 		return 0, true, nil
 	case eq(sub, "up", "-d", "--wait", "postgres"):
+		if !slices.Contains(compose.services, "postgres") {
+			sayln(stderr, "no such service: postgres")
+			return 1, false, nil
+		}
 		if st.Containers["postgres"] == nil {
-			st.Containers["postgres"] = &fakeContainer{ID: st.newID()}
+			st.Containers["postgres"] = &fakeContainer{ID: st.newID(), Image: ctl.ImageID}
 		}
 		st.Containers["postgres"].State = "running"
 		return 0, true, nil
@@ -417,7 +490,7 @@ func fakeAnswer(dir string, args []string, stdin []byte, ctl fakeCtl, st *fakeSt
 			c := st.Containers[svc]
 			switch {
 			case c == nil:
-				c = &fakeContainer{ID: st.newID()}
+				c = &fakeContainer{ID: st.newID(), Image: ctl.ImageID}
 				st.Containers[svc] = c
 			case c.State == "running" && svc == "server" && c.Image != ctl.ImageID:
 				c.ID = st.newID()
@@ -432,11 +505,27 @@ func fakeAnswer(dir string, args []string, stdin []byte, ctl fakeCtl, st *fakeSt
 		return 0, true, nil
 	case len(sub) >= 5 && eq(sub[:4], "exec", "-T", "server", "/agentmesh-server") && sub[4] == "admin":
 		return fakeAdmin(ctl, st, sub[5:], stdout, stderr)
-	case len(sub) >= 2 && sub[0] == "logs":
+	case isLogs(sub, compose):
 		sayln(stdout, "fake log line")
 		return 0, false, nil
 	}
 	return unexpected(stderr, args)
+}
+
+// isLogs matches logs [--follow] --tail <n> <service>, with a service the file has.
+func isLogs(sub []string, c fakeCompose) bool {
+	if len(sub) > 0 && sub[0] == "logs" {
+		sub = sub[1:]
+		if len(sub) > 0 && sub[0] == "--follow" {
+			sub = sub[1:]
+		}
+		if len(sub) == 3 && sub[0] == "--tail" {
+			if _, err := strconv.Atoi(sub[1]); err == nil {
+				return slices.Contains(c.services, sub[2])
+			}
+		}
+	}
+	return false
 }
 
 func fakePS(ctl fakeCtl, st *fakeState, stdout io.Writer) (int, bool, error) {

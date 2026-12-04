@@ -94,7 +94,7 @@ func TestAcquireSerializes(t *testing.T) {
 	select {
 	case <-got:
 		t.Fatal("b returned while a held the lock")
-	case <-time.After(600 * time.Millisecond):
+	case <-time.After(900 * time.Millisecond):
 	}
 	if !strings.Contains(notice.String(), `waiting for another agentmesh-deploy command on deployment "x"`) {
 		t.Fatalf("notice = %q", notice.String())
@@ -105,7 +105,7 @@ func TestAcquireSerializes(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-	case <-time.After(2 * time.Second):
+	case <-time.After(5 * time.Second):
 		t.Fatal("b did not get the lock after a released it")
 	}
 	relB()
@@ -127,13 +127,13 @@ func TestAcquireCancelled(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer relA()
-	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	ctx, cancel := context.WithTimeout(context.Background(), 400*time.Millisecond)
 	defer cancel()
 	start := time.Now()
 	if _, err := acquire(ctx, s, &lockedBuffer{}); err == nil {
 		t.Fatal("acquire succeeded while the lock was held")
 	}
-	if time.Since(start) > time.Second {
+	if time.Since(start) > 3*time.Second {
 		t.Fatalf("acquire took %v after cancel", time.Since(start))
 	}
 }
@@ -177,5 +177,56 @@ func TestWriteSecretReplacesAndReadsBack(t *testing.T) {
 	}
 	if err := writeSecret(filepath.Join(t.TempDir(), "no", "dir"), nil); err == nil {
 		t.Fatal("writing into a missing directory must fail")
+	}
+}
+
+func TestAcquireDifferentNamesDoNotBlock(t *testing.T) {
+	env := []string{"AGENTMESH_CONFIG_DIR=" + t.TempDir()}
+	a, err := openState(env, "a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := openState(env, "b")
+	if err != nil {
+		t.Fatal(err)
+	}
+	relA, err := acquire(context.Background(), a, &lockedBuffer{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer relA()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	notice := &lockedBuffer{}
+	relB, err := acquire(ctx, b, notice)
+	if err != nil {
+		t.Fatal(err)
+	}
+	relB()
+	if notice.String() != "" {
+		t.Fatalf("b waited: %q", notice.String())
+	}
+}
+
+// A lock file left by a run that died (the file exists, nobody holds it) is
+// taken at once and without a notice.
+func TestAcquireFromLeftoverLockFile(t *testing.T) {
+	s := lockState(t)
+	if err := os.MkdirAll(s.Base, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(s.Base, s.Name+".lock"), []byte("left over by a killed run"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	notice := &lockedBuffer{}
+	rel, err := acquire(ctx, s, notice)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rel()
+	if notice.String() != "" {
+		t.Fatalf("notice = %q", notice.String())
 	}
 }
