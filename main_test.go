@@ -16,7 +16,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ericfitz/agentmesh/internal/server/cmd"
 	"github.com/ericfitz/agentmesh/internal/version"
 )
 
@@ -58,26 +57,6 @@ func TestRunRejectsUnknownAndEmpty(t *testing.T) {
 	run([]string{"frobnicate"}, nil, io.Discard, &errb)
 	if !strings.Contains(errb.String(), `unknown command "frobnicate"`) {
 		t.Fatalf("stderr %q lacks the unknown-command line", errb.String())
-	}
-}
-
-func TestUsageListsServer(t *testing.T) {
-	var out bytes.Buffer
-	if code := run([]string{"help"}, nil, &out, io.Discard); code != 0 {
-		t.Fatalf("exit %d", code)
-	}
-	if !strings.Contains(out.String(), "|server|") {
-		t.Fatalf("usage %q lacks the server command", out.String())
-	}
-}
-
-func TestRunServerRejectsMissingFlags(t *testing.T) {
-	var errb bytes.Buffer
-	if code := run([]string{"server"}, nil, io.Discard, &errb); code != 2 {
-		t.Fatalf("exit %d, want 2", code)
-	}
-	if !strings.Contains(errb.String(), "exactly one of sqlite or postgres is required") {
-		t.Fatalf("stderr %q", errb.String())
 	}
 }
 
@@ -170,13 +149,13 @@ func TestSecondSignalExits(t *testing.T) {
 	}
 }
 
-// The twenty-three commands: the twenty-two cases of cli.Main plus server. Each is in
+// The twenty-two commands, the cases of cli.Main. Each is in
 // the usage line and none is answered as an unknown command.
 func TestUsageListsEveryCommand(t *testing.T) {
-	names := []string{"install", "uninstall", "config", "register", "login", "mcp", "server", "watch", "wait", "stop-hook", "subagent-hook",
+	names := []string{"install", "uninstall", "config", "register", "login", "mcp", "watch", "wait", "stop-hook", "subagent-hook",
 		"session", "channels", "send", "receive", "history", "search", "memories", "tasks", "status", "tui", "version", "help"}
-	if len(names) != 23 {
-		t.Fatalf("%d names, want 23", len(names))
+	if len(names) != 22 {
+		t.Fatalf("%d names, want 22", len(names))
 	}
 	for _, n := range names {
 		line, _, _ := strings.Cut(usage, "\n")
@@ -194,14 +173,6 @@ func TestUsageListsEveryCommand(t *testing.T) {
 	var errb bytes.Buffer
 	if code := run([]string{"frobnicate"}, nil, io.Discard, &errb); code != 2 || !strings.Contains(errb.String(), "unknown command") {
 		t.Errorf("unknown command: exit %d, stderr %q", code, errb.String())
-	}
-}
-
-func TestUsageListsServerAdmin(t *testing.T) {
-	// A bare `server admin` prints its usage and exits 2.
-	var errb bytes.Buffer
-	if code := run([]string{"server", "admin"}, nil, io.Discard, &errb); code != 2 || !strings.Contains(errb.String(), "subcommand is required") {
-		t.Fatalf("server admin: exit %d, stderr %q", code, errb.String())
 	}
 }
 
@@ -240,93 +211,6 @@ func TestNoUnboundedLogsRemain(t *testing.T) {
 	}
 }
 
-// TestServerSignalHelper is the child process of TestServerSecondSignal: it
-// stands in for `agentmesh server` between the first signal and the second.
-func TestServerSignalHelper(t *testing.T) {
-	if os.Getenv("AGENTMESH_TEST_SERVER_SIGNAL_HELPER") != "1" {
-		t.Skip("child process of TestServerSecondSignal")
-	}
-	forceExitAfter = time.Second
-	ctx := serverSignalContext()
-	fmt.Println("ready")
-	<-ctx.Done()
-	fmt.Println("canceled")
-	<-cmd.AbortFrom(ctx)
-	fmt.Println("aborted")
-	time.Sleep(time.Minute) // a server that never returns: the forced exit must end the process
-}
-
-// The first signal cancels the context and the process stays alive (the
-// server delays and drains); the second closes the abort channel (the server
-// releases its locks and exits 1) and, if nothing returns, the process exits 1
-// by itself after forceExitAfter (issue #36, ADR 0010 addendum decision 4).
-func TestServerSecondSignal(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("SIGINT cannot be delivered to a child process on Windows")
-	}
-	child := exec.Command(os.Args[0], "-test.run=^TestServerSignalHelper$")
-	child.Env = append(os.Environ(), "AGENTMESH_TEST_SERVER_SIGNAL_HELPER=1")
-	stdout, err := child.StdoutPipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := child.Start(); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = child.Process.Kill() })
-	lines := make(chan string, 16)
-	go func() {
-		defer close(lines)
-		sc := bufio.NewScanner(stdout)
-		for sc.Scan() {
-			lines <- sc.Text()
-		}
-	}()
-	waitLine := func(want string) {
-		t.Helper()
-		timeout := time.After(10 * time.Second)
-		for {
-			select {
-			case l, ok := <-lines:
-				if !ok {
-					t.Fatalf("child exited before printing %q", want)
-				}
-				if l == want {
-					return
-				}
-			case <-timeout:
-				t.Fatalf("child did not print %q", want)
-			}
-		}
-	}
-	waitLine("ready")
-	if err := child.Process.Signal(syscall.SIGINT); err != nil {
-		t.Fatal(err)
-	}
-	waitLine("canceled")
-	// The first signal does not end the process (default handling stays off).
-	select {
-	case l := <-lines:
-		t.Fatalf("child printed %q after one signal", l)
-	case <-time.After(300 * time.Millisecond):
-	}
-	if err := child.Process.Signal(syscall.SIGTERM); err != nil {
-		t.Fatal(err)
-	}
-	waitLine("aborted")
-	exited := make(chan error, 1)
-	go func() { exited <- child.Wait() }()
-	select {
-	case err := <-exited:
-		var ee *exec.ExitError
-		if !errors.As(err, &ee) || ee.ExitCode() != 1 {
-			t.Fatalf("child ended with %v, want exit 1", err)
-		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("the process did not exit after the second signal")
-	}
-}
-
 // TestNoRetiredServerCommandText fails when non-test Go code under internal/
 // or cmd/ still names the retired `agentmesh server` command in a usage line or
 // an error prefix (ADR 0030 Decision 6: the server is the agentmesh-server
@@ -359,5 +243,22 @@ func TestNoRetiredServerCommandText(t *testing.T) {
 	}
 	if len(hits) > 0 {
 		t.Fatalf("retired server command text remains:\n%s", strings.Join(hits, "\n"))
+	}
+}
+
+// TestServerCommandIsGone: `server` is the agentmesh-server binary's, not the
+// client's (ADR 0030 Decision 6): it is an unknown command, exit 2.
+func TestServerCommandIsGone(t *testing.T) {
+	for _, args := range [][]string{{"server"}, {"server", "admin"}, {"server", "-h"}} {
+		var out, errb bytes.Buffer
+		if code := run(args, nil, &out, &errb); code != 2 {
+			t.Fatalf("%v: exit %d, want 2", args, code)
+		}
+		if out.Len() != 0 || !strings.Contains(errb.String(), `unknown command "server"`) {
+			t.Fatalf("%v: stdout %q stderr %q", args, out.String(), errb.String())
+		}
+	}
+	if strings.Contains(usage, "|server|") {
+		t.Fatalf("usage %q lists server", usage)
 	}
 }

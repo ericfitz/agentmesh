@@ -265,11 +265,11 @@ var (
 )
 
 // bootstrapCA gives the server that will run over the SQLite file sqlite a CA,
-// through the built binary alone (ADR 0019 section 7): `ca init` and `ca sign`
-// in dir, `agentmesh-server admin ca csr` and `ca install` against the file. It returns
-// the server's three trust settings as arguments. home is any directory the
-// binary may use as its own home. The commands are not idempotent: a second call
-// for one dir fails at `ca init`.
+// through the two built binaries (ADR 0019 section 7): `agentmesh ca init` and
+// `ca sign` in dir, `agentmesh-server admin ca csr` and `ca install` against the
+// file. It returns the server's three trust settings as arguments. home is any
+// directory the binaries may use as their own home. The commands are not
+// idempotent: a second call for one dir fails at `ca init`.
 func bootstrapCA(home, dir, sqlite string) ([]string, error) {
 	rootDir := filepath.Join(dir, "ca")
 	sets := []string{
