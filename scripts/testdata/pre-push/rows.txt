@@ -66,3 +66,4 @@ server-windows-test | internal/server/cmd/keyfile_windows_test.go | none
 postgres-any-go | internal/store/postgres/x_windows.go | none
 server-build-tag-windows | internal/server/cmd/tagged.go=go-build-windows | none
 client-windows-file | internal/fileacl/acl_windows.go | windows-test
+server-windows-subdir | internal/slackapi/slackfake/x_windows.go | windows-test

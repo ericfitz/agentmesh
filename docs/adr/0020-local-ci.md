@@ -53,7 +53,6 @@ The test VM is a fresh Windows 11 arm64 install named `Windows 11 Test VM`, not 
 - Issue #51 item 1: a new ref with no `origin/main` stays refused (fail-closed); the refusal message names the ways past it (`make pre-push-checks TIP=<sha> BASE=<sha>`, or `git push --no-verify`). Built 2026-11-21.
 - Issue #51 item 4: the selftest covers an extra field in a ref line and the timeout bound. The two cases the issue names, `extra-field` and `run-gates-timeout`, were already there (ee98d2c, before this decision); `missing-field`, `extra-field-after-valid-line`, `run-rerun-after-timeout` and `run-timeout-bounds-gates-only` were added. Built 2026-11-21.
 - Issue #55 minors 5 to 8 are fixed in one batch; issue #55 minor 9 (a late preflight failure reruns every step) stays as designed. Built 2026-11-21.
-- Eric, 2026-12-04, ADR 0030 addendum: the windows-test rule drops the server-only paths (`SERVER_ONLY_DIRS` in `scripts/pre-push.sh`, checked by `make platform-check`); the guest job vets and tests the native packages only, and `vet-cross` and `vet-tags` build nothing of the server for Windows.
 - The release preflight drops its own `vet-tags` step: `verify` runs it through `vet-cross`, and the preflight runs `verify` first (overrules controller ruling 2 below). Built 2026-11-21. Section 6 of the design still lists `make vet-tags`; this decision supersedes that line.
 
 ## Decisions (Eric, 2026-11-30, human-made)
@@ -62,6 +61,10 @@ The test VM is a fresh Windows 11 arm64 install named `Windows 11 Test VM`, not 
 - Issue #72, bounds: `stop_child` in `scripts/pre-push.sh` sends TERM, waits `AGENTMESH_PREPUSH_STOP_GRACE` seconds, then KILL, so a runner that ignores TERM cannot hang a push (the bound is Eric's decision; the value is a plan ruling below). `scripts/check-gates-selftest.sh` traps TERM, INT, HUP and ALRM (the 5400 s bound is a perl alarm that signals only the outer process) and also terminates its foreground child (`make check-gates-signal-selftest`, part of `verify`).
 - Issue #87 (Eric, 2026-12-04): `api/arazzo.yaml` and `api/openapi.yaml` join the `gates-selftest` path rule (the selftest's mutations anchor on them), and `make verify` checks every anchor a covered helper of `scripts/check-gates-selftest.sh` checks (`anchors-check`, the `--anchors-only` mode; the script header lists the uncovered blocks; `check-gates-anchors-selftest` proves it).
 - Issue #72's other items (#60 item 1 windows test timing, #54 and the rest) are accepted or leftover and unchanged.
+
+## Decisions (Eric, 2026-12-04, human-made)
+
+- ADR 0030 addendum: the windows-test rule drops the server-only paths (`SERVER_ONLY_DIRS` in `scripts/pre-push.sh`, checked by `make platform-check`); the guest job vets and tests the native packages only, and `vet-cross` and `vet-tags` build nothing of the server for Windows.
 
 ## Plan rulings of the 2026-11-30 whole-branch review fixes (NOT Eric's decisions; Eric may overrule)
 

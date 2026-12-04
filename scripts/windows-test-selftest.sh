@@ -508,6 +508,39 @@ case_stale_baseline() {
   finish_case
 }
 
+# The step names the job reports are checked against EXPECTED_STEPS (exit 3, nothing recorded).
+step_case() { # NAME MESSAGE
+  setup_case "$1"
+  run_script
+  expect_rc 3
+  expect_msg "$2"
+  expect_no_pass
+  expect_no_lock
+  finish_case
+}
+case_step_unknown() { step_case step-unknown "unknown step 'vet-tags-arm64'"; }
+case_step_missing() { step_case step-missing "the job did not report these steps: install-7"; }
+case_step_duplicate() { step_case step-duplicate "step 'vet-arm64' appears twice"; }
+case_step_malformed() { step_case step-malformed "malformed result line"; }
+
+# The Invoke-Step names of job.ps1 are exactly EXPECTED_STEPS of windows-test.sh (static; MUTATE_JOB names a job.ps1
+# copy to check instead, for the mutation below).
+job_steps() { sed -n "s/^Invoke-Step '\([^']*\)'.*/\1/p" "$1" | tr '\n' ' '; }
+expected_steps() { sed -n 's/^EXPECTED_STEPS="\(.*\)"$/\1 /p' "$ROOT/scripts/windows-test.sh"; }
+case_job_steps_match() {
+  CASE=job-steps-match CASE_FAILS=""
+  local want got
+  want=$(expected_steps)
+  got=$(job_steps "$ROOT/scripts/windows-test/job.ps1")
+  [ -n "$want" ] || { CASE_FAILS="no EXPECTED_STEPS line"; }
+  [ "$got" = "$want" ] || CASE_FAILS="job.ps1 steps '$got' differ from EXPECTED_STEPS '$want'"
+  # Mutation: a job.ps1 with one step renamed must be caught.
+  local m="$TMP/job-mutated.ps1"
+  sed "s/^Invoke-Step 'vet-arm64'/Invoke-Step 'vet-arm65'/" "$ROOT/scripts/windows-test/job.ps1" >"$m"
+  [ "$(job_steps "$m")" != "$want" ] || CASE_FAILS="$CASE_FAILS; the step-name check did not fire on a renamed step"
+  if [ -z "$CASE_FAILS" ]; then PASSED=$((PASSED + 1)); else FAILED=$((FAILED + 1)); FAILED_NAMES="$FAILED_NAMES $CASE"; echo "$CASE: $CASE_FAILS" >&2; fi
+}
+
 case_bad_vm_password() {
   setup_case bad-vm-password
   run_script
@@ -551,7 +584,7 @@ case_revert_fails() {
 
 for c in happy test_fails stale_pass_cleared tools_timeout already_running already_running_other_spelling stale_lock live_lock bad_lock reused_pid_lock other_user_lock mutex_timeout dash_commit bad_mutex_tries zero_pid_lock stale_stop_fails final_stop_fails \
   no_keychain source_vm copy_back_fails sigint term_ignoring_child_is_killed stop_grace_is_capped invalid_stop_grace_is_refused call_timeout_above_budget_is_refused run_timeout stale_baseline bad_vm_password \
-  bad_guest_password revert_retry revert_fails; do
+  bad_guest_password revert_retry revert_fails step_unknown step_missing step_duplicate step_malformed job_steps_match; do
   "case_$c"
 done
 

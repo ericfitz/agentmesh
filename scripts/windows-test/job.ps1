@@ -76,7 +76,8 @@ function Invoke-Step([string]$Name, [scriptblock]$Body) {
 function Get-NativePackages {
     $listed = @(go run ./tools/pkgsets native)
     if ($LASTEXITCODE -ne 0 -or $listed.Count -eq 0) {
-        Write-Output "pkgsets native failed or returned no packages (exit $LASTEXITCODE)"
+        # Write-Host: the caller captures this function's output as the package list.
+        Write-Host "pkgsets native failed or returned no packages (exit $LASTEXITCODE)"
         $global:LASTEXITCODE = 1
         return $null
     }

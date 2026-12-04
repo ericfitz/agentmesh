@@ -242,6 +242,21 @@ func TestPrePushDirsDrift(t *testing.T) {
 	}
 }
 
+// The third rule is wired into `check`: a drifted pre-push text alone makes run exit 1.
+func TestRunCheckReportsPrePushDrift(t *testing.T) {
+	withDespite(t, nil)
+	f := sample()
+	f.server = lines(m+"b", m+"cmd/agentmesh-server")
+	f.links["darwin"] = lines(m+"p\t"+m+"a", m+"a\t", m+"q\t"+m+"a", m+"b\t")
+	f.links["windows"] = f.links["darwin"]
+	withPrePush(t, "SERVER_ONLY_DIRS=(cmd/agentmesh-server internal/cli)\n")
+	var out, errb bytes.Buffer
+	code := run([]string{"check"}, &out, &errb, f.ls)
+	if code != 1 || !strings.Contains(out.String(), "SERVER_ONLY_DIRS lacks b") || !strings.Contains(out.String(), "names internal/cli, which is not server-only") {
+		t.Fatalf("exit %d out %q err %q", code, out.String(), errb.String())
+	}
+}
+
 func TestPrePushDirsMatch(t *testing.T) {
 	text, err := readPrePush()
 	if err != nil {
