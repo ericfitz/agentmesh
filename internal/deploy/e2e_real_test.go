@@ -206,13 +206,6 @@ func (e *e2e) phaseHuman(t *testing.T) {
 		t.Fatal(err)
 	}
 	password := strings.TrimSpace(string(pw))
-	// Known gap: `up -human` runs create-human, which binds the email but adds
-	// no users entry, so the server refuses the sign-in ("access denied: no
-	// users entry matches"). The test adds the entry by hand; remove this step
-	// when `up` admits the human itself.
-	if c, _, _ := e.deploy("", "admin", "-name", e.name, "--", "users", "add", "-identity", e2eHuman); c != 0 {
-		t.Fatal("admin users add failed")
-	}
 	var browserErr = make(chan error, 1)
 	open := func(raw string) error {
 		go func() { browserErr <- walkDex(raw, e2eHuman, password) }()

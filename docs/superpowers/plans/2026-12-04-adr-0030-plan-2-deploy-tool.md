@@ -69,6 +69,7 @@ The platform work rests on one computed fact, the server-only package set (what 
 | D10 | `C run --rm --no-deps -T server admin ca install /dev/stdin` | in: the certificate, PEM |
 | D11 | `C up -d --remove-orphans` | |
 | D12 | `C exec -T server /agentmesh-server admin create-human <email>` | |
+| D12b | `C exec -T server /agentmesh-server admin users add -identity <email>` | after D12, same conditions; idempotent; the human is not made an administrator |
 | D13 | `inspect --format {{.Image}} <container id>` | out: `sha256:...` |
 | D14 | `image inspect --format {{.Id}} <image reference>` | out: `sha256:...` |
 | D15 | `C logs [--follow] --tail <n> <service>` | |
@@ -123,6 +124,7 @@ These forms were run against Docker 29.10.1 and Compose 5.8.1 on 2026-12-04 whil
 22. **Not moved in this plan:** `make check-gates-selftest` (its direct `go test` calls), the CATS harness and its pre-commit hook, `make test-race`, and `make test-conformance` run by hand still build and run server code natively on a Mac. Plan 3 rewrites the selftest's blocks and the CATS target for Postgres and moves them then. Issue #98 is blocked until that is done.
 23. **`make build-server` builds a Linux binary on every host**; `vet`, `lint` and `build-all` cover the native set natively and every package for Linux (`vet-cross` gains a Linux lint).
 24. **`test-server` and `test-linux` join the Makefile gate targets** of the pre-push rule (`gate_blocks`), which is Eric's table: a change of their recipes selects `gates-selftest`.
+25. **Controller ruling (2026-12-04, Task 14):** `up -human` also adds the human to the users list (D12b), because `create-human` alone leaves the sign-in refused ("no users entry matches") and Decision 11 requires `login -human` to work; the human is not made an administrator.
 
 ---
 
@@ -720,6 +722,7 @@ The fake keeps its state in JSON files in its directory and answers the calls of
 | D10 | parse standard input with `pki.ParseCertificatePEM`; exit 2 when its key is not the fake's; print `installed <thumbprint>` the first time and `unchanged <thumbprint>` after |
 | D11 | every service of the file is `running`; a service that was already running keeps its id unless it is the server and control `image_id` (default `sha256:1`) changed since it started; the server's image id is the control value at that moment |
 | D12, D16 | `create-human E` prints `E created`, then `E already exists`; any other `admin` call prints its arguments joined by spaces and exits with control `admin_exit` (default 0); exit 1 when the server is not running |
+| D12b | `users add -identity E` prints `added`, then `already present` (state per project); exit 1 when the server is not running |
 | D13, D14 | the server container's image id; control `image_id` |
 | D15 | print `fake log line` |
 | D17 | the containers are gone; the volumes stay |

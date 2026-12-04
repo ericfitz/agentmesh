@@ -49,7 +49,7 @@ type options struct {
 	Human            string `json:"human,omitempty"`
 	DexPort          int    `json:"dex_port,omitempty"`
 	DexHash          string `json:"dex_hash,omitempty"` // bcrypt of the password in dex-password
-	// HumanRegistered is the address D12 last registered; up runs D12 until it equals Human.
+	// HumanRegistered is the address D12 and D12b last registered; up runs both until it equals Human.
 	HumanRegistered string            `json:"human_registered,omitempty"`
 	Settings        map[string]string `json:"settings,omitempty"` // the -set pairs
 }

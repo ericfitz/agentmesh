@@ -178,6 +178,7 @@ type fakeState struct {
 	Key        []byte // PKCS#8 of the fake's ECDSA key, kept with the trust volume
 	Installed  string // thumbprint of the installed intermediate
 	Humans     []string
+	Users      []string // identities of the users list
 	NextID     int
 	Project    string
 }
@@ -574,6 +575,17 @@ func fakeAdmin(ctl fakeCtl, st *fakeState, args []string, stdout, stderr io.Writ
 		}
 		st.Humans = append(st.Humans, args[1])
 		sayf(stdout, "%s created\n", args[1])
+		return 0, true, nil
+	}
+	if len(args) == 4 && args[0] == "users" && args[1] == "add" && args[2] == "-identity" {
+		for _, u := range st.Users {
+			if u == args[3] {
+				sayln(stdout, "already present")
+				return 0, false, nil
+			}
+		}
+		st.Users = append(st.Users, args[3])
+		sayln(stdout, "added")
 		return 0, true, nil
 	}
 	sayln(stdout, strings.Join(args, " "))

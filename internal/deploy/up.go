@@ -28,11 +28,16 @@ const (
 )
 
 // afterUp is called on every successful up before the summary; changed is
-// false on the no-op path. It registers the human (D12, only when something
+// false on the no-op path. It registers the human (D12 and D12b, only when something
 // changed), reconciles the default profile and names the Dex password file.
 var afterUp = func(ctx context.Context, s state, d docker, o options, thumbprint string, changed bool, stdout, stderr io.Writer) error {
 	if o.Human != "" && (changed || o.HumanRegistered != o.Human) {
 		if err := composeRun(ctx, d, s, nil, io.Discard, stderr, "exec", "-T", "server", "/agentmesh-server", "admin", "create-human", o.Human); err != nil {
+			return err
+		}
+		// D12b: create-human binds the email but adds no users entry, and the
+		// server refuses a sign-in without one. The human is not made an administrator.
+		if err := composeRun(ctx, d, s, nil, io.Discard, stderr, "exec", "-T", "server", "/agentmesh-server", "admin", "users", "add", "-identity", o.Human); err != nil {
 			return err
 		}
 		o.HumanRegistered = o.Human

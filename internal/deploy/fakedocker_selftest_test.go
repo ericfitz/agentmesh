@@ -179,6 +179,12 @@ func TestFakeOrphansAndAdmin(t *testing.T) {
 			t.Fatalf("create-human %d: %q", i, out)
 		}
 	}
+	for i, want := range []string{"added\n", "already present\n"} {
+		_, out, _ := fakeRun(t, f, "", s.compose("exec", "-T", "server", "/agentmesh-server", "admin", "users", "add", "-identity", "a@example.org")...)
+		if out != want {
+			t.Fatalf("users add %d: %q", i, out)
+		}
+	}
 	// A service dropped from the file is an orphan.
 	if err := os.WriteFile(s.path("compose.yml"), []byte("services:\n  server:\n    image: x\nvolumes:\n  trust:\n"), 0o600); err != nil {
 		t.Fatal(err)

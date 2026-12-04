@@ -84,7 +84,7 @@ func TestUpHuman(t *testing.T) {
 	port := answering(t)
 	out := mustUp(t, f, port, "-human", "person@example.com")
 	got := ids(f.calls())
-	if got != "D1 D2 D3 D4 D5 D6 D7 D8 D9 D10 D11 D12" {
+	if got != "D1 D2 D3 D4 D5 D6 D7 D8 D9 D10 D11 D12 D12b" {
 		t.Fatalf("calls %s", got)
 	}
 	dir := stateDirOf(f, "default")
@@ -99,6 +99,9 @@ func TestUpHuman(t *testing.T) {
 	last := f.calls()[f.callIndex("D12")]
 	if last[len(last)-1] != "person@example.com" {
 		t.Fatalf("D12: %v", last)
+	}
+	if c := f.calls()[f.callIndex("D12b")]; f.callIndex("D12b") != f.callIndex("D12")+1 || c[len(c)-1] != "person@example.com" || c[len(c)-2] != "-identity" {
+		t.Fatalf("D12b: %v", c)
 	}
 	pwPath := filepath.Join(dir, "dex-password")
 	pw := string(readFile(t, pwPath))
@@ -128,7 +131,7 @@ func TestUpHumanSecondRun(t *testing.T) {
 		t.Fatalf("stdout: %s", out)
 	}
 	for _, c := range f.calls()[n:] {
-		if id := callID(c); id == "D7" || id == "D12" || !strings.Contains("D1 D2 D3 D13 D14", id) {
+		if id := callID(c); id == "D7" || id == "D12" || id == "D12b" || !strings.Contains("D1 D2 D3 D13 D14", id) {
 			t.Fatalf("unexpected call %s", id)
 		}
 	}
@@ -185,6 +188,27 @@ func TestUpHumanRegistrationRetried(t *testing.T) {
 	}
 }
 
+// A failed D12b (D12 done) makes the next up run both again, then it is a no-op.
+func TestUpHumanUsersAddRetried(t *testing.T) {
+	f := newFake(t)
+	port := answering(t)
+	f.set("fail", map[string]int{"users add": 1})
+	if code, _, _ := upRun(f, port, "-human", "person@example.com"); code != 1 {
+		t.Fatalf("exit %d", code)
+	}
+	f.set("fail", map[string]int{})
+	n := len(f.calls())
+	code, out, errs := upPlain(f)
+	if code != 0 || f.callIndexFrom("D12", n) < 0 || f.callIndexFrom("D12b", n) < 0 {
+		t.Fatalf("exit %d, calls %s\n%s%s", code, ids(f.calls()[n:]), out, errs)
+	}
+	n = len(f.calls())
+	code, out, _ = upPlain(f)
+	if code != 0 || !strings.Contains(out, "nothing changed") || strings.Contains(ids(f.calls()[n:]), "D12") {
+		t.Fatalf("third up: %d %s %s", code, out, ids(f.calls()[n:]))
+	}
+}
+
 func TestUpHumanEmailChanged(t *testing.T) {
 	f := newFake(t)
 	port := answering(t)
@@ -197,6 +221,9 @@ func TestUpHumanEmailChanged(t *testing.T) {
 	}
 	if c := f.calls()[i]; c[len(c)-1] != "two@example.com" {
 		t.Fatalf("D12: %v", c)
+	}
+	if c := f.calls()[f.callIndexFrom("D12b", n)]; c[len(c)-1] != "two@example.com" {
+		t.Fatalf("D12b: %v", c)
 	}
 }
 
