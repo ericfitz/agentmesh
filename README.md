@@ -40,7 +40,7 @@ The Stop hook nudges a top-level agent whose working status (`planning`, `implem
 {"profiles": {}, "hooks": {"status_stale_minutes": 30}}
 ```
 
-`register` creates that profile when it does not exist yet, generates a key, writes it to a pending file (mode 0600, `credentials/<profile>/.pending/<identity>`), registers its public half and moves the file to the credential once the server accepts it; a run that fails leaves the pending file and the next run registers the same key. A server that listens beyond loopback needs an enrollment token from its operator (`agentmesh-server admin enrollment create`, run in the server container, for example `docker exec <container> /agentmesh-server admin enrollment create`):
+`register` creates that profile when it does not exist yet, generates a key, writes it to a pending file (mode 0600, `credentials/<profile>/.pending/<identity>`), registers its public half and moves the file to the credential once the server accepts it; a run that fails leaves the pending file and the next run registers the same key. A server that listens beyond loopback needs an enrollment token from its operator (`agentmesh-server admin enrollment create`, run in the server container, for example `docker exec <container> /agentmesh-server admin -sqlite /data/agentmesh.db enrollment create`, with the store the container was started with):
 
 ```sh
 agentmesh register -profile lab -server https://bus.example.com -identity pat -enrollment-token abe_...
