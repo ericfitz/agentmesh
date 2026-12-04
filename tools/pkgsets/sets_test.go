@@ -139,7 +139,7 @@ func TestNativeDespite(t *testing.T) {
 	if !slices.Contains(got, m+"p") {
 		t.Fatalf("p must stay native: %v", got)
 	}
-	// p is not linked by a client in this variant, so check reports no violation for it and the entry is used.
+	// p is client-linked, but the entry excuses it, so check reports no violation and the entry is used.
 	v, err := check(f.ls)
 	if err != nil {
 		t.Fatal(err)
@@ -161,6 +161,43 @@ func TestNativeDespite(t *testing.T) {
 	v, _ = check(f.ls)
 	if len(v) == 0 || !strings.Contains(strings.Join(v, "\n"), "stale nativeDespite entry p: a") {
 		t.Fatalf("violations %v", v)
+	}
+}
+
+func TestNativeDespiteForPackageNoClientLinks(t *testing.T) {
+	f := sample()
+	f.server = lines(m+"b", m+"cmd/agentmesh-server")
+	f.clients = lines(m+"a", m+"q") // p is not client-linked
+	withDespite(t, map[string][]string{"p": {"b"}})
+	v, err := check(f.ls)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(v) != 0 {
+		t.Fatalf("entry is applied by native, so it is not stale: %v", v)
+	}
+}
+
+func TestExternalTestPackageDepsCount(t *testing.T) {
+	withDespite(t, nil)
+	f := sample()
+	f.server = lines(m+"b", m+"cmd/agentmesh-server")
+	// p.test lists only the external test package; b is reached through p_test's own deps.
+	l := lines(
+		m+"p\t"+m+"a",
+		m+"p.test\t"+m+"a;"+m+"p_test [p.test]",
+		m+"p_test [p.test]\t"+m+"b",
+		m+"q\t"+m+"a",
+		m+"a\t",
+		m+"b\t",
+	)
+	f.links = map[string]string{"linux": l, "windows": l, "darwin": l}
+	got, err := native(f.ls, "windows")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if slices.Contains(got, m+"p") {
+		t.Fatalf("p links b through its external test package: %v", got)
 	}
 }
 

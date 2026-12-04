@@ -96,6 +96,7 @@ func linkSets(ls lister, goos string) (map[string][]string, error) {
 	if err != nil {
 		return nil, err
 	}
+	raw := map[string][]string{}         // path -> its recompiled variants ("q [p.test]")
 	deps := map[string]map[string]bool{} // import path as listed -> module packages it links
 	for _, l := range strings.Split(string(out), "\n") {
 		l = strings.TrimRight(l, "\r")
@@ -105,8 +106,12 @@ func linkSets(ls lister, goos string) (map[string][]string, error) {
 		path, rest, _ := strings.Cut(l, "\t")
 		set := map[string]bool{}
 		for _, d := range strings.Split(rest, ";") {
-			if d = stripVariant(strings.TrimSpace(d)); inModule(d) {
-				set[d] = true
+			d = strings.TrimSpace(d)
+			if v := stripVariant(d); inModule(v) {
+				set[v] = true
+			}
+			if d != stripVariant(d) {
+				raw[path] = append(raw[path], d)
 			}
 		}
 		deps[path] = set
@@ -122,6 +127,12 @@ func linkSets(ls lister, goos string) (map[string][]string, error) {
 		}
 		for d := range deps[path+".test"] {
 			all[d] = true
+		}
+		// The external test package ("p_test [p.test]") and other variants carry their own dependencies.
+		for _, v := range raw[path+".test"] {
+			for d := range deps[v] {
+				all[d] = true
+			}
 		}
 		res[path] = sortedKeys(all)
 	}
@@ -201,6 +212,12 @@ func check(ls lister) ([]string, error) {
 		if err != nil {
 			return nil, err
 		}
+		// An entry is used when native applies it: any package of ./..., client-linked or not.
+		for p, links := range sets {
+			for _, h := range linked(links, onlySet) {
+				used[rel(p)+" "+rel(h)] = true
+			}
+		}
 		cl, err := clientDeps(ls, goos)
 		if err != nil {
 			return nil, err
@@ -211,9 +228,6 @@ func check(ls lister) ([]string, error) {
 				return nil, fmt.Errorf("pkgsets: %s is linked by a client for %s but is not in the package list", p, goos)
 			}
 			hits := linked(links, onlySet)
-			for _, h := range hits {
-				used[rel(p)+" "+rel(h)] = true
-			}
 			if bad := effective(p, hits); len(bad) > 0 {
 				out = append(out, fmt.Sprintf("platform_violation=%s [%s] is linked by a client and its tests link %s", p, goos, strings.Join(bad, ", ")))
 			}
