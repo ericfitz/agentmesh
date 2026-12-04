@@ -235,7 +235,14 @@ func render(s state, o options) (rendered, error) {
 	r.ServerEnv = []byte(e.b.String())
 
 	if sibling {
-		r.PostgresEnv = []byte("POSTGRES_DB='agentmesh'\nPOSTGRES_USER='agentmesh'\nPOSTGRES_PASSWORD='" + o.PostgresPassword + "'\n")
+		var p envWriter
+		p.line("POSTGRES_DB", "agentmesh")
+		p.line("POSTGRES_USER", "agentmesh")
+		p.line("POSTGRES_PASSWORD", o.PostgresPassword)
+		if p.err != nil {
+			return r, p.err
+		}
+		r.PostgresEnv = []byte(p.b.String())
 	}
 	return r, nil
 }

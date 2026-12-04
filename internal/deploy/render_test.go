@@ -250,11 +250,19 @@ func TestRenderRefusesHostileValues(t *testing.T) {
 		func(o *options) { o.Settings = map[string]string{"a": "x\ny=1"} },
 		func(o *options) { o.PostgresDSN, o.PostgresPassword = "postgres://u@h.example/d'b", "" },
 		func(o *options) { o.Settings = map[string]string{"issuer": "a\x00b"} },
+		func(o *options) { o.PostgresPassword = "pw'x" },
 	} {
 		o := siblingOptions()
 		mod(&o)
-		if _, err := render(testState(t), o); err == nil || strings.Contains(err.Error(), "rm") {
-			t.Errorf("%+v: %v", o, err)
+		_, err := render(testState(t), o)
+		if err == nil {
+			t.Errorf("%+v accepted", o)
+			continue
+		}
+		for _, v := range []string{"rm", "y=1", "d'b", "a\x00b", "pw'x", "pw", "'"} {
+			if strings.Contains(err.Error(), v) {
+				t.Errorf("%+v: the error shows %q: %v", o, v, err)
+			}
 		}
 	}
 }

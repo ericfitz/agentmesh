@@ -233,6 +233,10 @@ func checkDSN(dsn string) error {
 		if h == "" {
 			continue
 		}
+		if strings.HasPrefix(h, "/") {
+			return usagef("-postgres: a unix-socket host is not reachable from the container; name host.docker.internal to reach the host's Postgres")
+		}
+		h = strings.TrimSuffix(strings.ToLower(h), ".")
 		a, err := netip.ParseAddr(h)
 		if h == "localhost" || (err == nil && (a.Unmap().IsLoopback() || a.IsUnspecified())) {
 			return usagef("-postgres: the host %q is the container itself from inside Docker; name host.docker.internal to reach the host's Postgres", h)
