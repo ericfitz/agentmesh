@@ -176,6 +176,17 @@ anchor_once() {
 }
 
 # revert: undo every mutation in the throwaway worktree.
+# go_test_linux LOG ARGS...: `go test ARGS` in the worktree with the output in LOG; on a host that is not
+# Linux it runs in the Linux container (scripts/verify-linux.sh --tree), for tests in *_linux_test.go files.
+go_test_linux() {
+	local out=$1
+	shift
+	if [ "$(uname -s)" = Linux ]; then
+		(cd "$wt" && go test "$@" >"$out" 2>&1)
+	else
+		(cd "$wt" && bash scripts/verify-linux.sh --tree --log "$out" -- go test "$@" >/dev/null 2>&1)
+	fi
+}
 revert() {
 	if anchors_only; then return 0; fi
 	git -C "$wt" checkout -- .
@@ -1030,7 +1041,8 @@ block_m8_exit_script_fires() {
 	m8_expect "$label" 2 "$tmp/empty.log"
 	bash "$wt/scripts/m8-exit-checks.sh" >"$log" 2>&1 || rc=$?
 	[ "$rc" -eq 2 ] || problem "$label" "no argument: exit $rc, expected 2"
-	(cd "$wt" && go test -count=1 -v -run '^(TestBothModes|TestNoInboxView|TestRunTUI.*)$' ./internal/tui/ ./internal/cli/ >"$real" 2>&1) || true
+	# TestRunTUIServerProfile is Linux-only, so a host that is not Linux takes the log from the container.
+	go_test_linux "$real" -count=1 -v -run '^(TestBothModes|TestNoInboxView|TestRunTUI.*)$' ./internal/tui/ ./internal/cli/ || true
 	m8_expect "$label" 0 "$real" modes=2 noinbox=1 cli=2 fail=0 words_ok=1 deps_ok=1
 	sed '/TestRunTUIServerProfile/d' "$real" >"$tmp/b25-m8-cli.log"
 	m8_expect "$label" 1 "$tmp/b25-m8-cli.log" cli=1
@@ -2094,9 +2106,9 @@ block_m11_deps_rule_fires() {
 # naming the selection), a check_* function that is in no group of scripts/check-gates.sh exits 2,
 # the tree mode of scripts/verify-linux.sh reports a failed container as a pass (its selftest
 # fails naming tree-fail), and, unmutated, the two groups are disjoint and together are the full list.
-# Task 4 adds platform-check: the clean tree prints platform_ok=1, a probe test file importing server/config
-# in internal/mcpcli fails `pkgsets check` (exit 1, naming the package and the import), the same file named
-# *_linux_test.go passes.
+# The block also checks platform-check: the clean tree prints platform_ok=1, a probe test file importing
+# server/config in internal/mcpcli fails `pkgsets check` (exit 1, naming the package and the import), and
+# the same file named *_linux_test.go passes.
 block_platform_selection_fires() {
 	local label=platform-selection-fires log="$tmp/b44z.log" rc
 	begin
