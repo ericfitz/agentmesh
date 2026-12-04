@@ -2115,6 +2115,25 @@ block_platform_selection_fires() {
 		grep -qF -- 'check_probe is in no group' "$log" || problem "$label" "a step in no group: log lacks 'is in no group': $(tail -n 3 "$log" | tr '\n' ' ')"
 	fi
 	revert
+	# a step in two groups, and a group entry that a full run would not run
+	if mutate_file "$label" scripts/check-gates.sh \
+		'HOST_STEPS=(check_no_skip=no-skip-in-test-wiring' \
+		'HOST_STEPS=(check_unreachable=postgres-unreachable-fails check_no_skip=no-skip-in-test-wiring'; then
+		rc=0
+		bash "$wt/scripts/check-gates.sh" --list >"$log" 2>&1 || rc=$?
+		[ "$rc" -eq 2 ] || problem "$label" "a step in two groups: exit $rc, expected 2: $(tail -n 3 "$log" | tr '\n' ' ')"
+		grep -qF -- 'check_unreachable is in 2 groups, expected exactly one' "$log" || problem "$label" "a step in two groups: log lacks the message: $(tail -n 3 "$log" | tr '\n' ' ')"
+	fi
+	revert
+	if mutate_file "$label" scripts/check-gates.sh \
+		'ALL_STEPS=(check_unreachable check_unit_excludes check_no_skip' \
+		'ALL_STEPS=(check_unreachable check_unit_excludes'; then
+		rc=0
+		bash "$wt/scripts/check-gates.sh" --list >"$log" 2>&1 || rc=$?
+		[ "$rc" -eq 2 ] || problem "$label" "a step missing from ALL_STEPS: exit $rc, expected 2: $(tail -n 3 "$log" | tr '\n' ' ')"
+		grep -qF -- 'check_no_skip is not in ALL_STEPS' "$log" || problem "$label" "a step missing from ALL_STEPS: log lacks the message: $(tail -n 3 "$log" | tr '\n' ' ')"
+	fi
+	revert
 	if mutate_file "$label" scripts/verify-linux.sh \
 		$'  echo "verify-linux: tree FAILED"\n  exit 1' \
 		$'  echo "verify-linux: tree FAILED"\n  exit 0'; then

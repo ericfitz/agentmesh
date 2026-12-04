@@ -6,8 +6,8 @@
 #             Linux `make check-gates` runs them in the Linux container (ADR 0030 addendum of 2026-12-04)
 #   --host    the other three (no-skip-in-test-wiring, generator-reacts-to-schema, postgres-no-docker-fails)
 #   --list    print the selected step names and run nothing
-# Every check_* function is in exactly one group (exit 2 `check-gates: step <function> is in no group`
-# otherwise); an unknown argument is exit 2.
+# Every check_* function is in exactly one group and in ALL_STEPS (exit 2 `check-gates: step <function> is in no
+# group`, `is in N groups, expected exactly one` or `is not in ALL_STEPS` otherwise); an unknown argument is exit 2.
 #
 # Proves the negative halves of the done gate. Each check prints exactly
 # "ok  <name>" or "FAIL <name>: <why>" (scripts/check-gates-selftest.sh greps
@@ -187,17 +187,32 @@ for arg in "$@"; do
 	esac
 done
 
-# Every step function is in exactly one group, and runs in a full run.
+# Every step function is in exactly one group and in ALL_STEPS; every entry of a group is a function that
+# exists and is in ALL_STEPS (a group naming a step a full run would not run is refused).
+in_all() { # in_all FUNCTION: return 0 when the function is in ALL_STEPS
+	local a
+	for a in "${ALL_STEPS[@]}"; do
+		[ "$a" != "$1" ] || return 0
+	done
+	return 1
+}
 while IFS= read -r fn; do
 	n=0
 	for e in "${SERVER_STEPS[@]}" "${HOST_STEPS[@]}"; do
 		[ "${e%%=*}" != "$fn" ] || n=$((n + 1))
 	done
-	if [ "$n" != 1 ]; then
+	if [ "$n" = 0 ]; then
 		echo "check-gates: step $fn is in no group" >&2
 		exit 2
+	elif [ "$n" -gt 1 ]; then
+		echo "check-gates: step $fn is in $n groups, expected exactly one" >&2
+		exit 2
 	fi
+	in_all "$fn" || { echo "check-gates: step $fn is not in ALL_STEPS" >&2; exit 2; }
 done < <(declare -F | awk '$3 ~ /^check_/ { print $3 }')
+for e in "${SERVER_STEPS[@]}" "${HOST_STEPS[@]}"; do
+	in_all "${e%%=*}" || { echo "check-gates: step ${e%%=*} is in a group but not in ALL_STEPS" >&2; exit 2; }
+done
 
 selected=()
 for fn in "${ALL_STEPS[@]}"; do

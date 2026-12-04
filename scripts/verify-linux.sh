@@ -116,12 +116,18 @@ cleanup() {
   if [ "$NET_MADE" = 1 ]; then
     "$DOCKER" rm -f "$TESTC" "$PG" >/dev/null 2>&1 || true
   fi
+  local had_child=0
   if [ -n "$CHILD" ]; then
+    had_child=1
     devstate_stop_child "$CHILD" "$STOP_GRACE"
     CHILD=""
   fi
-  # the log writer ends when the container's client closes the pipe
-  [ -z "$TEE" ] || wait "$TEE" 2>/dev/null || true
+  # the log writer ends when the container's client closes the pipe; with no client left (a signal
+  # before it started) nothing closes it, so stop it too
+  if [ -n "$TEE" ]; then
+    [ "$had_child" = 1 ] || kill "$TEE" 2>/dev/null || true
+    wait "$TEE" 2>/dev/null || true
+  fi
   if [ "$NET_MADE" = 1 ]; then
     "$DOCKER" network rm "$NET" >/dev/null 2>&1 || true
   fi
