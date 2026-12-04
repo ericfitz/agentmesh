@@ -15,7 +15,7 @@ type EnrollmentToken struct {
 
 type EnrollmentTokens interface {
 	// PutEnrollmentToken: ErrInvalid on an empty ID or TokenHash, UsesLeft < 1,
-	// ExpiresAt <= 0, or a non-empty Identity failing NameRule or reserved (slack-bridge included);
+	// ExpiresAt <= 0, or a non-empty Identity failing names.NameRule or reserved (slack-bridge included);
 	// ErrConflict when the ID or TokenHash is taken.
 	PutEnrollmentToken(ctx context.Context, t EnrollmentToken) error
 	// EnrollmentTokenByHash: ErrNotFound.

@@ -11,6 +11,11 @@ const (
 	KindTasks    Kind = "tasks"
 )
 
+// ValidKind reports whether k is a stored channel kind.
+func ValidKind(k Kind) bool {
+	return k == KindOrdinary || k == KindMemory || k == KindTasks
+}
+
 // Channel is a stored channel. Creator "" means none (Decision 92); it is
 // stored as ” and never NULL.
 type Channel struct {

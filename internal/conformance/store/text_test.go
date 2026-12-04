@@ -13,7 +13,7 @@ import (
 	"github.com/ericfitz/agentmesh/internal/store/sqlstore"
 )
 
-// Every caller-supplied string bound to a TEXT column passes store.TextRule
+// Every caller-supplied string bound to a TEXT column passes names.TextRule
 // (valid UTF-8, no NUL) before the query, on both engines (Decision 54):
 // SQLite stored such bytes while Postgres failed the statement raw (SQLSTATE
 // 22021, not a Store error) and aborted the transaction. A write of the

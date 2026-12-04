@@ -12,6 +12,7 @@ import (
 	"github.com/ericfitz/agentmesh/internal/bus"
 	"github.com/ericfitz/agentmesh/internal/core"
 	"github.com/ericfitz/agentmesh/internal/core/scopes"
+	"github.com/ericfitz/agentmesh/internal/names"
 	"github.com/ericfitz/agentmesh/internal/slackapi"
 	"github.com/ericfitz/agentmesh/internal/store"
 )
@@ -223,7 +224,7 @@ func noBridge(channel string) error {
 // bridgeOf finds the bridge of the channel name in tx. It matches the stored
 // name, so a bridge whose channel was removed behind its back is still found.
 func bridgeOf(ctx context.Context, tx store.Tx, channel string) (store.Bridge, error) {
-	if err := store.NameRule(channel); err != nil {
+	if err := names.NameRule(channel); err != nil {
 		return store.Bridge{}, core.E(bus.CodeValidation, "channel %s", err)
 	}
 	all, err := tx.ListBridges(ctx)

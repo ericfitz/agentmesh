@@ -481,6 +481,7 @@ block_m7_deps_rule_fires() {
 	m7_probe "$label" internal/core/notify/pgnotify/probe_m7.go "$m/internal/server/config" "deps_violation=$m/internal/core/notify/pgnotify imports $m/internal/server" pgnotify-no-server
 	m7_probe "$label" internal/slackapi/probe_m7.go "$m/internal/store" "deps_violation=$m/internal/slackapi imports $m/internal/store" slackapi-allowlist
 	m7_probe "$label" internal/slackapi/slackfake/probe_m7.go github.com/jmoiron/sqlx "deps_violation=$m/internal/slackapi/slackfake imports github.com/jmoiron/sqlx" slackapi-allowlist
+	m7_probe "$label" internal/names/probe_m7.go "$m/internal/oidctest" "deps_violation=$m/internal/names imports $m/internal/oidctest" names-leaf
 	m7_probe "$label" internal/slackbridge/probe_m7.go "$m/internal/slackapi/slackgo" "deps_violation=$m/internal/slackbridge imports $m/internal/slackapi/slackgo" slackbridge-isolation
 	m7_probe "$label" internal/slackbridge/probe_m7.go "$m/internal/server/config" "deps_violation=$m/internal/slackbridge imports $m/internal/server" slackbridge-isolation
 	m7_probe "$label" internal/cli/probe_m7.go "$m/internal/slackapi" "deps_violation=$m/internal/cli imports $m/internal/slackapi" slack-consumers

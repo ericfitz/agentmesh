@@ -87,7 +87,7 @@ func (s *Store) tryLockSession(ctx context.Context, l Locker, name, owner string
 	return true, nil
 }
 
-// checkLock refuses (ErrInvalid) a name or owner failing TextRule or empty:
+// checkLock refuses (ErrInvalid) a name or owner failing names.TextRule or empty:
 // an empty name has no row to name; an empty owner would equal the unheld
 // marker of a seeded leases row.
 func checkLock(name, owner string) error {

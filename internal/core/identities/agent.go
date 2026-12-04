@@ -9,6 +9,7 @@ import (
 	"github.com/ericfitz/agentmesh/internal/core"
 	"github.com/ericfitz/agentmesh/internal/core/channels"
 	"github.com/ericfitz/agentmesh/internal/core/scopes"
+	"github.com/ericfitz/agentmesh/internal/names"
 	"github.com/ericfitz/agentmesh/internal/store"
 )
 
@@ -54,7 +55,7 @@ func (s Service) createAgentIdentity(ctx context.Context, admin string, in bus.C
 	if store.ReservedIdentity(in.Name) {
 		return bus.AgentIdentity{}, core.E(bus.CodeValidation, "identity name %q is reserved", in.Name)
 	}
-	if err := store.NameRule(in.Name); err != nil {
+	if err := names.NameRule(in.Name); err != nil {
 		return bus.AgentIdentity{}, core.E(bus.CodeValidation, "identity name %q: %s", in.Name, err)
 	}
 	if err := (channels.Service{Core: s.Core}).EnsureGeneral(ctx); err != nil {

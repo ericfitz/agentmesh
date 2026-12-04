@@ -109,7 +109,7 @@ type Messages interface {
 	// SearchText: live, on channelIDs only, DESCENDING seq, so limit keeps
 	// the newest matches (the Store ranks no better than recency); ErrInvalid
 	// on an empty query (checked before the dialect is asked) or a term
-	// failing TextRule; empty channelIDs: empty result, no query.
+	// failing names.TextRule; empty channelIDs: empty result, no query.
 	SearchText(ctx context.Context, q search.Query, channelIDs []int64, f SearchFilter, limit int) ([]Message, error)
 	// TombstoneMessage returns false when already tombstoned or missing.
 	TombstoneMessage(ctx context.Context, seq, at int64) (bool, error)
@@ -123,7 +123,7 @@ type Messages interface {
 	OrdinaryMessagesBefore(ctx context.Context, createdBefore int64, limit int) ([]SeqChannel, error)
 	// UnembeddedMemories: v1 unembeddedFrom: live memories on channels of kind
 	// <> 'tasks' with no embedding and no failure for model. ErrInvalid on a
-	// model failing TextRule, as for DeleteStaleModel and the puts.
+	// model failing names.TextRule, as for DeleteStaleModel and the puts.
 	UnembeddedMemories(ctx context.Context, model string, limit int) ([]Message, error)
 	// PutEmbedding and PutEmbedFailure replace; they act only when the message
 	// is a live memory (v1 embed.go), else no-op.

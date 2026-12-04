@@ -4,7 +4,7 @@ import "context"
 
 // AgentStatus is one row of an identity's status history (issue #10): the
 // agent's own account of what it is doing. The Store applies no rule to Tag
-// (the core validates it), only TextRule to every text field.
+// (the core validates it), only names.TextRule to every text field.
 type AgentStatus struct {
 	Identity string
 	// Revision is assigned by AppendAgentStatus; the caller's value is ignored.
@@ -22,7 +22,7 @@ type AgentStatus struct {
 type AgentStatuses interface {
 	// AppendAgentStatus inserts the identity's next revision (max+1, 1 when
 	// none; s.Revision is ignored) and returns it. ErrNotFound: unknown
-	// identity (foreign key); ErrInvalid: TextRule on a text field, named.
+	// identity (foreign key); ErrInvalid: names.TextRule on a text field, named.
 	// Write transactions only (ErrReadOnly in Read).
 	AppendAgentStatus(ctx context.Context, s AgentStatus) (int64, error)
 	// PruneAgentStatuses deletes the identity's rows with revision <=

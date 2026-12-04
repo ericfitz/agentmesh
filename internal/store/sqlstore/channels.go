@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/ericfitz/agentmesh/internal/names"
 	"github.com/ericfitz/agentmesh/internal/store"
 )
 
@@ -46,7 +47,7 @@ func channelsOf(rows []channelRow) []store.Channel {
 }
 
 // identityRegistered reports whether name is a row of identities; a name
-// failing TextRule is not, without a query.
+// failing names.TextRule is not, without a query.
 func (t *tx) identityRegistered(ctx context.Context, name string) (bool, error) {
 	if badText(name) {
 		return false, nil
@@ -62,7 +63,7 @@ func (t *tx) CreateChannel(ctx context.Context, c store.ChannelCreate) (store.Ch
 	if err := t.writable(); err != nil {
 		return store.Channel{}, err
 	}
-	if err := store.NameRule(c.Name); err != nil {
+	if err := names.NameRule(c.Name); err != nil {
 		return store.Channel{}, fmt.Errorf("%w: channel name %q %s", store.ErrInvalid, c.Name, err)
 	}
 	if !store.ValidKind(c.Kind) {
@@ -121,7 +122,7 @@ func (t *tx) Channel(ctx context.Context, id int64) (store.Channel, error) {
 	return r.channel(), nil
 }
 
-// ChannelByName answers ErrNotFound for a name failing TextRule.
+// ChannelByName answers ErrNotFound for a name failing names.TextRule.
 func (t *tx) ChannelByName(ctx context.Context, name string) (store.Channel, error) {
 	if badText(name) {
 		return store.Channel{}, fmt.Errorf("%w: channel %q", store.ErrNotFound, name)
@@ -179,7 +180,7 @@ func (t *tx) RenameChannel(ctx context.Context, id int64, name string) error {
 	if err := t.writable(); err != nil {
 		return err
 	}
-	if err := store.NameRule(name); err != nil {
+	if err := names.NameRule(name); err != nil {
 		return fmt.Errorf("%w: channel name %q %s", store.ErrInvalid, name, err)
 	}
 	res, err := t.execW(ctx, "UPDATE channels SET name = ? WHERE id = ?", name, id)

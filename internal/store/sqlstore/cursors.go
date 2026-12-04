@@ -18,7 +18,7 @@ type cursorRow struct {
 	PendingEndSeq int64  `db:"pending_end_seq"`
 }
 
-// SetPendingToken: ErrInvalid on a token failing TextRule.
+// SetPendingToken: ErrInvalid on a token failing names.TextRule.
 func (t *tx) SetPendingToken(ctx context.Context, id, token string) error {
 	if err := t.writable(); err != nil {
 		return err
@@ -57,7 +57,7 @@ func (t *tx) Cursors(ctx context.Context, sessionID string) ([]store.Cursor, err
 }
 
 // PutCursor upserts; an unknown session or channel fails the foreign key and
-// maps to ErrNotFound, as does a session id failing TextRule.
+// maps to ErrNotFound, as does a session id failing names.TextRule.
 func (t *tx) PutCursor(ctx context.Context, c store.Cursor) error {
 	if err := t.guardSessionID(c.SessionID); err != nil {
 		return err

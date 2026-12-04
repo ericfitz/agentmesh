@@ -14,7 +14,7 @@ import (
 // the core; the Store holds bytes.
 
 // The model names the embedder's configuration, not a stored row: a model
-// failing TextRule is ErrInvalid everywhere but Embeddings, a lookup that
+// failing names.TextRule is ErrInvalid everywhere but Embeddings, a lookup that
 // finds none.
 
 func (t *tx) UnembeddedMemories(ctx context.Context, model string, limit int) ([]store.Message, error) {
@@ -124,7 +124,7 @@ func (t *tx) Embeddings(ctx context.Context, model string, channelIDs []int64, f
 
 // EmbedFailures is v1 admin.go StatusReport's two embed_failures queries: the
 // count joined to live messages, and the latest reason (failed_at DESC, seq
-// DESC). A model failing TextRule has no rows.
+// DESC). A model failing names.TextRule has no rows.
 func (t *tx) EmbedFailures(ctx context.Context, model string) (int, store.EmbedFailure, error) {
 	if badText(model) {
 		return 0, store.EmbedFailure{}, nil

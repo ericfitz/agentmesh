@@ -120,7 +120,7 @@ func (t *tx) SetACL(ctx context.Context, id int64, entries []store.ACLEntry) err
 }
 
 // ACLRowsFor returns the stored rows whose identity is one of names, in
-// (channel_id, identity) order, with no rule applied. A name failing TextRule
+// (channel_id, identity) order, with no rule applied. A name failing names.TextRule
 // matches nothing.
 func (t *tx) ACLRowsFor(ctx context.Context, names ...string) ([]store.ACLRow, error) {
 	seen := make(map[string]bool, len(names))

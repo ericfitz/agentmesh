@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/ericfitz/agentmesh/internal/names"
 	"github.com/ericfitz/agentmesh/internal/store"
 )
 
@@ -49,7 +50,7 @@ func (t *tx) PutEnrollmentToken(ctx context.Context, e store.EnrollmentToken) er
 		return fmt.Errorf("%w: enrollment token expiry must be positive", store.ErrInvalid)
 	}
 	if e.Identity != "" {
-		if err := store.NameRule(e.Identity); err != nil {
+		if err := names.NameRule(e.Identity); err != nil {
 			return fmt.Errorf("%w: enrollment token identity %q %s", store.ErrInvalid, e.Identity, err)
 		}
 		if store.ReservedIdentity(e.Identity) {
@@ -64,10 +65,10 @@ func (t *tx) PutEnrollmentToken(ctx context.Context, e store.EnrollmentToken) er
 	return err
 }
 
-// EnrollmentTokenByHash answers ErrNotFound for a hash failing TextRule
+// EnrollmentTokenByHash answers ErrNotFound for a hash failing names.TextRule
 // without a query: no such hash can be stored.
 func (t *tx) EnrollmentTokenByHash(ctx context.Context, hash string) (store.EnrollmentToken, error) {
-	if store.TextRule(hash) != nil {
+	if names.TextRule(hash) != nil {
 		return store.EnrollmentToken{}, fmt.Errorf("%w: enrollment token", store.ErrNotFound)
 	}
 	var r enrollmentRow
@@ -110,7 +111,7 @@ func (t *tx) ConsumeEnrollmentToken(ctx context.Context, id string, now int64) (
 	if err := t.writable(); err != nil {
 		return false, err
 	}
-	if store.TextRule(id) != nil {
+	if names.TextRule(id) != nil {
 		return false, notFoundToken(id)
 	}
 	var n int
@@ -135,7 +136,7 @@ func (t *tx) DeleteEnrollmentToken(ctx context.Context, id string) error {
 	if err := t.writable(); err != nil {
 		return err
 	}
-	if store.TextRule(id) != nil {
+	if names.TextRule(id) != nil {
 		return notFoundToken(id)
 	}
 	res, err := t.execW(ctx, "DELETE FROM enrollment_tokens WHERE id = ?", id)
@@ -153,7 +154,7 @@ func (t *tx) DeleteEnrollmentToken(ctx context.Context, id string) error {
 }
 
 // DeleteEnrollmentTokensFor deletes every token bound to identity; 0, nil when
-// there is none (or the name fails TextRule, which no token can carry).
+// there is none (or the name fails names.TextRule, which no token can carry).
 func (t *tx) DeleteEnrollmentTokensFor(ctx context.Context, identity string) (int, error) {
 	if err := t.writable(); err != nil {
 		return 0, err

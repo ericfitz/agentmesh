@@ -6,7 +6,7 @@ import (
 
 	"github.com/ericfitz/agentmesh/internal/auth/assertion"
 	"github.com/ericfitz/agentmesh/internal/gen"
-	"github.com/ericfitz/agentmesh/internal/store"
+	"github.com/ericfitz/agentmesh/internal/names"
 )
 
 // TestCheckTokenFormBounds calls the handler's own size check, which the
@@ -29,7 +29,7 @@ func TestCheckTokenFormBounds(t *testing.T) {
 	}
 	limits := map[string]int{
 		"actor_token": assertion.MaxTokenBytes, "client_assertion": assertion.MaxTokenBytes, "subject_token": assertion.MaxTokenBytes,
-		"client_id":        store.MaxNameBytes,
+		"client_id":        names.MaxNameBytes,
 		"actor_token_type": MaxOAuthFieldBytes, "audience": MaxOAuthFieldBytes, "client_assertion_type": MaxOAuthFieldBytes,
 		"grant_type": MaxOAuthFieldBytes, "requested_token_type": MaxOAuthFieldBytes, "resource": MaxOAuthFieldBytes,
 		"scope": MaxOAuthFieldBytes, "subject_token_type": MaxOAuthFieldBytes,

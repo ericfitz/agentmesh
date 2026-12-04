@@ -7,6 +7,7 @@ import (
 	"github.com/ericfitz/agentmesh/internal/core"
 	"github.com/ericfitz/agentmesh/internal/core/access"
 	"github.com/ericfitz/agentmesh/internal/core/rules"
+	"github.com/ericfitz/agentmesh/internal/names"
 	"github.com/ericfitz/agentmesh/internal/store"
 )
 
@@ -154,7 +155,7 @@ func (s Service) List(ctx context.Context, identity string) ([]bus.AgentStatusEn
 // identity's next set). An unknown or out-of-scope identity is not_found. The
 // result is never nil.
 func (s Service) History(ctx context.Context, identity, of string) ([]bus.AgentStatus, error) {
-	if err := store.NameRule(of); err != nil {
+	if err := names.NameRule(of); err != nil {
 		return nil, core.E(bus.CodeValidation, "identity %s", err)
 	}
 	out := []bus.AgentStatus{}

@@ -3,8 +3,9 @@ package cli
 import (
 	"os"
 	"strings"
-	"unicode"
 	"unicode/utf8"
+
+	"github.com/ericfitz/agentmesh/internal/names"
 )
 
 // osHostname is os.Hostname; tests replace it.
@@ -23,23 +24,8 @@ func hostHintFrom(hostname func() (string, error)) string {
 		return ""
 	}
 	h, _, _ = strings.Cut(strings.ToLower(strings.TrimSpace(h)), ".")
-	if !validHint(h) {
+	if names.NameRule(h) != nil {
 		return ""
 	}
 	return h
-}
-
-// validHint mirrors store.NameRule (internal/cli may not import
-// internal/store): 1-128 bytes, valid UTF-8, no NUL, no control characters, no
-// '/'. TestValidHintMatchesNameRule keeps the two equal.
-func validHint(s string) bool {
-	if len(s) == 0 || len(s) > 128 || !utf8.ValidString(s) || strings.ContainsRune(s, '/') {
-		return false
-	}
-	for _, r := range s {
-		if unicode.IsControl(r) {
-			return false
-		}
-	}
-	return true
 }

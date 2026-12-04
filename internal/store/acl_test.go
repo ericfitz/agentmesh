@@ -80,3 +80,17 @@ func TestValidPermission(t *testing.T) {
 		}
 	}
 }
+
+func TestAllPermissions(t *testing.T) {
+	if len(AllPermissions) != 3 {
+		t.Fatalf("AllPermissions = %v", AllPermissions)
+	}
+	for _, p := range AllPermissions {
+		if !ValidPermission(p) {
+			t.Errorf("%q not valid", p)
+		}
+	}
+	if ValidPermission("owner") || ValidPermission("") {
+		t.Fatal("unknown permission accepted")
+	}
+}

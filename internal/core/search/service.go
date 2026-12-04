@@ -16,6 +16,7 @@ import (
 	"github.com/ericfitz/agentmesh/internal/core"
 	"github.com/ericfitz/agentmesh/internal/core/access"
 	"github.com/ericfitz/agentmesh/internal/core/rules"
+	"github.com/ericfitz/agentmesh/internal/names"
 	query "github.com/ericfitz/agentmesh/internal/search"
 	"github.com/ericfitz/agentmesh/internal/store"
 )
@@ -156,7 +157,7 @@ func prepare(in bus.SearchInput, haveEmbedder bool) (prepared, error) {
 		if f.name == "" {
 			continue
 		}
-		if err := store.NameRule(f.name); err != nil {
+		if err := names.NameRule(f.name); err != nil {
 			return prepared{}, core.E(bus.CodeValidation, "%s %s", f.field, err)
 		}
 	}

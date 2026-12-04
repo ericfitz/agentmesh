@@ -10,6 +10,7 @@ import (
 	"github.com/ericfitz/agentmesh/internal/core"
 	"github.com/ericfitz/agentmesh/internal/core/channels"
 	"github.com/ericfitz/agentmesh/internal/core/notify"
+	"github.com/ericfitz/agentmesh/internal/names"
 	"github.com/ericfitz/agentmesh/internal/store"
 )
 
@@ -67,7 +68,7 @@ func (s Service) ResetCredential(ctx context.Context, name string) (int, error) 
 
 func resetCredential(ctx context.Context, tx store.Tx, name string) (int, error) {
 	if name != "" {
-		if err := store.NameRule(name); err != nil {
+		if err := names.NameRule(name); err != nil {
 			return 0, core.E(bus.CodeValidation, "identity %s", err)
 		}
 	}

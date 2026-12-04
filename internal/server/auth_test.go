@@ -24,6 +24,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ericfitz/agentmesh/internal/names"
 	"github.com/ericfitz/agentmesh/internal/testkit"
 
 	"github.com/go-jose/go-jose/v4"
@@ -1019,7 +1020,7 @@ func TestTokenFormBounds(t *testing.T) {
 		{"actor_token_type", MaxOAuthFieldBytes},
 		{"requested_token_type", MaxOAuthFieldBytes},
 		{"client_assertion_type", MaxOAuthFieldBytes},
-		{"client_id", store.MaxNameBytes},
+		{"client_id", names.MaxNameBytes},
 	} {
 		t.Run(c.field, func(t *testing.T) {
 			over := strings.Repeat("a", c.max+1)

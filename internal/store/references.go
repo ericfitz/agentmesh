@@ -45,7 +45,7 @@ func ValidRefKind(k RefKind) bool {
 type References interface {
 	// AddReference answers false for an existing row. ErrInvalid: an unknown
 	// list or kind, RefIdentity with an issuer, a claim kind without one, an
-	// empty value, or text failing TextRule.
+	// empty value, or text failing names.TextRule.
 	AddReference(ctx context.Context, r Reference) (bool, error)
 	// RemoveReference answers false for no row; the same ErrInvalid cases.
 	RemoveReference(ctx context.Context, r Reference) (bool, error)

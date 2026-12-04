@@ -12,7 +12,7 @@ import "context"
 // releases. Close releases every lock the Store holds.
 type Locks interface {
 	// TryLock takes or renews the named lock for owner. ErrInvalid on a name
-	// or owner empty or failing TextRule, or unless 0 < now < until; (false,
+	// or owner empty or failing names.TextRule, or unless 0 < now < until; (false,
 	// nil) when another owner holds it.
 	TryLock(ctx context.Context, name, owner string, now, until int64) (held bool, err error)
 	// Unlock releases the lock; a no-op (nil) unless this Store holds it for

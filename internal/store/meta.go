@@ -32,7 +32,7 @@ type Meta interface {
 	// cascade with their identities), every enrollment_tokens row, every users reference and
 	// every admins reference except {admins, identity, "", keep}; it keeps
 	// trust_material and everything else ResetData keeps (the core calls
-	// ResetData first). The Store adds no admins row for keep. ErrInvalid when keep fails TextRule. Write transactions only.
+	// ResetData first). The Store adds no admins row for keep. ErrInvalid when keep fails names.TextRule. Write transactions only.
 	ResetRegistry(ctx context.Context, keep string) error
 }
 

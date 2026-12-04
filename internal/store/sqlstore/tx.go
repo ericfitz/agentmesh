@@ -39,7 +39,7 @@ func (t *tx) rebind(q string) string { return sqlx.Rebind(t.d.BindType(), q) }
 
 // get and sel are for SELECT only. A mutating statement, even with
 // RETURNING, goes through getW, selW or execW. Every helper refuses a string
-// argument failing store.TextRule (textArgs) after the read-only guard.
+// argument failing names.TextRule (textArgs) after the read-only guard.
 func (t *tx) get(ctx context.Context, dest any, q string, args ...any) error {
 	if err := textArgs(args); err != nil {
 		return err

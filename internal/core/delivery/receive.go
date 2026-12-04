@@ -10,6 +10,7 @@ import (
 	"github.com/ericfitz/agentmesh/internal/core"
 	"github.com/ericfitz/agentmesh/internal/core/access"
 	"github.com/ericfitz/agentmesh/internal/core/rules"
+	"github.com/ericfitz/agentmesh/internal/names"
 	"github.com/ericfitz/agentmesh/internal/store"
 )
 
@@ -137,7 +138,7 @@ func (s Service) Receive(ctx context.Context, identity string, in bus.ReceiveInp
 		return bus.ReceiveResult{}, err
 	}
 	for _, name := range in.Channels {
-		if err := store.NameRule(name); err != nil {
+		if err := names.NameRule(name); err != nil {
 			return bus.ReceiveResult{}, core.E(bus.CodeValidation, "channel %s", err)
 		}
 	}

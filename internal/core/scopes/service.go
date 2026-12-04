@@ -11,6 +11,7 @@ import (
 	"github.com/ericfitz/agentmesh/internal/bus"
 	"github.com/ericfitz/agentmesh/internal/core"
 	"github.com/ericfitz/agentmesh/internal/core/access"
+	"github.com/ericfitz/agentmesh/internal/names"
 	"github.com/ericfitz/agentmesh/internal/store"
 )
 
@@ -35,7 +36,7 @@ func RequireOpen(ctx context.Context, tx store.Tx, name string) (store.Scope, er
 
 // load reads a scope that is not retired: unknown and retired are not_found.
 func load(ctx context.Context, tx store.Tx, name string) (store.Scope, error) {
-	if err := store.NameRule(name); err != nil {
+	if err := names.NameRule(name); err != nil {
 		return store.Scope{}, core.E(bus.CodeValidation, "scope %s", err)
 	}
 	sc, err := tx.Scope(ctx, name)

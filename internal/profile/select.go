@@ -5,8 +5,8 @@ import (
 	"fmt"
 	"slices"
 
+	"github.com/ericfitz/agentmesh/internal/names"
 	"github.com/ericfitz/agentmesh/internal/repoconfig"
-	"github.com/ericfitz/agentmesh/internal/store"
 )
 
 // ErrIdentityRequired is wrapped by ResolveIdentity's final error: no source
@@ -71,7 +71,7 @@ type IdentitySelection struct {
 // "profile", "credential" or "os-user".
 func (p Profile) ResolveIdentity(sel IdentitySelection) (identity, source string, err error) {
 	pick := func(id, src string) (string, string, error) {
-		if err := store.FileNameRule(id); err != nil {
+		if err := names.FileNameRule(id); err != nil {
 			return "", "", fmt.Errorf("identity %q (%s): %w", id, src, err)
 		}
 		return id, src, nil

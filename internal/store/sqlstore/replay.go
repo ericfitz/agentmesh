@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 
+	"github.com/ericfitz/agentmesh/internal/names"
 	"github.com/ericfitz/agentmesh/internal/store"
 )
 
@@ -14,7 +15,7 @@ func (t *tx) PutAssertionJTI(ctx context.Context, identity, jti string, expiresA
 	if err := t.writable(); err != nil {
 		return err
 	}
-	if err := store.NameRule(identity); err != nil {
+	if err := names.NameRule(identity); err != nil {
 		return fmt.Errorf("%w: assertion identity %v", store.ErrInvalid, err)
 	}
 	if jti == "" {

@@ -17,6 +17,7 @@ import (
 	"github.com/ericfitz/agentmesh/internal/bus"
 	"github.com/ericfitz/agentmesh/internal/core"
 	"github.com/ericfitz/agentmesh/internal/core/rules"
+	"github.com/ericfitz/agentmesh/internal/names"
 	"github.com/ericfitz/agentmesh/internal/store"
 )
 
@@ -100,7 +101,7 @@ func checkOwnerName(owner string) error {
 	if owner == "" {
 		return nil
 	}
-	if err := store.NameRule(owner); err != nil {
+	if err := names.NameRule(owner); err != nil {
 		return core.E(bus.CodeValidation, "owner %s", err)
 	}
 	return nil

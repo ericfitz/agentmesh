@@ -3,6 +3,8 @@ package store
 import (
 	"fmt"
 	"slices"
+
+	"github.com/ericfitz/agentmesh/internal/names"
 )
 
 // Permission is one ACL permission (Decision 80).
@@ -37,9 +39,9 @@ func ValidPermission(p Permission) bool {
 }
 
 // ValidateEntry rejects (ErrInvalid) an empty permission list, an unknown
-// permission, and an identity failing NameRule. everyone and admins pass.
+// permission, and an identity failing names.NameRule. everyone and admins pass.
 func ValidateEntry(e ACLEntry) error {
-	if err := NameRule(e.Identity); err != nil {
+	if err := names.NameRule(e.Identity); err != nil {
 		return fmt.Errorf("%w: ACL identity %q %s", ErrInvalid, e.Identity, err)
 	}
 	if len(e.Permissions) == 0 {

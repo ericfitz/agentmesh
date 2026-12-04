@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/ericfitz/agentmesh/internal/names"
 	"github.com/ericfitz/agentmesh/internal/store"
 )
 
@@ -23,13 +24,13 @@ type identityRow struct {
 }
 
 // guardIdentityName runs the read-only guard, then maps a name failing
-// TextRule to ErrNotFound for the writes that need the identity to exist: no
+// names.TextRule to ErrNotFound for the writes that need the identity to exist: no
 // such name can be stored, and Postgres would refuse it raw (SQLSTATE 22021).
 func (t *tx) guardIdentityName(name string) error {
 	if err := t.writable(); err != nil {
 		return err
 	}
-	if store.TextRule(name) != nil {
+	if names.TextRule(name) != nil {
 		return fmt.Errorf("%w: identity %q", store.ErrNotFound, name)
 	}
 	return nil
@@ -70,10 +71,10 @@ func identityUpdated(res sql.Result, err error, name string) error {
 }
 
 // checkIdentityName is the static part of the name rule shared by
-// CreateIdentity, CreateHuman and CreateScopedIdentity: NameRule, then the
+// CreateIdentity, CreateHuman and CreateScopedIdentity: names.NameRule, then the
 // reserved names.
 func checkIdentityName(name string) error {
-	if err := store.NameRule(name); err != nil {
+	if err := names.NameRule(name); err != nil {
 		return fmt.Errorf("%w: identity name %q %s", store.ErrInvalid, name, err)
 	}
 	if store.ReservedIdentity(name) {
@@ -98,7 +99,7 @@ func (t *tx) checkNewIdentityName(ctx context.Context, name string) error {
 	return nil
 }
 
-// CreateIdentity validates the name (NameRule, then the reserved names;
+// CreateIdentity validates the name (names.NameRule, then the reserved names;
 // Decision (Eric, 2026-10-21): Gate 0 item 1) before the INSERT.
 func (t *tx) CreateIdentity(ctx context.Context, name string, now int64) error {
 	if err := t.checkNewIdentityName(ctx, name); err != nil {
@@ -111,10 +112,10 @@ func (t *tx) CreateIdentity(ctx context.Context, name string, now int64) error {
 	return err
 }
 
-// Identity answers ErrNotFound for a name failing TextRule without a query:
+// Identity answers ErrNotFound for a name failing names.TextRule without a query:
 // no such name can be stored, and Postgres would refuse it raw.
 func (t *tx) Identity(ctx context.Context, name string) (store.Identity, error) {
-	if store.TextRule(name) != nil {
+	if names.TextRule(name) != nil {
 		return store.Identity{}, fmt.Errorf("%w: identity %q", store.ErrNotFound, name)
 	}
 	var r identityRow
@@ -142,7 +143,7 @@ func (t *tx) ListIdentities(ctx context.Context) ([]store.Identity, error) {
 }
 
 // SetAdmin, like every write by identity name, answers ErrNotFound for a name
-// failing TextRule (after the read-only guard).
+// failing names.TextRule (after the read-only guard).
 func (t *tx) SetAdmin(ctx context.Context, name string, admin bool) error {
 	if err := t.guardIdentityName(name); err != nil {
 		return err
@@ -183,9 +184,9 @@ func (t *tx) AdvanceTagAckedMark(ctx context.Context, name string, seq int64) er
 }
 
 // PutPublicKey validates the key before the upsert: Algorithm (Decision 55:
-// EdDSA or ES256), a non-empty KID passing TextRule and a non-empty Key (PKIX
+// EdDSA or ES256), a non-empty KID passing names.TextRule and a non-empty Key (PKIX
 // DER); a human identity is ErrConflict (the rule MarkHuman applies from the
-// other side); an unknown identity, and one failing TextRule (no such
+// other side); an unknown identity, and one failing names.TextRule (no such
 // identity can exist), is ErrNotFound.
 func (t *tx) PutPublicKey(ctx context.Context, k store.PublicKey) error {
 	if k.Algorithm != "EdDSA" && k.Algorithm != "ES256" {
@@ -194,7 +195,7 @@ func (t *tx) PutPublicKey(ctx context.Context, k store.PublicKey) error {
 	if k.KID == "" {
 		return fmt.Errorf("%w: public key kid must not be empty", store.ErrInvalid)
 	}
-	if err := store.TextRule(k.KID); err != nil {
+	if err := names.TextRule(k.KID); err != nil {
 		return fmt.Errorf("%w: public key kid %q %s", store.ErrInvalid, k.KID, err)
 	}
 	if len(k.Key) == 0 {
@@ -232,9 +233,9 @@ type identityKeyRow struct {
 	CreatedAt int64  `db:"created_at"`
 }
 
-// PublicKeys lists none, without a query, for a name failing TextRule.
+// PublicKeys lists none, without a query, for a name failing names.TextRule.
 func (t *tx) PublicKeys(ctx context.Context, name string) ([]store.PublicKey, error) {
-	if store.TextRule(name) != nil {
+	if names.TextRule(name) != nil {
 		return []store.PublicKey{}, nil
 	}
 	var rows []identityKeyRow
@@ -249,13 +250,13 @@ func (t *tx) PublicKeys(ctx context.Context, name string) ([]store.PublicKey, er
 	return out, nil
 }
 
-// DeletePublicKeys removes none for a name failing TextRule (after the
+// DeletePublicKeys removes none for a name failing names.TextRule (after the
 // read-only guard).
 func (t *tx) DeletePublicKeys(ctx context.Context, name string) (int, error) {
 	if err := t.writable(); err != nil {
 		return 0, err
 	}
-	if store.TextRule(name) != nil {
+	if names.TextRule(name) != nil {
 		return 0, nil
 	}
 	res, err := t.execW(ctx, "DELETE FROM identity_keys WHERE identity = ?", name)

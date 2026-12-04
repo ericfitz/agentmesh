@@ -8,6 +8,7 @@ import (
 	"github.com/ericfitz/agentmesh/internal/core"
 	"github.com/ericfitz/agentmesh/internal/core/access"
 	"github.com/ericfitz/agentmesh/internal/core/rules"
+	"github.com/ericfitz/agentmesh/internal/names"
 	"github.com/ericfitz/agentmesh/internal/store"
 )
 
@@ -21,7 +22,7 @@ import (
 // it after the retention window.
 func (s Service) Open(ctx context.Context, identity string, in bus.OpenSessionInput) (bus.Session, error) {
 	if in.Hint != "" {
-		if err := store.NameRule(in.Hint); err != nil {
+		if err := names.NameRule(in.Hint); err != nil {
 			return bus.Session{}, core.E(bus.CodeValidation, "hint %s", err)
 		}
 	}
@@ -39,7 +40,7 @@ func (s Service) Open(ctx context.Context, identity string, in bus.OpenSessionIn
 		if oc.Channel == "" {
 			return bus.Session{}, core.E(bus.CodeValidation, "cursor channel is required")
 		}
-		if err := store.NameRule(oc.Channel); err != nil {
+		if err := names.NameRule(oc.Channel); err != nil {
 			return bus.Session{}, core.E(bus.CodeValidation, "cursor channel %s", err)
 		}
 		if err := rules.NonNegative("cursor seq", oc.Seq); err != nil {
@@ -264,7 +265,7 @@ func (s Service) EnsureHinted(ctx context.Context, identity, hint string) (strin
 	if hint == "" {
 		return "", core.E(bus.CodeValidation, "hint is required")
 	}
-	if err := store.NameRule(hint); err != nil {
+	if err := names.NameRule(hint); err != nil {
 		return "", core.E(bus.CodeValidation, "hint %s", err)
 	}
 	newID, err := core.RandomHex(16)

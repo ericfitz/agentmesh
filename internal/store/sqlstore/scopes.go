@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/ericfitz/agentmesh/internal/names"
 	"github.com/ericfitz/agentmesh/internal/store"
 )
 
@@ -36,7 +37,7 @@ func (t *tx) CreateScope(ctx context.Context, name string, now int64) error {
 	if err := t.writable(); err != nil {
 		return err
 	}
-	if err := store.NameRule(name); err != nil {
+	if err := names.NameRule(name); err != nil {
 		return fmt.Errorf("%w: scope name %q %s", store.ErrInvalid, name, err)
 	}
 	_, err := t.execW(ctx, "INSERT INTO scopes (name, state, created_at, last_activity) VALUES (?, 'open', ?, ?)", name, now, now)
@@ -46,7 +47,7 @@ func (t *tx) CreateScope(ctx context.Context, name string, now int64) error {
 	return err
 }
 
-// Scope answers ErrNotFound for a name failing TextRule without a query.
+// Scope answers ErrNotFound for a name failing names.TextRule without a query.
 func (t *tx) Scope(ctx context.Context, name string) (store.Scope, error) {
 	if badText(name) {
 		return store.Scope{}, notFoundScope(name)

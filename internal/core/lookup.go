@@ -6,6 +6,7 @@ import (
 
 	"github.com/ericfitz/agentmesh/internal/bus"
 	"github.com/ericfitz/agentmesh/internal/core/access"
+	"github.com/ericfitz/agentmesh/internal/names"
 	"github.com/ericfitz/agentmesh/internal/store"
 )
 
@@ -35,7 +36,7 @@ func (c *Core) RequireForceRenewal(ctx context.Context, tx store.Tx, identity st
 // ChannelByName looks a channel up: validation for a name the name rule
 // refuses (a path parameter feeds it), not_found when it does not exist.
 func (c *Core) ChannelByName(ctx context.Context, tx store.Tx, name string) (store.Channel, error) {
-	if err := store.NameRule(name); err != nil {
+	if err := names.NameRule(name); err != nil {
 		return store.Channel{}, E(bus.CodeValidation, "channel %s", err)
 	}
 	ch, err := tx.ChannelByName(ctx, name)

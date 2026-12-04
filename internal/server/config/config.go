@@ -12,6 +12,7 @@ import (
 
 	"github.com/ericfitz/agentmesh/internal/core"
 	"github.com/ericfitz/agentmesh/internal/keyprovider"
+	"github.com/ericfitz/agentmesh/internal/names"
 	"github.com/ericfitz/agentmesh/internal/pki"
 	"github.com/ericfitz/agentmesh/internal/store"
 )
@@ -432,7 +433,7 @@ func validateIssuer(is Issuer) error {
 	if is.Name == "" {
 		return errors.New("name is required")
 	}
-	if err := store.NameRule(is.Name); err != nil {
+	if err := names.NameRule(is.Name); err != nil {
 		return fmt.Errorf("name %q %s", is.Name, err)
 	}
 	if store.ReservedIdentity(is.Name) {

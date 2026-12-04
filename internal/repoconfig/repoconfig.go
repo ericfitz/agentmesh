@@ -16,7 +16,7 @@ import (
 	"sort"
 
 	"github.com/ericfitz/agentmesh/internal/atomicfile"
-	"github.com/ericfitz/agentmesh/internal/store"
+	"github.com/ericfitz/agentmesh/internal/names"
 )
 
 // File is a parsed .local/agentmesh.json.
@@ -32,9 +32,9 @@ func pathIn(dir string) string { return filepath.Join(dir, ".local", "agentmesh.
 
 // ValidProfileName reports why name cannot name a profile: profile names
 // become directory names under credentials/ and tokens/, so they follow
-// store.FileNameRule.
+// names.FileNameRule.
 func ValidProfileName(name string) error {
-	return store.FileNameRule(name)
+	return names.FileNameRule(name)
 }
 
 // Find walks up from dir to the nearest .local/agentmesh.json, stopping at the

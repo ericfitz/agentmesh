@@ -8,6 +8,7 @@ import (
 
 	"github.com/ericfitz/agentmesh/internal/bus"
 	"github.com/ericfitz/agentmesh/internal/core"
+	"github.com/ericfitz/agentmesh/internal/names"
 	"github.com/ericfitz/agentmesh/internal/store"
 )
 
@@ -37,7 +38,7 @@ func ParseReference(list, issuer, email, group, subject, identity string) (store
 		if issuer != "" {
 			return r, core.E(bus.CodeValidation, "an identity reference takes no issuer")
 		}
-		if err := store.NameRule(r.Value); err != nil {
+		if err := names.NameRule(r.Value); err != nil {
 			return r, core.E(bus.CodeValidation, "identity %q: %v", r.Value, err)
 		}
 		return r, nil

@@ -15,7 +15,7 @@ import (
 	"github.com/ericfitz/agentmesh/internal/atomicfile"
 	"github.com/ericfitz/agentmesh/internal/auth/keys"
 	"github.com/ericfitz/agentmesh/internal/fileacl"
-	"github.com/ericfitz/agentmesh/internal/store"
+	"github.com/ericfitz/agentmesh/internal/names"
 )
 
 // maxKeyFile bounds a credential file read; a PKCS#8 key is far smaller.
@@ -28,10 +28,10 @@ var tempName = regexp.MustCompile(`\.tmp-[0-9a-f]{16}$`)
 // by the identity (profile.CredentialDir(configDir, profile)).
 type Store struct{ Dir string }
 
-// checkName applies the identity file name rule (store.FileNameRule): an
+// checkName applies the identity file name rule (names.FileNameRule): an
 // identity names its credential and token files.
 func checkName(identity string) error {
-	if err := store.FileNameRule(identity); err != nil {
+	if err := names.FileNameRule(identity); err != nil {
 		return fmt.Errorf("credential: identity %q: %w", identity, err)
 	}
 	return nil

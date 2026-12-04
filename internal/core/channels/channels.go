@@ -9,6 +9,7 @@ import (
 	"github.com/ericfitz/agentmesh/internal/core/access"
 	"github.com/ericfitz/agentmesh/internal/core/notify"
 	"github.com/ericfitz/agentmesh/internal/core/scopes"
+	"github.com/ericfitz/agentmesh/internal/names"
 	"github.com/ericfitz/agentmesh/internal/store"
 )
 
@@ -135,7 +136,7 @@ func (s Service) adminChannel(ctx context.Context, tx store.Tx, p access.Princip
 // validate.
 func (s Service) visibleACL(ctx context.Context, tx store.Tx, p access.Principal, entries []store.ACLEntry) error {
 	for _, e := range entries {
-		if store.ReservedIdentity(e.Identity) || store.NameRule(e.Identity) != nil {
+		if store.ReservedIdentity(e.Identity) || names.NameRule(e.Identity) != nil {
 			continue // the Store's own refusal (and its text) applies
 		}
 		d, err := s.Access.Check(ctx, tx, p, access.Identity{Name: e.Identity}, access.See)

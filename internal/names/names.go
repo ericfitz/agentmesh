@@ -1,4 +1,5 @@
-package store
+// Package names holds the name and text rules the Store, the core, the server and the clients share. It imports the standard library only (rule names-leaf).
+package names
 
 import (
 	"errors"
@@ -78,9 +79,4 @@ func FileNameRule(name string) error {
 		}
 	}
 	return nil
-}
-
-// ValidKind reports whether k is a stored channel kind.
-func ValidKind(k Kind) bool {
-	return k == KindOrdinary || k == KindMemory || k == KindTasks
 }

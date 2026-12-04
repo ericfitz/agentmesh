@@ -14,9 +14,9 @@ import (
 	"strings"
 
 	"github.com/ericfitz/agentmesh/internal/atomicfile"
+	"github.com/ericfitz/agentmesh/internal/names"
 	"github.com/ericfitz/agentmesh/internal/pki"
 	"github.com/ericfitz/agentmesh/internal/repoconfig"
-	"github.com/ericfitz/agentmesh/internal/store"
 	"github.com/ericfitz/agentmesh/internal/strictjson"
 )
 
@@ -149,7 +149,7 @@ func (p Profile) Validate() error {
 		}
 	}
 	if p.Identity != "" {
-		if err := store.FileNameRule(p.Identity); err != nil {
+		if err := names.FileNameRule(p.Identity); err != nil {
 			return fmt.Errorf("identity %q: %w", p.Identity, err)
 		}
 	}

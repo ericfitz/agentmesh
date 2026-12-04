@@ -20,7 +20,7 @@ type subscriptionRow struct {
 
 // Subscribe is a no-op when the subscription exists (the first AckedSeq and
 // CreatedAt stay); ErrNotFound on an unknown identity or channel, or an
-// identity failing TextRule (every method here treats such an identity as
+// identity failing names.TextRule (every method here treats such an identity as
 // unknown).
 func (t *tx) Subscribe(ctx context.Context, identity string, channelID, ackedSeq, now int64) error {
 	if err := t.guardIdentityName(identity); err != nil {

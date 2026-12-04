@@ -35,7 +35,7 @@
 # azurekms-importers,
 # slackbridge-isolation, slack-consumers, keyprovider-leaf,
 # keyprovider-consumers, pki-leaf, trust-leaf, provenance-leaf, diaglog-leaf,
-# otel-confined); the self-test
+# names-leaf, otel-confined); the self-test
 # (scripts/check-gates-selftest.sh) requires each probe to trip exactly one
 # rule, except the internal/atomicfile probe, which trips exactly
 # keyprovider-leaf, pki-leaf and trust-leaf (each of the three allows
@@ -361,6 +361,9 @@ import_check() {
 	# The client's diagnostic logger (ADR 0022) imports the standard library and
 	# lumberjack only; liveness is passed in by the caller, so no internal/procs.
 	check_allowlist diaglog-leaf ./internal/diaglog "$MOD/internal/diaglog" gopkg.in/natefinch/lumberjack.v2
+	# The name and text rules (ADR 0030) are shared by the Store, the core, the
+	# server and the clients: internal/names imports the standard library only.
+	check_allowlist names-leaf ./internal/names "$MOD/internal/names"
 	check_allowlist provenance-leaf ./internal/provenance "$MOD/internal/provenance" "$MOD/internal/pki" github.com/go-jose/go-jose/v4
 	local tags
 	for tags in "" "$M7_TAGS"; do

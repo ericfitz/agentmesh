@@ -110,7 +110,7 @@ func checkLimit(limit int) error {
 	return nil
 }
 
-// checkMessageText runs TextRule over every TEXT the message stores. The
+// checkMessageText runs names.TextRule over every TEXT the message stores. The
 // metadata is marshaled to one JSON column, which would escape a NUL and
 // replace invalid UTF-8 silently; it is refused instead of stored altered.
 func checkMessageText(m store.NewMessage) error {
@@ -220,7 +220,7 @@ func (t *tx) Message(ctx context.Context, seq int64) (store.Message, error) {
 }
 
 // excludeSQL is v1 receive.go ownClause re-keyed to sender and session_id: an
-// AND clause per set field. A value failing TextRule matches no stored row,
+// AND clause per set field. A value failing names.TextRule matches no stored row,
 // so excluding it excludes nothing and adds no clause (Postgres would refuse
 // a NUL parameter).
 func excludeSQL(f store.MessageFilter) (string, []any) {
@@ -238,7 +238,7 @@ func excludeSQL(f store.MessageFilter) (string, []any) {
 }
 
 // tagsFilterSQL is v1 tagsFilter: one EXISTS per pattern, ANDed. ok is false
-// when a pattern's range fails TextRule (it matches no stored tag).
+// when a pattern's range fails names.TextRule (it matches no stored tag).
 func tagsFilterSQL(patterns []store.TagPattern) (q string, args []any, ok bool) {
 	for _, p := range patterns {
 		if badText(p.Lo, p.Hi) {
@@ -252,7 +252,7 @@ func tagsFilterSQL(patterns []store.TagPattern) (q string, args []any, ok bool) 
 
 // searchFilterSQL is v1 searchFilters over alias m without the DM branch.
 // ok is false when the filter can match nothing (a sender or pattern failing
-// TextRule).
+// names.TextRule).
 func searchFilterSQL(f store.SearchFilter) (q string, args []any, ok bool) {
 	if f.Sender != "" {
 		if badText(f.Sender) {
@@ -336,7 +336,7 @@ func (t *tx) MessagesBefore(ctx context.Context, channelID, beforeSeq int64, pat
 }
 
 // MessagesInRange applies v1 tagsFilter: one EXISTS per pattern, ANDed. A
-// pattern whose range fails TextRule matches no stored tag, so the result is
+// pattern whose range fails names.TextRule matches no stored tag, so the result is
 // empty without a query.
 func (t *tx) MessagesInRange(ctx context.Context, channelID, fromSeq, toSeq int64, patterns []store.TagPattern, f store.MessageFilter, limit int) ([]store.Message, error) {
 	if err := checkLimit(limit); err != nil {
@@ -356,7 +356,7 @@ func (t *tx) MessagesInRange(ctx context.Context, channelID, fromSeq, toSeq int6
 }
 
 // SearchText: the one query shape, engine-independent; the dialect supplies
-// the condition on alias m. A term failing TextRule is ErrInvalid (search.Parse
+// the condition on alias m. A term failing names.TextRule is ErrInvalid (search.Parse
 // keeps a NUL inside a word). Newest first, so limit keeps the newest matches.
 func (t *tx) SearchText(ctx context.Context, q search.Query, channelIDs []int64, f store.SearchFilter, limit int) ([]store.Message, error) {
 	if q.Empty() {

@@ -31,7 +31,7 @@ func (r humanBindingRow) binding() store.HumanBinding {
 }
 
 // checkSubject enforces that issuer and subject are both set or both empty,
-// and that each passes TextRule.
+// and that each passes names.TextRule.
 func checkSubject(issuer, subject string) error {
 	if (issuer == "") != (subject == "") {
 		return fmt.Errorf("%w: provider issuer and subject must be set together", store.ErrInvalid)

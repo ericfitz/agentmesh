@@ -15,8 +15,8 @@ const MaxJTIBytes = 256
 // accepted. Times are Unix milliseconds.
 type AssertionReplays interface {
 	// PutAssertionJTI records jti for identity until expiresAt. ErrInvalid:
-	// identity failing NameRule, jti empty, longer than MaxJTIBytes or
-	// failing TextRule, expiresAt <= 0. ErrConflict: the (identity, jti) pair
+	// identity failing names.NameRule, jti empty, longer than MaxJTIBytes or
+	// failing names.TextRule, expiresAt <= 0. ErrConflict: the (identity, jti) pair
 	// is already stored (a replay), enforced by the primary key so concurrent
 	// inserters on any number of replicas are serialized by the database; the
 	// same jti under another identity is not a replay. Write transactions

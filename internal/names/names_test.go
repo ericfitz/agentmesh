@@ -1,4 +1,4 @@
-package store
+package names
 
 import (
 	"strings"
@@ -72,19 +72,6 @@ func TestTextRule(t *testing.T) {
 	}
 }
 
-func TestValidKind(t *testing.T) {
-	for _, k := range []Kind{KindOrdinary, KindMemory, KindTasks} {
-		if !ValidKind(k) {
-			t.Errorf("ValidKind(%q) = false, want true", k)
-		}
-	}
-	for _, k := range []Kind{"", "dm", "Ordinary"} {
-		if ValidKind(k) {
-			t.Errorf("ValidKind(%q) = true, want false", k)
-		}
-	}
-}
-
 func TestFileNameRule(t *testing.T) {
 	for _, ok := range []string{"pat", "a-b.c", "con-man", "console", "com10", "lpt", "nul2x", "a.con"} {
 		if err := FileNameRule(ok); err != nil {
@@ -99,22 +86,11 @@ func TestFileNameRule(t *testing.T) {
 	}
 }
 
-func TestMaxNameBytesAndAllPermissions(t *testing.T) {
+func TestMaxNameBytes(t *testing.T) {
 	if MaxNameBytes != 128 {
 		t.Fatalf("MaxNameBytes = %d", MaxNameBytes)
 	}
 	if NameRule(strings.Repeat("a", MaxNameBytes)) != nil || NameRule(strings.Repeat("a", MaxNameBytes+1)) == nil {
 		t.Fatal("NameRule does not follow MaxNameBytes")
-	}
-	if len(AllPermissions) != 3 {
-		t.Fatalf("AllPermissions = %v", AllPermissions)
-	}
-	for _, p := range AllPermissions {
-		if !ValidPermission(p) {
-			t.Errorf("%q not valid", p)
-		}
-	}
-	if ValidPermission("owner") || ValidPermission("") {
-		t.Fatal("unknown permission accepted")
 	}
 }

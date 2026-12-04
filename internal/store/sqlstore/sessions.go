@@ -59,7 +59,7 @@ func sessionUpdated(res sql.Result, err error, id string) error {
 	return nil
 }
 
-// guardSessionID runs the read-only guard, then maps an id failing TextRule
+// guardSessionID runs the read-only guard, then maps an id failing names.TextRule
 // to ErrNotFound for the writes that need the session to exist.
 func (t *tx) guardSessionID(id string) error {
 	if err := t.writable(); err != nil {
@@ -71,8 +71,8 @@ func (t *tx) guardSessionID(id string) error {
 	return nil
 }
 
-// OpenSession validates the session's own text (TextRule: ErrInvalid) before
-// the identity it names (failing TextRule: ErrNotFound, as for an unknown
+// OpenSession validates the session's own text (names.TextRule: ErrInvalid) before
+// the identity it names (failing names.TextRule: ErrNotFound, as for an unknown
 // identity).
 func (t *tx) OpenSession(ctx context.Context, s store.Session) error {
 	if err := t.writable(); err != nil {
@@ -124,7 +124,7 @@ func (t *tx) SessionByResumeTokenHash(ctx context.Context, hash string) (store.S
 }
 
 // ListSessions orders by opened_at, then id in byte order (sorted here, not
-// by ORDER BY: see sortByBytes); an identity failing TextRule has none.
+// by ORDER BY: see sortByBytes); an identity failing names.TextRule has none.
 func (t *tx) ListSessions(ctx context.Context, identity string) ([]store.Session, error) {
 	if badText(identity) {
 		return []store.Session{}, nil
@@ -203,7 +203,7 @@ func (t *tx) DeleteSessions(ctx context.Context, lapsedBefore int64, limit int) 
 }
 
 // RegisterWatch replaces the registered watch and renews the lease
-// (Decisions 42, 68). ErrInvalid on a watch id failing TextRule.
+// (Decisions 42, 68). ErrInvalid on a watch id failing names.TextRule.
 func (t *tx) RegisterWatch(ctx context.Context, id, watchID string, leaseUntil int64) error {
 	if err := t.writable(); err != nil {
 		return err

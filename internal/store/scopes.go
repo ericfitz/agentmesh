@@ -32,10 +32,10 @@ type Scope struct {
 	CreatedAt, DoneAt, RetiredAt, LastActivity int64
 }
 
-// Scopes is the scope registry. A scope name is checked with NameRule and
+// Scopes is the scope registry. A scope name is checked with names.NameRule and
 // shares no namespace with channel or identity names.
 type Scopes interface {
-	// CreateScope: ErrInvalid (NameRule); ErrConflict when the name exists in
+	// CreateScope: ErrInvalid (names.NameRule); ErrConflict when the name exists in
 	// any state. LastActivity = now.
 	CreateScope(ctx context.Context, name string, now int64) error
 	Scope(ctx context.Context, name string) (Scope, error) // ErrNotFound

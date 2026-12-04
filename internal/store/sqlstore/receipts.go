@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/ericfitz/agentmesh/internal/names"
 	"github.com/ericfitz/agentmesh/internal/store"
 )
 
@@ -24,10 +25,10 @@ type receiptRow struct {
 }
 
 // Receipt returns an unexpired receipt only (expires_at > now). An identity or
-// key failing TextRule finds nothing, without a query: PutReceipt refuses
+// key failing names.TextRule finds nothing, without a query: PutReceipt refuses
 // such strings, and Postgres would refuse them raw (SQLSTATE 22021).
 func (t *tx) Receipt(ctx context.Context, identity, key string, now int64) (store.Receipt, bool, error) {
-	if store.TextRule(identity) != nil || store.TextRule(key) != nil {
+	if names.TextRule(identity) != nil || names.TextRule(key) != nil {
 		return store.Receipt{}, false, nil
 	}
 	var r receiptRow
@@ -42,7 +43,7 @@ func (t *tx) Receipt(ctx context.Context, identity, key string, now int64) (stor
 }
 
 // PutReceipt replaces any receipt for (identity, key). Identity and Key must
-// be non-empty, and Identity, Key, Fingerprint and Result pass TextRule
+// be non-empty, and Identity, Key, Fingerprint and Result pass names.TextRule
 // (valid UTF-8, no NUL: all four are TEXT columns).
 func (t *tx) PutReceipt(ctx context.Context, r store.Receipt) error {
 	if r.Identity == "" || r.Key == "" {
@@ -51,7 +52,7 @@ func (t *tx) PutReceipt(ctx context.Context, r store.Receipt) error {
 	for _, f := range []struct{ name, value string }{
 		{"identity", r.Identity}, {"key", r.Key}, {"fingerprint", r.Fingerprint}, {"result", string(r.Result)},
 	} {
-		if err := store.TextRule(f.value); err != nil {
+		if err := names.TextRule(f.value); err != nil {
 			return fmt.Errorf("%w: receipt %s %s", store.ErrInvalid, f.name, err)
 		}
 	}

@@ -19,6 +19,7 @@ import (
 	"github.com/ericfitz/agentmesh/internal/core/sessions"
 	"github.com/ericfitz/agentmesh/internal/core/tasks"
 	"github.com/ericfitz/agentmesh/internal/gen"
+	"github.com/ericfitz/agentmesh/internal/names"
 	"github.com/ericfitz/agentmesh/internal/slackapi"
 	"github.com/ericfitz/agentmesh/internal/store"
 )
@@ -63,10 +64,10 @@ func idBound(src string) bound {
 func seqBound(src string) bound { return idBound(src) }
 
 func nameBound(src string) bound {
-	return bound{MaxLength: n(store.MaxNameBytes), Unit: bytesUnit, Source: "store.NameRule; " + src}
+	return bound{MaxLength: n(names.MaxNameBytes), Unit: bytesUnit, Source: "names.NameRule; " + src}
 }
 func pathNameBound(src string) bound {
-	return bound{MaxLength: n(3 * store.MaxNameBytes), Unit: encoded, Source: "store.NameRule; ruling 15; " + src}
+	return bound{MaxLength: n(3 * names.MaxNameBytes), Unit: encoded, Source: "names.NameRule; ruling 15; " + src}
 }
 func lineBound(src string) bound {
 	return bound{MaxLength: n(rules.MaxLineRunes), Unit: codePoints, Source: "rules.MaxLineRunes; " + src}
@@ -251,7 +252,7 @@ var bounds = map[string]bound{
 	"schemas/TokenRequest.audience":              oauthBound("audience"),
 	"schemas/TokenRequest.client_assertion":      jwtBound("client_assertion"),
 	"schemas/TokenRequest.client_assertion_type": oauthBound("client_assertion_type"),
-	"schemas/TokenRequest.client_id":             {MaxLength: n(store.MaxNameBytes), Unit: bytesUnit, Source: "store.NameRule; an identity name"},
+	"schemas/TokenRequest.client_id":             {MaxLength: n(names.MaxNameBytes), Unit: bytesUnit, Source: "names.NameRule; an identity name"},
 	"schemas/TokenRequest.grant_type":            oauthBound("grant_type"),
 	"schemas/TokenRequest.requested_token_type":  oauthBound("requested_token_type"),
 	"schemas/TokenRequest.resource":              oauthBound("resource"),

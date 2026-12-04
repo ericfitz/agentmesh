@@ -35,8 +35,8 @@ type tagPatternRow struct {
 }
 
 // SubscribeTags inserts the set and its pattern rows; no-op when present.
-// ErrInvalid on a key, pattern, lo or hi failing TextRule; then ErrNotFound
-// on an unknown identity, or one failing TextRule (every method here treats
+// ErrInvalid on a key, pattern, lo or hi failing names.TextRule; then ErrNotFound
+// on an unknown identity, or one failing names.TextRule (every method here treats
 // such an identity, or key, as unknown).
 func (t *tx) SubscribeTags(ctx context.Context, s store.TagSubscription) error {
 	if err := t.writable(); err != nil {

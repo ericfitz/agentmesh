@@ -4,8 +4,6 @@ import (
 	"errors"
 	"strings"
 	"testing"
-
-	"github.com/ericfitz/agentmesh/internal/store"
 )
 
 func TestHostHint(t *testing.T) {
@@ -26,6 +24,7 @@ func TestHostHint(t *testing.T) {
 		{"128 bytes", strings.Repeat("a", 128), nil, strings.Repeat("a", 128)},
 		{"control", "a\x01b", nil, ""},
 		{"invalid utf8", "a\xffb", nil, ""},
+		{"nul", "a\x00b", nil, ""},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -34,15 +33,5 @@ func TestHostHint(t *testing.T) {
 				t.Fatalf("hostHintFrom = %q, want %q", got, tc.want)
 			}
 		})
-	}
-}
-
-// TestValidHintMatchesNameRule: the mirror in validHint agrees with
-// store.NameRule on every case, so a hint the TUI sends never fails Open.
-func TestValidHintMatchesNameRule(t *testing.T) {
-	for _, s := range []string{"", "a", "a/b", "a\x00b", "a\tb", "a\xffb", "hé", strings.Repeat("a", 128), strings.Repeat("a", 129), "host_name", " "} {
-		if got, want := validHint(s), store.NameRule(s) == nil; got != want {
-			t.Errorf("validHint(%q) = %v, store.NameRule ok = %v", s, got, want)
-		}
 	}
 }

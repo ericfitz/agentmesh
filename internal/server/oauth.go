@@ -9,7 +9,7 @@ import (
 	"github.com/ericfitz/agentmesh/internal/auth/assertion"
 	"github.com/ericfitz/agentmesh/internal/bus"
 	"github.com/ericfitz/agentmesh/internal/gen"
-	"github.com/ericfitz/agentmesh/internal/store"
+	"github.com/ericfitz/agentmesh/internal/names"
 )
 
 // tokenPath is the one endpoint that answers RFC 6749 section 5.2 error
@@ -22,7 +22,7 @@ const tokenPath = "/v1/auth/token"
 const exchangeDeniedCode = "invalid_request"
 
 // MaxOAuthFieldBytes bounds every token request field that is neither a JWT
-// (assertion.MaxTokenBytes) nor the client_id (store.MaxNameBytes): issue #34,
+// (assertion.MaxTokenBytes) nor the client_id (names.MaxNameBytes): issue #34,
 // Eric's decision of 2026-11-06 for opaque tokens, in bytes.
 const MaxOAuthFieldBytes = 1024
 
@@ -54,7 +54,7 @@ func tokenFormFields(b *gen.TokenRequest) []tokenFormField {
 		{"audience", derefOr(b.Audience), MaxOAuthFieldBytes},
 		{"client_assertion", derefOr(b.ClientAssertion), assertion.MaxTokenBytes},
 		{"client_assertion_type", derefOr(b.ClientAssertionType), MaxOAuthFieldBytes},
-		{"client_id", derefOr(b.ClientId), store.MaxNameBytes},
+		{"client_id", derefOr(b.ClientId), names.MaxNameBytes},
 		{"grant_type", b.GrantType, MaxOAuthFieldBytes},
 		{"requested_token_type", derefOr(b.RequestedTokenType), MaxOAuthFieldBytes},
 		{"resource", derefOr(b.Resource), MaxOAuthFieldBytes},
