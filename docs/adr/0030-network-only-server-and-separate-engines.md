@@ -1,6 +1,6 @@
 # ADR 0030: Network-only server, container deployment and one engine per build
 
-Status: Accepted 2026-12-03 (issues #84, #85, #86). Decisions 1 to 12 are Eric's (2026-12-03), made in the design conversation of that day; he approved the controller's proposals with the record the same day. Nothing is built.
+Status: Accepted 2026-12-03 (issues #84, #85, #86). Decisions 1 to 12 are Eric's (2026-12-03), made in the design conversation of that day; he approved the controller's proposals with the record the same day. Plan 1 (the server split, `docs/superpowers/plans/2026-12-03-adr-0030-plan-1-server-split.md`: `internal/names`, `agentmesh-server`, the m11 rule) is built (2026-12-03); plans 2 to 4 are not.
 
 Amends ADR 0004 (the engines and the SQLite budget), ADR 0010 (the engine parts of health), ADR 0015 (local mode and its injection seam), ADR 0018 (Decision 1's native SQLite target becomes a native `agentmesh-server` on Postgres), ADR 0019 (the root CA tool's home and the engine parts), ADR 0020 (the Docker-free test path and the no-Docker proof) and ADR 0029 (the "both engines" and SQLite fault runs). Older records keep their text; this record is the later word where they disagree.
 
