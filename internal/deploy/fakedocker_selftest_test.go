@@ -436,3 +436,15 @@ func TestFakeCreatedContainerHasImage(t *testing.T) {
 		t.Fatalf("%+v", c)
 	}
 }
+
+// A volume written as "  name: {}" (the form render makes) is recorded.
+func TestFakeRecordsBraceVolumes(t *testing.T) {
+	f := newFake(t)
+	s := fakeStateDir(t, "services:\n  server:\n    image: x\nvolumes:\n  trust: {}\n  dexdata: {}\n")
+	if exit, _, errs := fakeRun(t, f, "", s.compose("up", "--no-start", "--remove-orphans")...); exit != 0 {
+		t.Fatalf("D5: %d %q", exit, errs)
+	}
+	if v := f.volumes(); len(v) != 2 || v[0] != "agentmesh-deploy-x_dexdata" || v[1] != "agentmesh-deploy-x_trust" {
+		t.Fatalf("volumes: %v", v)
+	}
+}

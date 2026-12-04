@@ -38,7 +38,7 @@ func wantProfile(o options, thumbprint, installation string) profile.Profile {
 // reconcileProfile compares the "default" entry of <configDir>/config.json with
 // want and writes at most what ruling 8 allows: the whole profile when there is
 // none, else only its oidc block, and only for a profile that already points at
-// this deployment's server and root. line goes to standard output and notice to
+// this deployment's server (and the same root, if it pins one). line goes to standard output and notice to
 // standard error when not empty.
 //
 // Second run: the entry matches, so nothing is written. A config.json that does

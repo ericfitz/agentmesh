@@ -430,7 +430,7 @@ func passwordOf(t *testing.T, dir string) string {
 	return ""
 }
 
-func TestUpVolumesKeepThePassword(t *testing.T) {
+func TestUpAfterDownKeepsThePassword(t *testing.T) {
 	f := newFake(t)
 	port := answering(t)
 	mustUp(t, f, port)
