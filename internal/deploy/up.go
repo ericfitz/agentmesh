@@ -31,16 +31,17 @@ const (
 // false on the no-op path. It registers the human (D12, only when something
 // changed), reconciles the default profile and names the Dex password file.
 var afterUp = func(ctx context.Context, s state, d docker, o options, thumbprint string, changed bool, stdout, stderr io.Writer) error {
-	if o.Human != "" && changed {
+	if o.Human != "" && (changed || o.HumanRegistered != o.Human) {
 		if err := composeRun(ctx, d, s, nil, io.Discard, stderr, "exec", "-T", "server", "/agentmesh-server", "admin", "create-human", o.Human); err != nil {
+			return err
+		}
+		o.HumanRegistered = o.Human
+		if err := s.saveOptions(o); err != nil {
 			return err
 		}
 	}
 	want := wantProfile(o, thumbprint, fmt.Sprintf(installationNameFmt, s.Name))
-	line, notice, err := reconcileProfile(filepath.Dir(s.Base), want)
-	if err != nil {
-		return err
-	}
+	line, notice, perr := reconcileProfile(filepath.Dir(s.Base), want)
 	if notice != "" {
 		_, _ = fmt.Fprintln(stderr, notice)
 	}
@@ -50,8 +51,18 @@ var afterUp = func(ctx context.Context, s state, d docker, o options, thumbprint
 	if o.Human != "" {
 		_, _ = fmt.Fprintf(stdout, "human %s: the Dex password is in %s; sign in with agentmesh login -human\n", o.Human, s.path(dexPasswordFile))
 	}
+	if perr != nil {
+		return &profileError{perr}
+	}
 	return nil
 }
+
+// profileError is a failure of the profile step: the deployment is up, so up
+// prints its summary before it reports this one.
+type profileError struct{ err error }
+
+func (e *profileError) Error() string { return e.err.Error() }
+func (e *profileError) Unwrap() error { return e.err }
 
 // errSilent is a failure whose message is already printed.
 var errSilent = errors.New("already reported")
@@ -153,12 +164,14 @@ func up(ctx context.Context, args, environ []string, stdout, stderr io.Writer) e
 	}
 	files := renderedFiles(r)
 
-	if found && reflect.DeepEqual(o, recorded) && s.nothingToDo(ctx, d, o, files, now) {
-		if err := afterUp(ctx, s, d, o, thumbprint, false, stdout, stderr); err != nil {
-			return err
+	if found && reflect.DeepEqual(o, recorded) && o.Human == o.HumanRegistered && s.nothingToDo(ctx, d, o, files, now) {
+		perr := afterUp(ctx, s, d, o, thumbprint, false, stdout, stderr)
+		var pe *profileError
+		if perr != nil && !errors.As(perr, &pe) {
+			return perr
 		}
 		_, _ = fmt.Fprintf(stdout, "deployment %s is already running at %s; nothing changed\n", s.Name, o.url())
-		return nil
+		return perr
 	}
 
 	if err := s.saveOptions(o); err != nil {
@@ -338,15 +351,17 @@ func (s state) start(ctx context.Context, d docker, o options, wait time.Duratio
 		_ = composeRun(ctx, d, s, nil, stderr, stderr, "logs", "--tail", "20", "server")
 		return errSilent
 	}
-	if err := afterUp(ctx, s, d, o, thumbprint, true, stdout, stderr); err != nil {
-		return err
+	perr := afterUp(ctx, s, d, o, thumbprint, true, stdout, stderr)
+	var pe *profileError
+	if perr != nil && !errors.As(perr, &pe) {
+		return perr
 	}
 	pg := "sibling container"
 	if o.PostgresDSN != "" {
 		pg = "external"
 	}
 	_, _ = fmt.Fprintf(stdout, "deployment %s is up at %s (image %s, postgres %s)\nroot thumbprint %s\n", s.Name, o.url(), o.Image, pg, thumbprint)
-	return nil
+	return perr
 }
 
 // waitForServer polls the probe URL every 500 ms until 200 or wait.

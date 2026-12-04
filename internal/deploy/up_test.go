@@ -122,6 +122,15 @@ func (f *fake) callIndex(id string) int {
 	return -1
 }
 
+func (f *fake) callIndexFrom(id string, from int) int {
+	for i, c := range f.calls() {
+		if i >= from && callID(c) == id {
+			return i
+		}
+	}
+	return -1
+}
+
 func stateDirOf(f *fake, name string) string { return filepath.Join(f.dir, "deploy", name) }
 
 func readFile(t *testing.T, path string) []byte {

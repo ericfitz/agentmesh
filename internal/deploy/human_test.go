@@ -141,15 +141,76 @@ func TestUpHumanCleared(t *testing.T) {
 	f := newFake(t)
 	port := answering(t)
 	mustUp(t, f, port, "-human", "person@example.com")
+	n := len(f.calls())
 	mustUp(t, f, port, "-human", "")
 	if strings.Contains(string(readFile(t, filepath.Join(stateDirOf(f, "default"), "compose.yml"))), "  dex:") {
 		t.Fatal("compose.yml still has dex")
 	}
-	if f.callIndex("D11") < 0 {
-		t.Fatal("no D11")
+	own := f.calls()[n:]
+	if !strings.Contains(ids(own), "D11") {
+		t.Fatalf("second up calls: %s", ids(own))
+	}
+	if _, ok := f.services()["dex"]; ok {
+		t.Fatalf("dex container remains: %v", f.services())
+	}
+	vols := strings.Join(f.volumes(), " ")
+	for _, v := range []string{"dexcfg", "dexdata"} {
+		if !strings.Contains(vols, v) {
+			t.Errorf("volume %s gone: %s", v, vols)
+		}
 	}
 	if configOf(t, f).Profiles["default"].OIDC == nil {
 		t.Fatal("oidc was removed from the user's profile")
+	}
+}
+
+// A failed D12 is retried by the next up, then the third up is a no-op.
+func TestUpHumanRegistrationRetried(t *testing.T) {
+	f := newFake(t)
+	port := answering(t)
+	f.set("fail", map[string]int{"create-human": 1})
+	if code, _, _ := upRun(f, port, "-human", "person@example.com"); code != 1 {
+		t.Fatalf("exit %d", code)
+	}
+	f.set("fail", map[string]int{})
+	n := len(f.calls())
+	code, out, errs := upPlain(f)
+	if code != 0 || f.callIndexFrom("D12", n) < 0 {
+		t.Fatalf("exit %d, calls %s\n%s%s", code, ids(f.calls()[n:]), out, errs)
+	}
+	n = len(f.calls())
+	code, out, _ = upPlain(f)
+	if code != 0 || !strings.Contains(out, "nothing changed") || strings.Contains(ids(f.calls()[n:]), "D12") {
+		t.Fatalf("third up: %d %s %s", code, out, ids(f.calls()[n:]))
+	}
+}
+
+func TestUpHumanEmailChanged(t *testing.T) {
+	f := newFake(t)
+	port := answering(t)
+	mustUp(t, f, port, "-human", "one@example.com")
+	n := len(f.calls())
+	mustUp(t, f, port, "-human", "two@example.com")
+	i := f.callIndexFrom("D12", n)
+	if i < 0 {
+		t.Fatalf("no D12: %s", ids(f.calls()[n:]))
+	}
+	if c := f.calls()[i]; c[len(c)-1] != "two@example.com" {
+		t.Fatalf("D12: %v", c)
+	}
+}
+
+// config.json that does not load: the deployment is up, so the summary comes first.
+func TestUpBrokenConfigSaysUp(t *testing.T) {
+	f := newFake(t)
+	port := answering(t)
+	p := writeConfig(t, f.dir, "{")
+	code, out, errs := upRun(f, port)
+	if code != 1 || !strings.Contains(out, "deployment default is up at") || !strings.Contains(errs, p) {
+		t.Fatalf("exit %d\n%s\n%s", code, out, errs)
+	}
+	if b, _ := os.ReadFile(p); string(b) != "{" {
+		t.Fatal("config.json changed")
 	}
 }
 

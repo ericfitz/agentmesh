@@ -65,11 +65,10 @@ func reconcileProfile(configDir string, want profile.Profile) (line, notice stri
 		return "", fmt.Sprintf("%s: profile %q in %s is %s; it was not changed. To use this deployment, register under another profile: agentmesh register -profile NAME -server %s -root-thumbprint %s -installation %s",
 			Program, profileName, file, who, want.Server, want.RootThumbprint, want.Installation), nil
 	}
-	if cur.RootThumbprint != want.RootThumbprint {
+	// An entry that pins no root has nothing to conflict: the client pins on
+	// first contact, and ruling 8 lets up change nothing but oidc.
+	if cur.RootThumbprint != "" && cur.RootThumbprint != want.RootThumbprint {
 		old := cur.RootThumbprint
-		if old == "" {
-			old = "(none)"
-		}
 		return "", fmt.Sprintf("%s: profile %q in %s pins root %s for %s, and this deployment's root is %s; the profile was not changed. To use the new root: set \"root_thumbprint\" to %s in %s, then run agentmesh register -accept-new-root for each identity (the old database held its key; agentmesh login -accept-new-root does the same for an identity the new database already holds).",
 			Program, profileName, file, old, want.Server, want.RootThumbprint, want.RootThumbprint, file), nil
 	}

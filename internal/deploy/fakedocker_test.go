@@ -600,8 +600,9 @@ func parseCompose(path string) (fakeCompose, error) {
 			section = strings.TrimSuffix(strings.TrimSpace(line), ":")
 			continue
 		}
-		if len(line) > 3 && strings.HasPrefix(line, "  ") && line[2] != ' ' && line[2] != '#' && strings.HasSuffix(strings.TrimSpace(line), ":") {
-			name := strings.TrimSuffix(strings.TrimSpace(line), ":")
+		trimmed := strings.TrimSuffix(strings.TrimSpace(line), " {}") // "  pgdata: {}" is a volume entry
+		if len(line) > 3 && strings.HasPrefix(line, "  ") && line[2] != ' ' && line[2] != '#' && strings.HasSuffix(trimmed, ":") {
+			name := strings.TrimSuffix(trimmed, ":")
 			switch section {
 			case "services":
 				c.services = append(c.services, name)

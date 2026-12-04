@@ -184,3 +184,17 @@ func TestProfileBrokenConfig(t *testing.T) {
 		t.Fatalf("file changed: %q", b)
 	}
 }
+
+// An entry that pins no root matches: nothing to write for the root, oidc is added.
+func TestProfileNoRootPinned(t *testing.T) {
+	dir := t.TempDir()
+	writeConfig(t, dir, `{"profiles":{"default":{"mode":"server","server":"http://localhost:8420"}}}`)
+	line, notice, err := reconcileProfile(dir, testWant(true))
+	if err != nil || notice != "" || !strings.Contains(line, "oidc set to") {
+		t.Fatalf("%q %q %v", line, notice, err)
+	}
+	cfg, _ := profile.Load(filepath.Join(dir, "config.json"))
+	if cfg.Profiles["default"].RootThumbprint != "" {
+		t.Fatal("root pinned by up")
+	}
+}

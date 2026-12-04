@@ -40,16 +40,18 @@ func usagef(format string, a ...any) error { return &usageError{msg: fmt.Sprintf
 
 // options is everything a deployment is made from; deployment.json holds it, owner-only.
 type options struct {
-	Version          int               `json:"version"` // 1; any other value is refused on load
-	Image            string            `json:"image"`
-	Listen           string            `json:"listen"`
-	Port             int               `json:"port"`
-	PostgresDSN      string            `json:"postgres_dsn,omitempty"`      // empty: the sibling container
-	PostgresPassword string            `json:"postgres_password,omitempty"` // the sibling's, 48 hex characters
-	Human            string            `json:"human,omitempty"`
-	DexPort          int               `json:"dex_port,omitempty"`
-	DexHash          string            `json:"dex_hash,omitempty"` // bcrypt of the password in dex-password
-	Settings         map[string]string `json:"settings,omitempty"` // the -set pairs
+	Version          int    `json:"version"` // 1; any other value is refused on load
+	Image            string `json:"image"`
+	Listen           string `json:"listen"`
+	Port             int    `json:"port"`
+	PostgresDSN      string `json:"postgres_dsn,omitempty"`      // empty: the sibling container
+	PostgresPassword string `json:"postgres_password,omitempty"` // the sibling's, 48 hex characters
+	Human            string `json:"human,omitempty"`
+	DexPort          int    `json:"dex_port,omitempty"`
+	DexHash          string `json:"dex_hash,omitempty"` // bcrypt of the password in dex-password
+	// HumanRegistered is the address D12 last registered; up runs D12 until it equals Human.
+	HumanRegistered string            `json:"human_registered,omitempty"`
+	Settings        map[string]string `json:"settings,omitempty"` // the -set pairs
 }
 
 // upFlags is what one `up` command line gave; a nil pointer is "not given".
@@ -330,7 +332,7 @@ func merge(recorded options, f upFlags, toolVersion string) (options, error) {
 	if f.Human != nil {
 		o.Human = *f.Human
 		if o.Human == "" {
-			o.DexHash, o.DexPort = "", 0
+			o.DexHash, o.DexPort, o.HumanRegistered = "", 0, ""
 		}
 	}
 	if f.DexPort != nil {
