@@ -36,10 +36,22 @@ func TestDeployEndToEnd(t *testing.T) {
 	if os.Getenv("AGENTMESH_DOCKER") != "" {
 		t.Fatal("AGENTMESH_DOCKER is set; this test needs the real docker")
 	}
+	if l, err := net.Listen("tcp", "127.0.0.1:8765"); err != nil {
+		t.Fatalf("port 8765 (the fixed OIDC callback port) is busy: %v", err)
+	} else {
+		_ = l.Close()
+	}
 	e := &e2e{t: t, name: fmt.Sprintf("e2e%d", os.Getpid())}
+	// A deadline inside the test's own, so t.Cleanup runs before go test's timeout panics.
+	e.ctx = context.Background()
+	if dl, ok := t.Deadline(); ok {
+		var cancel context.CancelFunc
+		e.ctx, cancel = context.WithDeadline(context.Background(), dl.Add(-2*time.Minute))
+		t.Cleanup(cancel)
+	}
 	e.project = "agentmesh-deploy-" + e.name
 	e.cfg, e.data = t.TempDir(), t.TempDir()
-	e.port, e.dexPort = freeLoopbackPort(t), freeLoopbackPort(t)
+	e.port, e.dexPort = twoFreeLoopbackPorts(t)
 	e.bin = filepath.Join(t.TempDir(), "agentmesh")
 	t.Cleanup(func() {
 		out, err := exec.Command("docker", "compose", "-p", e.project, "down", "-v", "--remove-orphans").CombinedOutput()
@@ -71,6 +83,7 @@ func TestDeployEndToEnd(t *testing.T) {
 
 type e2e struct {
 	t                *testing.T
+	ctx              context.Context
 	name, project    string
 	cfg, data, bin   string
 	port, dexPort    int
@@ -88,7 +101,7 @@ func (e *e2e) environ() []string {
 // deploy runs the tool in process.
 func (e *e2e) deploy(stdin string, args ...string) (code int, stdout, stderr string) {
 	var o, er bytes.Buffer
-	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Minute)
+	ctx, cancel := context.WithTimeout(e.ctx, 8*time.Minute)
 	defer cancel()
 	code = Main(ctx, args, e.environ(), strings.NewReader(stdin), &o, &er)
 	e.t.Logf("agentmesh-deploy %s: exit %d\nstdout: %s\nstderr: %s", strings.Join(args, " "), code, o.String(), er.String())
@@ -103,7 +116,7 @@ func (e *e2e) up(extra ...string) (int, string, string) {
 
 // client runs the agentmesh binary in a directory with no repository file.
 func (e *e2e) client(args ...string) (int, string, string) {
-	cmd := exec.Command(e.bin, args...)
+	cmd := exec.CommandContext(e.ctx, e.bin, args...)
 	cmd.Dir = e.t.TempDir()
 	cmd.Env = e.environ()
 	var o, er bytes.Buffer
@@ -207,12 +220,18 @@ func (e *e2e) phaseHuman(t *testing.T) {
 	}
 	password := strings.TrimSpace(string(pw))
 	var browserErr = make(chan error, 1)
+	ctx, cancel := context.WithTimeout(e.ctx, 2*time.Minute)
+	defer cancel()
 	open := func(raw string) error {
-		go func() { browserErr <- walkDex(raw, e2eHuman, password) }()
+		go func() {
+			err := walkDex(raw, e2eHuman, password)
+			browserErr <- err
+			if err != nil {
+				cancel() // the sign-in cannot finish: fail now, not after the timeout
+			}
+		}()
 		return nil
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-	defer cancel()
 	c, err := client.Open(ctx, client.Options{
 		Environ: e.environ(), Cwd: t.TempDir(), HumanSignIn: true, HumanOpenBrowser: open,
 	})
@@ -232,6 +251,10 @@ func (e *e2e) phaseHuman(t *testing.T) {
 	}
 	if c.Resolved.Identity != e2eHuman {
 		t.Errorf("identity %q", c.Resolved.Identity)
+	}
+	// up -human admits the human but does not make them an administrator.
+	if code, out, _ := e.deploy("", "admin", "-name", e.name, "admins", "list"); code != 0 || strings.Contains(out, e2eHuman) {
+		t.Errorf("admins list exit %d, names the human: %q", code, out)
 	}
 }
 
@@ -374,14 +397,20 @@ func (e *e2e) phaseNewRoot(t *testing.T) {
 	}
 }
 
-func freeLoopbackPort(t *testing.T) int {
+// twoFreeLoopbackPorts holds both listeners until both ports are chosen, so
+// the two cannot be equal.
+func twoFreeLoopbackPorts(t *testing.T) (int, int) {
 	t.Helper()
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
+	var ports [2]int
+	for i := range ports {
+		l, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = l.Close() }()
+		ports[i] = l.Addr().(*net.TCPAddr).Port
 	}
-	defer func() { _ = l.Close() }()
-	return l.Addr().(*net.TCPAddr).Port
+	return ports[0], ports[1]
 }
 
 func moduleRoot(t *testing.T) string {

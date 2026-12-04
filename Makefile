@@ -59,7 +59,7 @@ check-gates-selftest:  ## Prove the gate scripts fire: one mutation per check in
 deploy-e2e: ## agentmesh-deploy against real Docker: builds agentmesh-server:local, then TestDeployEndToEnd (part of verify; needs Docker and the pinned Postgres and Dex images)
 	$(MAKE) docker-image
 	go vet -tags deploye2e ./internal/deploy/
-	go test -tags deploye2e -count=1 -timeout 20m -run '^TestDeployEndToEnd$$' -v ./internal/deploy/
+	go test -tags deploye2e -count=1 -timeout 30m -run '^TestDeployEndToEnd$$' -v ./internal/deploy/
 docker-image: ## Build the agentmesh-server:local Docker image (not part of verify)
 	docker build -t agentmesh-server:local .
 docker-smoke: ## Build the image and smoke-test it with Docker (not part of verify; a dispatch-only ci.yml job)
