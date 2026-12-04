@@ -273,7 +273,7 @@ func TestListFailureIsAnError(t *testing.T)           // the lister returns an e
 func TestDirsOutput(t *testing.T)                     // -dirs: "." for the module root, "./internal/x" for a package
 
 // against the real module (the real `go list`)
-func TestClientsMatchM11(t *testing.T)   // clients equals FULL followed by INTERIM as scripts/m11-exit-checks.sh declares them (parse the two array lines)
+func TestClientsMatchM11(t *testing.T)   // clients, as a set, equals FULL and INTERIM of scripts/m11-exit-checks.sh together (parse the two array lines)
 func TestRealServerOnly(t *testing.T)    // holds internal/server/cmd, internal/store/postgres, internal/slackbridge, internal/keyprovider/awskms and cmd/agentmesh-server;
                                          // does not hold internal/core, internal/server, internal/store/sqlite, internal/pki
 func TestRealNative(t *testing.T)        // windows and darwin: hold internal/fileacl, internal/credential, internal/server, internal/core, the root package;
@@ -324,6 +324,7 @@ git commit -m "feat(tools): pkgsets computes the server-only and native package 
 | `tree-dsn` | `AGENTMESH_TEST_POSTGRES_DSN=postgres://u:pw@127.0.0.1:5433/db` in the caller | no Postgres container is started; the test container saw `postgres://u:pw@host.docker.internal:5433/db`; no recorded argument contains `pw`; the `run` call has `--add-host host.docker.internal:host-gateway` |
 | `tree-dsn-remote` | the variable names `db.example` | passed through unchanged |
 | `tree-overlap` | two runs at once | both exit 0 (names carry the PID; no lock) |
+| `tree-term` | the fake's test container sleeps; SIGTERM to the script | exit 143; the fake's calls include the `rm -f` of both containers and `network rm`; the snapshot directory is gone |
 | `tree-usage` | `--tree extra`, `--log` without `--tree` | exit 2 |
 
 Run: `make verify-linux-selftest`. Expected: the new cases fail.
@@ -333,7 +334,7 @@ Run: `make verify-linux-selftest`. Expected: the new cases fail.
 - The snapshot: the files `git ls-files -co --exclude-standard -z` names that exist, copied to a temporary directory (the working tree as it is: `release/test-pipeline.sh` does the same); it replaces the `git archive` step, and everything after it (network, Postgres, caches, timeout, cleanup, signals) is shared with the commit mode. The snapshot has no `.git`.
 - No pass is recorded and no per-commit lock is taken (a pass is a fact about a commit).
 - Postgres: the sibling container as now, unless the caller's `AGENTMESH_TEST_POSTGRES_DSN` is set: then none is started and the variable is passed by name (`-e AGENTMESH_TEST_POSTGRES_DSN`, the value in the docker client's environment, never an argument) with a host of `127.0.0.1` or `localhost` replaced by `host.docker.internal`. This keeps `scripts/ci-gate-negative.sh` (an unreachable DSN must fail `verify`) and `scripts/ci-sim.sh` (a Postgres on a host port) working on a Mac.
-- Output: streamed (`tee`) in tree mode; the last line is `verify-linux: tree OK` or `verify-linux: tree FAILED`. The commit mode keeps its summary-only output.
+- Output: streamed in tree mode (`> >(tee -a "$LOG")`, so the background child the cleanup stops is still the docker client and not `tee`); the last line is `verify-linux: tree OK` or `verify-linux: tree FAILED`. The commit mode keeps its summary-only output. The selftest's stop wrapper sends TERM to every descendant, so a stopped `make check-gates` reaches this script's cleanup (case `tree-term`).
 - Header: the mode, its exit codes and its state paragraph (a second run is a new run; overlapping runs do not share names; a killed run leaves the containers and network the header already names, and its snapshot directory).
 
 - [ ] **Step 3: The groups of `scripts/check-gates.sh`**
@@ -399,7 +400,7 @@ git add scripts/verify-linux.sh scripts/verify-linux-selftest.sh scripts/testdat
 git commit -m "feat(gates): on a host that is not Linux, verify runs the server tests in a Linux container; native targets take their packages from pkgsets (ADR 0030 addendum 2026-12-04, #84)"
 ```
 
-Then, in the background: `make check-gates-selftest`. Expected: `check-gates-selftest: OK`. Blocks 5 and 6 (`ci-gate-negative-fires`, `ci-sim-fails-and-cleans-up`) run `make verify` in the worktree and are the ones this task can break; a block that no longer fires is fixed in a new commit.
+Then, in the background: `time make check-gates-selftest`. Expected: `check-gates-selftest: OK`. Each `make check-gates` and each `make verify` it runs now starts a container: report the wall time against the 5400 s bound of `scripts/pre-push.sh`, and report an overrun instead of raising the bound. Blocks 5 and 6 (`ci-gate-negative-fires`, `ci-sim-fails-and-cleans-up`) run `make verify` in the worktree and are the ones this task can break; a block that no longer fires is fixed in a new commit.
 
 State (Definition of Done D): tree mode records nothing, so a second run is a first run; two runs use two snapshots, networks and container names; a run killed with SIGKILL leaves `agentmesh-verify-linux-*-<pid>` objects and a snapshot directory under the temporary directory, removed by hand as the header says.
 
@@ -431,7 +432,7 @@ Expected: FAIL, six violations.
 
 - [ ] **Step 2: Move the tests**
 
-- A test function moves, unchanged, to the `*_linux_test.go` file of its source file when it calls `startServer`, `startHumanServer`, `registerServerProfile` or `cmd.Run`/`cmd.RunWith` directly or through a helper; so do those helpers and the imports of `internal/server/...`. A helper both kinds of test use (it starts no server: `discoverTrust`, `writeKeyFile`, `freePort`, the TUI and trust-root helpers) stays in a file without the suffix.
+- A test function moves, unchanged, to the `*_linux_test.go` file of its source file when it calls `startServer`, `startHumanServer`, `registerServerProfile` or `cmd.Run`/`cmd.RunWith` directly or through a helper; so do those helpers and the imports of `internal/server/...`. A helper that starts no server and that a native test calls (`writeKeyFile`, `freePort`, the TUI and trust-root helpers) stays in, or moves to, a file without the suffix: a renamed file keeps only what server tests use (on 2026-12-04 the only helper of the six renamed files that other files call is `startServer`, and its callers all move).
 - Move nothing else, rewrite nothing and delete nothing: the count of `func Test` per package is the same before and after (`rg -c '^func Test' internal/cli/*_test.go | awk -F: '{s+=$2} END {print s}'` gives 280, and likewise 106 and 46).
 - The loop: `GOOS=windows go vet ./internal/cli/ ./internal/client/ ./internal/mcpcli/` and the same for `GOOS=darwin` until both are clean (`go test -c -gcflags=-e -o /dev/null <package>` under `GOOS=windows` lists every error at once), then `go run ./tools/pkgsets check`.
 
