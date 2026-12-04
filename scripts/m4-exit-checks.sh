@@ -19,7 +19,7 @@
 #   . ./cmd/agentmesh-mcponly ./cmd/agentmesh-server ./cmd/agentmesh-deploy
 #       must not import internal/respcheck or internal/arazzotest (test-only
 #       response validation, issue #33, and the test-only Arazzo runner, issue
-#       #32): none of the three binaries links either
+#       #32): none of the four binaries links either
 #   . ./cmd/agentmesh-mcponly ./cmd/agentmesh-server ./cmd/agentmesh-deploy
 #       must not import internal/trusttest (test support for the certificate
 #       hierarchy, ADR 0019)
