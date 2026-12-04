@@ -61,7 +61,7 @@ cleanup() {
       stray=1
       bash "$HARNESS" down --dir "${d%/}" >/dev/null 2>&1 || true
     done
-    for pid in $(pgrep -f "$TMP/[^ ]*/agentmesh server" 2>/dev/null || true); do
+    for pid in $(pgrep -f "$TMP/[^ ]*/agentmesh-server " 2>/dev/null || true); do
       echo "cats-harness-selftest: FAIL cleanup: a stray server (pid $pid) had to be killed" >&2
       stray=1
       kill -KILL "$pid" 2>/dev/null || true
@@ -160,7 +160,7 @@ case_run_completes() {
   contains run1 out 'report='
   cp "$CATS_FAKE_LOG" "$TMP/argv-run1.txt"
   # The server is dead after run (not merely its directory gone).
-  if pgrep -f "$D/agentmesh server" >/dev/null 2>&1; then fail "a server of $D still runs after run"; fi
+  if pgrep -f "$D/agentmesh-server " >/dev/null 2>&1; then fail "a server of $D still runs after run"; fi
 }
 
 case_argv_recorded() {
@@ -366,6 +366,7 @@ case_second_up_refused() {
 case_server_argv() {
   local cmd pair
   cmd=$(ps -o command= -p "$(cat "$D/server.pid")")
+  case "$cmd" in "$D/agentmesh-server -listen "*) ;; *) fail "the server is not $D/agentmesh-server: $cmd" ;; esac
   for pair in 'send_messages_per_second=10000' 'send_kib_per_second=65536' \
     'token_lifetime_seconds=86400' 'session_lease_seconds=86400' \
     'watch_max_seconds=1' 'maintenance_interval_seconds=3600'; do

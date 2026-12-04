@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # cats-harness.sh: the CATS fuzzing campaign harness (issue #30).
 #
-# Builds the agentmesh binary, starts a throwaway native server on loopback over
+# Builds the agentmesh and agentmesh-server binaries, starts a throwaway native server on loopback over
 # a temporary SQLite file, seeds identities and fixtures, mints bearers and runs
 # the `cats` CLI against api/openapi.yaml. Everything lives in one harness
 # directory (mode 0700, marker file .agentmesh-cats): the binary, the SQLite
@@ -195,7 +195,7 @@ check_dir() {
 }
 
 # server_alive prints nothing; returns 0 when server.pid names a live process
-# whose command line contains "$DIR/agentmesh server".
+# whose command line contains "$DIR/agentmesh-server ".
 server_alive() {
   local pid cmd
   [ -f "$DIR/server.pid" ] || return 1
@@ -203,7 +203,7 @@ server_alive() {
   case "$pid" in '' | *[!0-9]*) return 1 ;; esac
   kill -0 "$pid" 2>/dev/null || return 1
   cmd=$(ps -o command= -p "$pid" 2>/dev/null || true)
-  case "$cmd" in *"$DIR/agentmesh server"*) return 0 ;; esac
+  case "$cmd" in *"$DIR/agentmesh-server "*) return 0 ;; esac
   return 1
 }
 
@@ -238,8 +238,9 @@ set_env() {
   unset AGENTMESH_PROFILE AGENTMESH_IDENTITY AGENTMESH_SERVER AGENTMESH_CREDENTIAL
 }
 
-# am runs the harness binary with the harness environment.
+# am runs the client binary, ams the server binary, with the harness environment.
 am() { "$DIR/agentmesh" "$@"; }
+ams() { "$DIR/agentmesh-server" "$@"; }
 
 # collect_secrets appends the campaign's secret values to "$DIR/leak.secrets"
 # (0600; one value per line, nothing shorter than 16 characters, so no empty or
@@ -282,11 +283,11 @@ bootstrap_ca() {
     -set "installation_name=$INSTALLATION")
   am ca init -dir "$root" >>"$DIR/harness.log" 2>&1 ||
     die 3 "ca init failed (see $DIR/harness.log)"
-  am server admin -sqlite "$db" "${CA_SETS[@]}" ca csr -out "$csr" >>"$DIR/harness.log" 2>&1 ||
+  ams admin -sqlite "$db" "${CA_SETS[@]}" ca csr -out "$csr" >>"$DIR/harness.log" 2>&1 ||
     die 3 "ca csr failed (see $DIR/harness.log)"
   am ca sign -dir "$root" "$csr" >"$cert" 2>>"$DIR/harness.log" ||
     { rm -f "$cert"; die 3 "ca sign failed (see $DIR/harness.log)"; }
-  am server admin -sqlite "$db" "${CA_SETS[@]}" ca install "$cert" >>"$DIR/harness.log" 2>&1 ||
+  ams admin -sqlite "$db" "${CA_SETS[@]}" ca install "$cert" >>"$DIR/harness.log" 2>&1 ||
     die 3 "ca install failed (see $DIR/harness.log)"
 }
 
@@ -306,19 +307,21 @@ do_up() {
 
   (cd "$REPO" && CGO_ENABLED=0 go build -trimpath -o "$DIR/agentmesh" .) >>"$DIR/harness.log" 2>&1 ||
     { tail -n 20 "$DIR/harness.log" >&2; die 3 "go build failed"; }
+  (cd "$REPO" && CGO_ENABLED=0 go build -trimpath -o "$DIR/agentmesh-server" ./cmd/agentmesh-server) >>"$DIR/harness.log" 2>&1 ||
+    { tail -n 20 "$DIR/harness.log" >&2; die 3 "go build failed"; }
 
   local db=$DIR/server.sqlite tok
   bootstrap_ca "$db"
-  am server admin -sqlite "$db" create-identity "$ADMIN" >>"$DIR/harness.log" 2>&1 ||
+  ams admin -sqlite "$db" create-identity "$ADMIN" >>"$DIR/harness.log" 2>&1 ||
     die 3 "create-identity $ADMIN failed (see $DIR/harness.log)"
-  am server admin -sqlite "$db" admins add -identity "$ADMIN" >>"$DIR/harness.log" 2>&1 ||
+  ams admin -sqlite "$db" admins add -identity "$ADMIN" >>"$DIR/harness.log" 2>&1 ||
     die 3 "admins add failed (see $DIR/harness.log)"
-  tok=$(am server admin -sqlite "$db" enrollment create -identity "$ADMIN" -expires 24h -uses 1 2>>"$DIR/harness.log" |
+  tok=$(ams admin -sqlite "$db" enrollment create -identity "$ADMIN" -expires 24h -uses 1 2>>"$DIR/harness.log" |
     sed -nE "s/$TOKEN_RE/\\1/p") || true
   [ -n "$tok" ] || die 3 "enrollment create returned no token (see $DIR/harness.log)"
   collect_secrets "$tok"
 
-  "$DIR/agentmesh" server -listen "127.0.0.1:$PORT" -sqlite "$db" "${SERVER_SETS[@]}" "${CA_SETS[@]}" \
+  "$DIR/agentmesh-server" -listen "127.0.0.1:$PORT" -sqlite "$db" "${SERVER_SETS[@]}" "${CA_SETS[@]}" \
     >"$DIR/server.log" 2>&1 </dev/null &
   local pid=$!
   echo "$pid" >"$DIR/server.pid"

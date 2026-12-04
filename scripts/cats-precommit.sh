@@ -30,7 +30,7 @@
 #                          `up` does not reap that server. Stop it with
 #                          `cats-harness.sh down --dir <that dir>` (while the
 #                          directory still exists) or kill the stray
-#                          `agentmesh server` by hand.
+#                          `agentmesh-server` by hand.
 set -euo pipefail
 
 if [ "${BASH_VERSINFO[0]}" -lt 4 ] || { [ "${BASH_VERSINFO[0]}" -eq 4 ] && [ "${BASH_VERSINFO[1]}" -lt 4 ]; }; then

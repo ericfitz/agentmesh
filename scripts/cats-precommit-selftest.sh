@@ -38,7 +38,7 @@ cleanup() {
       echo "cats-precommit-selftest: FAIL cleanup: $d was left behind" >&2
       stray=1
     done
-    for pid in $(pgrep -f "$TMP/[^ ]*/agentmesh server" 2>/dev/null || true); do
+    for pid in $(pgrep -f "$TMP/[^ ]*/agentmesh-server " 2>/dev/null || true); do
       echo "cats-precommit-selftest: FAIL cleanup: a stray server (pid $pid) had to be killed" >&2
       stray=1
       kill -KILL "$pid" 2>/dev/null || true
@@ -407,7 +407,7 @@ case_sigterm_cleans_up() {
   wait "$pid" || RC=$?
   [ "$RC" -eq 143 ] || fail "exit $RC after SIGTERM, want 143"
   pkill -f "$WT/scripts/testdata/cats-fake/cats" 2>/dev/null || true
-  if pgrep -f "$HOOKTMP/[^ ]*/agentmesh server" >/dev/null 2>&1; then fail "the campaign server survived SIGTERM"; fi
+  if pgrep -f "$HOOKTMP/[^ ]*/agentmesh-server " >/dev/null 2>&1; then fail "the campaign server survived SIGTERM"; fi
   ls "$HOOKTMP"/cats-precommit.* >/dev/null 2>&1 && fail "the hook's directory survived SIGTERM"
   return 0
 }
