@@ -1,6 +1,6 @@
 # ADR 0030: Network-only server, container deployment and one engine per build
 
-Status: Accepted 2026-12-03 (issues #84, #85, #86). Decisions 1 to 11 are Eric's (2026-12-03), made in the design conversation of that day; he approved the controller's proposals with the record the same day. Nothing is built.
+Status: Accepted 2026-12-03 (issues #84, #85, #86). Decisions 1 to 12 are Eric's (2026-12-03), made in the design conversation of that day; he approved the controller's proposals with the record the same day. Nothing is built.
 
 Amends ADR 0004 (the engines and the SQLite budget), ADR 0010 (the engine parts of health), ADR 0015 (local mode and its injection seam), ADR 0018 (Decision 1's native SQLite target becomes a native `agentmesh-server` on Postgres), ADR 0019 (the root CA tool's home and the engine parts), ADR 0020 (the Docker-free test path and the no-Docker proof) and ADR 0029 (the "both engines" and SQLite fault runs). Older records keep their text; this record is the later word where they disagree.
 
@@ -27,6 +27,8 @@ Eric needs an Oracle ADB version of agentmesh for his work at Oracle and a Postg
 10. **The clients share the server's code through the spec.** The client library is the code generated from `api/openapi.yaml` (`internal/gen`, ADR 0007), wrapped as a `Bus` by `internal/bus/remote`; with local mode gone it is the only `Bus` the CLI, the stdio MCP server and the hooks use (through `internal/client`). The engine packages share nothing; the wire is where server and clients meet.
 
 11. **The TUI stays, and the local deployment can sign a human in.** Issue #83 (remove the TUI) is parked until a web application for managing and using the server is decided; the TUI goes only when something replaces it. The TUI is a client on the human's machine and works against a containerized server unchanged. Because the OS-login fallback goes with local mode, `agentmesh-deploy up -human EMAIL` adds a Dex container (static user, published on `127.0.0.1` only, pinned by digest, as `.local/docker/compose.dex.yml` does for testing), registers the human (`server admin create-human`) and writes the `default` profile's `oidc` block, so the TUI and `login -human` work locally through the same path as production. Without `-human` no Dex runs.
+
+12. **The name rules leave the Store contract.** `agentmesh-mcponly` links `internal/store` today only for its name and text rules (`FileNameRule`, `NameRule`, `TextRule`, `MaxNameBytes`, used by `internal/profile`, `repoconfig` and `credential`). They move to a new standard-library-only leaf package, `internal/names`, so the client rule of Proposal 5 bans all of `internal/store/...` with no exception (Eric, 2026-12-03, during the plan 1 review).
 
 ## Proposals (the controller's, approved by Eric 2026-12-03)
 
