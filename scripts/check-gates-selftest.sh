@@ -2094,6 +2094,9 @@ block_m11_deps_rule_fires() {
 # naming the selection), a check_* function that is in no group of scripts/check-gates.sh exits 2,
 # the tree mode of scripts/verify-linux.sh reports a failed container as a pass (its selftest
 # fails naming tree-fail), and, unmutated, the two groups are disjoint and together are the full list.
+# Task 4 adds platform-check: the clean tree prints platform_ok=1, a probe test file importing server/config
+# in internal/mcpcli fails `pkgsets check` (exit 1, naming the package and the import), the same file named
+# *_linux_test.go passes.
 block_platform_selection_fires() {
 	local label=platform-selection-fires log="$tmp/b44z.log" rc
 	begin
@@ -2152,6 +2155,24 @@ block_platform_selection_fires() {
 		[ -z "$(comm -12 <(printf '%s\n' "$server") <(printf '%s\n' "$host"))" ] || problem "$label" "the server and host groups overlap"
 		[ "$(printf '%s\n%s\n' "$server" "$host" | sort)" = "$all" ] || problem "$label" "the two groups together are not the full list"
 		[ "$(printf '%s\n' "$all" | wc -l | tr -d ' ')" = 6 ] || problem "$label" "the full list is not six steps"
+	fi
+	if ! anchors_only; then
+		# platform-check: the clean tree passes, a server-importing test in a client package fails it, and the same file named *_linux_test.go does not
+		local m=github.com/ericfitz/agentmesh probe="$wt/internal/mcpcli/probe_platform_test.go" want rc
+		rc=0
+		(cd "$wt" && go run ./tools/pkgsets check) >"$log" 2>&1 || rc=$?
+		{ [ "$rc" -eq 0 ] && grep -qF -- 'platform_ok=1' "$log"; } || problem "$label" "the clean tree: exit $rc, log lacks platform_ok=1: $(tail -n 3 "$log" | tr '\n' ' ')"
+		printf 'package mcpcli\n\nimport _ "%s/internal/server/config"\n' "$m" >"$probe"
+		want="platform_violation=$m/internal/mcpcli [windows] is linked by a client and its tests link $m/internal/server/config"
+		rc=0
+		(cd "$wt" && go run ./tools/pkgsets check) >"$log" 2>&1 || rc=$?
+		[ "$rc" -eq 1 ] || problem "$label" "the probe test file: exit $rc, expected 1: $(tail -n 3 "$log" | tr '\n' ' ')"
+		grep -qF -- "$want" "$log" || problem "$label" "the probe test file: log lacks '$want': $(tail -n 3 "$log" | tr '\n' ' ')"
+		mv "$probe" "$wt/internal/mcpcli/probe_platform_linux_test.go"
+		rc=0
+		(cd "$wt" && go run ./tools/pkgsets check) >"$log" 2>&1 || rc=$?
+		[ "$rc" -eq 0 ] || problem "$label" "the probe named *_linux_test.go: exit $rc, expected 0: $(tail -n 3 "$log" | tr '\n' ' ')"
+		revert
 	fi
 	finish "$label"
 	revert

@@ -358,7 +358,7 @@ func TestRealNative(t *testing.T) {
 	}
 }
 
-func TestRealCheckBeforeTheSplit(t *testing.T) {
+func TestRealCheckPasses(t *testing.T) {
 	if _, err := exec.LookPath("go"); err != nil {
 		t.Skip("no go")
 	}
@@ -366,18 +366,14 @@ func TestRealCheckBeforeTheSplit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	re := regexp.MustCompile(`^platform_violation=` + regexp.QuoteMeta(module) + `/(\S+) \[(darwin|windows)\] is linked by a client and its tests link `)
-	var got []string
-	for _, l := range v {
-		g := re.FindStringSubmatch(l)
-		if g == nil {
-			t.Fatalf("unexpected line %q", l)
-		}
-		got = append(got, g[1]+" "+g[2])
+	if len(v) != 0 {
+		t.Fatalf("violations: %v", v)
 	}
-	slices.Sort(got)
-	want := []string{"internal/cli darwin", "internal/cli windows", "internal/client darwin", "internal/client windows", "internal/mcpcli darwin", "internal/mcpcli windows"}
-	if !slices.Equal(got, want) {
-		t.Fatalf("got %v want %v", got, want)
+	for _, goos := range []string{"windows", "darwin"} {
+		got, err := native(realLS, goos)
+		if err != nil {
+			t.Fatal(err)
+		}
+		hasAll(t, got, "internal/cli", "internal/client", "internal/mcpcli")
 	}
 }

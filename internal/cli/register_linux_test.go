@@ -9,7 +9,6 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -78,7 +77,7 @@ func TestRegisterCreatesServerProfile(t *testing.T) {
 	credPath := filepath.Join(credDir, "pat")
 	if fi, err := os.Stat(credPath); err != nil {
 		t.Fatal(err)
-	} else if runtime.GOOS != "windows" && fi.Mode().Perm() != 0o600 {
+	} else if fi.Mode().Perm() != 0o600 {
 		t.Fatalf("credential mode %o", fi.Mode().Perm())
 	}
 	signer, alg, err := credential.Store{Dir: credDir}.Load("pat")

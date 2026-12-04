@@ -3,7 +3,9 @@
 #   usage: m8-exit-checks.sh <tui.log>   counts, word check, then import rule
 #          m8-exit-checks.sh --deps-only import rule alone (Docker-free)
 # <tui.log> is a `go test -v -run '^(TestBothModes|TestNoInboxView|TestRunTUI.*)$'
-# ./internal/tui/ ./internal/cli/` log. It must exist and be non-empty (exit 2 naming the
+# ./internal/tui/ ./internal/cli/` log.
+# The log must come from a Linux run (`make test-linux CMD='go test -v ...'`): TestRunTUIServerProfile is in
+# a *_linux_test.go file and does not run natively on a Mac or Windows. It must exist and be non-empty (exit 2 naming the
 # path). The script prints modes=<n> (the TestBothModes local and server
 # subtests), noinbox=<n>, cli=<n> (TestRunTUILocalProfile and
 # TestRunTUIServerProfile) and fail=<n> (every --- FAIL line), and exits 1

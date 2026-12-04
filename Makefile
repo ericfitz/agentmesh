@@ -1,4 +1,4 @@
-.PHONY: build build-mcponly build-server build-all vet fmt-check lint test test-linux test-server test-conformance test-race tidy-check generate generate-check check-gates check-gates-selftest verify docker-image docker-smoke vet-cross release-check release-lint release-install-check vet-tags spec-lint cats-run cats-selftest pen-check pen-selftest windows-test windows-test-selftest verify-linux verify-linux-selftest hooks-check pre-push-selftest check-gates-signal-selftest pre-push-checks anchors-check check-gates-anchors-selftest
+.PHONY: build build-mcponly build-server build-all vet fmt-check lint test test-linux test-server test-conformance test-race tidy-check generate generate-check check-gates check-gates-selftest platform-check verify docker-image docker-smoke vet-cross release-check release-lint release-install-check vet-tags spec-lint cats-run cats-selftest pen-check pen-selftest windows-test windows-test-selftest verify-linux verify-linux-selftest hooks-check pre-push-selftest check-gates-signal-selftest pre-push-checks anchors-check check-gates-anchors-selftest
 export CGO_ENABLED=0
 
 # The packages that build and test on this host (every package on Linux; elsewhere those whose tests link no
@@ -81,7 +81,7 @@ release-lint: ## actionlint over the workflows and shellcheck over release/, scr
 	shellcheck -s sh install.sh
 release-install-check: ## The installer matrix in Docker (RELEASE_INSTALL_ARGS=--quick for one image; not part of verify; a dispatch-only ci.yml job)
 	bash release/test-install.sh $(RELEASE_INSTALL_ARGS)
-verify:      ## Done gate (CLAUDE.md): the hooks path, build (the client, the MCP-only client and the server), the m4, m5, m6, m7, m8 and m10 dependency rules, the m11 client import rule, vet, gofmt, lint, spec lint, tidy go.mod, generated-code freshness, the mutation anchors, unit tests, conformance suites on both engines (on a host that is not Linux, the Linux-only tests run in a container: test-server), gate checks, the enterprise number, cross-platform vet (vet-cross), the five harness selftests (pre-push, gates signal, gates anchors, verify-linux, windows-test)
+verify:      ## Done gate (CLAUDE.md): the hooks path, build (the client, the MCP-only client and the server), the m4, m5, m6, m7, m8 and m10 dependency rules, the m11 client import rule, platform-check, vet, gofmt, lint, spec lint, tidy go.mod, generated-code freshness, the mutation anchors, unit tests, conformance suites on both engines (on a host that is not Linux, the Linux-only tests run in a container: test-server), gate checks, the enterprise number, cross-platform vet (vet-cross), the five harness selftests (pre-push, gates signal, gates anchors, verify-linux, windows-test)
 	$(MAKE) hooks-check
 	$(MAKE) build
 	$(MAKE) build-all
@@ -94,6 +94,7 @@ verify:      ## Done gate (CLAUDE.md): the hooks path, build (the client, the MC
 	bash scripts/m4-exit-checks.sh --deps-only
 	bash scripts/m7-exit-checks.sh --deps-only
 	bash scripts/m8-exit-checks.sh --deps-only
+	$(MAKE) platform-check
 	$(MAKE) vet
 	$(MAKE) fmt-check
 	$(MAKE) lint
@@ -118,6 +119,8 @@ cats-run:    ## One CATS campaign against a throwaway server (needs cats and Jav
 cats-selftest: ## The harness selftest with the fake cats (no Java; block 40 of check-gates-selftest runs it once unmutated and under mutation)
 	bash scripts/cats-harness-selftest.sh
 	bash scripts/cats-precommit-selftest.sh
+platform-check: ## No package a client links has Windows or macOS tests that link server-only code (tools/pkgsets; ADR 0030 addendum 2026-12-04; part of verify)
+	go run ./tools/pkgsets check
 pen-check:   ## Refuse 0, the documentation number 32473 and a malformed enterprise number in internal/pki (ADR 0019, Decisions 47 and 50; part of verify)
 	bash scripts/pen-gate.sh
 pen-selftest: ## The pen-check gate against six generated files
