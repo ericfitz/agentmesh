@@ -13,7 +13,7 @@ const module = "github.com/ericfitz/agentmesh"
 type lister func(goos string, args ...string) ([]byte, error)
 
 // clients are the packages whose binaries run on the user's machine (m11 FULL and INTERIM clauses together).
-var clients = []string{".", "./cmd/agentmesh-mcponly"} // Task 13 adds ./cmd/agentmesh-deploy
+var clients = []string{".", "./cmd/agentmesh-mcponly", "./cmd/agentmesh-deploy"}
 
 const serverBinary = "./cmd/agentmesh-server"
 const serverTags = "awskms,gcpkms,azurekms,hashivault"

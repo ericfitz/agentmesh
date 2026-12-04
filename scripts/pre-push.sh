@@ -36,7 +36,10 @@
 #                   internal/{procs,credential,sessionstate,fileacl,filelock,atomicfile,diaglog}/**,
 #                   internal/{trust,profile,repoconfig,auth/keys,pki/rootca}/** (they depend on the
 #                   Windows retry in internal/atomicfile; Eric 2026-11-30, issue #72), scripts/lib/devstate.sh,
-#                   scripts/windows-test.sh, scripts/windows-test/**
+#                   scripts/windows-test.sh, scripts/windows-test/**,
+#                   internal/deploy/**, cmd/agentmesh-deploy/** (the deploy tool's tests run in the guest
+#                   against the fake docker: ADR 0030 Proposals 6 and 9; Eric 2026-12-04, decision 17 of
+#                   the ADR 0030 addendum)
 #                   release/testdata/stub/** and the .pub file are what the guest job reads besides *.ps1
 #                   (release/test-install.ps1); a new read there needs a rule here in the same commit.
 #                   internal/e2e is excluded from the build-line rule because the whole package is
@@ -172,7 +175,7 @@ select_checks() {
       Makefile) mk=1 ;;
     esac
     [ -n "$srv" ] || case "$f" in
-      *.ps1 | release/testdata/stub/* | release/agentmesh-release-ed25519.pub | go.mod | go.sum | *_windows*.go | internal/procs/* | internal/credential/* | internal/sessionstate/* | internal/fileacl/* | internal/filelock/* | internal/atomicfile/* | internal/diaglog/* | internal/trust/* | internal/profile/* | internal/repoconfig/* | internal/auth/keys/* | internal/pki/rootca/* | scripts/lib/devstate.sh | scripts/windows-test.sh | scripts/windows-test/*)
+      *.ps1 | release/testdata/stub/* | release/agentmesh-release-ed25519.pub | go.mod | go.sum | *_windows*.go | internal/procs/* | internal/credential/* | internal/sessionstate/* | internal/fileacl/* | internal/filelock/* | internal/atomicfile/* | internal/diaglog/* | internal/trust/* | internal/profile/* | internal/repoconfig/* | internal/auth/keys/* | internal/pki/rootca/* | internal/deploy/* | cmd/agentmesh-deploy/* | scripts/lib/devstate.sh | scripts/windows-test.sh | scripts/windows-test/*)
         [ -n "$hit_w" ] || hit_w="$f matches the Windows paths"
         ;;
     esac

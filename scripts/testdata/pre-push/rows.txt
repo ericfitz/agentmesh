@@ -1,6 +1,8 @@
 # name | changed files (comma-separated; path=fixture takes the content from fixtures/fixture) | expected checks (comma-separated, or none)
 doc-only | docs/guide.md | none
 procs | internal/procs/x.go | windows-test
+deploy-package | internal/deploy/x.go | windows-test
+deploy-command | cmd/agentmesh-deploy/main.go | windows-test
 windows-suffix | internal/trust/store_windows.go | windows-test
 build-tag-not-windows | internal/tui/clip_other.go=go-build-not-windows | windows-test
 untagged-go | internal/tui/model.go=plain.go | none

@@ -16,14 +16,14 @@
 #       or any package of github.com/getkin/kin-openapi
 #   ./internal/server/...
 #       must not import internal/bus/local or internal/bus/remote
-#   . ./cmd/agentmesh-mcponly ./cmd/agentmesh-server
+#   . ./cmd/agentmesh-mcponly ./cmd/agentmesh-server ./cmd/agentmesh-deploy
 #       must not import internal/respcheck or internal/arazzotest (test-only
 #       response validation, issue #33, and the test-only Arazzo runner, issue
 #       #32): none of the three binaries links either
-#   . ./cmd/agentmesh-mcponly ./cmd/agentmesh-server
+#   . ./cmd/agentmesh-mcponly ./cmd/agentmesh-server ./cmd/agentmesh-deploy
 #       must not import internal/trusttest (test support for the certificate
 #       hierarchy, ADR 0019)
-#   . ./cmd/agentmesh-mcponly ./cmd/agentmesh-server
+#   . ./cmd/agentmesh-mcponly ./cmd/agentmesh-server ./cmd/agentmesh-deploy
 #       must not import internal/bus/local (test-only: the conformance suite's
 #       core-level transport; ADR 0030 Proposal 2)
 # Prints deps_ok=1 when nothing matched; otherwise one
@@ -77,7 +77,7 @@ import_check() {
 	done
 	check_deps ./internal/bus/remote internal/server internal/core internal/gen/spec github.com/getkin/kin-openapi
 	check_deps './internal/server/...' internal/bus/local internal/bus/remote
-	for p in . ./cmd/agentmesh-mcponly ./cmd/agentmesh-server; do
+	for p in . ./cmd/agentmesh-mcponly ./cmd/agentmesh-server ./cmd/agentmesh-deploy; do
 		check_deps "$p" internal/respcheck
 		check_deps "$p" internal/arazzotest
 		check_deps "$p" internal/trusttest
