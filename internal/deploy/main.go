@@ -19,11 +19,13 @@ type command func(ctx context.Context, args, environ []string, stdin io.Reader, 
 // admin to it and to commandHelp.
 var commands = map[string]command{
 	"ca": runCA,
+	"up": runUp,
 }
 
 // commandHelp is one line per entry of commands (TestUsageListsEveryCommand).
 var commandHelp = map[string]string{
 	"ca": "the offline root CA tool: init, sign, revoke",
+	"up": "create the trust material and start the server: [-name N] [-postgres DSN] [-port N] [-listen ADDR] [-image REF] [-human EMAIL] [-dex-port N] [-wait D] [-set name=value]...",
 }
 
 // usage is the first line (every command, then version and help) and one line
