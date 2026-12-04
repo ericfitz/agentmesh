@@ -1,4 +1,4 @@
-.PHONY: build build-mcponly build-all vet fmt-check lint test test-conformance test-race tidy-check generate generate-check check-gates check-gates-selftest verify docker-image docker-smoke vet-cross release-check release-lint release-install-check vet-tags spec-lint cats-run cats-selftest pen-check pen-selftest windows-test windows-test-selftest verify-linux verify-linux-selftest hooks-check pre-push-selftest check-gates-signal-selftest pre-push-checks
+.PHONY: build build-mcponly build-server build-all vet fmt-check lint test test-conformance test-race tidy-check generate generate-check check-gates check-gates-selftest verify docker-image docker-smoke vet-cross release-check release-lint release-install-check vet-tags spec-lint cats-run cats-selftest pen-check pen-selftest windows-test windows-test-selftest verify-linux verify-linux-selftest hooks-check pre-push-selftest check-gates-signal-selftest pre-push-checks
 export CGO_ENABLED=0
 PKGS_UNIT = $$(go list ./... | grep -v '^github.com/ericfitz/agentmesh/internal/conformance')
 
@@ -27,6 +27,9 @@ generate-check: generate  ## Fail when internal/gen is not exactly what api/ gen
 	@dirty=$$(git status --porcelain --untracked-files=all -- internal/gen); if [ -n "$$dirty" ]; then echo "internal/gen is stale or polluted (run make generate, then commit or remove):"; echo "$$dirty"; git --no-pager diff --stat -- internal/gen; exit 1; fi
 VACUUM_MIN_VERSION := 0.36.2
 VACUUM ?= vacuum
+
+build-server: ## Build the agentmesh-server binary (no cgo; the API server, shipped only in the container image)
+	go build -trimpath -o agentmesh-server ./cmd/agentmesh-server
 
 spec-lint:   ## vacuum lint of api/openapi.yaml with api/vacuum-ruleset.yaml at fail-severity info (part of verify; needs vacuum $(VACUUM_MIN_VERSION) or newer)
 	@command -v $(VACUUM) >/dev/null 2>&1 || { echo "spec-lint: vacuum is not installed; run: go install github.com/daveshanley/vacuum@v$(VACUUM_MIN_VERSION) (or brew install vacuum; $(VACUUM_MIN_VERSION) or newer)"; exit 1; }
@@ -72,6 +75,7 @@ verify:      ## Done gate (CLAUDE.md): the hooks path, build, the m4, m5, m6, m7
 	$(MAKE) build
 	$(MAKE) build-all
 	$(MAKE) build-mcponly
+	$(MAKE) build-server
 	bash scripts/m10-exit-checks.sh --deps-only
 	bash scripts/m5-exit-checks.sh --deps-only
 	bash scripts/m6-exit-checks.sh --deps-only

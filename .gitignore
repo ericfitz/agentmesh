@@ -1,6 +1,7 @@
 HANDOFF.md
 /agentmesh
 /agentmesh-mcponly
+/agentmesh-server
 .local/
 /dist/
 .worktrees/

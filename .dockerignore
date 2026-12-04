@@ -4,6 +4,8 @@
 .local
 dist
 agentmesh
+agentmesh-server
+agentmesh-mcponly
 HANDOFF.md
 **/*.test
 .env
