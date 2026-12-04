@@ -50,9 +50,15 @@ func Main(ctx context.Context, args, environ []string, stdin io.Reader, stdout, 
 		return 2
 	}
 	switch args[0] {
-	case "help", "-h", "--help":
-		return emit(stdout, stderr, usage())
-	case "version", "-v", "--version":
+	case "help", "-h", "--help", "version", "-v", "--version":
+		if len(args) > 1 {
+			_, _ = fmt.Fprintf(stderr, "%s: %s takes no arguments\n%s", Program, args[0], usage())
+			return 2
+		}
+		switch args[0] {
+		case "help", "-h", "--help":
+			return emit(stdout, stderr, usage())
+		}
 		return emit(stdout, stderr, version.Version+"\n")
 	}
 	run, ok := commands[args[0]]

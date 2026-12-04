@@ -21,10 +21,10 @@ const caUsage = "usage: agentmesh-deploy ca init -dir DIR [-name NAME] [-days N]
 	"       agentmesh-deploy ca sign -dir DIR [-days N] [-same-installation] CSR_FILE\n" +
 	"       agentmesh-deploy ca revoke -dir DIR CERT_FILE"
 
-// runCA implements `agentmesh-deploy ca init|sign|revoke` (ADR 0019 Decision 9), the
-// root tool over internal/pki/rootca. It opens no profile, no server and no
-// database. Exit 0 done; 2 usage, a refused input or an unparseable file; 1
-// any other failure.
+// runCA implements `agentmesh-deploy ca init|sign|revoke` (ADR 0019 Decision
+// 9), the root tool over internal/pki/rootca. It opens no profile, no server
+// and no database. Exit 0 done; 2 usage, a refused input or an unparseable
+// file; 1 any other failure.
 func runCA(_ context.Context, args []string, _ []string, _ io.Reader, stdout, stderr io.Writer) int {
 	if len(args) == 0 {
 		return caUsageError(stderr, "")

@@ -92,3 +92,13 @@ func TestHelpVersionStdoutFailure(t *testing.T) {
 		}
 	}
 }
+
+func TestHelpVersionRefuseArguments(t *testing.T) {
+	for _, args := range [][]string{{"version", "extra"}, {"-v", "x"}, {"--version", "x"}, {"help", "x"}, {"-h", "x"}, {"--help", "x"}} {
+		code, out, errs := runMain(args...)
+		want := "agentmesh-deploy: " + args[0] + " takes no arguments\n" + usage()
+		if code != 2 || out != "" || errs != want {
+			t.Errorf("%v: %d %q %q", args, code, out, errs)
+		}
+	}
+}
