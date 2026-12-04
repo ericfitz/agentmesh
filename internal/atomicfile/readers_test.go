@@ -32,8 +32,10 @@ func TestReadersGoThroughAtomicfile(t *testing.T) {
 		// atomicfile.Write, so the Windows rename retry does not apply.
 		"../cli/logs.go os.ReadFile": 1,
 		"../cli/logs.go os.Open":     1,
+		// internal/deploy/ca.go: a CSR or certificate file the operator names.
+		"../deploy/ca.go os.ReadFile": 1,
 	}
-	dirs := []string{"../profile", "../repoconfig", "../auth/keys", "../credential", "../pki/rootca", "../sessionstate", "../trust", "../cli"}
+	dirs := []string{"../profile", "../repoconfig", "../auth/keys", "../credential", "../pki/rootca", "../sessionstate", "../trust", "../cli", "../deploy"}
 	found := map[string]int{}
 	for _, dir := range dirs {
 		ents, err := os.ReadDir(dir)
