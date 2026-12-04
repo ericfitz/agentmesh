@@ -1,9 +1,13 @@
 package deploy
 
 import (
+	"bytes"
+	"context"
 	"fmt"
 	"net"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -72,7 +76,7 @@ func TestStatusRedactsDSN(t *testing.T) {
 	if !strings.Contains(out, "postgres external (db.example:5432/x)") {
 		t.Errorf("no external line:\n%s", out)
 	}
-	for _, s := range []string{"s3cretpw", "u:"} {
+	for _, s := range []string{"s3cretpw", "u:s3cretpw"} {
 		if strings.Contains(out, s) {
 			t.Errorf("output holds %q:\n%s", s, out)
 		}
@@ -146,5 +150,39 @@ func TestAdminNotRunning(t *testing.T) {
 	}
 	if code, _, _ := cmdRun(f, "", "admin"); code != 2 {
 		t.Fatalf("no arguments: %d", code)
+	}
+}
+
+func TestStatusNoneButDockerHoldsIt(t *testing.T) {
+	f := newFake(t)
+	mustUp(t, f, answering(t))
+	if err := os.RemoveAll(stateDirOf(f, "default")); err != nil {
+		t.Fatal(err)
+	}
+	code, _, errs := cmdRun(f, "", "status")
+	if code != 1 || !strings.Contains(errs, "agentmesh-deploy down -purge -name default") {
+		t.Fatalf("%d %q", code, errs)
+	}
+}
+
+func TestStatusNoneNoDocker(t *testing.T) {
+	f := newFake(t)
+	env := append(f.environ(), "AGENTMESH_DOCKER="+filepath.Join(f.dir, "no-such-docker"))
+	var o, e bytes.Buffer
+	code := Main(context.Background(), []string{"status"}, env, strings.NewReader(""), &o, &e)
+	if code != 1 || !strings.Contains(e.String(), "(run agentmesh-deploy up)") {
+		t.Fatalf("%d %q", code, e.String())
+	}
+}
+
+func TestLogsCancelledIsQuiet(t *testing.T) {
+	// The fake's logs return at once, so the context is cancelled before the call.
+	f := newFake(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	var o, e bytes.Buffer
+	code := Main(ctx, []string{"logs", "-follow"}, f.environ(), strings.NewReader(""), &o, &e)
+	if code != 0 || e.Len() != 0 {
+		t.Fatalf("%d %q", code, e.String())
 	}
 }

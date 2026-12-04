@@ -29,7 +29,7 @@ var commandHelp = map[string]string{
 	"down":   "stop the deployment, keeping its volumes and trust material; -purge removes them after a typed yes: [-name N] [-purge]",
 	"status": "show the deployment and whether it answers (exit 1 when not): [-name N]",
 	"logs":   "show a service's log: [-name N] [-follow] [-n N] [server|postgres|dex]",
-	"admin":  "run an agentmesh-server admin command in the running server; /dev/stdin reads this tool's standard input: [-name N] ARGS...",
+	"admin":  "run an agentmesh-server admin command in the running server; /dev/stdin reads this tool's standard input: [-name N] ARGS... (use -- before server flags)",
 	"up":     "create the trust material and start the server: [-name N] [-postgres DSN] [-port N] [-listen ADDR] [-image REF] [-human EMAIL] [-dex-port N] [-wait D] [-set name=value]...",
 }
 

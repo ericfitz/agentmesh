@@ -3,10 +3,13 @@ package deploy
 import (
 	"bytes"
 	"context"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 )
 
 // cmdRun runs one command of Main with the given standard input.
@@ -191,4 +194,96 @@ func TestPurgeThenUpMakesANewRoot(t *testing.T) {
 	if after := readFile(t, cfg); !bytes.Equal(before, after) {
 		t.Errorf("config.json changed:\n%s\n%s", before, after)
 	}
+}
+
+func TestDownTwice(t *testing.T) {
+	f := newFake(t)
+	mustUp(t, f, answering(t))
+	for i := 0; i < 2; i++ {
+		n := len(f.calls())
+		code, out, errs := cmdRun(f, "", "down")
+		if code != 0 || !strings.Contains(out, "is down") {
+			t.Fatalf("run %d: %d %q %q", i, code, out, errs)
+		}
+		if got := ids(f.calls()[n:]); !strings.Contains(got, "D17") || strings.Contains(got, "D18") {
+			t.Fatalf("run %d: calls %s", i, got)
+		}
+	}
+	if len(f.volumes()) == 0 {
+		t.Error("volumes lost")
+	}
+	if _, err := os.Stat(filepath.Join(stateDirOf(f, "default"), "deployment.json")); err != nil {
+		t.Error(err)
+	}
+}
+
+func TestPurgeAfterD18ByHand(t *testing.T) {
+	f := newFake(t)
+	port := answering(t)
+	mustUp(t, f, port)
+	fakeRun(t, f, "", "compose", "-p", proj, "down", "-v", "--remove-orphans")
+	code, out, errs := cmdRun(f, "yes\n", "down", "-purge")
+	if code != 0 || !strings.Contains(out, "purged") {
+		t.Fatalf("%d %q %q", code, out, errs)
+	}
+	if _, err := os.Stat(stateDirOf(f, "default")); !os.IsNotExist(err) {
+		t.Fatalf("state remains: %v", err)
+	}
+	mustUp(t, f, port)
+}
+
+func TestPurgeTwice(t *testing.T) {
+	f := newFake(t)
+	mustUp(t, f, answering(t))
+	if code, _, _ := cmdRun(f, "yes\n", "down", "-purge"); code != 0 {
+		t.Fatal(code)
+	}
+	code, out, _ := cmdRun(f, "", "down", "-purge")
+	if code != 0 || strings.Contains(out, "Type yes") || !strings.Contains(out, "nothing to remove") {
+		t.Fatalf("%d %q", code, out)
+	}
+}
+
+func TestPurgeCancelledAtPrompt(t *testing.T) {
+	f := newFake(t)
+	mustUp(t, f, answering(t))
+	pr, pw := io.Pipe()
+	defer func() { _ = pw.Close() }()
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan int, 1)
+	var o, e syncBuf
+	go func() { done <- Main(ctx, []string{"down", "-purge"}, f.environ(), pr, &o, &e) }()
+	for !strings.Contains(o.String(), "Type yes") { // o is written only by the command; poll until the prompt
+		time.Sleep(10 * time.Millisecond)
+	}
+	cancel()
+	select {
+	case code := <-done:
+		if code != 1 || !strings.Contains(e.String(), "purge cancelled; nothing was removed") {
+			t.Fatalf("%d %q", code, e.String())
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the purge did not end on cancel")
+	}
+	if _, err := os.Stat(stateDirOf(f, "default")); err != nil {
+		t.Error(err)
+	}
+}
+
+// syncBuf is a buffer a test may read while a command writes it.
+type syncBuf struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (s *syncBuf) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.Write(p)
+}
+
+func (s *syncBuf) String() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.String()
 }

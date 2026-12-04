@@ -148,7 +148,19 @@ func (s state) purge(ctx context.Context, d docker, environ []string, stdin io.R
 	_, _ = io.WriteString(stdout, b.String())
 	_, _ = io.WriteString(stdout, "Type yes to continue: ")
 
-	line, _ := bufio.NewReader(io.LimitReader(stdin, maxAnswer)).ReadString('\n')
+	answer := make(chan string, 1)
+	go func() {
+		line, _ := bufio.NewReader(io.LimitReader(stdin, maxAnswer)).ReadString('\n')
+		answer <- line
+	}()
+	var line string
+	select {
+	case line = <-answer:
+	case <-ctx.Done():
+		_, _ = fmt.Fprintf(stdout, "\n")
+		_, _ = fmt.Fprintf(stderr, "%s: purge cancelled; nothing was removed\n", Program)
+		return errSilent
+	}
 	line = strings.TrimSuffix(line, "\n")
 	line = strings.TrimSuffix(line, "\r")
 	if line != "yes" {

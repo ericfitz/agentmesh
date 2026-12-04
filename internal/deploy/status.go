@@ -43,10 +43,13 @@ func status(ctx context.Context, name string, environ []string, stdout io.Writer
 	if err != nil {
 		return false, err
 	}
+	d := newDocker(environ)
 	if !found {
+		if d.preflight(ctx) == nil && s.heldByDocker(ctx, d) {
+			return false, failf("no deployment named %q in %s, but Docker holds project %s; remove it with: %s down -purge -name %s", name, s.Dir, s.Project, Program, name)
+		}
 		return false, failf("no deployment named %q (run %s up)", name, Program)
 	}
-	d := newDocker(environ)
 	if err := d.preflight(ctx); err != nil {
 		return false, err
 	}
@@ -103,6 +106,15 @@ func status(ctx context.Context, name string, environ []string, stdout io.Writer
 	return healthy, err
 }
 
+// heldByDocker is whether D3 or D4 shows the project; a failed call counts as no.
+func (s state) heldByDocker(ctx context.Context, d docker) bool {
+	if svcs, err := s.services(ctx, d); err == nil && len(svcs) > 0 {
+		return true
+	}
+	vols, err := d.output(ctx, nil, "volume", "ls", "-q", "--filter", "label=com.docker.compose.project="+s.Project)
+	return err == nil && len(strings.TrimSpace(string(vols))) > 0
+}
+
 // redactedDatabase is host:port/database of a postgres URL: no user, no
 // password, no query.
 func redactedDatabase(dsn string) string {
@@ -146,7 +158,7 @@ func runLogs(ctx context.Context, args, environ []string, _ io.Reader, stdout, s
 	}
 	d := newDocker(environ)
 	if err := d.preflight(ctx); err != nil {
-		return exitCode(stderr, err)
+		return quietCancel(ctx, stderr, err)
 	}
 	sub := []string{"logs"}
 	if follow {
@@ -155,10 +167,19 @@ func runLogs(ctx context.Context, args, environ []string, _ io.Reader, stdout, s
 	sub = append(sub, "--tail", strconv.Itoa(lines), svc)
 	exit, err := d.run(ctx, nil, stdout, stderr, s.compose(sub...)...)
 	if err != nil {
-		if ctx.Err() != nil {
-			return exitCode(stderr, ctx.Err())
-		}
-		return exitCode(stderr, d.cannotRun(err))
+		return quietCancel(ctx, stderr, d.cannotRun(err))
+	}
+	if ctx.Err() != nil {
+		return 0
 	}
 	return exit
+}
+
+// quietCancel is exit 0 without a message when the user ended the command
+// (Ctrl-C ends a follow), else err's exit code.
+func quietCancel(ctx context.Context, stderr io.Writer, err error) int {
+	if ctx.Err() != nil {
+		return 0
+	}
+	return exitCode(stderr, err)
 }
