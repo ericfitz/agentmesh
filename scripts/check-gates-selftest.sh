@@ -1135,12 +1135,14 @@ block_eviction_message_floor_removed() {
 # text EXTRA) in its log.
 mutate_unit_block() {
 	local label="$1" file="$2" from="$3" to="$4" pkg="$5" run="$6" want="$7" extra="${8:-}"
-	local log="$tmp/$label.log" f="$wt/$file" content
+	local log="$tmp/$label.log" f="$wt/$file" content rest
 	begin
-	if [ "$(grep -cF -- "$from" "$f")" -ne 1 ]; then
+	content="$(cat "$f")"
+	rest="${content//"$from"/}"
+	# occurrences of FROM as a whole string (grep -c counts lines, so a multi-line anchor would count wrong)
+	if [ "${#from}" -eq 0 ] || [ $(((${#content} - ${#rest}) / ${#from})) -ne 1 ]; then
 		problem "$label" "anchor text not exactly once in $file: $from"
 	else
-		content="$(cat "$f")"
 		printf '%s\n' "${content//"$from"/"$to"}" >"$tmp/x" && cp "$tmp/x" "$f"
 		if ! grep -qF -- "$to" "$f"; then
 			problem "$label" "mutation changed nothing ($to absent from $file)"
@@ -1613,8 +1615,8 @@ block_spec_validation_fires() {
 	# the document's criteria are live: a wrong literal in workflow 1 fails its subtest (CriteriaError: 'criterion ... failed')
 	# shellcheck disable=SC2016 # the anchors are literal Arazzo text
 	mutate_unit_block arazzo-criteria-fire api/arazzo.yaml \
-		'          - condition: $response.body#/token_type == "Bearer"' \
-		'          - condition: $response.body#/token_type == "Basic"' \
+		$'          - condition: $response.body#/token_type == "Bearer"\n        outputs:\n          access_token: $response.body#/access_token\n          expires_in: $response.body#/expires_in' \
+		$'          - condition: $response.body#/token_type == "Basic"\n        outputs:\n          access_token: $response.body#/access_token\n          expires_in: $response.body#/expires_in' \
 		./internal/e2e/ '^TestArazzoWorkflows$' TestArazzoWorkflows/register-and-login 'failed (status 200'
 }
 
