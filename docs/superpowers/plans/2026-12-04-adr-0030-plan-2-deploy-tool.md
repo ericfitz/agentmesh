@@ -72,7 +72,7 @@
 | D17 | `compose -p <project> down --remove-orphans` | |
 | D18 | `compose -p <project> down -v --remove-orphans` | |
 
-These forms were run against Docker 29.10.1 and Compose 5.8.1 on 2026-12-04 while this plan was written: D5, D6 and D7 on created, never started containers; D9 and D10 (`ca install -` is refused, `/dev/stdin` works); `create-human` prints `<email> created`, then `<email> already exists` (exit 0 both times); `ca install` prints `installed ...`, then `unchanged <thumbprint>`; D18 removes the project's volumes without the compose file; a `NAME='value'` line of an `env_file` reaches the container literally (JSON, `$`, `#` and spaces included). A file copied with mode 0600 is unreadable to the image's user, so D6 and D7 set the mode in the tar.
+These forms were run against Docker 29.10.1 and Compose 5.8.1 on 2026-12-04 while this plan was written: D5, D6 and D7 on created, never started containers; D9 and D10 (`ca install -` is refused, `/dev/stdin` works); `create-human` prints `<email> created`, then `<email> already exists` (exit 0 both times); `ca install` prints `installed ...`, then `unchanged <thumbprint>`; D13 equals D14 for a running container (the containerd image store included); D18 removes the project's volumes without the compose file; a `NAME='value'` line of an `env_file` reaches the container literally (JSON, `$`, `#` and spaces included). A file copied with mode 0600 is unreadable to the image's user, so D6 and D7 set the mode in the tar.
 
 ## Review Focus
 
@@ -97,11 +97,12 @@ These forms were run against Docker 29.10.1 and Compose 5.8.1 on 2026-12-04 whil
 9. **One root per deployment**, so `up` signs with `sameInstallation` set: a deployment that lost its `trust` volume gets a new key under the same name.
 10. **The intermediate is renewed by `up`** when the stored certificate has less than 30 days left; the signed certificate is kept in the state directory and reinstalled (`unchanged`) rather than signed again.
 11. **`agentmesh uninstall -purge` refuses while a deployment's state directory exists** and names `agentmesh-deploy down -purge` (Task 8); it would otherwise refuse with "entries agentmesh does not write".
-12. **The real-Docker test is `make deploy-e2e`, part of `make verify`** (`verify` already needs Docker; it adds one image build and about two minutes). It is a tagged test (`deploye2e`), so `make test`, `verify-linux` and the Windows job never run it.
+12. **The real-Docker test is `make deploy-e2e`, part of `make verify`** (`verify` already needs Docker; it adds one image build and about two minutes). It is a tagged test (`deploye2e`), so `make test`, `verify-linux` and the Windows job never run it. `make verify` also runs in the dispatch-only `ci.yml` job `verify` and in `release.sh`'s preflight, both on a host with Docker; `scripts/ci-gate-negative.sh` fails at the conformance suites, before it.
 13. **Gates.** `./cmd/agentmesh-deploy` joins the m11 full clause and the m4 loop; a new m11 clause `sdk` keeps the Docker SDK and testcontainers out of it (Proposal 6). The windows-test path rule gains `internal/deploy/**` and `cmd/agentmesh-deploy/**` (Question 3 for Eric: the table is his).
 14. **Archives and installers wait for plan 4.** `make build-deploy` builds the tool for `verify`, the e2e fixture, CATS and the smoke test.
 15. **Docs.** This plan corrects `CLAUDE.md`, `docs/ops/signing-keys.md` and `docs/ops/admin-bootstrap.md` (only `agentmesh ca`, which would otherwise name a command that does not exist) and `deploy/docker-compose.yml`'s comments. The tool's `help` is its guide until plan 4 writes `docs/`.
-16. **Anchor mode reads a snapshot.** `--anchors-only` checks the working tree's tracked content through a throwaway worktree of `git stash create` (or `HEAD`), so no code path of the script can write to the developer's tree.
+16. **Default image.** `ghcr.io/ericfitz/agentmesh-server:<version>` for a release build (`X.Y.Z`); any other build (`2.0.0-dev`) has no default, and `up` without `-image` and without a recorded image exits 2 naming `-image` and `make docker-image` (Question 4).
+17. **Anchor mode reads a snapshot.** `--anchors-only` checks the working tree's tracked content through a throwaway worktree of `git stash create` (or `HEAD`), so no code path of the script can write to the developer's tree.
 
 ## Questions for Eric (none blocks the build; each has a default in the plan)
 
@@ -123,7 +124,7 @@ These forms were run against Docker 29.10.1 and Compose 5.8.1 on 2026-12-04 whil
 
 - [ ] **Step 1: Write the mode's selftest** `scripts/check-gates-anchors-selftest.sh`
 
-Model it on `scripts/check-gates-signal-selftest.sh` (same header style, `cases: N passed: N failed: N`, exit 1 on a failure). Setup: `git clone -q` the repository into a temporary directory, copy the working tree's `scripts/check-gates-selftest.sh` over the clone's, and put fakes of `go`, `make` and `docker` first on `PATH` that append their arguments to a log and exit 97. Each case runs `bash <clone>/scripts/check-gates-selftest.sh --anchors-only` and then restores the clone (`git checkout -- . && git clean -fdq`).
+Model it on `scripts/check-gates-signal-selftest.sh` (same header style, `cases: N passed: N failed: N`, exit 1 on a failure). Setup: `git clone -q` the repository into a temporary directory, copy the working tree's `scripts/check-gates-selftest.sh` over the clone's and commit it there (`git -C <clone> -c user.name=selftest -c user.email=selftest@localhost commit -qam script`; skip the commit when the copy changed nothing), so a restore keeps the script under test and `git status --porcelain` starts empty; put fakes of `go`, `make` and `docker` first on `PATH` that append their arguments to a log and exit 97. Each case runs `bash <clone>/scripts/check-gates-selftest.sh --anchors-only` and then restores the clone (`git checkout -- . && git clean -fdq`).
 
 | Case | Change in the clone (uncommitted) | Expect |
 |---|---|---|
@@ -260,7 +261,7 @@ git commit -m "feat(deploy): agentmesh-deploy binary with the root CA tool (ADR 
 ### Task 3: `agentmesh ca` leaves the client
 
 **Files:**
-- Modify (users): `internal/e2e/e2e_test.go` (the builds near 193-215, `bootstrapCA` at 262-300 and its comment), `scripts/cats-harness.sh` (242-243, 271-289, 308-311, the header's list of what `up` builds), `scripts/docker-smoke.sh` (header, the `go` precondition text, the `TOOLS` build after step 1, step 4b), `deploy/docker-compose.yml` (header comment), `internal/pki/rootca/lock.go:34`, `docs/ops/signing-keys.md`, `docs/ops/admin-bootstrap.md`
+- Modify (users): `internal/e2e/e2e_test.go` (the builds near 193-215, `bootstrapCA` at 262-300 and its comment), `scripts/cats-harness.sh` (242-243, 271-289, 308-311, the header's list of what `up` builds), `scripts/docker-smoke.sh` (header, the `go` precondition text, the `TOOLS` build after step 1, step 4b), `deploy/docker-compose.yml` (header comment), `internal/pki/rootca/lock.go:34`, `docs/ops/signing-keys.md`, `docs/ops/admin-bootstrap.md`, `CLAUDE.md` (the "Root CA tool" entry and the certificate hierarchy paragraph), `internal/atomicfile/readers_test.go` (the `"../cli/ca.go os.ReadFile": 1` entry and its comment go)
 - Delete: `internal/cli/ca.go`, `internal/cli/ca_key_test.go`, `internal/cli/ca_key_unix_test.go`, `internal/cli/ca_key_windows_test.go`; `internal/cli/ca_test.go` keeps only `TestHelpVersionStdoutFailure`, moved to `internal/cli/cli_test.go` (or the file that holds the other `Main` tests)
 - Modify (the client): `internal/cli/cli.go` (`Usage`, `commands`), `main_test.go`
 - Test: `main_test.go`, `internal/e2e/e2e_test.go`
@@ -294,17 +295,18 @@ Expected: FAIL (`ca` still dispatches).
 - `deploy/docker-compose.yml`: the two `agentmesh ca` lines become `agentmesh-deploy ca`, and the sentence about the host binary names `agentmesh-deploy` (`make build-deploy`).
 - `internal/pki/rootca/lock.go:34`: `remove it if no agentmesh-deploy ca command is running`; fix any test that quotes the old text (`rg -n 'no agentmesh ca command' .`).
 - `docs/ops/signing-keys.md` and `docs/ops/admin-bootstrap.md`: `agentmesh ca` becomes `agentmesh-deploy ca` in commands, prose and quoted output (`agentmesh ca: rootca: ...` becomes `agentmesh-deploy ca: rootca: ...`). Change nothing else in them (their `agentmesh server` lines are plan 4's).
+- `CLAUDE.md`: the "Root CA tool" entry names `agentmesh-deploy ca init|sign|revoke` (`internal/deploy`, `make build-deploy`) and says the client has no `ca`; the certificate hierarchy paragraph's "the offline `agentmesh ca` tool" becomes `agentmesh-deploy ca`. Task 11 writes the rest of the tool's entry.
 
 - [ ] **Step 4: Remove the command from the client**
 
-Delete the files under Files; remove `ca|` from `Usage` and `"ca": RunCA` from `commands` in `internal/cli/cli.go`.
+Delete the files under Files; remove `ca|` from `Usage` and `"ca": RunCA` from `commands` in `internal/cli/cli.go`; remove the `../cli/ca.go` entry from the `stay` table of `TestReadersGoThroughAtomicfile` (`internal/atomicfile/readers_test.go:31-32`; a stale entry fails it). Nothing else names the deleted files (`rg -n 'cli/ca|RunCA|caRestrict|caReadKey' scripts internal Makefile release .github` shows only these two places).
 
 - [ ] **Step 5: Verify**
 
 Run: `rg -n '\bagentmesh ca\b' --glob '!docs/superpowers/**' --glob '!docs/adr/**' --glob '!HANDOFF.md' .`
 Expected: no output.
 
-Run (`$LOG` is a file in the session scratch directory): `go test . ./internal/cli/ ./internal/pki/... && go test -count=1 -v ./internal/e2e/ >"$LOG" 2>&1; bash scripts/m6-exit-checks.sh "$LOG" && bash scripts/m10-exit-checks.sh "$LOG"`
+Run (`$LOG` is a file in the session scratch directory): `go test . ./internal/cli/ ./internal/pki/... ./internal/atomicfile/ && go test -count=1 -v ./internal/e2e/ >"$LOG" 2>&1; bash scripts/m6-exit-checks.sh "$LOG" && bash scripts/m10-exit-checks.sh "$LOG"`
 Expected: `ok`; `sequence=16`, `exitcodes=11`, `mcponly=9`, `help=6`, `fail=0`, `deps_ok=1`.
 
 Run: `make cats-selftest && make docker-smoke && make release-lint`
@@ -313,7 +315,7 @@ Expected: both selftests' summary lines; `docker-smoke: ok`; shellcheck clean.
 - [ ] **Step 6: Commit**
 
 ```bash
-git add main_test.go internal/cli internal/e2e internal/pki/rootca scripts/cats-harness.sh scripts/docker-smoke.sh deploy/docker-compose.yml docs/ops/signing-keys.md docs/ops/admin-bootstrap.md
+git add main_test.go internal/cli internal/e2e internal/pki/rootca internal/atomicfile/readers_test.go scripts/cats-harness.sh scripts/docker-smoke.sh deploy/docker-compose.yml docs/ops/signing-keys.md docs/ops/admin-bootstrap.md CLAUDE.md
 git commit -m "feat!: agentmesh loses ca; the root CA tool is agentmesh-deploy ca (ADR 0030 Decision 7, #84)"
 ```
 
@@ -323,6 +325,7 @@ Not in the tree: the machine-local stack's trust script under `.local/docker` ca
 
 **Files:**
 - Create: `internal/deploy/docker.go`, `internal/deploy/docker_test.go`, `internal/deploy/state.go`, `internal/deploy/state_test.go`, `internal/deploy/state_unix_test.go`, `internal/deploy/state_windows_test.go`, `internal/deploy/fakedocker_test.go`, `internal/deploy/fakedocker_selftest_test.go`
+- Modify: `internal/atomicfile/readers_test.go` (`"../deploy"` joins `dirs`; `stay` gains `"../deploy/ca.go os.ReadFile": 1` with the comment the `cli` entry had: a CSR or certificate file the operator names)
 
 **Interfaces:**
 - Produces (the names every later task uses):
@@ -430,17 +433,17 @@ func TestWriteSecretOwnerOnlyWindows(t *testing.T) // acltest.AssertOwnerOnly(t,
 Run: `go test ./internal/deploy/`
 Expected: FAIL (undefined names).
 
-- [ ] **Step 3: Implement** `docker.go`, `state.go` and the fake to the Interfaces block. `validName` is the rule of the names table; the lock file is created with `os.MkdirAll(Base, 0o700)` and `internal/filelock.TryLock`. The three preflight errors: `cannot run "<bin>" (<error>): install Docker Desktop or Rancher Desktop in moby mode, or set AGENTMESH_DOCKER`; `Docker is not running or not reachable ("docker version" failed: <first line of its standard error>)`; `the docker compose plugin is not available ("docker compose version" failed)`. The waiting notice: `agentmesh-deploy: waiting for another agentmesh-deploy command on deployment "<name>" (lock <file>)`.
+- [ ] **Step 3: Implement** `docker.go`, `state.go` and the fake to the Interfaces block. `validName` is the rule of the names table; the lock file is created with `os.MkdirAll(Base, 0o700)` and `internal/filelock.TryLock`. Every file the package writes through `atomicfile.Write` (`deployment.json`, `intermediate.pem`, the rendered files, `dex-password`) is read with `atomicfile.Read`, never `os.ReadFile` (`TestReadersGoThroughAtomicfile` now scans the package; later tasks keep to this). The three preflight errors: `cannot run "<bin>" (<error>): install Docker Desktop or Rancher Desktop in moby mode, or set AGENTMESH_DOCKER`; `Docker is not running or not reachable ("docker version" failed: <first line of its standard error>)`; `the docker compose plugin is not available ("docker compose version" failed)`. The waiting notice: `agentmesh-deploy: waiting for another agentmesh-deploy command on deployment "<name>" (lock <file>)`.
 
 - [ ] **Step 4: Verify**
 
-Run: `go test -count=1 ./internal/deploy/ && GOOS=windows go vet ./internal/deploy/ && GOOS=windows golangci-lint run ./internal/deploy/`
-Expected: `ok`; clean.
+Run: `go test -count=1 ./internal/deploy/ ./internal/atomicfile/ && GOOS=windows go vet ./internal/deploy/ && GOOS=windows golangci-lint run ./internal/deploy/`
+Expected: `ok` twice; clean.
 
 - [ ] **Step 5: Commit**
 
 ```bash
-git add internal/deploy
+git add internal/deploy internal/atomicfile/readers_test.go
 git commit -m "feat(deploy): docker CLI runner, state directory and lock; a fake docker for the tests (ADR 0030 Proposals 6 and 7, #84)"
 ```
 
@@ -967,7 +970,7 @@ git add Dockerfile Makefile internal/deploy/e2e_real_test.go
 git commit -m "test(deploy): end-to-end test of agentmesh-deploy against real Docker in verify; the image owns /trust (ADR 0030 Proposals 1 and 6, #84)"
 ```
 
-Not proved by any automated test, and said so in the task report: the tool against Docker Desktop on Windows and against Rancher Desktop (the Windows job runs the fake only); a person's sign-in through a real browser.
+Not proved by any automated test, and said so in the task report: the tool against Docker Desktop on Windows and against Rancher Desktop (the Windows job runs the fake only); a person's sign-in through a real browser; `deploy-e2e` on the hosted runner of the dispatch-only `ci.yml` job `verify` (linux/amd64: the two pinned images must pull there).
 
 ### Task 11: CLAUDE.md, the ADR's status and the done gate
 
