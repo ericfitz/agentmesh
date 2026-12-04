@@ -216,6 +216,46 @@ func TestCheckNamesPackageAndSystem(t *testing.T) {
 	}
 }
 
+func withPrePush(t *testing.T, text string) {
+	old := readPrePush
+	readPrePush = func() (string, error) { return text, nil }
+	t.Cleanup(func() { readPrePush = old })
+}
+
+func TestPrePushDirsDrift(t *testing.T) {
+	only := []string{m + "internal/store/postgres", m + "internal/slackbridge"}
+	got := checkPrePush("x\nSERVER_ONLY_DIRS=(internal/cli internal/store/postgres)\n", only)
+	want := []string{
+		"platform_violation=scripts/pre-push.sh SERVER_ONLY_DIRS lacks internal/slackbridge",
+		"platform_violation=scripts/pre-push.sh SERVER_ONLY_DIRS names internal/cli, which is not server-only",
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("got %v want %v", got, want)
+	}
+	if v := checkPrePush("SERVER_ONLY_DIRS=(internal/slackbridge internal/store/postgres)\n", only); len(v) != 0 {
+		t.Fatalf("matching list: %v", v)
+	}
+	for _, text := range []string{"", "SERVER_ONLY_DIRS=(a)\nSERVER_ONLY_DIRS=(b)\n"} {
+		if v := checkPrePush(text, only); len(v) != 1 || !strings.Contains(v[0], "exactly one SERVER_ONLY_DIRS line") {
+			t.Fatalf("%q: %v", text, v)
+		}
+	}
+}
+
+func TestPrePushDirsMatch(t *testing.T) {
+	text, err := readPrePush()
+	if err != nil {
+		t.Fatal(err)
+	}
+	only, err := serverOnly(realLS)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v := checkPrePush(text, only); len(v) != 0 {
+		t.Fatalf("violations: %v", v)
+	}
+}
+
 func TestListFailureIsAnError(t *testing.T) {
 	withDespite(t, nil)
 	f := sample()
@@ -250,6 +290,7 @@ func TestRunExitCodes(t *testing.T) {
 	withDespite(t, nil)
 	f := sample()
 	f.server = lines(m+"b", m+"cmd/agentmesh-server")
+	withPrePush(t, "SERVER_ONLY_DIRS=(b cmd/agentmesh-server)\n")
 	var out, errb bytes.Buffer
 	if code := run([]string{"check"}, &out, &errb, f.ls); code != 1 || !strings.Contains(out.String(), "platform_violation=") {
 		t.Fatalf("violating tree: exit %d out %q", code, out.String())

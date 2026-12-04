@@ -41,6 +41,9 @@
 #                   (release/test-install.ps1); a new read there needs a rule here in the same commit.
 #                   internal/e2e is excluded from the build-line rule because the whole package is
 #                   //go:build !windows.
+#                   A `_windows` file or a windows build line under a server-only directory
+#                   (`SERVER_ONLY_DIRS`, checked against the import graph by `make platform-check`) selects
+#                   nothing: the server runs on Linux only (Eric 2026-12-04, ADR 0030 addendum).
 #   verify-linux    Dockerfile, go.mod, go.sum, *_linux*.go, *_unix*.go, a .go file whose //go:build line
 #                   contains linux or unix, scripts/verify-linux.sh, scripts/lib/devstate.sh
 #                   (devstate.sh selects both windows-test and verify-linux; Eric 2026-11-30, issue #72)
@@ -92,6 +95,9 @@ ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
 . "$ROOT/scripts/lib/devstate.sh"
 
 CHECKS="windows-test verify-linux gates-selftest"
+# The directories of the server-only packages (go run ./tools/pkgsets server-only -dirs, without the leading ./);
+# a file directly in one never selects windows-test. make platform-check fails when this list drifts.
+SERVER_ONLY_DIRS=(cmd/agentmesh-server internal/core/inspect internal/core/notify/pgnotify internal/keyprovider/awskms internal/keyprovider/azurekms internal/keyprovider/gcpkms internal/keyprovider/hashivault internal/server/cmd internal/server/config internal/server/telemetry internal/slackapi internal/slackapi/slackgo internal/slackbridge internal/store/postgres)
 GATES_TIMEOUT=5400
 GATES_LOCK=""
 GATES_CLEARING=""
@@ -151,17 +157,21 @@ build_line() {
 
 # select_checks BASE TIP: print "<check> <reason>" lines.
 select_checks() {
-  local base=$1 tip=$2 files f bl hit_g="" hit_w="" hit_l="" mk=""
+  local base=$1 tip=$2 files f bl hit_g="" hit_w="" hit_l="" mk="" d srv
   files=$(git diff --no-renames --name-only "$base" "$tip")
   while IFS= read -r f; do
     [ -n "$f" ] || continue
+    srv=""
+    for d in "${SERVER_ONLY_DIRS[@]}"; do
+      [ "$(dirname "$f")" != "$d" ] || srv=1
+    done
     case "$f" in
       scripts/check-gates*.sh | scripts/m*-exit-checks.sh | scripts/ci-gate-negative.sh | scripts/ci-sim.sh | scripts/pen-gate*.sh | internal/dbtest/* | api/arazzo.yaml | api/openapi.yaml)
         [ -n "$hit_g" ] || hit_g="$f matches the gate script paths"
         ;;
       Makefile) mk=1 ;;
     esac
-    case "$f" in
+    [ -n "$srv" ] || case "$f" in
       *.ps1 | release/testdata/stub/* | release/agentmesh-release-ed25519.pub | go.mod | go.sum | *_windows*.go | internal/procs/* | internal/credential/* | internal/sessionstate/* | internal/fileacl/* | internal/filelock/* | internal/atomicfile/* | internal/diaglog/* | internal/trust/* | internal/profile/* | internal/repoconfig/* | internal/auth/keys/* | internal/pki/rootca/* | scripts/lib/devstate.sh | scripts/windows-test.sh | scripts/windows-test/*)
         [ -n "$hit_w" ] || hit_w="$f matches the Windows paths"
         ;;
@@ -176,7 +186,7 @@ select_checks() {
         bl=$(build_line "$base" "$tip" "$f")
         case "$f" in
           internal/e2e/*) ;;
-          *) case "$bl" in *windows*) [ -n "$hit_w" ] || hit_w="$f has build line '$bl'" ;; esac ;;
+          *) [ -n "$srv" ] || case "$bl" in *windows*) [ -n "$hit_w" ] || hit_w="$f has build line '$bl'" ;; esac ;;
         esac
         case "$bl" in *linux* | *unix*) [ -n "$hit_l" ] || hit_l="$f has build line '$bl'" ;; esac
         ;;

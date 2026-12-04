@@ -2,7 +2,7 @@
 //
 //	pkgsets server-only [-dirs]
 //	pkgsets native [-goos G] [-dirs]
-//	pkgsets check
+//	pkgsets check   (client packages native, nativeDespite not stale, scripts/pre-push.sh SERVER_ONLY_DIRS current)
 //
 // Exit 0; 1 a violation (check); 2 usage, a go list failure or an empty set.
 package main
@@ -33,6 +33,12 @@ func goList(goos string, args ...string) ([]byte, error) {
 		return nil, fmt.Errorf("go %s (GOOS=%s): %v: %s", strings.Join(args, " "), goos, err, strings.TrimSpace(stderr.String()))
 	}
 	return out, nil
+}
+
+// readPrePush returns the text of scripts/pre-push.sh (a variable so tests of the fake module can replace it).
+var readPrePush = func() (string, error) {
+	b, err := os.ReadFile(filepath.Join(rootDir, "scripts", "pre-push.sh"))
+	return string(b), err
 }
 
 func main() { os.Exit(run(os.Args[1:], os.Stdout, os.Stderr, goList)) }
@@ -95,13 +101,18 @@ func run(args []string, stdout, stderr io.Writer, ls lister) int {
 		if err != nil {
 			return fail(err)
 		}
-		if len(v) > 0 {
-			printAll(stdout, v)
-			return 1
-		}
 		only, err := serverOnly(ls)
 		if err != nil {
 			return fail(err)
+		}
+		text, err := readPrePush()
+		if err != nil {
+			return fail(err)
+		}
+		v = append(v, checkPrePush(text, only)...)
+		if len(v) > 0 {
+			printAll(stdout, v)
+			return 1
 		}
 		nd, err := native(ls, "darwin")
 		if err != nil {

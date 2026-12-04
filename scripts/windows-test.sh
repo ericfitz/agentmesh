@@ -52,7 +52,7 @@ POLL_SECONDS=${AGENTMESH_WINDOWS_TEST_POLL_SECONDS:-5}
 # Child grace of the cleanup. scripts/pre-push.sh waits 150 s for this script after a TERM, and the
 # cleanup is this grace plus vm_stop_hard (CALL_TIMEOUT, 120 s): 10 + 120 = 130 s, under 150 s.
 STOP_GRACE=${AGENTMESH_STOP_GRACE:-10}
-EXPECTED_STEPS="vet-arm64 vet-tags-arm64 go-test-arm64 vet-amd64 vet-tags-amd64 go-test-amd64 ps1-parse-5 ps1-parse-7 install-selftest-5 install-5 install-7"
+EXPECTED_STEPS="vet-arm64 go-test-arm64 vet-amd64 go-test-amd64 ps1-parse-5 ps1-parse-7 install-selftest-5 install-5 install-7"
 
 VMPW="" GUESTPW="" STARTED=0 LOCKED=0 CHILD="" LOGDIR="" LOCKFILE="" MUTEX="" START_EPOCH=$(date +%s)
 MUTEX_PATH=""

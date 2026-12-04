@@ -5,7 +5,7 @@
 no Fusion window, no copying, no shutdown by hand. Decisions and rationale:
 `docs/superpowers/specs/2026-11-15-local-ci-design.md`, section 3.
 
-It is not part of `make verify` (its selftest is). `make pre-push-checks` runs it when the commits to push touch the Windows path set (the header of `scripts/pre-push.sh` lists it; it includes `internal/{procs,credential,sessionstate,fileacl,filelock,atomicfile,diaglog,trust,profile,repoconfig}/**`, `internal/auth/keys/**`, `internal/pki/rootca/**` and `scripts/lib/devstate.sh`: `credential`, `sessionstate`, `trust`, `profile`, `repoconfig`, `auth/keys` and `pki/rootca` depend on the Windows retry in `internal/atomicfile`; `procs`, `fileacl`, `filelock` and `diaglog` do not (`diaglog` rotates files by rename through lumberjack, which Windows can refuse), and `scripts/lib/devstate.sh` is a shell library, not a package; ADR 0020), and `release/release.sh`'s preflight runs it. The pre-push hook starts no VM: it checks that the pushed commit has a recorded pass and, when it has none, prints the `make pre-push-checks TIP=<sha>` command to run first (GitHub closes the connection of a push that waits on a long hook).
+It is not part of `make verify` (its selftest is). `make pre-push-checks` runs it when the commits to push touch the Windows path set (the header of `scripts/pre-push.sh` lists it; a `_windows` file or a windows build line directly in a server-only directory (`SERVER_ONLY_DIRS`) selects nothing; it includes `internal/{procs,credential,sessionstate,fileacl,filelock,atomicfile,diaglog,trust,profile,repoconfig}/**`, `internal/auth/keys/**`, `internal/pki/rootca/**` and `scripts/lib/devstate.sh`: `credential`, `sessionstate`, `trust`, `profile`, `repoconfig`, `auth/keys` and `pki/rootca` depend on the Windows retry in `internal/atomicfile`; `procs`, `fileacl`, `filelock` and `diaglog` do not (`diaglog` rotates files by rename through lumberjack, which Windows can refuse), and `scripts/lib/devstate.sh` is a shell library, not a package; ADR 0020), and `release/release.sh`'s preflight runs it. The pre-push hook starts no VM: it checks that the pushed commit has a recorded pass and, when it has none, prints the `make pre-push-checks TIP=<sha>` command to run first (GitHub closes the connection of a push that waits on a long hook).
 
 ## What it does
 
@@ -17,10 +17,14 @@ It is not part of `make verify` (its selftest is). `make pre-push-checks` runs i
    stays `installed` after boot while guest operations already work (2026-11-20).
 3. Packs `git archive COMMIT` into a zip, copies it and
    `scripts/windows-test/job.ps1` to `C:\amt` in the guest.
-4. Runs `job.ps1` as the unelevated guest user `test`. Its 11 steps all run even
-   after a failure: `go vet` (default tags, then the four key-provider tags) and
-   the unit packages (everything but `internal/conformance`) on arm64 and then
-   with `GOARCH=amd64` (x64 under Prism); the parse check of every tracked `.ps1`
+4. Runs `job.ps1` as the unelevated guest user `test`. Its 9 steps all run even
+   after a failure: `go vet` and the unit tests of the native packages (the
+   output of `go run ./tools/pkgsets native` in the guest) on arm64 and then
+   with `GOARCH=amd64` (x64 under Prism). It builds, vets and tests no server
+   code: the server runs on Linux only (ADR 0030 addendum of 2026-12-04), so
+   `internal/server/cmd`, `internal/store/postgres`, `internal/slackbridge` and
+   the other server-only packages are outside it, and so are the key-provider
+   tag vets; the parse check of every tracked `.ps1`
    under Windows PowerShell 5.1 and PowerShell 7; the `release\test-install.ps1`
    `-SelfTest`; the install harness under both hosts. The x64 claim covers `go vet`
    and `go test` only: the installer harness still sees an arm64 machine.

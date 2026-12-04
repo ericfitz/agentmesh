@@ -61,3 +61,8 @@ api-openapi | api/openapi.yaml | gates-selftest
 api-other | api/vacuum-ruleset.yaml | none
 makefile-test-server | Makefile=Makefile.test-server | gates-selftest
 makefile-test-linux | Makefile=Makefile.test-linux | gates-selftest
+server-windows-file | internal/server/cmd/listen_windows.go | none
+server-windows-test | internal/server/cmd/keyfile_windows_test.go | none
+postgres-any-go | internal/store/postgres/x_windows.go | none
+server-build-tag-windows | internal/server/cmd/tagged.go=go-build-windows | none
+client-windows-file | internal/fileacl/acl_windows.go | windows-test

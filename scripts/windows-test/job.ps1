@@ -71,19 +71,27 @@ function Invoke-Step([string]$Name, [scriptblock]$Body) {
     Set-Location -LiteralPath $Src
 }
 
-function Invoke-GoTest {
-    $listed = @(go list ./...)
+# Get-NativePackages lists the packages that build and test on Windows (no server code: ADR 0030
+# addendum of 2026-12-04); go run ./tools/pkgsets native reads GOOS from `go env` (windows here).
+function Get-NativePackages {
+    $listed = @(go run ./tools/pkgsets native)
     if ($LASTEXITCODE -ne 0 -or $listed.Count -eq 0) {
-        Write-Output "go list ./... failed or returned no packages (exit $LASTEXITCODE)"
+        Write-Output "pkgsets native failed or returned no packages (exit $LASTEXITCODE)"
         $global:LASTEXITCODE = 1
-        return
+        return $null
     }
-    $pkgs = @($listed | Where-Object { $_ -notmatch '/internal/conformance' })
-    if ($pkgs.Count -eq 0) {
-        Write-Output 'no packages left after excluding internal/conformance'
-        $global:LASTEXITCODE = 1
-        return
-    }
+    return $listed
+}
+
+function Invoke-GoVet {
+    $pkgs = @(Get-NativePackages)
+    if ($global:LASTEXITCODE -ne 0) { return }
+    go vet @pkgs
+}
+
+function Invoke-GoTest {
+    $pkgs = @(Get-NativePackages)
+    if ($global:LASTEXITCODE -ne 0) { return }
     # -work keeps go's temporary build directory instead of deleting it: in the
     # guest a scanner can still hold a fresh test binary when go removes it, and
     # go then exits 1 ("go: unlinkat ... .test.exe: Access is denied.") with
@@ -114,16 +122,12 @@ if ($bad -gt 0) { exit 1 }
 exit 0
 '@ | Set-Content -LiteralPath $parseScript -Encoding ascii
 
-$tags = 'awskms,gcpkms,azurekms,hashivault'
-
 $env:GOARCH = 'arm64'
-Invoke-Step 'vet-arm64' { go vet ./... }
-Invoke-Step 'vet-tags-arm64' { go vet -tags $tags ./... }
+Invoke-Step 'vet-arm64' { Invoke-GoVet }
 Invoke-Step 'go-test-arm64' { Invoke-GoTest }
 
 $env:GOARCH = 'amd64'
-Invoke-Step 'vet-amd64' { go vet ./... }
-Invoke-Step 'vet-tags-amd64' { go vet -tags $tags ./... }
+Invoke-Step 'vet-amd64' { Invoke-GoVet }
 Invoke-Step 'go-test-amd64' { Invoke-GoTest }
 Remove-Item Env:GOARCH
 

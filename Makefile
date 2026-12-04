@@ -57,15 +57,15 @@ docker-image: ## Build the agentmesh-server:local Docker image (not part of veri
 	docker build -t agentmesh-server:local .
 docker-smoke: ## Build the image and smoke-test it with Docker (not part of verify; a dispatch-only ci.yml job)
 	bash scripts/docker-smoke.sh
-vet-cross:   ## go vet for linux and windows on amd64 and arm64, and golangci-lint for windows (ported from v1; part of verify)
+vet-cross:   ## go vet and golangci-lint of every package for Linux (amd64, arm64), and of the native packages for Windows; the client binaries compile for Windows and macOS (part of verify)
 	GOOS=linux GOARCH=amd64 go vet ./...
 	GOOS=linux GOARCH=arm64 go vet ./...
 	GOOS=linux golangci-lint run ./...
-	GOOS=windows GOARCH=amd64 go vet ./...
-	GOOS=windows GOARCH=arm64 go vet ./...
-	GOOS=windows golangci-lint run ./...
+	@$(call NATIVE,-goos windows); GOOS=windows GOARCH=amd64 go vet $$pk && GOOS=windows GOARCH=arm64 go vet $$pk
+	@$(call NATIVE,-goos windows -dirs); GOOS=windows golangci-lint run $$pk
+	for t in windows/amd64 windows/arm64 darwin/arm64; do GOOS=$${t%/*} GOARCH=$${t#*/} go build . ./cmd/agentmesh-mcponly || exit 1; done
 	$(MAKE) vet-tags
-vet-tags:    ## go vet and go build for each external key provider build tag alone and all four together, on linux and windows
+vet-tags:    ## go vet and go build for each external key provider build tag alone and all four together, on linux (the server runs on Linux only)
 	bash scripts/vet-tags.sh
 release-check: ## Not part of verify (a dispatch-only ci.yml job). Release tooling: check-pins, the installer, release, render and build-archive harnesses, the local dry run (test-pipeline). Needs bash, git, go, python3, jq, shasum, OpenSSL 3, ruby, tar, zip, curl; docker on macOS
 	bash release/check-pins.sh

@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"regexp"
 	"sort"
 	"strings"
 )
@@ -246,6 +247,34 @@ func check(ls lister) ([]string, error) {
 		}
 	}
 	return out, nil
+}
+
+var prePushDirsLine = regexp.MustCompile(`(?m)^SERVER_ONLY_DIRS=\(([^)\n]*)\)[ \t]*$`)
+
+// checkPrePush compares the SERVER_ONLY_DIRS array of scripts/pre-push.sh (text) with the server-only packages (only,
+// import paths): one line for a directory the array lacks and one for a directory it names that is not server-only.
+func checkPrePush(text string, only []string) []string {
+	m := prePushDirsLine.FindAllStringSubmatch(text, -1)
+	if len(m) != 1 {
+		return []string{fmt.Sprintf("platform_violation=scripts/pre-push.sh must hold exactly one SERVER_ONLY_DIRS line, found %d", len(m))}
+	}
+	have := setOf(strings.Fields(m[0][1]))
+	want := map[string]bool{}
+	for _, p := range only {
+		want[rel(p)] = true
+	}
+	var out []string
+	for _, d := range sortedKeys(want) {
+		if !have[d] {
+			out = append(out, fmt.Sprintf("platform_violation=scripts/pre-push.sh SERVER_ONLY_DIRS lacks %s", d))
+		}
+	}
+	for _, d := range sortedKeys(have) {
+		if !want[d] {
+			out = append(out, fmt.Sprintf("platform_violation=scripts/pre-push.sh SERVER_ONLY_DIRS names %s, which is not server-only", d))
+		}
+	}
+	return out
 }
 
 // format prints import paths, or with dirs "./relative/dir" ("." for the root).

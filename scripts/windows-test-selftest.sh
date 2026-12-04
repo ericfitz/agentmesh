@@ -118,7 +118,7 @@ case_happy() {
   setup_case happy
   run_script
   expect_rc 0
-  expect_out "steps: 11 passed: 11 failed: 0"
+  expect_out "steps: 9 passed: 9 failed: 0"
   expect_out "$STATE/logs/windows-test/$SHA"
   [ "$(vmrun_seq)" = "$HAPPY_SEQ" ] || fail "call sequence: $(vmrun_seq)"
   grep -E '^revertToSnapshot ' "$CALLS" | grep -q ' Baseline$' || fail "revert is not to Baseline"
@@ -141,7 +141,7 @@ case_test_fails() {
   setup_case test-fails
   run_script
   expect_rc 1
-  expect_out "steps: 11 passed: 10 failed: 1"
+  expect_out "steps: 9 passed: 8 failed: 1"
   expect_out "go-test-arm64"
   expect_out "TestFoo"
   expect_no_pass
