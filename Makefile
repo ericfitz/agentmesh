@@ -125,7 +125,7 @@ hooks-check: ## Refuse a clone whose core.hooksPath is not .githooks (first step
 	bash scripts/pre-push.sh --hooks-check
 check-gates-signal-selftest: ## scripts/check-gates-selftest.sh stops on SIGTERM, SIGINT, SIGHUP and SIGALRM and kills its foreground child (seconds; part of verify; issue #72)
 	bash scripts/check-gates-signal-selftest.sh
-anchors-check: ## Every mutation anchor of scripts/check-gates-selftest.sh occurs exactly once in the working tree (seconds; part of verify; issue #87)
+anchors-check: ## Every anchor a covered helper of scripts/check-gates-selftest.sh checks occurs exactly once (the header lists the uncovered blocks) in the working tree (seconds; part of verify; issue #87)
 	bash scripts/check-gates-selftest.sh --anchors-only
 check-gates-anchors-selftest: ## The anchor-only mode against a clone with broken anchors (part of verify)
 	bash scripts/check-gates-anchors-selftest.sh

@@ -21,9 +21,14 @@
 # mutate_auth_block, mutate_replicas_block, mutate_file (so mutate_lint_block), mutate_unit_block,
 # mutate_lint_multi, mutate_pen, sites_probe, mutate_rm_block (the anchor is the file) and
 # mutate_spec_block (the scope line, then the text in its span: one anchor). Not covered, and marked
-# `uncovered` in the block list at the end: the sed mutations of search_mutation_block and the blocks
-# that mutate with sed or awk directly or only add probe files (they have no anchor text that must
-# be unique). The output ends with `check-gates-selftest: anchors OK (N checked)` (exit 0) or
+# `uncovered` in the block list at the end (they mutate with sed or awk directly, or only add probe
+# files, so they have no anchor text that must be unique): block_skip_in_wiring, block_unit_leak,
+# block_gen_edited, block_gen_stray, block_gen_spec_edited, block_ci_gate_negative, block_ci_sim,
+# block_search_postgres_phrase and block_search_sqlite_prefix (the sed mutations of
+# search_mutation_block), block_inproc_crosses_the_wire, block_deps_rule_fires,
+# block_transport_check_fires, block_m5_deps_rule_fires, block_m6_exit_script_fires,
+# block_m8_exit_script_fires, block_tui_hint_mutation, block_slackbridge_catchup_before_drain,
+# block_m10_deps_rule_fires and block_m11_deps_rule_fires. The output ends with `check-gates-selftest: anchors OK (N checked)` (exit 0) or
 # `check-gates-selftest: anchors FAILED (N checked)` (exit 1, one `selftest: FAIL` line per bad anchor).
 # Two runs at once use two temporary directories; a killed run leaves a worktree that
 # `git worktree prune` clears.
@@ -684,8 +689,8 @@ block_transport_check_fires() {
 }
 
 # --- 14 and 15. the Milestone 5 exit's negative halves -----------------------------------
-# Docker-free: both run only the SQLite half of the exit test. The anchor line
-# must stay on one line in the source, exactly once. A break must fail the
+# Docker-free: both run only the SQLite half of the exit test. The anchor text
+# must occur exactly once in its file (whole-string count, see anchor_once). A break must fail the
 # named subtest.
 mutate_auth_block() {
 	local label="$1" file="$2" from="$3" to="$4" want="$5"
@@ -729,7 +734,7 @@ block_admin_flag_ignored() {
 }
 
 # --- 18 to 21. the Milestone 7 exit's negative halves ----------------------------------
-# The anchor line must stay on one line in the source, exactly once. Each
+# The anchor text must occur exactly once in its file (whole-string count, see anchor_once). Each
 # mutation must fail the named subtest of the replicas exit test; a block may
 # also fail other leaves of the same run (NotifyControl shares notifySQL).
 # Blocks 18 and 19 run the Postgres half under testcontainers (Docker, which
@@ -921,7 +926,7 @@ block_m6_exit_script_fires() {
 # --- 24. replaced-exit-code-ignored ----------------------------------------------------
 # The Milestone 6 exit's negative halves, Docker-free. Each mutation must fail
 # the named test; TestMain of internal/e2e rebuilds the binary from the worktree.
-# mutate_file LABEL FILE FROM TO: FROM must occur on exactly one line.
+# mutate_file LABEL FILE FROM TO: FROM must occur exactly once in FILE (whole-string count, anchor_once).
 mutate_file() {
 	local label="$1" file="$2" from="$3" to="$4" f="$wt/$2" content
 	anchor_once "$label" "$file" "$from" || return 1
@@ -1620,7 +1625,7 @@ block_spec_bounds_fire() {
 # m4 rule keeps internal/arazzotest out of both binaries and the runner's refusals each have a
 # fixture. Docker-free. Mutations 1 to 3 need vacuum 0.36.2 or newer on the PATH (the same as
 # make verify).
-# mutate_lint_block LABEL FILE FROM TO WANT: replace FROM (exactly once on one line of FILE) with TO,
+# mutate_lint_block LABEL FILE FROM TO WANT: replace FROM (exactly once in FILE, whole-string count) with TO,
 # run make spec-lint in the worktree and require exit non-zero and the text WANT in its log.
 mutate_lint_block() {
 	local label="$1" file="$2" from="$3" to="$4" want="$5" log="$tmp/$1.log" rc=0
