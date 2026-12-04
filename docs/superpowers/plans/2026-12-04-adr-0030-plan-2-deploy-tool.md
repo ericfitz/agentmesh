@@ -10,7 +10,7 @@ The platform work rests on one computed fact, the server-only package set (what 
 
 **Tech Stack:** Go (`CGO_ENABLED=0`), `docker` and `docker compose` CLI, bash gate scripts, `golang.org/x/crypto/bcrypt` (the Dex password hash).
 
-**Spec:** `docs/adr/0030-network-only-server-and-separate-engines.md` (Decisions 7, 8 and 11, Proposals 5, 6 and 7); the ADR's addendum of 2026-12-04 (decisions 13 to 17 and the test classification rule); issue #87 with Eric's decision of 2026-12-04. This is plan 2 of 4: plan 1 (the server split) is built, plan 3 removes local mode and SQLite, plan 4 is windows-test, release, installers and docs.
+**Spec:** `docs/adr/0030-network-only-server-and-separate-engines.md` (Decisions 7, 8 and 11, Proposals 5, 6 and 7); the ADR's addendum of 2026-12-04 (decisions 13 to 18); issue #87 with Eric's decision of 2026-12-04. This is plan 2 of 4: plan 1 (the server split) is built, plan 3 removes local mode and SQLite, plan 4 is windows-test, release, installers and docs.
 
 ## Global Constraints
 
@@ -95,6 +95,7 @@ These forms were run against Docker 29.10.1 and Compose 5.8.1 on 2026-12-04 whil
 - Decision 15: a `-listen` address that is not loopback gets `registration=enrollment` unless `-set registration=open`. Plan ruling 7 states the rest.
 - Decision 16: `make deploy-e2e` is part of `make verify`. Plan ruling 12 states the rest.
 - Decision 17: the windows-test path rule gains the deploy tool's paths (Task 13) and loses the server-only paths (Task 5).
+- Decision 18: a test whose binary links server-only code runs on Linux only; Windows and macOS keep the client tests that need no server; Proposal 9's Postgres for the Windows VM goes. Task 4 applies it to today's 37 tests; plan 3 inherits it (about 580 of the 847 tests of `internal/cli`, `internal/mcpserver`, `internal/tui`, `internal/client` and `internal/mcpcli` by a function-level scan of 2026-12-04).
 
 ## Plan rulings (the planner's, not Eric's; he may overrule)
 
@@ -122,16 +123,6 @@ These forms were run against Docker 29.10.1 and Compose 5.8.1 on 2026-12-04 whil
 22. **Not moved in this plan:** `make check-gates-selftest` (its direct `go test` calls), the CATS harness and its pre-commit hook, `make test-race`, and `make test-conformance` run by hand still build and run server code natively on a Mac. Plan 3 rewrites the selftest's blocks and the CATS target for Postgres and moves them then. Issue #98 is blocked until that is done.
 23. **`make build-server` builds a Linux binary on every host**; `vet`, `lint` and `build-all` cover the native set natively and every package for Linux (`vet-cross` gains a Linux lint).
 24. **`test-server` and `test-linux` join the Makefile gate targets** of the pre-push rule (`gate_blocks`), which is Eric's table: a change of their recipes selects `gates-selftest`.
-
-## Question for Eric (the plan builds the default; his answer changes plan 3, not this plan)
-
-**How client tests that need a server are classified.** Proposals 1 and 9 (approved 2026-12-03) have the client tests start the handler in the test process and run that way in the Windows VM, with server code as a test dependency. Decision 13 turns server code off there. The ADR addendum records the default this plan builds: a test whose binary links server-only code is a server test and runs on Linux only. Today that moves 37 test functions of `internal/cli`, `internal/client` and `internal/mcpcli` to Linux (Task 4). After plan 3 removes local mode, the same rule puts about 580 of the 847 tests of `internal/cli`, `internal/mcpserver`, `internal/tui`, `internal/client` and `internal/mcpcli` on Linux only (a function-level scan of today's tests); what stays native on Windows and macOS is the operating-system code and the tests that use a fake.
-
-- Option A (the default, recommended): the rule as written. Plan 3 inherits it; Proposal 9's Postgres for the VM goes.
-- Option B: server code stays a permitted test-only dependency of client tests on Windows and macOS. The client tests keep running there, but the core, the handlers and the Postgres engine must keep compiling and passing there, which contradicts decision 13 and blocks issue #98.
-- Option C: option A, plus a small black-box suite in plan 4 that runs the client binaries in the VM against the image on the Mac (`agentmesh-deploy up -listen`).
-
-Recommendation: A now, and decide C when plan 4 is written.
 
 ---
 
@@ -1354,6 +1345,6 @@ Expected: `windows-test`, `verify-linux` and `gates-selftest` are all selected a
 ## Left for the later plans
 
 - Issue #98 (the `_windows.go` and `_darwin.go` code of the server packages) waits for plan 3's move of the selftest and the CATS target to Linux (plan ruling 22).
-- Plan 3 inherits the test classification of the ADR addendum: the tests it moves to an in-process handler are server tests (`*_linux_test.go`, or packages that leave the native set by themselves when local mode goes); `nativeDespite` loses `internal/server`; `SERVER_ONLY_DIRS` grows with the set (`platform-check` says by how much); Proposal 9's Postgres for the Windows VM is not built unless Eric chooses option B.
+- Plan 3 inherits the test classification of the ADR addendum: the tests it moves to an in-process handler are server tests (`*_linux_test.go`, or packages that leave the native set by themselves when local mode goes); `nativeDespite` loses `internal/server`; `SERVER_ONLY_DIRS` grows with the set (`platform-check` says by how much); Proposal 9's Postgres for the Windows VM is not built (decision 18). Plan 4 decides whether a small black-box suite runs the client binaries in the VM against the image on the Mac.
 - Plan 3: `.` moves to the m11 full clause; the built-in `default` profile becomes `http://localhost:8420`; `agentmesh install` stops writing a profile and `agentmesh config` names `agentmesh-deploy up`; the black-box tests get their server from `agentmesh-deploy up -name ... -image agentmesh-server:local`; `scripts/docker-smoke.sh` moves from SQLite to the deploy tool's Postgres; the Dockerfile's `/data` goes with SQLite (`/trust` stays).
 - Plan 4: `agentmesh-deploy` in `release/build-archive.sh`, `BIN_NAMES`, the installers and `publish-image.yml` (the constant of plan ruling 16 and `IMAGE_REPOSITORY` must agree); `make windows-test` with a Postgres for the VM; `docs/` (a local deployment guide, `docs/install.md`).
