@@ -1,21 +1,27 @@
 #!/usr/bin/env bash
 # Builds the Docker image and proves its claims: the exit codes of a bad configuration, the version, the non-root
-# user, a serving container, the bootstrap path inside the image. Not part of make verify (make docker-smoke).
+# user, a serving container, the bootstrap path inside the image. The image holds agentmesh-server only; the root CA
+# tool (agentmesh ca init|sign) comes from a host build until agentmesh-deploy holds it (ADR 0030 Decision 7).
+# Not part of make verify (make docker-smoke).
 # Containers are named, removed first and removed again by the trap, so a killed run leaves at most those three.
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 NAME="${DOCKER_SMOKE_NAME:-agentmesh-smoke}"
-IMAGE="agentmesh:smoke"
+IMAGE="agentmesh-server:smoke"
+command -v go >/dev/null || { echo "docker-smoke: FAIL: go is not installed: the root CA tool is built on the host until agentmesh-deploy holds it (ADR 0030 Decision 7)" >&2; exit 1; }
 # DATA is the serving container's /data, bind-mounted from the host: the CA's files and the database live there, so
 # the one-off commands of step 4b and the server see the same store (the files belong to the host user: --user below).
 DATA=""
+TOOLS=""
 cleanup() {
   docker rm -f -v "$NAME" "$NAME-nocfg" "$NAME-nolisten" >/dev/null 2>&1 || true
   if [ -n "$DATA" ]; then rm -rf "$DATA"; fi
+  if [ -n "$TOOLS" ]; then rm -rf "$TOOLS"; fi
 }
 trap cleanup EXIT
 cleanup
 DATA="$(mktemp -d "${TMPDIR:-/tmp}/agentmesh-smoke.XXXXXX")"
+TOOLS="$(mktemp -d "${TMPDIR:-/tmp}/agentmesh-smoke-tools.XXXXXX")"
 
 fail() { echo "docker-smoke: FAIL: $*" >&2; exit 1; }
 
@@ -51,31 +57,37 @@ expect_exit() {
 
 echo "step 1: docker build"
 docker build -q -t "$IMAGE" --build-arg VERSION=smoke "$ROOT" >/dev/null
+(cd "$ROOT" && CGO_ENABLED=0 go build -trimpath -o "$TOOLS/agentmesh" .)
 
 echo "step 2: no configuration exits 2"
 expect_exit "$NAME-nocfg" 2 'exactly one of sqlite or postgres is required' "$IMAGE"
 echo "step 2b: a store without listen exits 2"
 expect_exit "$NAME-nolisten" 2 'listen is required' -e AGENTMESH_SERVER_SQLITE=/data/agentmesh.db "$IMAGE"
+echo "step 2c: the word server is refused"
+expect_exit "$NAME-nocfg" 2 'unexpected argument "server"' "$IMAGE" server -listen 0.0.0.0:8420
 
 echo "step 3: version"
-got="$(docker run --rm --entrypoint /agentmesh "$IMAGE" version)"
+got="$(docker run --rm --entrypoint /agentmesh-server "$IMAGE" version)"
 [ "$got" = smoke ] || fail "version printed \"$got\", want smoke"
+echo "step 3b: the image does not hold the client binary"
+if docker run --rm --entrypoint /agentmesh "$IMAGE" version >/dev/null 2>&1; then fail "the image still holds the client binary"; fi
 
 echo "step 4: non-root user"
 got="$(docker inspect --format '{{.Config.User}}' "$IMAGE")"
 [ "$got" = nonroot ] || fail "image user is \"$got\", want nonroot"
 
-echo "step 4b: the server's CA, made with the image's binary"
+echo "step 4b: the server's CA, the root tool from the host build"
 # The four commands of the CA bootstrap: the root tool, the request, the signature, the installation
-# (ADR 0019 section 7). Each runs once in a throwaway container on the bind mount; the redirect is on the host.
+# (ADR 0019 section 7). The two server commands run once in a throwaway container on the bind mount; the root tool
+# runs on the host (the TOOLS build) over the same files; the redirect is on the host.
 CA_SETS=(-set root_certificate_file=/data/ca/root.pem -set intermediate_key_file=/data/intermediate.key
   -set installation_name=smoke-installation)
-agentmesh_run() { docker run --rm --user "$(id -u):$(id -g)" -v "$DATA:/data" --entrypoint /agentmesh "$IMAGE" "$@"; }
-agentmesh_run ca init -dir /data/ca >/dev/null || fail "ca init failed"
-agentmesh_run server admin -sqlite /data/agentmesh.db "${CA_SETS[@]}" ca csr -out /data/intermediate.csr >/dev/null ||
+server_run() { docker run --rm --user "$(id -u):$(id -g)" -v "$DATA:/data" --entrypoint /agentmesh-server "$IMAGE" "$@"; }
+"$TOOLS/agentmesh" ca init -dir "$DATA/ca" >/dev/null || fail "ca init failed"
+server_run admin -sqlite /data/agentmesh.db "${CA_SETS[@]}" ca csr -out /data/intermediate.csr >/dev/null ||
   fail "ca csr failed"
-agentmesh_run ca sign -dir /data/ca /data/intermediate.csr >"$DATA/intermediate.pem" || fail "ca sign failed"
-agentmesh_run server admin -sqlite /data/agentmesh.db "${CA_SETS[@]}" ca install /data/intermediate.pem >/dev/null ||
+"$TOOLS/agentmesh" ca sign -dir "$DATA/ca" "$DATA/intermediate.csr" >"$DATA/intermediate.pem" || fail "ca sign failed"
+server_run admin -sqlite /data/agentmesh.db "${CA_SETS[@]}" ca install /data/intermediate.pem >/dev/null ||
   fail "ca install failed"
 
 echo "step 4c: every key provider backend is in the image"
@@ -85,8 +97,8 @@ echo "step 4c: every key provider backend is in the image"
 # (VAULT_ADDR, VAULT_TOKEN), which the container leaves unset. The start checks the root first, so the container
 # mounts the CA of step 4b. No key service is needed. The log must carry the
 # backend's own text; expect_exit also fails when the log quotes the URI ("://none").
-for spec in awskms:2:'agentmesh server: awskms:' gcpkms:2:'agentmesh server: gcpkms:' azurekms:2:'agentmesh server: azurekms:' \
-  hashivault:2:'agentmesh server: hashivault:'; do
+for spec in awskms:2:'agentmesh-server: awskms:' gcpkms:2:'agentmesh-server: gcpkms:' azurekms:2:'agentmesh-server: azurekms:' \
+  hashivault:2:'agentmesh-server: hashivault:'; do
   scheme="${spec%%:*}"
   rest="${spec#*:}"
   want="${rest%%:*}"
@@ -145,9 +157,9 @@ case "$(printf '%s' "$hdr" | tr '[:upper:]' '[:lower:]')" in
 esac
 
 echo "step 7: bootstrap inside the image"
-got="$(docker exec "$NAME" /agentmesh server admin -sqlite /data/agentmesh.db create-identity pat 2>&1)"
+got="$(docker exec "$NAME" /agentmesh-server admin -sqlite /data/agentmesh.db create-identity pat 2>&1)"
 case "$got" in *'pat created'*) ;; *) fail "create-identity printed: $got" ;; esac
-got="$(docker exec "$NAME" /agentmesh server admin -sqlite /data/agentmesh.db admins add -identity pat 2>&1)"
+got="$(docker exec "$NAME" /agentmesh-server admin -sqlite /data/agentmesh.db admins add -identity pat 2>&1)"
 case "$got" in *added*) ;; *) fail "admins add printed: $got" ;; esac
 
 echo "step 8: startup log"

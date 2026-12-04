@@ -43,8 +43,8 @@ check-gates:  ## Prove the negative halves: an unreachable Postgres fails the su
 	bash scripts/check-gates.sh
 check-gates-selftest:  ## Prove the gate scripts fire: one mutation per check in a throwaway worktree of COMMIT (default HEAD; minutes; a dispatch-only ci.yml job, not part of verify)
 	bash scripts/check-gates-selftest.sh $(COMMIT)
-docker-image: ## Build the agentmesh:local Docker image (not part of verify)
-	docker build -t agentmesh:local .
+docker-image: ## Build the agentmesh-server:local Docker image (not part of verify)
+	docker build -t agentmesh-server:local .
 docker-smoke: ## Build the image and smoke-test it with Docker (not part of verify; a dispatch-only ci.yml job)
 	bash scripts/docker-smoke.sh
 vet-cross:   ## go vet for linux and windows on amd64 and arm64, and golangci-lint for windows (ported from v1; part of verify)

@@ -10,7 +10,7 @@ Docker quickstart (details in `docs/ops/deploy.md`):
 
 ```sh
 make docker-image
-docker run --rm -p 8420:8420 -v agentmesh-data:/data agentmesh:local -listen 0.0.0.0:8420 -sqlite /data/agentmesh.db -registration enrollment
+docker run --rm -p 8420:8420 -v agentmesh-data:/data agentmesh-server:local -listen 0.0.0.0:8420 -sqlite /data/agentmesh.db -registration enrollment
 # or two replicas over Postgres: docker compose -f deploy/docker-compose.yml up
 ```
 
