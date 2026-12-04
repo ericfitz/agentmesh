@@ -41,7 +41,7 @@ NNNN" to keep the two series apart.
 | [0027](0027-mcp-sidecar-mode.md) | Sidecar mode for the mcp-only client | Proposed (issue #21), blocked on Eric; nothing is decided |
 | [0028](0028-mcp-server-initiated-notifications.md) | MCP server-initiated notifications | Proposed (issue #13), blocked on Eric; nothing is decided |
 | [0029](0029-load-testing-harness.md) | Load-testing harness and integrity verification | Proposed (issue #31), blocked on Eric; nothing is decided |
-| [0030](0030-network-only-server-and-separate-engines.md) | Network-only server, container deployment and one engine per build | Proposed (issues #84, #85, #86); decisions 1 to 9 are Eric's (2026-12-03), the proposals are the controller's and await his review |
+| [0030](0030-network-only-server-and-separate-engines.md) | Network-only server, container deployment and one engine per build | Accepted (Eric, 2026-12-03; decisions 1 to 10; he approved the controller's proposals the same day); issues #84 and #86, #85 closed as superseded |
 
 Decisions 60 (TUI in a later milestone), 61 (release tooling in the
 final milestone) and 87 (Scoop and winget in that tooling) are scheduling
