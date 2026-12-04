@@ -96,7 +96,7 @@ func parseUp(args, environ []string) (name string, f upFlags, err error) {
 		return "", upFlags{}, usagef("up: %s", flagMessage(err))
 	}
 	if set.NArg() > 0 {
-		return "", upFlags{}, usagef("up takes no arguments, got %q", set.Arg(0))
+		return "", upFlags{}, usagef("up takes no arguments (an argument was given)")
 	}
 	if f.Wait <= 0 {
 		return "", upFlags{}, usagef("-wait must be positive")
@@ -122,7 +122,7 @@ func parseUp(args, environ []string) (name string, f upFlags, err error) {
 	})
 	if f.Postgres == nil {
 		for _, kv := range environ {
-			if v, ok := strings.CutPrefix(kv, "AGENTMESH_DEPLOY_POSTGRES="); ok {
+			if v, ok := strings.CutPrefix(kv, "AGENTMESH_DEPLOY_POSTGRES="); ok && v != "" {
 				f.Postgres = &v
 			}
 		}
@@ -172,7 +172,10 @@ func (f upFlags) check() error {
 			return err
 		}
 	}
-	if f.Image != nil && *f.Image != "" {
+	if f.Image != nil {
+		if *f.Image == "" {
+			return usagef("-image: want an image reference, not an empty value")
+		}
 		if err := checkImage(*f.Image); err != nil {
 			return err
 		}
@@ -198,6 +201,7 @@ func parseListen(s string) (netip.Addr, error) {
 	if err != nil || a.Zone() != "" {
 		return netip.Addr{}, usagef("-listen %q: want one IP address (127.0.0.1 is the default)", s)
 	}
+	a = a.Unmap()
 	if a.IsUnspecified() {
 		return netip.Addr{}, usagef("-listen %q: want one IP address, not a wildcard", s)
 	}
@@ -218,9 +222,21 @@ func checkDSN(dsn string) error {
 	if err != nil || (u.Scheme != "postgres" && u.Scheme != "postgresql") || u.Host == "" {
 		return usagef("-postgres: must be a postgres:// URL")
 	}
-	host := u.Hostname()
-	if a, err := netip.ParseAddr(host); host == "localhost" || (err == nil && (a.IsLoopback() || a.IsUnspecified())) {
-		return usagef("-postgres: the host %q is the container itself from inside Docker; name host.docker.internal to reach the host's Postgres", host)
+	hosts := strings.Split(u.Host, ",")
+	q := u.Query()
+	hosts = append(hosts, strings.Split(strings.Join(append(q["host"], q["hostaddr"]...), ","), ",")...)
+	for _, h := range hosts {
+		if hh, _, err := net.SplitHostPort(h); err == nil {
+			h = hh
+		}
+		h = strings.Trim(h, "[]")
+		if h == "" {
+			continue
+		}
+		a, err := netip.ParseAddr(h)
+		if h == "localhost" || (err == nil && (a.Unmap().IsLoopback() || a.IsUnspecified())) {
+			return usagef("-postgres: the host %q is the container itself from inside Docker; name host.docker.internal to reach the host's Postgres", h)
+		}
 	}
 	return nil
 }
@@ -321,6 +337,9 @@ func merge(recorded options, f upFlags, toolVersion string) (options, error) {
 	}
 	if o.Human != "" && o.DexPort == 0 {
 		o.DexPort = defaultDexPort
+	}
+	if o.Human != "" && o.DexPort == o.Port {
+		return options{}, usagef("-port and -dex-port are both %d; give them different ports", o.Port)
 	}
 	for _, kv := range f.Set {
 		n, v, _ := strings.Cut(kv, "=")

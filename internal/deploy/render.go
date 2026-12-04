@@ -143,8 +143,21 @@ func hostPort(listen string, port, target int) string {
 	return fmt.Sprintf("%s:%d:%d", listen, port, target)
 }
 
-func envLine(b *strings.Builder, name, value string) {
-	b.WriteString(name + "='" + value + "'\n")
+// envWriter writes NAME='value' lines and keeps the first refusal: a value with
+// a single quote, a newline or a NUL (last defense; the options checks come first).
+type envWriter struct {
+	b   strings.Builder
+	err error
+}
+
+func (w *envWriter) line(name, value string) {
+	if badChar(value) {
+		if w.err == nil {
+			w.err = fmt.Errorf("render: the value of %s holds a single quote, a newline or a NUL", name)
+		}
+		return
+	}
+	w.b.WriteString(name + "='" + value + "'\n")
 }
 
 // render makes the compose file and the env files from o and nothing else.
@@ -189,24 +202,24 @@ func render(s state, o options) (rendered, error) {
 	}
 	r.Compose = cb.Bytes()
 
-	var e strings.Builder
-	envLine(&e, "AGENTMESH_SERVER_LISTEN", "0.0.0.0:"+strconv.Itoa(o.Port))
+	var e envWriter
+	e.line("AGENTMESH_SERVER_LISTEN", "0.0.0.0:"+strconv.Itoa(o.Port))
 	if sibling {
-		envLine(&e, "AGENTMESH_SERVER_POSTGRES", "postgres://agentmesh:"+o.PostgresPassword+"@postgres:5432/agentmesh?sslmode=disable")
+		e.line("AGENTMESH_SERVER_POSTGRES", "postgres://agentmesh:"+o.PostgresPassword+"@postgres:5432/agentmesh?sslmode=disable")
 	} else {
-		envLine(&e, "AGENTMESH_SERVER_POSTGRES", o.PostgresDSN)
+		e.line("AGENTMESH_SERVER_POSTGRES", o.PostgresDSN)
 	}
 	issuer := o.url()
 	if v := o.Settings["issuer"]; v != "" {
 		issuer = v
 	}
-	envLine(&e, "AGENTMESH_SERVER_ISSUER", issuer)
-	envLine(&e, "AGENTMESH_SERVER_REGISTRATION", o.registration())
-	envLine(&e, "AGENTMESH_SERVER_ROOT_CERTIFICATE_FILE", "/trust/root.pem")
-	envLine(&e, "AGENTMESH_SERVER_INTERMEDIATE_KEY_FILE", "/trust/intermediate.key")
-	envLine(&e, "AGENTMESH_SERVER_INSTALLATION_NAME", "deploy-"+s.Name)
+	e.line("AGENTMESH_SERVER_ISSUER", issuer)
+	e.line("AGENTMESH_SERVER_REGISTRATION", o.registration())
+	e.line("AGENTMESH_SERVER_ROOT_CERTIFICATE_FILE", "/trust/root.pem")
+	e.line("AGENTMESH_SERVER_INTERMEDIATE_KEY_FILE", "/trust/intermediate.key")
+	e.line("AGENTMESH_SERVER_INSTALLATION_NAME", "deploy-"+s.Name)
 	if human {
-		envLine(&e, "AGENTMESH_SERVER_ISSUERS", fmt.Sprintf(
+		e.line("AGENTMESH_SERVER_ISSUERS", fmt.Sprintf(
 			`[{"name":"dex","issuer":%s,"jwks_uri":"http://dex:5556/dex/keys","audience":%s,"algorithms":["RS256"],"claims":{"email":"email","subject":"sub"}}]`,
 			quote(dexIssuer(o.DexPort)), quote(dexClientID)))
 	}
@@ -214,9 +227,12 @@ func render(s state, o options) (rendered, error) {
 		if n == "issuer" || n == "registration" {
 			continue
 		}
-		envLine(&e, "AGENTMESH_SERVER_"+strings.ToUpper(n), o.Settings[n])
+		e.line("AGENTMESH_SERVER_"+strings.ToUpper(n), o.Settings[n])
 	}
-	r.ServerEnv = []byte(e.String())
+	if e.err != nil {
+		return r, e.err
+	}
+	r.ServerEnv = []byte(e.b.String())
 
 	if sibling {
 		r.PostgresEnv = []byte("POSTGRES_DB='agentmesh'\nPOSTGRES_USER='agentmesh'\nPOSTGRES_PASSWORD='" + o.PostgresPassword + "'\n")

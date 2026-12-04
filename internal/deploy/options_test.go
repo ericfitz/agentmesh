@@ -42,6 +42,10 @@ func TestParseUp(t *testing.T) {
 	if err != nil || *f.Postgres != "postgres://u@flag.example/db" {
 		t.Fatalf("flag wins: %+v %v", f, err)
 	}
+	// An empty env value is unset, not a clear request.
+	if _, f, err = parseUp(nil, []string{"AGENTMESH_DEPLOY_POSTGRES="}); err != nil || f.Postgres != nil {
+		t.Fatalf("empty env: %+v %v", f, err)
+	}
 	// An env DSN is checked like a flag one.
 	if _, _, err := parseUp(nil, []string{"AGENTMESH_DEPLOY_POSTGRES=host=x"}); !isUsage(err) {
 		t.Fatalf("env DSN unchecked: %v", err)
@@ -54,6 +58,20 @@ func TestParseUpRefusals(t *testing.T) {
 		args []string
 		want string
 	}{
+		{[]string{"postgres://u:" + secret + "@h.example/db"}, "takes no arguments"},
+		{[]string{"-image", ""}, "-image"},
+		{[]string{"-image", "a b"}, "-image"},
+		{[]string{"-image", `a\b`}, "-image"},
+		{[]string{"-human", "a@b@c"}, "-human"},
+		{[]string{"-human", "@b"}, "-human"},
+		{[]string{"-human", "a@"}, "-human"},
+		{[]string{"-human", "a\x01@b"}, "-human"},
+		{[]string{"-listen", "::ffff:0.0.0.0"}, "-listen"},
+		{[]string{"-postgres", "postgres://u:" + secret + "@h.example,127.0.0.1/db"}, "host.docker.internal"},
+		{[]string{"-postgres", "postgres://u:" + secret + "@h.example/db?host=localhost"}, "host.docker.internal"},
+		{[]string{"-postgres", "postgres://u:" + secret + "@h.example/db?hostaddr=::1"}, "host.docker.internal"},
+		{[]string{"-postgres", "postgres://u:" + secret + "@h.example/db?host=a.example,127.0.0.1"}, "host.docker.internal"},
+		{[]string{"-postgres", "postgres://u:" + secret + "@[::ffff:127.0.0.1]/db"}, "host.docker.internal"},
 		{[]string{"-port", "0"}, "-port"},
 		{[]string{"-port", "65536"}, "-port"},
 		{[]string{"-dex-port", "0"}, "-dex-port"},
@@ -252,5 +270,21 @@ func TestLoadOptionsRefusals(t *testing.T) {
 		if err == nil || !found || !strings.Contains(err.Error(), filepath.Join(s.Dir, "deployment.json")) {
 			t.Errorf("%s: found=%v err=%v", name, found, err)
 		}
+	}
+}
+
+func TestMergeListenUnmapAndPorts(t *testing.T) {
+	m, err := merge(options{}, upFlags{Listen: sp("::ffff:127.0.0.1")}, "2.1.0")
+	if err != nil || m.Listen != "127.0.0.1" || m.registration() != "open" {
+		t.Fatalf("%+v %v", m, err)
+	}
+	if _, err = merge(options{}, upFlags{Human: sp("h@x"), Port: ip(5556)}, "2.1.0"); !isUsage(err) {
+		t.Fatalf("port equals default dex port: %v", err)
+	}
+	if _, err = merge(options{}, upFlags{Human: sp("h@x"), Port: ip(7000), DexPort: ip(7000)}, "2.1.0"); !isUsage(err) {
+		t.Fatalf("port equals dex port: %v", err)
+	}
+	if _, err = merge(options{}, upFlags{Port: ip(5556)}, "2.1.0"); err != nil {
+		t.Fatalf("no human: %v", err)
 	}
 }

@@ -243,3 +243,18 @@ func TestPostgresImageMatchesComposeExample(t *testing.T) {
 		t.Fatalf("compose example %q, constant %q", m, postgresImage)
 	}
 }
+
+func TestRenderRefusesHostileValues(t *testing.T) {
+	for _, mod := range []func(*options){
+		func(o *options) { o.Settings = map[string]string{"a": "x'; rm"} },
+		func(o *options) { o.Settings = map[string]string{"a": "x\ny=1"} },
+		func(o *options) { o.PostgresDSN, o.PostgresPassword = "postgres://u@h.example/d'b", "" },
+		func(o *options) { o.Settings = map[string]string{"issuer": "a\x00b"} },
+	} {
+		o := siblingOptions()
+		mod(&o)
+		if _, err := render(testState(t), o); err == nil || strings.Contains(err.Error(), "rm") {
+			t.Errorf("%+v: %v", o, err)
+		}
+	}
+}
