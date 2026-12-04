@@ -28,8 +28,6 @@ func TestReadersGoThroughAtomicfile(t *testing.T) {
 		"../cli/install.go os.ReadFile": 4,
 		// uninstall reads the same harness-owned hooks files, once.
 		"../cli/uninstall.go os.ReadFile": 1,
-		// A CSR or certificate file the operator names.
-		"../cli/ca.go os.ReadFile": 1,
 		// Diagnostic log files are written by lumberjack, never replaced through
 		// atomicfile.Write, so the Windows rename retry does not apply.
 		"../cli/logs.go os.ReadFile": 1,

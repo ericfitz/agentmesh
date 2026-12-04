@@ -262,3 +262,20 @@ func TestServerCommandIsGone(t *testing.T) {
 		t.Fatalf("usage %q lists server", usage)
 	}
 }
+
+// TestCACommandIsGone: the root CA tool is `agentmesh-deploy ca` (ADR 0030
+// Decision 7); the client has no `ca`, so it is an unknown command, exit 2.
+func TestCACommandIsGone(t *testing.T) {
+	for _, args := range [][]string{{"ca"}, {"ca", "init", "-dir", "x"}} {
+		var out, errb bytes.Buffer
+		if code := run(args, nil, &out, &errb); code != 2 {
+			t.Fatalf("%v: exit %d, want 2", args, code)
+		}
+		if out.Len() != 0 || !strings.Contains(errb.String(), `unknown command "ca"`) {
+			t.Fatalf("%v: stdout %q stderr %q", args, out.String(), errb.String())
+		}
+	}
+	if strings.Contains(usage, "|ca|") {
+		t.Fatalf("usage %q lists ca", usage)
+	}
+}

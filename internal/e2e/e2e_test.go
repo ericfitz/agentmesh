@@ -55,6 +55,7 @@ import (
 var (
 	binPath    string
 	serverBin  string // the built agentmesh-server
+	deployBin  string // the built agentmesh-deploy
 	mcpOnlyBin string
 	fx         *fixture
 	slackFx    *slackFixture // fixture 2, slack_test.go
@@ -214,6 +215,14 @@ func runMain(m *testing.M) int {
 		fmt.Fprintf(os.Stderr, "e2e: go build agentmesh-server failed: %v\n%s", err, out)
 		return 1
 	}
+	deployBin = filepath.Join(root, "agentmesh-deploy")
+	buildDeploy := exec.Command("go", "build", "-trimpath", "-o", deployBin, "./cmd/agentmesh-deploy")
+	buildDeploy.Dir = filepath.Join("..", "..")
+	buildDeploy.Env = append(os.Environ(), "CGO_ENABLED=0")
+	if out, err := buildDeploy.CombinedOutput(); err != nil {
+		fmt.Fprintf(os.Stderr, "e2e: go build agentmesh-deploy failed: %v\n%s", err, out)
+		return 1
+	}
 	fx, err = startFixture(root)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "e2e: fixture:", err)
@@ -265,8 +274,8 @@ var (
 )
 
 // bootstrapCA gives the server that will run over the SQLite file sqlite a CA,
-// through the two built binaries (ADR 0019 section 7): `agentmesh ca init` and
-// `ca sign` in dir, `agentmesh-server admin ca csr` and `ca install` against the
+// through the built binaries (ADR 0019 section 7): `agentmesh-deploy ca init`
+// and `ca sign` in dir, `agentmesh-server admin ca csr` and `ca install` against the
 // file. It returns the server's three trust settings as arguments. home is any
 // directory the binaries may use as their own home. The commands are not
 // idempotent: a second call for one dir fails at `ca init`.
@@ -287,9 +296,9 @@ func bootstrapCA(home, dir, sqlite string) ([]string, error) {
 		return step{serverBin, append(append([]string{"admin", "-sqlite", sqlite}, sets...), append([]string{"ca"}, args...)...)}
 	}
 	steps := []step{
-		{binPath, []string{"ca", "init", "-dir", rootDir}},
+		{deployBin, []string{"ca", "init", "-dir", rootDir}},
 		admin("csr", "-out", csr),
-		{binPath, []string{"ca", "sign", "-dir", rootDir, csr}},
+		{deployBin, []string{"ca", "sign", "-dir", rootDir, csr}},
 		admin("install", cert),
 	}
 	for i, st := range steps {
@@ -1270,4 +1279,13 @@ func foreignIssuer(t *testing.T, url string) *token.Issuer {
 		t.Fatal(err)
 	}
 	return iss
+}
+
+// TestClientHasNoCACommand: the root CA tool is agentmesh-deploy's, not the
+// client's (ADR 0030 Decision 7).
+func TestClientHasNoCACommand(t *testing.T) {
+	r := run(fx.homeA, "ca", "init", "-dir", t.TempDir())
+	if r.code != 2 || !strings.Contains(r.err, `unknown command "ca"`) {
+		t.Fatalf("ca init: exit %d, stdout %q, stderr %q", r.code, r.stdout, r.err)
+	}
 }

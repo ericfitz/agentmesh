@@ -31,7 +31,7 @@ func lockDir(dir string) (unlock func(), err error) {
 			return nil, fmt.Errorf("rootca: take the lock %s: %w", path, err)
 		}
 		if !time.Now().Before(deadline) {
-			return nil, fmt.Errorf("rootca: %s is held by another command; remove it if no agentmesh ca command is running", path)
+			return nil, fmt.Errorf("rootca: %s is held by another command; remove it if no agentmesh-deploy ca command is running", path)
 		}
 		time.Sleep(lockPoll)
 	}

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # cats-harness.sh: the CATS fuzzing campaign harness (issue #30).
 #
-# Builds the agentmesh and agentmesh-server binaries, starts a throwaway native server on loopback over
+# Builds the agentmesh, agentmesh-server and agentmesh-deploy binaries, starts a throwaway native server on loopback over
 # a temporary SQLite file, seeds identities and fixtures, mints bearers and runs
 # the `cats` CLI against api/openapi.yaml. Everything lives in one harness
 # directory (mode 0700, marker file .agentmesh-cats): the binary, the SQLite
@@ -238,9 +238,10 @@ set_env() {
   unset AGENTMESH_PROFILE AGENTMESH_IDENTITY AGENTMESH_SERVER AGENTMESH_CREDENTIAL
 }
 
-# am runs the client binary, ams the server binary, with the harness environment.
+# am runs the client binary, ams the server binary, amd the deploy tool, with the harness environment.
 am() { "$DIR/agentmesh" "$@"; }
 ams() { "$DIR/agentmesh-server" "$@"; }
+amd() { "$DIR/agentmesh-deploy" "$@"; }
 
 # collect_secrets appends the campaign's secret values to "$DIR/leak.secrets"
 # (0600; one value per line, nothing shorter than 16 characters, so no empty or
@@ -281,11 +282,11 @@ bootstrap_ca() {
   CA_SETS=(-set "root_certificate_file=$root/root.pem"
     -set "intermediate_key_file=$DIR/intermediate.key"
     -set "installation_name=$INSTALLATION")
-  am ca init -dir "$root" >>"$DIR/harness.log" 2>&1 ||
+  amd ca init -dir "$root" >>"$DIR/harness.log" 2>&1 ||
     die 3 "ca init failed (see $DIR/harness.log)"
   ams admin -sqlite "$db" "${CA_SETS[@]}" ca csr -out "$csr" >>"$DIR/harness.log" 2>&1 ||
     die 3 "ca csr failed (see $DIR/harness.log)"
-  am ca sign -dir "$root" "$csr" >"$cert" 2>>"$DIR/harness.log" ||
+  amd ca sign -dir "$root" "$csr" >"$cert" 2>>"$DIR/harness.log" ||
     { rm -f "$cert"; die 3 "ca sign failed (see $DIR/harness.log)"; }
   ams admin -sqlite "$db" "${CA_SETS[@]}" ca install "$cert" >>"$DIR/harness.log" 2>&1 ||
     die 3 "ca install failed (see $DIR/harness.log)"
@@ -308,6 +309,8 @@ do_up() {
   (cd "$REPO" && CGO_ENABLED=0 go build -trimpath -o "$DIR/agentmesh" .) >>"$DIR/harness.log" 2>&1 ||
     { tail -n 20 "$DIR/harness.log" >&2; die 3 "go build failed"; }
   (cd "$REPO" && CGO_ENABLED=0 go build -trimpath -o "$DIR/agentmesh-server" ./cmd/agentmesh-server) >>"$DIR/harness.log" 2>&1 ||
+    { tail -n 20 "$DIR/harness.log" >&2; die 3 "go build failed"; }
+  (cd "$REPO" && CGO_ENABLED=0 go build -trimpath -o "$DIR/agentmesh-deploy" ./cmd/agentmesh-deploy) >>"$DIR/harness.log" 2>&1 ||
     { tail -n 20 "$DIR/harness.log" >&2; die 3 "go build failed"; }
 
   local db=$DIR/server.sqlite tok

@@ -14,10 +14,10 @@ No certificate carries a DNS name, an IP address or a TLS key usage: the hierarc
 
 1. **Each installation under one root needs a name of its own** (Decision 23). The intermediate certificate's subject common name is the installation's name (the setting `installation_name`: 1 to 64 characters of `a` to `z`, `0` to `9`, `.` and `-`, starting with a letter or a digit). A server and a client accept only an intermediate that carries that name, so one installation does not accept another's bearers. Two installations that share a root and a name accept each other's bearers.
 2. **An outside CA issues three things.** The installation name as the subject common name, the agentmesh extended key usage, and one subject key identifier for every certificate it issues for the same key (a hash of the public key does it). Section "A root from an outside CA" gives the profile and an `openssl` example. Nothing in agentmesh checks that two installations under an outside CA's root have different names; there it is the operator's duty.
-3. **Revoking an intermediate means revoking every certificate of its key** (Decision 26). After a renewal one key has two certificates and a leaf chains through either. A root CRL lists serial numbers, so a verifier treats a key as revoked when the CRL lists a certificate of that key that the verifier holds, and a listed serial number it holds no certificate for tells it nothing about a key. List every certificate of the key. `agentmesh ca revoke` does so for the root tool's own certificates. Nobody drops an intermediate certificate, the revoked and the expired included: a CRL names a serial number and only the certificate says which key that is.
+3. **Revoking an intermediate means revoking every certificate of its key** (Decision 26). After a renewal one key has two certificates and a leaf chains through either. A root CRL lists serial numbers, so a verifier treats a key as revoked when the CRL lists a certificate of that key that the verifier holds, and a listed serial number it holds no certificate for tells it nothing about a key. List every certificate of the key. `agentmesh-deploy ca revoke` does so for the root tool's own certificates. Nobody drops an intermediate certificate, the revoked and the expired included: a CRL names a serial number and only the certificate says which key that is.
 4. **`signing-key revoke` is for one leaf that a forced renewal cannot reach** (Decision 25). A forced renewal revokes the leaves that have rows in the database. A leaf that has no row (its row was removed, or the intermediate key was made to sign it outside the server) is missed. Without this command the only remedy would be to revoke the whole intermediate and every message under it. `signing-key revoke -cert FILE | -serial S` puts that one leaf on the leaf CRL (section "Revoking one leaf").
 5. **Any root renewal is a new root to every client** (Decision 34), a renewal that keeps the key included. Every client needs `-accept-new-root` (section "Renewing or replacing the root"). When the root expires, bearers stop until a new root is in place and every client has accepted it.
-6. **The root tool refuses a name it issued to another key** (Decision 37). `agentmesh ca sign` exits 2 and writes nothing when `state.json` records the CSR's name with a different public key, and names the flag `-same-installation`. The flag is for one installation that changes its key; a second installation passes a name of its own, not the flag. An outside CA has no such check.
+6. **The root tool refuses a name it issued to another key** (Decision 37). `agentmesh-deploy ca sign` exits 2 and writes nothing when `state.json` records the CSR's name with a different public key, and names the flag `-same-installation`. The flag is for one installation that changes its key; a second installation passes a name of its own, not the flag. An outside CA has no such check.
 7. **A single server whose renewals fail for W/2 stops serving authenticated requests until one succeeds** (spec 1 Ruling 12). Every bearer a process signs expires no later than its leaf, so once the leaf has expired and nothing renewed it, no bearer of that server is valid and nobody can read with one. With several replicas the others keep serving the bearers they signed. Health is `degraded` from the first failed renewal (`health.md`).
 
 ## A first start
@@ -25,17 +25,17 @@ No certificate carries a DNS name, an IP address or a TLS key usage: the hierarc
 A server in server mode needs a root certificate it trusts, an intermediate key and a certificate for that key, and a name. The root's directory belongs on an offline machine; this example puts everything in one directory. The four commands, run once (`-sqlite` and the three `-set` flags are the same for all of them: they are the settings of `configuration.md`, and may come from a file or `AGENTMESH_SERVER_*` variables instead):
 
 ```
-$ agentmesh ca init -dir root
+$ agentmesh-deploy ca init -dir root
 root root/root.pem
 thumbprint 8OuA_wmPO1rdxjPlrhVUY2bZuqpC4Ajc1kPGcNfA7Xk
 $ agentmesh server admin -sqlite am.db -set root_certificate_file=root/root.pem -set intermediate_key_file=intermediate.key -set installation_name=example-prod ca csr -out intermediate.csr
-$ agentmesh ca sign -dir root intermediate.csr > intermediate.pem
+$ agentmesh-deploy ca sign -dir root intermediate.csr > intermediate.pem
 installation example-prod
 $ agentmesh server admin -sqlite am.db -set root_certificate_file=root/root.pem -set intermediate_key_file=intermediate.key -set installation_name=example-prod ca install intermediate.pem
 installed mnT2J9hcnQLZuuZlAXBzf7hLxuYQdMTgKxyAsM5IYAY installation example-prod until 2027-11-16T05:20:13Z
 ```
 
-- `ca init` makes `root/root.key` (PKCS#8 PEM, mode 0600; on Windows an owner-only access list instead, set on the file before any key byte is written), `root/root.pem` and `root/state.json`, and prints the thumbprint that clients can pin (`install.md`). It refuses to run when the directory already holds a root: `agentmesh ca: rootca: refused: root already holds root.pem; it never overwrites a root` (exit 2). Options: `-name NAME` (the root's common name) and `-days N` (default 3650).
+- `ca init` makes `root/root.key` (PKCS#8 PEM, mode 0600; on Windows an owner-only access list instead, set on the file before any key byte is written), `root/root.pem` and `root/state.json`, and prints the thumbprint that clients can pin (`install.md`). It refuses to run when the directory already holds a root: `agentmesh-deploy ca: rootca: refused: root already holds root.pem; it never overwrites a root` (exit 2). Options: `-name NAME` (the root's common name) and `-days N` (default 3650).
 - `ca sign` and `ca revoke` read `root.key` only when no other account can read or write it: mode 0600 or narrower on Unix, and on Windows an access list that names only the current user, SYSTEM and Administrators. An exposed key is refused (exit 1) with the fix named (`chmod 600 PATH`, or the `icacls` command for PowerShell and cmd.exe on Windows). On Windows the mode means nothing, so the directory's volume decides the rest: keep the root directory on a volume only the operator can read (not a shared or network drive, and not a folder a synchronization service uploads), because the file's access list does not protect a copy made elsewhere.
 - `ca csr` creates `intermediate.key` (PKCS#8 PEM, mode 0600, written whole and never over an existing file) when it does not exist, then writes the request with `installation_name` as its subject common name. When the key file exists it prints a request for that key: that is how a certificate is renewed. It writes nothing to the database. With a key service the key must already exist there (see the backends below).
 - `ca sign` checks the request's own signature, issues the intermediate certificate (default 365 days; `-days N`), records it in `state.json`, prints the certificate as PEM on standard output and the name on standard error. When standard output cannot be written (a closed pipe, a full disk) the command exits 1 with the cause and the thumbprint on standard error: the certificate stays recorded in `state.json` and stays valid. Running the same command again prints a new certificate for the same key (it does not reprint the recorded one); revoke the recorded one with `ca revoke` if it must not be used.
@@ -43,7 +43,7 @@ installed mnT2J9hcnQLZuuZlAXBzf7hLxuYQdMTgKxyAsM5IYAY installation example-prod 
 
 A process killed by SIGKILL (or a power loss) between the temporary file's creation and its hard link leaves a hidden file in the key's directory: `.root.key-<digits>` next to where `root.key` would be (`ca init`), or `.keyfile-<digits>` (`ca csr`). It may hold a key that was never put in place (it is created empty, and the key bytes are written afterward) and is restricted to its owner like the key itself. Nothing reads it and `ca init` and `ca csr` do not remove it; a rerun creates a new key and a new temporary file. Delete it by hand (`ls -a DIR`, then `rm DIR/.root.key-<digits>`), or leave it: it grants nothing, but it is key material that a backup of the directory would copy.
 
-The root directory and `intermediate.key` need a file system with hard links and per-file permissions. `ca init` and `ca csr` create a key file under a temporary name and hard-link it into place, and on Unix `ca sign`, `ca revoke` and the server read a key only at mode 0600 or narrower. FAT and exFAT, the usual formats of removable media, have neither, on any operating system. On macOS `ca init -dir` on such a volume fails with `agentmesh ca: rootca: link <dir>/.root.key-<digits> <dir>/root.key: operation not supported` (exit 1) and leaves an empty directory. On macOS, a root copied onto one shows mode 0700 on every file, `chmod 600` reports success and changes nothing, and `ca sign` refuses the key: `root.key has mode 0700, which other accounts can read or write, and holds the root private key; chmod 600 ...`. Keep a root on a file system that has both (APFS, ext4, XFS; NTFS on Windows), and format removable media that way before `ca init`.
+The root directory and `intermediate.key` need a file system with hard links and per-file permissions. `ca init` and `ca csr` create a key file under a temporary name and hard-link it into place, and on Unix `ca sign`, `ca revoke` and the server read a key only at mode 0600 or narrower. FAT and exFAT, the usual formats of removable media, have neither, on any operating system. On macOS `ca init -dir` on such a volume fails with `agentmesh-deploy ca: rootca: link <dir>/.root.key-<digits> <dir>/root.key: operation not supported` (exit 1) and leaves an empty directory. On macOS, a root copied onto one shows mode 0700 on every file, `chmod 600` reports success and changes nothing, and `ca sign` refuses the key: `root.key has mode 0700, which other accounts can read or write, and holds the root private key; chmod 600 ...`. Keep a root on a file system that has both (APFS, ext4, XFS; NTFS on Windows), and format removable media that way before `ca init`.
 
 Then start the server with the same settings:
 
@@ -137,7 +137,7 @@ $ agentmesh server admin -sqlite am.db -set root_certificate_file=outside-root.p
 agentmesh server admin ca: signingkeys: check failed: extended key usage: the intermediate certificate lacks the agentmesh extended key usage
 ```
 
-Keep the names apart: agentmesh cannot see the other installations under an outside root. A second installation takes a name of its own, and a key change in one installation keeps its name. To revoke an intermediate, the CA revokes every certificate it issued for the key and publishes a root CRL; then `ca install-crl` (below).
+Keep the names apart: agentmesh-deploy cannot see the other installations under an outside root. A second installation takes a name of its own, and a key change in one installation keeps its name. To revoke an intermediate, the CA revokes every certificate it issued for the key and publishes a root CRL; then `ca install-crl` (below).
 
 ## The intermediate key: a file or a key service
 
@@ -243,7 +243,7 @@ A certificate renewal is `ca csr`, `ca sign` and `ca install` again with the sam
 
 ```
 $ agentmesh server admin ... ca csr -out renew.csr
-$ agentmesh ca sign -dir root renew.csr > renew.pem
+$ agentmesh-deploy ca sign -dir root renew.csr > renew.pem
 installation example-prod
 $ agentmesh server admin ... ca install renew.pem
 installed Xppcmkidlsm3MI4_qE-6SNKwYhTjTJenIrmS-TP7rN8 installation example-prod until 2027-12-21T05:28:22Z
@@ -254,9 +254,9 @@ The earlier certificates stay in the table, so history signed under an expired i
 Changing the intermediate key is: point the setting at the new key; `ca csr`; have the root sign it (the shipped tool needs `-same-installation`, because the name is already recorded with the old key: Decision 37); `ca install`; restart every replica. Replicas still running with the old key keep issuing leaves under the old certificate until they restart. The old key's leaves are cut off by revoking the old intermediate (below) or expire within W.
 
 ```
-$ agentmesh ca sign -dir root int2.csr
-agentmesh ca: rootca: refused: the name "example-prod" is recorded with another key (8ae664d7d262afd61b4e39e0dc1ec49a4f4575af); a second installation needs a name of its own, and one installation that changes its key passes -same-installation
-$ agentmesh ca sign -dir root -same-installation int2.csr > int2.pem
+$ agentmesh-deploy ca sign -dir root int2.csr
+agentmesh-deploy ca: rootca: refused: the name "example-prod" is recorded with another key (8ae664d7d262afd61b4e39e0dc1ec49a4f4575af); a second installation needs a name of its own, and one installation that changes its key passes -same-installation
+$ agentmesh-deploy ca sign -dir root -same-installation int2.csr > int2.pem
 installation example-prod
 ```
 
@@ -306,7 +306,7 @@ signing-key revoke: exactly one of -cert or -serial is required; usage: agentmes
 Revoke an intermediate with the root tool, which revokes every certificate of that key, and install the CRL on the server:
 
 ```
-$ agentmesh ca revoke -dir root intermediate.pem
+$ agentmesh-deploy ca revoke -dir root intermediate.pem
 -----BEGIN X509 CRL-----
 ...
 -----END X509 CRL-----

@@ -10,12 +10,12 @@
 #   export AGENTMESH_UID=$(id -u) AGENTMESH_GID=$(id -g)   # the containers run as you, so they own the key file
 #   mkdir -p deploy/ca deploy/ca-root && umask 077
 #   RUN="docker compose -f deploy/docker-compose.yml run --rm --no-deps --entrypoint /agentmesh-server agentmesh-a"
-#   agentmesh ca init -dir deploy/ca-root         # the root tool; then: cp deploy/ca-root/root.pem deploy/ca/root.pem
+#   agentmesh-deploy ca init -dir deploy/ca-root         # the root tool; then: cp deploy/ca-root/root.pem deploy/ca/root.pem
 #   $RUN admin ca csr -out /ca/intermediate.csr   # makes /ca/intermediate.key on first use
-#   agentmesh ca sign -dir deploy/ca-root deploy/ca/intermediate.csr > deploy/ca/intermediate.pem
+#   agentmesh-deploy ca sign -dir deploy/ca-root deploy/ca/intermediate.csr > deploy/ca/intermediate.pem
 #   $RUN admin ca install /ca/intermediate.pem    # stores the certificate in Postgres
 #
-# (`agentmesh` is the client binary on the host: `make build`; the image holds `agentmesh-server` only.) Keep the same AGENTMESH_UID and AGENTMESH_GID when you
+# (`agentmesh-deploy` is the deploy tool on the host: `make build-deploy`; the image holds `agentmesh-server` only.) Keep the same AGENTMESH_UID and AGENTMESH_GID when you
 # start the stack (`docker compose up`), or the replicas cannot read the key file.
 services:
   postgres:

@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
 # Builds the Docker image and proves its claims: the exit codes of a bad configuration, the version, the non-root
 # user, a serving container, the bootstrap path inside the image. The image holds agentmesh-server only; the root CA
-# tool (agentmesh ca init|sign) comes from a host build until agentmesh-deploy holds it (ADR 0030 Decision 7).
+# tool (agentmesh-deploy ca init|sign) is built on the host (ADR 0030 Decision 7).
 # Not part of make verify (make docker-smoke).
 # Containers are named, removed first and removed again by the trap, so a killed run leaves at most those three.
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 NAME="${DOCKER_SMOKE_NAME:-agentmesh-smoke}"
 IMAGE="agentmesh-server:smoke"
-command -v go >/dev/null || { echo "docker-smoke: FAIL: go is not installed: the root CA tool is built on the host until agentmesh-deploy holds it (ADR 0030 Decision 7)" >&2; exit 1; }
+command -v go >/dev/null || { echo "docker-smoke: FAIL: go is not installed: the root tool, agentmesh-deploy ca, is built on the host because the image holds only agentmesh-server (ADR 0030 Decision 7)" >&2; exit 1; }
 # DATA is the serving container's /data, bind-mounted from the host: the CA's files and the database live there, so
 # the one-off commands of step 4b and the server see the same store (the files belong to the host user: --user below).
 DATA=""
@@ -57,7 +57,7 @@ expect_exit() {
 
 echo "step 1: docker build"
 docker build -q -t "$IMAGE" --build-arg VERSION=smoke "$ROOT" >/dev/null
-(cd "$ROOT" && CGO_ENABLED=0 go build -trimpath -o "$TOOLS/agentmesh" .)
+(cd "$ROOT" && CGO_ENABLED=0 go build -trimpath -o "$TOOLS/agentmesh-deploy" ./cmd/agentmesh-deploy)
 
 echo "step 2: no configuration exits 2"
 expect_exit "$NAME-nocfg" 2 'exactly one of sqlite or postgres is required' "$IMAGE"
@@ -83,10 +83,10 @@ echo "step 4b: the server's CA, the root tool from the host build"
 CA_SETS=(-set root_certificate_file=/data/ca/root.pem -set intermediate_key_file=/data/intermediate.key
   -set installation_name=smoke-installation)
 server_run() { docker run --rm --user "$(id -u):$(id -g)" -v "$DATA:/data" --entrypoint /agentmesh-server "$IMAGE" "$@"; }
-"$TOOLS/agentmesh" ca init -dir "$DATA/ca" >/dev/null || fail "ca init failed"
+"$TOOLS/agentmesh-deploy" ca init -dir "$DATA/ca" >/dev/null || fail "ca init failed"
 server_run admin -sqlite /data/agentmesh.db "${CA_SETS[@]}" ca csr -out /data/intermediate.csr >/dev/null ||
   fail "ca csr failed"
-"$TOOLS/agentmesh" ca sign -dir "$DATA/ca" "$DATA/intermediate.csr" >"$DATA/intermediate.pem" || fail "ca sign failed"
+"$TOOLS/agentmesh-deploy" ca sign -dir "$DATA/ca" "$DATA/intermediate.csr" >"$DATA/intermediate.pem" || fail "ca sign failed"
 server_run admin -sqlite /data/agentmesh.db "${CA_SETS[@]}" ca install /data/intermediate.pem >/dev/null ||
   fail "ca install failed"
 
