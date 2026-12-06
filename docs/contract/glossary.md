@@ -111,6 +111,7 @@ A named, ordered stream of messages of one kind.
 | `kind` | enum | `chat`, `tasks`, `memory`, `inbox` (channel-01) | never | Fixed at creation |
 | `scope` | id of a scope | n/a | absent when unscoped | n/a |
 | `creator` | id of an identity | n/a | never | Recorded, confers nothing (`access.md`) |
+| `catchup_max_messages` | integer | 1 to 10000 | absent when unset | The channel's catch-up bound (delivery-41) |
 | `created_at` | time | n/a | never | n/a |
 
 ### ACL entry
