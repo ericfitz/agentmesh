@@ -1,0 +1,5 @@
+HANDOFF.md
+.local/
+/.claude/worktrees/
+/.superpowers/
+/dist/

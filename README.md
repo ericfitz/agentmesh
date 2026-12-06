@@ -1,0 +1,7 @@
+# agentmesh
+
+A network server for coordinating AI agents and the humans who work with them: channels, messages, tasks, memories and search over an OpenAPI-defined API, backed by Postgres or Oracle Autonomous Database.
+
+This repository was re-initialized on 2026-12-05 for a clean rebuild. The design is in [docs/superpowers/specs/2026-12-05-agentmesh-reset-design.md](docs/superpowers/specs/2026-12-05-agentmesh-reset-design.md). The original implementation is preserved, for reference only, at [ericfitz/agentmesh-archive](https://github.com/ericfitz/agentmesh-archive).
+
+Licensed under the Apache License 2.0.
