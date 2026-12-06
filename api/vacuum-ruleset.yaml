@@ -1,0 +1,9 @@
+extends: [[vacuum:oas, all]]
+rules:
+  # The wire is snake_case by contract (glossary, api-conventions) and by the OAuth RFCs; camelCase would contradict both.
+  camel-case-properties: off
+  # /livez answers only 200 (health-01): it never fails because of a dependency, so it has no 4xx response.
+  operation-4xx-response: off
+  # Fields, shared responses and parameters that mean the same thing repeat the contract's wording on purpose;
+  # rewording each use would let one rule's statement drift into several.
+  description-duplication: off
