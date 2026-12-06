@@ -6,7 +6,7 @@ sessions is in `delivery.md`; tasks and memories in their own files.
 
 ## Channel kinds
 
-**channel-01** A channel's kind is one of `chat`, `tasks`, `memory` and `inbox`, fixed at creation. (`tasks.md` may add a backlog kind; see Decisions.)
+**channel-01** A channel's kind is one of `chat`, `tasks`, `memory` and `inbox`, fixed at creation. A backlog is a `tasks` channel; there is no backlog kind.
 
 **channel-02** A `chat` channel holds conversation: any message type a client may send (message-20).
 
@@ -156,7 +156,9 @@ sessions is in `delivery.md`; tasks and memories in their own files.
 - Choice: tag subscriptions are a delivery source (`delivery.md`); no channel kind or name represents them. A client may show them as it likes.
 - Call: proposal
 
-### Backlog kind (#96)
+### One tasks kind; no backlog kind (#96)
 - Sources: #96 (a backlog-shaped home for work items: one `tasks` kind with a list shape, or a second kind).
-- Choice: decided in `tasks.md`, which owns the task model; channel-01 gains the kind if that file adds it.
-- Call: proposal
+- Options: one kind with backlog features on every task; one kind with a plan-or-backlog shape flag; two kinds.
+- Choice: one kind, channel-01. Comments, priority, deferral (#94), typed references (#93) and the ready filter (#92) are features of every task, specified in `tasks.md`.
+- Reason: a second kind or a flag buys only enforced flatness, at the cost of a second aggregate or branching rules.
+- Call: Eric, 2026-12-05
