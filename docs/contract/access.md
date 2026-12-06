@@ -110,6 +110,8 @@ Each row is an operation, the object it acts on, what it requires after the scop
 | peek | delivery | session | own session; counts only channels it may `read` | `not_found` |
 | watch | delivery | session | own session; wakes only for channels it may `read` | `not_found` |
 | tag subscribe, tag unsubscribe, list tag subscriptions | delivery | self | authenticated | `unauthenticated` |
+| create, update, claim, release, defer, delete task | task | task list | `write`; a cross-list reference also `read` on its target's list; `blocks` also `write` on each target's list | `forbidden`, `not_found` |
+| get task, list tasks, task history | task | task list | `read` | `forbidden` |
 | search | search | channels | authenticated; hits filtered by `read` | none (filter) |
 | scope create, done, retire, list | access | server | administrator | `forbidden` |
 | set status | status | self | an agent (access-41) | `forbidden` |

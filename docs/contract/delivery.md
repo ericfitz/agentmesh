@@ -6,7 +6,7 @@ cursors, receive, acknowledgement, peek and watch. Message order is
 
 ## Sessions
 
-**delivery-01** `open_session` creates a session for the calling identity and returns its id, display name, a resume token (returned once, stored as a hash) and its lease expiry. It takes an optional `hint` (a name) and an optional resume token.
+**delivery-01** `open_session` creates a session for the calling identity and returns its id, display name, a resume token (returned once, stored as a hash) and its lease expiry. It takes an optional `hint` (a name), an optional resume token, and an optional `context` (a map of lines, bounded like message `metadata`): the session's default context for the revisions it writes (task-62).
 
 **delivery-02** A session's display name is the identity's name for its first open session, then `<name>-2`, `<name>-3` and so on; with a hint, `<name>/<hint>`, then `<name>/<hint>-2` and so on. The server picks the first that no open or resumable session of the identity holds. The hint never affects access.
 

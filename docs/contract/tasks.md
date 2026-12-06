@@ -1,0 +1,167 @@
+# Tasks
+
+Work items in a channel of kind `tasks`. A task list is a shared work
+queue with an atomic claim; a backlog is the same kind used flat
+(channel-01). Each change to a task is a revision appended to the list as
+a message of type `task` (message-10).
+
+## The task
+
+| Field | Type | Bound | Absent? | Meaning |
+|---|---|---|---|---|
+| `id` | id | 64-bit | never | Server-assigned, unique across the server |
+| `channel` | id of a channel | n/a | never | The task list |
+| `revision` | integer | from 1 | never | glossary "Revision" |
+| `comment` | boolean | n/a | never | A comment on its `parent` (task-40); fixed at creation |
+| `subject` | line | 200 bytes | never | |
+| `description` | text | 64 KiB | absent when none | |
+| `status` | enum | `pending`, `in_progress`, `completed`, `rejected` | absent on a comment | task-10 |
+| `owner` | id of an identity | n/a | absent when unowned | |
+| `priority` | integer | 0 (highest) to 4 | absent when unprioritized | task-30 |
+| `rank` | opaque string | 64 bytes | absent on a comment | Order among siblings, server-computed (task-31) |
+| `parent` | id of a task | n/a | absent at top level | Same list only (task-20) |
+| `references` | list of {`type`, `task`} | 32 | absent when none | task-21 |
+| `deferred_until` | time | n/a | absent when not deferred by time | task-50 |
+| `deferred` | boolean | n/a | never | Deferred indefinitely (task-50) |
+| `leased_until` | time | n/a | absent when no lease | task-14 |
+| `metadata` | map of line to line | as message `metadata` | absent when none | Describes the task; merged by updates (task-61) |
+| `context` | map of line to line | as message `metadata` | absent when none | Who wrote this revision, from where (task-62) |
+| `reclaimed_from` | id of an identity | n/a | absent unless reclaimed | task-16 |
+| `reclaimed_at` | time | n/a | absent unless reclaimed | task-16 |
+| `updated_at` | time | n/a | never | The revision's `created_at` |
+| `updated_by` | id of an identity | n/a | never | The revision's sender |
+
+Derived on read, never stored: `blocked` (boolean), `open_blockers` (ids), `blocks` (ids of tasks that list this one as `blocked_by`), `comment_count`, `ready` (task-34).
+
+## Status and ownership
+
+**task-10** A task is created `pending` (a comment has no status). The transitions are: `pending` to `in_progress`, `completed` or `rejected`; `in_progress` to `pending`, `completed` or `rejected`; `completed` and `rejected` to `pending` (reopen). `completed` or `rejected` to `in_progress` is refused with `conflict` (reopen first).
+
+**task-11** An `in_progress` task always has an owner; a change that would leave it without one is refused with `validation`. `completed` and `rejected` keep the owner as the record of who closed it. Moving to `pending` clears the owner unless the same change sets one.
+
+**task-12** `claim` sets `in_progress` and makes the caller the owner, atomically. It succeeds only when the task is `pending`, unowned or owned by the caller, not blocked, not deferred (task-52), and not a comment; otherwise it is refused with `conflict` naming the reason. Of two claims racing for one task, exactly one succeeds; the other gets `conflict`.
+
+**task-13** `release` returns an `in_progress` task to `pending` and clears its owner and lease. The owner may release it, and so may anyone with `write` when the task is abandoned (task-15).
+
+**task-14** `leased_until` is an absolute time the owner chooses for an `in_progress` task; it must be in the future when set, else `validation`. Leaving `in_progress` clears it.
+
+**task-15** An `in_progress` task is *abandoned* when its lease has passed, or when its owner has had no live session (delivery-03) for `task_owner_grace` (default 15 minutes).
+
+**task-16** The server reclaims an abandoned task: it writes a revision returning it to `pending` with no owner and no lease, setting `reclaimed_from` (the previous owner) and `reclaimed_at`. Reclaim happens in maintenance and before any read or write of the list returns, so a reader never sees an abandoned task as `in_progress`. The mark clears when the task is claimed, gets an owner, or leaves `pending`.
+
+**task-17** There is no owner guard: anyone with `write` on the list may change any task, owned or not (access-10).
+
+## Structure and references
+
+**task-20** `parent` names a task of the same list; a parent in another list, a missing parent, a comment as parent of a non-comment, or a change that would make a task its own ancestor is refused with `validation`. Depth (counting the top level as 1) is at most 8.
+
+**task-21** A reference is {`type`, `task`}. The types are `blocked_by` (readiness: task-33), `relates_to`, `duplicates` and `supersedes` (no effect on readiness). A reference may name a task in another list; adding one needs `read` on that list, else `not_found`.
+
+**task-22** `blocked_by` is stored on the waiting task. A create or update may also give `blocks` (ids of tasks this one blocks): the server writes a `blocked_by` reference onto each named task in the same transaction, as a revision of that task, which needs `write` on its list.
+
+**task-23** A reference whose target is later deleted stays on the task and is returned with `missing: true`; a missing `blocked_by` target counts as resolved. A reference to a task in a list the reader cannot `read` is returned with only its type and id.
+
+**task-24** `delete_task` deletes a task and its comments; deleting a task that is the parent of a non-comment task is refused with `conflict`. A deleted task's id is never reused.
+
+## Order, priority and readiness
+
+**task-30** `priority` is optional, 0 to 4, 0 the most urgent.
+
+**task-31** Siblings (tasks with the same parent, or the top level) are ordered by `rank`, which the server computes from the caller's `before` or `after` (a sibling id) on create and update; with neither, a new task goes last. Callers never supply a rank.
+
+**task-32** `list_tasks` returns tasks in depth-first tree order by rank, each with its `depth`, unless `ready` is set (task-35).
+
+**task-33** A task is *blocked* while any of its `blocked_by` targets exists and is neither `completed` nor `rejected`. `open_blockers` lists those targets.
+
+**task-34** A task is *ready* when it is `pending`, unowned, not blocked, not deferred and has no deferred ancestor (task-52), is not a comment, and has no child that is neither a comment nor `completed` nor `rejected` (a task with open subtasks is not itself startable).
+
+**task-35** `list_tasks` with `ready: true` returns only ready tasks, flat, ordered by priority (unprioritized last), then tree order. With `ready: true` and `owner` set, it returns `pending`, unblocked, undeferred tasks owned by that identity instead of unowned ones.
+
+## Comments
+
+**task-40** A comment is a task created with `comment: true` and a `parent`, which must be a non-comment task; comments on comments are refused with `validation`. A comment has a subject and optionally a description, metadata and context, and nothing else: no status, owner, lease, rank, priority, references or deferral; giving any of them is refused with `validation`.
+
+**task-41** Comments are never ready, never claimed, never counted as blockers or children for task-33 and task-34, and are ordered by creation, not rank.
+
+**task-42** `get_task` and `list_tasks` leave comments out unless `include_comments` is true, and return each task's `comment_count`.
+
+## Deferral
+
+**task-50** A `pending` task may be deferred until a time (`deferred_until`, in the future, else `validation`) or indefinitely (`deferred: true`). Deferring a task that is `in_progress` is refused with `conflict` (release it first); a comment cannot be deferred.
+
+**task-51** Anyone with `write` may defer or undefer. When `deferred_until` passes, the server writes a revision clearing it (by maintenance, within one maintenance interval), which wakes the list's watchers like any revision.
+
+**task-52** A task is deferred while its own deferral holds; a task with a deferred ancestor is hidden with it. `list_tasks`, the ready filter and search leave deferred tasks out unless `include_deferred` is true, and report how many they left out.
+
+## Writes, context and history
+
+**task-60** `create_task`, `update_task`, `claim`, `release`, `defer` and `delete_task` need `write` on the list. Each writes one revision (message) per changed task, in one transaction, and returns the new revision. An update that changes nothing writes nothing and returns the current revision.
+
+**task-61** An update merges `metadata` key by key (a key set to the empty string is removed, glossary-06); every other field it names replaces the old value.
+
+**task-62** `context` describes the writer of one revision (for example `repo`, `branch`, `commit`, `worktree`, `pr`, `host`, `harness`, `model`) and is never merged: each revision carries the context given with it, or, when none is given, the session's default context (delivery-01). Context is self-asserted by the client and never feeds an access decision.
+
+**task-63** `task_history` returns a task's revisions, newest first, each with its fields, `updated_by`, `updated_at` and `context`.
+
+**task-64** Server-written revisions (reclaim, deferral expiry, `blocks` writes) have the acting identity as sender when a request caused them, and the reserved `server` identity otherwise (`identity.md`, consistency pass).
+
+## Compaction
+
+**task-70** The revisions of a task that has been `completed` or `rejected` for `task_revision_retention_days` (default 30) are deleted except its current revision. The current revision of a task is never deleted by retention; chat retention (channel-13) does not apply to task lists.
+
+## Decisions
+
+### Typed references (#93)
+- Sources: #93 (Eric, 2026-12-04: reference types `parent`, `blocked_by`, `relates_to`, `duplicates`, `supersedes`, `comment`; `blocked_by` canonical on the waiting task, `blocks` accepted as write shorthand).
+- Choice: task-20 to task-23; `parent` stays a field (one per task, same list); `comment` is a flag (task-40) because there is one tasks kind (Eric, 2026-12-05); references may cross lists with `read` on the target.
+- Call: Eric (the types, 2026-12-04; the flag follows his one-kind decision); proposal (cross-list rules, `missing`, the 32 limit)
+
+### Comments and the backlog shape (#96)
+- Sources: #96 (comments are not work, hidden by default, no new channel action); Eric (2026-12-05): one tasks kind.
+- Choice: task-40 to task-42, plus `rejected` (task-10) and `priority` (task-30) for triage.
+- Call: proposal (following Eric's one-kind decision)
+
+### Ready filter (#92)
+- Sources: #92 (pending, unowned, unblocked, undeferred, not a comment; open questions on parents, order, owner).
+- Choice: task-34 and task-35: a task with open subtasks is not ready; a completed parent does not matter; flat order by priority then tree order; `owner` switches to that owner's pending tasks; per list only.
+- Reason: an epic is planned, not started; agents want the next task, not the tree.
+- Call: proposal
+
+### Deferral (#94)
+- Sources: #94 (time, condition, or a reference type; hidden by default; inheritance; lifting visible).
+- Options: time and indefinite; also event conditions; a reference type.
+- Choice: time and indefinite only, inherited by the subtree, `pending` only, lifted by a server revision (task-50 to task-52).
+- Reason: "deferred until X completes" is `blocked_by` X; event conditions add a rule engine for little gain.
+- Call: proposal
+
+### Compaction (#95)
+- Sources: #95 (a rule-driven compactor: drop revisions, roll up, summarize, delete).
+- Choice: one fixed rule, task-70 (drop old revisions of closed tasks after 30 days). Roll-up, summaries and a rule engine are declined for now.
+- Reason: bounds growth with one setting; the rest needs a design of its own when a real list needs it.
+- Call: proposal
+
+### Context on writes (#97)
+- Sources: #97 (optional key/value context on task writes and status reports, per revision, a session default, never used for access).
+- Choice: adopted, task-62 (and `operations.md` for statuses); the session default is given at `open_session`.
+- Call: proposal
+
+### No owner guard
+- Sources: archive ADR 0011 decision 15 (Eric, 2026-10-25: no owner guard; `force` removed); agentbus ADR 0005 decision 6 (owner guard with `force`).
+- Choice: no guard, task-17.
+- Call: Eric (2026-10-25)
+
+### Reclaim grace for sleeping owners
+- Sources: agentbus ADR 0005 decision 2 (reclaim when the owner has no live session or the lease passed); agentbus ADR 0023 (a laptop sleep should not reclaim everything).
+- Choice: task-15: no live session for `task_owner_grace` (default 15 minutes).
+- Reason: with a 60-second session lease (delivery-03), reclaim on the first lapse would strip every task from a laptop that slept briefly.
+- Call: proposal
+
+### Task-list expiry
+- Sources: agentbus ADR 0013 decision 4 (a task list with no activity for 30 days is deleted with its tasks).
+- Choice: open, joined with the empty-channel rule (README "Open items").
+- Call: Eric (pending)
+
+### A reserved server identity
+- Sources: archive reclaim revisions carry an empty sender; glossary: `sender` is always an identity.
+- Choice: task-64 names a reserved `server` identity for writes no request caused; `identity.md` gains it in the consistency pass.
+- Call: proposal

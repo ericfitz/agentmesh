@@ -65,3 +65,4 @@ for ideas only.
 Decisions Eric has deferred. The consistency pass (Task 11 of the phase 1 plan) checks each is decided or explicitly carried into the server phase.
 
 - Empty-channel rule: whether, and when, a channel with no messages or no active subscribers is deleted automatically (`channels-messages.md`, channel-13).
+- Task-list expiry: whether a task list with no activity for a period is deleted with its tasks (agentbus ADR 0013 decision 4; `tasks.md`). Decide with the empty-channel rule.
