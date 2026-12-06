@@ -150,12 +150,18 @@ The contract phase mines, for ideas only:
 - **Server (`ericfitz/agentmesh`, Eric 2026-12-05):** this repository,
   re-initialized with fresh history, public, Apache 2.0. It holds the
   contract, the OpenAPI document, the server, the store
-  layer, and a generated Go client published as a module from this
-  repository (proposal: one module path under the server repository so
-  the client version tracks the spec).
+  layer. It publishes the spec; the client repository generates from a
+  pinned version of it.
+- **Client (`agentmesh-client`, Eric 2026-12-05):** the Go client
+  generated from a pinned version of the server's spec, the shared
+  hand-written client code (profiles and config, credential storage,
+  token refresh, browser sign-in, session state), and the `agentmesh`
+  CLI binary (user and administrator commands). A client change never
+  runs server-repository tests, and config formats cannot drift between
+  tools.
 - **MCP:** the stdio MCP server and the harness integration (install,
-  hooks, wait, park), on the generated client.
-- **TUI:** the terminal UI, on the generated client.
+  hooks, wait, park), on `agentmesh-client`.
+- **TUI:** the terminal UI, on `agentmesh-client`.
 - **Slack bridge:** a separate service, a pure API client with its own
   small store for the Slack mapping.
 - The original code moved to `ericfitz/agentmesh-archive` (GitHub rename,
@@ -179,12 +185,23 @@ The names of the MCP, TUI and bridge repositories are left to the builder.
   driven by the contract's access table.
 - Runs in a container; the database is always outside it.
 
-### Authentication (proposal, accepted)
+### Authentication (Eric, 2026-12-05)
 
-OAuth2/OIDC bearer tokens checked in one middleware. Agents use a
-client-credentials style flow with a registered key or secret; humans
-sign in through OIDC. Transport security is ordinary TLS with ordinary
-PKI. No CA or signing code in any repository.
+- **Opaque server tokens.** The server issues random bearer tokens and
+  stores only their hashes; one middleware checks them (one indexed
+  lookup, cacheable). Revocation is a row delete and every replica sees
+  it at once. Nothing is signed.
+- **Agents** obtain a token by presenting a registered secret or key
+  (registration and enrollment tokens as in the contract).
+- **Humans** sign in through an OIDC provider once and exchange the
+  provider's token for the same kind of server token; the provider token
+  is not checked per request. A laptop that only runs agents needs no
+  identity provider.
+- Transport security is ordinary TLS with ordinary PKI. No CA or signing
+  code in any repository.
+- Proposal: the first administrator and enrollment tokens are created by
+  a host command of the server binary (`admin ...`, run in the
+  container), as today.
 
 ### Store layer (Eric chose the approach; supersedes ADR 0030 Decisions 4 and 5)
 
@@ -216,6 +233,10 @@ and no GORM. Eric reopened that on 2026-12-05 and chose:
 - Configuration: endpoint, model name, API key, embedding parameters.
 - Expected deployment: OpenAI's embedding model, possibly through a
   proxy.
+- Proposal: every stored message body is embedded, on every channel
+  kind, memories included (the access rule filters hits, not the index).
+  Model and dimension are fixed per deployment; changing either is a full
+  reindex.
 - Proposal: embedding runs asynchronously after a write, so a slow or
   failing provider never blocks a send; semantic search reports when its
   index is behind; vectors live in the same database (pgvector, Oracle
@@ -234,7 +255,8 @@ confidence that it just works.
 | Change | What runs |
 |---|---|
 | UI text, docs, tool-only code | That code's own unit tests only |
-| Shared SQL layer or dialect seam | All data-layer tests, both engines |
+| Shared SQL layer plumbing or dialect seam (connections, transactions, schema, the seam) | All data-layer tests, both engines |
+| One aggregate's queries (for example tasks) | That aggregate's data-layer tests, both engines (Eric) |
 | A middleware | The full API integration suite |
 | The OpenAPI document or a handler | At least CATS against the affected endpoints, plus that handler's tests |
 | Cutting a release | One kitchen-sink run of everything; only then |
@@ -248,6 +270,8 @@ Proposals for keeping it that way:
   identifier, so the cost of a change scales with the rules it touches.
 - Tests run natively on macOS (the code is pure Go and OS-neutral); the
   release run adds a Linux pass.
+- The API integration suite and CATS run on Postgres; the release run
+  repeats them on ADB (Eric).
 - No Windows VM, no deploy end-to-end test and no CATS outside the
   OpenAPI/handler row, except in the release run.
 
@@ -257,7 +281,11 @@ Proposals for keeping it that way:
   durability: data and the container may be deleted or rebuilt at any
   time.
 - **Oracle:** a long-lived ADB in OCI with credentials available
-  locally. No durability: drop and recreate the schema at any time.
+  locally. No durability: drop and recreate the schema at any time. It
+  is to be created (Eric): a dedicated ADB on 23ai or later, with a test
+  account that may create and drop users and use Oracle Text and
+  `VECTOR`. 23ai is also the production minimum. The first slice
+  includes the provisioning notes.
 - Small, specific tools for test seeding and test database reset.
 - Proposals: one schema per test run (DDL on a remote ADB is slow),
   isolation between tests by transaction rollback or truncation, a fresh
@@ -270,7 +298,13 @@ Proposals for keeping it that way:
 1. **Contract.** Write and review the whole contract before any server
    code, mining the inputs above; consistency needs the whole picture.
    Output: the contract document and the OpenAPI document derived from
-   it.
+   it. How decisions are made (Eric): the controller drafts one area at a
+   time (access, identity and auth, channels and messages, delivery,
+   tasks, memories, search, scopes, statuses, health, inspection, bridge
+   hooks) with every conflict and backlog item resolved and its reason
+   given; Eric reviews and overrules area by area. Calls with security
+   weight (for example whether a message the bridge relays counts as
+   human) are flagged as Eric's and asked one at a time.
 2. **Server, first slice.** Repository bootstrap (generator, middleware,
    store layer and dialect seam on both engines, the test-selection map,
    the reset tool), then identity, authentication and chat send/receive
@@ -280,8 +314,24 @@ Proposals for keeping it that way:
    tasks, memories, search (FTS then semantic), scopes and ACL
    management, statuses, health, write inspection; then the TUI
    repository and the Slack bridge service.
-4. **Release** once the kitchen-sink run passes and the MCP reaches
-   parity with agentbus v1 for day-to-day use.
+4. **First release (Eric):** the server implements the whole contract
+   on Postgres and ADB, and the MCP repository replaces agentbus v1 for
+   day-to-day use on macOS and Linux with Claude Code, Codex and Grok.
+   The TUI and the Slack bridge ship later from their own repositories;
+   Windows clients come later.
+
+## Releases (Eric: lean)
+
+- Server: a multi-arch Linux image on GHCR.
+- Client CLI and MCP: macOS and Linux binaries on GitHub Releases, macOS
+  signed and notarized, published by a workflow triggered by a GitHub
+  Release.
+- Each repository's kitchen-sink run is local (`make release-check`);
+  each tool repository is tested against a pinned server image version.
+  No other CI.
+- Proposal: day-to-day use runs the server and Postgres locally through a
+  compose file, as agentbus v1 runs locally; a shared server is the same
+  image elsewhere.
 
 ## The agentmesh-archive repository
 
@@ -301,3 +351,5 @@ Proposals for keeping it that way:
 - The exact Makefile mechanism for the selection map.
 - Container and local-run tooling for the server (a compose file is
   enough; no deploy tool is planned).
+- The Slack bridge's own store, within the rule of Postgres or ADB only
+  (no SQLite).
