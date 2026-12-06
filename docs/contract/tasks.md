@@ -13,10 +13,10 @@ a message of type `task` (message-10).
 | `channel` | id of a channel | n/a | never | The task list |
 | `revision` | integer | from 1 | never | glossary "Revision" |
 | `comment` | boolean | n/a | never | A comment on its `parent` (task-40); fixed at creation |
-| `subject` | line | 200 bytes | never | |
-| `description` | text | 64 KiB | absent when none | |
+| `subject` | line | 200 bytes | never | n/a |
+| `description` | text | 64 KiB | absent when none | n/a |
 | `status` | enum | `pending`, `in_progress`, `completed`, `rejected` | absent on a comment | task-10 |
-| `owner` | id of an identity | n/a | absent when unowned | |
+| `owner` | id of an identity | n/a | absent when unowned | n/a |
 | `priority` | integer | 0 (highest) to 4 | absent when unprioritized | task-30 |
 | `rank` | opaque string | 64 bytes | absent on a comment | Order among siblings, server-computed (task-31) |
 | `parent` | id of a task | n/a | absent at top level | Same list only (task-20) |
