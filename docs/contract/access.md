@@ -144,8 +144,8 @@ Each row is an operation, the object it acts on, what it requires after the scop
 ### Registration mode `closed`
 - Sources: ADR 0009 decision 21 (Eric, 2026-10-23: `closed` removed; modes are `open` and `enrollment`); `identity.md` identity-10 and identity-11 (approved 2026-12-05) list `closed`.
 - Options: keep `closed`; remove it as decided in October.
-- Choice: open for Eric; the draft keeps identity-10 as approved until he rules.
-- Call: Eric
+- Choice: removed; `identity.md` identity-10 and identity-11 are amended.
+- Call: Eric, 2026-12-05
 
 ### Relayed human messages
 - Sources: ADR 0009 decision 4 (a Slack human's message reaches the bus as that human, marked human); the design moved the bridge out of the server.

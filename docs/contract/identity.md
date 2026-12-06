@@ -20,9 +20,9 @@ agent credential, enrollment token, server token) are defined in
 
 ## Registration (agents)
 
-**identity-10** The server runs in one registration mode: `open`, `enrollment` or `closed`. The default is `open` when every address the server listens on is loopback or a Unix socket, and `enrollment` otherwise. A configured mode overrides the default.
+**identity-10** The server runs in one registration mode: `open` or `enrollment`. The default is `open` when every address the server listens on is loopback or a Unix socket, and `enrollment` otherwise. A configured mode overrides the default.
 
-**identity-11** `register` is OAuth 2.0 Dynamic Client Registration (RFC 7591): it creates an agent identity whose name is the requested `client_name` and whose `client_id` is that name, with one credential chosen by `token_endpoint_auth_method` (identity-20). In `open` mode it needs no token; in `enrollment` mode the enrollment token is presented as the RFC 7591 initial access token; in `closed` mode it is refused with `forbidden`. The response carries the RFC 7592 registration access token and client configuration URI, returned once.
+**identity-11** `register` is OAuth 2.0 Dynamic Client Registration (RFC 7591): it creates an agent identity whose name is the requested `client_name` and whose `client_id` is that name, with one credential chosen by `token_endpoint_auth_method` (identity-20). In `open` mode it needs no token; in `enrollment` mode the enrollment token is presented as the RFC 7591 initial access token. A deployment that wants no self-registration runs `enrollment` and issues no tokens. The response carries the RFC 7592 registration access token and client configuration URI, returned once.
 
 **identity-12** `register` with a name that exists (live or retired) is refused with `conflict`, in every mode. Registration never attaches a credential to an existing identity.
 
@@ -207,3 +207,9 @@ An `{identity}` reference in the file names the identity by name; it resolves to
 - Choice: identity-66.
 - Reason: no automatic grant (the first-registrant-becomes-admin hole), and the warning makes the gap visible.
 - Call: proposal
+
+### Two registration modes
+- Sources: ADR 0009 decision 21 (Eric, 2026-10-23: `closed` removed); the first draft of this file listed `closed`.
+- Choice: `open` and `enrollment` only, identity-10 and identity-11.
+- Reason: `enrollment` with no tokens issued behaves as `closed`, with one fewer mode.
+- Call: Eric, 2026-12-05 (reaffirming 2026-10-23)
