@@ -104,6 +104,11 @@ Each row is an operation, the object it acts on, what it requires after the scop
 | send | message | channel | `write`; on behalf of a human, also access-51 | `forbidden` |
 | history | message | channel | `read` | `forbidden` |
 | receive | delivery | session | own session (access-40); delivers only channels it may `read` | `not_found` |
+| open or resume session | delivery | self | authenticated | `unauthenticated` |
+| close session, touch session | delivery | session | own session (access-40) | `not_found` |
+| peek | delivery | session | own session; counts only channels it may `read` | `not_found` |
+| watch | delivery | session | own session; wakes only for channels it may `read` | `not_found` |
+| tag subscribe, tag unsubscribe, list tag subscriptions | delivery | self | authenticated | `unauthenticated` |
 | search | search | channels | authenticated; hits filtered by `read` | none (filter) |
 | scope create, done, retire, list | access | server | administrator | `forbidden` |
 | set status | status | self | an agent (access-41) | `forbidden` |

@@ -1,0 +1,135 @@
+# Delivery
+
+How messages reach the sessions of an identity: sessions, subscriptions,
+cursors, receive, acknowledgement, peek and watch. Message order is
+`seq` (message-01, message-02).
+
+## Sessions
+
+**delivery-01** `open_session` creates a session for the calling identity and returns its id, display name, a resume token (returned once, stored as a hash) and its lease expiry. It takes an optional `hint` (a name) and an optional resume token.
+
+**delivery-02** A session's display name is the identity's name for its first open session, then `<name>-2`, `<name>-3` and so on; with a hint, `<name>/<hint>`, then `<name>/<hint>-2` and so on. The server picks the first that no open or resumable session of the identity holds. The hint never affects access.
+
+**delivery-03** A session's lease runs `session_lease` (default 60 seconds) from its last activity: open, receive, peek, an armed watch, or `touch_session`. A session whose lease has run out (plus a 5 second skew allowance) is *lapsed*: it is no longer live (`operations.md` shows it offline) but it can be resumed for `session_retention` (default 24 hours) after the lapse. After that, or after `close_session`, it is gone.
+
+**delivery-04** `open_session` with a valid resume token of a lapsed or live session of the caller resumes it: same id, display name, cursors and pending batch. A resume issues a new resume token and the old one stops working. A token of another identity, a closed or expired session, or an unknown token is ignored: a new session opens, and the response says the resume did not happen.
+
+**delivery-05** `close_session` ends the session at once: its cursors and pending batch are discarded (the identity's acked marks, delivery-21, stay), and its watch, if armed, ends with `replaced`. Closing a closed session succeeds and changes nothing.
+
+**delivery-06** Every delivery operation names its session; a session of another identity is `not_found` (access-40).
+
+## Subscriptions
+
+**delivery-10** Subscriptions belong to the identity, not the session: every session of the identity is delivered the identity's subscribed channels.
+
+**delivery-11** `subscribe` to a channel needs `read` (access table). It takes `from`: `now` (the default; only messages after the subscription) or `oldest` (everything still retained). Subscribing to a subscribed channel succeeds and changes nothing, `from` included.
+
+**delivery-12** An agent's subscribe to a `memory` channel is refused with `validation`; agents are never delivered memory channels through receive, peek or watch, even when they hold `read` (they search instead). Humans may subscribe to memory channels.
+
+**delivery-13** `unsubscribe` removes the subscription and the cursors of every session of the identity on that channel, so a later `subscribe` with `from: oldest` starts again from the oldest retained message. Unsubscribing an unsubscribed channel succeeds and changes nothing. An identity may not unsubscribe from its own inbox (channel-05).
+
+**delivery-14** An identity is subscribed to its own inbox from its creation, while `inboxes` is enabled (channel-06).
+
+**delivery-15** When an identity loses `read` on a subscribed channel, the subscription stays but nothing more is delivered from that channel until `read` returns; the messages committed in between are delivered then, unless retention removed them.
+
+## Tag subscriptions
+
+**delivery-16** A tag subscription is a set of 1 to 10 tag patterns that must all match a message's tags. A pattern is a tag, or a tag prefix ending in `*`. An identity may hold up to 32 sets; a message matching any of them is delivered once.
+
+**delivery-17** Tag subscriptions match only messages of type `chat` on `chat` channels the identity may `read` at the moment of delivery, and never messages on a channel the identity subscribes to directly (those arrive through the channel).
+
+**delivery-18** A tag set matches only messages committed after the set was added. Removing a set and adding it again starts again from that moment.
+
+**delivery-19** A message delivered through a tag subscription carries `matched_tags`: the tags of the sets it satisfied.
+
+## Cursors and acknowledgement
+
+**delivery-20** Each session has one cursor per subscribed channel and one for its tag feed: the highest seq it has acknowledged there.
+
+**delivery-21** Each identity has an *acked mark* per subscribed channel and one for its tag feed: the highest seq any of its sessions has acknowledged there. A new session (not a resume) starts each cursor at the identity's acked mark, or, with none, where the subscription began (delivery-11), so an identity with no live session misses nothing that is still retained.
+
+**delivery-22** `receive` hands out a *batch*: the next messages above the session's cursors across its subscriptions and tag feed, in seq order, at most `count` (1 to 100, default 20) and at most 1 MiB of messages, except that the first message is always included whatever its size. It returns the batch and a batch token.
+
+**delivery-23** A session has at most one pending batch. A `receive` without `ack` while a batch is pending returns the same batch and token again. A `receive` with `ack` set to the pending batch's token first advances the session's cursors, and the identity's acked marks, to the batch's end, then hands out the next batch.
+
+**delivery-24** An `ack` naming a batch that was already acknowledged succeeds and changes nothing more. An `ack` naming any other token is refused with `validation` and changes nothing. Two concurrent receives on one session are serialized: both see the same pending batch, and one ack advances it once.
+
+**delivery-25** `receive` leaves out messages whose sender is the receiving session, unless `include_own` is true. Messages from other sessions of the same identity are delivered.
+
+**delivery-26** `receive` takes an optional channel filter (a list of channels): only those channels are delivered in this batch; the other cursors do not move. Naming a channel needs only the scope gate (access-15).
+
+**delivery-27** When retention or deletion removed messages between a cursor and the next delivered message on a channel, the batch reports a gap: the channel and the seq range the session will never see. Tag-feed deliveries report no gaps.
+
+**delivery-28** A message the session may no longer `read` at hand-out time is skipped silently and its cursor passes it.
+
+## Peek and watch
+
+**delivery-30** `peek` returns, per channel and for the tag feed, how many messages are waiting above the session's cursors, without handing out a batch or moving a cursor. Messages of the pending batch are not counted.
+
+**delivery-31** `watch` is a long poll on one session: it returns as soon as a message the session would be delivered (delivery-22, delivery-25, delivery-26) is committed above `after` (a seq), or when `timeout` passes (at most `watch_max`, default 50 seconds). It answers a wake (the highest seq, a count and the channels), a timeout (no content), or `replaced`.
+
+**delivery-32** A session has at most one armed watch. A new watch on the session ends the earlier one with `replaced`, on every replica; a replaced watcher must not retry.
+
+**delivery-33** The pending batch never wakes a watch. Wakes that arrive within 2 seconds of each other are merged into one answer.
+
+**delivery-34** `watch` takes the same channel filter as `receive` (delivery-26). A client that parks a session (agentbus's park) watches only the session's inbox.
+
+**delivery-35** A message committed on any replica wakes a matching watch on any replica within 2 seconds. Correctness never depends on the wake: `receive` and `peek` read committed state.
+
+**delivery-36** An armed watch counts as session activity (delivery-03) for as long as it is armed.
+
+## Decisions
+
+### Own messages are the session's, not the identity's
+- Sources: archive Decision 45 (`include_own` defaults to false, own meaning the identity); agentbus (own meaning the registered name, one per subagent); identity-03 (subagents are sessions of one identity).
+- Options: own = same identity; own = same session.
+- Choice: same session, delivery-25.
+- Reason: with subagents as sessions of one identity, excluding by identity would hide a parent's and its subagents' messages from each other.
+- Call: proposal
+
+### No client-offered cursors
+- Sources: archive Decisions 17 and 44 (a client may offer a cursor; the server checks and falls back), `session open -cursor CH=SEQ`.
+- Options: keep; drop.
+- Choice: dropped; resume tokens (delivery-04) and acked marks (delivery-21) cover the use.
+- Reason: one way to restore delivery state, with nothing to validate from the client.
+- Call: proposal
+
+### Resume rotates the token
+- Sources: archive Decision 40 and 79 (the resume token restores cursors, display name and pending batch, valid while the row is retained).
+- Choice: kept, plus rotation on each resume, delivery-04.
+- Reason: a copied token works at most until the session's own next resume.
+- Call: proposal
+
+### Park as a watch filter
+- Sources: agentbus ADR 0025 decision 3 (a parked session wakes only for direct messages); archive (park is client state; no message wakes a parked session, since there were no inboxes).
+- Choice: the server has no park state; the client watches the inbox only (delivery-34), using the channel filter both `receive` and `watch` take.
+- Reason: with inboxes back (channel-05), agentbus's behavior returns with no new server state.
+- Call: proposal
+
+### Unsubscribe clears cursors; a lost read keeps the subscription
+- Sources: archive issue #68 (unsubscribe deletes the identity's session cursors); archive behavior on revoked rows (unsubscribe still allowed, access-15).
+- Choice: delivery-13 and delivery-15.
+- Reason: a resubscribe from oldest really starts from oldest; a temporary revocation does not silently drop a standing subscription.
+- Call: proposal
+
+### Tag subscriptions: chat only, bounded
+- Sources: agentbus ADR 0009 decisions 3 to 7 and ADR 0031 (sets AND, any set matches, chat channels only, deduplicated against channel subscriptions, matches after creation); archive limit of 10 tags per set.
+- Choice: kept, delivery-16 to delivery-19, with prefix patterns (archive `tagPrefixRe`) and a limit of 32 sets per identity.
+- Reason: the limit bounds the per-message matching work.
+- Call: proposal (the limit); carried over (the rest)
+
+### Sleep and wake grace stay client-side
+- Sources: agentbus ADRs 0022 and 0023 (sessions survive laptop sleep; a grace window after a wake).
+- Choice: no server rule. A laptop that sleeps lets its sessions lapse (delivery-03) and resumes them with their tokens (delivery-04) within `session_retention`.
+- Reason: the server's clock does not sleep; resumption covers what agentbus's local rows needed.
+- Call: proposal
+
+### Wake latency across replicas
+- Sources: archive Decision 10 (a doorbell), `pgnotify` (Postgres `LISTEN/NOTIFY`); Oracle has no equivalent.
+- Choice: a 2-second bound, delivery-35; the mechanism per engine is the builder's.
+- Reason: a testable promise that both engines can keep (notification on Postgres, polling or another mechanism on Oracle).
+- Call: proposal
+
+### Server-initiated MCP notifications (#13)
+- Choice: out of the server contract; the MCP repository builds on `watch` (`sources.md`).
+- Call: proposal
