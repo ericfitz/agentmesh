@@ -49,13 +49,13 @@ A principal that authenticates: an agent or a human.
 
 ### Agent credential
 
-A secret or public key an agent proves possession of to obtain a server token. Defined in `identity.md`.
+A secret or public key set an agent proves possession of to obtain a server token. Defined in `identity.md`.
 
 | Field | Type | Bound | Absent? | Meaning |
 |---|---|---|---|---|
 | `id` | id | 64-bit | never | n/a |
 | `identity` | id of an identity | n/a | never | An agent |
-| `kind` | enum | `secret`, `key` | never | Defined in `identity.md` |
+| `kind` | enum | `client_secret_basic`, `private_key_jwt` | never | Defined in `identity.md` (identity-20) |
 | `created_at` | time | n/a | never | n/a |
 | `revoked_at` | time | n/a | absent while valid | n/a |
 
