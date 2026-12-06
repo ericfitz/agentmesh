@@ -108,7 +108,7 @@ A named, ordered stream of messages of one kind.
 |---|---|---|---|---|
 | `id` | id | 64-bit | never | Immutable channel id |
 | `name` | channel name | glossary-04 | never | Unique among live channels; may change (rename) |
-| `kind` | enum | `chat`, `tasks`, `memory` (final list in `channels-messages.md`) | never | Fixed at creation |
+| `kind` | enum | `chat`, `tasks`, `memory`, `inbox` (channel-01) | never | Fixed at creation |
 | `scope` | id of a scope | n/a | absent when unscoped | n/a |
 | `creator` | id of an identity | n/a | never | Recorded, confers nothing (`access.md`) |
 | `created_at` | time | n/a | never | n/a |
@@ -176,10 +176,12 @@ An entry in a channel. Every write to a channel, including a task or memory revi
 | `session` | session id | 1024 bytes | absent when sent outside a session | n/a |
 | `display_name` | line | 200 bytes | absent when sent outside a session | The sending session's display name at send time |
 | `created_at` | time | n/a | never | n/a |
-| `type` | name | glossary-03 | absent for a plain message | Message types in `channels-messages.md` |
+| `type` | enum | `chat`, `task`, `memory`, `acl_change`, `notice` | never | message-10 |
 | `subject` | line | 200 bytes | absent when none | n/a |
 | `content` | text | 64 KiB | never | n/a |
 | `reply_to` | seq | 64-bit | absent when not a reply | n/a |
+| `thread_root` | seq | 64-bit | never | message-31 |
+| `redacted` | boolean | n/a | never | message-34 |
 | `tags` | set of tag | 0 to 10 | absent when none | n/a |
 | `metadata` | map of line to line | 32 keys; key 64 characters; value 1024 characters | absent when none | n/a |
 | `origin` | object | `channels-messages.md` | absent for a message sent through the API directly | External origin, for bridges |
