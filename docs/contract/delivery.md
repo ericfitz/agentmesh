@@ -18,6 +18,8 @@ cursors, receive, acknowledgement, peek and watch. Message order is
 
 **delivery-06** Every delivery operation names its session; a session of another identity is `not_found` (access-40).
 
+**delivery-07** A delivery operation other than `open_session` that names a lapsed session of the caller is refused with `session_lapsed`; the client resumes it with its resume token (delivery-04). One that names a gone session is refused with `not_found`.
+
 ## Subscriptions
 
 **delivery-10** Subscriptions belong to the identity, not the session: every session of the identity is delivered the identity's subscribed channels.
