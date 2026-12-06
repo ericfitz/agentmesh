@@ -199,9 +199,26 @@ The names of the MCP, TUI and bridge repositories are left to the builder.
   identity provider.
 - Transport security is ordinary TLS with ordinary PKI. No CA or signing
   code in any repository.
-- Proposal: the first administrator and enrollment tokens are created by
-  a host command of the server binary (`admin ...`, run in the
-  container), as today.
+- **Bootstrap (Eric, 2026-12-05):** two ways to do what `admin ...`
+  does, sharing one code path:
+  - a host command of the server binary (`admin ...`, run in the
+    container) for a machine with a shell;
+  - a declarative bootstrap file the server reads at start, for a
+    deployment with no interactive shell, such as a Kubernetes pod fed a
+    ConfigMap or Secret. It declares what `admin ...` would create:
+    administrators, humans, identities, enrollment tokens, scopes, and
+    so on.
+- Proposals for the bootstrap file:
+  - It is applied at every start, and applying it is idempotent: each
+    entry is created if absent and never overwritten or deleted, so a
+    restart, a second replica or a re-run changes nothing.
+  - It runs under a database lock in one transaction, so overlapping
+    replicas apply it once and a failed apply leaves nothing half done.
+  - Secret values (enrollment tokens, agent secrets) are given as paths
+    to files (for example a mounted Kubernetes Secret), never inline.
+  - An entry the server does not recognize, or one that conflicts with
+    existing state (an identity that exists with another kind, say),
+    fails the start with a message naming the entry.
 
 ### Store layer (Eric chose the approach; supersedes ADR 0030 Decisions 4 and 5)
 
