@@ -13,7 +13,7 @@ each engine computes it (Postgres `tsvector` and pgvector, Oracle Text and
 
 ## The operation
 
-**search-10** `search` takes: `query` (a line, at most 1024 characters), `mode` (`text`, `semantic` or `hybrid`; default `text`), and filters: `kinds` (any of `chat`, `memory`, `task`), `channels` (a list), `tags` (patterns, all of which must match), `sender`, `since` and `until` (times), `include_comments` and `include_deferred` (tasks; default false, task-42 and task-52), and a page size (1 to 50, default 20) with an opaque cursor.
+**search-10** `search` takes: `query` (a line, at most 1024 characters), `mode` (`text`, `semantic` or `hybrid`; default `text`), and filters: `kinds` (any of `chat`, `memory`, `task`), `channels` (a list), `tags` (patterns, all of which must match), `sender`, `since` and `until` (times), `include_comments` and `include_deferred` (tasks; default false, task-42 and task-52), `order` (search-17), and a page size (1 to 50, default 20) with an opaque cursor.
 
 **search-11** A search needs a non-empty `query` or at least one tag. A search with tags and no query returns matches newest first, whatever the mode. A search with neither is refused with `validation`. An unknown kind or mode is refused with `validation` naming it.
 
@@ -24,6 +24,16 @@ each engine computes it (Postgres `tsvector` and pgvector, Oracle Text and
 **search-14** Text queries: the words of `query` must all appear (stemmed by the engine's language rules for English); a phrase in double quotes must appear as a phrase; a word ending in `*` matches as a prefix (at least 3 characters before the `*`). No other operator exists; other punctuation is treated as a word separator.
 
 **search-15** `semantic` mode ranks items by the similarity of their embedding to the query's embedding. `hybrid` combines the `text` and `semantic` rankings by reciprocal rank fusion (k = 60). Within each mode, flagged memories come after unflagged ones before the page is cut (memory-33).
+
+**search-16** Text matching ignores case: words, phrases and prefixes match regardless of upper or lower case (Unicode case folding), on both engines. Accents and other diacritics are significant (`resume` does not match `résumé`). Tag patterns, channel names and sender names are lowercase by definition (glossary "Tag", glossary-03), and a filter given in uppercase is lowercased before matching. Semantic mode sends the query to the provider as written.
+
+**search-17** Results come in one total order, chosen by `order`:
+- `relevance` (the default when there is a query): by `score`, highest first;
+- `newest` (the default, and the only order, when there is no query): by time, newest first.
+
+Within either, flagged memories come after unflagged ones (search-15), and ties are broken by time, newest first, then by `seq`, highest first, so no two hits are ever tied. `order` without a query other than `newest` is refused with `validation`.
+
+**search-18** A cursor continues the order of the page that returned it: a later page never repeats a hit and never returns one that ranks above the previous page's last hit. Items written or changed after the first page may or may not appear on later pages; items deleted or made unreadable since never do (search-20).
 
 ## What search may never reveal
 
@@ -82,4 +92,15 @@ each engine computes it (Postgres `tsvector` and pgvector, Oracle Text and
 ### Deleted items stay out of results
 - Sources: Review Focus 5; agentbus embeddings cascade with their message.
 - Choice: search-21 and search-36.
+- Call: proposal
+
+### Case and diacritics
+- Sources: Eric (2026-12-06) asked how case is handled; Postgres `english` text search and Oracle Text both fold case by default and both keep diacritics unless configured otherwise.
+- Choice: search-16: case-insensitive, diacritic-sensitive, identically on both engines.
+- Call: proposal
+
+### Result ordering and stable pages
+- Sources: Eric (2026-12-06) asked about result ordering; agentbus ADR 0031 (tags-only search newest first).
+- Choice: search-17 and search-18: relevance by default with a query, `newest` on request or with tags only, a total order through time and `seq` tie-breaks, and cursors that never repeat or go backward.
+- Reason: agents page through results; a tie without a tie-break can repeat or skip hits between pages, and "the newest messages about X" is a common agent question.
 - Call: proposal
