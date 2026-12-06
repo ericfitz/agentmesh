@@ -64,6 +64,18 @@ agent status board, health, the write-inspection webhook, and metrics.
 
 **metrics-04** Traces are exported through OpenTelemetry when an exporter is configured, and off otherwise. Spans carry the same labels as metrics-03 and never content.
 
+## Logs
+
+**log-01** The server writes its log to standard output, one JSON object per line. There is no logs endpoint; collecting and shipping the log is the platform's job.
+
+**log-02** Every line has `time`, `level` (`debug`, `info`, `warn` or `error`), `msg` and, when a request caused it, `request_id`; where they apply it also has `operation`, `identity` (the identity's name, never an email), `session`, `channel` and the error `code`. `log_level` sets the lowest level written (default `info`).
+
+**log-03** No log line contains message, memory or task content, metadata or context values, tokens, secrets, key material, connection strings or emails.
+
+**log-04** When an OpenTelemetry exporter is configured, log records are also exported through it, carrying the trace and span ids of the request that caused them (metrics-04). Off otherwise.
+
+**log-05** Administrative actions are logged at `info` with `audit: true`: the operation, the acting identity, the target, the outcome, and the bootstrap file's label when the bootstrap file caused it. Administrative actions are identity and credential changes, list changes (`users`, `admins`), scope changes, channel retention overrides, enrollment tokens issued, and each bootstrap apply. There is no durable audit store in the server; ACL changes are also kept as `acl_change` messages (access-12).
+
 ## Decisions
 
 ### Agent statuses from the archive and agentbus
@@ -98,3 +110,10 @@ agent status board, health, the write-inspection webhook, and metrics.
 - Choice: metrics-05 and metrics-06: tokens from the configured OIDC providers, checked against a `metrics_readers` list of (issuer, subject) pairs; no new identity kind.
 - Reason: scrapers authenticate where the organization already manages workload identities, and Prometheus supports the client_credentials grant natively.
 - Call: Eric (security), 2026-12-06; supersedes archive ADR 0024 decision 2. Proposal: `metrics_audience`, an empty list refusing everything, 401 with no detail.
+
+### Logs to standard output, audit as log lines
+- Sources: Eric (2026-12-06) asked whether logs need an endpoint like metrics; archive ADR 0023 (OpenTelemetry in the server, off by default).
+- Options for audit: log lines marked `audit`; a durable audit table with an administrator read operation.
+- Choice: log-01 to log-05: JSON lines to standard output, optional OTLP export, audit as marked log lines.
+- Reason: logs are collected by the platform, not scraped; one mechanism, and retention for audit comes from the operator's log pipeline.
+- Call: Eric, 2026-12-06 (approved as proposed)

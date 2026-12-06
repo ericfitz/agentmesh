@@ -54,7 +54,7 @@ on its own before the area goes to review.
 | `tasks.md` | `task` | Task documents, states, claims, reclaim, references |
 | `memories.md` | `memory` | Memory documents, revisions, expiry and hygiene |
 | `search.md` | `search` | Full-text and semantic search, derived data, embeddings |
-| `operations.md` | `status`, `health`, `inspect`, `metrics` | Agent statuses, health, write inspection, metrics |
+| `operations.md` | `status`, `health`, `inspect`, `metrics`, `log` | Agent statuses, health, write inspection, metrics, logs |
 | `api-conventions.md` | `api` | Errors, bounds, rate limits, pagination, idempotency, request IDs, versioning |
 
 `sources.md` lists the material each area was mined from. Sources are read
