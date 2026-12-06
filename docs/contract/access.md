@@ -1,0 +1,148 @@
+# Access
+
+Who may do what to which object. One decision procedure (access-01) and
+one table (the access table) decide every operation of the contract;
+nothing else in the server decides access.
+
+## Principals and groups
+
+**access-01** Every access decision runs these steps in order, and the first that denies decides:
+1. **Authentication.** A request without a valid server token is refused with `unauthenticated`, except the open operations of the access table.
+2. **Scope gate.** A scoped agent and an object outside its scope: refused with `not_found`, worded as if the object did not exist.
+3. **Visibility.** An object the caller may not see (access-13 for channels, access-30 for identities, the session rule access-40): refused with `not_found`, worded as if the object did not exist.
+4. **Permission.** A visible object and a missing permission or role: refused with `forbidden`, naming what is missing.
+
+**access-02** The groups an ACL entry may name are `everyone` (every identity), `admins` (every identity whose administrator flag is set) and `humans` (every identity of kind `human`). Membership is evaluated at the moment of each decision, never stored. The group names are reserved and can never be identity names.
+
+**access-03** An identity's channel permissions are the union of the permissions of every ACL entry that applies to it: entries naming it, `everyone`, `admins` when it is an administrator, and `humans` when it is a human.
+
+**access-04** Administrators and humans are never scoped. Making a scoped identity an administrator is refused with `validation`; creating a human with a scope is refused with `validation`.
+
+## Channels
+
+**access-10** A channel's permissions are `read` (history, receive, search, subscribe), `write` (send, and every task and memory write on the channel) and `admin` (change the ACL, rename, delete). Each is independent: `admin` does not imply `read` or `write`.
+
+**access-11** A server administrator holds `admin` on every channel implicitly, and nothing else: an administrator who needs to read or write a channel grants itself the permission through the ACL like anyone else.
+
+**access-12** Every ACL change is appended to the channel as a message of type `acl_change` naming the principal who made it and the entries before and after, so a self-grant by an administrator is visible to the channel's readers.
+
+**access-13** A caller may *see* a channel (its name, kind and existence) when it is an administrator, or when at least one ACL entry on the channel applies to it (access-03). A channel the caller may not see answers every operation with `not_found`.
+
+**access-14** A visible channel and a missing permission is `forbidden`, naming the missing permission.
+
+**access-15** `unsubscribe`, and naming a channel in a `receive` filter, need only the scope gate: an identity whose entries were revoked can still unsubscribe.
+
+**access-16** Channel creation is allowed to every identity when the server setting `channel_creation` is `open` (the default), and only to administrators when it is `admins`.
+
+**access-17** A channel created without an ACL gets the default ACL: `everyone` with `read` and `write`, the creator with `read`, `write` and `admin`, and `admins` with `admin`. A channel created with an ACL gets exactly that ACL; a creator who leaves itself out holds nothing on it.
+
+**access-18** The creator is recorded and confers nothing beyond its ACL entries.
+
+**access-19** *Protected entries.* An agent that is not an administrator, changing an ACL, may not remove any permission from an entry naming a human, an administrator, `admins`, `humans` or `everyone`; such a change is refused with `forbidden` and nothing changes. Deleting the channel is not covered.
+
+**access-20** An ACL entry may name any identity the caller may see (access-30) or a group. Naming an identity the caller may not see is refused with `not_found`. An entry naming a scoped agent on a channel outside that agent's scope is accepted and has no effect (the scope gate runs first).
+
+## Scopes
+
+**access-30** A caller may see an identity when the caller is unscoped, or the identity is a human, an administrator, or in the caller's scope. A scoped agent listing identities sees exactly those.
+
+**access-31** A scope owns the channel names whose first component is the scope's name: a channel of scope `pai` is named `pai/<rest>`, and no channel outside scope `pai` may have a name whose first component is `pai`. Creating or renaming against this rule is refused with `validation`.
+
+**access-32** A channel created by a scoped agent takes the agent's scope. An unscoped creator may create a channel in a scope by naming it under that scope (access-31); the channel then takes that scope.
+
+**access-33** Only administrators create scopes, mark them done and retire them. Creating a scope whose name is the first component of an existing channel outside that scope is refused with `conflict`.
+
+**access-34** A scope is `open`, then `done` (no new identities or channels may be created in it; everything else works), then `retired`. Retiring a scope retires its agent identities (identity-51) and deletes its channels. A retired scope's name is never reused.
+
+**access-35** The `general` channel, and every channel not named under a scope, is outside every scope.
+
+## Sessions and identities
+
+**access-40** A session is visible only to its own identity; another identity naming it is refused with `not_found`.
+
+**access-41** An agent sets only its own status (`operations.md`); a human never sets a status. A violation is `forbidden`.
+
+**access-42** Administrative operations (the access table's `administrator` rows) are allowed only to administrators; anyone else is refused with `forbidden`.
+
+## Relaying for humans
+
+**access-50** (Decided with Eric; see Decisions "Relayed human messages".)
+
+## The access table
+
+Each row is an operation, the object it acts on, what it requires after the scope gate and visibility steps, and its denial. Later areas add their operations; the consistency pass (Task 11) checks every operation has a row.
+
+| Operation | Area | Object | Requires | Denial |
+|---|---|---|---|---|
+| server metadata (RFC 8414) | identity | server | open | none |
+| `register` | identity | server | open, by registration mode (identity-11) | `forbidden` |
+| token endpoint | identity | server | open; the grant's own authentication | OAuth errors |
+| token revocation | identity | server token | the token's holder (client authentication) | OAuth errors |
+| client update (RFC 7592) | identity | agent | the registration access token | `unauthenticated` |
+| `whoami` | identity | self | authenticated | `unauthenticated` |
+| `list_identities` | identity | identities | authenticated; filtered by access-30 | none (filter) |
+| `create_identity` | identity | server | administrator | `forbidden` |
+| `retire_identity` | identity | identity | administrator | `forbidden` |
+| `reset_credential` | identity | identity | administrator | `forbidden` |
+| enrollment tokens create, list, revoke | identity | server | administrator | `forbidden` |
+| `users` and `admins` add, remove, list | identity | server | administrator | `forbidden` |
+| create channel | channel | server | access-16 | `forbidden` |
+| list channels | channel | channels | authenticated; filtered by access-13 | none (filter) |
+| get channel | channel | channel | see (access-13) | `not_found` |
+| change ACL | channel | channel | `admin`; access-19 | `forbidden` |
+| rename channel | channel | channel | `admin`; access-31 for the new name | `forbidden`, `validation` |
+| delete channel | channel | channel | `admin` | `forbidden` |
+| subscribe | delivery | channel | `read` | `forbidden` |
+| unsubscribe | delivery | channel | scope gate only (access-15) | none |
+| send | message | channel | `write` | `forbidden` |
+| history | message | channel | `read` | `forbidden` |
+| receive | delivery | session | own session (access-40); delivers only channels it may `read` | `not_found` |
+| search | search | channels | authenticated; hits filtered by `read` | none (filter) |
+| scope create, done, retire, list | access | server | administrator | `forbidden` |
+| set status | status | self | an agent (access-41) | `forbidden` |
+
+## Decisions
+
+### Hidden channels answer not_found
+- Sources: archive `decide.go`: `Read`, `Write` and `Admin` answer `forbidden` whatever the `List` rule says, so an unscoped caller with no entry learns that a channel exists; ADR 0011 decision 6 hides only out-of-scope objects.
+- Options: keep `forbidden`; `not_found` for every channel the caller may not see.
+- Choice: `not_found`, access-01 step 3 and access-13.
+- Reason: the same rule hides existence from scoped and unscoped callers alike, and agrees with the `List` rule Eric chose on 2026-10-26.
+- Call: proposal
+
+### Administrators hold admin implicitly, and ACL changes are recorded
+- Sources: ADR 0011 decision 14 and decision 20 (f) (Eric: the implicit right is the channel-admin set; no implicit `read` or `write`).
+- Choice: kept (access-11); added access-12, an `acl_change` message on every ACL change.
+- Reason: an administrator can always grant itself access; recording each change makes that visible instead of silent, at the cost of one message per change.
+- Call: Eric (access-11, 2026-10-25); proposal (access-12)
+
+### Scope names use the first name component
+- Sources: ADR 0011 decision 19 (Eric: scoped channels are named `<scope>-<rest>`, with prefix-overlap rules between scopes).
+- Options: keep `<scope>-`; use the first `/` component (glossary-04 allows up to four).
+- Choice: the first component, access-31 and access-33.
+- Reason: component boundaries make the overlap rules unnecessary (`job` and `job-2` can never collide), and the rule is one comparison.
+- Call: proposal (changes the form of an Eric decision, not its intent)
+
+### No human-only post action
+- Sources: archive `decide.go` `Post` (a human with `write`, used for signed human messages and the bridge's allowed humans).
+- Choice: dropped; sending needs `write` for everyone.
+- Reason: signing is gone; the bridge decides its own allowed humans as a client (`channels-messages.md`).
+- Call: proposal
+
+### Bridged-channel ACL limits move to the bridge
+- Sources: ADR 0009 decision 12 and the decision of 2026-10-27 (no `everyone` or `humans` entry on a bridged channel; only administrators change its ACL).
+- Choice: not a server rule. The bridge, a separate client holding `admin` on the channels it bridges, refuses to bridge a channel whose ACL has a group entry and stops relaying when one appears.
+- Reason: the server has no Slack concept (design); the protection stays where the risk is.
+- Call: proposal
+
+### Registration mode `closed`
+- Sources: ADR 0009 decision 21 (Eric, 2026-10-23: `closed` removed; modes are `open` and `enrollment`); `identity.md` identity-10 and identity-11 (approved 2026-12-05) list `closed`.
+- Options: keep `closed`; remove it as decided in October.
+- Choice: open for Eric; the draft keeps identity-10 as approved until he rules.
+- Call: Eric
+
+### Relayed human messages
+- Sources: ADR 0009 decision 4 (a Slack human's message reaches the bus as that human, marked human); the design moved the bridge out of the server.
+- Options: (1) a relay grant: an identity holding `relay` on a channel may send a message whose sender is a human who holds `write` there, stored with that human as sender, `sender_kind` `human`, and `origin` naming the relaying identity and the external system; (2) the relay sends as itself (`sender_kind` `agent`) and names the human only in `origin`, so agents never treat a relayed message as human steering; (3) no relaying of human identity at all.
+- Choice: pending, access-50.
+- Call: Eric (security)
