@@ -219,7 +219,7 @@ Data the server computes from messages and can always rebuild: the full-text ind
 - Options: (1) agentbus's line rule for names, case-sensitive Unicode; (2) the line rule plus Unicode normalization and case folding for uniqueness; (3) lowercase ASCII `[a-z0-9._-]`, 1 to 64 bytes.
 - Choice: (3), rules glossary-03 and glossary-04. Display text that wants Unicode goes in lines (display names, subjects, status text) under glossary-02.
 - Reason: a name decides who a message is from and which channel it reaches, and it becomes a database identifier, a file name and a URL segment. Lowercase ASCII removes look-alike impersonation (Cyrillic `а` for `a`, case variants), needs no normalization rule, and fits Oracle and Postgres identifier rules unchanged.
-- Call: Eric (security)
+- Call: Eric (security), 2026-12-05: chose (3).
 
 ### Lines: adopt agentbus's character rule
 - Sources: agentbus ADR 0027; archive `NameRule` covers only `unicode.IsControl`.
