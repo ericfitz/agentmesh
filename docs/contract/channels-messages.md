@@ -26,7 +26,7 @@ sessions is in `delivery.md`; tasks and memories in their own files.
 
 **channel-12** `delete_channel` deletes the channel, its messages, subscriptions, cursors and ACL, and its derived data, in one transaction. Its id is never reused; its name may be taken again by a new channel.
 
-**channel-13** A channel's messages of type `chat` are kept for `chat_retention_days` (default 30) after they were sent, then deleted by maintenance; task and memory revisions follow their areas' rules. No other automatic deletion of channels or messages exists, except scope retirement (access-34) and identity-tied inboxes (channel-05).
+**channel-13** A channel's messages of type `chat` are kept for `chat_retention_days` (default 30) after they were sent, then deleted by maintenance; task and memory revisions follow their areas' rules. Other automatic deletion: scope retirement (access-34), identity-tied inboxes (channel-05), and the empty-channel rule, which is open (README "Open items").
 
 **channel-14** A message removed by retention or deletion is gone from every API, including derived data (`search.md`); a reader that skips it is told through the gap report of `delivery.md`.
 
@@ -131,12 +131,12 @@ sessions is in `delivery.md`; tasks and memories in their own files.
 - Reason: the server knows external systems only as `origin`; anything Slack-specific stays in the bridge (design).
 - Call: proposal
 
-### The empty-channel rule is not carried over
+### The empty-channel rule (open)
 - Sources: ADR 0008 decision 8 and ADR 0009 decision 20 (empty channels reaped unless a subscriber with a live or resumable session holds them).
 - Options: keep reaping; no automatic channel deletion.
-- Choice: none, channel-13; task-list expiry is decided in `tasks.md`.
-- Reason: the rule needed a special case for the bridge and surprised users whose channel vanished; chat retention by age bounds storage.
-- Call: proposal
+- Proposal (not ratified): no automatic channel deletion; the rule needed a special case for the bridge and surprised users whose channel vanished.
+- Choice: open. Eric (2026-12-05) did not ratify the proposal and will decide later; see README "Open items".
+- Call: Eric (pending)
 
 ### Retention by age only
 - Sources: archive `message_retention` by age plus the Postgres budget eviction backstop (Eric, 2026-10-27, ADR 0004 addendum).

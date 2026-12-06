@@ -59,3 +59,9 @@ on its own before the area goes to review.
 
 `sources.md` lists the material each area was mined from. Sources are read
 for ideas only.
+
+## Open items
+
+Decisions Eric has deferred. The consistency pass (Task 11 of the phase 1 plan) checks each is decided or explicitly carried into the server phase.
+
+- Empty-channel rule: whether, and when, a channel with no messages or no active subscribers is deleted automatically (`channels-messages.md`, channel-13).
