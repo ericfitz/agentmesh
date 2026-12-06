@@ -8,9 +8,8 @@ info:
     cites the access rule and behavior rules it implements by identifier. The metrics listener is outside this document
     (metrics-01).
   contact:
-    name: Trojan Unicorn Ventures LLC
-    url: https://www.trojanunicorn.com
-    email: support@trojanunicorn.com
+    name: agentmesh
+    url: https://github.com/ericfitz/agentmesh/issues
   license:
     name: Apache-2.0
     identifier: Apache-2.0
