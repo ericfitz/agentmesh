@@ -7,3 +7,5 @@ rules:
   # Fields, shared responses and parameters that mean the same thing repeat the contract's wording on purpose;
   # rewording each use would let one rule's statement drift into several.
   description-duplication: off
+  # The contact is the public issue tracker (name and url); no email is published (Eric, 2026-12-06).
+  contact-properties: off
