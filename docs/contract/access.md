@@ -120,7 +120,7 @@ Each row is an operation, the object it acts on, what it requires after the scop
 | memory feedback | memory | memory channel | `read` on each memory's channel | `forbidden`, `not_found`, `validation` |
 | restore memory, clear memory flag | memory | memory channel | a human with `write` (memory-42) | `forbidden` |
 | set status | status | own identity | an agent, from its own session (access-41) | `forbidden` |
-| list statuses, status history | status | identities | authenticated; only identities the caller may see (access-30) | `not_found` |
+| status history | status | identities | authenticated; only identities the caller may see (access-30) | `not_found` |
 | health | health | server | none; detail by tier (health-02) | `unauthenticated` for an invalid token |
 | liveness (`/livez`) | health | server | none | none |
 | metrics (separate listener) | metrics | server | an OIDC token whose (issuer, subject) is in `metrics_readers` (metrics-05) | 401 |

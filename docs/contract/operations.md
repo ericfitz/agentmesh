@@ -13,7 +13,7 @@ agent status board, health, the write-inspection webhook, and metrics.
 
 **status-04** An identity with no live session (delivery-03) is reported as `offline`, with its last stored status kept beside it (`last_tag`, `last_text`) and `since` the time that status was set. Nothing is written when a session closes or lapses.
 
-**status-05** `list_statuses` returns the current status of every agent the caller may see (access-30), ordered by identity name (glossary-12), with `live` true or false; agents that never set a status appear with no status. `status_history` returns one agent's revisions, newest first.
+**status-05** An agent's current status is served on its `list_identities` entry (identity-53), as `status`, in the form status-04 gives (`offline` with `last_tag`, `last_text` and `since` when the agent has no live session); an agent that never set a status has no `status`. There is no separate status list. `status_history` returns one agent's revisions, newest first.
 
 **status-06** Each identity keeps its newest `status_history_count` revisions (1 to 1000, default 20), counting the current one; the oldest beyond that are deleted by the same write. Status revisions are deleted with their identity and never by time.
 
@@ -25,7 +25,7 @@ agent status board, health, the write-inspection webhook, and metrics.
 
 **health-02** `health` reports readiness. It answers 503 with a fixed `unavailable` problem ("store unreachable") when the database cannot be reached; the cause goes only to the server log. Otherwise it answers 200 with a document whose detail depends on the caller:
 - no credentials: `status` only (`ok` or `degraded`);
-- any identity: also the server version, `started_at`, the database engine and schema version, and the embedding state (search-33, search-34: configured or not, the last pass's outcome and time, pending and rejected counts);
+- any identity: also the build (`build`: the server version, the full git commit id, the commit time, the Go version, and whether the tree had uncommitted changes), `started_at`, the database engine and schema version, and the embedding state (search-33, search-34: configured or not, the last pass's outcome and time, pending and rejected counts);
 - an administrator: also this replica's maintenance state (last run, its outcome, whether it holds the maintenance lock), the inspection state (inspect-05) and every current warning (for example "no administrator exists", identity-66).
 
 **health-03** A request to `health` that presents an invalid or expired token is refused with `unauthenticated`, not answered at the no-credentials tier, so a client with a stale token sees the failure.
@@ -100,6 +100,18 @@ agent status board, health, the write-inspection webhook, and metrics.
 - Options: liveness on discover (archive) or a dedicated `/livez`.
 - Choice: health-01 to health-04; liveness is a dedicated `/livez` that touches nothing, since this contract has no discover operation.
 - Call: Eric (carried over); proposal (`/livez`, the `degraded` conditions)
+
+### Build information in health
+- Sources: Eric (2026-12-06): health must name the exact build (for example the commit id); a version alone is not enough.
+- Choice: health-02's identity tier carries `build` (version, commit id, commit time, Go version, modified flag); the no-credentials tier does not, so an anonymous caller cannot fingerprint the build; api-71 drops the server version for the same reason.
+- Call: Eric, 2026-12-06 (build information); proposal (identity tier only, the members, dropping the version from `info`)
+
+### Status served on identities
+- Sources: Eric (2026-12-06) asked why statuses had their own list beside `list_identities`; with a `kind` filter the two lists nearly duplicated each other.
+- Options: fold the current status into identity entries; keep a separate status list; both.
+- Choice: status-05: the current status is a member of each agent's `list_identities` entry; `list_statuses` is removed; `set_status` and `status_history` stay.
+- Reason: one call for a who's-here view; one list instead of two.
+- Call: Eric, 2026-12-06
 
 ### Write inspection
 - Sources: archive ADR 0013 (Eric, 2026-10-27: allow and refuse only; webhook only; fail closed by default; 422 refusal and 503 failure; the request contents without ACLs; content writes only; no exemptions; warn log lines, never the payload; a digest check between inspection and write).

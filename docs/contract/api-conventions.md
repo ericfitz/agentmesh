@@ -82,7 +82,7 @@ The OAuth endpoints answer their RFCs' error bodies (`invalid_client`, `invalid_
 
 **api-70** The API's major version is in the path (`/v1/`). Within a version, changes only add: new operations, new optional request members, new response members, new enum values in responses. Clients ignore response members and enum values they do not know. A change that removes or changes the meaning of anything is a new major version.
 
-**api-71** `GET /v1/info` (no authentication) returns the server version, the API version, and the enabled features that change what a client may call: `inboxes` (channel-06), `semantic_search` (search-30), `registration` mode (identity-10), and the human sign-in providers' issuers (identity-30).
+**api-71** `GET /v1/info` (no authentication) returns the API version and the enabled features that change what a client may call: `inboxes` (channel-06), `semantic_search` (search-30), `registration` mode (identity-10), and the human sign-in providers' issuers (identity-30).
 
 ## Decisions
 
@@ -121,5 +121,5 @@ The OAuth endpoints answer their RFCs' error bodies (`invalid_client`, `invalid_
 
 ### A discovery document
 - Sources: archive ADR 0001 decision 10 (`/v1/discover` with versions and capabilities).
-- Choice: api-71, renamed `info`, listing only features that change what a client may call.
+- Choice: api-71, renamed `info`, listing only features that change what a client may call; no server version, which needs a token (health-02).
 - Call: proposal

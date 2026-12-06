@@ -90,7 +90,7 @@ agent credential, enrollment token, server token) are defined in
 
 **identity-52** `reset_credential` (administrator), for an agent: revokes every credential, registration access token and server token of the agent and returns a new single-use enrollment token bound to the agent's name, valid for 24 hours; registering with it (identity-11) replaces the agent's credential instead of creating an identity, and identity-12 does not apply to it. For a human: clears the recorded provider subject and revokes the human's server tokens.
 
-**identity-53** `list_identities` returns live identities with id, name, kind, admin flag, scope and whether the identity has an open session, ordered by name (glossary-12); retired identities are included only when asked. The `server` identity is never listed.
+**identity-53** `list_identities` returns live identities with id, name, kind, admin flag, scope and `live` (whether the identity has a live session, delivery-03), ordered by name (glossary-12); each agent also carries its current status (status-05). It filters by `kind` (`agent` or `human`); retired identities are included only when asked. The `server` identity is never listed.
 
 **identity-54** Enrollment tokens are created, listed and revoked by administrators. Creating one takes `uses` (1 to 1000), `expires_at`, and optionally a `label`, an `identity_name` and a `scope`. Revoking sets `revoked_at` and is final; revoking a revoked token succeeds and changes nothing. Listing, ordered by id, never returns a token's secret.
 
@@ -242,3 +242,8 @@ An `{identity}` reference in the file names the identity by name; it resolves to
 - Choice: `open` and `enrollment` only, identity-10 and identity-11.
 - Reason: `enrollment` with no tokens issued behaves as `closed`, with one fewer mode.
 - Call: Eric, 2026-12-05 (reaffirming 2026-10-23)
+
+### Identity list: a kind filter and `live`
+- Sources: Eric (2026-12-06): filter the identity list to agents only; status-05 now serves the current status on this list.
+- Choice: identity-53 filters by `kind`; the open-session flag becomes `live` (delivery-03), the same word the status rules use; agents carry their current status.
+- Call: Eric, 2026-12-06 (the filter, the status); proposal (`kind` rather than a boolean, `live`)

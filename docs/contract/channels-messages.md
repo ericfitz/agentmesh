@@ -32,7 +32,7 @@ sessions is in `delivery.md`; tasks and memories in their own files.
 
 **channel-17** Maintenance deletes a channel of kind `chat` or `tasks` (as `delete_channel` does, channel-12, with everything in it) when both hold: no message has been written on it by a request (server-written revisions such as reclaims and deferral expiries do not count) for its channel idle period (channel-16); and no identity subscribed to it has a live or resumable session (delivery-03). `general`, inboxes and memory channels are never deleted by this rule.
 
-**channel-18** `list_channels` returns the channels the caller may see (access-13), each with id, name, kind and scope, ordered by name (glossary-12); it filters by `kind` and by `scope`. `get_channel` returns one visible channel's id, name, kind, scope, creator, catch-up bound and retention overrides; any other channel answers `not_found`.
+**channel-18** `list_channels` returns the channels the caller may see (access-13), each with id, name, kind, scope and `subscribed` (whether the caller's identity is subscribed to it, delivery-10), ordered by name (glossary-12); it filters by `kind`, by `scope` and by `subscribed`. `get_channel` returns one visible channel's id, name, kind, scope, creator, catch-up bound and retention overrides; any other channel answers `not_found`.
 
 **channel-14** A message removed by retention or deletion is gone from every API, including derived data (`search.md`); a reader that skips it is told through the gap report of `delivery.md`.
 
@@ -188,3 +188,10 @@ sessions is in `delivery.md`; tasks and memories in their own files.
 - Choice: channel-16. Overrides are set by server administrators only.
 - Reason: retention decides storage, which is the operator's concern; a channel admin could otherwise keep a busy channel forever.
 - Call: Eric, 2026-12-06 (server-managed, server-wide plus per-channel); proposal (administrators only, the range)
+
+### Listing one's own subscriptions
+- Sources: Eric (2026-12-06) asked how an agent sees which channels it follows; only tag subscriptions could be listed.
+- Options: a `subscribed` flag and filter on `list_channels`; a separate subscription list.
+- Choice: channel-18: each entry carries `subscribed`, and `subscribed=true` lists only the caller's subscriptions.
+- Reason: no new operation; the channel list already carries everything else a client shows.
+- Call: proposal
