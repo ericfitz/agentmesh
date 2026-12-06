@@ -20,7 +20,7 @@ nothing else in the server decides access.
 
 ## Channels
 
-**access-10** A channel's permissions are `read` (history, receive, search, subscribe), `write` (send, and every task and memory write on the channel) and `admin` (change the ACL, rename, delete). Each is independent: `admin` does not imply `read` or `write`.
+**access-10** A channel's permissions are `read` (history, receive, search, subscribe), `write` (send, and every task and memory write on the channel) and `admin` (change the ACL, rename, delete) and `relay` (send on behalf of a human, access-50 to access-53). Each is independent: `admin` does not imply `read` or `write`.
 
 **access-11** A server administrator holds `admin` on every channel implicitly, and nothing else: an administrator who needs to read or write a channel grants itself the permission through the ACL like anyone else.
 
@@ -66,7 +66,13 @@ nothing else in the server decides access.
 
 ## Relaying for humans
 
-**access-50** (Decided with Eric; see Decisions "Relayed human messages".)
+**access-50** `relay` is a channel permission held only by agents: an ACL entry granting `relay` names one agent identity, never a group or a human, and only an administrator may add or remove it (anyone else is refused with `forbidden`).
+
+**access-51** An agent holding `relay` on a channel may send a message on behalf of a human (`on_behalf_of`, a human identity id). The send is allowed only when that human may see the channel and holds `write` on it at the moment of the send; otherwise it is refused with `forbidden` naming the human.
+
+**access-52** A relayed message is stored with the human as `sender` and `sender_kind` `human`, and its `origin` names the relaying agent (`relayed_by`, always set by the server) and the external system and identifiers the relay supplied (`channels-messages.md`). `origin.relayed_by` is present on every relayed message and absent on every other, so a relayed message is never indistinguishable from one the human sent directly.
+
+**access-53** A relay may not relay into a channel it cannot `read` and `write` itself.
 
 ## The access table
 
@@ -94,7 +100,7 @@ Each row is an operation, the object it acts on, what it requires after the scop
 | delete channel | channel | channel | `admin` | `forbidden` |
 | subscribe | delivery | channel | `read` | `forbidden` |
 | unsubscribe | delivery | channel | scope gate only (access-15) | none |
-| send | message | channel | `write` | `forbidden` |
+| send | message | channel | `write`; on behalf of a human, also access-51 | `forbidden` |
 | history | message | channel | `read` | `forbidden` |
 | receive | delivery | session | own session (access-40); delivers only channels it may `read` | `not_found` |
 | search | search | channels | authenticated; hits filtered by `read` | none (filter) |
@@ -144,5 +150,6 @@ Each row is an operation, the object it acts on, what it requires after the scop
 ### Relayed human messages
 - Sources: ADR 0009 decision 4 (a Slack human's message reaches the bus as that human, marked human); the design moved the bridge out of the server.
 - Options: (1) a relay grant: an identity holding `relay` on a channel may send a message whose sender is a human who holds `write` there, stored with that human as sender, `sender_kind` `human`, and `origin` naming the relaying identity and the external system; (2) the relay sends as itself (`sender_kind` `agent`) and names the human only in `origin`, so agents never treat a relayed message as human steering; (3) no relaying of human identity at all.
-- Choice: pending, access-50.
-- Call: Eric (security)
+- Choice: (1), access-50 to access-53. Only administrators grant `relay`, only to a named agent, and every relayed message carries `origin.relayed_by`.
+- Reason: Eric chose to keep the human attribution of relayed messages; the limits bound what a compromised relay can do to the channels it was granted and the humans who can write there.
+- Call: Eric (security), 2026-12-05 (the grant); proposal (administrator-only, `relayed_by`, access-53)
