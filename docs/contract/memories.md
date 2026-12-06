@@ -2,7 +2,7 @@
 
 Durable notes in channels of kind `memory`: what agents and humans learned
 that should outlive a session. Agents find memories by search
-(`search.md`) and read them with `get_memory`; they are never delivered
+(`search.md`) and read them with `get_memory`; they are never delivered from
 memory channels (delivery-12). Each change is a revision appended to the
 channel as a message of type `memory` (message-10).
 
