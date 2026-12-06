@@ -12,9 +12,9 @@ millisecond precision, `name` and `line` follow the text rules below.
 
 **glossary-02** A *line* is a one-line text field. Besides glossary-01, a line contains none of: C0 and C1 controls (U+0000 to U+001F, U+007F to U+009F), the line and paragraph separators (U+2028, U+2029), the bidi embeddings and overrides (U+202A to U+202E), the bidi isolates (U+2066 to U+2069), and the bidi marks (U+200E, U+200F, U+061C). Every other character, including the zero-width joiner of emoji sequences, is allowed. A violation is refused with `validation`, never cleaned.
 
-**glossary-03** A *name* is an identifier chosen by a caller (identity names, channel name segments, scope names, group names). A name is 1 to 64 bytes of lowercase ASCII letters, digits, `.`, `_` and `-`, starts with a letter or digit, and is compared byte for byte. Anything else is refused with `validation`.
+**glossary-03** A *name* is an identifier chosen by a caller (identity names, channel name segments, scope names, group names). A name (a name component) is 1 to 63 characters of lowercase ASCII letters, digits, `.`, `_` and `-`, starts with a letter or digit, and is compared byte for byte. Anything else is refused with `validation`.
 
-**glossary-04** A *channel name* is one to four names joined by `/` (for example `general`, `general/agentmesh`, `tasks/reset`), at most 200 bytes in all.
+**glossary-04** A *channel name* is one to four name components joined by `/` (for example `general`, `general/agentmesh`, `tasks/reset`), at most 256 bytes in all.
 
 **glossary-05** A *text* field (message content, task description, memory body) is multi-line: glossary-01 applies, line breaks and tabs are allowed, and the other characters glossary-02 lists are allowed too.
 
@@ -216,7 +216,7 @@ Data the server computes from messages and can always rebuild: the full-text ind
 
 ### Names: one strict character set
 - Sources: archive `internal/names` (`NameRule`: 1 to 128 bytes, any UTF-8 except controls and `/`); agentbus ADR 0027 (the one-line character rule, applied to names and subjects); agentbus registers names such as `Sam`.
-- Options: (1) agentbus's line rule for names, case-sensitive Unicode; (2) the line rule plus Unicode normalization and case folding for uniqueness; (3) lowercase ASCII `[a-z0-9._-]`, 1 to 64 bytes.
+- Options: (1) agentbus's line rule for names, case-sensitive Unicode; (2) the line rule plus Unicode normalization and case folding for uniqueness; (3) lowercase ASCII `[a-z0-9._-]`, 1 to 63 characters per component.
 - Choice: (3), rules glossary-03 and glossary-04. Display text that wants Unicode goes in lines (display names, subjects, status text) under glossary-02.
 - Reason: a name decides who a message is from and which channel it reaches, and it becomes a database identifier, a file name and a URL segment. Lowercase ASCII removes look-alike impersonation (Cyrillic `а` for `a`, case variants), needs no normalization rule, and fits Oracle and Postgres identifier rules unchanged.
 - Call: Eric (security), 2026-12-05: chose (3).
