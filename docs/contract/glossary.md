@@ -19,7 +19,7 @@ precision, `name` and `line` follow the text rules below.
 
 **glossary-05** A *text* field (message content, task description, memory body) is multi-line: glossary-01 applies, line breaks and tabs are allowed, and the other characters glossary-02 lists are allowed too.
 
-**glossary-06** An optional string field that is absent and one that is the empty string mean the same thing: the server stores and returns neither, and a response never contains an optional string field whose value is empty. A required string field that is empty is refused with `validation`. A map entry whose value is empty is never stored: on create it is dropped, and on a task update it removes the key (task-61). So no stored value is ever empty.
+**glossary-06** An optional string field that is absent and one that is the empty string mean the same thing: the server stores and returns neither, and a response never contains an optional string field whose value is empty. A required string field that is empty is refused with `validation`. A map entry whose value is empty is never stored: on create it is dropped, and on an update it removes the key (api-04). So no stored value is ever empty.
 
 **glossary-07** Bounds are stated in bytes of UTF-8. A value over its bound is refused with `validation`, never truncated.
 

@@ -42,6 +42,8 @@ nothing else in the server decides access.
 
 **access-20** An ACL entry may name any identity the caller may see (access-30) or a group. Naming an identity the caller may not see is refused with `not_found`. An entry naming a scoped agent on a channel outside that agent's scope is accepted and has no effect (the scope gate runs first).
 
+**access-21** `get_acl` returns a channel's current ACL entries (principal and permissions) to a caller holding `read` on the channel, or to a server administrator; anyone else gets `forbidden`, or `not_found` when it may not see the channel (access-13). It shows readers what `acl_change` messages already show them (access-12), without depending on those messages' retention.
+
 ## Scopes
 
 **access-30** A caller may see an identity when the caller is unscoped, or the identity is a human, an administrator, or in the caller's scope. A scoped agent listing identities sees exactly those.
@@ -97,6 +99,7 @@ Each row is an operation, the object it acts on, what it requires after the scop
 | `list_channels` (channel-18) | channel | channels | authenticated; filtered by access-13 | none (filter) |
 | `get_channel` (channel-18) | channel | channel | see (access-13) | `not_found` |
 | change ACL | channel | channel | `admin`; access-19 | `forbidden` |
+| get ACL | channel | channel | `read`, or a server administrator (access-21) | `forbidden` |
 | rename channel | channel | channel | `admin`; access-31 for the new name | `forbidden`, `validation` |
 | set channel catch-up bound | delivery | channel | `admin` | `forbidden` |
 | set channel retention override | channel | channel | administrator (channel-16) | `forbidden` |
@@ -178,3 +181,10 @@ Each row is an operation, the object it acts on, what it requires after the scop
 - Choice: (1), access-50 to access-53. Only administrators grant `relay`, only to a named agent, and every relayed message carries `origin.relayed_by`.
 - Reason: Eric chose to keep the human attribution of relayed messages; the limits bound what a compromised relay can do to the channels it was granted and the humans who can write there.
 - Call: Eric (security), 2026-12-05 (the grant); proposal (administrator-only, `relayed_by`, access-53)
+
+### Reading the ACL
+- Sources: the contract could change an ACL but not read it; a client could only replay `acl_change` messages, which retention removes.
+- Options: `get_acl` for `read` holders; for `admin` holders only; no read operation.
+- Choice: access-21: `read` holders and server administrators.
+- Reason: readers already see every change as an `acl_change` message; an agent can check who will see what it posts.
+- Call: Eric, 2026-12-06

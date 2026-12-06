@@ -34,7 +34,7 @@ Agents see `incorrect` but never `pruned`, `served_count` or `used_count` (a pru
 
 **memory-01** `create_memory` takes a memory channel, `content`, and optionally `subject`, `tags`, `metadata` and `context`; it needs `write` on the channel and returns the memory's id and revision 1.
 
-**memory-02** `edit_memory` writes a new revision. Each field it names replaces the old value; fields it omits keep theirs. `content` cannot be emptied (delete the memory instead): an empty `content` is refused with `validation`.
+**memory-02** `edit_memory` writes a new revision, following api-04 (JSON Merge Patch): each field it names replaces the old value, `metadata` merges key by key, a field set to `null` is removed (`subject`, `tags`, `metadata`), and fields it omits keep theirs. `content` cannot be emptied (delete the memory instead): an empty `content` is refused with `validation`.
 
 **memory-03** `edit_memory` takes an optional `if_revision`. When given, the edit succeeds only if the current revision equals it, else `conflict`. Of two edits racing with the same `if_revision`, exactly one succeeds. Without `if_revision`, concurrent edits are applied one after another and each becomes a revision.
 

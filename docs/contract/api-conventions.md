@@ -13,7 +13,7 @@ operation; these rules are what it must say.
 
 **api-03** Times are RFC 3339 strings in UTC with millisecond precision (`2026-12-06T14:03:07.123Z`), set by the server clock (glossary-09). Durations in requests are whole seconds unless a rule says otherwise. A duration or size setting carries its unit in its name (`_seconds`, `_minutes`, `_hours`, `_days`, `_bytes`).
 
-**api-04** A member that is absent is omitted from responses, never sent as `null` or `""` (glossary-06). In requests, `null` and `""` both mean absent.
+**api-04** A member that is absent is omitted from responses, never sent as `null` or `""` (glossary-06). Requests follow RFC 7396 (JSON Merge Patch) semantics. In an update (`update_task`, `edit_memory`), a member that is omitted keeps its value; a member set to `null` or `""` removes it; a map (`metadata`) merges key by key, a key set to `null` or `""` being removed; an array replaces the old one whole. Removing a required member is refused with `validation`. In every other request, `null` and `""` mean the member is absent. An update accepts `application/merge-patch+json` and `application/json` alike.
 
 **api-05** A request member, query parameter or enum value the operation does not define is refused with `validation` naming it. Header names are not checked.
 
@@ -123,3 +123,10 @@ The OAuth endpoints answer their RFCs' error bodies (`invalid_client`, `invalid_
 - Sources: archive ADR 0001 decision 10 (`/v1/discover` with versions and capabilities).
 - Choice: api-71, renamed `info`, listing only features that change what a client may call; no server version, which needs a token (health-02).
 - Call: proposal
+
+### Updates follow JSON Merge Patch
+- Sources: an update could not remove an optional field (priority, parent, owner, lease), because api-04 made `null` mean absent in requests.
+- Options: RFC 7396 semantics, strict (merge-patch media type required, `""` refused) or lenient (both media types, `""` treated as `null`); a `clear` list on updates; sentinel values per field.
+- Choice: api-04: RFC 7396, lenient. `null` and `""` remove a member in an update and mean absent elsewhere; maps merge, arrays replace. The ACL change keeps its entry-list body (access-21 reads it).
+- Reason: a standard semantics clients already know; leniency keeps `""` consistent with glossary-06.
+- Call: Eric, 2026-12-06

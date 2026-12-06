@@ -806,6 +806,48 @@ paths:
         '503':
           $ref: '#/components/responses/Unavailable'
   /v1/channels/{channel_id}/acl:
+    get:
+      operationId: getAcl
+      tags:
+      - Channel
+      summary: Read a channel's ACL
+      description: |-
+        Access: get ACL: channel `read`, or a server administrator (access-21). Rules: access-21, access-12, access-13.
+
+        Returns the channel's current ACL entries. A caller without `read` gets `forbidden`; a channel the caller may not see answers `not_found`.
+      parameters:
+      - $ref: '#/components/parameters/RequestId'
+      - $ref: '#/components/parameters/PathChannelId'
+      responses:
+        '200':
+          description: The channel's ACL.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Acl'
+              example:
+                entries:
+                - group: everyone
+                  permissions:
+                  - read
+                  - write
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/Unavailable'
     patch:
       operationId: changeAcl
       tags:
@@ -1087,10 +1129,16 @@ paths:
       - $ref: '#/components/parameters/PathMemoryId'
       requestBody:
         required: true
-        description: Writes a new revision; named fields replace, omitted fields keep (memory-02). `if_revision`
+        description: Writes a new revision as a JSON Merge Patch (api-04, memory-02). `if_revision`
           makes it succeed only on that current revision (memory-03).
         content:
           application/json:
+            schema:
+              $ref: '#/components/schemas/EditMemoryRequest'
+            example:
+              content: Tag the release, then publish.
+              if_revision: 1
+          application/merge-patch+json:
             schema:
               $ref: '#/components/schemas/EditMemoryRequest'
             example:
@@ -2081,7 +2129,7 @@ paths:
       description: |-
         Access: task list `write`; a cross-list reference also `read` on its target's list (task-21); `blocks` also `write` on each target's list (access table; task-60). Rules: task-10, task-11, task-14, task-17, task-20 to task-22, task-60 to task-62.
 
-        Writes one revision per changed task. Named fields replace; `metadata` merges key by key. Illegal transitions are `conflict`; leaving an `in_progress` task with no owner is `validation`; an update that changes nothing returns the current revision. Write-inspected: a refusal is 422 `inspection_rejected`, an inspector failure 503 `unavailable` (inspect-01).
+        Writes one revision per changed task, as a JSON Merge Patch (api-04): omitted fields keep their value, named fields replace, null removes a removable field, `metadata` merges key by key. Illegal transitions are `conflict`; leaving an `in_progress` task with no owner is `validation`; an update that changes nothing returns the current revision. Write-inspected: a refusal is 422 `inspection_rejected`, an inspector failure 503 `unavailable` (inspect-01).
       parameters:
       - $ref: '#/components/parameters/RequestId'
       - $ref: '#/components/parameters/IdempotencyKey'
@@ -2089,10 +2137,18 @@ paths:
       - $ref: '#/components/parameters/PathTaskId'
       requestBody:
         required: true
-        description: 'Updates a task (task-60, task-61): named fields replace, `metadata` merges key by key (an
+        description: 'Updates a task as a JSON Merge Patch (api-04, task-60, task-61): `metadata` merges key by key (an
           empty value removes the key). An update that changes nothing returns the current revision.'
         content:
           application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateTaskRequest'
+            example:
+              status: in_progress
+              owner: 7
+              metadata:
+                pr: '12'
+          application/merge-patch+json:
             schema:
               $ref: '#/components/schemas/UpdateTaskRequest'
             example:
@@ -4820,6 +4876,27 @@ components:
       example:
         repo: agentmesh
         branch: main
+    MetadataPatch:
+      type: object
+      description: 'Metadata in an update (api-04, JSON Merge Patch): each key named is set, a key set to null or
+        an empty value is removed, and keys not named keep their values. Bounded like Metadata.'
+      maxProperties: 32
+      propertyNames:
+        type: string
+        minLength: 1
+        maxLength: 64
+        pattern: "^[^\\x00-\\x1f\\x7f-\\x9f\L\P\u202A-\u202E\u2066-\u2069\u200E\u200F\u061C]*$"
+        example: repo
+      additionalProperties:
+        type:
+        - string
+        - 'null'
+        maxLength: 1024
+        pattern: "^[^\\x00-\\x1f\\x7f-\\x9f\L\P\u202A-\u202E\u2066-\u2069\u200E\u200F\u061C]*$"
+        example: agentmesh
+      example:
+        pr: '12'
+        branch: null
     Context:
       type: object
       description: 'Who wrote a revision and from where (task-62): a map of lines to lines bounded like Metadata.
@@ -7823,8 +7900,9 @@ components:
           repo: agentmesh
     UpdateTaskRequest:
       type: object
-      description: 'Updates a task (task-60, task-61): named fields replace, `metadata` merges key by key (an empty
-        value removes the key). An update that changes nothing returns the current revision.'
+      description: 'Updates a task as a JSON Merge Patch (api-04, task-60, task-61): omitted fields keep their value,
+        named fields replace, null removes a removable field, `metadata` merges key by key. An update that changes
+        nothing returns the current revision.'
       properties:
         subject:
           type: string
@@ -7834,8 +7912,10 @@ components:
           pattern: "^[^\\x00-\\x1f\\x7f-\\x9f\L\P\u202A-\u202E\u2066-\u2069\u200E\u200F\u061C]*$"
           example: Write the contract
         description:
-          type: string
-          description: At most 64 KiB. An empty string removes it (glossary-06).
+          type:
+          - string
+          - 'null'
+          description: At most 64 KiB. Null or an empty string removes it (api-04).
           maxLength: 65536
           pattern: ^[^\x00]*$
           example: Derive the OpenAPI document.
@@ -7849,18 +7929,28 @@ components:
           - rejected
           example: pending
         owner:
-          $ref: '#/components/schemas/IdentityId'
+          description: The owner; null removes it (task-11 applies).
+          oneOf:
+          - $ref: '#/components/schemas/IdentityId'
+          - type: 'null'
         priority:
-          type: integer
-          description: 0 is the most urgent (task-30).
+          type:
+          - integer
+          - 'null'
+          description: 0 is the most urgent (task-30); null removes it.
           minimum: 0
           maximum: 4
           example: 1
         parent:
-          $ref: '#/components/schemas/TaskId'
+          description: The parent task; null moves the task to the top level (task-20).
+          oneOf:
+          - $ref: '#/components/schemas/TaskId'
+          - type: 'null'
         references:
-          type: array
-          description: Replaces the references (task-61). At most 32.
+          type:
+          - array
+          - 'null'
+          description: Replaces the references (task-61); null removes them. At most 32.
           items:
             $ref: '#/components/schemas/TaskReferenceInput'
           maxItems: 32
@@ -7877,12 +7967,14 @@ components:
           example:
           - 302
         leased_until:
-          type: string
+          type:
+          - string
+          - 'null'
           format: date-time
-          description: The owner's lease; must be in the future (task-14).
+          description: The owner's lease; must be in the future (task-14). Null removes it.
           example: '2026-12-07T14:03:07.123Z'
         metadata:
-          $ref: '#/components/schemas/Metadata'
+          $ref: '#/components/schemas/MetadataPatch'
         context:
           $ref: '#/components/schemas/Context'
         before:
@@ -8163,7 +8255,8 @@ components:
           model: opus
     EditMemoryRequest:
       type: object
-      description: Writes a new revision; named fields replace, omitted fields keep (memory-02). `if_revision` makes
+      description: Writes a new revision as a JSON Merge Patch (api-04, memory-02); named fields replace, null
+        removes a removable field, `metadata` merges key by key, omitted fields keep. `if_revision` makes
         it succeed only on that current revision (memory-03).
       properties:
         content:
@@ -8174,21 +8267,25 @@ components:
           pattern: ^[^\x00]*$
           example: Tag the release, then publish.
         subject:
-          type: string
-          description: At most 200 bytes.
+          type:
+          - string
+          - 'null'
+          description: At most 200 bytes; null or an empty string removes it.
           maxLength: 200
           pattern: "^[^\\x00-\\x1f\\x7f-\\x9f\L\P\u202A-\u202E\u2066-\u2069\u200E\u200F\u061C]*$"
           example: Release steps
         tags:
-          type: array
-          description: Replaces the tags (memory-02). At most 10.
+          type:
+          - array
+          - 'null'
+          description: Replaces the tags (memory-02); null removes them. At most 10.
           items:
             $ref: '#/components/schemas/TagInput'
           maxItems: 10
           example:
           - release
         metadata:
-          $ref: '#/components/schemas/Metadata'
+          $ref: '#/components/schemas/MetadataPatch'
         context:
           $ref: '#/components/schemas/Context'
         if_revision:

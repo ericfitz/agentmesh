@@ -97,7 +97,7 @@ Derived on read, never stored: `blocked` (boolean), `open_blockers` (ids), `bloc
 
 **task-60** `create_task`, `update_task`, `claim`, `release`, `defer`, `undefer` and `delete_task` need `write` on the list. Each writes one revision (message) per changed task, in one transaction, and returns the new revision. An update that changes nothing writes nothing and returns the current revision.
 
-**task-61** An update merges `metadata` key by key (a key set to an empty value is removed, glossary-06); every other field it names replaces the old value.
+**task-61** An update follows api-04 (JSON Merge Patch): `metadata` merges key by key (a key set to `null` or an empty value is removed, glossary-06); every other field it names replaces the old value, and a field set to `null` is removed (`description`, `owner`, `priority`, `parent`, `references`, `leased_until`), subject to the rules on it (task-11, task-14). `subject` cannot be removed.
 
 **task-62** `context` describes the writer of one revision (for example `repo`, `branch`, `commit`, `worktree`, `pr`, `host`, `harness`, `model`) and is never merged: each revision carries the context given with it, or, when none is given, the session's default context (delivery-01). Context is self-asserted by the client and never feeds an access decision.
 
