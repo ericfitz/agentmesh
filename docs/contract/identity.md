@@ -12,23 +12,25 @@ agent credential, enrollment token, server token) are defined in
 
 **identity-03** Each agent identity is one credential holder: everything an agent does is done as that identity. Several sessions (including subagents) may share one identity (`delivery.md`); a session never changes who the caller is.
 
-**identity-04** A human identity holds no agent credential; registering or creating a credential for a human is refused with `validation`.
+**identity-04** A human identity holds no agent credential: `register` with a human's name is refused as identity-12 says, and no other operation attaches a credential to a human.
 
 **identity-05** A human identity has exactly one email binding (`email`, plus the provider's issuer and stable subject recorded at first sign-in). Its email is stored lowercase with surrounding spaces removed, at most 254 bytes, and is unique among human identities.
 
 **identity-06** The administrator flag (`admin`) is set or cleared only through the `admins` list (identity-40 to identity-43), never directly.
 
+**identity-07** One identity is reserved: `server`, of kind `server`. It exists from the first start and cannot be created, renamed or retired. It has no credential and cannot authenticate, holds no ACL entry, belongs to no group and is not listed (identity-53). It is the sender of every message the server writes when no request caused it: reclaims, deferral expiries (task-64) and notices and `acl_change` messages written by maintenance.
+
 ## Registration (agents)
 
 **identity-10** The server runs in one registration mode: `open` or `enrollment`. The default is `open` when every address the server listens on is loopback or a Unix socket, and `enrollment` otherwise. A configured mode overrides the default.
 
-**identity-11** `register` is OAuth 2.0 Dynamic Client Registration (RFC 7591): it creates an agent identity whose name is the requested `client_name` and whose `client_id` is that name, with one credential chosen by `token_endpoint_auth_method` (identity-20). In `open` mode it needs no token; in `enrollment` mode the enrollment token is presented as the RFC 7591 initial access token. A deployment that wants no self-registration runs `enrollment` and issues no tokens. The response carries the RFC 7592 registration access token and client configuration URI, returned once.
+**identity-11** `register` is OAuth 2.0 Dynamic Client Registration (RFC 7591): it creates an agent identity whose name is the requested `client_name` and whose `client_id` is that name, with one credential chosen by `token_endpoint_auth_method` (identity-20). In `open` mode it needs no token; in `enrollment` mode the enrollment token is presented as the RFC 7591 initial access token. A deployment that wants no self-registration runs `enrollment` and issues no tokens. The response carries the RFC 7592 registration access token (identity-67) and client configuration URI, returned once. Refusals of `register` are OAuth error bodies (api-01).
 
-**identity-12** `register` with a name that exists (live or retired) is refused with `conflict`, in every mode. Registration never attaches a credential to an existing identity.
+**identity-12** `register` with a name that exists (live or retired, an agent or a human) is refused with the OAuth error `invalid_client_metadata` and HTTP status 409, in every mode. A name reserved by glossary-11 is refused with `invalid_client_metadata` and status 400. Registration never attaches a credential to an existing identity.
 
-**identity-13** An enrollment token is valid while `uses_left` is above 0 and `expires_at` is in the future. Each successful `register` with it decrements `uses_left` by 1, in the same transaction as the identity's creation. Two registrations racing for the last use: exactly one succeeds; the other is refused with `forbidden`.
+**identity-13** An enrollment token is valid while `uses_left` is above 0, `expires_at` is in the future and it is not revoked. Each successful `register` with it decrements `uses_left` by 1, in the same transaction as the identity's creation. Two registrations racing for the last use: exactly one succeeds; the other is refused with the OAuth error `invalid_client`, as is any invalid, spent, expired or revoked token.
 
-**identity-14** An enrollment token bound to a name (`identity_name`) registers only that name; any other name is refused with `forbidden`. An enrollment token with a `scope` creates the agent inside that scope; the scope must be `open`, else `forbidden`.
+**identity-14** An enrollment token bound to a name (`identity_name`) registers only that name; any other name is refused with the OAuth error `invalid_client_metadata`. An enrollment token with a `scope` creates the agent inside that scope; the scope must be `open` (access-34), else the registration is refused with `invalid_client_metadata`.
 
 **identity-15** An enrollment token's secret value is returned once, when it is created, and stored only as a hash.
 
@@ -46,11 +48,11 @@ agent credential, enrollment token, server token) are defined in
 
 **identity-23** A server token is valid until its `expires_at` or until it is revoked, whichever is first. An expired, revoked or unknown token is refused with `unauthenticated`. Revocation takes effect on every server replica for the next request that presents the token.
 
-**identity-24** Agent tokens live `agent_token_lifetime` (default 1 hour); human tokens live `human_token_lifetime` (default 8 hours). Refreshing means asking the token endpoint again; there are no refresh tokens issued by agentmesh.
+**identity-24** Agent tokens live `agent_token_lifetime_minutes` (default 60); human tokens live `human_token_lifetime_hours` (default 8). Refreshing means asking the token endpoint again; there are no refresh tokens issued by agentmesh.
 
-**identity-25** Credential rotation is RFC 7592 client update, authorized by the registration access token: for `client_secret_basic` the server generates a new secret and returns it once; for `private_key_jwt` the agent supplies a new `jwks`. The old credential and every server token issued from it are revoked in the same transaction. The response carries a new registration access token; the old one stops working.
+**identity-25** Credential rotation is RFC 7592 client update, authorized by the registration access token: for `client_secret_basic` the server generates a new secret and returns it once; for `private_key_jwt` the agent supplies a new `jwks`. The old credential and every server token issued from it are revoked in the same transaction. The response carries a new registration access token; the old one stops working (identity-67). A failure is an OAuth error body (`invalid_client`, or `invalid_client_metadata` for a bad `jwks`).
 
-**identity-26** Token revocation is RFC 7009: a client revokes a server token it holds (logout). Revoking an unknown or already revoked token succeeds and changes nothing.
+**identity-26** Token revocation is RFC 7009: a client revokes a server token it holds (logout). Revoking an unknown or already revoked token succeeds and changes nothing. A failed client authentication is refused with `invalid_client` and a malformed request with `invalid_request`.
 
 **identity-29** The server publishes its authorization server metadata (RFC 8414) at `/.well-known/oauth-authorization-server`: issuer, token, registration and revocation endpoints, the grants and client authentication methods it supports, and the token exchange grant.
 
@@ -58,15 +60,15 @@ agent credential, enrollment token, server token) are defined in
 
 ## Human sign-in
 
-**identity-30** The server is configured with zero or more OIDC providers, each with an issuer URL and an audience. With none, human sign-in is refused with `unavailable` (not retryable).
+**identity-30** The server is configured with zero or more OIDC providers, each with an issuer URL and an audience. With none, the token exchange is refused with the OAuth error `invalid_request` (not retryable).
 
-**identity-31** A human obtains a server token by exchanging a provider ID token at the token endpoint (OAuth 2.0 token exchange, RFC 8693). The server verifies the token against the provider's published keys, issuer, audience and expiry, and requires an email claim. The provider token is not stored and is not checked again for the life of the server token.
+**identity-31** A human obtains a server token by exchanging a provider ID token at the token endpoint (OAuth 2.0 token exchange, RFC 8693). The server verifies the token against the provider's published keys, issuer, audience and expiry, and requires an email claim; a token that fails any check is refused with `invalid_grant`. A provider whose keys cannot be fetched is refused with `temporarily_unavailable` (retryable). The provider token is not stored and is not checked again for the life of the server token.
 
-**identity-32** The exchange succeeds only for a person who matches the `users` list or the `admins` list (identity-40); anyone else is refused with the OAuth error `invalid_request`.
+**identity-32** The exchange succeeds only for a person who matches the `users` list or the `admins` list (identity-40); anyone else is refused with the OAuth error `invalid_grant`.
 
-**identity-33** At the first sign-in of a person with no human identity, the server creates one. Its name is the email's local part, lowercased, with each character outside the name set replaced by `-`, leading characters that are not letters or digits removed, truncated to 59 bytes, and, if taken, followed by `-2`, `-3` and so on; a local part with no usable character becomes `human`. An identity an administrator created for that email (identity-50) is used instead.
+**identity-33** At the first sign-in of a person with no human identity, the server creates one. Its name is the email's local part, lowercased, with each character outside the name set replaced by `-`, leading characters that are not letters or digits removed, truncated to 59 bytes, and, if taken or reserved (glossary-11), followed by `-2`, `-3` and so on; a local part with no usable character becomes `human`. An identity an administrator created for that email (identity-50) is used instead.
 
-**identity-34** At every sign-in, the provider's stable subject must equal the one recorded at the first sign-in; a mismatch is refused with `unauthenticated` and logged. An administrator clears the recorded subject with `reset_credential`.
+**identity-34** At every sign-in, the provider's stable subject must equal the one recorded at the first sign-in; a mismatch is refused with the OAuth error `invalid_grant` and logged. An administrator clears the recorded subject with `reset_credential`.
 
 **identity-35** At every sign-in, the server evaluates the `admins` list against the person's claims and sets or clears the identity's administrator flag accordingly, in the exchange's transaction.
 
@@ -82,15 +84,15 @@ agent credential, enrollment token, server token) are defined in
 
 ## Administration of identities
 
-**identity-50** `create_identity` (administrator) creates an agent identity with a name and an optional scope, returning its first secret once; or a human identity with a name and an email, which the person's first sign-in then uses (identity-33).
+**identity-50** `create_identity` (administrator) creates an agent identity with a name and an optional scope, with either a generated secret (`client_secret_basic`, returned once) or a supplied `jwks` (`private_key_jwt`); or a human identity with a name and an email, which the person's first sign-in then uses (identity-33). A name reserved by glossary-11 is refused with `validation`; creating in a `done` scope is refused with `conflict` (access-34).
 
-**identity-51** `retire_identity` (administrator) sets `retired_at`, revokes every credential and server token of the identity, closes its sessions, and keeps its messages, which still show its name. Retiring a retired identity succeeds and changes nothing.
+**identity-51** `retire_identity` (administrator) sets `retired_at`, revokes every credential, registration access token and server token of the identity, closes its sessions, deletes its inbox with the messages in it (channel-05), and keeps every other message it sent, which still show its name. It writes no notice. Retiring a retired identity succeeds and changes nothing.
 
 **identity-52** `reset_credential` (administrator), for an agent: revokes every credential, registration access token and server token of the agent and returns a new single-use enrollment token bound to the agent's name, valid for 24 hours; registering with it (identity-11) replaces the agent's credential instead of creating an identity, and identity-12 does not apply to it. For a human: clears the recorded provider subject and revokes the human's server tokens.
 
-**identity-53** `list_identities` returns live identities with id, name, kind, admin flag, scope and whether the identity has an open session; retired identities are included only when asked.
+**identity-53** `list_identities` returns live identities with id, name, kind, admin flag, scope and whether the identity has an open session, ordered by name (glossary-12); retired identities are included only when asked. The `server` identity is never listed.
 
-**identity-54** Enrollment tokens are created, listed and revoked by administrators. Listing never returns a token's secret.
+**identity-54** Enrollment tokens are created, listed and revoked by administrators. Creating one takes `uses` (1 to 1000), `expires_at`, and optionally a `label`, an `identity_name` and a `scope`. Revoking sets `revoked_at` and is final; revoking a revoked token succeeds and changes nothing. Listing, ordered by id, never returns a token's secret.
 
 ## Host command and bootstrap file
 
@@ -105,6 +107,8 @@ agent credential, enrollment token, server token) are defined in
 **identity-64** A secret value in the bootstrap file (an agent's secret, an enrollment token's value) is given as the path of a file that holds it, never inline. The server reads the file at start; a missing or unreadable file fails the start.
 
 **identity-65** An entry with an unknown key, an invalid value, or a conflict with existing state (for example a declared agent whose name belongs to a human) fails the start with a message naming the entry, and nothing of the file is applied.
+
+**identity-67** Each agent has at most one valid registration access token: a secret of at least 256 bits from a cryptographically secure generator, prefixed `amreg_`, returned once and stored only as a hash. It has no expiry. Each successful registration-management call (identity-25) replaces it: the response carries the new token and the old one stops working. `reset_credential` (identity-52) and retirement (identity-51) revoke it.
 
 **identity-66** When no administrator exists after the bootstrap file is applied (or none is configured), the server starts and logs a warning on every start until one exists.
 
@@ -172,6 +176,31 @@ An `{identity}` reference in the file names the identity by name; it resolves to
 - Choice: identity-22 to identity-24, agent 1 hour and human 8 hours by default, each a setting.
 - Reason: revocation is immediate (identity-23), so lifetimes only bound a stolen token's reach.
 - Call: Eric (the model); proposal (the defaults)
+
+### OAuth endpoints answer RFC error bodies
+- Sources: api-01 (the OAuth endpoints follow their RFCs); the first draft used problems and codes such as `unavailable` and `forbidden` for the token exchange and for `register`.
+- Choice: the token endpoint (which also serves token exchange), revocation and registration endpoints answer the RFC error bodies `invalid_client`, `invalid_grant`, `invalid_request`, `invalid_client_metadata` and `temporarily_unavailable`; identity-11 to identity-14, identity-21, identity-25, identity-26 and identity-30 to identity-35 name which. There is no separate exchange endpoint.
+- Call: proposal
+
+### The reserved server identity
+- Sources: archive reclaim revisions carry an empty sender; glossary: `sender` is always an identity; tasks.md task-64.
+- Choice: identity-07: one reserved identity `server` of kind `server`, which cannot authenticate and holds nothing, and is the sender of server-written messages.
+- Call: proposal
+
+### Registration access token
+- Sources: RFC 7592 (client configuration endpoint, bearer registration access token); identity-11, identity-25 and identity-52 used one with no entity.
+- Choice: identity-67: one per agent, `amreg_` prefix, hashed, no expiry, replaced at each registration-management call, revoked by reset and retirement; an entity in the glossary.
+- Call: proposal
+
+### Admin-created agents and enrollment token fields
+- Sources: identity-50 returned only "its first secret" though agents may use `private_key_jwt`; enrollment tokens lacked a label and a revoked marker.
+- Choice: identity-50 accepts a generated secret or a supplied `jwks`; identity-54 and the glossary add `label` and `revoked_at` and let `uses_left` reach 0.
+- Call: proposal
+
+### Registering a human's name
+- Sources: identity-04 refused with `validation` what identity-12 refused with `conflict`.
+- Choice: identity-12 wins (a name conflict); identity-04 drops its own refusal.
+- Call: proposal
 
 ### Token prefixes
 - Choice: `amsec_` for agent secrets, `amtok_` for server tokens, `amreg_` for registration access tokens, and `amenr_` for enrollment tokens the server generates.

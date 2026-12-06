@@ -28,7 +28,7 @@ Design: `docs/superpowers/specs/2026-12-05-agentmesh-reset-design.md`.
 
 Each area file ends with a `## Decisions` section. One entry per conflict
 between sources, per backlog idea assigned to the area, and per fix made
-in the consistency pass:
+in review:
 
 ```
 ### <short title>

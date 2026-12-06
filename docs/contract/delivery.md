@@ -10,15 +10,15 @@ cursors, receive, acknowledgement, peek and watch. Message order is
 
 **delivery-02** A session's display name is the identity's name for its first open session, then `<name>-2`, `<name>-3` and so on; with a hint, `<name>/<hint>`, then `<name>/<hint>-2` and so on. The server picks the first that no open or resumable session of the identity holds. The hint never affects access.
 
-**delivery-03** A session's lease runs `session_lease` (default 60 seconds) from its last activity: open, receive, peek, an armed watch, or `touch_session`. A session whose lease has run out (plus a 5 second skew allowance) is *lapsed*: it is no longer live (`operations.md` shows it offline) but it can be resumed for `session_retention` (default 24 hours) after the lapse. After that, or after `close_session`, it is gone.
+**delivery-03** A session's lease runs `session_lease_seconds` (default 60) from its last activity: open, receive, peek, an armed watch, or `touch_session`. A session whose lease has run out (plus a 5 second skew allowance) is *lapsed*: it is no longer live (`operations.md` shows it offline) but it can be resumed for `session_retention_hours` (default 24) after the lapse. After that, or after `close_session`, it is gone.
 
 **delivery-04** `open_session` with a valid resume token of a lapsed or live session of the caller resumes it: same id, display name, cursors and pending batch. A resume issues a new resume token and the old one stops working. A token of another identity, a closed or expired session, or an unknown token is ignored: a new session opens, and the response says the resume did not happen.
 
-**delivery-05** `close_session` ends the session at once: its cursors and pending batch are discarded (the identity's acked marks, delivery-21, stay), and its watch, if armed, ends with `replaced`. Closing a closed session succeeds and changes nothing.
+**delivery-05** `close_session` ends the session at once: its cursors and pending batch are discarded (the identity's acked marks, delivery-21, stay), and its watch, if armed, ends with `replaced`. Closing a closed, lapsed or gone session of the caller succeeds and changes nothing (delivery-07).
 
 **delivery-06** Every delivery operation names its session; a session of another identity is `not_found` (access-40).
 
-**delivery-07** A delivery operation other than `open_session` that names a lapsed session of the caller is refused with `session_lapsed`; the client resumes it with its resume token (delivery-04). One that names a gone session is refused with `not_found`.
+**delivery-07** A delivery operation other than `open_session` that names a lapsed session of the caller is refused with `session_lapsed`; the client resumes it with its resume token (delivery-04). One that names a gone session is refused with `not_found`. The exception is `close_session`, which succeeds on a lapsed or a gone session of the caller (delivery-05).
 
 ## Subscriptions
 
@@ -28,7 +28,7 @@ cursors, receive, acknowledgement, peek and watch. Message order is
 
 **delivery-12** An agent's subscribe to a `memory` channel is refused with `validation`; agents are never delivered memory channels through receive, peek or watch, even when they hold `read` (they search instead). Humans may subscribe to memory channels.
 
-**delivery-13** `unsubscribe` removes the subscription and the cursors of every session of the identity on that channel, so a later `subscribe` with `from: oldest` starts again from the oldest retained message. Unsubscribing an unsubscribed channel succeeds and changes nothing. An identity may not unsubscribe from its own inbox (channel-05).
+**delivery-13** `unsubscribe` removes the subscription and the cursors of every session of the identity on that channel, so a later `subscribe` with `from: oldest` starts again from the oldest retained message. Unsubscribing an unsubscribed channel succeeds and changes nothing. An identity that unsubscribes from its own inbox (channel-05) is refused with `conflict`.
 
 **delivery-14** An identity is subscribed to its own inbox from its creation, while `inboxes` is enabled (channel-06).
 
@@ -52,11 +52,11 @@ cursors, receive, acknowledgement, peek and watch. Message order is
 
 **delivery-37** `open_session` takes `backlog`: `recent` (the default), `none` or `all`. It applies to a new session only; a resume (delivery-04) restores the session's exact cursors and ignores it.
 
-**delivery-38** With `backlog: recent`, each of the new session's cursors (per subscribed channel, and the tag feed) starts at the latest of: the start of delivery-21; just below the oldest message younger than `catchup_max_age` (default 24 hours); and just below the N most recent messages the session would be delivered there, where N is the channel's catch-up bound (delivery-41), or the session's requested `catchup_messages` when that is lower. So when more messages are eligible than the limit allows, the most recent ones are delivered and the older ones are skipped.
+**delivery-38** With `backlog: recent`, each of the new session's cursors (per subscribed channel, and the tag feed) starts at the latest of: the start of delivery-21; just below the oldest message younger than `catchup_max_age_hours` (default 24); and just below the N most recent messages the session would be delivered there, where N is the channel's catch-up bound (delivery-41), or the session's requested `catchup_messages` when that is lower. So when more messages are eligible than the limit allows, the most recent ones are delivered and the older ones are skipped.
 
 **delivery-39** With `backlog: none`, every cursor of the new session starts at the newest committed message: only messages committed after the open are delivered. With `backlog: all`, delivery-21 applies with no age limit: everything above the acked marks that retention still holds, up to the channel's catch-up bound (delivery-41) of the most recent.
 
-**delivery-40** Messages a catch-up window skips are reported in the session's first batch on each channel as a gap (delivery-27) with reason `catch_up`, distinct from reason `retention`. Skipping moves only the new session's cursors; the identity's acked marks move when that session acknowledges, as usual. `catchup_max_age` is a server setting.
+**delivery-40** Messages a catch-up window skips are reported in the session's first batch on each channel as a gap (delivery-27) with reason `catch_up`, distinct from reason `retention`. Skipping moves only the new session's cursors; the identity's acked marks move when that session acknowledges, as usual. `catchup_max_age_hours` is a server setting.
 
 **delivery-41** A channel's *catch-up bound* is the server setting `catchup_max_messages` (1 to 10000, default 100), or the channel's own `catchup_max_messages` when that is set and lower. A channel admin sets or clears the channel's value (1 to 10000); a value above the server setting is accepted and has no effect while the server setting is lower. The tag feed uses the server setting. No session receives more catch-up messages on a channel than its bound, whatever it asks for.
 
@@ -66,11 +66,11 @@ cursors, receive, acknowledgement, peek and watch. Message order is
 
 **delivery-23** A session has at most one pending batch. A `receive` without `ack` while a batch is pending returns the same batch and token again. A `receive` with `ack` set to the pending batch's token first advances the session's cursors, and the identity's acked marks, to the batch's end, then hands out the next batch.
 
-**delivery-24** An `ack` naming a batch that was already acknowledged succeeds and changes nothing more. An `ack` naming any other token is refused with `validation` and changes nothing. Two concurrent receives on one session are serialized: both see the same pending batch, and one ack advances it once.
+**delivery-24** A `receive` whose `ack` names a batch that was already acknowledged succeeds and changes nothing more. A `receive` whose `ack` names any other token is refused with `validation` and changes nothing. Two concurrent receives on one session are serialized: both see the same pending batch, and one ack advances it once.
 
 **delivery-25** `receive` leaves out messages whose sender is the receiving session, unless `include_own` is true. Messages from other sessions of the same identity are delivered.
 
-**delivery-26** `receive` takes an optional channel filter (a list of channels): only those channels are delivered in this batch; the other cursors do not move. Naming a channel needs only the scope gate (access-15).
+**delivery-26** `receive` takes an optional channel filter (a list of channels): only those channels are delivered in this batch; the other cursors do not move. Naming a channel needs only the scope gate (access-15). It also takes an optional `exclude_origin_system` (a name): messages whose `origin.system` equals it are left out of the batch (message-42), and their cursors pass them.
 
 **delivery-27** When retention or deletion removed messages between a cursor and the next delivered message on a channel, the batch reports a gap: the channel, the seq range the session will never see, and the reason (`retention`, or `catch_up` from delivery-40). Tag-feed deliveries report only `catch_up` gaps.
 
@@ -80,15 +80,15 @@ cursors, receive, acknowledgement, peek and watch. Message order is
 
 **delivery-30** `peek` returns, per channel and for the tag feed, how many messages are waiting above the session's cursors, without handing out a batch or moving a cursor. Messages of the pending batch are not counted.
 
-**delivery-31** `watch` is a long poll on one session: it returns as soon as a message the session would be delivered (delivery-22, delivery-25, delivery-26) is committed above `after` (a seq), or when `timeout` passes (at most `watch_max`, default 50 seconds). It answers a wake (the highest seq, a count and the channels), a timeout (no content), or `replaced`.
+**delivery-31** `watch` is a long poll on one session: it returns as soon as a message the session would be delivered (delivery-22, delivery-25, delivery-26) is committed above `after` (a seq), or when `timeout` passes (at most `watch_max_seconds`, default 50). It answers a wake (the highest seq, a count and the channels), a timeout (no content), or `replaced`.
 
-**delivery-32** A session has at most one armed watch. A new watch on the session ends the earlier one with `replaced`, on every replica; a replaced watcher must not retry.
+**delivery-32** A session has at most one armed watch. A new watch on the session ends the earlier one with `replaced`, on every replica within 3 seconds; a replaced watcher must not retry.
 
 **delivery-33** The pending batch never wakes a watch. Wakes that arrive within 2 seconds of each other are merged into one answer.
 
-**delivery-34** `watch` takes the same channel filter as `receive` (delivery-26). A client that parks a session (agentbus's park) watches only the session's inbox.
+**delivery-34** `watch` takes the same channel filter and `exclude_origin_system` as `receive` (delivery-26). A client that parks a session (agentbus's park) watches only the session's inbox.
 
-**delivery-35** A message committed on any replica wakes a matching watch on any replica within 2 seconds. Correctness never depends on the wake: `receive` and `peek` read committed state.
+**delivery-35** A message committed on any replica wakes a matching watch on any replica: the answer is sent within 3 seconds of the commit, merge window included (delivery-33). Correctness never depends on the wake: `receive` and `peek` read committed state.
 
 **delivery-36** An armed watch counts as session activity (delivery-03) for as long as it is armed.
 
@@ -134,15 +134,15 @@ cursors, receive, acknowledgement, peek and watch. Message order is
 
 ### Sleep and wake grace stay client-side
 - Sources: agentbus ADRs 0022 and 0023 (sessions survive laptop sleep; a grace window after a wake).
-- Choice: no server rule. A laptop that sleeps lets its sessions lapse (delivery-03) and resumes them with their tokens (delivery-04) within `session_retention`.
+- Choice: no server rule. A laptop that sleeps lets its sessions lapse (delivery-03) and resumes them with their tokens (delivery-04) within `session_retention_hours`.
 - Reason: the server's clock does not sleep; resumption covers what agentbus's local rows needed.
 - Call: proposal
 
 ### Wake latency across replicas
 - Sources: archive Decision 10 (a doorbell), `pgnotify` (Postgres `LISTEN/NOTIFY`); Oracle has no equivalent.
-- Choice: a 2-second bound, delivery-35; the mechanism per engine is the builder's.
-- Reason: a testable promise that both engines can keep (notification on Postgres, polling or another mechanism on Oracle).
-- Call: proposal
+- Choice: the 2-second merge window of delivery-33 stays; delivery-35 becomes "within 3 seconds of the commit" (commit to answer, merge included), and a replaced watch ends within the same 3 seconds (delivery-32); the mechanism per engine is the builder's.
+- Reason: a testable promise that both engines can keep (notification on Postgres, polling on Oracle, where detection adds up to one poll interval). The first draft promised 2 seconds for the wake while merging for 2 seconds, which cannot both hold.
+- Call: Eric, 2026-12-06 (keep the merge window, widen the bound to 3 seconds)
 
 ### Server-initiated MCP notifications (#13)
 - Choice: out of the server contract; the MCP repository builds on `watch` (`sources.md`).
@@ -150,7 +150,7 @@ cursors, receive, acknowledgement, peek and watch. Message order is
 
 ### Catch-up window for new sessions
 - Sources: archive Decision 75 (a new session continues from the identity's acked mark, so nothing retained is missed); Eric (2026-12-06): an agent offline for a month is working on something new, and a month of backlog at connect is wrong.
-- Choice: delivery-37 to delivery-40: a server window by age (`catchup_max_age`, default 24 hours) and count (`catchup_max_messages`, default 100), applied per channel and keeping the most recent; the session chooses `recent` (the window), `none` or `all` at open; skipped messages are reported as `catch_up` gaps.
+- Choice: delivery-37 to delivery-40: a server window by age (`catchup_max_age_hours`, default 24) and count (`catchup_max_messages`, default 100), applied per channel and keeping the most recent; the session chooses `recent` (the window), `none` or `all` at open; skipped messages are reported as `catch_up` gaps.
 - Reason: Eric asked for a configurable, recency-biased window and an explicit choice at connection time. Per channel, so a busy channel does not starve a quiet one.
 - Call: Eric, 2026-12-06 (the window, recency bias and the per-connection choice); proposal (the defaults, per channel, the `all` option and the gap reason)
 - Addendum (Eric, 2026-12-06): a server-wide setting and a per-channel setting each bound `catchup_max_messages`; delivery-41. The session's own `catchup_messages` (delivery-42) and capping `all` at the bound are proposals.

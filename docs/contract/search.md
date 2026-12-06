@@ -13,7 +13,7 @@ each engine computes it (Postgres `tsvector` and pgvector, Oracle Text and
 
 ## The operation
 
-**search-10** `search` takes: `query` (a line, at most 1024 characters), `mode` (`text`, `semantic` or `hybrid`; default `text`), and filters: `kinds` (any of `chat`, `memory`, `task`), `channels` (a list), `tags` (patterns, all of which must match), `sender`, `since` and `until` (times), `include_comments` and `include_deferred` (tasks; default false, task-42 and task-52), `order` (search-17), and a page size (1 to 50, default 20) with an opaque cursor.
+**search-10** `search` takes: `query` (a line, at most 1024 bytes and at most 32 words), `mode` (`text`, `semantic` or `hybrid`; default `text`), and filters: `kinds` (any of `chat`, `memory`, `task`), `channels` (a list), `tags` (patterns, all of which must match), `sender`, `since` and `until` (times), `include_comments` and `include_deferred` (tasks; default false, task-42 and task-52), `order` (search-17), and a page size (1 to 50, default 20) with an opaque cursor.
 
 **search-11** A search needs a non-empty `query` or at least one tag. A search with tags and no query returns matches newest first, whatever the mode. A search with neither is refused with `validation`. An unknown kind or mode is refused with `validation` naming it.
 
@@ -21,11 +21,11 @@ each engine computes it (Postgres `tsvector` and pgvector, Oracle Text and
 
 **search-13** Each hit carries the item's kind, channel, `seq`, task or memory id where it applies, sender and time, a `score`, a `snippet` (at most 300 bytes of the item's text, around the match in `text` mode, from the start otherwise), and `incorrect: true` for a flagged memory. Scores are comparable only within one response.
 
-**search-14** Text queries: the words of `query` must all appear (stemmed by the engine's language rules for English); a phrase in double quotes must appear as a phrase; a word ending in `*` matches as a prefix (at least 3 characters before the `*`). No other operator exists; other punctuation is treated as a word separator.
+**search-14** Text queries: the words of `query` must all appear; a phrase in double quotes must appear as a phrase; a word ending in `*` matches as a prefix (at least 3 characters before the `*`). No other operator exists; other punctuation is treated as a word separator. Words are prepared as search-16 says, and stemming applies to bare words only. A prefix that expands too broadly (more than 5000 distinct words) is refused with `validation` and reason `prefix_too_broad`, on both engines, never silently truncated.
 
-**search-15** `semantic` mode ranks items by the similarity of their embedding to the query's embedding. `hybrid` combines the `text` and `semantic` rankings by reciprocal rank fusion (k = 60). Within each mode, flagged memories come after unflagged ones before the page is cut (memory-33).
+**search-15** `semantic` mode ranks items by the cosine similarity of their embedding to the query's embedding; the ranking may be approximate. `hybrid` combines the `text` and `semantic` rankings by reciprocal rank fusion (k = 60). Within each mode, flagged memories come after unflagged ones before the page is cut (memory-33).
 
-**search-16** Text matching ignores case: words, phrases and prefixes match regardless of upper or lower case (Unicode case folding), on both engines. Accents and other diacritics are significant (`resume` does not match `résumé`). Tag patterns, channel names and sender names are lowercase by definition (glossary "Tag", glossary-03), and a filter given in uppercase is lowercased before matching. Semantic mode sends the query to the provider as written.
+**search-16** The server defines word analysis once and applies it the same way to stored text and to queries, on both engines: text is normalized to NFC; letters are lowercased by Unicode simple case mapping; a *word* is a maximal run of Unicode letters, digits and combining marks, and any other character separates words; there are no stop words; a word longer than 64 bytes is not indexed and matches nothing; a fixed English stemmer is applied to bare words only, never to prefixes or to the words of a phrase. Accents and other diacritics are significant (`resume` does not match `résumé`). The engines match only these prepared tokens. Tag patterns, channel names and sender names are lowercase by definition (glossary "Tag", glossary-03), and a filter given in uppercase is lowercased before matching. Semantic mode sends the query to the provider as written.
 
 **search-17** Results come in one total order, chosen by `order`:
 - `relevance` (the default when there is a query): by `score`, highest first;
@@ -33,13 +33,13 @@ each engine computes it (Postgres `tsvector` and pgvector, Oracle Text and
 
 Within either, flagged memories come after unflagged ones (search-15), and ties are broken by time, newest first, then by `seq`, highest first, so no two hits are ever tied. `order` without a query other than `newest` is refused with `validation`.
 
-**search-18** A cursor continues the order of the page that returned it: a later page never repeats a hit and never returns one that ranks above the previous page's last hit. Items written or changed after the first page may or may not appear on later pages; items deleted or made unreadable since never do (search-20).
+**search-18** A cursor continues the order of the page that returned it. In `newest` order a later page never repeats a hit and never returns one that ranks above the previous page's last hit. In `relevance` order, in every mode, a later page never repeats a hit, over a result set of at most 1000 hits that is fixed when the first page is computed; hits beyond the 1000th are not reachable. Items written or changed after the first page may or may not appear on later pages; items deleted or made unreadable since never do (search-20).
 
 ## What search may never reveal
 
 **search-20** Every hit, and every snippet, score and count a search returns, comes from an item the caller may `read` at the moment of the search: channel visibility and scope (access-01), inbox ownership (channel-05), the `inboxes` switch (channel-06), and, for an agent, never a pruned memory (memory-41) nor a deferred task unless asked (task-52).
 
-**search-21** A deleted, redacted or retention-removed item never appears in any mode, even when its index entry or embedding has not been removed yet: results are checked against the live items when the search runs.
+**search-21** A deleted, redacted or retention-removed item never appears in any mode, even when its index entry or embedding has not been removed yet: results are checked against the live items when the search runs. This includes items of a channel that was deleted and not yet purged (channel-12).
 
 **search-22** A search counts as a serve of each memory in its hits when the caller is an agent (memory-30).
 
@@ -59,6 +59,8 @@ Within either, flagged memories come after unflagged ones (search-15), and ties 
 
 **search-36** Embeddings and the full-text index are derived data (glossary "Derived data"): rebuildable from the items, never returned as such, and deleted with their item.
 
+**search-37** A committed item is found by `text` search within 2 seconds of the write returning to its caller. Embedding stays asynchronous (search-32).
+
 ## Decisions
 
 ### Search modes, kinds and tags from agentbus
@@ -69,7 +71,7 @@ Within either, flagged memories come after unflagged ones (search-15), and ties 
 ### A query language both engines support
 - Sources: agentbus uses SQLite FTS5 syntax; archive Postgres uses `tsvector` with phrase support (`internal/store/postgres/text.go`); Oracle Text has its own `CONTAINS` grammar.
 - Options: pass each engine's syntax through; define a small common language.
-- Choice: search-14: all words, quoted phrases, `*` prefixes, nothing else.
+- Choice: search-14: all words, quoted phrases, `*` prefixes, nothing else; the query is at most 1024 bytes and 32 words, and a prefix that expands past 5000 words is refused with `prefix_too_broad`.
 - Reason: the same query must return comparable results on Postgres and ADB; the server translates the common language into each engine's.
 - Call: proposal
 
@@ -94,9 +96,14 @@ Within either, flagged memories come after unflagged ones (search-15), and ties 
 - Choice: search-21 and search-36.
 - Call: proposal
 
-### Case and diacritics
-- Sources: Eric (2026-12-06) asked how case is handled; Postgres `english` text search and Oracle Text both fold case by default and both keep diacritics unless configured otherwise.
-- Choice: search-16: case-insensitive, diacritic-sensitive, identically on both engines.
+### Word analysis, case and diacritics
+- Sources: Eric (2026-12-06) asked how case is handled; Oracle review (the engines disagree on tokenizing, stop words, stemming scope, case mapping and normalization, so one conformance suite could not pass on both).
+- Choice: search-16 defines analysis once (NFC, simple lowercase, words as runs of letters, digits and combining marks, no stop words, a fixed English stemmer on bare words only, accents significant), applied by the server to text and queries; the engines match prepared tokens only.
+- Call: proposal
+
+### Bounded relevance result sets and text freshness
+- Sources: Oracle review (a keyset cursor over relevance scores cannot be stable when index statistics change between pages; Oracle Text indexes are not transactional).
+- Choice: search-18 promises no repeats over a result set of at most 1000 hits fixed at the first page for `relevance`, and the no-higher-rank rule for `newest` only; search-37 bounds when a committed item becomes text-searchable at 2 seconds; search-15 names cosine similarity.
 - Call: proposal
 
 ### Result ordering and stable pages

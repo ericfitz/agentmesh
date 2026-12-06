@@ -12,7 +12,7 @@ nothing else in the server decides access.
 3. **Visibility.** An object the caller may not see (access-13 for channels, access-30 for identities, the session rule access-40): refused with `not_found`, worded as if the object did not exist.
 4. **Permission.** A visible object and a missing permission or role: refused with `forbidden`, naming what is missing.
 
-**access-02** The groups an ACL entry may name are `everyone` (every identity), `admins` (every identity whose administrator flag is set) and `humans` (every identity of kind `human`). Membership is evaluated at the moment of each decision, never stored. The group names are reserved and can never be identity names.
+**access-02** The groups an ACL entry may name are `everyone` (every identity except `server`), `admins` (every identity whose administrator flag is set) and `humans` (every identity of kind `human`). Membership is evaluated at the moment of each decision, never stored. The group names are reserved and can never be identity names (glossary-11).
 
 **access-03** An identity's channel permissions are the union of the permissions of every ACL entry that applies to it: entries naming it, `everyone`, `admins` when it is an administrator, and `humans` when it is a human.
 
@@ -20,7 +20,7 @@ nothing else in the server decides access.
 
 ## Channels
 
-**access-10** A channel's permissions are `read` (history, receive, search, subscribe), `write` (send, and every task and memory write on the channel) and `admin` (change the ACL, rename, delete) and `relay` (send on behalf of a human, access-50 to access-53). Each is independent: `admin` does not imply `read` or `write`.
+**access-10** A channel's permissions are `read` (history, receive, search, subscribe), `write` (send, and every task and memory write on the channel) `admin` (change the ACL, rename, delete, redact messages, set the catch-up bound) and `relay` (send on behalf of a human, access-50 to access-53). Each is independent: `admin` does not imply `read` or `write`.
 
 **access-11** A server administrator holds `admin` on every channel implicitly, and nothing else: an administrator who needs to read or write a channel grants itself the permission through the ACL like anyone else.
 
@@ -50,9 +50,9 @@ nothing else in the server decides access.
 
 **access-32** A channel created by a scoped agent takes the agent's scope. An unscoped creator may create a channel in a scope by naming it under that scope (access-31); the channel then takes that scope.
 
-**access-33** Only administrators create scopes, mark them done and retire them. Creating a scope whose name is the first component of an existing channel outside that scope is refused with `conflict`.
+**access-33** Only administrators create scopes, mark them done and retire them. Creating a scope with a reserved name (glossary-11) is refused with `validation`, and one whose name is the first component of an existing channel outside that scope with `conflict`.
 
-**access-34** A scope is `open`, then `done` (no new identities or channels may be created in it; everything else works), then `retired`. Retiring a scope retires its agent identities (identity-51) and deletes its channels. A retired scope's name is never reused.
+**access-34** A scope is `open`, then `done` (no new identities or channels may be created in it, refused with `conflict`; everything else works), then `retired`. Retiring a scope retires its agent identities (identity-51) and deletes its channels (channel-12). A retired scope's name is never reused.
 
 **access-35** The `general` channel, and every channel not named under a scope, is outside every scope.
 
@@ -76,25 +76,26 @@ nothing else in the server decides access.
 
 ## The access table
 
-Each row is an operation, the object it acts on, what it requires after the scope gate and visibility steps, and its denial. Later areas add their operations; the consistency pass (Task 11) checks every operation has a row.
+Each row is an operation, the object it acts on, what it requires after the scope gate and visibility steps, and its denial. Every operation of the contract has a row.
 
 | Operation | Area | Object | Requires | Denial |
 |---|---|---|---|---|
 | server metadata (RFC 8414) | identity | server | open | none |
-| `register` | identity | server | open, by registration mode (identity-11) | `forbidden` |
+| `info` (`GET /v1/info`, api-71) | api | server | open | none |
+| `register` | identity | server | open, by registration mode (identity-11) | OAuth errors |
 | token endpoint | identity | server | open; the grant's own authentication | OAuth errors |
 | token revocation | identity | server token | the token's holder (client authentication) | OAuth errors |
-| client update (RFC 7592) | identity | agent | the registration access token | `unauthenticated` |
+| client update (RFC 7592) | identity | agent | the registration access token | OAuth errors |
 | `whoami` | identity | self | authenticated | `unauthenticated` |
 | `list_identities` | identity | identities | authenticated; filtered by access-30 | none (filter) |
-| `create_identity` | identity | server | administrator | `forbidden` |
+| `create_identity` | identity | server | administrator; not in a `done` scope (access-34) | `forbidden`, `conflict` |
 | `retire_identity` | identity | identity | administrator | `forbidden` |
 | `reset_credential` | identity | identity | administrator | `forbidden` |
 | enrollment tokens create, list, revoke | identity | server | administrator | `forbidden` |
 | `users` and `admins` add, remove, list | identity | server | administrator | `forbidden` |
-| create channel | channel | server | access-16 | `forbidden` |
-| list channels | channel | channels | authenticated; filtered by access-13 | none (filter) |
-| get channel | channel | channel | see (access-13) | `not_found` |
+| create channel | channel | server | access-16; not in a `done` scope (access-34) | `forbidden`, `conflict` |
+| `list_channels` (channel-18) | channel | channels | authenticated; filtered by access-13 | none (filter) |
+| `get_channel` (channel-18) | channel | channel | see (access-13) | `not_found` |
 | change ACL | channel | channel | `admin`; access-19 | `forbidden` |
 | rename channel | channel | channel | `admin`; access-31 for the new name | `forbidden`, `validation` |
 | set channel catch-up bound | delivery | channel | `admin` | `forbidden` |
@@ -102,20 +103,21 @@ Each row is an operation, the object it acts on, what it requires after the scop
 | delete channel | channel | channel | `admin`; never an inbox (channel-05) | `forbidden` |
 | redact message | message | channel | `admin` | `forbidden` |
 | subscribe | delivery | channel | `read` | `forbidden` |
-| unsubscribe | delivery | channel | scope gate only (access-15) | none |
-| send | message | channel | `write`; on behalf of a human, also access-51 | `forbidden` |
+| unsubscribe | delivery | channel | scope gate only (access-15); never the identity's own inbox (delivery-13) | `conflict` |
+| send | message | channel | `write`; on behalf of a human also `relay` (access-50), access-51 and access-53 | `forbidden` |
 | history | message | channel | `read` | `forbidden` |
-| receive | delivery | session | own session (access-40); delivers only channels it may `read` | `not_found` |
+| receive | delivery | session | own session (access-40); delivers only channels it may `read` | `not_found`, `session_lapsed` |
 | open or resume session | delivery | self | authenticated | `unauthenticated` |
-| close session, touch session | delivery | session | own session (access-40) | `not_found` |
-| peek | delivery | session | own session; counts only channels it may `read` | `not_found` |
-| watch | delivery | session | own session; wakes only for channels it may `read` | `not_found` |
+| close session | delivery | session | own session (access-40); a gone or lapsed session succeeds (delivery-07) | `not_found` |
+| touch session | delivery | session | own session (access-40) | `not_found`, `session_lapsed` |
+| peek | delivery | session | own session; counts only channels it may `read` | `not_found`, `session_lapsed` |
+| watch | delivery | session | own session; wakes only for channels it may `read` | `not_found`, `session_lapsed` |
 | tag subscribe, tag unsubscribe, list tag subscriptions | delivery | self | authenticated | `unauthenticated` |
-| create, update, claim, release, defer, delete task | task | task list | `write`; a cross-list reference also `read` on its target's list; `blocks` also `write` on each target's list | `forbidden`, `not_found` |
+| create, update, claim, release, defer, undefer, delete task | task | task list | `write`; a cross-list reference also `read` on its target's list (task-21); `blocks` also `write` on each target's list | `forbidden`, `not_found` |
 | get task, list tasks, task history | task | task list | `read` | `forbidden` |
 | create, edit, delete memory | memory | memory channel | `write`; for an agent, never a pruned memory (memory-41) | `forbidden`, `not_found` |
 | get memory, memory history | memory | memory channel | `read`; for an agent, never a pruned memory | `forbidden`, `not_found` |
-| memory feedback | memory | memory channel | `read` on each memory's channel | `forbidden`, `validation` |
+| memory feedback | memory | memory channel | `read` on each memory's channel | `forbidden`, `not_found`, `validation` |
 | restore memory, clear memory flag | memory | memory channel | a human with `write` (memory-42) | `forbidden` |
 | set status | status | own identity | an agent, from its own session (access-41) | `forbidden` |
 | list statuses, status history | status | identities | authenticated; only identities the caller may see (access-30) | `not_found` |
@@ -124,9 +126,13 @@ Each row is an operation, the object it acts on, what it requires after the scop
 | metrics (separate listener) | metrics | server | an OIDC token whose (issuer, subject) is in `metrics_readers` (metrics-05) | 401 |
 | search | search | channels | authenticated; hits filtered by `read` | none (filter) |
 | scope create, done, retire, list | access | server | administrator | `forbidden` |
-| set status | status | self | an agent (access-41) | `forbidden` |
 
 ## Decisions
+
+### Denial codes made consistent
+- Sources: the contract's own rules and the access table disagreed on several codes.
+- Choice: a `done` scope refuses new identities and channels with `conflict` (access-34); unsubscribing the own inbox is `conflict` (delivery-13); `send` also needs the relay rules for a human (access-51, access-53); delivery rows list `session_lapsed`; the table gains `info`, `undefer`, `list_channels` and `get_channel` rows, and one `set status` row.
+- Call: proposal
 
 ### Hidden channels answer not_found
 - Sources: archive `decide.go`: `Read`, `Write` and `Admin` answer `forbidden` whatever the `List` rule says, so an unscoped caller with no entry learns that a channel exists; ADR 0011 decision 6 hides only out-of-scope objects.

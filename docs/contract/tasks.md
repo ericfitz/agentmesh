@@ -20,7 +20,7 @@ a message of type `task` (message-10).
 | `priority` | integer | 0 (highest) to 4 | absent when unprioritized | task-30 |
 | `rank` | opaque string | 64 bytes | absent on a comment | Order among siblings, server-computed (task-31) |
 | `parent` | id of a task | n/a | absent at top level | Same list only (task-20) |
-| `references` | list of {`type`, `task`} | 32 | absent when none | task-21 |
+| `references` | list of {`type`, `task`} | 32 | absent when none | task-21; a member may carry a derived `missing: true` (task-23) |
 | `deferred_until` | time | n/a | absent when not deferred by time | task-50 |
 | `deferred` | boolean | n/a | never | Deferred indefinitely (task-50) |
 | `leased_until` | time | n/a | absent when no lease | task-14 |
@@ -31,7 +31,7 @@ a message of type `task` (message-10).
 | `updated_at` | time | n/a | never | The revision's `created_at` |
 | `updated_by` | id of an identity | n/a | never | The revision's sender |
 
-Derived on read, never stored: `blocked` (boolean), `open_blockers` (ids), `blocks` (ids of tasks that list this one as `blocked_by`), `comment_count`, `ready` (task-34).
+Derived on read, never stored: `blocked` (boolean), `open_blockers` (ids), `blocks` (ids of tasks that list this one as `blocked_by`), `comment_count`, `ready` (task-34), `depth` (task-32) and, on a reference, `missing` (task-23).
 
 ## Status and ownership
 
@@ -41,11 +41,11 @@ Derived on read, never stored: `blocked` (boolean), `open_blockers` (ids), `bloc
 
 **task-12** `claim` sets `in_progress` and makes the caller the owner, atomically. It succeeds only when the task is `pending`, unowned or owned by the caller, not blocked, not deferred (task-52), and not a comment; otherwise it is refused with `conflict` naming the reason. Of two claims racing for one task, exactly one succeeds; the other gets `conflict`.
 
-**task-13** `release` returns an `in_progress` task to `pending` and clears its owner and lease. The owner may release it, and so may anyone with `write` when the task is abandoned (task-15).
+**task-13** `release` returns an `in_progress` task to `pending` and clears its owner and lease. Anyone with `write` may release a task, its owner or not (task-17).
 
 **task-14** `leased_until` is an absolute time the owner chooses for an `in_progress` task; it must be in the future when set, else `validation`. Leaving `in_progress` clears it.
 
-**task-15** An `in_progress` task is *abandoned* when its lease has passed, or when its owner has had no live session (delivery-03) for `task_owner_grace` (default 15 minutes).
+**task-15** An `in_progress` task is *abandoned* when its lease has passed, or when its owner has had no live session (delivery-03) for `task_owner_grace_minutes` (default 15).
 
 **task-16** The server reclaims an abandoned task: it writes a revision returning it to `pending` with no owner and no lease, setting `reclaimed_from` (the previous owner) and `reclaimed_at`. Reclaim happens in maintenance and before any read or write of the list returns, so a reader never sees an abandoned task as `in_progress`. The mark clears when the task is claimed, gets an owner, or leaves `pending`.
 
@@ -55,7 +55,7 @@ Derived on read, never stored: `blocked` (boolean), `open_blockers` (ids), `bloc
 
 **task-20** `parent` names a task of the same list; a parent in another list, a missing parent, a comment as parent of a non-comment, or a change that would make a task its own ancestor is refused with `validation`. Depth (counting the top level as 1) is at most 8.
 
-**task-21** A reference is {`type`, `task`}. The types are `blocked_by` (readiness: task-33), `relates_to`, `duplicates` and `supersedes` (no effect on readiness). A reference may name a task in another list; adding one needs `read` on that list, else `not_found`.
+**task-21** A reference is {`type`, `task`}. The types are `blocked_by` (readiness: task-33), `relates_to`, `duplicates` and `supersedes` (no effect on readiness). A reference may name a task in another list; adding one needs `read` on that list: a list the caller cannot see (access-13) answers `not_found`, and a visible list without `read` answers `forbidden`.
 
 **task-22** `blocked_by` is stored on the waiting task. A create or update may also give `blocks` (ids of tasks this one blocks): the server writes a `blocked_by` reference onto each named task in the same transaction, as a revision of that task, which needs `write` on its list.
 
@@ -89,21 +89,21 @@ Derived on read, never stored: `blocked` (boolean), `open_blockers` (ids), `bloc
 
 **task-50** A `pending` task may be deferred until a time (`deferred_until`, in the future, else `validation`) or indefinitely (`deferred: true`). Deferring a task that is `in_progress` is refused with `conflict` (release it first); a comment cannot be deferred.
 
-**task-51** Anyone with `write` may defer or undefer. When `deferred_until` passes, the server writes a revision clearing it (by maintenance, within one maintenance interval), which wakes the list's watchers like any revision.
+**task-51** Anyone with `write` may defer (`defer`) or undefer (`undefer`, which clears `deferred_until` and `deferred`). When `deferred_until` passes, the server writes a revision clearing it (by maintenance, within one `maintenance_interval_seconds`, health-05), which wakes the list's watchers like any revision.
 
 **task-52** A task is deferred while its own deferral holds; a task with a deferred ancestor is hidden with it. `list_tasks`, the ready filter and search leave deferred tasks out unless `include_deferred` is true, and report how many they left out.
 
 ## Writes, context and history
 
-**task-60** `create_task`, `update_task`, `claim`, `release`, `defer` and `delete_task` need `write` on the list. Each writes one revision (message) per changed task, in one transaction, and returns the new revision. An update that changes nothing writes nothing and returns the current revision.
+**task-60** `create_task`, `update_task`, `claim`, `release`, `defer`, `undefer` and `delete_task` need `write` on the list. Each writes one revision (message) per changed task, in one transaction, and returns the new revision. An update that changes nothing writes nothing and returns the current revision.
 
-**task-61** An update merges `metadata` key by key (a key set to the empty string is removed, glossary-06); every other field it names replaces the old value.
+**task-61** An update merges `metadata` key by key (a key set to an empty value is removed, glossary-06); every other field it names replaces the old value.
 
 **task-62** `context` describes the writer of one revision (for example `repo`, `branch`, `commit`, `worktree`, `pr`, `host`, `harness`, `model`) and is never merged: each revision carries the context given with it, or, when none is given, the session's default context (delivery-01). Context is self-asserted by the client and never feeds an access decision.
 
 **task-63** `task_history` returns a task's revisions, newest first, each with its fields, `updated_by`, `updated_at` and `context`.
 
-**task-64** Server-written revisions (reclaim, deferral expiry, `blocks` writes) have the acting identity as sender when a request caused them, and the reserved `server` identity otherwise (`identity.md`, consistency pass).
+**task-64** Server-written revisions (reclaim, deferral expiry, `blocks` writes) have the acting identity as sender when a request caused them, and the reserved `server` identity otherwise (identity-07).
 
 ## Compaction
 
@@ -152,9 +152,14 @@ Derived on read, never stored: `blocked` (boolean), `open_blockers` (ids), `bloc
 - Choice: no guard, task-17.
 - Call: Eric (2026-10-25)
 
+### Release and undefer
+- Sources: task-13 let only the owner release while task-17 and the access table let anyone with `write` change any task; task-51 named `undefer` with no operation or row.
+- Choice: task-13: anyone with `write` may release; task-51 and task-60 name `undefer`; `depth` and `missing` join the derived fields.
+- Call: proposal
+
 ### Reclaim grace for sleeping owners
 - Sources: agentbus ADR 0005 decision 2 (reclaim when the owner has no live session or the lease passed); agentbus ADR 0023 (a laptop sleep should not reclaim everything).
-- Choice: task-15: no live session for `task_owner_grace` (default 15 minutes).
+- Choice: task-15: no live session for `task_owner_grace_minutes` (default 15).
 - Reason: with a 60-second session lease (delivery-03), reclaim on the first lapse would strip every task from a laptop that slept briefly.
 - Call: proposal
 
@@ -165,5 +170,5 @@ Derived on read, never stored: `blocked` (boolean), `open_blockers` (ids), `bloc
 
 ### A reserved server identity
 - Sources: archive reclaim revisions carry an empty sender; glossary: `sender` is always an identity.
-- Choice: task-64 names a reserved `server` identity for writes no request caused; `identity.md` gains it in the consistency pass.
+- Choice: task-64 names the reserved `server` identity (identity-07) for writes no request caused.
 - Call: proposal

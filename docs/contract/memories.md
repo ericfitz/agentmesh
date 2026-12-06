@@ -50,19 +50,19 @@ Agents see `incorrect` but never `pruned`, `served_count` or `used_count` (a pru
 
 **memory-10** `get_memory` returns the current revision; it needs `read` on the channel.
 
-**memory-30** A memory is *served* each time it appears in the result of an agent's `get_memory` or in an agent's search hits, counted once per memory per call. Reads by humans, and `memory_history`, are not serves.
+**memory-30** A memory is *served* each time it appears in the result of an agent's `get_memory` or in an agent's search hits, counted once per memory per call. Reads by humans, and `memory_history`, are not serves. `served_count` may be updated after the read returns, within one `maintenance_interval_seconds` (health-05).
 
-**memory-31** `memory_feedback` takes a list of {`memory`, `verdict`} pairs, where `verdict` is `used` or `incorrect`, and needs `read` on each memory's channel. The server validates every pair before applying any; an unknown verdict, an unknown, deleted or (for an agent) pruned memory, or a task or chat id is refused with `validation` naming each bad pair, and nothing is applied. `used` increments `used_count`; `incorrect` sets the `incorrect` flag. Feedback from the memory's author counts.
+**memory-31** `memory_feedback` takes a list of {`memory`, `verdict`} pairs, where `verdict` is `used` or `incorrect`, and needs `read` on each memory's channel. The server validates every pair before applying any; an unknown, deleted or (for an agent) pruned memory is refused with `not_found`, and an unknown verdict or a task or chat id with `validation` (`not_found` first when both occur), naming each bad pair, and nothing is applied. `used` increments `used_count`; `incorrect` sets the `incorrect` flag. Feedback from the memory's author counts.
 
-**memory-32** `accessed_at` is set on create and edit, and refreshed by every serve and every `used` feedback.
+**memory-32** `accessed_at` is set on create and edit, and refreshed by every serve and every `used` feedback; the refresh for a serve may be applied after the read returns, within one `maintenance_interval_seconds` (health-05).
 
 **memory-33** Search orders flagged (`incorrect`) memories after unflagged ones within each search mode, before any result limit is applied (`search.md`), and marks them `incorrect: true`.
 
 ## Pruning and expiry
 
 **memory-40** Maintenance soft-prunes a memory (sets `pruned`) when either rule holds:
-- *noise*: it has been served at least `memory_noise_serves` times (default 20) since its grace start, with no `used` feedback since then, and the grace start is at least `memory_noise_grace` (default 30 days) ago;
-- *incorrect*: it was flagged at least `memory_incorrect_grace` (default 14 days) ago, has been served more than `memory_incorrect_serves` times (default 5) since the flag, has had no `used` feedback since the flag, and has not been edited since.
+- *noise*: it has been served at least `memory_noise_serves` times (default 20) since its grace start, with no `used` feedback since then, and the grace start is at least `memory_noise_grace_days` (default 30) ago;
+- *incorrect*: it was flagged at least `memory_incorrect_grace_days` (default 14) ago, has been served more than `memory_incorrect_serves` times (default 5) since the flag, has had no `used` feedback since the flag, and has not been edited since.
 
 Either setting of a rule at 0 disables that rule.
 
@@ -91,6 +91,11 @@ Either setting of a rule at 0 disables that rule.
 - Sources: agentbus allows `reply_to` naming a memory's seq and later refused pruned and deleted ones (ADR 0033 items 21 and 24); message-30 limits replies to the same channel, and memory channels accept only memory operations (channel-04).
 - Choice: memory-06: memories carry no `reply_to`; the pruned and deleted reply cases cannot arise.
 - Reason: the agentbus rules existed to close holes that the same-channel rule and channel-04 already close.
+- Call: proposal
+
+### Feedback errors and asynchronous counters
+- Sources: memory-31 refused an unknown memory with `validation` while memory-41 and memory-05 answer `not_found`; Oracle review (every agent search writing hot rows).
+- Choice: memory-31 uses `not_found` for unknown, deleted and agent-pruned memories and `validation` for a bad verdict or a task or chat id; serve counts and `accessed_at` on a serve may lag by one maintenance interval (memory-30, memory-32).
 - Call: proposal
 
 ### Optimistic concurrency on edit

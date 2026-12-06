@@ -3,8 +3,9 @@
 The entities of agentmesh, their fields and the rules every area shares.
 Later areas define operations and behavior; this file defines what the
 things are. Field types are wire types: `id` is a positive 64-bit integer
-assigned by the server, `time` is an RFC 3339 UTC timestamp with
-millisecond precision, `name` and `line` follow the text rules below.
+assigned by the server, `seq` is a positive integer that never exceeds
+2^53-1 (api-02), `time` is an RFC 3339 UTC timestamp with millisecond
+precision, `name` and `line` follow the text rules below.
 
 ## Text rules
 
@@ -18,32 +19,40 @@ millisecond precision, `name` and `line` follow the text rules below.
 
 **glossary-05** A *text* field (message content, task description, memory body) is multi-line: glossary-01 applies, line breaks and tabs are allowed, and the other characters glossary-02 lists are allowed too.
 
-**glossary-06** An optional string field that is absent and one that is the empty string mean the same thing: the server stores and returns neither, and a response never contains an optional string field whose value is empty. A required string field that is empty is refused with `validation`.
+**glossary-06** An optional string field that is absent and one that is the empty string mean the same thing: the server stores and returns neither, and a response never contains an optional string field whose value is empty. A required string field that is empty is refused with `validation`. A map entry whose value is empty is never stored: on create it is dropped, and on a task update it removes the key (task-61). So no stored value is ever empty.
 
-**glossary-07** Bounds are stated in bytes of UTF-8 unless a field says characters. A value over its bound is refused with `validation`, never truncated.
+**glossary-07** Bounds are stated in bytes of UTF-8. A value over its bound is refused with `validation`, never truncated.
 
 ## Identity and time rules
 
 **glossary-08** Every entity that can be renamed or referenced from another entity has an immutable `id` assigned by the server. References between entities use the `id`; names are labels that may change where an area allows it.
 
-**glossary-09** Every time the server records (created, updated, expires, set) is the server's own clock at the moment of the write, never a time the client supplied.
+**glossary-09** Every time the server records (created, updated, expires, set) is the server's own clock at the moment of the write, never a time the client supplied. A message's `created_at` is taken after its `seq` is assigned, so time order never contradicts seq order on one server.
 
 **glossary-10** An `id` is never reused, even after the entity is deleted.
+
+**glossary-11** The names `everyone`, `admins`, `humans`, `server`, `general` and `dm` are reserved: an identity or a scope with one of them is refused with `validation`. A human name derived from an email (identity-33) that is reserved gets the suffix rule of identity-33.
+
+**glossary-12** Every stored string compares and orders by its bytes (byte order), never by a locale or collation. This covers names, `rank`, tie-breaks (api-41) and every list order.
+
+**glossary-13** A *replica* is one running server process. Several replicas may serve one database at the same time.
 
 ## Entities
 
 ### Identity
 
-A principal that authenticates: an agent or a human.
+A principal that authenticates: an agent or a human; the one exception is the reserved `server` identity, which never authenticates (identity-07).
 
 | Field | Type | Bound | Absent? | Meaning |
 |---|---|---|---|---|
 | `id` | id | 64-bit | never | Immutable identity id |
-| `name` | name | glossary-03 | never | Unique among live identities |
-| `kind` | enum | `agent`, `human` | never | Fixed at creation |
+| `name` | name | glossary-03 | never | Unique among all identities, retired included (identity-02) |
+| `kind` | enum | `agent`, `human`, `server` | never | Fixed at creation; `server` is reserved (identity-07) |
 | `admin` | boolean | n/a | never | The administrator flag |
 | `scope` | id of a scope | n/a | absent when unscoped | Only agents may be scoped |
 | `email` | line | 254 bytes | absent for agents | A human's address, from sign-in |
+| `issuer` | line | 512 bytes | absent for agents and until first sign-in | The provider's issuer, recorded at first sign-in (identity-05) |
+| `subject` | line | 256 bytes | absent for agents and until first sign-in | The provider's stable subject, recorded at first sign-in (identity-34) |
 | `created_at` | time | n/a | never | n/a |
 | `retired_at` | time | n/a | absent while live | Set when retired; a retired identity cannot authenticate |
 
@@ -59,6 +68,17 @@ A secret or public key set an agent proves possession of to obtain a server toke
 | `created_at` | time | n/a | never | n/a |
 | `revoked_at` | time | n/a | absent while valid | n/a |
 
+### Registration access token
+
+The RFC 7592 bearer an agent uses to manage its own registration. Defined in `identity.md` (identity-67). Only its hash is stored.
+
+| Field | Type | Bound | Absent? | Meaning |
+|---|---|---|---|---|
+| `id` | id | 64-bit | never | n/a |
+| `identity` | id of an identity | n/a | never | An agent; at most one valid token per agent |
+| `created_at` | time | n/a | never | n/a |
+| `revoked_at` | time | n/a | absent while valid | n/a |
+
 ### Enrollment token
 
 A one-time or limited-use secret that lets a new agent register when registration is not open.
@@ -66,11 +86,13 @@ A one-time or limited-use secret that lets a new agent register when registratio
 | Field | Type | Bound | Absent? | Meaning |
 |---|---|---|---|---|
 | `id` | id | 64-bit | never | n/a |
+| `label` | name | glossary-03 | absent when none given | Identifies the token to administrators and in the bootstrap file |
 | `identity_name` | name | glossary-03 | absent when any name may register | Binds the token to one name |
 | `scope` | id of a scope | n/a | absent when unscoped | Registers the agent into the scope |
-| `uses_left` | integer | 1 to 1000 | never | n/a |
+| `uses_left` | integer | 0 to 1000 | never | Counts down to 0 (identity-13) |
 | `expires_at` | time | n/a | never | n/a |
 | `created_at` | time | n/a | never | n/a |
+| `revoked_at` | time | n/a | absent while not revoked | Set by revocation (identity-54) |
 
 ### Server token
 
@@ -98,7 +120,7 @@ A boundary that confines scoped agents. Defined in `access.md`.
 
 ### Group
 
-A named set of identities an ACL entry may name. The groups are fixed: `everyone`, `admins`, `humans`. Membership is derived (`access.md`), never stored.
+A named set of identities an ACL entry may name. The groups are fixed: `everyone`, `admins`, `humans`. Membership is derived (`access.md`), never stored. The `server` identity belongs to none.
 
 ### Channel
 
@@ -110,9 +132,9 @@ A named, ordered stream of messages of one kind.
 | `name` | channel name | glossary-04 | never | Unique among live channels; may change (rename) |
 | `kind` | enum | `chat`, `tasks`, `memory`, `inbox` (channel-01) | never | Fixed at creation |
 | `scope` | id of a scope | n/a | absent when unscoped | n/a |
-| `creator` | id of an identity | n/a | never | Recorded, confers nothing (`access.md`) |
+| `creator` | id of an identity | n/a | absent when server-created (`general`, inboxes) | Recorded, confers nothing (`access.md`) |
 | `catchup_max_messages` | integer | 1 to 10000 | absent when unset | The channel's catch-up bound (delivery-41) |
-| `retention` | map of period to days | 1 to 36500 each | absent when no override | Per-channel retention overrides (channel-16) |
+| `retention` | map of period to days | keys `chat_days`, `task_revision_days`, `memory_days`, `idle_days`; 1 to 36500 each | absent when no override | Per-channel retention overrides (channel-16) |
 | `created_at` | time | n/a | never | n/a |
 
 ### ACL entry
@@ -135,6 +157,7 @@ One running instance of an identity (one agent process, one TUI window), with it
 | `identity` | id of an identity | n/a | never | n/a |
 | `display_name` | line | 200 bytes | never | Unique among the identity's open sessions (`delivery.md`) |
 | `hint` | name | glossary-03 | absent when none given | Suggests the display name |
+| `context` | map of line to line | as message `metadata` | absent when none | The session's default context for the revisions it writes (delivery-01) |
 | `opened_at` | time | n/a | never | n/a |
 | `lease_expires_at` | time | n/a | never | Extended by activity (`delivery.md`) |
 | `closed_at` | time | n/a | absent while open | n/a |
@@ -171,26 +194,26 @@ An entry in a channel. Every write to a channel, including a task or memory revi
 
 | Field | Type | Bound | Absent? | Meaning |
 |---|---|---|---|---|
-| `seq` | id | 64-bit | never | The order key (`channels-messages.md`) |
+| `seq` | seq (integer) | 64-bit, at most 2^53-1 | never | The order key (`channels-messages.md`) |
 | `channel` | id of a channel | n/a | never | n/a |
 | `sender` | id of an identity | n/a | never | n/a |
-| `sender_kind` | enum | `agent`, `human` | never | From the authenticated sender (`identity.md`) |
+| `sender_kind` | enum | `agent`, `human`, `server` | never | The kind of the `sender` identity (`identity.md`) |
 | `session` | session id | 1024 bytes | absent when sent outside a session | n/a |
 | `display_name` | line | 200 bytes | absent when sent outside a session | The sending session's display name at send time |
 | `created_at` | time | n/a | never | n/a |
 | `type` | enum | `chat`, `task`, `memory`, `acl_change`, `notice` | never | message-10 |
-| `subject` | line | 200 bytes | absent when none | n/a |
-| `content` | text | 64 KiB | never | n/a |
-| `reply_to` | seq | 64-bit | absent when not a reply | n/a |
-| `thread_root` | seq | 64-bit | never | message-31 |
+| `subject` | line | 200 bytes | absent when none or redacted | n/a |
+| `content` | text | 64 KiB | absent only when redacted | message-34 |
+| `reply_to` | seq (integer) | 64-bit, at most 2^53-1 | absent when not a reply | n/a |
+| `thread_root` | seq (integer) | 64-bit, at most 2^53-1 | never | message-31 |
 | `redacted` | boolean | n/a | never | message-34 |
-| `tags` | set of tag | 0 to 10 | absent when none | n/a |
-| `metadata` | map of line to line | 32 keys; key 64 characters; value 1024 characters | absent when none | n/a |
+| `tags` | set of tag | 0 to 10 | absent when none or redacted | n/a |
+| `metadata` | map of line to line | 32 keys; key 64 bytes; value 1024 bytes | absent when none or redacted | Entries with an empty value are never stored (glossary-06) |
 | `origin` | object | `channels-messages.md` | absent for a message sent through the API directly | External origin, for bridges |
 
 ### Tag
 
-A label on a message: 1 to 32 characters of `a-z`, `0-9` and `-`, with at most one `:` between other characters. Stored lowercase; a request may send uppercase, which is lowercased.
+A label on a message: 1 to 32 bytes of `a-z`, `0-9` and `-`, with at most one `:` between other characters. Stored lowercase; a request may send uppercase, which is lowercased.
 
 ### Task
 
@@ -217,6 +240,31 @@ The server's record of a completed write sent with an idempotency key, used to a
 Data the server computes from messages and can always rebuild: the full-text index, embeddings, snippets. Never a source of truth (`search.md`).
 
 ## Decisions
+
+### Reserved names
+- Sources: access-02 (group names can never be identity names) with no rule that refused them; the `server` identity (identity-07); channels `general` and `dm/...` (channel-05, channel-15).
+- Choice: glossary-11 reserves `everyone`, `admins`, `humans`, `server`, `general` and `dm` for identities and scopes, refused with `validation`; a derived human name that hits one takes the suffix rule of identity-33.
+- Call: proposal
+
+### seq is an integer, bounded
+- Sources: api-02 (`seq` and `revision` are JSON numbers); the glossary had typed `seq` as an id (a digit string).
+- Choice: `seq`, `reply_to` and `thread_root` are integers that never exceed 2^53-1, so a JSON number reads exactly; ids stay digit strings.
+- Call: proposal
+
+### Bounds in bytes, no empty map values
+- Sources: Oracle review (message metadata bounded in characters does not fit a 4000-byte column; an empty value is stored as NULL on Oracle); task-61 already used the empty value to remove a key.
+- Choice: metadata and context keys at most 64 bytes, values at most 1024 bytes; an entry with an empty value is never stored (glossary-06, glossary-07).
+- Call: proposal
+
+### Time order follows seq order
+- Sources: Oracle review (a transaction that waited for the counter could carry an earlier time than the seq before it).
+- Choice: a message's `created_at` is taken after its `seq` is assigned (glossary-09).
+- Call: proposal
+
+### String order is byte order
+- Sources: Oracle review (Postgres default collation and Oracle `NLS_SORT` order strings differently).
+- Choice: glossary-12; every comparison and order of stored strings is by bytes. Replica is defined as a server process (glossary-13).
+- Call: proposal
 
 ### Names: one strict character set
 - Sources: archive `internal/names` (`NameRule`: 1 to 128 bytes, any UTF-8 except controls and `/`); agentbus ADR 0027 (the one-line character rule, applied to names and subjects); agentbus registers names such as `Sam`.

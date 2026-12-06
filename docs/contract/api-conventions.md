@@ -7,11 +7,11 @@ operation; these rules are what it must say.
 
 ## Wire format
 
-**api-01** Requests and responses are JSON (`application/json`, UTF-8), except the OAuth endpoints, which follow their RFCs (form-encoded requests to the token, revocation and exchange endpoints), and `/livez` and the metrics listener (health-01, metrics-01). API operations are under `/v1/`; the OAuth and discovery documents are at their well-known paths (identity-29).
+**api-01** Requests and responses are JSON (`application/json`, UTF-8), except the OAuth endpoints, which follow their RFCs in request and error body (the token endpoint, which also serves token exchange, and the revocation endpoint take form-encoded requests; registration and client update are JSON), and `/livez` and the metrics listener (health-01, metrics-01). API operations are under `/v1/`; the OAuth and discovery documents are at their well-known paths (identity-29).
 
-**api-02** Ids are JSON strings of decimal digits, so clients whose numbers are 53-bit floats read them exactly. `seq` and `revision` are JSON numbers.
+**api-02** Ids are JSON strings of decimal digits, so clients whose numbers are 53-bit floats read them exactly. `seq` and `revision` are JSON numbers and never exceed 2^53-1.
 
-**api-03** Times are RFC 3339 strings in UTC with millisecond precision (`2026-12-06T14:03:07.123Z`), set by the server clock (glossary-09). Durations in requests and settings are whole seconds unless a rule says otherwise.
+**api-03** Times are RFC 3339 strings in UTC with millisecond precision (`2026-12-06T14:03:07.123Z`), set by the server clock (glossary-09). Durations in requests are whole seconds unless a rule says otherwise. A duration or size setting carries its unit in its name (`_seconds`, `_minutes`, `_hours`, `_days`, `_bytes`).
 
 **api-04** A member that is absent is omitted from responses, never sent as `null` or `""` (glossary-06). In requests, `null` and `""` both mean absent.
 
@@ -38,7 +38,7 @@ operation; these rules are what it must say.
 | `internal` | 500 | yes | A server fault; the cause is logged, never returned |
 | `unavailable` | 503 | per case | A dependency is unavailable (database, inspector, embedding provider) |
 
-The OAuth endpoints answer their RFCs' error bodies (`invalid_client`, `invalid_grant` and so on, identity-22) instead of problems.
+The OAuth endpoints answer their RFCs' error bodies (`invalid_client`, `invalid_grant`, `invalid_request`, `invalid_client_metadata`, `temporarily_unavailable`; identity-21, identity-28) instead of problems, registration and client update included.
 
 **api-12** `detail` never contains another identity's private data, content the caller may not read, a host name, a connection string or a secret. `internal` and `unavailable` details are fixed texts.
 
@@ -54,21 +54,25 @@ The OAuth endpoints answer their RFCs' error bodies (`invalid_client`, `invalid_
 
 **api-31** A request over a limit is refused with `rate_limited` and a `Retry-After` header: whole seconds, rounded up, until the request would be allowed.
 
-**api-32** The token, registration and exchange endpoints are limited per source address and per `client_id`, with `rate_auth_per_minute` (default 30) each, whether the attempt succeeds or not.
+**api-32** The token endpoint (which also serves token exchange), the revocation endpoint and the registration endpoints are limited per source address and per `client_id`, with `rate_auth_per_minute` (default 30) each, whether the attempt succeeds or not. A refusal is HTTP 429 with `Retry-After` (api-31) and the OAuth error `temporarily_unavailable`.
 
 ## Pagination
 
-**api-40** List operations return `items` and, when more remain, `next_cursor`, an opaque string. Passing it back returns the next page in the same order; a page never repeats an item of an earlier page. A cursor is valid only for the same operation, caller and filters; anything else is refused with `validation`. Cursors expire after one hour (`validation` with `reason: cursor_expired`).
+**api-40** List operations return `items` and, when more remain, `next_cursor`, an opaque string. Passing it back returns the next page in the same order; a page never repeats an item of an earlier page. This holds for every list unless its area pages by seq (message-50, delivery). A cursor is valid only for the same operation, caller and filters; anything else is refused with `validation`. Cursors expire after one hour (`validation` with `reason: cursor_expired`).
 
-**api-41** Every list has a stated, total order (each area names it); ties are broken by id.
+**api-41** Every list has a stated, total order (each area names it); ties are broken by id, and strings order by bytes (glossary-12). A list whose area names no order is ordered by creation, oldest first; this covers the scope list, the `users` and `admins` lists and tag subscriptions.
 
 ## Idempotency
 
-**api-50** Every mutating operation accepts an optional `Idempotency-Key` header (1 to 128 bytes of printable ASCII), except `open_session`, `receive`, `ack`, `peek`, `watch`, `touch_session` and the OAuth endpoints, which are refused with `validation` when they carry one.
+**api-50** Every mutating operation accepts an optional `Idempotency-Key` header (1 to 128 bytes of printable ASCII), except `open_session`, `receive` (its `ack` parameter included), `peek`, `watch`, `touch_session` and the OAuth endpoints, which are refused with `validation` when they carry one.
 
-**api-51** Keys are scoped per identity and kept for `idempotency_retention` (default 24 hours). A request with a key seen before for the same identity, operation and an identical body returns the first response (status and body) without running again; with a different operation or body it is refused with `conflict` (not retryable). Two requests with the same new key at once: one runs, the other is refused with `conflict` (retryable).
+**api-51** Keys are scoped per identity and kept for `idempotency_retention_hours` (default 24). A request with a key seen before for the same identity, operation and an identical body returns the first response (status and body) without running again; with a different operation or body it is refused with `conflict` (not retryable). Two requests with the same new key at once: one runs, the other is refused with `conflict` (retryable). A key whose request has been in progress for more than 60 seconds without completing is released, and the next request with that key runs.
 
 **api-52** Only completed responses are kept: a request that failed with a retryable error stores nothing, so a retry with the same key runs again.
+
+## Concurrency
+
+**api-72** Concurrent requests are serialized so that every rule (uniqueness, the last-administrator guard, cycle checks, caps, claim preconditions) holds after each commit. A request that loses a race gets `conflict` (retryable) where its precondition failed.
 
 ## Request ids
 
@@ -101,13 +105,18 @@ The OAuth endpoints answer their RFCs' error bodies (`invalid_client`, `invalid_
 ### Idempotency keys
 - Sources: archive ADR 0001 decisions 66 and 67 and the 2026-10-21 exemptions (Eric: header on mutating operations, per identity, a retention setting, exemptions for session and delivery operations).
 - Choice: api-50 to api-52, retention 24 hours.
-- Call: Eric (carried over); proposal (the 24-hour default, api-52)
+- Call: Eric (carried over); proposal (the 24-hour default, api-51; the 60-second release of an unfinished key)
 
 ### Rate limits
 - Sources: archive ADR 0003 decision 86 (per identity), ADR 0001 (429 with `Retry-After` in whole seconds), ADR 0013 decision 13 (refused writes are charged).
 - Choice: api-30 to api-32; the per-address limit on the authentication endpoints is new.
-- Reason: identity-22 answers every failure the same way, which hides which part was wrong but does not slow guessing.
+- Reason: identity-21 answers every failure the same way, which hides which part was wrong but does not slow guessing.
 - Call: Eric (carried over); proposal (defaults, api-32)
+
+### Settings carry their unit; races are serialized
+- Sources: settings were given as "1 hour", "30 days" with no unit per name; Oracle review (READ COMMITTED does not protect multi-row check-then-act rules on either engine).
+- Choice: api-03 (the unit is in the setting's name, for example `session_lease_seconds`, `catchup_max_age_hours`, `max_request_bytes`); api-72 (every rule holds after each commit; the loser of a race gets a retryable `conflict`); api-40 exempts lists paged by seq; api-41 gives a default order; api-50 drops `ack`, a `receive` parameter; api-01 and api-32 drop the separate exchange endpoint.
+- Call: proposal
 
 ### A discovery document
 - Sources: archive ADR 0001 decision 10 (`/v1/discover` with versions and capabilities).

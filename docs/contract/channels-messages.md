@@ -14,9 +14,9 @@ sessions is in `delivery.md`; tasks and memories in their own files.
 
 **channel-04** A `memory` channel holds memories (`memories.md`): its messages are memory revisions, written only through the memory operations; a plain `send` to it is refused with `validation`. Agents are never delivered a memory channel (`delivery.md`); they find memories by search.
 
-**channel-05** An `inbox` channel is one identity's direct-message inbox. The server creates it when the identity is created, named `dm/<identity name>`; nobody else can create a channel whose first name component is `dm`. Its ACL is fixed: the owner holds `read`; every identity that may see the owner (access-30) may `write`. Its ACL cannot be changed, and it cannot be renamed, deleted or unsubscribed by its owner. It belongs to its owner's scope regardless of its name (an exception to access-31), and is retired with its owner.
+**channel-05** An `inbox` channel is one identity's direct-message inbox. The server creates it when the identity is created, named `dm/<identity name>`; nobody else can create a channel whose first name component is `dm`. Its ACL is fixed: the owner holds `read`; every identity that may see the owner (access-30) may `write`. Its ACL cannot be changed, and it cannot be renamed, deleted or unsubscribed by its owner. It belongs to its owner's scope regardless of its name (an exception to access-31). It is deleted when its owner is retired (identity-51), with the messages in it, as `delete_channel` does (channel-12).
 
-**channel-06** The server setting `inboxes` is `enabled` (the default) or `disabled`. When it is disabled, inbox channels and their messages do not exist for any API: they appear in no list, history, receive, search or count; naming one is refused with `not_found`; no inbox is created for a new identity. The stored inboxes are kept, and enabling the setting again exposes them as they were.
+**channel-06** The server setting `inboxes` is `enabled` (the default) or `disabled`. When it is disabled, inbox channels and their messages do not exist for any API: they appear in no list, history, receive, search or count; naming one is refused with `not_found`; no inbox is created for a new identity. The stored inboxes are kept, and enabling the setting again exposes them as they were and creates at once every missing inbox of a live identity.
 
 ## Channel lifecycle
 
@@ -24,21 +24,23 @@ sessions is in `delivery.md`; tasks and memories in their own files.
 
 **channel-11** `rename_channel` changes the name and nothing else: the id, messages, subscriptions, cursors and ACL stay. It appends a message of type `notice` recording the old and new names. The new name obeys channel-10 and access-31.
 
-**channel-12** `delete_channel` deletes the channel, its messages, subscriptions, cursors and ACL, and its derived data, in one transaction. Its id is never reused; its name may be taken again by a new channel.
+**channel-12** `delete_channel` makes the channel and everything in it (messages, subscriptions, cursors, ACL, tasks, memories and derived data) disappear from every API at once, and frees its name for a new channel. Its id is never reused. Maintenance then purges the stored data in batches; until it has, search-21's live check covers derived data.
 
 **channel-13** A channel's messages of type `chat` are kept for its chat retention (channel-16) after they were sent, then deleted by maintenance; task and memory revisions follow their areas' rules. Other automatic deletion: scope retirement (access-34), identity-tied inboxes (channel-05), and idle channels (channel-17).
 
-**channel-16** Retention is managed by the server. Each retention period has a server-wide setting and an optional per-channel override that replaces it for that channel: chat retention (`chat_retention_days`, default 30, applies to `chat` and `inbox` channels), task revision retention (`task_revision_retention_days`, default 30, task-70) the memory retention of `memories.md`, and the channel idle period (`channel_idle_days`, default 30, channel-17). A server administrator sets or clears a channel's override (1 to 36500 days); a channel admin who is not a server administrator cannot. Changing a period applies at the next maintenance pass.
+**channel-16** Retention is managed by the server. Each retention period has a server-wide setting and an optional per-channel override that replaces it for that channel: chat retention (`chat_retention_days`, default 30, applies to `chat` and `inbox` channels), task revision retention (`task_revision_retention_days`, default 30, task-70), the memory retention of `memories.md` (`memory_retention_days`, memory-43), and the channel idle period (`channel_idle_days`, default 30, channel-17). The override keys are `chat_days`, `task_revision_days`, `memory_days` and `idle_days`. A server administrator sets or clears a channel's override (1 to 36500 days); a channel admin who is not a server administrator cannot. Changing a period applies at the next maintenance pass.
 
 **channel-17** Maintenance deletes a channel of kind `chat` or `tasks` (as `delete_channel` does, channel-12, with everything in it) when both hold: no message has been written on it by a request (server-written revisions such as reclaims and deferral expiries do not count) for its channel idle period (channel-16); and no identity subscribed to it has a live or resumable session (delivery-03). `general`, inboxes and memory channels are never deleted by this rule.
 
+**channel-18** `list_channels` returns the channels the caller may see (access-13), each with id, name, kind and scope, ordered by name (glossary-12); it filters by `kind` and by `scope`. `get_channel` returns one visible channel's id, name, kind, scope, creator, catch-up bound and retention overrides; any other channel answers `not_found`.
+
 **channel-14** A message removed by retention or deletion is gone from every API, including derived data (`search.md`); a reader that skips it is told through the gap report of `delivery.md`.
 
-**channel-15** The `general` channel exists on every server: created at first start with the default ACL and no creator, outside every scope. It can be renamed or deleted like any channel; the server does not recreate it.
+**channel-15** The `general` channel exists on every server: created at first start with the default ACL and no creator, outside every scope. The name `general` is reserved for identities and scopes (glossary-11). It can be renamed or deleted like any channel; the server does not recreate it.
 
 ## Messages
 
-**message-01** Every message has a `seq` assigned by the server at commit, unique across the server. If a reader can see a message with `seq` N, every message committed with a `seq` below N is already visible to every reader: seq order is commit order, across every replica.
+**message-01** Every message has a `seq` assigned by the server at commit, unique across the server. If a reader can see a message with `seq` N, every message committed with a `seq` below N is already visible to every reader: seq order is commit order, across every replica (a server process, glossary-13).
 
 **message-02** Order on a channel, in history, delivery and search ties, is `seq` order. No other order key exists.
 
@@ -56,19 +58,19 @@ sessions is in `delivery.md`; tasks and memories in their own files.
 | `task` | `tasks` | the task operations | A task revision (`tasks.md`) |
 | `memory` | `memory` | the memory operations | A memory revision (`memories.md`) |
 | `acl_change` | every kind | the server, on an ACL change | access-12 |
-| `notice` | every kind | the server | An event on the channel: rename, an identity retired, a redaction |
+| `notice` | every kind | the server | An event on the channel: a rename or a redaction |
 
 **message-11** A `send` creates a message of type `chat`; a client never supplies another type, and a request that names one is refused with `validation`. Clients that want to classify messages use tags (message-21).
 
-**message-12** A `notice` or `acl_change` message has `sender_kind` `agent`, the acting identity as `sender`, and a `content` the server writes; its structured details are in `metadata`.
+**message-12** A `notice` or `acl_change` message has the acting identity as `sender` and that identity's kind as `sender_kind`, and a `content` the server writes; its structured details are in `metadata`. When no request caused it (a write by maintenance), the `sender` is the reserved `server` identity (identity-07).
 
 ## Sending
 
-**message-20** `send` takes a channel, `content` (text, glossary-05, at most 64 KiB), and optionally `subject`, `tags`, `metadata`, `reply_to`, `origin`, `on_behalf_of` and an idempotency key (`api-conventions.md`). It returns the message's `seq`, `created_at` and `thread_root`.
+**message-20** `send` takes a channel, `content` (text, glossary-05, at most 64 KiB), and optionally `subject`, `tags`, `metadata`, `reply_to`, `origin` and `on_behalf_of`, and the `Idempotency-Key` header (api-50). It returns the message's `seq`, `created_at` and `thread_root`.
 
 **message-21** Tags (glossary "Tag") are allowed on `chat`, `inbox` and `memory` messages, at most 10, deduplicated after lowercasing; one invalid tag refuses the send with `validation`. Tags on a `tasks` channel are refused with `validation`.
 
-**message-22** `metadata` is a map of lines the server stores and returns unchanged; the server never interprets it, except the keys it writes itself on `notice` and `acl_change` messages.
+**message-22** `metadata` is a map of lines (keys at most 64 bytes, values at most 1024 bytes, glossary-06) the server stores and returns unchanged, except that an entry with an empty value is not stored; the server never interprets it, except the keys it writes itself on `notice` and `acl_change` messages.
 
 **message-23** `subject` is optional; when absent, clients display the first line of `content`.
 
@@ -84,15 +86,15 @@ sessions is in `delivery.md`; tasks and memories in their own files.
 
 ## Redaction
 
-**message-34** `redact_message` (channel `admin`) replaces a message's `content`, `subject`, `tags` and `metadata` with nothing, marks it `redacted`, removes its derived data, and appends a `notice` naming the redacted `seq` and who redacted it. The message keeps its `seq`, sender and thread fields. Redacting a redacted message succeeds and changes nothing.
+**message-34** `redact_message` (channel `admin`) removes a message's `content`, `subject`, `tags` and `metadata` (they are absent from then on, never empty), marks it `redacted`, removes its derived data, and appends a `notice` naming the redacted `seq` and who redacted it. The message keeps its `seq`, sender and thread fields. Redacting a redacted message succeeds and changes nothing.
 
 ## Origin: messages from external systems
 
-**message-40** A message may carry an `origin`: `system` (a name, glossary-03, such as `slack`), `external_id` (a line, at most 256 bytes, the external system's identifier of this message), `external_thread_id` (a line, at most 256 bytes, optional), `external_user` (a line, at most 256 bytes, optional), and `relayed_by` (an identity id, set only by the server, access-52).
+**message-40** A message may carry an `origin`: `system` (a name, glossary-03, such as `slack`), `external_id` (a line, at most 256 bytes, optional, the external system's identifier of this message), `external_thread_id` (a line, at most 256 bytes, optional), `external_user` (a line, at most 256 bytes, optional), and `relayed_by` (an identity id, set only by the server, access-52).
 
-**message-41** On one channel, at most one message exists per (`origin.system`, `origin.external_id`). A `send` that repeats an existing pair returns the existing message's result instead of creating another, so a relay may resend after a failure without duplicating.
+**message-41** On one channel, at most one message exists per (`origin.system`, `origin.external_id`) pair; the rule applies only to a message whose origin has an `external_id`. A `send` that repeats an existing pair returns the existing message's result instead of creating another, so a relay may resend after a failure without duplicating.
 
-**message-42** `history` and `receive` let a relay leave out messages of its own `origin.system`, so a relay never echoes back what it brought in.
+**message-42** `history` (message-50), `receive` and `watch` (delivery-26, delivery-34) take `exclude_origin_system`, so a relay leaves out messages of its own `origin.system` and never echoes back what it brought in.
 
 ## History
 
@@ -101,6 +103,21 @@ sessions is in `delivery.md`; tasks and memories in their own files.
 **message-51** `history` returns, with each page, whether older messages exist and the lowest seq retained on the channel, so a reader can tell retention from the channel's start.
 
 ## Decisions
+
+### Inbox lifecycle and channel reads
+- Sources: the first draft retired an inbox "with its owner" though channels have no retired state, and never created inboxes for identities made while `inboxes` was disabled; `list_channels` and `get_channel` had rows with no rule.
+- Choice: an inbox is deleted when its owner is retired (channel-05); enabling `inboxes` creates every missing inbox at once (channel-06); channel-18 defines `list_channels` and `get_channel`; a `notice` for a retired identity is dropped (message-10).
+- Call: proposal
+
+### Deletion is atomic to clients, purge is batched
+- Sources: Oracle review (one transaction over every row of a large channel locks rows and generates undo and redo on both engines; nothing a client sees needs a single physical delete).
+- Choice: channel-12: the channel disappears from every API at once and its name is free; maintenance purges the data in batches; search-21 covers derived data meanwhile.
+- Call: proposal
+
+### Redacted messages have no text; origin dedup needs an external id
+- Sources: Oracle review (an empty value is NULL on Oracle; a unique key over a NULL external id behaves differently on the two engines).
+- Choice: a redacted message has `content`, `subject`, `tags` and `metadata` absent (message-34, glossary); message-41 dedups only when `external_id` is present; `exclude_origin_system` is a filter of `receive` and `watch` as well as `history` (message-42).
+- Call: proposal
 
 ### Direct messages as an inbox kind, behind a deployment switch
 - Sources: agentbus ADR 0004 (inboxes `dm/<identity>`, owner-only read); archive ADR 0006 (Eric, 2026-10-19: no direct messages).

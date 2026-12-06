@@ -13,7 +13,7 @@ agent status board, health, the write-inspection webhook, and metrics.
 
 **status-04** An identity with no live session (delivery-03) is reported as `offline`, with its last stored status kept beside it (`last_tag`, `last_text`) and `since` the time that status was set. Nothing is written when a session closes or lapses.
 
-**status-05** `list_statuses` returns the current status of every agent the caller may see (access-30), with `live` true or false; agents that never set a status appear with no status. `status_history` returns one agent's revisions, newest first.
+**status-05** `list_statuses` returns the current status of every agent the caller may see (access-30), ordered by identity name (glossary-12), with `live` true or false; agents that never set a status appear with no status. `status_history` returns one agent's revisions, newest first.
 
 **status-06** Each identity keeps its newest `status_history_count` revisions (1 to 1000, default 20), counting the current one; the oldest beyond that are deleted by the same write. Status revisions are deleted with their identity and never by time.
 
@@ -26,11 +26,13 @@ agent status board, health, the write-inspection webhook, and metrics.
 **health-02** `health` reports readiness. It answers 503 with a fixed `unavailable` problem ("store unreachable") when the database cannot be reached; the cause goes only to the server log. Otherwise it answers 200 with a document whose detail depends on the caller:
 - no credentials: `status` only (`ok` or `degraded`);
 - any identity: also the server version, `started_at`, the database engine and schema version, and the embedding state (search-33, search-34: configured or not, the last pass's outcome and time, pending and rejected counts);
-- an administrator: also this replica's maintenance state (last run, its outcome, whether it holds the maintenance lock), the inspection state (health-04) and every current warning (for example "no administrator exists", identity-66).
+- an administrator: also this replica's maintenance state (last run, its outcome, whether it holds the maintenance lock), the inspection state (inspect-05) and every current warning (for example "no administrator exists", identity-66).
 
 **health-03** A request to `health` that presents an invalid or expired token is refused with `unauthenticated`, not answered at the no-credentials tier, so a client with a stale token sees the failure.
 
-**health-04** `status` is `degraded` when any of these holds: the embedding provider's last pass failed; the inspector's last call failed; maintenance has not completed on any replica for three maintenance intervals; no administrator exists. The no-credentials tier says only that something is wrong, not what.
+**health-04** `status` is `degraded` when any of these holds: the embedding provider's last pass failed; the inspector's last call failed; maintenance has not completed on any replica for three maintenance intervals (health-05); no administrator exists. The no-credentials tier says only that something is wrong, not what.
+
+**health-05** Maintenance runs on a replica every `maintenance_interval_seconds` (1 to 3600, default 60), under the maintenance lock (health-02). A *maintenance interval* is that period.
 
 ## Write inspection
 
@@ -42,7 +44,7 @@ agent status board, health, the write-inspection webhook, and metrics.
 
 **inspect-04** A refused write is not stored and is answered `inspection_rejected` (HTTP 422, not retryable); the inspector's `code` and `reason` go to the server log with the `request_id`, not to the sender.
 
-**inspect-05** A failure (no answer within `inspection_timeout`, default 5 seconds; a non-2xx answer; an answer that is not one of inspect-03's) follows `inspection_on_failure`: `closed` (the default) refuses the write with `unavailable` (HTTP 503, retryable) and stores nothing; `open` stores the write uninspected. Either way the failure is logged at warn and marks health `degraded` until an inspection succeeds.
+**inspect-05** A failure (no answer within `inspection_timeout_seconds`, default 5; a non-2xx answer; an answer that is not one of inspect-03's) follows `inspection_on_failure`: `closed` (the default) refuses the write with `unavailable` (HTTP 503, retryable) and stores nothing; `open` stores the write uninspected. Either way the failure is logged at warn and marks health `degraded` until an inspection succeeds.
 
 **inspect-06** What is stored is exactly what was inspected. If the content to be stored would differ from what the webhook saw (for example a concurrent edit changed the merged task metadata), the write is refused with `conflict` (retryable) and nothing is stored.
 
@@ -82,6 +84,11 @@ agent status board, health, the write-inspection webhook, and metrics.
 - Sources: archive ADR 0014 (Eric, 2026-10-27: per identity, offline derived at read, agents set only their own, eight tags with `offline` server-only, prune to 20 at write, pull only, a revision on every call, `problem` optional) and agentbus ADR 0026 (the same decisions).
 - Choice: adopted, status-01 to status-07.
 - Call: Eric (carried over)
+
+### Maintenance interval and list order
+- Sources: task-51 and health-04 used a "maintenance interval" with no setting; api-41 required every list to name its order and `list_statuses` did not.
+- Choice: health-05 defines `maintenance_interval_seconds` (default 60); status-05 orders by identity name.
+- Call: proposal
 
 ### Context on status reports (#97)
 - Sources: #97 (context on status reports, with a session default); task-62.
