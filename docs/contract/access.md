@@ -98,6 +98,7 @@ Each row is an operation, the object it acts on, what it requires after the scop
 | change ACL | channel | channel | `admin`; access-19 | `forbidden` |
 | rename channel | channel | channel | `admin`; access-31 for the new name | `forbidden`, `validation` |
 | set channel catch-up bound | delivery | channel | `admin` | `forbidden` |
+| set channel retention override | channel | channel | administrator (channel-16) | `forbidden` |
 | delete channel | channel | channel | `admin`; never an inbox (channel-05) | `forbidden` |
 | redact message | message | channel | `admin` | `forbidden` |
 | subscribe | delivery | channel | `read` | `forbidden` |

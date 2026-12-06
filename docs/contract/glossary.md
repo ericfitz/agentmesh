@@ -112,6 +112,7 @@ A named, ordered stream of messages of one kind.
 | `scope` | id of a scope | n/a | absent when unscoped | n/a |
 | `creator` | id of an identity | n/a | never | Recorded, confers nothing (`access.md`) |
 | `catchup_max_messages` | integer | 1 to 10000 | absent when unset | The channel's catch-up bound (delivery-41) |
+| `retention` | map of period to days | 1 to 36500 each | absent when no override | Per-channel retention overrides (channel-16) |
 | `created_at` | time | n/a | never | n/a |
 
 ### ACL entry

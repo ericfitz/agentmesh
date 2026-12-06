@@ -164,6 +164,9 @@ The contract phase mines, for ideas only:
 - **TUI:** the terminal UI, on `agentmesh-client`.
 - **Slack bridge:** a separate service, a pure API client with its own
   small store for the Slack mapping.
+- **Compactor (later, Eric 2026-12-06):** a companion service, a pure API
+  client, for auto-compaction of task lists with optional summarize and
+  convert-to-memory. The server does retention only.
 - The original code moved to `ericfitz/agentmesh-archive` (GitHub rename,
   so history, issues, wiki and Projects went with it; Eric 2026-12-05). It
   is frozen as a reference and is marked Archived on GitHub only after the

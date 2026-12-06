@@ -107,7 +107,9 @@ Derived on read, never stored: `blocked` (boolean), `open_blockers` (ids), `bloc
 
 ## Compaction
 
-**task-70** The revisions of a task that has been `completed` or `rejected` for `task_revision_retention_days` (default 30) are deleted except its current revision. The current revision of a task is never deleted by retention; chat retention (channel-13) does not apply to task lists.
+**task-70** The revisions of a task that has been `completed` or `rejected` for the list's task revision retention (channel-16) are deleted except its current revision. The current revision of a task is never deleted by retention; chat retention (channel-13) does not apply to task lists.
+
+**task-71** Compaction beyond task-70 (rolling finished work up, summarizing it, converting it to memories, deleting closed tasks) is not done by the server. A separate companion service may do it as an API client, with the task, memory and history operations of this contract.
 
 ## Decisions
 
@@ -136,9 +138,9 @@ Derived on read, never stored: `blocked` (boolean), `open_blockers` (ids), `bloc
 
 ### Compaction (#95)
 - Sources: #95 (a rule-driven compactor: drop revisions, roll up, summarize, delete).
-- Choice: one fixed rule, task-70 (drop old revisions of closed tasks after 30 days). Roll-up, summaries and a rule engine are declined for now.
-- Reason: bounds growth with one setting; the rest needs a design of its own when a real list needs it.
-- Call: proposal
+- Choice: the server does retention only (task-70, with channel-16's server-wide setting and per-channel override). Compaction (auto-compaction, optional summarize, optional convert-to-memory) is a companion service outside the server (task-71), designed later in its own repository.
+- Reason: Eric (2026-12-06): retention is the server's job; compaction can live outside it.
+- Call: Eric, 2026-12-06
 
 ### Context on writes (#97)
 - Sources: #97 (optional key/value context on task writes and status reports, per revision, a session default, never used for access).

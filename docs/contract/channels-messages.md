@@ -26,7 +26,9 @@ sessions is in `delivery.md`; tasks and memories in their own files.
 
 **channel-12** `delete_channel` deletes the channel, its messages, subscriptions, cursors and ACL, and its derived data, in one transaction. Its id is never reused; its name may be taken again by a new channel.
 
-**channel-13** A channel's messages of type `chat` are kept for `chat_retention_days` (default 30) after they were sent, then deleted by maintenance; task and memory revisions follow their areas' rules. Other automatic deletion: scope retirement (access-34), identity-tied inboxes (channel-05), and the empty-channel rule, which is open (README "Open items").
+**channel-13** A channel's messages of type `chat` are kept for its chat retention (channel-16) after they were sent, then deleted by maintenance; task and memory revisions follow their areas' rules. Other automatic deletion: scope retirement (access-34), identity-tied inboxes (channel-05), and the empty-channel rule, which is open (README "Open items").
+
+**channel-16** Retention is managed by the server. Each retention period has a server-wide setting and an optional per-channel override that replaces it for that channel: chat retention (`chat_retention_days`, default 30, applies to `chat` and `inbox` channels), task revision retention (`task_revision_retention_days`, default 30, task-70) and the memory retention of `memories.md`. A server administrator sets or clears a channel's override (1 to 36500 days); a channel admin who is not a server administrator cannot. Changing a period applies at the next maintenance pass.
 
 **channel-14** A message removed by retention or deletion is gone from every API, including derived data (`search.md`); a reader that skips it is told through the gap report of `delivery.md`.
 
@@ -162,3 +164,9 @@ sessions is in `delivery.md`; tasks and memories in their own files.
 - Choice: one kind, channel-01. Comments, priority, deferral (#94), typed references (#93) and the ready filter (#92) are features of every task, specified in `tasks.md`.
 - Reason: a second kind or a flag buys only enforced flatness, at the cost of a second aggregate or branching rules.
 - Call: Eric, 2026-12-05
+
+### Retention: server-wide settings with per-channel overrides
+- Sources: Eric (2026-12-06): retention is managed by the server, with server-wide settings and per-channel overrides.
+- Choice: channel-16. Overrides are set by server administrators only.
+- Reason: retention decides storage, which is the operator's concern; a channel admin could otherwise keep a busy channel forever.
+- Call: Eric, 2026-12-06 (server-managed, server-wide plus per-channel); proposal (administrators only, the range)
