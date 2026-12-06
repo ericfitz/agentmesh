@@ -46,7 +46,15 @@ cursors, receive, acknowledgement, peek and watch. Message order is
 
 **delivery-20** Each session has one cursor per subscribed channel and one for its tag feed: the highest seq it has acknowledged there.
 
-**delivery-21** Each identity has an *acked mark* per subscribed channel and one for its tag feed: the highest seq any of its sessions has acknowledged there. A new session (not a resume) starts each cursor at the identity's acked mark, or, with none, where the subscription began (delivery-11), so an identity with no live session misses nothing that is still retained.
+**delivery-21** Each identity has an *acked mark* per subscribed channel and one for its tag feed: the highest seq any of its sessions has acknowledged there. A new session (not a resume) starts each cursor from the identity's acked mark, or, with none, from where the subscription began (delivery-11), limited by the catch-up window it asks for (delivery-37 to delivery-40).
+
+**delivery-37** `open_session` takes `backlog`: `recent` (the default), `none` or `all`. It applies to a new session only; a resume (delivery-04) restores the session's exact cursors and ignores it.
+
+**delivery-38** With `backlog: recent`, each of the new session's cursors (per subscribed channel, and the tag feed) starts at the latest of: the start of delivery-21; just below the oldest message younger than `catchup_max_age` (default 24 hours); and just below the `catchup_max_messages` most recent messages the session would be delivered there (default 100). So when more messages are eligible than the limit allows, the most recent ones are delivered and the older ones are skipped.
+
+**delivery-39** With `backlog: none`, every cursor of the new session starts at the newest committed message: only messages committed after the open are delivered. With `backlog: all`, delivery-21 applies with no window: everything above the acked marks that retention still holds.
+
+**delivery-40** Messages a catch-up window skips are reported in the session's first batch on each channel as a gap (delivery-27) with reason `catch_up`, distinct from reason `retention`. Skipping moves only the new session's cursors; the identity's acked marks move when that session acknowledges, as usual. `catchup_max_age` and `catchup_max_messages` are server settings; `catchup_max_messages` is 1 to 10000.
 
 **delivery-22** `receive` hands out a *batch*: the next messages above the session's cursors across its subscriptions and tag feed, in seq order, at most `count` (1 to 100, default 20) and at most 1 MiB of messages, except that the first message is always included whatever its size. It returns the batch and a batch token.
 
@@ -58,7 +66,7 @@ cursors, receive, acknowledgement, peek and watch. Message order is
 
 **delivery-26** `receive` takes an optional channel filter (a list of channels): only those channels are delivered in this batch; the other cursors do not move. Naming a channel needs only the scope gate (access-15).
 
-**delivery-27** When retention or deletion removed messages between a cursor and the next delivered message on a channel, the batch reports a gap: the channel and the seq range the session will never see. Tag-feed deliveries report no gaps.
+**delivery-27** When retention or deletion removed messages between a cursor and the next delivered message on a channel, the batch reports a gap: the channel, the seq range the session will never see, and the reason (`retention`, or `catch_up` from delivery-40). Tag-feed deliveries report only `catch_up` gaps.
 
 **delivery-28** A message the session may no longer `read` at hand-out time is skipped silently and its cursor passes it.
 
@@ -133,3 +141,9 @@ cursors, receive, acknowledgement, peek and watch. Message order is
 ### Server-initiated MCP notifications (#13)
 - Choice: out of the server contract; the MCP repository builds on `watch` (`sources.md`).
 - Call: proposal
+
+### Catch-up window for new sessions
+- Sources: archive Decision 75 (a new session continues from the identity's acked mark, so nothing retained is missed); Eric (2026-12-06): an agent offline for a month is working on something new, and a month of backlog at connect is wrong.
+- Choice: delivery-37 to delivery-40: a server window by age (`catchup_max_age`, default 24 hours) and count (`catchup_max_messages`, default 100), applied per channel and keeping the most recent; the session chooses `recent` (the window), `none` or `all` at open; skipped messages are reported as `catch_up` gaps.
+- Reason: Eric asked for a configurable, recency-biased window and an explicit choice at connection time. Per channel, so a busy channel does not starve a quiet one.
+- Call: Eric, 2026-12-06 (the window, recency bias and the per-connection choice); proposal (the defaults, per channel, the `all` option and the gap reason)
