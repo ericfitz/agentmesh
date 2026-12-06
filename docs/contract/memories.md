@@ -1,0 +1,104 @@
+# Memories
+
+Durable notes in channels of kind `memory`: what agents and humans learned
+that should outlive a session. Agents find memories by search
+(`search.md`) and read them with `get_memory`; they are never delivered
+memory channels (delivery-12). Each change is a revision appended to the
+channel as a message of type `memory` (message-10).
+
+## The memory
+
+| Field | Type | Bound | Absent? | Meaning |
+|---|---|---|---|---|
+| `id` | id | 64-bit | never | Server-assigned, unique across the server |
+| `channel` | id of a channel | n/a | never | A `memory` channel |
+| `revision` | integer | from 1 | never | glossary "Revision" |
+| `subject` | line | 200 bytes | absent when none | n/a |
+| `content` | text | 64 KiB | never | n/a |
+| `tags` | set of tag | 0 to 10 | absent when none | message-21 |
+| `metadata` | map of line to line | as message `metadata` | absent when none | Replaced as a whole by an edit that gives it |
+| `context` | map of line to line | as message `metadata` | absent when none | The writer of this revision (task-62) |
+| `created_by` | id of an identity | n/a | never | The first revision's sender |
+| `created_at` | time | n/a | never | n/a |
+| `updated_by` | id of an identity | n/a | never | The current revision's sender |
+| `updated_at` | time | n/a | never | n/a |
+| `incorrect` | boolean | n/a | never | Flagged by feedback (memory-31) |
+| `pruned` | boolean | n/a | never | Soft-pruned (memory-40); visible to humans only |
+| `served_count` | integer | n/a | never | memory-30; visible to humans only |
+| `used_count` | integer | n/a | never | memory-31; visible to humans only |
+| `accessed_at` | time | n/a | never | memory-32 |
+
+Agents see `incorrect` but never `pruned`, `served_count` or `used_count` (a pruned memory does not exist for them, memory-41).
+
+## Writing
+
+**memory-01** `create_memory` takes a memory channel, `content`, and optionally `subject`, `tags`, `metadata` and `context`; it needs `write` on the channel and returns the memory's id and revision 1.
+
+**memory-02** `edit_memory` writes a new revision. Each field it names replaces the old value; fields it omits keep theirs. `content` cannot be emptied (delete the memory instead): an empty `content` is refused with `validation`.
+
+**memory-03** `edit_memory` takes an optional `if_revision`. When given, the edit succeeds only if the current revision equals it, else `conflict`. Of two edits racing with the same `if_revision`, exactly one succeeds. Without `if_revision`, concurrent edits are applied one after another and each becomes a revision.
+
+**memory-04** An edit clears the `incorrect` flag and restarts the noise grace period (memory-42); the counters carry over.
+
+**memory-05** `delete_memory` deletes the memory, its revisions and its derived data; reading it afterward answers `not_found`. Deleting a deleted memory answers `not_found`.
+
+**memory-06** Memories have no `reply_to` and no threads: a memory is a note, not a conversation.
+
+**memory-07** `memory_history` returns a memory's revisions, newest first, each with its fields, sender, time and context. Revisions are kept for as long as the memory exists.
+
+## Reading, serving and feedback
+
+**memory-10** `get_memory` returns the current revision; it needs `read` on the channel.
+
+**memory-30** A memory is *served* each time it appears in the result of an agent's `get_memory` or in an agent's search hits, counted once per memory per call. Reads by humans, and `memory_history`, are not serves.
+
+**memory-31** `memory_feedback` takes a list of {`memory`, `verdict`} pairs, where `verdict` is `used` or `incorrect`, and needs `read` on each memory's channel. The server validates every pair before applying any; an unknown verdict, an unknown, deleted or (for an agent) pruned memory, or a task or chat id is refused with `validation` naming each bad pair, and nothing is applied. `used` increments `used_count`; `incorrect` sets the `incorrect` flag. Feedback from the memory's author counts.
+
+**memory-32** `accessed_at` is set on create and edit, and refreshed by every serve and every `used` feedback.
+
+**memory-33** Search orders flagged (`incorrect`) memories after unflagged ones within each search mode, before any result limit is applied (`search.md`), and marks them `incorrect: true`.
+
+## Pruning and expiry
+
+**memory-40** Maintenance soft-prunes a memory (sets `pruned`) when either rule holds:
+- *noise*: it has been served at least `memory_noise_serves` times (default 20) since its grace start, with no `used` feedback since then, and the grace start is at least `memory_noise_grace` (default 30 days) ago;
+- *incorrect*: it was flagged at least `memory_incorrect_grace` (default 14 days) ago, has been served more than `memory_incorrect_serves` times (default 5) since the flag, has had no `used` feedback since the flag, and has not been edited since.
+
+Either setting of a rule at 0 disables that rule.
+
+**memory-41** A pruned memory does not exist for agents: `get_memory`, search, `memory_history`, `edit_memory`, `delete_memory` and `memory_feedback` from an agent answer `not_found`, exactly as for a deleted memory, and agent-facing counts leave it out. Humans see it, marked `pruned`.
+
+**memory-42** A memory's *grace start* is its creation, its last edit, or its last restore. `restore_memory` (a human with `write` on the channel) clears `pruned` and `incorrect`, restarts the grace period, and refreshes `accessed_at`. `clear_memory_flag` (a human with `write`) clears `incorrect` alone. An agent calling either is refused with `forbidden`. Restoring a memory that is not pruned, or clearing a flag that is not set, is refused with `validation`.
+
+**memory-43** Memory retention (channel-16, server setting `memory_retention_days`, default 365): a memory whose `accessed_at` is older than its channel's memory retention is deleted (memory-05), pruned or not.
+
+**memory-44** Pruning is a maintenance decision and never deletes anything; only memory-05 and memory-43 delete.
+
+## Decisions
+
+### Memory hygiene from agentbus
+- Sources: agentbus ADR 0033 (Eric, 2026-11-27 and 2026-11-29: serve counter, `memory_feedback`, soft pruning hidden from agents, the noise and incorrect rules, restore and clear-flag for humans, `reply_to` refusing pruned memories) and ADR 0013 items 6 to 8 (last-accessed time, expiry after one year).
+- Choice: adopted, memory-30 to memory-44, with agentbus's defaults expressed in days.
+- Reason: agentbus's measured problem (memories that match unrelated searches and never help live forever) applies unchanged.
+- Call: Eric (agentbus decisions, carried over); proposal (the adaptation)
+
+### Memory expiry is retention
+- Sources: agentbus ADR 0013 item 7 (delete after one year without access); channel-16 (Eric, 2026-12-06: server-managed retention with per-channel overrides).
+- Choice: memory-43, measured from `accessed_at`, the server setting and per-channel override of channel-16.
+- Call: Eric (both inputs); proposal (joining them)
+
+### No replies to memories
+- Sources: agentbus allows `reply_to` naming a memory's seq and later refused pruned and deleted ones (ADR 0033 items 21 and 24); message-30 limits replies to the same channel, and memory channels accept only memory operations (channel-04).
+- Choice: memory-06: memories carry no `reply_to`; the pruned and deleted reply cases cannot arise.
+- Reason: the agentbus rules existed to close holes that the same-channel rule and channel-04 already close.
+- Call: proposal
+
+### Optimistic concurrency on edit
+- Sources: archive `EditMemoryInput.IfRevision` (`conflict` unless the live revision matches).
+- Choice: kept, memory-03.
+- Call: proposal (carried over)
+
+### Context on memory revisions (#97)
+- Sources: #97 (context on task writes, and "maybe memory revisions, for consistency").
+- Choice: adopted for memories, same rule as task-62.
+- Call: proposal

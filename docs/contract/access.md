@@ -113,6 +113,10 @@ Each row is an operation, the object it acts on, what it requires after the scop
 | tag subscribe, tag unsubscribe, list tag subscriptions | delivery | self | authenticated | `unauthenticated` |
 | create, update, claim, release, defer, delete task | task | task list | `write`; a cross-list reference also `read` on its target's list; `blocks` also `write` on each target's list | `forbidden`, `not_found` |
 | get task, list tasks, task history | task | task list | `read` | `forbidden` |
+| create, edit, delete memory | memory | memory channel | `write`; for an agent, never a pruned memory (memory-41) | `forbidden`, `not_found` |
+| get memory, memory history | memory | memory channel | `read`; for an agent, never a pruned memory | `forbidden`, `not_found` |
+| memory feedback | memory | memory channel | `read` on each memory's channel | `forbidden`, `validation` |
+| restore memory, clear memory flag | memory | memory channel | a human with `write` (memory-42) | `forbidden` |
 | search | search | channels | authenticated; hits filtered by `read` | none (filter) |
 | scope create, done, retire, list | access | server | administrator | `forbidden` |
 | set status | status | self | an agent (access-41) | `forbidden` |
