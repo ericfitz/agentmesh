@@ -121,7 +121,7 @@ A grant of permissions on one channel to one identity or group.
 |---|---|---|---|---|
 | `channel` | id of a channel | n/a | never | n/a |
 | `principal` | identity id or group name | n/a | never | n/a |
-| `permissions` | set of enum | `read`, `write`, `admin` | never; an entry with no permission is deleted | n/a |
+| `permissions` | set of enum | `read`, `write`, `admin`, `relay` | never; an entry with no permission is deleted | n/a |
 
 ### Session
 
