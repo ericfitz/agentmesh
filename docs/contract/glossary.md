@@ -27,7 +27,7 @@ precision, `name` and `line` follow the text rules below.
 
 **glossary-08** Every entity that can be renamed or referenced from another entity has an immutable `id` assigned by the server. References between entities use the `id`; names are labels that may change where an area allows it.
 
-**glossary-09** Every time the server records (created, updated, expires, set) is the server's own clock at the moment of the write, never a time the client supplied. A message's `created_at` is taken after its `seq` is assigned, so time order never contradicts seq order on one server.
+**glossary-09** Every time the server records (created, updated, expires, set) is the database server's clock at the moment of the write (one clock for every replica), never a time the client supplied. A message's `created_at` is taken after its `seq` is assigned, so time order never contradicts seq order.
 
 **glossary-10** An `id` is never reused, even after the entity is deleted.
 
