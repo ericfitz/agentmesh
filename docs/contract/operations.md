@@ -68,7 +68,7 @@ agent status board, health, the write-inspection webhook, and metrics.
 
 **log-01** The server writes its log to standard output, one JSON object per line. There is no logs endpoint; collecting and shipping the log is the platform's job.
 
-**log-02** Every line has `time`, `level` (`debug`, `info`, `warn` or `error`), `msg` and, when a request caused it, `request_id`; where they apply it also has `operation`, `identity` (the identity's name, never an email), `session`, `channel` and the error `code`. `log_level` sets the lowest level written (default `info`).
+**log-02** Every line has `time` (RFC 3339, UTC with the `Z` designator, millisecond precision, for example `2026-12-06T14:03:07.123Z`), `level` (`debug`, `info`, `warn` or `error`), `msg` and, when a request caused it, `request_id`; where they apply it also has `operation`, `identity` (the identity's name, never an email), `session`, `channel` and the error `code`. `log_level` sets the lowest level written (default `info`).
 
 **log-03** No log line contains message, memory or task content, metadata or context values, tokens, secrets, key material, connection strings or emails.
 
@@ -116,4 +116,4 @@ agent status board, health, the write-inspection webhook, and metrics.
 - Options for audit: log lines marked `audit`; a durable audit table with an administrator read operation.
 - Choice: log-01 to log-05: JSON lines to standard output, optional OTLP export, audit as marked log lines.
 - Reason: logs are collected by the platform, not scraped; one mechanism, and retention for audit comes from the operator's log pipeline.
-- Call: Eric, 2026-12-06 (approved as proposed)
+- Call: Eric, 2026-12-06 (approved as proposed); timestamps RFC 3339 UTC `Z` with milliseconds (Eric, 2026-12-06)
