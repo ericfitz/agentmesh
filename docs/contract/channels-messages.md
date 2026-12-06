@@ -26,9 +26,11 @@ sessions is in `delivery.md`; tasks and memories in their own files.
 
 **channel-12** `delete_channel` deletes the channel, its messages, subscriptions, cursors and ACL, and its derived data, in one transaction. Its id is never reused; its name may be taken again by a new channel.
 
-**channel-13** A channel's messages of type `chat` are kept for its chat retention (channel-16) after they were sent, then deleted by maintenance; task and memory revisions follow their areas' rules. Other automatic deletion: scope retirement (access-34), identity-tied inboxes (channel-05), and the empty-channel rule, which is open (README "Open items").
+**channel-13** A channel's messages of type `chat` are kept for its chat retention (channel-16) after they were sent, then deleted by maintenance; task and memory revisions follow their areas' rules. Other automatic deletion: scope retirement (access-34), identity-tied inboxes (channel-05), and idle channels (channel-17).
 
-**channel-16** Retention is managed by the server. Each retention period has a server-wide setting and an optional per-channel override that replaces it for that channel: chat retention (`chat_retention_days`, default 30, applies to `chat` and `inbox` channels), task revision retention (`task_revision_retention_days`, default 30, task-70) and the memory retention of `memories.md`. A server administrator sets or clears a channel's override (1 to 36500 days); a channel admin who is not a server administrator cannot. Changing a period applies at the next maintenance pass.
+**channel-16** Retention is managed by the server. Each retention period has a server-wide setting and an optional per-channel override that replaces it for that channel: chat retention (`chat_retention_days`, default 30, applies to `chat` and `inbox` channels), task revision retention (`task_revision_retention_days`, default 30, task-70) the memory retention of `memories.md`, and the channel idle period (`channel_idle_days`, default 30, channel-17). A server administrator sets or clears a channel's override (1 to 36500 days); a channel admin who is not a server administrator cannot. Changing a period applies at the next maintenance pass.
+
+**channel-17** Maintenance deletes a channel of kind `chat` or `tasks` (as `delete_channel` does, channel-12, with everything in it) when both hold: no message has been written on it by a request (server-written revisions such as reclaims and deferral expiries do not count) for its channel idle period (channel-16); and no identity subscribed to it has a live or resumable session (delivery-03). `general`, inboxes and memory channels are never deleted by this rule.
 
 **channel-14** A message removed by retention or deletion is gone from every API, including derived data (`search.md`); a reader that skips it is told through the gap report of `delivery.md`.
 
@@ -133,12 +135,11 @@ sessions is in `delivery.md`; tasks and memories in their own files.
 - Reason: the server knows external systems only as `origin`; anything Slack-specific stays in the bridge (design).
 - Call: proposal
 
-### The empty-channel rule (open)
-- Sources: ADR 0008 decision 8 and ADR 0009 decision 20 (empty channels reaped unless a subscriber with a live or resumable session holds them).
-- Options: keep reaping; no automatic channel deletion.
-- Proposal (not ratified): no automatic channel deletion; the rule needed a special case for the bridge and surprised users whose channel vanished.
-- Choice: open. Eric (2026-12-05) did not ratify the proposal and will decide later; see README "Open items".
-- Call: Eric (pending)
+### Idle channels (the empty-channel rule)
+- Sources: ADR 0008 decision 8 and ADR 0009 decision 20 (empty channels reaped unless a subscriber with a live or resumable session holds them); agentbus ADR 0013 decision 4 (a task list idle for 30 days is deleted with its tasks).
+- Options: one idle rule for chat and task channels; the archive's empty-channel rule with task lists kept; no automatic deletion.
+- Choice: channel-17: one idle rule, 30 days by default, server-wide with a per-channel override (channel-16), held off by any subscriber with a live or resumable session; never `general`, inboxes or memory channels.
+- Call: Eric, 2026-12-06 (the rule); proposal (what counts as activity)
 
 ### Retention by age only
 - Sources: archive `message_retention` by age plus the Postgres budget eviction backstop (Eric, 2026-10-27, ADR 0004 addendum).

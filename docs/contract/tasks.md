@@ -160,8 +160,8 @@ Derived on read, never stored: `blocked` (boolean), `open_blockers` (ids), `bloc
 
 ### Task-list expiry
 - Sources: agentbus ADR 0013 decision 4 (a task list with no activity for 30 days is deleted with its tasks).
-- Choice: open, joined with the empty-channel rule (README "Open items").
-- Call: Eric (pending)
+- Choice: channel-17 (one idle rule for chat and task channels).
+- Call: Eric, 2026-12-06
 
 ### A reserved server identity
 - Sources: archive reclaim revisions carry an empty sender; glossary: `sender` is always an identity.
