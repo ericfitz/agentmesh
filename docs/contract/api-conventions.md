@@ -9,7 +9,7 @@ operation; these rules are what it must say.
 
 **api-01** Requests and responses are JSON (`application/json`, UTF-8), except the OAuth endpoints, which follow their RFCs in request and error body (the token endpoint, which also serves token exchange, and the revocation endpoint take form-encoded requests; registration and client update are JSON), and `/livez` and the metrics listener (health-01, metrics-01). API operations are under `/v1/`; the OAuth and discovery documents are at their well-known paths (identity-29).
 
-**api-02** Ids are JSON strings of decimal digits, so clients whose numbers are 53-bit floats read them exactly. `seq` and `revision` are JSON numbers and never exceed 2^53-1.
+**api-02** Ids, `seq` and `revision` are JSON integers and never exceed 2^53-1, so every JSON client, including those whose numbers are 64-bit floats, reads them exactly and sorts them numerically.
 
 **api-03** Times are RFC 3339 strings in UTC with millisecond precision (`2026-12-06T14:03:07.123Z`), set by the server clock (glossary-09). Durations in requests are whole seconds unless a rule says otherwise. A duration or size setting carries its unit in its name (`_seconds`, `_minutes`, `_hours`, `_days`, `_bytes`).
 
@@ -91,11 +91,12 @@ The OAuth endpoints answer their RFCs' error bodies (`invalid_client`, `invalid_
 - Choice: api-10 to api-12; `not_registered` and `session_closed` are dropped (a closed session is gone, `not_found`); `session_lapsed` and `replaced` are kept.
 - Call: proposal (carried over, adapted)
 
-### Ids as strings
-- Sources: glossary-08 (64-bit ids); JavaScript and JSON tools read numbers as 53-bit floats.
-- Choice: api-02.
-- Reason: a TypeScript client or `jq` would otherwise silently round ids above 2^53.
-- Call: proposal
+### Ids as integers below 2^53
+- Sources: glossary-08; JavaScript and `jq` read JSON numbers as 64-bit floats, exact only up to 2^53-1. An earlier draft used digit strings, which sort wrongly as text ('10' before '9').
+- Options: integers below 2^53; zero-padded strings; opaque strings with no order.
+- Choice: api-02: integers, bounded at 2^53-1, like `seq`.
+- Reason: exact in every client and numerically sortable; a million ids a second would take 285 years to reach the bound.
+- Call: Eric, 2026-12-06
 
 ### Unknown members refused
 - Sources: Eric's standing rule (reject unrecognized inputs by default).

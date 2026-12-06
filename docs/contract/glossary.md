@@ -2,7 +2,7 @@
 
 The entities of agentmesh, their fields and the rules every area shares.
 Later areas define operations and behavior; this file defines what the
-things are. Field types are wire types: `id` is a positive 64-bit integer
+things are. Field types are wire types: `id` is a positive integer that never exceeds 2^53-1 (api-02)
 assigned by the server, `seq` is a positive integer that never exceeds
 2^53-1 (api-02), `time` is an RFC 3339 UTC timestamp with millisecond
 precision, `name` and `line` follow the text rules below.
@@ -45,7 +45,7 @@ A principal that authenticates: an agent or a human; the one exception is the re
 
 | Field | Type | Bound | Absent? | Meaning |
 |---|---|---|---|---|
-| `id` | id | 64-bit | never | Immutable identity id |
+| `id` | id | at most 2^53-1 | never | Immutable identity id |
 | `name` | name | glossary-03 | never | Unique among all identities, retired included (identity-02) |
 | `kind` | enum | `agent`, `human`, `server` | never | Fixed at creation; `server` is reserved (identity-07) |
 | `admin` | boolean | n/a | never | The administrator flag |
@@ -62,7 +62,7 @@ A secret or public key set an agent proves possession of to obtain a server toke
 
 | Field | Type | Bound | Absent? | Meaning |
 |---|---|---|---|---|
-| `id` | id | 64-bit | never | n/a |
+| `id` | id | at most 2^53-1 | never | n/a |
 | `identity` | id of an identity | n/a | never | An agent |
 | `kind` | enum | `client_secret_basic`, `private_key_jwt` | never | Defined in `identity.md` (identity-20) |
 | `created_at` | time | n/a | never | n/a |
@@ -74,7 +74,7 @@ The RFC 7592 bearer an agent uses to manage its own registration. Defined in `id
 
 | Field | Type | Bound | Absent? | Meaning |
 |---|---|---|---|---|
-| `id` | id | 64-bit | never | n/a |
+| `id` | id | at most 2^53-1 | never | n/a |
 | `identity` | id of an identity | n/a | never | An agent; at most one valid token per agent |
 | `created_at` | time | n/a | never | n/a |
 | `revoked_at` | time | n/a | absent while valid | n/a |
@@ -85,7 +85,7 @@ A one-time or limited-use secret that lets a new agent register when registratio
 
 | Field | Type | Bound | Absent? | Meaning |
 |---|---|---|---|---|
-| `id` | id | 64-bit | never | n/a |
+| `id` | id | at most 2^53-1 | never | n/a |
 | `label` | name | glossary-03 | absent when none given | Identifies the token to administrators and in the bootstrap file |
 | `identity_name` | name | glossary-03 | absent when any name may register | Binds the token to one name |
 | `scope` | id of a scope | n/a | absent when unscoped | Registers the agent into the scope |
@@ -100,7 +100,7 @@ The opaque bearer every request carries. Only its hash is stored.
 
 | Field | Type | Bound | Absent? | Meaning |
 |---|---|---|---|---|
-| `id` | id | 64-bit | never | n/a |
+| `id` | id | at most 2^53-1 | never | n/a |
 | `identity` | id of an identity | n/a | never | n/a |
 | `expires_at` | time | n/a | never | n/a |
 | `created_at` | time | n/a | never | n/a |
@@ -111,7 +111,7 @@ A boundary that confines scoped agents. Defined in `access.md`.
 
 | Field | Type | Bound | Absent? | Meaning |
 |---|---|---|---|---|
-| `id` | id | 64-bit | never | n/a |
+| `id` | id | at most 2^53-1 | never | n/a |
 | `name` | name | glossary-03 | never | Unique |
 | `state` | enum | `open`, `done`, `retired` | never | Lifecycle in `access.md` |
 | `created_at` | time | n/a | never | n/a |
@@ -128,7 +128,7 @@ A named, ordered stream of messages of one kind.
 
 | Field | Type | Bound | Absent? | Meaning |
 |---|---|---|---|---|
-| `id` | id | 64-bit | never | Immutable channel id |
+| `id` | id | at most 2^53-1 | never | Immutable channel id |
 | `name` | channel name | glossary-04 | never | Unique among live channels; may change (rename) |
 | `kind` | enum | `chat`, `tasks`, `memory`, `inbox` (channel-01) | never | Fixed at creation |
 | `scope` | id of a scope | n/a | absent when unscoped | n/a |
@@ -248,7 +248,7 @@ Data the server computes from messages and can always rebuild: the full-text ind
 
 ### seq is an integer, bounded
 - Sources: api-02 (`seq` and `revision` are JSON numbers); the glossary had typed `seq` as an id (a digit string).
-- Choice: `seq`, `reply_to` and `thread_root` are integers that never exceed 2^53-1, so a JSON number reads exactly; ids stay digit strings.
+- Choice: `seq`, `reply_to` and `thread_root` are integers that never exceed 2^53-1, so a JSON number reads exactly; ids are bounded the same way (api-02).
 - Call: proposal
 
 ### Bounds in bytes, no empty map values

@@ -9,7 +9,7 @@ a message of type `task` (message-10).
 
 | Field | Type | Bound | Absent? | Meaning |
 |---|---|---|---|---|
-| `id` | id | 64-bit | never | Server-assigned, unique across the server |
+| `id` | id | at most 2^53-1 | never | Server-assigned, unique across the server |
 | `channel` | id of a channel | n/a | never | The task list |
 | `revision` | integer | from 1 | never | glossary "Revision" |
 | `comment` | boolean | n/a | never | A comment on its `parent` (task-40); fixed at creation |
