@@ -16,7 +16,7 @@ channel as a message of type `memory` (message-10).
 | `subject` | line | 200 bytes | absent when none | n/a |
 | `content` | text | 64 KiB | never | n/a |
 | `tags` | set of tag | 0 to 10 | absent when none | message-21 |
-| `metadata` | map of line to line | as message `metadata` | absent when none | Replaced as a whole by an edit that gives it |
+| `metadata` | map of line to line | as message `metadata` | absent when none | Merged key by key by an edit (memory-02) |
 | `context` | map of line to line | as message `metadata` | absent when none | The writer of this revision (task-62) |
 | `created_by` | id of an identity | n/a | never | The first revision's sender |
 | `created_at` | time | n/a | never | n/a |
@@ -28,19 +28,21 @@ channel as a message of type `memory` (message-10).
 | `used_count` | integer | n/a | never | memory-31; visible to humans only |
 | `accessed_at` | time | n/a | never | memory-32 |
 
+A client never sets a field of this table that the server sets or derives (api-07): `id`, `revision`, `created_by`, `created_at`, `updated_by`, `updated_at`, `incorrect`, `pruned`, `served_count`, `used_count`, `accessed_at`. A memory message carries only the revision's stored fields (message-13).
+
 Agents see `incorrect` but never `pruned`, `served_count` or `used_count` (a pruned memory does not exist for them, memory-41).
 
 ## Writing
 
-**memory-01** `create_memory` takes a memory channel, `content`, and optionally `subject`, `tags`, `metadata` and `context`; it needs `write` on the channel and returns the memory's id and revision 1.
+**memory-01** `create_memory` takes a memory channel, `content`, and optionally `subject`, `tags`, `metadata` and `context`; it needs `write` on the channel and returns the memory (revision 1), or only the receipt `{id, revision}` when the caller lacks `read` on the channel (access-24).
 
-**memory-02** `edit_memory` writes a new revision, following api-04 (JSON Merge Patch): each field it names replaces the old value, `metadata` merges key by key, a field set to `null` is removed (`subject`, `tags`, `metadata`), and fields it omits keep theirs. `content` cannot be emptied (delete the memory instead): an empty `content` is refused with `validation`.
+**memory-02** `edit_memory` writes a new revision, following api-04 (JSON Merge Patch): each field it names replaces the old value, `metadata` merges key by key, a field set to `null` is removed (`subject`, `tags`, `metadata`), and fields it omits keep theirs. `content` cannot be emptied (delete the memory instead): an empty `content` is refused with `validation`. Its response follows access-24 like `create_memory`.
 
 **memory-03** `edit_memory` takes an optional `if_revision`. When given, the edit succeeds only if the current revision equals it, else `conflict`. Of two edits racing with the same `if_revision`, exactly one succeeds. Without `if_revision`, concurrent edits are applied one after another and each becomes a revision.
 
 **memory-04** An edit clears the `incorrect` flag and restarts the noise grace period (memory-42); the counters carry over.
 
-**memory-05** `delete_memory` deletes the memory, its revisions and its derived data; reading it afterward answers `not_found`. Deleting a deleted memory answers `not_found`.
+**memory-05** `delete_memory` answers 204, deletes the memory, its derived data and its earlier revisions at once (channel-14), and writes one final message of type `memory` whose `memory` member is `{id, revision, deleted: true}` (the revision number increments), so subscribers learn of the deletion. The final message is kept for the channel's memory retention (memory-43), counted from the deletion, then deleted. Reading the memory afterward answers `not_found`. Deleting a deleted memory answers `not_found`.
 
 **memory-06** Memories have no `reply_to` and no threads: a memory is a note, not a conversation.
 
@@ -66,7 +68,7 @@ Agents see `incorrect` but never `pruned`, `served_count` or `used_count` (a pru
 
 Either setting of a rule at 0 disables that rule.
 
-**memory-41** A pruned memory does not exist for agents: `get_memory`, search, `memory_history`, `edit_memory`, `delete_memory` and `memory_feedback` from an agent answer `not_found`, exactly as for a deleted memory, and agent-facing counts leave it out. Humans see it, marked `pruned`.
+**memory-41** A pruned memory does not exist for agents: `get_memory`, search, `memory_history`, `edit_memory`, `delete_memory` and `memory_feedback` from an agent answer `not_found`, exactly as for a deleted memory; the memory's messages are omitted from the channel's `history` for an agent; and agent-facing counts leave it out. Humans see it, marked `pruned`.
 
 **memory-42** A memory's *grace start* is its creation, its last edit, or its last restore. `restore_memory` (a human with `write` on the channel) clears `pruned` and `incorrect`, restarts the grace period, and refreshes `accessed_at`. `clear_memory_flag` (a human with `write`) clears `incorrect` alone. An agent calling either is refused with `forbidden`. Restoring a memory that is not pruned, or clearing a flag that is not set, is refused with `validation`.
 
@@ -106,4 +108,14 @@ Either setting of a rule at 0 disables that rule.
 ### Context on memory revisions (#97)
 - Sources: #97 (context on task writes, and "maybe memory revisions, for consistency").
 - Choice: adopted for memories, same rule as task-62.
+- Call: proposal
+
+### Deleting a memory tells subscribers
+- Sources: review of the contract (2026-12-06): a subscribed human could not learn that a memory was deleted; the field table said `metadata` was replaced as a whole after memory-02 began merging it; history of the memory channel still showed an agent a pruned memory.
+- Choice: memory-05 (204 and a final `memory` message `{id, revision, deleted: true}`, kept for memory retention); the table says `metadata` merges; memory-41 omits a pruned memory's messages from `history` for an agent.
+- Call: proposal
+
+### Write-only callers get receipts
+- Sources: security review of the contract (2026-12-06): a caller with `write` and no `read` received the full memory.
+- Choice: access-24, cited from memory-01 and memory-02.
 - Call: proposal

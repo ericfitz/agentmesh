@@ -10,7 +10,7 @@ cursors, receive, acknowledgement, peek and watch. Message order is
 
 **delivery-02** A session's display name is the identity's name for its first open session, then `<name>-2`, `<name>-3` and so on; with a hint, `<name>/<hint>`, then `<name>/<hint>-2` and so on. The server picks the first that no open or resumable session of the identity holds. The hint never affects access.
 
-**delivery-03** A session's lease runs `session_lease_seconds` (default 60) from its last activity: open, receive, peek, an armed watch, or `touch_session`. A session whose lease has run out (plus a 5 second skew allowance) is *lapsed*: it is no longer live (`operations.md` shows it offline) but it can be resumed for `session_retention_hours` (default 24) after the lapse. After that, or after `close_session`, it is gone.
+**delivery-03** A session's lease runs `session_lease_seconds` (default 60) from its last activity: open, receive, peek, an armed watch, `touch_session`, or a write that names the session (delivery-08). A session whose lease has run out (plus a 5 second skew allowance) is *lapsed*: it is no longer live (`operations.md` shows it offline) but it can be resumed for `session_retention_hours` (default 24) after the lapse. After that, or after `close_session`, it is gone.
 
 **delivery-04** `open_session` with a valid resume token of a lapsed or live session of the caller resumes it: same id, display name, cursors and pending batch. A resume issues a new resume token and the old one stops working. A token of another identity, a closed or expired session, or an unknown token is ignored: a new session opens, and the response says the resume did not happen.
 
@@ -19,6 +19,8 @@ cursors, receive, acknowledgement, peek and watch. Message order is
 **delivery-06** Every delivery operation names its session; a session of another identity is `not_found` (access-40).
 
 **delivery-07** A delivery operation other than `open_session` that names a lapsed session of the caller is refused with `session_lapsed`; the client resumes it with its resume token (delivery-04). One that names a gone session is refused with `not_found`. The exception is `close_session`, which succeeds on a lapsed or a gone session of the caller (delivery-05).
+
+**delivery-08** A request to a mutating operation may carry the header `Agentmesh-Session: <session id>` naming one of the caller's own sessions. It applies to every mutating operation except the OAuth endpoints, `open_session` (which creates or resumes the session), and `close_session`, `touch_session`, `receive`, `peek` and `watch`, which name their session in the path. The session id is a selector, not a credential: the bearer token authenticates, and the header only chooses among the sessions of the token's identity. It is checked as the delivery operations check `session_id` (delivery-06, delivery-07): a session of another identity, or one that is gone, is `not_found` (access-40); a lapsed session is `session_lapsed`. A request naming a live session counts as activity on it (delivery-03). `set_status` requires the header (access-41), and its absence is `validation`; on every other operation it is optional. A write without it has no session: the message or revision it writes carries no `session` and no `display_name`, no session default context applies to it (task-62, status-03, delivery-01), and own-message exclusion (delivery-25) does not apply to it, so every session of the identity is delivered it.
 
 ## Subscriptions
 
@@ -32,7 +34,7 @@ cursors, receive, acknowledgement, peek and watch. Message order is
 
 **delivery-14** An identity is subscribed to its own inbox from its creation, while `inboxes` is enabled (channel-06).
 
-**delivery-15** When an identity loses `read` on a subscribed channel, the subscription stays but nothing more is delivered from that channel until `read` returns; the messages committed in between are delivered then, unless retention removed them.
+**delivery-15** When an identity loses `read` on a subscribed channel, the subscription stays but nothing more is delivered from that channel, and the cursor stays where it is, until `read` returns; the messages committed in between are delivered then, unless retention removed them. A batch already handed out follows delivery-24: when it is handed out again, the messages of that channel are left out, and acknowledging it does not move the channel's cursor past them. This governs channel subscriptions; delivery-28 governs the tag feed.
 
 ## Tag subscriptions
 
@@ -62,19 +64,19 @@ cursors, receive, acknowledgement, peek and watch. Message order is
 
 **delivery-42** `open_session` takes an optional `catchup_messages` (1 to 10000): the session's own limit per channel, applied only when lower than the channel's bound.
 
-**delivery-22** `receive` hands out a *batch*: the next messages above the session's cursors across its subscriptions and tag feed, in seq order, at most `count` (1 to 100, default 20) and at most 1 MiB of messages, except that the first message is always included whatever its size. It returns the batch and a batch token.
+**delivery-22** `receive` hands out a *batch*: the next messages above the session's cursors across its subscriptions and tag feed, in seq order, at most `count` (1 to 100, default 20) and at most 1 MiB of messages, except that the first message is always included whatever its size. It returns the batch and a batch token. The server keeps the batch as a list of message ids, and every hand-out builds the messages from current state (delivery-24).
 
-**delivery-23** A session has at most one pending batch. A `receive` without `ack` while a batch is pending returns the same batch and token again. A `receive` with `ack` set to the pending batch's token first advances the session's cursors, and the identity's acked marks, to the batch's end, then hands out the next batch.
+**delivery-23** A session has at most one pending batch. A `receive` without `ack` while a batch is pending hands out the same batch and token again, rebuilt as delivery-24 says; the token is returned even when the rebuilt batch has no messages, so it can always be acknowledged. Only a `receive` with no pending batch and nothing to deliver returns no token. A `receive` with `ack` set to the pending batch's token first advances the session's cursors, and the identity's acked marks, to the end of the batch as first handed out (except as delivery-24 says), then hands out the next batch.
 
-**delivery-24** A `receive` whose `ack` names a batch that was already acknowledged succeeds and changes nothing more. A `receive` whose `ack` names any other token is refused with `validation` and changes nothing. Two concurrent receives on one session are serialized: both see the same pending batch, and one ack advances it once.
+**delivery-24** A `receive` whose `ack` names a batch that was already acknowledged succeeds and changes nothing more. A `receive` whose `ack` names any other token is refused with `validation` and changes nothing. Two concurrent receives on one session are serialized: both see the same pending batch, and one ack advances it once. A batch handed out again is rebuilt at each hand-out from its stored message ids: a message the session may no longer read (delivery-15 for channel subscriptions, delivery-28 for the tag feed) or one that was deleted is left out, and a redacted message is handed out in its redacted form. Acknowledging the batch token acknowledges the cursors the batch advanced at its first hand-out, except those of a channel whose `read` was lost: that cursor does not advance past the messages left out for that reason, and they are delivered when `read` returns (delivery-15).
 
-**delivery-25** `receive` leaves out messages whose sender is the receiving session, unless `include_own` is true. Messages from other sessions of the same identity are delivered.
+**delivery-25** `receive` leaves out messages whose sender is the receiving session, unless `include_own` is true. Messages from other sessions of the same identity, and messages written without a session (delivery-08), are delivered.
 
 **delivery-26** `receive` takes an optional channel filter (a list of channels): only those channels are delivered in this batch; the other cursors do not move. Naming a channel needs only the scope gate (access-15). It also takes an optional `exclude_origin_system` (a name): messages whose `origin.system` equals it are left out of the batch (message-42), and their cursors pass them.
 
-**delivery-27** When retention or deletion removed messages between a cursor and the next delivered message on a channel, the batch reports a gap: the channel, the seq range the session will never see, and the reason (`retention`, or `catch_up` from delivery-40). Tag-feed deliveries report only `catch_up` gaps.
+**delivery-27** When retention removed messages between a cursor and the next delivered message on a channel, the batch reports a gap: the channel, the seq range the session will never see, and the reason (`retention`, or `catch_up` from delivery-40). Tag-feed deliveries report only `catch_up` gaps. A hole left by a deletion (task-24, memory-05, a message deleted under channel-14) is not a gap: the deletion tombstone of a task or memory is how subscribers learn of it. Neither is the removal of superseded task revisions by task-70, because subscribers already have the newer revision.
 
-**delivery-28** A message the session may no longer `read` at hand-out time is skipped silently and its cursor passes it.
+**delivery-28** A message of the tag feed that the session may no longer `read` at hand-out time is skipped silently and its cursor passes it. This applies to the tag feed only; a channel subscription follows delivery-15.
 
 ## Peek and watch
 
@@ -154,3 +156,33 @@ cursors, receive, acknowledgement, peek and watch. Message order is
 - Reason: Eric asked for a configurable, recency-biased window and an explicit choice at connection time. Per channel, so a busy channel does not starve a quiet one.
 - Call: Eric, 2026-12-06 (the window, recency bias and the per-connection choice); proposal (the defaults, per channel, the `all` option and the gap reason)
 - Addendum (Eric, 2026-12-06): a server-wide setting and a per-channel setting each bound `catchup_max_messages`; delivery-41. The session's own `catchup_messages` (delivery-42) and capping `all` at the bound are proposals.
+
+### A write names its session by header
+- Sources: review of the contract (2026-12-06): no write named its session, so message `session` and `display_name`, own-message exclusion (delivery-25), default context (task-62) and the inspector's session had no source.
+- Options: an optional `session` member on every write; a header; deriving the session from the token.
+- Choice: delivery-08: the optional header `Agentmesh-Session`, checked like `session_id` (`not_found`, `session_lapsed`), counted as activity, required by `set_status`. Without it the write has no session, no default context applies and every session of the identity is delivered it.
+- Reason: a token belongs to an identity, not a session; a header covers writes with no body. The id only selects among the caller's own sessions, so it needs no secrecy.
+- Lease: every write that names the session renews its lease (delivery-03), with no throttle; a skipped renewal could lapse a session early.
+- Call: Eric, 2026-12-06
+
+### A lost read: channel subscriptions wait, the tag feed skips
+- Sources: review of the contract (2026-12-06): delivery-15 said the messages in between are delivered when `read` returns, delivery-28 said they are skipped and the cursor passes them.
+- Choice: delivery-15 governs channel subscriptions (the cursor stops); delivery-28 governs the tag feed, which matches by the identity's reads at hand-out.
+- Call: proposal
+
+### Deletions are not gaps
+- Sources: oracle review of 2026-12-06: a deleted task's earlier revisions leave holes in seq that a gap report would present as lost data.
+- Choice: delivery-27: only retention and catch-up are gaps; a deletion is told by its tombstone message.
+- Call: proposal
+
+### A pending batch is rebuilt at every hand-out
+- Sources: security review of the contract (2026-12-06): a pending batch was returned as it was first built, so a batch made just before a revocation, a deletion or a redaction could be handed out afterward, including after a lost response or a resume.
+- Options: store the batch bytes; store message ids and build at each hand-out; drop a pending batch when access changes.
+- Choice: delivery-22 to delivery-24 and delivery-15: the batch is a list of message ids; each hand-out leaves out messages the session may no longer read or that were deleted and shows redacted messages redacted; an acknowledgement advances the cursors the batch advanced at its first hand-out, except a channel whose `read` was lost, whose cursor stays below the messages left out.
+- Reason: access applies at every disclosure, and a revoked channel's messages are still delivered once `read` returns (delivery-15).
+- Call: proposal
+
+### A pending batch always carries its token
+- Sources: security review of the contract (2026-12-06): a redelivered batch rebuilt to no messages had no token, so it could not be acknowledged and stalled the session.
+- Choice: delivery-23: the token is returned whenever a batch is pending, even with no messages; only an idle receive returns none.
+- Call: proposal

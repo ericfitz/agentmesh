@@ -20,7 +20,7 @@ a message of type `task` (message-10).
 | `priority` | integer | 0 (highest) to 4 | absent when unprioritized | task-30 |
 | `rank` | opaque string | 64 bytes | absent on a comment | Order among siblings, server-computed (task-31) |
 | `parent` | id of a task | n/a | absent at top level | Same list only (task-20) |
-| `references` | list of {`type`, `task`} | 32 | absent when none | task-21; a member may carry a derived `missing: true` (task-23) |
+| `references` | list of {`type`, `task`, `channel`} | 32 | absent when none | task-21; a readable target also carries `subject` and `status`, a deleted one `missing: true` (task-23) |
 | `deferred_until` | time | n/a | absent when not deferred by time | task-50 |
 | `deferred` | boolean | n/a | never | Deferred indefinitely (task-50) |
 | `leased_until` | time | n/a | absent when no lease | task-14 |
@@ -31,7 +31,7 @@ a message of type `task` (message-10).
 | `updated_at` | time | n/a | never | The revision's `created_at` |
 | `updated_by` | id of an identity | n/a | never | The revision's sender |
 
-Derived on read, never stored: `blocked` (boolean), `open_blockers` (ids), `blocks` (ids of tasks that list this one as `blocked_by`), `comment_count`, `ready` (task-34), `depth` (task-32) and, on a reference, `missing` (task-23).
+Derived on read, never stored: `blocked` (boolean), `open_blockers` ({`task`, `channel`} of the open targets, absent when none), `blocks` ({`task`, `channel`} of tasks that list this one as `blocked_by`, absent when none), `comment_count`, `ready` (task-34), `depth` (task-32) and, on a reference, `channel`, `subject`, `status` and `missing` (task-23). A client never sets a field of this table that the server sets or derives (api-07): `id`, `revision`, `rank`, `updated_at`, `updated_by`, `reclaimed_from`, `reclaimed_at`, or any derived field. A task message carries only stored fields (message-13).
 
 ## Status and ownership
 
@@ -55,13 +55,13 @@ Derived on read, never stored: `blocked` (boolean), `open_blockers` (ids), `bloc
 
 **task-20** `parent` names a task of the same list; a parent in another list, a missing parent, a comment as parent of a non-comment, or a change that would make a task its own ancestor is refused with `validation`. Depth (counting the top level as 1) is at most 8.
 
-**task-21** A reference is {`type`, `task`}. The types are `blocked_by` (readiness: task-33), `relates_to`, `duplicates` and `supersedes` (no effect on readiness). A reference may name a task in another list; adding one needs `read` on that list: a list the caller cannot see (access-13) answers `not_found`, and a visible list without `read` answers `forbidden`.
+**task-21** A reference is {`type`, `task`, `channel`}: `channel` is the target's list, required when the target is in another list and defaulting to the same list. The types are `blocked_by` (readiness: task-33), `relates_to`, `duplicates` and `supersedes` (no effect on readiness). A reference may name a task in another list; adding one needs `read` on that list: a list the caller cannot see (access-13) answers `not_found`, and a visible list without `read` answers `forbidden`. A task that is not in the named list answers `not_found`.
 
-**task-22** `blocked_by` is stored on the waiting task. A create or update may also give `blocks` (ids of tasks this one blocks): the server writes a `blocked_by` reference onto each named task in the same transaction, as a revision of that task, which needs `write` on its list.
+**task-22** `blocked_by` is stored on the waiting task. A create or update may also give `blocks` ({`task`, `channel`} of tasks this one blocks, `channel` required when the target is in another list): the server writes a `blocked_by` reference onto each named task in the same transaction, as a revision of that task, which needs `write` on its list.
 
-**task-23** A reference whose target is later deleted stays on the task and is returned with `missing: true`; a missing `blocked_by` target counts as resolved. A reference to a task in a list the reader cannot `read` is returned with only its type and id.
+**task-23** A reference whose target is later deleted stays on the task and is returned with its `type`, `task` and `missing: true`; a missing `blocked_by` target counts as resolved. A readable target is returned with `type`, `task`, `channel`, `subject` and `status` (absent on a comment); a reference to a task in a list the reader cannot `read` is returned with only `type` and `task`, so `channel` is present only when the target is readable. Entries of `blocks` and `open_blockers` follow the same rule: `{task, channel}`, and for an unreadable target only `task`.
 
-**task-24** `delete_task` deletes a task and its comments; deleting a task that is the parent of a non-comment task is refused with `conflict`. A deleted task's id is never reused.
+**task-24** `delete_task` deletes a task and its comments and answers 204; deleting a task that is the parent of a non-comment task is refused with `conflict`. It writes one final message of type `task` for each deleted task whose `task` member is `{id, revision, deleted: true}` (the revision number increments), so subscribers learn of the deletion; the earlier revisions disappear at once (channel-14). A final message is kept for the list's task revision retention (task-70), counted from the deletion, then deleted. A deleted task's id is never reused.
 
 ## Order, priority and readiness
 
@@ -95,11 +95,11 @@ Derived on read, never stored: `blocked` (boolean), `open_blockers` (ids), `bloc
 
 ## Writes, context and history
 
-**task-60** `create_task`, `update_task`, `claim`, `release`, `defer`, `undefer` and `delete_task` need `write` on the list. Each writes one revision (message) per changed task, in one transaction, and returns the new revision. An update that changes nothing writes nothing and returns the current revision.
+**task-60** `create_task`, `update_task`, `claim`, `release`, `defer`, `undefer` and `delete_task` need `write` on the list. Each writes one revision (message) per changed task, in one transaction, and returns the new revision, except `delete_task`, which answers 204 and writes the final messages of task-24. An update that changes nothing writes nothing and returns the current revision. A caller without `read` on the list receives only the receipt `{id, revision}` instead of the revision (access-24).
 
 **task-61** An update follows api-04 (JSON Merge Patch): `metadata` merges key by key (a key set to `null` or an empty value is removed, glossary-06); every other field it names replaces the old value, and a field set to `null` is removed (`description`, `owner`, `priority`, `parent`, `references`, `leased_until`), subject to the rules on it (task-11, task-14). `subject` cannot be removed.
 
-**task-62** `context` describes the writer of one revision (for example `repo`, `branch`, `commit`, `worktree`, `pr`, `host`, `harness`, `model`) and is never merged: each revision carries the context given with it, or, when none is given, the session's default context (delivery-01). Context is self-asserted by the client and never feeds an access decision.
+**task-62** `context` describes the writer of one revision (for example `repo`, `branch`, `commit`, `worktree`, `pr`, `host`, `harness`, `model`) and is never merged: each revision carries the context given with it, or, when none is given, the default context of the session the request names (delivery-08, delivery-01); a request that names no session has no default. Context is self-asserted by the client and never feeds an access decision.
 
 **task-63** `task_history` returns a task's revisions, newest first, each with its fields, `updated_by`, `updated_at` and `context`.
 
@@ -171,4 +171,20 @@ Derived on read, never stored: `blocked` (boolean), `open_blockers` (ids), `bloc
 ### A reserved server identity
 - Sources: archive reclaim revisions carry an empty sender; glossary: `sender` is always an identity.
 - Choice: task-64 names the reserved `server` identity (identity-07) for writes no request caused.
+- Call: proposal
+
+### References can be followed across lists
+- Sources: review of the contract (2026-12-06): task-21 let a reference name a task in another list, but a reference carried no list, every task path needs one, and an unreadable target was returned with "only its type and id", which is all a readable one carried.
+- Choice: references, `blocks` and `open_blockers` carry `channel`; a readable target adds `subject` and `status`; an unreadable one only `type` and `task`, so `channel` is present only when readable (task-21 to task-23).
+- Call: proposal
+
+### Deleting a task tells subscribers
+- Sources: review of the contract (2026-12-06): task-60 said `delete_task` returns the new revision while task-24 deleted the task, and subscribers had no way to learn of the deletion.
+- Options: the task's messages simply vanish; one final message per deleted task.
+- Choice: task-24: 204, and a final `task` message `{id, revision, deleted: true}` per deleted task, kept for task revision retention; task-60 excludes delete from "returns the new revision".
+- Call: proposal
+
+### Write-only callers get receipts
+- Sources: security review of the contract (2026-12-06): a caller with `write` and no `read` received the full task, which holds content it may not read.
+- Choice: access-24, cited from task-60: the full object with `read`, else `{id, revision}`.
 - Call: proposal

@@ -8,13 +8,13 @@ nothing else in the server decides access.
 
 **access-01** Every access decision runs these steps in order, and the first that denies decides:
 1. **Authentication.** A request without a valid server token is refused with `unauthenticated`, except the open operations of the access table.
-2. **Scope gate.** A scoped agent and an object outside its scope: refused with `not_found`, worded as if the object did not exist.
+2. **Scope gate.** A scoped agent and an object outside its scope: refused with `not_found`, worded as if the object did not exist; the one exception is `send` to an inbox (access-22).
 3. **Visibility.** An object the caller may not see (access-13 for channels, access-30 for identities, the session rule access-40): refused with `not_found`, worded as if the object did not exist.
 4. **Permission.** A visible object and a missing permission or role: refused with `forbidden`, naming what is missing.
 
-**access-02** The groups an ACL entry may name are `everyone` (every identity except `server`), `admins` (every identity whose administrator flag is set) and `humans` (every identity of kind `human`). Membership is evaluated at the moment of each decision, never stored. The group names are reserved and can never be identity names (glossary-11).
+**access-02** The groups an ACL entry may name are `everyone` (every live identity except `server`), `admins` (every live identity whose administrator flag is set) and `humans` (every live identity of kind `human`); a retired identity belongs to no group (identity-55). Membership is evaluated at the moment of each decision, never stored. The group names are reserved and can never be identity names (glossary-11). A fourth group, `visible_to_owner` (every identity that may see an inbox's owner, channel-05), appears only in the ACL `get_acl` returns for an inbox; no request can name it, and an entry naming it is refused with `validation`.
 
-**access-03** An identity's channel permissions are the union of the permissions of every ACL entry that applies to it: entries naming it, `everyone`, `admins` when it is an administrator, and `humans` when it is a human.
+**access-03** An identity's channel permissions are the union of the permissions of every ACL entry that applies to it: entries naming it, `everyone`, `admins` when it is an administrator, and `humans` when it is a human. A retired identity matches no entry (identity-55).
 
 **access-04** Administrators and humans are never scoped. Making a scoped identity an administrator is refused with `validation`; creating a human with a scope is refused with `validation`.
 
@@ -24,7 +24,7 @@ nothing else in the server decides access.
 
 **access-11** A server administrator holds `admin` on every channel implicitly, and nothing else: an administrator who needs to read or write a channel grants itself the permission through the ACL like anyone else.
 
-**access-12** Every ACL change is appended to the channel as a message of type `acl_change` naming the principal who made it and the entries before and after, so a self-grant by an administrator is visible to the channel's readers.
+**access-12** Every ACL change is appended to the channel as a message of type `acl_change` (message-13), sent by the identity that made it, whose `acl_change` member holds the entries before and after, so a self-grant by an administrator is visible to the channel's readers.
 
 **access-13** A caller may *see* a channel (its name, kind and existence) when it is an administrator, or when at least one ACL entry on the channel applies to it (access-03). A channel the caller may not see answers every operation with `not_found`.
 
@@ -34,7 +34,7 @@ nothing else in the server decides access.
 
 **access-16** Channel creation is allowed to every identity when the server setting `channel_creation` is `open` (the default), and only to administrators when it is `admins`.
 
-**access-17** A channel created without an ACL gets the default ACL: `everyone` with `read` and `write`, the creator with `read`, `write` and `admin`, and `admins` with `admin`. A channel created with an ACL gets exactly that ACL; a creator who leaves itself out holds nothing on it.
+**access-17** A channel created without an ACL gets the default ACL: `everyone` with `read` and `write`, the creator with `read`, `write` and `admin`, and `admins` with `admin`. A channel created with an ACL gets exactly that ACL; a creator who leaves itself out holds nothing on it. The default applies only when `acl` is omitted or `null`: `acl: []` creates a channel with no entries, on which nobody but server administrators, through access-11, may act (api-04).
 
 **access-18** The creator is recorded and confers nothing beyond its ACL entries.
 
@@ -42,7 +42,13 @@ nothing else in the server decides access.
 
 **access-20** An ACL entry may name any identity the caller may see (access-30) or a group. Naming an identity the caller may not see is refused with `not_found`. An entry naming a scoped agent on a channel outside that agent's scope is accepted and has no effect (the scope gate runs first).
 
-**access-21** `get_acl` returns a channel's current ACL entries (principal and permissions) to a caller holding `read` on the channel, or to a server administrator; anyone else gets `forbidden`, or `not_found` when it may not see the channel (access-13). It shows readers what `acl_change` messages already show them (access-12), without depending on those messages' retention.
+**access-21** `get_acl` returns a channel's current ACL entries (principal and permissions) to a caller holding `read` on the channel, or to a server administrator; anyone else gets `forbidden`, or `not_found` when it may not see the channel (access-13). It shows readers what `acl_change` messages already show them (access-12), without depending on those messages' retention. The entries are ordered groups first (`everyone`, `admins`, `humans`, `visible_to_owner`), then identities by name (glossary-12). For an inbox it returns the owner with `read` and one entry `{group: visible_to_owner, permissions: [write]}` (channel-05); the ACL of an inbox cannot be changed.
+
+**access-22** The scope gate (access-01 step 2) lets a scoped agent `send` to the inbox of any identity it may see (access-30: humans, administrators and its own scope's agents), though that inbox is outside its scope; the inbox's own ACL then decides (channel-05). Only `send`: the agent cannot read, subscribe to, get, list or search that inbox, and this opens no other channel outside its scope.
+
+**access-23** *Changing an ACL.* A change names entries (`identity` or `group`, and `permissions`); each sets the named principal's permissions exactly, and principals it does not name are untouched. An entry with `permissions: []` deletes the principal's entry (api-04 makes this an exception to "an empty array is absent"); the other rules are access-19, access-20 and access-50. `change_acl` answers 204 with no body for every caller, because the caller may hold `admin` without `read`; callers read the ACL with `get_acl` (access-21).
+
+**access-24** *Receipts.* A mutation that returns a task or memory revision (`create_task`, `update_task`, `claim`, `release`, `defer`, `undefer`, `create_memory`, `edit_memory`, `restore_memory`, `clear_memory_flag`, including the update that changes nothing and returns the current revision, task-60) returns the full object only when the caller holds `read` on the channel. Otherwise it returns the receipt `{id, revision}`, so a caller that may only write receives no content it cannot read.
 
 ## Scopes
 
@@ -62,7 +68,7 @@ nothing else in the server decides access.
 
 **access-40** A session is visible only to its own identity; another identity naming it is refused with `not_found`.
 
-**access-41** An agent sets only its own status (`operations.md`); a human never sets a status. A violation is `forbidden`.
+**access-41** An agent sets only its own status (`operations.md`), from its own session: the request names the session with the header `Agentmesh-Session` (delivery-08), and a missing header is `validation`. A human never sets a status. A violation is `forbidden`.
 
 **access-42** Administrative operations (the access table's `administrator` rows) are allowed only to administrators; anyone else is refused with `forbidden`.
 
@@ -70,7 +76,7 @@ nothing else in the server decides access.
 
 **access-50** `relay` is a channel permission held only by agents: an ACL entry granting `relay` names one agent identity, never a group or a human, and only an administrator may add or remove it (anyone else is refused with `forbidden`).
 
-**access-51** An agent holding `relay` on a channel may send a message on behalf of a human (`on_behalf_of`, a human identity id). The send is allowed only when that human may see the channel and holds `write` on it at the moment of the send; otherwise it is refused with `forbidden` naming the human.
+**access-51** An agent holding `relay` on a channel may send a message on behalf of a human (`on_behalf_of`, a human identity id). The send is allowed only when that human may see the channel and holds `write` on it at the moment of the send; otherwise it is refused with `forbidden` naming the human. A retired human is never a valid `on_behalf_of`: the send is refused with `forbidden` (identity-55).
 
 **access-52** A relayed message is stored with the human as `sender` and `sender_kind` `human`, and its `origin` names the relaying agent (`relayed_by`, always set by the server) and the external system and identifiers the relay supplied (`channels-messages.md`). `origin.relayed_by` is present on every relayed message and absent on every other, so a relayed message is never indistinguishable from one the human sent directly.
 
@@ -86,7 +92,7 @@ Each row is an operation, the object it acts on, what it requires after the scop
 | `info` (`GET /v1/info`, api-71) | api | server | open | none |
 | `register` | identity | server | open, by registration mode (identity-11) | OAuth errors |
 | token endpoint | identity | server | open; the grant's own authentication | OAuth errors |
-| token revocation | identity | server token | the token's holder (client authentication) | OAuth errors |
+| token revocation | identity | server token | the token's holder: possession of the server token, or client authentication (identity-26) | OAuth errors |
 | client update (RFC 7592) | identity | agent | the registration access token | OAuth errors |
 | `whoami` | identity | self | authenticated | `unauthenticated` |
 | `list_identities` | identity | identities | authenticated; filtered by access-30 | none (filter) |
@@ -98,7 +104,7 @@ Each row is an operation, the object it acts on, what it requires after the scop
 | create channel | channel | server | access-16; not in a `done` scope (access-34) | `forbidden`, `conflict` |
 | `list_channels` (channel-18) | channel | channels | authenticated; filtered by access-13 | none (filter) |
 | `get_channel` (channel-18) | channel | channel | see (access-13) | `not_found` |
-| change ACL | channel | channel | `admin`; access-19 | `forbidden` |
+| change ACL | channel | channel | `admin`; access-19, access-23 | `forbidden` |
 | get ACL | channel | channel | `read`, or a server administrator (access-21) | `forbidden` |
 | rename channel | channel | channel | `admin`; access-31 for the new name | `forbidden`, `validation` |
 | set channel catch-up bound | delivery | channel | `admin` | `forbidden` |
@@ -107,7 +113,7 @@ Each row is an operation, the object it acts on, what it requires after the scop
 | redact message | message | channel | `admin` | `forbidden` |
 | subscribe | delivery | channel | `read` | `forbidden` |
 | unsubscribe | delivery | channel | scope gate only (access-15); never the identity's own inbox (delivery-13) | `conflict` |
-| send | message | channel | `write`; on behalf of a human also `relay` (access-50), access-51 and access-53 | `forbidden` |
+| send | message | channel | `write`; a reply target the sender may read or sent itself (message-30); on behalf of a human also `relay` (access-50), access-51 and access-53; a scoped agent sending to an inbox, access-22 | `forbidden` |
 | history | message | channel | `read` | `forbidden` |
 | receive | delivery | session | own session (access-40); delivers only channels it may `read` | `not_found`, `session_lapsed` |
 | open or resume session | delivery | self | authenticated | `unauthenticated` |
@@ -122,7 +128,7 @@ Each row is an operation, the object it acts on, what it requires after the scop
 | get memory, memory history | memory | memory channel | `read`; for an agent, never a pruned memory | `forbidden`, `not_found` |
 | memory feedback | memory | memory channel | `read` on each memory's channel | `forbidden`, `not_found`, `validation` |
 | restore memory, clear memory flag | memory | memory channel | a human with `write` (memory-42) | `forbidden` |
-| set status | status | own identity | an agent, from its own session (access-41) | `forbidden` |
+| set status | status | own identity | an agent, from its own session (access-41, delivery-08) | `forbidden`, `validation`, `not_found`, `session_lapsed` |
 | status history | status | identities | authenticated; only identities the caller may see (access-30) | `not_found` |
 | health | health | server | none; detail by tier (health-02) | `unauthenticated` for an invalid token |
 | liveness (`/livez`) | health | server | none | none |
@@ -188,3 +194,26 @@ Each row is an operation, the object it acts on, what it requires after the scop
 - Choice: access-21: `read` holders and server administrators.
 - Reason: readers already see every change as an `acl_change` message; an agent can check who will see what it posts.
 - Call: Eric, 2026-12-06
+
+### Scoped agents send to inboxes; the inbox ACL is readable
+- Sources: review of the contract (2026-12-06): channel-05 and access-30 let a scoped agent write to a human's inbox, while access-01 step 2 refused it every object outside its scope; `get_acl` had no form for the inbox's rule.
+- Options: no scoped access to unscoped inboxes; send only; read as well.
+- Choice: access-22 (send only, to any identity the agent may see); `get_acl` on an inbox shows the owner with `read` and the synthetic group `visible_to_owner` with `write` (access-02, access-21).
+- Reason: reaching a human is the point of a direct message; nothing else outside the scope opens.
+- Call: Eric (security), 2026-12-06
+
+### ACL entries have an order
+- Sources: oracle review of 2026-12-06 (an unordered read returns rows in different orders on the two engines).
+- Choice: access-21: groups first (`everyone`, `admins`, `humans`, `visible_to_owner`), then identities by name.
+- Call: proposal
+
+### Retired identities hold nothing
+- Sources: review of the contract (2026-12-06): access-02 counted every identity in `everyone` and `humans`, so a relay could send on behalf of a retired human wherever a group held `write`.
+- Choice: access-02, access-03 and access-51 exclude retired identities; identity-55 states the whole rule.
+- Call: Eric (security), 2026-12-06
+
+### Empty ACLs, ACL changes and receipts
+- Sources: security review of the contract (2026-12-06): `acl: []` read as absent gave the permissive default; a caller with only `write` received the full task or memory revision, including content it could not read.
+- Choice: access-17 and access-23 (an empty ACL is an ACL; `permissions: []` deletes an entry; `change_acl` answers 204 with no body, so an administrator without `read` is told nothing it cannot read); access-24 (the full object only with `read`, else `{id, revision}`).
+- Reason: the unsafe reading of an empty value is the permissive one; a write permission must not become a read.
+- Call: proposal

@@ -9,7 +9,7 @@ agent status board, health, the write-inspection webhook, and metrics.
 
 **status-02** The settable tags are `idle`, `planning`, `implementing`, `reviewing`, `waiting`, `blocked` and `needs-human`. `offline` is reported by the server only. A missing or unknown tag, or `offline`, is refused with `validation`.
 
-**status-03** `set_status` sets the calling agent's own status from one of its sessions (access-41). Every call writes a new revision, even when nothing changed. When it gives no `context`, the session's default context (delivery-01) is used.
+**status-03** `set_status` sets the calling agent's own status from one of its sessions, which the request names with the header `Agentmesh-Session` (access-41, delivery-08). Every call writes a new revision, even when nothing changed. When it gives no `context`, the named session's default context (delivery-01) is used.
 
 **status-04** An identity with no live session (delivery-03) is reported as `offline`, with its last stored status kept beside it (`last_tag`, `last_text`) and `since` the time that status was set. Nothing is written when a session closes or lapses.
 
@@ -36,11 +36,11 @@ agent status board, health, the write-inspection webhook, and metrics.
 
 ## Write inspection
 
-**inspect-01** When `inspection_endpoint` is configured, every content write is sent to that webhook before it is stored: `send` (relayed sends included), `create_memory`, `edit_memory`, `create_task` (comments included), and `update_task` when it changes the subject, description or metadata. Claims, releases, status and owner changes, moves, deferrals, deletes, reads and administration are not inspected. No identity or channel is exempt.
+**inspect-01** When `inspection_endpoint` is configured, every content write is sent to that webhook before it is stored: `send` (relayed sends included), `create_memory`, `edit_memory`, `create_task` (comments included), and `update_task` when it changes the subject, description or metadata. In addition, any operation whose request carries a `context` member (`open_session`'s default context, `claim`, `release`, `defer`, `undefer`, `set_status`, and the writes above) sends that context, with the same refusal (inspect-04) and failure (inspect-05) rules. An operation whose request carries no `context` and changes no content is not inspected: owner changes, moves, deletes, reads and administration. No identity or channel is exempt.
 
-**inspect-02** The request carries the content exactly as it would be stored (subject, content or description, tags, metadata, context, origin, thread root), the sender's name and kind, the session, the channel's name and kind, the operation, and a new `request_id` for each call. It carries no ACL, administrator flag or scope. The server authenticates to the webhook with a bearer key given as the path of a file that holds it.
+**inspect-02** The request is a JSON object whose members are named after what it carries: `request_id` (a new id for each call), `operation` (api-06), `sender_name` and `sender_kind`, `session` and `display_name` (the session the request names, delivery-08; both absent when it names none), `channel_name` and `channel_kind` (absent when the operation has no channel: `open_session`, `set_status`), and the content exactly as it would be stored: `subject`, `content` (message or memory), `description` (task), `tags`, `metadata`, `context`, `origin` and `thread_root`, each absent when the operation has none. It carries no ACL, administrator flag or scope. The server authenticates to the webhook with a bearer key given as the path of a file that holds it. The OpenAPI document describes the exchange as the webhook `inspectWrite` (InspectionRequest and InspectionVerdict).
 
-**inspect-03** The webhook answers `allow` or `refuse` (with an optional `code` and `reason`, and an optional `notify` flag). Nothing else is accepted: no redaction and no hold. An `allow` that carries a `code` or `reason` is treated as a failure (inspect-05).
+**inspect-03** The webhook answers a JSON object with `verdict` (`allow` or `refuse`) and optionally `code` (a line, at most 64 bytes), `reason` (a text, at most 1024 bytes) and `notify` (a boolean). Nothing else is accepted: no redaction and no hold. An `allow` that carries a `code` or `reason` is treated as a failure (inspect-05).
 
 **inspect-04** A refused write is not stored and is answered `inspection_rejected` (HTTP 422, not retryable); the inspector's `code` and `reason` go to the server log with the `request_id`, not to the sender.
 
@@ -136,3 +136,15 @@ agent status board, health, the write-inspection webhook, and metrics.
 - Choice: log-01 to log-05: JSON lines to standard output, optional OTLP export, audit as marked log lines.
 - Reason: logs are collected by the platform, not scraped; one mechanism, and retention for audit comes from the operator's log pipeline.
 - Call: Eric, 2026-12-06 (approved as proposed); timestamps RFC 3339 UTC `Z` with milliseconds (Eric, 2026-12-06)
+
+### Context is inspected wherever it is set
+- Sources: review of the contract (2026-12-06): `claim`, `release`, `defer`, `undefer`, `set_status` and `open_session` stored a `context` (32 values of 1024 bytes) that was delivered to subscribers, and inspect-02 itself lists context as inspected content, yet those operations were never inspected.
+- Options: inspect content writes only; inspect every operation whose request carries a `context`.
+- Choice: inspect-01: any operation whose request carries a `context` sends it, with inspect-04 and inspect-05 unchanged. `set_status` `text` and `problem` stay uninspected.
+- Reason: Eric's ruling covers `context`: no context a client can store and another identity reads travels on an uninspected path. `set_status` `text` and `problem` and the session `hint` stay uninspected by the carried-over decision (status is not content, archive ADR 0014).
+- Call: Eric (security), 2026-12-06 (context)
+
+### The inspection webhook has a wire format
+- Sources: review of the contract (2026-12-06): inspect-02 and inspect-03 described the exchange and named no member; an operator writes the inspector against this text.
+- Choice: inspect-02 and inspect-03 name the members; the OpenAPI document carries the webhook `inspectWrite`; operations are named by their `operationId` in snake_case (api-06).
+- Call: proposal

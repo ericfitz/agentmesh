@@ -14,7 +14,7 @@ agent credential, enrollment token, server token) are defined in
 
 **identity-04** A human identity holds no agent credential: `register` with a human's name is refused as identity-12 says, and no other operation attaches a credential to a human.
 
-**identity-05** A human identity has exactly one email binding (`email`, plus the provider's issuer and stable subject recorded at first sign-in). Its email is stored lowercase with surrounding spaces removed, at most 254 bytes, and is unique among human identities.
+**identity-05** A human identity has exactly one email binding: `email`, the provider's `issuer` (given when an administrator creates the human, identity-50, else recorded at first sign-in) and the stable `subject` recorded at first sign-in. Its email is stored lowercase with surrounding spaces removed, at most 254 bytes, and is unique among live human identities: a retired identity keeps its email, and a new identity may use it (identity-56).
 
 **identity-06** The administrator flag (`admin`) is set or cleared only through the `admins` list (identity-40 to identity-43), never directly.
 
@@ -52,47 +52,51 @@ agent credential, enrollment token, server token) are defined in
 
 **identity-25** Credential rotation is RFC 7592 client update, authorized by the registration access token: for `client_secret_basic` the server generates a new secret and returns it once; for `private_key_jwt` the agent supplies a new `jwks`. The old credential and every server token issued from it are revoked in the same transaction. The response carries a new registration access token; the old one stops working (identity-67). A failure is an OAuth error body (`invalid_client`, or `invalid_client_metadata` for a bad `jwks`).
 
-**identity-26** Token revocation is RFC 7009: a client revokes a server token it holds (logout). Revoking an unknown or already revoked token succeeds and changes nothing. A failed client authentication is refused with `invalid_client` and a malformed request with `invalid_request`.
+**identity-26** Token revocation is RFC 7009: a client revokes a server token it holds (logout). A request that presents a server token needs no client authentication: possession is enough to revoke it (RFC 7009 section 2.1 permits this for public clients), which is how a human logs out. Revoking credentials or registration access tokens still needs client authentication. Revoking an unknown or already revoked token succeeds and changes nothing. A failed client authentication, where it is required, is refused with `invalid_client` and a malformed request with `invalid_request`.
 
 **identity-29** The server publishes its authorization server metadata (RFC 8414) at `/.well-known/oauth-authorization-server`: issuer, token, registration and revocation endpoints, the grants and client authentication methods it supports, and the token exchange grant.
 
-**identity-27** `whoami` returns the caller's identity: id, name, kind, admin flag, scope, email (humans) and the token's `expires_at`.
+**identity-27** `whoami` returns the caller's identity: id, name, kind, admin flag, scope, email (humans), `inbox` (the identity's inbox channel id, when `inboxes` is enabled, channel-06) and the token's `expires_at`.
 
 ## Human sign-in
 
 **identity-30** The server is configured with zero or more OIDC providers, each with an issuer URL and an audience. With none, the token exchange is refused with the OAuth error `invalid_request` (not retryable).
 
-**identity-31** A human obtains a server token by exchanging a provider ID token at the token endpoint (OAuth 2.0 token exchange, RFC 8693). The server verifies the token against the provider's published keys, issuer, audience and expiry, and requires an email claim; a token that fails any check is refused with `invalid_grant`. A provider whose keys cannot be fetched is refused with `temporarily_unavailable` (retryable). The provider token is not stored and is not checked again for the life of the server token.
+**identity-31** A human obtains a server token by exchanging a provider ID token at the token endpoint (OAuth 2.0 token exchange, RFC 8693). The server verifies the token against the provider's published keys, issuer, audience and expiry, and requires an email claim with `email_verified` true; only the JSON boolean `true` passes (the string `"true"` and every other value do not); a token that fails any check, or whose `email_verified` is missing or anything but `true`, is refused with `invalid_grant`. A provider whose keys cannot be fetched is refused with `temporarily_unavailable` (retryable). The provider token is not stored and is not checked again for the life of the server token.
 
 **identity-32** The exchange succeeds only for a person who matches the `users` list or the `admins` list (identity-40); anyone else is refused with the OAuth error `invalid_grant`.
 
-**identity-33** At the first sign-in of a person with no human identity, the server creates one. Its name is the email's local part, lowercased, with each character outside the name set replaced by `-`, leading characters that are not letters or digits removed, truncated to 59 bytes, and, if taken or reserved (glossary-11), followed by `-2`, `-3` and so on; a local part with no usable character becomes `human`. An identity an administrator created for that email (identity-50) is used instead.
+**identity-33** At the first sign-in of a person with no live human identity (identity-56), the server creates one. Its name is the email's local part, lowercased, with each character outside the name set replaced by `-`, leading characters that are not letters or digits removed, truncated to 59 bytes, and, if taken or reserved (glossary-11), followed by `-2`, `-3` and so on; a local part with no usable character becomes `human`. An identity an administrator created (identity-50) is used instead, and only by a sign-in from the issuer given at its creation with its email. A sign-in whose (issuer, subject) matches no identity, with an email that a live identity bound to another issuer holds, is refused with `invalid_grant`: the recorded (issuer, subject) always wins over an email match.
 
-**identity-34** At every sign-in, the provider's stable subject must equal the one recorded at the first sign-in; a mismatch is refused with the OAuth error `invalid_grant` and logged. An administrator clears the recorded subject with `reset_credential`.
+**identity-34** At every sign-in, the provider's issuer and stable subject, together, must equal the pair recorded for the identity (the issuer at its creation or first sign-in, the subject at the first sign-in); a mismatch is refused with the OAuth error `invalid_grant` and logged; an email match never overrides it (identity-33). An administrator clears the recorded subject with `reset_credential`.
 
-**identity-35** At every sign-in, the server evaluates the `admins` list against the person's claims and sets or clears the identity's administrator flag accordingly, in the exchange's transaction.
+**identity-35** At every sign-in, in the exchange's transaction, the identity's administrator flag is set exactly when the person matches any `admins` reference (an `{identity}` reference included), else cleared. If that clears the last administrator it clears anyway: the provider is the authority (identity-43).
 
 ## The users and admins lists
 
 **identity-40** The server keeps two lists of references, `users` and `admins`. A reference is one of: `{issuer, email}`, `{issuer, group}` (matches when the provider's groups claim contains the value), `{issuer, subject}`, or `{identity}` (an identity id).
 
-**identity-41** An `{identity}` reference may be added only for an identity that exists; otherwise the add is refused with `not_found`.
+**identity-41** An `{identity}` reference may be added only for an identity that exists; otherwise the add is refused with `not_found`. Adding one to `admins` for a retired identity is refused with `conflict` (not retryable).
 
 **identity-42** Adding or removing an `{identity}` reference in `admins` sets or clears that identity's administrator flag in the same transaction. A claim-based change in `admins` takes effect for a human at that human's next sign-in.
 
-**identity-43** Removing the last administrator (by list change or retirement) is refused with `conflict`, unless the call comes from the host command (identity-60).
+**identity-43** Removing the last live administrator (by list change or retirement) is refused with `conflict`; only live identities count, unless the call comes from the host command (identity-60). The one exception to the guard is the sign-in of identity-35, which clears the flag even of the last administrator; health then warns (identity-66) and the host command recovers (identity-60).
 
 ## Administration of identities
 
-**identity-50** `create_identity` (administrator) creates an agent identity with a name and an optional scope, with either a generated secret (`client_secret_basic`, returned once) or a supplied `jwks` (`private_key_jwt`); or a human identity with a name and an email, which the person's first sign-in then uses (identity-33). A name reserved by glossary-11 is refused with `validation`; creating in a `done` scope is refused with `conflict` (access-34).
+**identity-50** `create_identity` (administrator) creates an agent identity with a name and an optional scope, with either a generated secret (`client_secret_basic`, returned once) or a supplied `jwks` (`private_key_jwt`), and returns a registration access token once (identity-67); or a human identity with a name, an `issuer` (one of the configured providers, identity-30; another is `validation`) and an email, which a first sign-in from that issuer with that email then claims (identity-33). An `issuer` on an agent is refused with `validation`. A name reserved by glossary-11 is refused with `validation`; creating in a `done` scope is refused with `conflict` (access-34).
 
-**identity-51** `retire_identity` (administrator) sets `retired_at`, revokes every credential, registration access token and server token of the identity, closes its sessions, deletes its inbox with the messages in it (channel-05), and keeps every other message it sent, which still show its name. It writes no notice. Retiring a retired identity succeeds and changes nothing.
+**identity-51** `retire_identity` (administrator) sets `retired_at`, clears the administrator flag, revokes every credential, registration access token and server token of the identity, revokes every pending enrollment token bound to the identity (a reset token, identity-52), closes its sessions, deletes its subscriptions and its inbox with the messages in it (channel-05), and keeps every other message it sent, which still show its name. It writes no notice. What a retired identity still is and holds: identity-55 and identity-56. Retiring a retired identity succeeds and changes nothing.
 
-**identity-52** `reset_credential` (administrator), for an agent: revokes every credential, registration access token and server token of the agent and returns a new single-use enrollment token bound to the agent's name, valid for 24 hours; registering with it (identity-11) replaces the agent's credential instead of creating an identity, and identity-12 does not apply to it. For a human: clears the recorded provider subject and revokes the human's server tokens.
+**identity-52** `reset_credential` (administrator), for an agent: revokes every credential, registration access token and server token of the agent and returns a new single-use enrollment token bound to the agent's name, valid for 24 hours; registering with it (identity-11) replaces the agent's credential instead of creating an identity, and identity-12 does not apply to it. For a human: clears the recorded provider subject and revokes the human's server tokens. `reset_credential` on a retired identity is refused with `conflict` (not retryable).
 
-**identity-53** `list_identities` returns live identities with id, name, kind, admin flag, scope and `live` (whether the identity has a live session, delivery-03), ordered by name (glossary-12); each agent also carries its current status (status-05). It filters by `kind` (`agent` or `human`); retired identities are included only when asked. The `server` identity is never listed.
+**identity-53** `list_identities` returns live identities with id, name, kind, admin flag, scope, `live` (whether the identity has a live session, delivery-03) and `inbox` (the identity's inbox channel id, present when `inboxes` is enabled, channel-06, the identity is live and the caller may see it; a retired identity has none, because retirement deletes its inbox, identity-51; a send to it follows access-22), ordered by name (glossary-12); each agent also carries its current status (status-05). It filters by `kind` (`agent` or `human`); retired identities are included only when asked. The `server` identity is never listed.
 
 **identity-54** Enrollment tokens are created, listed and revoked by administrators. Creating one takes `uses` (1 to 1000), `expires_at`, and optionally a `label`, an `identity_name` and a `scope`. Revoking sets `revoked_at` and is final; revoking a revoked token succeeds and changes nothing. Listing, ordered by id, never returns a token's secret.
+
+**identity-55** A retired identity belongs to no group, matches no ACL entry and no `users` or `admins` reference, and cannot be the `on_behalf_of` of a relayed send (`forbidden`, access-51). Its administrator flag is cleared at retirement (identity-51). Its ACL entries and `{identity}` references stay stored, shown by `get_acl` and the list operations and marked by the identity's `retired_at`, as history.
+
+**identity-56** A retired human's sign-in is refused with the OAuth error `invalid_grant`, and the server creates no new identity for it (identity-33). At a sign-in the server first looks for a live human identity: one with the person's recorded (issuer, subject) or, with no recorded subject, the person's issuer and email (identity-33, identity-50). Only when none exists and the person's (issuer, subject), or issuer and email, are recorded on a retired identity is the sign-in refused. To let the person in again an administrator creates a new identity (identity-50), which may use the retired identity's email (identity-05).
 
 ## Host command and bootstrap file
 
@@ -100,17 +104,19 @@ agent credential, enrollment token, server token) are defined in
 
 **identity-61** At start, if a bootstrap file is configured, the server applies it before it accepts requests. The file declares entries; applying it runs the same operations as the host command.
 
-**identity-62** Applying the bootstrap file is idempotent: an entry that already exists is left as it is, even when the file's values differ; nothing is ever updated or deleted by the file. A second start, a second replica or a re-run changes nothing.
+**identity-62** Applying the bootstrap file is idempotent: an entry whose identity (or scope, channel or token) the file itself created is left as it is, even when the file's values differ; nothing is ever updated or deleted by the file. A second start, a second replica or a re-run changes nothing. An agent the file creates has no registration access token (identity-67).
 
-**identity-63** The server applies the bootstrap file under a database-wide lock, in one transaction: replicas that start together apply it once, and a failure leaves no entry of the file applied.
+**identity-63** The server applies the bootstrap file under a database-wide lock, in one transaction (the records of identity-68 included): replicas that start together apply it once, and a failure leaves no entry of the file applied.
 
 **identity-64** A secret value in the bootstrap file (an agent's secret, an enrollment token's value) is given as the path of a file that holds it, never inline. The server reads the file at start; a missing or unreadable file fails the start.
 
-**identity-65** An entry with an unknown key, an invalid value, or a conflict with existing state (for example a declared agent whose name belongs to a human) fails the start with a message naming the entry, and nothing of the file is applied.
+**identity-65** An entry with an unknown key, an invalid value, or a conflict with existing state (for example a declared name held by an identity the file did not create, identity-68) fails the start with a message naming the entry, and nothing of the file is applied.
 
-**identity-67** Each agent has at most one valid registration access token: a secret of at least 256 bits from a cryptographically secure generator, prefixed `amreg_`, returned once and stored only as a hash. It has no expiry. Each successful registration-management call (identity-25) replaces it: the response carries the new token and the old one stops working. `reset_credential` (identity-52) and retirement (identity-51) revoke it.
+**identity-67** Each agent has at most one valid registration access token: a secret of at least 256 bits from a cryptographically secure generator, prefixed `amreg_`, returned once and stored only as a hash. It has no expiry. Each successful registration-management call (identity-25) replaces it: the response carries the new token and the old one stops working. `reset_credential` (identity-52) and retirement (identity-51) revoke it. `create_identity` returns the token for an agent (identity-50); an agent created by the bootstrap file has none and rotates through `reset_credential` (identity-62).
 
-**identity-66** When no administrator exists after the bootstrap file is applied (or none is configured), the server starts and logs a warning on every start until one exists.
+**identity-66** When no live administrator exists after the bootstrap file is applied (or none is configured; retired identities do not count), the server starts and logs a warning on every start until one exists. While none exists, health reports the warning "no administrator exists" (health-02, health-04).
+
+**identity-68** The bootstrap file never adopts an identity or a channel. The server records, per identity and per channel, the bootstrap entry that created it, in the transaction of identity-63. An identity entry is applied only to an identity bootstrap itself created: a declared name held by any other identity (agent or human, live or retired) is a conflict, the start fails and nothing of the file is applied (identity-65). A human entry matches its previously created identity only by the recorded binding, never by email alone. Privileges in the file (an `admins` reference to an `{identity}`, a `scope`) are applied only to identities bootstrap created. A channel entry is applied only to a channel bootstrap created: an existing channel of the same name that bootstrap did not create is a conflict, and the start fails. The channel `general` is created by the server (channel-15), so it may not appear in the file: an entry for it fails the start. The ACL entries of a channel in the file name only identities the file declares, or groups; any other name fails the start. `acl: []` means no entries (access-17, api-04).
 
 ### Bootstrap file format
 
@@ -122,7 +128,7 @@ users:                         # references, as in identity-40
   - {issuer: https://idp.example.com, group: agentmesh-users}
 admins:
   - {issuer: https://idp.example.com, group: agentmesh-admins}
-  - {identity: orchestrator}   # names an identity declared below or existing
+  - {identity: orchestrator}   # names an identity declared below
 scopes:
   - name: pai
 identities:
@@ -131,6 +137,7 @@ identities:
     secret_file: /run/secrets/orchestrator   # optional; sets its first secret
   - name: eric
     kind: human
+    issuer: https://idp.example.com   # required for a human
     email: eric@example.com
 enrollment_tokens:
   - label: ci-agents                         # a name; identifies the entry for idempotency
@@ -140,13 +147,49 @@ enrollment_tokens:
     scope: pai                               # optional
     identity_name: ci-runner                 # optional
 channels:
-  - name: general
+  - name: ops
     kind: chat
     acl:
       - {principal: everyone, permissions: [read, write]}
 ```
 
-An `{identity}` reference in the file names the identity by name; it resolves to the id at apply time. An entry is identified by its name (identities, scopes, channels), its reference (lists) or its `label` (enrollment tokens).
+Keys of the file. An unknown key anywhere fails the start (identity-65). A path is a line of at most 4096 bytes.
+
+| Key | Type | Required | Bound | Meaning |
+|---|---|---|---|---|
+| `version` | integer | yes | exactly 1 | The format version; any other value fails the start |
+| `users` | list of references | no | at most 1000 | Identity-40 references, appended to the `users` list |
+| `admins` | list of references | no | at most 1000 | Identity-40 references, appended to the `admins` list |
+| reference `issuer` | line | with `email`, `group` or `subject` | 512 bytes | The provider's issuer URL; never with `identity` |
+| reference `email` | line | one of `email`, `group`, `subject`, `identity` | 254 bytes | Matches the verified email, stored as identity-05 stores it |
+| reference `group` | line | one of `email`, `group`, `subject`, `identity` | 256 bytes | Matches a value of the provider's groups claim |
+| reference `subject` | line | one of `email`, `group`, `subject`, `identity` | 256 bytes | Matches the provider's stable subject |
+| reference `identity` | name | one of `email`, `group`, `subject`, `identity` | glossary-03 | An identity declared in the file (created by it, identity-68), by name; resolved to the id at apply time |
+| `scopes` | list | no | at most 1000 | Scopes to create |
+| scope `name` | name | yes | glossary-03; glossary-11 | The scope's name |
+| `identities` | list | no | at most 1000 | Identities to create |
+| identity `name` | name | yes | glossary-03; glossary-11 | The identity's name |
+| identity `kind` | enum | yes | `agent`, `human` | The identity's kind (identity-01) |
+| identity `scope` | name | no | an existing or declared scope, agents only | The agent's scope (access-04) |
+| identity `secret_file` | path | no | agents only; not with `jwks` | A file holding the agent's first secret; the value must carry the `amsec_` prefix followed by at least 43 base64url characters (256 bits, identity-20) |
+| identity `jwks` | object | no | agents only; not with `secret_file`; 1 to 10 keys | The agent's public key set (identity-20); the agent then uses `private_key_jwt` |
+| identity `issuer` | line | yes for a human | 512 bytes; a configured provider (identity-30); never on an agent | The provider that may claim the human (identity-50) |
+| identity `email` | line | yes for a human | 254 bytes; never on an agent | The human's email (identity-05) |
+| `enrollment_tokens` | list | no | at most 1000 | Enrollment tokens to create |
+| token `label` | name | yes | glossary-03 | Identifies the entry for idempotency (identity-62) |
+| token `token_file` | path | yes | n/a | A file holding the token's value, chosen by the operator; it must carry the `amenr_` prefix followed by at least 43 base64url characters (256 bits) |
+| token `uses` | integer | yes | 1 to 1000 | The token's uses (identity-54) |
+| token `expires_at` | time | yes | RFC 3339 | The token's expiry |
+| token `scope` | name | no | an existing or declared scope | Registers the agent into the scope (identity-14) |
+| token `identity_name` | name | no | glossary-03 | Binds the token to one name (identity-14) |
+| `channels` | list | no | at most 1000 | Channels to create |
+| channel `name` | channel name | yes | glossary-04; never `general` | The channel's name; an existing channel of that name that bootstrap did not create is a conflict (identity-68) |
+| channel `kind` | enum | yes | `chat`, `tasks`, `memory` | The channel's kind (channel-10) |
+| channel `acl` | list | no | at most 1000 entries | Entries `{principal, permissions}`: `principal` is a group name or the name of an identity declared in the file, any other name failing the start; `permissions` a set of `read`, `write`, `admin`, `relay`; absent, the default ACL applies, and `[]` means no entries (access-17) |
+
+A *conflict* (identity-65) is a declared identity name held by an identity the file did not create (agent or human, live or retired; identity-68), a declared channel name held by a channel the file did not create (identity-68), or an existing entry of the same name that differs in kind, scope or credential kind: an identity the file created that is of another `kind`, an agent in another `scope`, an agent whose credential is of the other kind (`secret_file` against `jwks`), or a channel of another `kind`. Every other difference is left as it is (identity-62). A value of the wrong form, such as a secret or token without its prefix and length, fails the start.
+
+An `{identity}` reference in the file names an identity declared in the file by name; it resolves to the id at apply time, and one naming any other identity is a conflict. An entry is identified by its name (identities, scopes, channels), its reference (lists) or its `label` (enrollment tokens).
 
 ## Decisions
 
@@ -247,3 +290,45 @@ An `{identity}` reference in the file names the identity by name; it resolves to
 - Sources: Eric (2026-12-06): filter the identity list to agents only; status-05 now serves the current status on this list.
 - Choice: identity-53 filters by `kind`; the open-session flag becomes `live` (delivery-03), the same word the status rules use; agents carry their current status.
 - Call: Eric, 2026-12-06 (the filter, the status); proposal (`kind` rather than a boolean, `live`)
+
+### What retirement leaves behind
+- Sources: review of the contract (2026-12-06): identity-51 left ACL entries, group membership, `users` and `admins` references, sign-in of a retired human, `reset_credential` and subscriptions undefined; access-02 counted every identity in `everyone` and `humans`.
+- Options: remove the entries and references at retirement; keep them as history and exclude retired identities when evaluating.
+- Choice: identity-55 and identity-56 (excluded when evaluating, kept as history; sign-in refused with `invalid_grant`; a new identity may reuse the email, so identity-05 is unique among live identities), identity-51 (flag cleared, subscriptions deleted), identity-52 (`conflict` for a retired identity).
+- Reason: history stays readable and nothing a retired identity once held can be exercised.
+- Call: Eric (security), 2026-12-06
+
+### Verified email and an issuer for pre-created humans
+- Sources: review of the contract (2026-12-06): many providers issue an unverified or user-editable `email`; a pre-created human was claimed by the first sign-in with that email from any provider.
+- Options: require `email_verified`; bind a pre-created human to an issuer; record the accepted risk.
+- Choice: identity-31 requires `email_verified: true`; identity-50 takes an `issuer`; identity-33 lets only that issuer's sign-in with that email claim it; identity-34 checks issuer and subject together.
+- Call: Eric (security), 2026-12-06
+
+### The administrator flag follows the provider at sign-in
+- Sources: review of the contract (2026-12-06): identity-35 did not say whether an `{identity}` reference keeps the flag, nor what happens when clearing it leaves no administrator.
+- Choice: identity-35 (set exactly when any `admins` reference matches, `{identity}` included); identity-43 states the exception to its guard; identity-66 adds the health warning.
+- Reason: the provider is the authority; the host command recovers.
+- Call: Eric (security), 2026-12-06
+
+### Logout, credential tokens and the bootstrap schema
+- Sources: review of the contract (2026-12-06): a human has no client authentication to revoke a token with; agents created by an administrator or the file had no registration access token and so no rotation; the bootstrap file had an example and no schema.
+- Choice: identity-26 (presenting the server token is enough to revoke it; credentials and registration access tokens still need client authentication); identity-50 and identity-67 (`create_identity` returns the registration access token once; a bootstrap-created agent has none and rotates through `reset_credential`, identity-62); the bootstrap file's key table and definition of a conflict.
+- Call: proposal
+
+### The bootstrap file never adopts
+- Sources: security review of the contract (2026-12-06): a declared name that already belonged to a human or an agent created another way let the file attach a credential or privileges to an identity it did not make.
+- Options: adopt any matching name; adopt by email; apply only to what the file created.
+- Choice: identity-68 (a recorded creating entry per identity and per channel; any other holder of a declared name is a conflict, so the start fails with nothing applied; `general` may not be declared; a channel's ACL names only declared identities and groups); identity-62, identity-63 and identity-65 and the key table's definition of a conflict follow.
+- Reason: privileges and credentials must only reach identities the operator's file made.
+- Call: proposal
+
+### Retirement, administrators and sign-in details
+- Sources: security review of the contract (2026-12-06): a retired identity could be added to `admins` and kept the guard satisfied; a pending reset token outlived retirement; an unverified-looking `email_verified` string could pass; an email could bind a new subject to a live identity of another issuer; `list_identities` gave no inbox id.
+- Choice: identity-41 and identity-43 (retired identities are refused as `admins` references and never count as administrators, identity-66); identity-51 (pending enrollment tokens bound to the identity are revoked); identity-31 (only the JSON boolean `true`); identity-33 and identity-34 (the recorded issuer and subject beat an email match; a sign-in with another issuer's live email is `invalid_grant`); identity-27 and identity-53 (`inbox`).
+- Call: proposal
+
+### A name registered before the operator declares it stops the start
+- Sources: security review of the contract (2026-12-06): anyone who can register a name (open mode, or an enrollment token not bound to a name) can take a name the operator later declares in the bootstrap file; the next start then fails.
+- Choice: accepted. identity-68 and identity-65 make the start fail with the entry named and nothing applied; the fix is an edit of the file.
+- Reason: failing closed is the point of never adopting; a rolling restart stops at the first new replica, which is how the operator learns of it.
+- Call: proposal

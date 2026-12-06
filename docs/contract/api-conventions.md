@@ -13,9 +13,20 @@ operation; these rules are what it must say.
 
 **api-03** Times are RFC 3339 strings in UTC with millisecond precision (`2026-12-06T14:03:07.123Z`), set by the server clock (glossary-09). Durations in requests are whole seconds unless a rule says otherwise. A duration or size setting carries its unit in its name (`_seconds`, `_minutes`, `_hours`, `_days`, `_bytes`).
 
-**api-04** A member that is absent is omitted from responses, never sent as `null` or `""` (glossary-06). Requests follow RFC 7396 (JSON Merge Patch) semantics. In an update (`update_task`, `edit_memory`), a member that is omitted keeps its value; a member set to `null` or `""` removes it; a map (`metadata`) merges key by key, a key set to `null` or `""` being removed; an array replaces the old one whole. Removing a required member is refused with `validation`. In every other request, `null` and `""` mean the member is absent. An update accepts `application/merge-patch+json` and `application/json` alike.
+**api-04** The member names of a request are checked first, on the request as sent: an unknown member (api-05) and a server-managed member (api-07) are refused even when their value is `null` or `""`. Every other member is then normalized before it is validated: a member whose value is `""` is treated as `null`, and an empty array means the member is absent, except in an ACL (access-23): `acl: []` on `create_channel` is an ACL with no entries, and `permissions: []` in an ACL change entry deletes the entry. Then, in a request that is not an update, a `null` member is removed (absent). An update (`update_task`, `edit_memory`) follows RFC 7396 (JSON Merge Patch): a member that is omitted keeps its value; a member set to `null` removes it; a map (`metadata`) merges key by key, a key set to `null` being removed; an array replaces the old one whole, and an empty array removes it. Removing a required member is refused with `validation`. The keys of the maps `metadata` and `context` are not normalized: their map schemas govern them. The OpenAPI schemas describe a request after normalization. An update accepts `application/merge-patch+json` and `application/json` alike. A response omits an absent member and never contains `null`, `""` or an empty array, except in three places: a list operation's `items` (glossary-06), the `entries` of an ACL (`get_acl`, access-21; an ACL with no entries is real) and the `messages` of a batch (delivery-22).
 
 **api-05** A request member, query parameter or enum value the operation does not define is refused with `validation` naming it. Header names are not checked.
+
+**api-07** A field whose value the server sets or derives is never accepted as input, in any operation: a request that carries one, in a body or as a query parameter, is refused with `validation` naming it (api-05). The categories, with examples:
+- identifiers and ordering the server assigns: `id`, `seq`, `revision`, `rank`;
+- timestamps the server sets: `created_at`, `updated_at`, `retired_at`, `accessed_at`, `reclaimed_at`, `since`, a server token's `expires_at`;
+- authorship the server sets from the request: `sender`, `sender_kind`, `session`, `display_name`, `origin.relayed_by`, `creator`;
+- derived fields: `blocked`, `ready`, `open_blockers`, `blocks` as a derived list, `depth`, `comment_count`, `missing`, `matched_tags`, `live`, `subscribed`, `status` on identities, `reclaimed_from`;
+- counters: `served_count`, `used_count`.
+
+An input that steers such a field is a separate, named input and stays allowed: `before` and `after` steer `rank` (task-31); `blocks` on `create_task` and `update_task` is an input that writes `blocked_by` references onto the named tasks (task-22), not the derived list of that name; the header `Agentmesh-Session` chooses the `session` of a write (delivery-08); `if_revision` conditions an edit on `revision` (memory-03); a filter that selects by such a field (the `since` and `until` of `history`, `subscribed`, `ready`) selects, it does not set it. The times a client may supply are those of glossary-09. Member names are checked before values are normalized (api-04), so a server-managed member is refused even when its value is `null` or `""`.
+
+**api-06** An operation's name, wherever the contract, a log line, a metric label, an inspection request or an idempotency record carries one, is its OpenAPI `operationId` in snake_case (`updateTask` is `update_task`).
 
 ## Errors
 
@@ -29,7 +40,7 @@ operation; these rules are what it must say.
 | `unauthenticated` | 401 | no | No valid token where one is required, or an invalid one presented |
 | `forbidden` | 403 | no | The caller sees the target but lacks the permission (access-01) |
 | `not_found` | 404 | no | The target does not exist or the caller may not see it (access-01) |
-| `conflict` | 409 | per case | The target's state forbids the change (each rule says whether a retry can succeed) |
+| `conflict` | 409 | no, except api-73 | The target's state forbids the change |
 | `session_lapsed` | 409 | no | The session has lapsed; resume it (delivery-07) |
 | `replaced` | 409 | no | A newer watch on the session ended this one (delivery-32); do not retry |
 | `payload_too_large` | 413 | no | The request body exceeds `max_request_bytes` (api-20) |
@@ -54,7 +65,7 @@ The OAuth endpoints answer their RFCs' error bodies (`invalid_client`, `invalid_
 
 **api-31** A request over a limit is refused with `rate_limited` and a `Retry-After` header: whole seconds, rounded up, until the request would be allowed.
 
-**api-32** The token endpoint (which also serves token exchange), the revocation endpoint and the registration endpoints are limited per source address and per `client_id`, with `rate_auth_per_minute` (default 30) each, whether the attempt succeeds or not. A refusal is HTTP 429 with `Retry-After` (api-31) and the OAuth error `temporarily_unavailable`.
+**api-32** The token endpoint (which also serves token exchange), the revocation endpoint and the registration endpoints limit every attempt per source address (`rate_auth_per_minute`, default 30), and failed attempts per (`client_id`, source address) pair with the same setting. There is no limit per `client_id` alone, so nobody can lock an agent out from another address. The *source address* is the TCP peer address, unless the peer is listed in the server setting `trusted_proxies` (empty by default), in which case it is the rightmost address in `X-Forwarded-For` that is not a trusted proxy; IPv6 addresses are counted per /64. The TCP peer is the source address when the peer is not in `trusted_proxies`, when `X-Forwarded-For` is absent or unparseable, and when every entry in it is a trusted proxy. A refusal is HTTP 429 with `Retry-After` (api-31) and the OAuth error `temporarily_unavailable`.
 
 ## Pagination
 
@@ -64,15 +75,17 @@ The OAuth endpoints answer their RFCs' error bodies (`invalid_client`, `invalid_
 
 ## Idempotency
 
-**api-50** Every mutating operation accepts an optional `Idempotency-Key` header (1 to 128 bytes of printable ASCII), except `open_session`, `receive` (its `ack` parameter included), `peek`, `watch`, `touch_session` and the OAuth endpoints, which are refused with `validation` when they carry one.
+**api-50** Every mutating operation accepts an optional `Idempotency-Key` header (1 to 128 bytes of printable ASCII), except `open_session`, `receive` (its `ack` parameter included), `peek`, `watch`, `touch_session` and the OAuth endpoints (registration and client update included), and except every operation whose response carries a secret (`create_identity`, `reset_credential`, `create_enrollment_token`; the OAuth endpoints that return a secret or a registration access token are among those above). Those are refused with `validation` when they carry one, because a replayed response would keep the secret in the idempotency record.
 
-**api-51** Keys are scoped per identity and kept for `idempotency_retention_hours` (default 24). A request with a key seen before for the same identity, operation and an identical body returns the first response (status and body) without running again; with a different operation or body it is refused with `conflict` (not retryable). Two requests with the same new key at once: one runs, the other is refused with `conflict` (retryable). A key whose request has been in progress for more than 60 seconds without completing is released, and the next request with that key runs.
+**api-51** Keys are scoped per identity and kept for `idempotency_retention_hours` (default 24). A request with a key seen before for the same identity, operation and an identical body returns the first result without running again; with a different operation or body it is refused with `conflict` (not retryable). The comparison covers the operation, the path, the query parameters, the `Agentmesh-Session` header and the body. Session validation and current authorization run before a replay is returned, so a replay never answers a caller who may no longer act. A replay returns the original status and a body built for the caller's current permissions: the same mutation result, but a task or memory revision becomes a receipt (access-24) when the caller no longer holds `read` on the channel, and task references follow task-23 for the current reader. The server stores the result (ids, revision, status), not the response bytes. When the stored revision or message no longer exists (deleted, removed by retention, or pruned for an agent), the replay returns the original status and never content: a task or memory result becomes a receipt of the stored id and revision (access-24), and a `send` result keeps `seq` and `created_at`, with `thread_root` only under message-30's read test. A replay never runs the mutation again. Two requests with the same new key at once: one runs, the other is refused with `conflict` (retryable). A key whose request has been in progress for more than 60 seconds without completing is released, and the next request with that key runs.
 
 **api-52** Only completed responses are kept: a request that failed with a retryable error stores nothing, so a retry with the same key runs again.
 
 ## Concurrency
 
-**api-72** Concurrent requests are serialized so that every rule (uniqueness, the last-administrator guard, cycle checks, caps, claim preconditions) holds after each commit. A request that loses a race gets `conflict` (retryable) where its precondition failed.
+**api-72** Concurrent requests are serialized so that every rule (uniqueness, the last-administrator guard, cycle checks, caps, claim preconditions) holds after each commit. A request that loses a race gets the error its precondition gives when evaluated after the winner commits (for a lost claim, `conflict`, not retryable).
+
+**api-73** Every `conflict` is not retryable (`retryable` is false) except two: api-51's concurrent request with the same new key, and inspect-06. Each problem's `retryable` follows this rule and the table of api-11.
 
 ## Request ids
 
@@ -130,3 +143,74 @@ The OAuth endpoints answer their RFCs' error bodies (`invalid_client`, `invalid_
 - Choice: api-04: RFC 7396, lenient. `null` and `""` remove a member in an update and mean absent elsewhere; maps merge, arrays replace. The ACL change keeps its entry-list body (access-21 reads it).
 - Reason: a standard semantics clients already know; leniency keeps `""` consistent with glossary-06.
 - Call: Eric, 2026-12-06
+
+### Requests are normalized; empty arrays are absent
+- Sources: review of the contract (2026-12-06): api-04 said `null` and `""` mean absent outside updates, but the OpenAPI schemas refused both; oracle review of 2026-12-06 (a JSON column would keep `[]` and absent apart; `""` binds differently on the two engines).
+- Options: make every schema accept `null` and `""`; normalize before validation and let the schemas describe the normalized request.
+- Choice: api-04: `""` is `null`, an empty array is absent, `null` is then removed (or, in an update, removes the member); responses never carry `null`, `""` or an empty array outside a list's `items`, an ACL's `entries` and a batch's `messages`.
+- Reason: one rule, applied in one place, and a validator generated from the OpenAPI document stays strict.
+- Call: proposal
+
+### Retryable conflicts are the exception
+- Sources: review of the contract (2026-12-06): api-11 said each rule states whether a retry can succeed, and only api-51 and inspect-06 did; api-72 called every race loser's `conflict` retryable, which invites retrying a lost claim forever.
+- Options: a retryable column per rule; one default with two named exceptions.
+- Choice: api-73 (not retryable except api-51's concurrent same-key request and inspect-06); api-72 gives a race loser the error its precondition gives after the winner commits.
+- Reason: one table row instead of a statement in every rule.
+- Call: proposal
+
+### Authentication attempts are limited per address
+- Sources: review of the contract (2026-12-06): a limit per `client_id` lets anyone who knows an agent's name keep it from renewing its token; agent names are visible and the secrets are 256-bit.
+- Choice: api-32: every attempt per source address, failed attempts per (`client_id`, source address) pair, nothing per `client_id` alone.
+- Reason: guessing a 256-bit secret is not the threat; lockout is.
+- Call: Eric (security), 2026-12-06
+
+### Operation names are operationIds in snake_case
+- Sources: review of the contract (2026-12-06): log lines, metric labels, inspection requests and idempotency records carry an operation, and the contract, the access table and the OpenAPI named operations three ways.
+- Choice: api-06: the OpenAPI `operationId` in snake_case (`send_message`, `claim_task`, `get_history`). Prose in the contract may use short names (`send`, `claim`, `history`); the carried value is the operationId.
+- Call: proposal
+
+### Empty arrays in an ACL
+- Sources: security review of the contract (2026-12-06): api-04 made an empty array absent, so `acl: []` on `create_channel` silently gave a channel the default ACL, while the caller meant no entries.
+- Options: refuse `acl: []`; treat it as the ACL with no entries; keep it absent.
+- Choice: api-04 names the exception: `acl: []` creates a channel with no entries (only server administrators, through access-11, may act on it); `permissions: []` in a change deletes the entry (access-23).
+- Reason: an empty ACL is a legitimate, restrictive request; reading it as the permissive default is the unsafe direction.
+- Call: proposal
+
+### Secrets are never replayed
+- Sources: security review of the contract (2026-12-06): an idempotency record keeps the first response, which for `create_identity`, `reset_credential` and enrollment tokens holds a secret.
+- Choice: api-50 refuses `Idempotency-Key` on every operation whose response carries a secret; the OpenAPI document has no key parameter on them.
+- Reason: a stored secret outlives its one-time return; a retry that lost the response is repaired by `reset_credential` or a new token.
+- Call: proposal
+
+### The idempotency comparison and the source address
+- Sources: security review of the contract (2026-12-06): api-51 compared only operation and body, so a replay could cross paths, queries or sessions; api-32 did not say what a source address is behind a proxy.
+- Choice: api-51 compares the operation, path, query, `Agentmesh-Session` header and body, and checks session and authorization before replaying; api-32 defines the source address (TCP peer, or the rightmost untrusted `X-Forwarded-For` entry for a peer in `trusted_proxies`, which is empty by default; the peer when the header is absent, unparseable or all trusted; IPv6 per /64).
+- Call: proposal
+
+### Server-managed fields are never input (Call: Eric, 2026-12-06)
+- Sources: Eric (2026-12-06): a field the server sets or derives must never be accepted from a client, in any operation.
+- Choice: api-07 lists the categories and names the inputs that steer them (`before` and `after`, `blocks`, the session header, filters).
+- Reason: one rule makes every schema strict by construction; clients cannot forge authorship, order, time or counters.
+- Call: Eric, 2026-12-06
+
+### Replays are projected for current access
+- Sources: security review of the contract (2026-12-06): a replay returned the first response, which could hold a task or memory revision the caller may no longer read, or references it may no longer see.
+- Options: store and replay the response bytes; store the result and build the body at replay time; refuse replays after any permission change.
+- Choice: api-51: the server stores the result (ids, revision, status); a replay returns the original status and a body built for the caller's current permissions (a receipt without `read`, task-23 references for the current reader).
+- Reason: the mutation happened once; what a caller may be told is decided at each answer.
+- Call: proposal
+
+### Member names are checked before normalization
+- Sources: security review of the contract (2026-12-06): normalization removed a null-valued server-managed member before api-07 could refuse it.
+- Choice: api-04: member names are validated on the request as sent (unknown, api-05; server-managed, api-07); normalization then applies to the allowed members. Keys of `metadata` and `context` follow their map schemas.
+- Call: proposal
+
+### An ACL may have no entries
+- Sources: security review of the contract (2026-12-06): access-17 permits an ACL with no entries, so `get_acl` must be able to return one, while api-04 forbade an empty array in a response.
+- Choice: api-04 names the `entries` of an ACL and the `messages` of a batch beside a list's `items`; `acl_change` members stay absent when there are no entries.
+- Call: proposal
+
+### Replays of results that no longer exist
+- Sources: security and storage review of the contract (2026-12-06): a task or memory can be deleted, or a message removed, while its idempotency key is still kept.
+- Choice: api-51: such a replay returns the original status and never content (a receipt for a task or memory; `seq` and `created_at` for a send); the mutation never runs again.
+- Call: proposal

@@ -19,7 +19,7 @@ precision, `name` and `line` follow the text rules below.
 
 **glossary-05** A *text* field (message content, task description, memory body) is multi-line: glossary-01 applies, line breaks and tabs are allowed, and the other characters glossary-02 lists are allowed too.
 
-**glossary-06** An optional string field that is absent and one that is the empty string mean the same thing: the server stores and returns neither, and a response never contains an optional string field whose value is empty. A required string field that is empty is refused with `validation`. A map entry whose value is empty is never stored: on create it is dropped, and on an update it removes the key (api-04). So no stored value is ever empty.
+**glossary-06** An optional string field that is absent and one that is the empty string mean the same thing: the server stores and returns neither, and a response never contains an optional string field whose value is empty. A required string field that is empty is refused with `validation`. A map entry whose value is empty is never stored: on create it is dropped, and on an update it removes the key (api-04). So no stored value is ever empty. An empty array is absent too (api-04, except an ACL, access-23): a response never contains one, except a list operation's `items`, the `entries` of an ACL and the `messages` of a batch (api-04).
 
 **glossary-07** Bounds are stated in bytes of UTF-8. A value over its bound is refused with `validation`, never truncated.
 
@@ -27,7 +27,7 @@ precision, `name` and `line` follow the text rules below.
 
 **glossary-08** Every entity that can be renamed or referenced from another entity has an immutable `id` assigned by the server. References between entities use the `id`; names are labels that may change where an area allows it.
 
-**glossary-09** Every time the server records (created, updated, expires, set) is the database server's clock at the moment of the write (one clock for every replica), never a time the client supplied. A message's `created_at` is taken after its `seq` is assigned, so time order never contradicts seq order.
+**glossary-09** Every time the server records (created, updated, expires, set) is the database server's clock at the moment of the write (one clock for every replica). The times a client supplies in a request are `leased_until`, `deferred_until` and an enrollment token's requested `expires_at`; a server token's expiry is set by the server. A client-supplied time is converted to UTC and truncated to milliseconds before it is stored (finer precision is accepted and truncated), and compared with the database clock. A message's `created_at` is taken after its `seq` is assigned and never decreases in seq order: the server takes the greater of the database clock and the previous message's `created_at`.
 
 **glossary-10** An `id` is never reused, even after the entity is deleted.
 
@@ -50,11 +50,11 @@ A principal that authenticates: an agent or a human; the one exception is the re
 | `kind` | enum | `agent`, `human`, `server` | never | Fixed at creation; `server` is reserved (identity-07) |
 | `admin` | boolean | n/a | never | The administrator flag |
 | `scope` | id of a scope | n/a | absent when unscoped | Only agents may be scoped |
-| `email` | line | 254 bytes | absent for agents | A human's address, from sign-in |
-| `issuer` | line | 512 bytes | absent for agents and until first sign-in | The provider's issuer, recorded at first sign-in (identity-05) |
+| `email` | line | 254 bytes | absent for agents | A human's address: given by an administrator at creation, else from the first sign-in |
+| `issuer` | line | 512 bytes | absent for agents and, for a human not created by an administrator, until first sign-in | The provider's issuer: given when an administrator creates the human (identity-50), else recorded at first sign-in (identity-05) |
 | `subject` | line | 256 bytes | absent for agents and until first sign-in | The provider's stable subject, recorded at first sign-in (identity-34) |
 | `created_at` | time | n/a | never | n/a |
-| `retired_at` | time | n/a | absent while live | Set when retired; a retired identity cannot authenticate |
+| `retired_at` | time | n/a | absent while live | Set when retired; a retired identity cannot authenticate and belongs to no group (identity-55) |
 
 ### Agent credential
 
@@ -120,7 +120,7 @@ A boundary that confines scoped agents. Defined in `access.md`.
 
 ### Group
 
-A named set of identities an ACL entry may name. The groups are fixed: `everyone`, `admins`, `humans`. Membership is derived (`access.md`), never stored. The `server` identity belongs to none.
+A named set of identities an ACL entry may name. The groups are fixed: `everyone`, `admins`, `humans`; a fourth, `visible_to_owner`, appears only in the ACL an inbox returns and cannot be named in a request (access-02). Membership is derived (`access.md`), never stored. The `server` identity and retired identities belong to none.
 
 ### Channel
 
@@ -144,7 +144,7 @@ A grant of permissions on one channel to one identity or group.
 | Field | Type | Bound | Absent? | Meaning |
 |---|---|---|---|---|
 | `channel` | id of a channel | n/a | never | n/a |
-| `principal` | identity id or group name | n/a | never | n/a |
+| `principal` | identity id or group name | n/a | never | A group is `everyone`, `admins`, `humans` or, in an inbox's ACL only, `visible_to_owner` (access-02) |
 | `permissions` | set of enum | `read`, `write`, `admin`, `relay` | never; an entry with no permission is deleted | n/a |
 
 ### Session
@@ -198,18 +198,24 @@ An entry in a channel. Every write to a channel, including a task or memory revi
 | `channel` | id of a channel | n/a | never | n/a |
 | `sender` | id of an identity | n/a | never | n/a |
 | `sender_kind` | enum | `agent`, `human`, `server` | never | The kind of the `sender` identity (`identity.md`) |
-| `session` | session id | 1024 bytes | absent when sent outside a session | n/a |
-| `display_name` | line | 200 bytes | absent when sent outside a session | The sending session's display name at send time |
+| `session` | session id | 1024 bytes | absent when the request named no session | The session the write named (delivery-08, message-04) |
+| `display_name` | line | 200 bytes | absent when the request named no session | The named session's display name at send time (delivery-08) |
 | `created_at` | time | n/a | never | n/a |
 | `type` | enum | `chat`, `task`, `memory`, `acl_change`, `notice` | never | message-10 |
 | `subject` | line | 200 bytes | absent when none or redacted | n/a |
-| `content` | text | 64 KiB | absent only when redacted | message-34 |
+| `content` | text | 64 KiB | absent when redacted and on the types `acl_change`, `notice`, `task` and `memory` | message-13, message-34 |
 | `reply_to` | seq (integer) | 64-bit, at most 2^53-1 | absent when not a reply | n/a |
 | `thread_root` | seq (integer) | 64-bit, at most 2^53-1 | never | message-31 |
 | `redacted` | boolean | n/a | never | message-34 |
 | `tags` | set of tag | 0 to 10 | absent when none or redacted | n/a |
 | `metadata` | map of line to line | 32 keys; key 64 bytes; value 1024 bytes | absent when none or redacted | Entries with an empty value are never stored (glossary-06) |
-| `origin` | object | `channels-messages.md` | absent for a message sent through the API directly | External origin, for bridges |
+| `origin` | object | `channels-messages.md` | absent for a message sent through the API directly | External origin, for bridges; `relayed_by` is set by the server only (api-07) |
+| `acl_change` | object | `before` and `after`, each at most 1000 ACL entries | present exactly on type `acl_change` | The ACL entries before and after the change (message-13) |
+| `notice` | object | `kind`, and `old_name` and `new_name` or `seq` | present exactly on type `notice` | What happened on the channel (message-13) |
+| `task` | object | the Task of `tasks.md`, or `{id, revision, deleted}` | present exactly on type `task` | The task revision (message-13) |
+| `memory` | object | the Memory of `memories.md`, or `{id, revision, deleted}` | present exactly on type `memory` | The memory revision (message-13) |
+
+A client never sets `seq`, `sender`, `sender_kind`, `session`, `display_name`, `created_at`, `thread_root` or `redacted` (api-07, message-04).
 
 ### Tag
 
@@ -314,3 +320,23 @@ Data the server computes from messages and can always rebuild: the full-text ind
 - Choice: fixed 64 KiB for `content`.
 - Reason: one fewer setting; clients can rely on the bound. Raising it later is an addition.
 - Call: proposal
+
+### Server clock and client times
+- Sources: oracle review of 2026-12-06 (a wall clock can step backward, and ADB runs sessions on several instances; `leased_until` is recorded from the client).
+- Choice: glossary-09: `created_at` never decreases in seq order (the greater of the database clock and the previous `created_at`); times a client supplies are stored as given and compared with the database clock.
+- Call: proposal
+
+### Empty arrays are absent
+- Sources: oracle review of 2026-12-06 (`[]` and removed are the same zero rows on both engines, but a JSON column would keep them apart).
+- Choice: glossary-06 and api-04.
+- Call: proposal
+
+### Typed members on server-written and revision messages
+- Sources: review of the contract (2026-12-06): a notice's details in `metadata` could not hold an ACL in 1024-byte values, and a task or memory message said nothing of which task it changed.
+- Choice: the message members `acl_change`, `notice`, `task` and `memory`, one per type, and no `content` on those types (message-13).
+- Call: proposal
+
+### Client times are truncated; server-managed fields are never input
+- Sources: oracle review of 2026-12-06 (a time finer than a millisecond is stored differently by the two engines); Eric (2026-12-06, api-07).
+- Choice: glossary-09 truncates a client-supplied time to milliseconds and names the three times a client may supply; the field tables cite api-07.
+- Call: proposal; Eric (api-07), 2026-12-06

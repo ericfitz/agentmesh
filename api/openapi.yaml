@@ -6,7 +6,13 @@ info:
   description: The wire definition of the agentmesh server, derived from the data contract in docs/contract. The
     contract is the source of meaning; where they disagree the contract wins and this document is fixed. Every operation
     cites the access rule and behavior rules it implements by identifier. The metrics listener is outside this document
-    (metrics-01).
+    (metrics-01). Member names are checked first on the request as sent, so an unknown or server-managed member is refused even when its value is null or empty (api-04, api-05, api-07). The remaining members are normalized before validation (api-04). A member whose value is an empty string is
+    treated as null, an empty array means the member is absent (except in an ACL, where an empty `acl` on channel creation is an ACL
+    with no entries and empty `permissions` in an ACL change deletes the entry, access-23), and a null member is then removed
+    (in an update, null removes it); a field the server sets or derives is never accepted as input (api-07); the schemas here describe a request after normalization. A response never contains null, an empty
+    string or an empty array, except a list operation's items, the entries of an ACL and the messages of a batch. Operation names that appear in logs, metrics, inspection
+    requests and idempotency records are the operationId in snake_case (api-06). The write-inspection webhook the
+    server calls is described under webhooks (inspect-02, inspect-03).
   contact:
     name: agentmesh
     url: https://github.com/ericfitz/agentmesh/issues
@@ -32,6 +38,8 @@ tags:
   description: Liveness and readiness.
 - name: Identity
   description: Identities and credentials.
+- name: Inspection
+  description: The write-inspection webhook the server calls (inspect-01 to inspect-08).
 - name: Memory
   description: Memories.
 - name: Message
@@ -122,7 +130,7 @@ paths:
       description: |-
         Access: `register`: open, by registration mode (identity-11); the enrollment token is the RFC 7591 initial access token in `enrollment` mode. Rules: identity-11 to identity-15, identity-20, identity-12, api-32.
 
-        Creates an agent identity named `client_name` with one credential. Refusals are OAuth error bodies: invalid_client_metadata with 409 for a taken name (identity-12) or 400 for a reserved one; invalid_client with 401 for a bad enrollment token (identity-13). Limited per source address and client_id (api-32). Refuses an `Idempotency-Key` (api-50).
+        Creates an agent identity named `client_name` with one credential. Refusals are OAuth error bodies: invalid_client_metadata with 409 for a taken name (identity-12) or 400 for a reserved one; invalid_client with 401 for a bad enrollment token (identity-13). Limits (api-32): every attempt per source address, failed attempts per (`client_id`, source address), no bucket per `client_id` alone; the source address is the TCP peer, or the rightmost untrusted `X-Forwarded-For` entry for a peer in `trusted_proxies` (IPv6 per /64). Refuses an `Idempotency-Key` (api-50).
       parameters:
       - $ref: '#/components/parameters/RequestId'
       requestBody:
@@ -189,7 +197,7 @@ paths:
       description: |-
         Access: client update (RFC 7592): the registration access token. Rules: identity-25, identity-67, identity-20, api-32.
 
-        Rotates the credential: for client_secret_basic the server generates a new secret, for private_key_jwt the request supplies a new `jwks`. The old credential and every server token issued from it are revoked in the same transaction, and the response carries a new registration access token; the old one stops working. Refuses an `Idempotency-Key` (api-50).
+        Rotates the credential: for client_secret_basic the server generates a new secret, for private_key_jwt the request supplies a new `jwks`. The old credential and every server token issued from it are revoked in the same transaction, and the response carries a new registration access token; the old one stops working. Limits (api-32): every attempt per source address, failed attempts per (`client_id`, source address), no bucket per `client_id` alone; the source address is the TCP peer, or the rightmost untrusted `X-Forwarded-For` entry for a peer in `trusted_proxies` (IPv6 per /64). Refuses an `Idempotency-Key` (api-50).
       parameters:
       - $ref: '#/components/parameters/RequestId'
       - $ref: '#/components/parameters/PathClientId'
@@ -253,15 +261,15 @@ paths:
       - OAuth
       summary: Revoke a server token (RFC 7009)
       description: |-
-        Access: token revocation: the token's holder (client authentication). Rules: identity-26, identity-23, api-32.
+        Access: token revocation: the token's holder (possession of the server token, or client authentication). Rules: identity-26, identity-23, api-32.
 
-        Revokes a server token the client holds. Revoking an unknown or already revoked token succeeds and changes nothing. A failed client authentication is invalid_client; a malformed request is invalid_request. Form-encoded request. Refuses an `Idempotency-Key` (api-50).
+        Revokes a server token the client holds. A request that presents a server token needs no client authentication: possession is enough (RFC 7009 section 2.1), which is how a human logs out. Revoking credentials or registration access tokens needs client authentication. Revoking an unknown or already revoked token succeeds and changes nothing. A failed client authentication, where it is required, is invalid_client; a malformed request is invalid_request. Form-encoded request. Limits (api-32): every attempt per source address, failed attempts per (`client_id`, source address), no bucket per `client_id` alone; the source address is the TCP peer, or the rightmost untrusted `X-Forwarded-For` entry for a peer in `trusted_proxies` (IPv6 per /64). Refuses an `Idempotency-Key` (api-50).
       parameters:
       - $ref: '#/components/parameters/RequestId'
       requestBody:
         required: true
-        description: A form-encoded RFC 7009 revocation request (identity-26). The client authenticates by HTTP
-          Basic or by client_assertion.
+        description: A form-encoded RFC 7009 revocation request (identity-26). Presenting a server token needs no client
+          authentication; otherwise the client authenticates by HTTP Basic or by client_assertion.
         content:
           application/x-www-form-urlencoded:
             schema:
@@ -297,7 +305,7 @@ paths:
       description: |-
         Access: token endpoint: open; the grant's own authentication. Rules: identity-21, identity-22, identity-24, identity-28, identity-30 to identity-35, api-01, api-32.
 
-        grant_type client_credentials authenticates an agent by HTTP Basic or by client assertion (identity-21, identity-28). grant_type token-exchange (RFC 8693) exchanges a provider ID token for a human's server token (identity-31). A failed client authentication is invalid_client without saying why; an exchange with no provider configured is invalid_request (identity-30); a bad provider token or an unlisted person is invalid_grant (identity-31, identity-32). Form-encoded request. Refuses an `Idempotency-Key` (api-50).
+        grant_type client_credentials authenticates an agent by HTTP Basic or by client assertion (identity-21, identity-28). grant_type token-exchange (RFC 8693) exchanges a provider ID token for a human's server token (identity-31). A failed client authentication is invalid_client without saying why; an exchange with no provider configured is invalid_request (identity-30); a bad provider token, one whose `email_verified` is anything but the JSON boolean `true`, a retired human, an unlisted person, or a sign-in whose (issuer, subject) matches no identity but whose email a live identity bound to another issuer holds is invalid_grant (identity-31, identity-32, identity-33, identity-34, identity-56). The administrator flag is set exactly when an admins reference matches (identity-35). Form-encoded request. Limits (api-32): every attempt per source address, failed attempts per (`client_id`, source address), no bucket per `client_id` alone; the source address is the TCP peer, or the rightmost untrusted `X-Forwarded-For` entry for a peer in `trusted_proxies` (IPv6 per /64). Refuses an `Idempotency-Key` (api-50).
       parameters:
       - $ref: '#/components/parameters/RequestId'
       requestBody:
@@ -388,12 +396,13 @@ paths:
       - Admins
       summary: Add a reference to the admins list
       description: |-
-        Access: `admins` add: administrator. Rules: identity-40 to identity-43, identity-06, identity-35, access-04, access-42.
+        Access: `admins` add: administrator. Rules: identity-40 to identity-43, identity-06, identity-35, access-04, access-42, delivery-08.
 
-        Adds a reference. An `{identity}` reference needs an existing identity, else `not_found` (identity-41). Adding a reference already present succeeds and changes nothing (200). Adding an `{identity}` reference sets that identity's administrator flag in the same transaction (identity-42); a scoped identity is refused with `validation` (access-04); removing the last administrator is refused with `conflict` (identity-43).
+        Adds a reference. An `{identity}` reference needs an existing identity, else `not_found` (identity-41); adding one to `admins` for a retired identity is refused with `conflict` (not retryable). Adding a reference already present succeeds and changes nothing (200). Adding an `{identity}` reference sets that identity's administrator flag in the same transaction (identity-42); a scoped identity is refused with `validation` (access-04).
       parameters:
       - $ref: '#/components/parameters/RequestId'
       - $ref: '#/components/parameters/IdempotencyKey'
+      - $ref: '#/components/parameters/AgentmeshSession'
       requestBody:
         required: true
         description: 'One reference of the users or admins list (identity-40): exactly one of {issuer, email}, {issuer,
@@ -439,7 +448,7 @@ paths:
         '404':
           $ref: '#/components/responses/NotFound'
         '409':
-          $ref: '#/components/responses/Conflict'
+          $ref: '#/components/responses/ConflictOrSessionLapsed'
         '413':
           $ref: '#/components/responses/PayloadTooLarge'
         '429':
@@ -454,12 +463,13 @@ paths:
       - Admins
       summary: Remove a reference from the admins list
       description: |-
-        Access: `admins` remove: administrator. Rules: identity-40 to identity-43, identity-06, identity-35, access-04, access-42.
+        Access: `admins` remove: administrator. Rules: identity-40 to identity-43, identity-06, identity-35, access-04, access-42, delivery-08.
 
-        Removes the reference given as query parameters: exactly one of issuer with email, group or subject, or identity. Removing an absent reference succeeds and changes nothing. Adding an `{identity}` reference sets that identity's administrator flag in the same transaction (identity-42); a scoped identity is refused with `validation` (access-04); removing the last administrator is refused with `conflict` (identity-43).
+        Removes the reference given as query parameters: exactly one of issuer with email, group or subject, or identity. Removing an absent reference succeeds and changes nothing. Removing an `{identity}` reference clears that identity's administrator flag in the same transaction (identity-42); removing the last administrator is refused with `conflict` (identity-43).
       parameters:
       - $ref: '#/components/parameters/RequestId'
       - $ref: '#/components/parameters/IdempotencyKey'
+      - $ref: '#/components/parameters/AgentmeshSession'
       - name: issuer
         in: query
         description: A provider issuer.
@@ -523,8 +533,10 @@ paths:
           $ref: '#/components/responses/Unauthenticated'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
         '409':
-          $ref: '#/components/responses/Conflict'
+          $ref: '#/components/responses/ConflictOrSessionLapsed'
         '429':
           $ref: '#/components/responses/RateLimited'
         '500':
@@ -538,12 +550,13 @@ paths:
       - Channel
       summary: Create a channel
       description: |-
-        Access: create channel: access-16; not in a `done` scope (access-34). Rules: channel-10, access-16, access-17, access-18, access-20, access-31, access-32, glossary-04.
+        Access: create channel: access-16; not in a `done` scope (access-34). Rules: channel-10, access-16, access-17, access-18, access-20, access-31, access-32, glossary-04, delivery-08.
 
         Creates a chat, tasks or memory channel (never an inbox). Without `acl` the default ACL applies; with `acl` exactly that ACL. A taken name is `conflict`; a name breaking the scope rule is `validation`; naming an invisible identity in the ACL is `not_found`.
       parameters:
       - $ref: '#/components/parameters/RequestId'
       - $ref: '#/components/parameters/IdempotencyKey'
+      - $ref: '#/components/parameters/AgentmeshSession'
       requestBody:
         required: true
         description: Creates a channel (channel-10, access-16 to access-17).
@@ -588,7 +601,7 @@ paths:
         '404':
           $ref: '#/components/responses/NotFound'
         '409':
-          $ref: '#/components/responses/Conflict'
+          $ref: '#/components/responses/ConflictOrSessionLapsed'
         '413':
           $ref: '#/components/responses/PayloadTooLarge'
         '429':
@@ -715,12 +728,13 @@ paths:
       - Channel
       summary: Rename a channel
       description: |-
-        Access: rename channel: channel `admin`; access-31 for the new name. Rules: channel-11, channel-10, channel-05, access-31.
+        Access: rename channel: channel `admin`; access-31 for the new name. Rules: channel-11, channel-10, channel-05, access-31, delivery-08.
 
         Changes the name only and appends a `notice` message. A taken name is `conflict`; a name breaking the scope rule is `validation`; an inbox cannot be renamed (`conflict`).
       parameters:
       - $ref: '#/components/parameters/RequestId'
       - $ref: '#/components/parameters/IdempotencyKey'
+      - $ref: '#/components/parameters/AgentmeshSession'
       - $ref: '#/components/parameters/PathChannelId'
       requestBody:
         required: true
@@ -760,7 +774,7 @@ paths:
         '404':
           $ref: '#/components/responses/NotFound'
         '409':
-          $ref: '#/components/responses/Conflict'
+          $ref: '#/components/responses/ConflictOrSessionLapsed'
         '413':
           $ref: '#/components/responses/PayloadTooLarge'
         '429':
@@ -775,12 +789,13 @@ paths:
       - Channel
       summary: Delete a channel
       description: |-
-        Access: delete channel: channel `admin`; never an inbox (channel-05). Rules: channel-12, channel-05, access-10.
+        Access: delete channel: channel `admin`; never an inbox (channel-05). Rules: channel-12, channel-05, access-10, delivery-08.
 
         Makes the channel and everything in it disappear from every API at once and frees its name. An inbox cannot be deleted (`forbidden`).
       parameters:
       - $ref: '#/components/parameters/RequestId'
       - $ref: '#/components/parameters/IdempotencyKey'
+      - $ref: '#/components/parameters/AgentmeshSession'
       - $ref: '#/components/parameters/PathChannelId'
       responses:
         '204':
@@ -797,7 +812,7 @@ paths:
         '404':
           $ref: '#/components/responses/NotFound'
         '409':
-          $ref: '#/components/responses/Conflict'
+          $ref: '#/components/responses/ConflictOrSessionLapsed'
         '429':
           $ref: '#/components/responses/RateLimited'
         '500':
@@ -811,9 +826,9 @@ paths:
       - Channel
       summary: Read a channel's ACL
       description: |-
-        Access: get ACL: channel `read`, or a server administrator (access-21). Rules: access-21, access-12, access-13.
+        Access: get ACL: channel `read`, or a server administrator (access-21). Rules: access-21, access-12, access-13, access-02, channel-05.
 
-        Returns the channel's current ACL entries. A caller without `read` gets `forbidden`; a channel the caller may not see answers `not_found`.
+        Returns the channel's current ACL entries, groups first (`everyone`, `admins`, `humans`, `visible_to_owner`), then identities by name. An inbox's ACL is the owner with `read` and one entry `{group: visible_to_owner, permissions: [write]}` (channel-05). A caller without `read` gets `forbidden`; a channel the caller may not see answers `not_found`.
       parameters:
       - $ref: '#/components/parameters/RequestId'
       - $ref: '#/components/parameters/PathChannelId'
@@ -853,12 +868,13 @@ paths:
       - Channel
       summary: Change a channel's ACL
       description: |-
-        Access: change ACL: channel `admin`; access-19. Rules: access-10, access-11, access-12, access-19, access-20, access-50, channel-05.
+        Access: change ACL: channel `admin`; access-19. Rules: access-10, access-11, access-12, access-19, access-20, access-50, channel-05, message-13, delivery-08.
 
-        Sets the permissions of the named principals exactly (an entry with none is deleted) and returns the resulting ACL. Appends an `acl_change` message. A non-administrator may not remove permissions from a protected entry (access-19), and only an administrator adds or removes `relay` (access-50): `forbidden`. An inbox's ACL cannot change (channel-05): `conflict`.
+        Sets the permissions of the named principals exactly (an entry with none is deleted). Answers 204 with no body for every caller, because the caller may hold `admin` without `read`; callers read the ACL with `get_acl` (access-21, access-23). Appends an `acl_change` message whose `acl_change` member holds the entries before and after (message-13). The group `visible_to_owner` cannot be named (access-02): `validation`. A non-administrator may not remove permissions from a protected entry (access-19), and only an administrator adds or removes `relay` (access-50): `forbidden`. An inbox's ACL cannot change (channel-05): `conflict`.
       parameters:
       - $ref: '#/components/parameters/RequestId'
       - $ref: '#/components/parameters/IdempotencyKey'
+      - $ref: '#/components/parameters/AgentmeshSession'
       - $ref: '#/components/parameters/PathChannelId'
       requestBody:
         required: true
@@ -874,21 +890,11 @@ paths:
                 - read
                 - write
       responses:
-        '200':
-          description: The ACL after the change.
+        '204':
+          description: The ACL is changed. No body, whatever the caller may read.
           headers:
             X-Request-Id:
               $ref: '#/components/headers/XRequestId'
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Acl'
-              example:
-                entries:
-                - group: everyone
-                  permissions:
-                  - read
-                  - write
         '400':
           $ref: '#/components/responses/ValidationError'
         '401':
@@ -898,7 +904,7 @@ paths:
         '404':
           $ref: '#/components/responses/NotFound'
         '409':
-          $ref: '#/components/responses/Conflict'
+          $ref: '#/components/responses/ConflictOrSessionLapsed'
         '413':
           $ref: '#/components/responses/PayloadTooLarge'
         '429':
@@ -914,12 +920,13 @@ paths:
       - Channel
       summary: Set or clear a channel's catch-up bound
       description: |-
-        Access: set channel catch-up bound: channel `admin`. Rules: delivery-41, access-10.
+        Access: set channel catch-up bound: channel `admin`. Rules: delivery-41, access-10, delivery-08.
 
         Sets the bound (1 to 10000) or, with no value, clears it. A value above the server setting is accepted and has no effect while the server setting is lower.
       parameters:
       - $ref: '#/components/parameters/RequestId'
       - $ref: '#/components/parameters/IdempotencyKey'
+      - $ref: '#/components/parameters/AgentmeshSession'
       - $ref: '#/components/parameters/PathChannelId'
       requestBody:
         required: true
@@ -959,7 +966,7 @@ paths:
         '404':
           $ref: '#/components/responses/NotFound'
         '409':
-          $ref: '#/components/responses/Conflict'
+          $ref: '#/components/responses/ConflictOrSessionLapsed'
         '413':
           $ref: '#/components/responses/PayloadTooLarge'
         '429':
@@ -975,12 +982,15 @@ paths:
       - Memory
       summary: Create a memory
       description: |-
-        Access: memory channel `write`; for an agent, never a pruned memory (memory-41). Rules: memory-01, memory-06, channel-04, message-21.
+        Access: memory channel `write`; for an agent, never a pruned memory (memory-41). Rules: memory-01, memory-06, channel-04, message-21, delivery-08.
 
         Creates a memory and returns its id and revision 1. Only memory channels hold memories. Write-inspected: a refusal is 422 `inspection_rejected`, an inspector failure 503 `unavailable` (inspect-01).
+
+        Without `read` on the channel the caller receives only the receipt `{id, revision}` instead of the revision (access-24).
       parameters:
       - $ref: '#/components/parameters/RequestId'
       - $ref: '#/components/parameters/IdempotencyKey'
+      - $ref: '#/components/parameters/AgentmeshSession'
       - $ref: '#/components/parameters/PathChannelId'
       requestBody:
         required: true
@@ -1009,7 +1019,9 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Memory'
+                oneOf:
+                - $ref: '#/components/schemas/Memory'
+                - $ref: '#/components/schemas/RevisionReceipt'
               example:
                 id: 88
                 channel: 12
@@ -1042,7 +1054,7 @@ paths:
         '404':
           $ref: '#/components/responses/NotFound'
         '409':
-          $ref: '#/components/responses/Conflict'
+          $ref: '#/components/responses/ConflictOrSessionLapsed'
         '413':
           $ref: '#/components/responses/PayloadTooLarge'
         '422':
@@ -1118,12 +1130,15 @@ paths:
       - Memory
       summary: Edit a memory
       description: |-
-        Access: memory channel `write`; for an agent, never a pruned memory (memory-41). Rules: memory-02 to memory-04, memory-41.
+        Access: memory channel `write`; for an agent, never a pruned memory (memory-41). Rules: memory-02 to memory-04, memory-41, delivery-08.
 
         Writes a new revision: named fields replace, omitted ones keep; `content` cannot be emptied. `if_revision` makes it succeed only when current, else `conflict`. Clears the `incorrect` flag. Write-inspected: a refusal is 422 `inspection_rejected`, an inspector failure 503 `unavailable` (inspect-01).
+
+        Without `read` on the channel the caller receives only the receipt `{id, revision}` instead of the revision (access-24).
       parameters:
       - $ref: '#/components/parameters/RequestId'
       - $ref: '#/components/parameters/IdempotencyKey'
+      - $ref: '#/components/parameters/AgentmeshSession'
       - $ref: '#/components/parameters/PathChannelId'
       - $ref: '#/components/parameters/PathMemoryId'
       requestBody:
@@ -1152,7 +1167,9 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Memory'
+                oneOf:
+                - $ref: '#/components/schemas/Memory'
+                - $ref: '#/components/schemas/RevisionReceipt'
               example:
                 id: 88
                 channel: 12
@@ -1185,7 +1202,7 @@ paths:
         '404':
           $ref: '#/components/responses/NotFound'
         '409':
-          $ref: '#/components/responses/Conflict'
+          $ref: '#/components/responses/ConflictOrSessionLapsed'
         '413':
           $ref: '#/components/responses/PayloadTooLarge'
         '422':
@@ -1202,12 +1219,13 @@ paths:
       - Memory
       summary: Delete a memory
       description: |-
-        Access: memory channel `write`; for an agent, never a pruned memory (memory-41). Rules: memory-05, memory-41.
+        Access: memory channel `write`; for an agent, never a pruned memory (memory-41). Rules: memory-05, memory-41, delivery-08.
 
-        Deletes the memory, its revisions and derived data. Deleting a deleted memory answers `not_found`.
+        Deletes the memory, its earlier revisions and derived data at once and writes one final `memory` message with the member `{id, revision, deleted: true}` (memory-05). Deleting a deleted memory answers `not_found`.
       parameters:
       - $ref: '#/components/parameters/RequestId'
       - $ref: '#/components/parameters/IdempotencyKey'
+      - $ref: '#/components/parameters/AgentmeshSession'
       - $ref: '#/components/parameters/PathChannelId'
       - $ref: '#/components/parameters/PathMemoryId'
       responses:
@@ -1225,7 +1243,7 @@ paths:
         '404':
           $ref: '#/components/responses/NotFound'
         '409':
-          $ref: '#/components/responses/Conflict'
+          $ref: '#/components/responses/ConflictOrSessionLapsed'
         '429':
           $ref: '#/components/responses/RateLimited'
         '500':
@@ -1239,12 +1257,15 @@ paths:
       - Memory
       summary: Clear a memory's incorrect flag
       description: |-
-        Access: memory channel: a human with `write` (memory-42). Rules: memory-42, memory-31.
+        Access: memory channel: a human with `write` (memory-42). Rules: memory-42, memory-31, delivery-08.
 
         Clears `incorrect` alone. An agent is refused with `forbidden`; a flag that is not set is `validation`.
+
+        Without `read` on the channel the caller receives only the receipt `{id, revision}` instead of the revision (access-24).
       parameters:
       - $ref: '#/components/parameters/RequestId'
       - $ref: '#/components/parameters/IdempotencyKey'
+      - $ref: '#/components/parameters/AgentmeshSession'
       - $ref: '#/components/parameters/PathChannelId'
       - $ref: '#/components/parameters/PathMemoryId'
       responses:
@@ -1256,7 +1277,9 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Memory'
+                oneOf:
+                - $ref: '#/components/schemas/Memory'
+                - $ref: '#/components/schemas/RevisionReceipt'
               example:
                 id: 88
                 channel: 12
@@ -1289,7 +1312,7 @@ paths:
         '404':
           $ref: '#/components/responses/NotFound'
         '409':
-          $ref: '#/components/responses/Conflict'
+          $ref: '#/components/responses/ConflictOrSessionLapsed'
         '429':
           $ref: '#/components/responses/RateLimited'
         '500':
@@ -1368,12 +1391,15 @@ paths:
       - Memory
       summary: Restore a pruned memory
       description: |-
-        Access: memory channel: a human with `write` (memory-42). Rules: memory-42, memory-40.
+        Access: memory channel: a human with `write` (memory-42). Rules: memory-42, memory-40, delivery-08.
 
         Clears `pruned` and `incorrect`, restarts the grace period and refreshes `accessed_at`. An agent is refused with `forbidden`; a memory that is not pruned is `validation`.
+
+        Without `read` on the channel the caller receives only the receipt `{id, revision}` instead of the revision (access-24).
       parameters:
       - $ref: '#/components/parameters/RequestId'
       - $ref: '#/components/parameters/IdempotencyKey'
+      - $ref: '#/components/parameters/AgentmeshSession'
       - $ref: '#/components/parameters/PathChannelId'
       - $ref: '#/components/parameters/PathMemoryId'
       responses:
@@ -1385,7 +1411,9 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Memory'
+                oneOf:
+                - $ref: '#/components/schemas/Memory'
+                - $ref: '#/components/schemas/RevisionReceipt'
               example:
                 id: 88
                 channel: 12
@@ -1418,7 +1446,7 @@ paths:
         '404':
           $ref: '#/components/responses/NotFound'
         '409':
-          $ref: '#/components/responses/Conflict'
+          $ref: '#/components/responses/ConflictOrSessionLapsed'
         '429':
           $ref: '#/components/responses/RateLimited'
         '500':
@@ -1432,12 +1460,13 @@ paths:
       - Message
       summary: Send a message
       description: |-
-        Access: send: channel `write`; on behalf of a human also `relay` (access-50), access-51 and access-53. Rules: message-20 to message-23, message-30, message-40, message-41, channel-03, channel-04, inspect-01, inspect-04, inspect-05, access-51.
+        Access: send: channel `write`; on behalf of a human also `relay` (access-50), access-51 and access-53; a scoped agent sending to an inbox, access-22. Rules: message-20 to message-23, message-30, message-40, message-41, access-22, channel-03, channel-04, inspect-01, inspect-04, inspect-05, access-51, delivery-08.
 
-        Creates a message of type chat on a chat or inbox channel (a plain send to a tasks or memory channel is `validation`). A reply target must exist on the channel (`not_found`, or `validation` on another channel). A repeated (origin.system, origin.external_id) pair returns the existing result with 200. Write-inspected: a refusal is 422 `inspection_rejected`, an inspector failure 503 `unavailable`.
+        Creates a message of type chat on a chat or inbox channel (a plain send to a tasks or memory channel is `validation`). A reply target must be on the channel and be a message the calling identity may read or itself sent (the calling identity is the relaying agent on a relayed send, and itself sent includes the messages it relayed); anything else (missing, another channel, unreadable) is `validation` with the one reason `reply_target_invalid`, so existence is not revealed (message-30). A successful reply's response carries `thread_root` only when the calling identity may read the channel. The send is authorized first. A repeated (requested_by, origin.system, origin.external_id) key, where requested_by is the requesting identity (the relaying agent on a relayed send, the sender on a direct send), returns the existing result with 200, projected for the caller as api-51 says, only to the identity that sent the original (message-41). Write-inspected: a refusal is 422 `inspection_rejected`, an inspector failure 503 `unavailable`.
       parameters:
       - $ref: '#/components/parameters/RequestId'
       - $ref: '#/components/parameters/IdempotencyKey'
+      - $ref: '#/components/parameters/AgentmeshSession'
       - $ref: '#/components/parameters/PathChannelId'
       requestBody:
         required: true
@@ -1488,7 +1517,7 @@ paths:
         '404':
           $ref: '#/components/responses/NotFound'
         '409':
-          $ref: '#/components/responses/Conflict'
+          $ref: '#/components/responses/ConflictOrSessionLapsed'
         '413':
           $ref: '#/components/responses/PayloadTooLarge'
         '422':
@@ -1507,7 +1536,7 @@ paths:
       description: |-
         Access: history: channel `read`. Rules: message-50, message-51, message-33, message-42, message-02.
 
-        Returns messages in seq order, newest first by default, paged by seq (pass the page's lowest seq as `before`) with `has_older` and `lowest_retained_seq`. `before` and `after` together are refused with `validation`. `thread_root` returns that root and its replies. No cursor.
+        Returns messages in seq order, paged by seq. Without `after` a page is newest first (pass the page's lowest seq as `before` to continue) and carries `has_older`; with `after` a page is oldest first, ascending from `after`, and carries `has_newer` (pass the page's highest seq as `after` to continue). Every page carries `lowest_retained_seq`. `before` and `after` together are refused with `validation`. `thread_root` returns that root and its replies. No cursor.
       parameters:
       - $ref: '#/components/parameters/RequestId'
       - $ref: '#/components/parameters/PathChannelId'
@@ -1649,49 +1678,21 @@ paths:
       - Message
       summary: Redact a message
       description: |-
-        Access: redact message: channel `admin`. Rules: message-34, message-03, access-10.
+        Access: redact message: channel `admin`. Rules: message-34, message-13, message-03, access-10, delivery-08.
 
-        Removes the message's content, subject, tags and metadata, marks it redacted and appends a `notice`. Redacting a redacted message succeeds and changes nothing.
+        Removes the content, subject, tags and metadata of a `chat` message, marks it redacted and appends a `notice` of kind `redacted` (message-13). Answers 204 with no body (message-34). Redacting a redacted message succeeds and changes nothing; redacting a message of any other type is `conflict` (not retryable).
       parameters:
       - $ref: '#/components/parameters/RequestId'
       - $ref: '#/components/parameters/IdempotencyKey'
+      - $ref: '#/components/parameters/AgentmeshSession'
       - $ref: '#/components/parameters/PathChannelId'
       - $ref: '#/components/parameters/PathSeq'
       responses:
-        '200':
-          description: The redacted message.
+        '204':
+          description: The message is redacted. No body, because the caller may hold `admin` without `read`.
           headers:
             X-Request-Id:
               $ref: '#/components/headers/XRequestId'
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Message'
-              example:
-                seq: 1042
-                channel: 12
-                sender: 7
-                sender_kind: agent
-                session: s_01HXYZ
-                display_name: orchestrator/review
-                created_at: '2026-12-06T14:03:07.123Z'
-                type: chat
-                subject: Release plan
-                content: Ship the release on Friday.
-                reply_to: 1042
-                thread_root: 1042
-                redacted: false
-                tags:
-                - release
-                metadata:
-                  repo: agentmesh
-                  branch: main
-                origin:
-                  system: pai
-                  external_id: C123.456
-                  external_thread_id: C123.400
-                  external_user: U42
-                  relayed_by: 7
         '400':
           $ref: '#/components/responses/ValidationError'
         '401':
@@ -1701,7 +1702,7 @@ paths:
         '404':
           $ref: '#/components/responses/NotFound'
         '409':
-          $ref: '#/components/responses/Conflict'
+          $ref: '#/components/responses/ConflictOrSessionLapsed'
         '429':
           $ref: '#/components/responses/RateLimited'
         '500':
@@ -1715,12 +1716,13 @@ paths:
       - Channel
       summary: Set or clear a channel's retention overrides
       description: |-
-        Access: set channel retention override: administrator (channel-16). Rules: channel-16, access-42, log-05.
+        Access: set channel retention override: administrator (channel-16). Rules: channel-16, access-42, log-05, delivery-08.
 
         Replaces the channel's overrides (1 to 36500 days each); an empty object clears them. A channel admin who is not a server administrator cannot.
       parameters:
       - $ref: '#/components/parameters/RequestId'
       - $ref: '#/components/parameters/IdempotencyKey'
+      - $ref: '#/components/parameters/AgentmeshSession'
       - $ref: '#/components/parameters/PathChannelId'
       requestBody:
         required: true
@@ -1760,7 +1762,7 @@ paths:
         '404':
           $ref: '#/components/responses/NotFound'
         '409':
-          $ref: '#/components/responses/Conflict'
+          $ref: '#/components/responses/ConflictOrSessionLapsed'
         '413':
           $ref: '#/components/responses/PayloadTooLarge'
         '429':
@@ -1776,12 +1778,13 @@ paths:
       - Delivery
       summary: Subscribe to a channel
       description: |-
-        Access: subscribe: channel `read`. Rules: delivery-10, delivery-11, delivery-12, delivery-14.
+        Access: subscribe: channel `read`. Rules: delivery-10, delivery-11, delivery-12, delivery-14, delivery-08.
 
         Subscribes the identity (every session of it is delivered the channel). `from` is now (default) or oldest. Subscribing again succeeds and changes nothing. An agent subscribing to a memory channel is refused with `validation` (delivery-12).
       parameters:
       - $ref: '#/components/parameters/RequestId'
       - $ref: '#/components/parameters/IdempotencyKey'
+      - $ref: '#/components/parameters/AgentmeshSession'
       - $ref: '#/components/parameters/PathChannelId'
       requestBody:
         required: false
@@ -1814,7 +1817,7 @@ paths:
         '404':
           $ref: '#/components/responses/NotFound'
         '409':
-          $ref: '#/components/responses/Conflict'
+          $ref: '#/components/responses/ConflictOrSessionLapsed'
         '413':
           $ref: '#/components/responses/PayloadTooLarge'
         '429':
@@ -1829,12 +1832,13 @@ paths:
       - Delivery
       summary: Unsubscribe from a channel
       description: |-
-        Access: unsubscribe: scope gate only (access-15); never the identity's own inbox (delivery-13). Rules: delivery-13, access-15.
+        Access: unsubscribe: scope gate only (access-15); never the identity's own inbox (delivery-13). Rules: delivery-13, access-15, delivery-08.
 
         Removes the subscription and every session's cursors on the channel. Unsubscribing an unsubscribed channel succeeds. Unsubscribing the identity's own inbox is refused with `conflict`.
       parameters:
       - $ref: '#/components/parameters/RequestId'
       - $ref: '#/components/parameters/IdempotencyKey'
+      - $ref: '#/components/parameters/AgentmeshSession'
       - $ref: '#/components/parameters/PathChannelId'
       responses:
         '204':
@@ -1849,7 +1853,7 @@ paths:
         '404':
           $ref: '#/components/responses/NotFound'
         '409':
-          $ref: '#/components/responses/Conflict'
+          $ref: '#/components/responses/ConflictOrSessionLapsed'
         '429':
           $ref: '#/components/responses/RateLimited'
         '500':
@@ -1863,12 +1867,15 @@ paths:
       - Task
       summary: Create a task
       description: |-
-        Access: task list `write`; a cross-list reference also `read` on its target's list (task-21); `blocks` also `write` on each target's list (access table; task-60). Rules: task-10, task-20 to task-22, task-30, task-31, task-40, task-50, task-60, task-62.
+        Access: task list `write`; a cross-list reference also `read` on its target's list (task-21); `blocks` also `write` on each target's list (access table; task-60). Rules: task-10, task-20 to task-22, task-30, task-31, task-40, task-50, task-60, task-62, delivery-08.
 
         Creates a `pending` task (or a comment with `comment: true` and a parent). A parent in another list, a missing parent, a cycle or depth above 8 is `validation`; a reference to a list the caller cannot see is `not_found`, to a visible list without `read` is `forbidden`. Write-inspected: a refusal is 422 `inspection_rejected`, an inspector failure 503 `unavailable` (inspect-01).
+
+        Without `read` on the channel the caller receives only the receipt `{id, revision}` instead of the revision (access-24).
       parameters:
       - $ref: '#/components/parameters/RequestId'
       - $ref: '#/components/parameters/IdempotencyKey'
+      - $ref: '#/components/parameters/AgentmeshSession'
       - $ref: '#/components/parameters/PathChannelId'
       requestBody:
         required: true
@@ -1892,7 +1899,9 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Task'
+                oneOf:
+                - $ref: '#/components/schemas/Task'
+                - $ref: '#/components/schemas/RevisionReceipt'
               example:
                 id: 301
                 channel: 12
@@ -1916,8 +1925,6 @@ paths:
                 updated_at: '2026-12-06T14:03:07.123Z'
                 updated_by: 7
                 blocked: false
-                open_blockers: []
-                blocks: []
                 comment_count: 0
                 ready: false
                 depth: 1
@@ -1930,7 +1937,7 @@ paths:
         '404':
           $ref: '#/components/responses/NotFound'
         '409':
-          $ref: '#/components/responses/Conflict'
+          $ref: '#/components/responses/ConflictOrSessionLapsed'
         '413':
           $ref: '#/components/responses/PayloadTooLarge'
         '422':
@@ -2023,8 +2030,6 @@ paths:
                   updated_at: '2026-12-06T14:03:07.123Z'
                   updated_by: 7
                   blocked: false
-                  open_blockers: []
-                  blocks: []
                   comment_count: 0
                   ready: false
                   depth: 1
@@ -2100,12 +2105,9 @@ paths:
                 updated_at: '2026-12-06T14:03:07.123Z'
                 updated_by: 7
                 blocked: false
-                open_blockers: []
-                blocks: []
                 comment_count: 0
                 ready: false
                 depth: 1
-                comments: []
         '400':
           $ref: '#/components/responses/ValidationError'
         '401':
@@ -2126,12 +2128,15 @@ paths:
       - Task
       summary: Update a task
       description: |-
-        Access: task list `write`; a cross-list reference also `read` on its target's list (task-21); `blocks` also `write` on each target's list (access table; task-60). Rules: task-10, task-11, task-14, task-17, task-20 to task-22, task-60 to task-62.
+        Access: task list `write`; a cross-list reference also `read` on its target's list (task-21); `blocks` also `write` on each target's list (access table; task-60). Rules: task-10, task-11, task-14, task-17, task-20 to task-22, task-60 to task-62, delivery-08.
 
-        Writes one revision per changed task, as a JSON Merge Patch (api-04): omitted fields keep their value, named fields replace, null removes a removable field, `metadata` merges key by key. Illegal transitions are `conflict`; leaving an `in_progress` task with no owner is `validation`; an update that changes nothing returns the current revision. Write-inspected: a refusal is 422 `inspection_rejected`, an inspector failure 503 `unavailable` (inspect-01).
+        Writes one revision per changed task, as a JSON Merge Patch (api-04): omitted fields keep their value, named fields replace, null removes a removable field, `metadata` merges key by key. Illegal transitions are `conflict`; leaving an `in_progress` task with no owner is `validation`; an update that changes nothing returns the current revision. Write-inspected (also when it carries only `context`): a refusal is 422 `inspection_rejected`, an inspector failure 503 `unavailable` (inspect-01).
+
+        Without `read` on the channel the caller receives only the receipt `{id, revision}` instead of the revision (access-24).
       parameters:
       - $ref: '#/components/parameters/RequestId'
       - $ref: '#/components/parameters/IdempotencyKey'
+      - $ref: '#/components/parameters/AgentmeshSession'
       - $ref: '#/components/parameters/PathChannelId'
       - $ref: '#/components/parameters/PathTaskId'
       requestBody:
@@ -2164,7 +2169,9 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Task'
+                oneOf:
+                - $ref: '#/components/schemas/Task'
+                - $ref: '#/components/schemas/RevisionReceipt'
               example:
                 id: 301
                 channel: 12
@@ -2188,8 +2195,6 @@ paths:
                 updated_at: '2026-12-06T14:03:07.123Z'
                 updated_by: 7
                 blocked: false
-                open_blockers: []
-                blocks: []
                 comment_count: 0
                 ready: false
                 depth: 1
@@ -2202,7 +2207,7 @@ paths:
         '404':
           $ref: '#/components/responses/NotFound'
         '409':
-          $ref: '#/components/responses/Conflict'
+          $ref: '#/components/responses/ConflictOrSessionLapsed'
         '413':
           $ref: '#/components/responses/PayloadTooLarge'
         '422':
@@ -2219,12 +2224,13 @@ paths:
       - Task
       summary: Delete a task
       description: |-
-        Access: task list `write` (access table; task-60). Rules: task-24, task-60.
+        Access: task list `write` (access table; task-60). Rules: task-24, task-60, delivery-08.
 
-        Deletes the task and its comments. A task that is the parent of a non-comment task is refused with `conflict`.
+        Deletes the task and its comments and writes one final `task` message per deleted task with the member `{id, revision, deleted: true}` (task-24). A task that is the parent of a non-comment task is refused with `conflict` (not retryable).
       parameters:
       - $ref: '#/components/parameters/RequestId'
       - $ref: '#/components/parameters/IdempotencyKey'
+      - $ref: '#/components/parameters/AgentmeshSession'
       - $ref: '#/components/parameters/PathChannelId'
       - $ref: '#/components/parameters/PathTaskId'
       responses:
@@ -2242,7 +2248,7 @@ paths:
         '404':
           $ref: '#/components/responses/NotFound'
         '409':
-          $ref: '#/components/responses/Conflict'
+          $ref: '#/components/responses/ConflictOrSessionLapsed'
         '429':
           $ref: '#/components/responses/RateLimited'
         '500':
@@ -2256,12 +2262,15 @@ paths:
       - Task
       summary: Claim a task
       description: |-
-        Access: task list `write` (access table; task-60). Rules: task-12, task-14, task-60.
+        Access: task list `write` (access table; task-60). Rules: task-12, task-14, task-60, delivery-08, inspect-01, inspect-04, inspect-05.
 
-        Atomically sets `in_progress` and makes the caller the owner. Refused with `conflict`, naming the reason, unless the task is pending, unowned or owned by the caller, not blocked, not deferred and not a comment. Of two racing claims one succeeds.
+        Atomically sets `in_progress` and makes the caller the owner. Refused with `conflict` (not retryable), naming the reason, unless the task is pending, unowned or owned by the caller, not blocked, not deferred and not a comment. Of two racing claims one succeeds and the other gets `conflict`. Write-inspected when it carries `context`: a refusal is 422 `inspection_rejected`, an inspector failure 503 `unavailable` (inspect-01).
+
+        Without `read` on the channel the caller receives only the receipt `{id, revision}` instead of the revision (access-24).
       parameters:
       - $ref: '#/components/parameters/RequestId'
       - $ref: '#/components/parameters/IdempotencyKey'
+      - $ref: '#/components/parameters/AgentmeshSession'
       - $ref: '#/components/parameters/PathChannelId'
       - $ref: '#/components/parameters/PathTaskId'
       requestBody:
@@ -2283,7 +2292,9 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Task'
+                oneOf:
+                - $ref: '#/components/schemas/Task'
+                - $ref: '#/components/schemas/RevisionReceipt'
               example:
                 id: 301
                 channel: 12
@@ -2307,8 +2318,6 @@ paths:
                 updated_at: '2026-12-06T14:03:07.123Z'
                 updated_by: 7
                 blocked: false
-                open_blockers: []
-                blocks: []
                 comment_count: 0
                 ready: false
                 depth: 1
@@ -2321,9 +2330,11 @@ paths:
         '404':
           $ref: '#/components/responses/NotFound'
         '409':
-          $ref: '#/components/responses/Conflict'
+          $ref: '#/components/responses/ConflictOrSessionLapsed'
         '413':
           $ref: '#/components/responses/PayloadTooLarge'
+        '422':
+          $ref: '#/components/responses/InspectionRejected'
         '429':
           $ref: '#/components/responses/RateLimited'
         '500':
@@ -2337,12 +2348,15 @@ paths:
       - Task
       summary: Defer a task
       description: |-
-        Access: task list `write` (access table; task-60). Rules: task-50, task-51, task-52, task-60.
+        Access: task list `write` (access table; task-60). Rules: task-50, task-51, task-52, task-60, delivery-08, inspect-01, inspect-04, inspect-05.
 
-        Defers a pending task until a future time or indefinitely. Deferring an `in_progress` task is `conflict`; a comment cannot be deferred; a past time is `validation`.
+        Defers a pending task until a future time or indefinitely. Deferring an `in_progress` task is `conflict`; a comment cannot be deferred; a past time is `validation`. Write-inspected when it carries `context`: a refusal is 422 `inspection_rejected`, an inspector failure 503 `unavailable` (inspect-01).
+
+        Without `read` on the channel the caller receives only the receipt `{id, revision}` instead of the revision (access-24).
       parameters:
       - $ref: '#/components/parameters/RequestId'
       - $ref: '#/components/parameters/IdempotencyKey'
+      - $ref: '#/components/parameters/AgentmeshSession'
       - $ref: '#/components/parameters/PathChannelId'
       - $ref: '#/components/parameters/PathTaskId'
       requestBody:
@@ -2363,7 +2377,9 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Task'
+                oneOf:
+                - $ref: '#/components/schemas/Task'
+                - $ref: '#/components/schemas/RevisionReceipt'
               example:
                 id: 301
                 channel: 12
@@ -2387,8 +2403,6 @@ paths:
                 updated_at: '2026-12-06T14:03:07.123Z'
                 updated_by: 7
                 blocked: false
-                open_blockers: []
-                blocks: []
                 comment_count: 0
                 ready: false
                 depth: 1
@@ -2401,9 +2415,11 @@ paths:
         '404':
           $ref: '#/components/responses/NotFound'
         '409':
-          $ref: '#/components/responses/Conflict'
+          $ref: '#/components/responses/ConflictOrSessionLapsed'
         '413':
           $ref: '#/components/responses/PayloadTooLarge'
+        '422':
+          $ref: '#/components/responses/InspectionRejected'
         '429':
           $ref: '#/components/responses/RateLimited'
         '500':
@@ -2460,8 +2476,6 @@ paths:
                   updated_at: '2026-12-06T14:03:07.123Z'
                   updated_by: 7
                   blocked: false
-                  open_blockers: []
-                  blocks: []
                   comment_count: 0
                   ready: false
                   depth: 1
@@ -2487,12 +2501,15 @@ paths:
       - Task
       summary: Release a task
       description: |-
-        Access: task list `write` (access table; task-60). Rules: task-13, task-17, task-60.
+        Access: task list `write` (access table; task-60). Rules: task-13, task-17, task-60, delivery-08, inspect-01, inspect-04, inspect-05.
 
-        Returns an `in_progress` task to `pending`, clearing the owner and lease. Anyone with `write` may release.
+        Returns an `in_progress` task to `pending`, clearing the owner and lease. Anyone with `write` may release. Write-inspected when it carries `context`: a refusal is 422 `inspection_rejected`, an inspector failure 503 `unavailable` (inspect-01).
+
+        Without `read` on the channel the caller receives only the receipt `{id, revision}` instead of the revision (access-24).
       parameters:
       - $ref: '#/components/parameters/RequestId'
       - $ref: '#/components/parameters/IdempotencyKey'
+      - $ref: '#/components/parameters/AgentmeshSession'
       - $ref: '#/components/parameters/PathChannelId'
       - $ref: '#/components/parameters/PathTaskId'
       requestBody:
@@ -2515,7 +2532,9 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Task'
+                oneOf:
+                - $ref: '#/components/schemas/Task'
+                - $ref: '#/components/schemas/RevisionReceipt'
               example:
                 id: 301
                 channel: 12
@@ -2539,8 +2558,6 @@ paths:
                 updated_at: '2026-12-06T14:03:07.123Z'
                 updated_by: 7
                 blocked: false
-                open_blockers: []
-                blocks: []
                 comment_count: 0
                 ready: false
                 depth: 1
@@ -2553,9 +2570,11 @@ paths:
         '404':
           $ref: '#/components/responses/NotFound'
         '409':
-          $ref: '#/components/responses/Conflict'
+          $ref: '#/components/responses/ConflictOrSessionLapsed'
         '413':
           $ref: '#/components/responses/PayloadTooLarge'
+        '422':
+          $ref: '#/components/responses/InspectionRejected'
         '429':
           $ref: '#/components/responses/RateLimited'
         '500':
@@ -2569,12 +2588,15 @@ paths:
       - Task
       summary: Undefer a task
       description: |-
-        Access: task list `write` (access table; task-60). Rules: task-51, task-60.
+        Access: task list `write` (access table; task-60). Rules: task-51, task-60, delivery-08, inspect-01, inspect-04, inspect-05.
 
-        Clears `deferred_until` and `deferred`.
+        Clears `deferred_until` and `deferred`. Write-inspected when it carries `context`: a refusal is 422 `inspection_rejected`, an inspector failure 503 `unavailable` (inspect-01).
+
+        Without `read` on the channel the caller receives only the receipt `{id, revision}` instead of the revision (access-24).
       parameters:
       - $ref: '#/components/parameters/RequestId'
       - $ref: '#/components/parameters/IdempotencyKey'
+      - $ref: '#/components/parameters/AgentmeshSession'
       - $ref: '#/components/parameters/PathChannelId'
       - $ref: '#/components/parameters/PathTaskId'
       requestBody:
@@ -2597,7 +2619,9 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Task'
+                oneOf:
+                - $ref: '#/components/schemas/Task'
+                - $ref: '#/components/schemas/RevisionReceipt'
               example:
                 id: 301
                 channel: 12
@@ -2621,8 +2645,6 @@ paths:
                 updated_at: '2026-12-06T14:03:07.123Z'
                 updated_by: 7
                 blocked: false
-                open_blockers: []
-                blocks: []
                 comment_count: 0
                 ready: false
                 depth: 1
@@ -2635,9 +2657,11 @@ paths:
         '404':
           $ref: '#/components/responses/NotFound'
         '409':
-          $ref: '#/components/responses/Conflict'
+          $ref: '#/components/responses/ConflictOrSessionLapsed'
         '413':
           $ref: '#/components/responses/PayloadTooLarge'
+        '422':
+          $ref: '#/components/responses/InspectionRejected'
         '429':
           $ref: '#/components/responses/RateLimited'
         '500':
@@ -2651,12 +2675,14 @@ paths:
       - Enrollment
       summary: Create an enrollment token
       description: |-
-        Access: enrollment tokens create: administrator. Rules: identity-54, identity-15, identity-13, identity-14, access-42.
+        Access: enrollment tokens create: administrator. Rules: identity-54, identity-15, identity-13, identity-14, access-42, delivery-08.
 
         Creates a limited-use token that lets a new agent register when registration is not open. The secret value is returned once.
+
+        Refuses an `Idempotency-Key` with `validation` (api-50): the response carries a secret, which a replay would keep.
       parameters:
       - $ref: '#/components/parameters/RequestId'
-      - $ref: '#/components/parameters/IdempotencyKey'
+      - $ref: '#/components/parameters/AgentmeshSession'
       requestBody:
         required: true
         description: Creates an enrollment token (identity-54).
@@ -2698,7 +2724,7 @@ paths:
         '404':
           $ref: '#/components/responses/NotFound'
         '409':
-          $ref: '#/components/responses/Conflict'
+          $ref: '#/components/responses/ConflictOrSessionLapsed'
         '413':
           $ref: '#/components/responses/PayloadTooLarge'
         '429':
@@ -2760,12 +2786,13 @@ paths:
       - Enrollment
       summary: Revoke an enrollment token
       description: |-
-        Access: enrollment tokens revoke: administrator. Rules: identity-54, access-42.
+        Access: enrollment tokens revoke: administrator. Rules: identity-54, access-42, delivery-08.
 
         Sets `revoked_at`; final. Revoking a revoked token succeeds and changes nothing.
       parameters:
       - $ref: '#/components/parameters/RequestId'
       - $ref: '#/components/parameters/IdempotencyKey'
+      - $ref: '#/components/parameters/AgentmeshSession'
       - $ref: '#/components/parameters/PathEnrollmentTokenId'
       responses:
         '200':
@@ -2795,7 +2822,7 @@ paths:
         '404':
           $ref: '#/components/responses/NotFound'
         '409':
-          $ref: '#/components/responses/Conflict'
+          $ref: '#/components/responses/ConflictOrSessionLapsed'
         '429':
           $ref: '#/components/responses/RateLimited'
         '500':
@@ -2871,6 +2898,8 @@ paths:
         Access: `list_identities`: authenticated; filtered by access-30. Rules: identity-53, status-04, status-05, access-30, api-40, api-41.
 
         Lists live identities ordered by name, optionally only one `kind`; retired ones only when `include_retired` is true. Each agent carries its current `status` (status-05). A scoped agent sees only humans, administrators and its own scope's identities. The reserved `server` identity is never listed.
+
+        Each entry carries `inbox`, the identity's inbox channel id, when `inboxes` is enabled (channel-06), the identity is live and the caller may see it; a retired identity has none, because retirement deletes its inbox (identity-51). A send to it follows access-22 (identity-53).
       parameters:
       - $ref: '#/components/parameters/RequestId'
       - $ref: '#/components/parameters/Limit'
@@ -2931,12 +2960,14 @@ paths:
       - Identity
       summary: Create an identity
       description: |-
-        Access: `create_identity`: administrator; not in a `done` scope (access-34). Rules: identity-50, access-42, access-34, access-04, glossary-11.
+        Access: `create_identity`: administrator; not in a `done` scope (access-34). Rules: identity-50, identity-67, identity-33, access-42, access-34, access-04, glossary-11, delivery-08.
 
-        Creates an agent (optional scope; a generated secret or a supplied `jwks`) or a human (name and email). A reserved name is refused with `validation`; a taken name or a `done` scope with `conflict`.
+        Creates an agent (optional scope; a generated secret or a supplied `jwks`; its registration access token is returned once, identity-67) or a human (name, `issuer` of a configured provider and email; only a sign-in from that issuer with that email claims it, identity-33). A reserved name, an `issuer` that is not a configured provider and an `issuer` on an agent are refused with `validation`; a taken name or a `done` scope with `conflict`.
+
+        Refuses an `Idempotency-Key` with `validation` (api-50): the response carries a secret, which a replay would keep.
       parameters:
       - $ref: '#/components/parameters/RequestId'
-      - $ref: '#/components/parameters/IdempotencyKey'
+      - $ref: '#/components/parameters/AgentmeshSession'
       requestBody:
         required: true
         description: 'Creates an agent (name, optional scope, a credential: generated secret or supplied `jwks`)
@@ -2980,7 +3011,7 @@ paths:
         '404':
           $ref: '#/components/responses/NotFound'
         '409':
-          $ref: '#/components/responses/Conflict'
+          $ref: '#/components/responses/ConflictOrSessionLapsed'
         '413':
           $ref: '#/components/responses/PayloadTooLarge'
         '429':
@@ -2996,12 +3027,14 @@ paths:
       - Identity
       summary: Reset an identity's credential
       description: |-
-        Access: `reset_credential`: administrator. Rules: identity-52, access-42.
+        Access: `reset_credential`: administrator. Rules: identity-52, access-42, delivery-08.
 
-        For an agent: revokes every credential, registration access token and server token and returns a single-use enrollment token bound to the agent's name, valid 24 hours. For a human: clears the recorded provider subject and revokes the human's server tokens.
+        For an agent: revokes every credential, registration access token and server token and returns a single-use enrollment token bound to the agent's name, valid 24 hours. For a human: clears the recorded provider subject and revokes the human's server tokens. A retired identity is refused with `conflict` (not retryable).
+
+        Refuses an `Idempotency-Key` with `validation` (api-50): the response carries a secret, which a replay would keep.
       parameters:
       - $ref: '#/components/parameters/RequestId'
-      - $ref: '#/components/parameters/IdempotencyKey'
+      - $ref: '#/components/parameters/AgentmeshSession'
       - $ref: '#/components/parameters/PathIdentityId'
       responses:
         '200':
@@ -3025,7 +3058,7 @@ paths:
         '404':
           $ref: '#/components/responses/NotFound'
         '409':
-          $ref: '#/components/responses/Conflict'
+          $ref: '#/components/responses/ConflictOrSessionLapsed'
         '429':
           $ref: '#/components/responses/RateLimited'
         '500':
@@ -3039,12 +3072,13 @@ paths:
       - Identity
       summary: Retire an identity
       description: |-
-        Access: `retire_identity`: administrator. Rules: identity-51, identity-43, access-42.
+        Access: `retire_identity`: administrator. Rules: identity-51, identity-55, identity-56, identity-43, access-42, delivery-08.
 
-        Sets `retired_at`, revokes every credential and token, closes sessions and deletes the identity's inbox. Retiring a retired identity succeeds and changes nothing. Retiring the last administrator is refused with `conflict`.
+        Sets `retired_at`, clears the administrator flag, revokes every credential and token, closes sessions and deletes the identity's subscriptions and inbox. A retired identity belongs to no group, matches no ACL entry or list reference and cannot be `on_behalf_of` (identity-55); its ACL entries and `{identity}` references stay stored as history. Retiring a retired identity succeeds and changes nothing. Retiring the last live administrator is refused with `conflict` (not retryable); only live identities count (identity-43). Pending enrollment tokens bound to the identity are revoked (identity-51).
       parameters:
       - $ref: '#/components/parameters/RequestId'
       - $ref: '#/components/parameters/IdempotencyKey'
+      - $ref: '#/components/parameters/AgentmeshSession'
       - $ref: '#/components/parameters/PathIdentityId'
       responses:
         '200':
@@ -3076,7 +3110,7 @@ paths:
         '404':
           $ref: '#/components/responses/NotFound'
         '409':
-          $ref: '#/components/responses/Conflict'
+          $ref: '#/components/responses/ConflictOrSessionLapsed'
         '429':
           $ref: '#/components/responses/RateLimited'
         '500':
@@ -3125,12 +3159,13 @@ paths:
       - Memory
       summary: Give feedback on memories
       description: |-
-        Access: memory feedback: `read` on each memory's channel. Rules: memory-31, memory-32, memory-41.
+        Access: memory feedback: `read` on each memory's channel. Rules: memory-31, memory-32, memory-41, delivery-08.
 
         Applies a list of {memory, verdict} pairs, all or none. An unknown, deleted or (for an agent) pruned memory is `not_found`; an unknown verdict, or a task or chat id, is `validation` (`not_found` first when both occur).
       parameters:
       - $ref: '#/components/parameters/RequestId'
       - $ref: '#/components/parameters/IdempotencyKey'
+      - $ref: '#/components/parameters/AgentmeshSession'
       requestBody:
         required: true
         description: Feedback on served memories (memory-31).
@@ -3163,7 +3198,7 @@ paths:
         '404':
           $ref: '#/components/responses/NotFound'
         '409':
-          $ref: '#/components/responses/Conflict'
+          $ref: '#/components/responses/ConflictOrSessionLapsed'
         '413':
           $ref: '#/components/responses/PayloadTooLarge'
         '429':
@@ -3179,12 +3214,13 @@ paths:
       - Scope
       summary: Create a scope
       description: |-
-        Access: scope create: administrator. Rules: access-33, access-31, glossary-11, access-42.
+        Access: scope create: administrator. Rules: access-33, access-31, glossary-11, access-42, delivery-08.
 
         Creates an open scope. A reserved name is refused with `validation`; a name that is the first component of an existing channel outside the scope, or a taken name, with `conflict`.
       parameters:
       - $ref: '#/components/parameters/RequestId'
       - $ref: '#/components/parameters/IdempotencyKey'
+      - $ref: '#/components/parameters/AgentmeshSession'
       requestBody:
         required: true
         description: Creates a scope (access-33). A reserved name is refused with validation.
@@ -3217,8 +3253,10 @@ paths:
           $ref: '#/components/responses/Unauthenticated'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
         '409':
-          $ref: '#/components/responses/Conflict'
+          $ref: '#/components/responses/ConflictOrSessionLapsed'
         '413':
           $ref: '#/components/responses/PayloadTooLarge'
         '429':
@@ -3278,12 +3316,13 @@ paths:
       - Scope
       summary: Mark a scope done
       description: |-
-        Access: scope done: administrator. Rules: access-34, access-33, access-42.
+        Access: scope done: administrator. Rules: access-34, access-33, access-42, delivery-08.
 
         Moves an open scope to `done`: no new identities or channels may be created in it; everything else works.
       parameters:
       - $ref: '#/components/parameters/RequestId'
       - $ref: '#/components/parameters/IdempotencyKey'
+      - $ref: '#/components/parameters/AgentmeshSession'
       - $ref: '#/components/parameters/PathScopeId'
       responses:
         '200':
@@ -3311,7 +3350,7 @@ paths:
         '404':
           $ref: '#/components/responses/NotFound'
         '409':
-          $ref: '#/components/responses/Conflict'
+          $ref: '#/components/responses/ConflictOrSessionLapsed'
         '429':
           $ref: '#/components/responses/RateLimited'
         '500':
@@ -3325,12 +3364,13 @@ paths:
       - Scope
       summary: Retire a scope
       description: |-
-        Access: scope retire: administrator. Rules: access-34, access-33, access-42, identity-51, channel-12.
+        Access: scope retire: administrator. Rules: access-34, access-33, access-42, identity-51, channel-12, delivery-08.
 
         Retires the scope, its agent identities and its channels. A retired scope's name is never reused.
       parameters:
       - $ref: '#/components/parameters/RequestId'
       - $ref: '#/components/parameters/IdempotencyKey'
+      - $ref: '#/components/parameters/AgentmeshSession'
       - $ref: '#/components/parameters/PathScopeId'
       responses:
         '200':
@@ -3358,7 +3398,7 @@ paths:
         '404':
           $ref: '#/components/responses/NotFound'
         '409':
-          $ref: '#/components/responses/Conflict'
+          $ref: '#/components/responses/ConflictOrSessionLapsed'
         '429':
           $ref: '#/components/responses/RateLimited'
         '500':
@@ -3435,9 +3475,9 @@ paths:
       - Session
       summary: Open or resume a session
       description: |-
-        Access: open or resume session: authenticated. Rules: delivery-01 to delivery-04, delivery-37 to delivery-42, api-50.
+        Access: open or resume session: authenticated. Rules: delivery-01 to delivery-04, delivery-37 to delivery-42, api-50, delivery-08, inspect-01, inspect-04, inspect-05.
 
-        Opens a session, or resumes one when `resume_token` belongs to a lapsed or live session of the caller (`resumed` is true); an unusable token is ignored and a new session opens. Refuses an `Idempotency-Key` (api-50).
+        Opens a session, or resumes one when `resume_token` belongs to a lapsed or live session of the caller (`resumed` is true); an unusable token is ignored and a new session opens. Refuses an `Idempotency-Key` (api-50). Write-inspected when it carries `context`: a refusal is 422 `inspection_rejected`, an inspector failure 503 `unavailable` (inspect-01).
       parameters:
       - $ref: '#/components/parameters/RequestId'
       requestBody:
@@ -3485,6 +3525,8 @@ paths:
           $ref: '#/components/responses/ValidationError'
         '401':
           $ref: '#/components/responses/Unauthenticated'
+        '422':
+          $ref: '#/components/responses/InspectionRejected'
         '429':
           $ref: '#/components/responses/RateLimited'
         '500':
@@ -3576,7 +3618,7 @@ paths:
       description: |-
         Access: receive: own session (access-40); delivers only channels it may `read`. Rules: delivery-22 to delivery-28, delivery-07, message-42, access-40, api-50.
 
-        Hands out the next batch above the session's cursors, or the pending batch again. `ack` names the pending batch's token to acknowledge first; a token of a batch already acknowledged succeeds, any other is `validation`. Gaps report what retention or a catch-up window removed. Refuses an `Idempotency-Key` (api-50).
+        Hands out the next batch above the session's cursors, or the pending batch again. The pending batch is rebuilt at every hand-out from its stored message ids: a message the session may no longer read or that was deleted is left out, and a redacted message is handed out redacted (delivery-24). Acknowledging the batch advances the cursors it advanced at its first hand-out, except a channel whose `read` was lost: that cursor does not pass the messages left out (delivery-15). `ack` names the pending batch's token to acknowledge first; a token of a batch already acknowledged succeeds, any other is `validation`. Gaps report what retention or a catch-up window removed. Refuses an `Idempotency-Key` (api-50).
       parameters:
       - $ref: '#/components/parameters/RequestId'
       - $ref: '#/components/parameters/PathSessionId'
@@ -3628,7 +3670,6 @@ paths:
                     relayed_by: 7
                   matched_tags:
                   - release
-                gaps: []
         '400':
           $ref: '#/components/responses/ValidationError'
         '401':
@@ -3772,21 +3813,21 @@ paths:
       - Status
       summary: Set the calling agent's status
       description: |-
-        Access: set status: an agent, from its own session (access-41). Rules: status-01 to status-03, status-06, access-41, access-40.
+        Access: set status: an agent, from its own session (access-41). Rules: status-01 to status-03, status-06, access-41, access-40, delivery-08, inspect-01, inspect-04, inspect-05.
 
-        Writes a new status revision for the calling agent from one of its sessions, even when nothing changed. A human, or another identity's session, is refused (`forbidden`, `not_found`); a lapsed session is `session_lapsed`.
+        Writes a new status revision for the calling agent from one of its sessions, named by the required header `Agentmesh-Session` (a missing header is `validation`), even when nothing changed. A human is refused (`forbidden`); another identity's session or a gone one is `not_found`; a lapsed session is `session_lapsed`. Write-inspected when it carries `context`: a refusal is 422 `inspection_rejected`, an inspector failure 503 `unavailable` (inspect-01).
       parameters:
       - $ref: '#/components/parameters/RequestId'
       - $ref: '#/components/parameters/IdempotencyKey'
+      - $ref: '#/components/parameters/AgentmeshSessionRequired'
       requestBody:
         required: true
-        description: Sets the calling agent's status from one of its own sessions (status-03, access-41).
+        description: Sets the calling agent's status from the session named by the header (status-03, access-41, delivery-08).
         content:
           application/json:
             schema:
               $ref: '#/components/schemas/SetStatusRequest'
             example:
-              session: s_01HXYZ
               tag: implementing
               text: writing the OpenAPI document
       responses:
@@ -3821,6 +3862,8 @@ paths:
           $ref: '#/components/responses/ConflictOrSessionLapsed'
         '413':
           $ref: '#/components/responses/PayloadTooLarge'
+        '422':
+          $ref: '#/components/responses/InspectionRejected'
         '429':
           $ref: '#/components/responses/RateLimited'
         '500':
@@ -3883,12 +3926,13 @@ paths:
       - Delivery
       summary: Add a tag subscription
       description: |-
-        Access: tag subscribe: authenticated. Rules: delivery-16 to delivery-19.
+        Access: tag subscribe: authenticated. Rules: delivery-16 to delivery-19, delivery-08.
 
         Adds a set of 1 to 10 tag patterns that must all match. An identity may hold up to 32 sets; adding more is refused with `conflict`. Adding a set already held succeeds and changes nothing.
       parameters:
       - $ref: '#/components/parameters/RequestId'
       - $ref: '#/components/parameters/IdempotencyKey'
+      - $ref: '#/components/parameters/AgentmeshSession'
       requestBody:
         required: true
         description: Adds a tag subscription (delivery-16). An identity may hold up to 32 sets.
@@ -3933,8 +3977,10 @@ paths:
           $ref: '#/components/responses/ValidationError'
         '401':
           $ref: '#/components/responses/Unauthenticated'
+        '404':
+          $ref: '#/components/responses/NotFound'
         '409':
-          $ref: '#/components/responses/Conflict'
+          $ref: '#/components/responses/ConflictOrSessionLapsed'
         '413':
           $ref: '#/components/responses/PayloadTooLarge'
         '429':
@@ -3949,12 +3995,13 @@ paths:
       - Delivery
       summary: Remove a tag subscription
       description: |-
-        Access: tag unsubscribe: authenticated. Rules: delivery-16, delivery-18.
+        Access: tag unsubscribe: authenticated. Rules: delivery-16, delivery-18, delivery-08.
 
         Removes the set given as the `tags` query parameter (the same patterns, in any order). Removing a set not held succeeds and changes nothing.
       parameters:
       - $ref: '#/components/parameters/RequestId'
       - $ref: '#/components/parameters/IdempotencyKey'
+      - $ref: '#/components/parameters/AgentmeshSession'
       - name: tags
         in: query
         description: The patterns of the set to remove.
@@ -3983,8 +4030,10 @@ paths:
           $ref: '#/components/responses/ValidationError'
         '401':
           $ref: '#/components/responses/Unauthenticated'
+        '404':
+          $ref: '#/components/responses/NotFound'
         '409':
-          $ref: '#/components/responses/Conflict'
+          $ref: '#/components/responses/ConflictOrSessionLapsed'
         '429':
           $ref: '#/components/responses/RateLimited'
         '500':
@@ -4078,12 +4127,13 @@ paths:
       - Users
       summary: Add a reference to the users list
       description: |-
-        Access: `users` add: administrator. Rules: identity-40, identity-32, access-42.
+        Access: `users` add: administrator. Rules: identity-40, identity-32, access-42, delivery-08.
 
         Adds a reference. An `{identity}` reference needs an existing identity, else `not_found` (identity-41). Adding a reference already present succeeds and changes nothing (200).
       parameters:
       - $ref: '#/components/parameters/RequestId'
       - $ref: '#/components/parameters/IdempotencyKey'
+      - $ref: '#/components/parameters/AgentmeshSession'
       requestBody:
         required: true
         description: 'One reference of the users or admins list (identity-40): exactly one of {issuer, email}, {issuer,
@@ -4129,7 +4179,7 @@ paths:
         '404':
           $ref: '#/components/responses/NotFound'
         '409':
-          $ref: '#/components/responses/Conflict'
+          $ref: '#/components/responses/ConflictOrSessionLapsed'
         '413':
           $ref: '#/components/responses/PayloadTooLarge'
         '429':
@@ -4144,12 +4194,13 @@ paths:
       - Users
       summary: Remove a reference from the users list
       description: |-
-        Access: `users` remove: administrator. Rules: identity-40, identity-32, access-42.
+        Access: `users` remove: administrator. Rules: identity-40, identity-32, access-42, delivery-08.
 
         Removes the reference given as query parameters: exactly one of issuer with email, group or subject, or identity. Removing an absent reference succeeds and changes nothing.
       parameters:
       - $ref: '#/components/parameters/RequestId'
       - $ref: '#/components/parameters/IdempotencyKey'
+      - $ref: '#/components/parameters/AgentmeshSession'
       - name: issuer
         in: query
         description: A provider issuer.
@@ -4213,8 +4264,10 @@ paths:
           $ref: '#/components/responses/Unauthenticated'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
         '409':
-          $ref: '#/components/responses/Conflict'
+          $ref: '#/components/responses/ConflictOrSessionLapsed'
         '429':
           $ref: '#/components/responses/RateLimited'
         '500':
@@ -4231,6 +4284,8 @@ paths:
         Access: `whoami`: authenticated. Rules: identity-27.
 
         Returns the caller's id, name, kind, administrator flag, scope, email (humans) and the token's expiry.
+
+        `inbox` is the caller's own inbox channel id when `inboxes` is enabled (identity-27, channel-06).
       parameters:
       - $ref: '#/components/parameters/RequestId'
       responses:
@@ -4259,6 +4314,52 @@ paths:
           $ref: '#/components/responses/InternalError'
         '503':
           $ref: '#/components/responses/Unavailable'
+webhooks:
+  inspectWrite:
+    post:
+      operationId: inspectWrite
+      tags:
+      - Inspection
+      summary: Inspect a write (called by the server)
+      description: |-
+        The write-inspection webhook the server calls at `inspection_endpoint` before it stores a write or a context (inspect-01). Rules: inspect-01 to inspect-08, api-06.
+
+        The request carries the content exactly as it would be stored and the operation's name in snake_case (inspect-02); the server authenticates with a bearer key (inspect-02). The answer is a verdict (inspect-03). A refusal is stored nowhere and answered `inspection_rejected` (inspect-04); a failure (no answer within `inspection_timeout_seconds`, a non-2xx answer, an answer that is not a verdict) follows `inspection_on_failure` (inspect-05). Never retried by the server within one request.
+      security:
+      - inspectorKey: []
+      requestBody:
+        required: true
+        description: The write to inspect (inspect-02).
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/InspectionRequest'
+            example:
+              request_id: req-7f3a
+              operation: send_message
+              sender_name: orchestrator
+              sender_kind: agent
+              session: s_01HXYZ
+              display_name: orchestrator/review
+              channel_name: general
+              channel_kind: chat
+              subject: Release plan
+              content: Ship the release on Friday.
+              tags:
+              - release
+              thread_root: 1042
+      responses:
+        '200':
+          description: The verdict (inspect-03). Any other status is a failure (inspect-05).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InspectionVerdict'
+              example:
+                verdict: refuse
+                code: secret-found
+                reason: The message contains what looks like an access key.
+                notify: true
 components:
   securitySchemes:
     bearerAuth:
@@ -4290,6 +4391,12 @@ components:
       scheme: bearer
       bearerFormat: amreg_ opaque registration access token
       description: The RFC 7592 registration access token (identity-67).
+    inspectorKey:
+      type: http
+      scheme: bearer
+      bearerFormat: operator-chosen bearer key
+      description: 'The bearer key the server presents to the write-inspection webhook (inspect-02), read from a file
+        whose path is given in server configuration.'
   parameters:
     RequestId:
       name: X-Request-Id
@@ -4309,7 +4416,9 @@ components:
       in: header
       required: false
       description: 1 to 128 bytes of printable ASCII. A repeat with the same operation and body returns the first
-        response; a different body or operation is a conflict (api-50, api-51).
+        result, with the original status and a body built for the caller's current permissions (a task or memory revision becomes a receipt when the caller no longer holds `read`); a different body or operation is a conflict. The comparison covers the operation, path, query parameters, the `Agentmesh-Session`
+        header and the body; session validation and current authorization run before a replay is returned (api-50,
+        api-51). Operations whose response carries a secret do not take it.
       schema:
         type: string
         minLength: 1
@@ -4317,6 +4426,27 @@ components:
         pattern: ^[\x20-\x7e]{1,128}$
         example: 7d2c1f8e-0b1a-4f6c-9a64-2f5e9c1d3b77
       example: 7d2c1f8e-0b1a-4f6c-9a64-2f5e9c1d3b77
+    AgentmeshSession:
+      name: Agentmesh-Session
+      in: header
+      required: false
+      description: 'The caller''s own session this request is made from (delivery-08): a selector, not a credential, since
+        the bearer token authenticates. A session of another identity or one that is gone is `not_found`, a lapsed one
+        `session_lapsed`; a live one counts as activity on it. Without it the write has no session: it carries no `session`
+        or `display_name`, no session default context applies, and own-message exclusion does not apply to it.'
+      schema:
+        $ref: '#/components/schemas/SessionId'
+      example: s_01HXYZ
+    AgentmeshSessionRequired:
+      name: Agentmesh-Session
+      in: header
+      required: true
+      description: 'The caller''s own session the status is set from (access-41, delivery-08): a selector, not a credential.
+        A missing header is `validation`; a session of another identity or one that is gone is `not_found`, a lapsed one
+        `session_lapsed`.'
+      schema:
+        $ref: '#/components/schemas/SessionId'
+      example: s_01HXYZ
     Limit:
       name: limit
       in: query
@@ -4498,7 +4628,7 @@ components:
             retryable: false
             request_id: req-7f3a
     Conflict:
-      description: The target's state forbids the change (conflict, 409); each rule says whether a retry can succeed.
+      description: The target's state forbids the change (conflict, 409); not retryable except the two cases of api-73.
       headers:
         X-Request-Id:
           $ref: '#/components/headers/XRequestId'
@@ -4508,7 +4638,7 @@ components:
             $ref: '#/components/schemas/Problem'
           example:
             type: urn:agentmesh:problem:conflict
-            title: The target's state forbids the change (conflict, 409); each rule says whether a retry can succeed.
+            title: The target's state forbids the change (conflict, 409); not retryable except the two cases of api-73.
             status: 409
             code: conflict
             detail: The task is not pending.
@@ -4717,7 +4847,7 @@ components:
             error: invalid_client_metadata
             error_description: The requested name exists (invalid_client_metadata; HTTP 409, identity-12).
     OAuthRateLimited:
-      description: Over the authentication rate limit (temporarily_unavailable; HTTP 429, api-32); carries Retry-After.
+      description: Over the authentication rate limit (temporarily_unavailable; HTTP 429, api-32, every attempt per source address, failures per (client_id, source address), nothing per client_id alone); carries Retry-After.
       headers:
         X-Request-Id:
           $ref: '#/components/headers/XRequestId'
@@ -5054,6 +5184,151 @@ components:
       example:
         error: invalid_client
         error_description: client authentication failed
+    InspectionRequest:
+      type: object
+      description: What the server sends the write-inspection webhook (inspect-02). The content members carry the content exactly as it would be stored and are absent when the operation has none. No ACL, administrator flag or scope is carried.
+      properties:
+        request_id:
+          type: string
+          description: A new id for each call, 1 to 64 bytes of A-Za-z0-9._-.
+          minLength: 1
+          maxLength: 64
+          pattern: ^[A-Za-z0-9._-]{1,64}$
+          example: req-7f3a
+        operation:
+          type: string
+          description: The operation, its operationId in snake_case (api-06).
+          enum:
+          - send_message
+          - create_memory
+          - edit_memory
+          - create_task
+          - update_task
+          - claim_task
+          - release_task
+          - defer_task
+          - undefer_task
+          - set_status
+          - open_session
+          example: send_message
+        sender_name:
+          $ref: '#/components/schemas/Name'
+        sender_kind:
+          type: string
+          description: The kind of the sender identity.
+          enum:
+          - agent
+          - human
+          example: agent
+        session:
+          $ref: '#/components/schemas/SessionId'
+        display_name:
+          type: string
+          description: The named session's display name, at most 200 bytes. Absent when the request names no session.
+          minLength: 1
+          maxLength: 200
+          pattern: "^[^\\x00-\\x1f\\x7f-\\x9f\L\P\u202A-\u202E\u2066-\u2069\u200E\u200F\u061C]*$"
+          example: orchestrator/review
+        channel_name:
+          $ref: '#/components/schemas/ChannelName'
+        channel_kind:
+          type: string
+          description: The channel's kind. Absent when the operation has no channel (open_session, set_status).
+          enum:
+          - chat
+          - tasks
+          - memory
+          - inbox
+          example: chat
+        subject:
+          type: string
+          description: At most 200 bytes.
+          minLength: 1
+          maxLength: 200
+          pattern: "^[^\\x00-\\x1f\\x7f-\\x9f\L\P\u202A-\u202E\u2066-\u2069\u200E\u200F\u061C]*$"
+          example: Release plan
+        content:
+          type: string
+          description: The message or memory content, at most 64 KiB.
+          minLength: 1
+          maxLength: 65536
+          pattern: ^[^\x00]*$
+          example: Ship the release on Friday.
+        description:
+          type: string
+          description: The task description, at most 64 KiB.
+          minLength: 1
+          maxLength: 65536
+          pattern: ^[^\x00]*$
+          example: Derive the OpenAPI document.
+        tags:
+          type: array
+          description: The stored tags, at most 10.
+          items:
+            $ref: '#/components/schemas/Tag'
+          maxItems: 10
+          example:
+          - release
+        metadata:
+          $ref: '#/components/schemas/Metadata'
+        context:
+          $ref: '#/components/schemas/Context'
+        origin:
+          $ref: '#/components/schemas/Origin'
+        thread_root:
+          $ref: '#/components/schemas/Seq'
+      required:
+      - request_id
+      - operation
+      - sender_name
+      - sender_kind
+      additionalProperties: false
+      example:
+        request_id: req-7f3a
+        operation: send_message
+        sender_name: orchestrator
+        sender_kind: agent
+        channel_name: general
+        channel_kind: chat
+        content: Ship the release on Friday.
+        thread_root: 1042
+    InspectionVerdict:
+      type: object
+      description: The webhook's answer (inspect-03). An allow that carries a code or reason, or any other member, is a failure (inspect-05).
+      properties:
+        verdict:
+          type: string
+          description: allow stores the write; refuse refuses it (inspect-04).
+          enum:
+          - allow
+          - refuse
+          example: refuse
+        code:
+          type: string
+          description: A line of at most 64 bytes, logged with the request id and never returned to the sender (inspect-04).
+          minLength: 1
+          maxLength: 64
+          pattern: "^[^\\x00-\\x1f\\x7f-\\x9f\L\P\u202A-\u202E\u2066-\u2069\u200E\u200F\u061C]*$"
+          example: secret-found
+        reason:
+          type: string
+          description: A text of at most 1024 bytes, logged with the request id and never returned to the sender (inspect-04).
+          minLength: 1
+          maxLength: 1024
+          pattern: ^[^\x00]*$
+          example: The message contains what looks like an access key.
+        notify:
+          type: boolean
+          description: When true the server logs a warn line asking for operator attention (inspect-07).
+          example: true
+      required:
+      - verdict
+      additionalProperties: false
+      example:
+        verdict: refuse
+        code: secret-found
+        reason: The message contains what looks like an access key.
+        notify: true
     Info:
       type: object
       description: API version and enabled features (api-71).
@@ -5367,7 +5642,7 @@ components:
             last_call_ok: true
         warnings:
           type: array
-          description: Every current warning, for example identity-66's. Administrators only.
+          description: Every current warning, for example identity-66's (no live administrator exists). Administrators only.
           items:
             type: string
             maxLength: 512
@@ -5706,8 +5981,8 @@ components:
         issued_token_type: urn:ietf:params:oauth:token-type:access_token
     RevocationRequest:
       type: object
-      description: A form-encoded RFC 7009 revocation request (identity-26). The client authenticates by HTTP Basic
-        or by client_assertion.
+      description: A form-encoded RFC 7009 revocation request (identity-26). A request that presents a server token needs
+        no client authentication; otherwise the client authenticates by HTTP Basic or by client_assertion.
       properties:
         token:
           type: string
@@ -5773,8 +6048,9 @@ components:
           example: eric@example.com
         issuer:
           type: string
-          description: The provider's issuer recorded at first sign-in. At most 512 bytes. Absent for agents and
-            until first sign-in.
+          description: The provider's issuer, given when an administrator creates the human, else recorded at first sign-in
+            (identity-05). At most 512 bytes. Absent for agents and, for a human not created by an administrator, until
+            first sign-in.
           minLength: 1
           maxLength: 512
           pattern: "^[^\\x00-\\x1f\\x7f-\\x9f\L\P\u202A-\u202E\u2066-\u2069\u200E\u200F\u061C]*$"
@@ -5794,7 +6070,8 @@ components:
         retired_at:
           type: string
           format: date-time
-          description: Set when retired; absent while live.
+          description: Set when retired; absent while live. A retired identity belongs to no group and matches no entry or
+            reference (identity-55).
           example: '2026-12-07T14:03:07.123Z'
       required:
       - id
@@ -5838,6 +6115,9 @@ components:
           type: boolean
           description: Whether the identity has a live session (delivery-03).
           example: true
+        inbox:
+          $ref: '#/components/schemas/ChannelId'
+          description: The identity's inbox channel id. Present when `inboxes` is enabled (channel-06), the identity is live and the caller may see it; absent on a retired identity, because retirement deletes its inbox (identity-51, identity-53).
         status:
           $ref: '#/components/schemas/StatusEntry'
         retired_at:
@@ -5858,6 +6138,7 @@ components:
         admin: false
         scope: 3
         live: true
+        inbox: 12
         retired_at: '2026-12-07T14:03:07.123Z'
     IdentityPage:
       type: object
@@ -5919,6 +6200,9 @@ components:
           maxLength: 254
           pattern: "^[^\\x00-\\x1f\\x7f-\\x9f\L\P\u202A-\u202E\u2066-\u2069\u200E\u200F\u061C]*$"
           example: eric@example.com
+        inbox:
+          $ref: '#/components/schemas/ChannelId'
+          description: The caller's inbox channel id. Present when `inboxes` is enabled (channel-06); the caller is live (identity-27).
         expires_at:
           type: string
           format: date-time
@@ -5937,11 +6221,12 @@ components:
         admin: false
         scope: 3
         email: eric@example.com
+        inbox: 12
         expires_at: '2026-12-07T14:03:07.123Z'
     CreateIdentityRequest:
       type: object
       description: 'Creates an agent (name, optional scope, a credential: generated secret or supplied `jwks`) or
-        a human (name and `email`) (identity-50). A scoped human is refused (access-04).'
+        a human (name, `issuer` and `email`) (identity-50). A scoped human is refused (access-04).'
       properties:
         name:
           $ref: '#/components/schemas/Name'
@@ -5965,6 +6250,15 @@ components:
           example: client_secret_basic
         jwks:
           $ref: '#/components/schemas/Jwks'
+        issuer:
+          type: string
+          description: 'Required for a human, refused for an agent: one of the configured providers'' issuers (identity-30,
+            identity-50); another is `validation`. Only a sign-in from this issuer with the email claims the human
+            (identity-33). At most 512 bytes.'
+          minLength: 1
+          maxLength: 512
+          pattern: "^[^\\x00-\\x1f\\x7f-\\x9f\L\P\u202A-\u202E\u2066-\u2069\u200E\u200F\u061C]*$"
+          example: https://idp.example.com
         email:
           type: string
           description: 'Required for a human, refused for an agent: the address the person''s first sign-in uses
@@ -5982,7 +6276,7 @@ components:
         kind: agent
     CreatedIdentity:
       type: object
-      description: The created identity and, for client_secret_basic, its secret (shown once).
+      description: The created identity and, for an agent, its registration access token (shown once) and, for client_secret_basic, its secret (shown once).
       properties:
         identity:
           $ref: '#/components/schemas/Identity'
@@ -5992,6 +6286,13 @@ components:
           minLength: 1
           maxLength: 512
           example: amsec_Zm9vYmFyYmF6cXV4
+        registration_access_token:
+          type: string
+          description: The RFC 7592 registration access token of a created agent, returned once (identity-50, identity-67).
+            Absent for a human.
+          minLength: 1
+          maxLength: 512
+          example: amreg_Zm9vYmFyYmF6cXV4
       required:
       - identity
       example:
@@ -6007,6 +6308,7 @@ components:
           created_at: '2026-12-06T14:03:07.123Z'
           retired_at: '2026-12-07T14:03:07.123Z'
         client_secret: amsec_Zm9vYmFyYmF6cXV4
+        registration_access_token: amreg_Zm9vYmFyYmF6cXV4
     ResetCredentialResult:
       type: object
       description: The result of reset_credential (identity-52). Both members are present for an agent; neither
@@ -6345,11 +6647,12 @@ components:
           $ref: '#/components/schemas/IdentityId'
         group:
           type: string
-          description: A group (access-02).
+          description: A group (access-02). `visible_to_owner` appears only in the ACL of an inbox (channel-05) and can never be named in a request.
           enum:
           - everyone
           - admins
           - humans
+          - visible_to_owner
           example: everyone
         permissions:
           type: array
@@ -6392,7 +6695,7 @@ components:
           example: everyone
         permissions:
           type: array
-          description: The entry's permissions. An entry with no permission is deleted (glossary ACL entry).
+          description: The entry's permissions. In an ACL change, empty `permissions` deletes the principal's entry (access-23); api-04's rule that an empty array is absent does not apply here.
           items:
             type: string
             enum:
@@ -6417,11 +6720,11 @@ components:
         - write
     Acl:
       type: object
-      description: A channel's ACL.
+      description: A channel's ACL. `entries` is present even when empty.
       properties:
         entries:
           type: array
-          description: Every entry of the channel's ACL.
+          description: Every entry of the channel's ACL. Empty when the ACL has no entries (access-17), one of the places a response carries an empty array (api-04).
           items:
             $ref: '#/components/schemas/AclEntry'
           maxItems: 1000
@@ -6564,8 +6867,9 @@ components:
           example: chat
         acl:
           type: array
-          description: 'Optional. Absent: the default ACL (access-17). Present: exactly this ACL. At most 100 entries
-            (bound chosen by this document).'
+          description: 'Optional. Omitted or null: the default ACL (access-17). Present: exactly this ACL, and `[]` is an ACL
+            with no entries, on which only server administrators may act (access-11, access-17; an exception to api-04).
+            At most 100 entries (bound chosen by this document).'
           items:
             $ref: '#/components/schemas/AclEntryInput'
           maxItems: 100
@@ -6603,8 +6907,8 @@ components:
       properties:
         entries:
           type: array
-          description: Each entry sets the named principal's permissions exactly; an entry with no permission deletes
-            it. At most 100 entries (bound chosen by this document).
+          description: Each entry sets the named principal's permissions exactly; an entry with empty `permissions` deletes
+            it (access-23). At most 100 entries (bound chosen by this document).
           items:
             $ref: '#/components/schemas/AclEntryInput'
           minItems: 1
@@ -6706,6 +7010,112 @@ components:
         external_thread_id: C123.400
         external_user: U42
         relayed_by: 7
+    AclChange:
+      type: object
+      description: The details of an acl_change message (access-12, message-13).
+      properties:
+        before:
+          type: array
+          description: The channel's ACL entries before the change. Absent when there were none.
+          items:
+            $ref: '#/components/schemas/AclEntry'
+          maxItems: 1000
+          example:
+          - group: everyone
+            permissions:
+            - read
+        after:
+          type: array
+          description: The channel's ACL entries after the change. Absent when there are none.
+          items:
+            $ref: '#/components/schemas/AclEntry'
+          maxItems: 1000
+          example:
+          - group: everyone
+            permissions:
+            - read
+            - write
+      example:
+        before:
+        - group: everyone
+          permissions:
+          - read
+        after:
+        - group: everyone
+          permissions:
+          - read
+          - write
+    Notice:
+      type: object
+      description: The details of a notice message (message-13). `old_name` and `new_name` are present for kind renamed, `seq` for kind redacted.
+      properties:
+        kind:
+          type: string
+          description: What happened on the channel.
+          enum:
+          - renamed
+          - redacted
+          example: renamed
+        old_name:
+          $ref: '#/components/schemas/ChannelName'
+        new_name:
+          $ref: '#/components/schemas/ChannelName'
+        seq:
+          $ref: '#/components/schemas/Seq'
+      required:
+      - kind
+      example:
+        kind: renamed
+        old_name: general/old
+        new_name: general/agentmesh
+    DeletedRevision:
+      type: object
+      description: The final revision of a deleted task or memory (task-24, memory-05).
+      additionalProperties: false
+      properties:
+        id:
+          type: integer
+          description: The id of the deleted task or memory.
+          format: int64
+          minimum: 1
+          maximum: 9007199254740991
+          example: 301
+        revision:
+          $ref: '#/components/schemas/Revision'
+        deleted:
+          type: boolean
+          description: Always true.
+          enum:
+          - true
+          example: true
+      required:
+      - id
+      - revision
+      - deleted
+      example:
+        id: 301
+        revision: 4
+        deleted: true
+    RevisionReceipt:
+      type: object
+      description: What a mutation returns instead of a task or memory revision when the caller holds `write` but not `read` on the channel (access-24).
+      properties:
+        id:
+          type: integer
+          description: The id of the task or memory.
+          format: int64
+          minimum: 1
+          maximum: 9007199254740991
+          example: 301
+        revision:
+          $ref: '#/components/schemas/Revision'
+      required:
+      - id
+      - revision
+      additionalProperties: false
+      example:
+        id: 301
+        revision: 3
     Message:
       type: object
       description: A message (glossary Message).
@@ -6728,7 +7138,7 @@ components:
           $ref: '#/components/schemas/SessionId'
         display_name:
           type: string
-          description: The sending session's display name at send time, at most 200 bytes. Absent outside a session.
+          description: The display name of the session the write named (delivery-08), at send time, at most 200 bytes. Absent when the request named no session.
           minLength: 1
           maxLength: 200
           pattern: "^[^\\x00-\\x1f\\x7f-\\x9f\L\P\u202A-\u202E\u2066-\u2069\u200E\u200F\u061C]*$"
@@ -6756,7 +7166,7 @@ components:
           example: Release plan
         content:
           type: string
-          description: At most 64 KiB. Absent only when redacted (message-34).
+          description: At most 64 KiB. Absent when redacted (message-34) and on the types acl_change, notice, task and memory (message-13).
           minLength: 1
           maxLength: 65536
           pattern: ^[^\x00]*$
@@ -6782,6 +7192,22 @@ components:
           $ref: '#/components/schemas/Metadata'
         origin:
           $ref: '#/components/schemas/Origin'
+        acl_change:
+          $ref: '#/components/schemas/AclChange'
+        notice:
+          $ref: '#/components/schemas/Notice'
+        task:
+          description: The task revision with stored fields only (TaskRevision, message-13), present exactly on type task; `{id, revision, deleted}` when the message
+            records a deletion (task-24).
+          oneOf:
+          - $ref: '#/components/schemas/TaskRevision'
+          - $ref: '#/components/schemas/DeletedRevision'
+        memory:
+          description: The memory revision with stored fields only (MemoryRevision, message-13), present exactly on type memory; `{id, revision, deleted}` when the message
+            records a deletion (memory-05).
+          oneOf:
+          - $ref: '#/components/schemas/MemoryRevision'
+          - $ref: '#/components/schemas/DeletedRevision'
       required:
       - seq
       - channel
@@ -6905,7 +7331,7 @@ components:
         - release
     SendResult:
       type: object
-      description: The sent message's order key, time and thread root (message-20).
+      description: The sent message's order key and time and, when the sender may read the channel, its thread root (message-20, message-30).
       properties:
         seq:
           $ref: '#/components/schemas/Seq'
@@ -6918,19 +7344,18 @@ components:
       required:
       - seq
       - created_at
-      - thread_root
       example:
         seq: 1042
         created_at: '2026-12-06T14:03:07.123Z'
         thread_root: 1042
     HistoryPage:
       type: object
-      description: 'A history page (message-50, message-51). Pages by seq: pass the page''s lowest seq as `before`
-        to continue; no cursor exists.'
+      description: 'A history page (message-50, message-51). Pages by seq: without `after` pass the page''s lowest seq as
+        `before` to continue, with `after` pass its highest seq as `after`; no cursor exists.'
       properties:
         items:
           type: array
-          description: Messages in seq order, newest first by default (message-50).
+          description: Messages in seq order, newest first without `after` and oldest first with it (message-50).
           items:
             $ref: '#/components/schemas/Message'
           maxItems: 200
@@ -6961,13 +7386,16 @@ components:
               relayed_by: 7
         has_older:
           type: boolean
-          description: Whether older messages exist than the page's lowest seq (message-51).
+          description: Present without `after`. Whether older messages exist than the page's lowest seq (message-51).
           example: true
+        has_newer:
+          type: boolean
+          description: Present with `after`. Whether newer messages exist than the page's highest seq (message-51).
+          example: false
         lowest_retained_seq:
           $ref: '#/components/schemas/Seq'
       required:
       - items
-      - has_older
       example:
         items:
         - seq: 1042
@@ -7123,7 +7551,7 @@ components:
         count: 20
     Gap:
       type: object
-      description: A seq range the session will never see (delivery-27). `channel` is absent for the tag feed.
+      description: A seq range the session will never see (delivery-27), removed by retention or skipped by a catch-up window. A deletion is not a gap. `channel` is absent for the tag feed.
       properties:
         channel:
           $ref: '#/components/schemas/ChannelId'
@@ -7153,13 +7581,14 @@ components:
       properties:
         batch_token:
           type: string
-          description: Names the batch for acknowledgement. Absent when the batch is empty.
+          description: Names the batch for acknowledgement. Present whenever a batch is pending, even when its rebuilt
+            messages are empty (delivery-23); absent only when nothing was pending or waiting.
           minLength: 1
           maxLength: 256
           example: b_01HXYZ
         messages:
           type: array
-          description: The batch, in seq order.
+          description: The batch, in seq order. Empty when nothing is waiting (a response carries an empty array here, api-04).
           items:
             $ref: '#/components/schemas/DeliveredMessage'
           maxItems: 100
@@ -7192,14 +7621,17 @@ components:
             - release
         gaps:
           type: array
-          description: Ranges removed by retention or skipped by a catch-up window (delivery-27).
+          description: Ranges removed by retention or skipped by a catch-up window (delivery-27). Absent when there are none.
           items:
             $ref: '#/components/schemas/Gap'
           maxItems: 1000
-          example: []
+          example:
+          - channel: 12
+            from_seq: 1042
+            to_seq: 1042
+            reason: retention
       required:
       - messages
-      - gaps
       example:
         batch_token: b_01HXYZ
         messages:
@@ -7229,7 +7661,6 @@ components:
             relayed_by: 7
           matched_tags:
           - release
-        gaps: []
     Peek:
       type: object
       description: Waiting counts, without moving a cursor (delivery-30).
@@ -7412,9 +7843,36 @@ components:
           - urgent
           created_at: '2026-12-06T14:03:07.123Z'
         next_cursor: eyJvIjoxMH0
+    TaskLinkInput:
+      type: object
+      description: A task named by id and list, as `blocks` takes it (task-22). `channel` is required when the task is in another list and defaults to the same list.
+      properties:
+        task:
+          $ref: '#/components/schemas/TaskId'
+        channel:
+          $ref: '#/components/schemas/ChannelId'
+      required:
+      - task
+      additionalProperties: false
+      example:
+        task: 302
+        channel: 12
+    TaskLink:
+      type: object
+      description: A task named by id and list, as `blocks` and `open_blockers` return it (task-23). `channel` is present only when the reader may read the target's list.
+      properties:
+        task:
+          $ref: '#/components/schemas/TaskId'
+        channel:
+          $ref: '#/components/schemas/ChannelId'
+      required:
+      - task
+      example:
+        task: 302
+        channel: 12
     TaskReferenceInput:
       type: object
-      description: A reference to a task, possibly in another list (task-21).
+      description: A reference to a task, possibly in another list (task-21). `channel` is the target's list, required when the target is in another list and defaulting to the same list.
       properties:
         type:
           type: string
@@ -7427,6 +7885,8 @@ components:
           example: blocked_by
         task:
           $ref: '#/components/schemas/TaskId'
+        channel:
+          $ref: '#/components/schemas/ChannelId'
       required:
       - type
       - task
@@ -7434,9 +7894,10 @@ components:
       example:
         type: blocked_by
         task: 301
+        channel: 12
     TaskReference:
       type: object
-      description: A reference on a task (task-21, task-23).
+      description: A reference on a task (task-21, task-23). A readable target carries `type`, `task`, `channel`, `subject` and `status`; an unreadable one only `type` and `task`; a deleted one `type`, `task` and `missing`.
       properties:
         type:
           type: string
@@ -7449,17 +7910,37 @@ components:
           example: blocked_by
         task:
           $ref: '#/components/schemas/TaskId'
+        channel:
+          $ref: '#/components/schemas/ChannelId'
+        subject:
+          type: string
+          description: The target's subject, at most 200 bytes. Present only for a readable target.
+          minLength: 1
+          maxLength: 200
+          pattern: "^[^\\x00-\\x1f\\x7f-\\x9f\L\P\u202A-\u202E\u2066-\u2069\u200E\u200F\u061C]*$"
+          example: Write the contract
+        status:
+          type: string
+          description: The target's status (task-10). Present only for a readable target; absent on a comment.
+          enum:
+          - pending
+          - in_progress
+          - completed
+          - rejected
+          example: pending
         missing:
           type: boolean
           description: True when the target was deleted (task-23). Absent otherwise.
-          example: false
+          example: true
       required:
       - type
       - task
       example:
         type: blocked_by
         task: 301
-        missing: false
+        channel: 12
+        subject: Write the contract
+        status: pending
     Task:
       type: object
       description: A task, as its current or a historical revision (tasks.md).
@@ -7559,18 +8040,22 @@ components:
           example: false
         open_blockers:
           type: array
-          description: 'Derived: the open blocking targets (task-33).'
+          description: 'Derived: the open blocking targets (task-33), absent when none.'
           items:
-            $ref: '#/components/schemas/TaskId'
+            $ref: '#/components/schemas/TaskLink'
           maxItems: 32
-          example: []
+          example:
+          - task: 300
+            channel: 12
         blocks:
           type: array
-          description: 'Derived: tasks that list this one as blocked_by.'
+          description: 'Derived: tasks that list this one as blocked_by, absent when none.'
           items:
-            $ref: '#/components/schemas/TaskId'
+            $ref: '#/components/schemas/TaskLink'
           maxItems: 10000
-          example: []
+          example:
+          - task: 302
+            channel: 12
         comment_count:
           type: integer
           description: 'Derived: the number of comments (task-42).'
@@ -7619,11 +8104,156 @@ components:
         updated_at: '2026-12-06T14:03:07.123Z'
         updated_by: 7
         blocked: false
-        open_blockers: []
-        blocks: []
         comment_count: 0
         ready: false
         depth: 1
+    TaskReferenceStored:
+      type: object
+      description: A reference as a task revision message carries it (message-13), `type` and `task` only.
+      properties:
+        type:
+          type: string
+          description: The reference type (task-21).
+          enum:
+          - blocked_by
+          - relates_to
+          - duplicates
+          - supersedes
+          example: blocked_by
+        task:
+          $ref: '#/components/schemas/TaskId'
+      required:
+      - type
+      - task
+      additionalProperties: false
+      example:
+        type: blocked_by
+        task: 301
+    TaskRevision:
+      type: object
+      description: A task revision as a message carries it (message-13), only the revision's stored fields. No derived field (`blocked`, `ready`, `open_blockers`, `blocks`, `depth`, `comment_count`), and references are `{type, task}` only; `get_task` gives the derived view.
+      additionalProperties: false
+      properties:
+        id:
+          $ref: '#/components/schemas/TaskId'
+        channel:
+          $ref: '#/components/schemas/ChannelId'
+        revision:
+          $ref: '#/components/schemas/Revision'
+        comment:
+          type: boolean
+          description: A comment on its parent (task-40); fixed at creation.
+          example: false
+        subject:
+          type: string
+          description: At most 200 bytes.
+          minLength: 1
+          maxLength: 200
+          pattern: "^[^\\x00-\\x1f\\x7f-\\x9f\L\P\u202A-\u202E\u2066-\u2069\u200E\u200F\u061C]*$"
+          example: Write the contract
+        description:
+          type: string
+          description: At most 64 KiB. Absent when none.
+          minLength: 1
+          maxLength: 65536
+          pattern: ^[^\x00]*$
+          example: Derive the OpenAPI document.
+        status:
+          type: string
+          description: The task's status (task-10). Absent on a comment.
+          enum:
+          - pending
+          - in_progress
+          - completed
+          - rejected
+          example: pending
+        owner:
+          $ref: '#/components/schemas/IdentityId'
+        priority:
+          type: integer
+          description: 0 is the most urgent (task-30). Absent when unprioritized.
+          minimum: 0
+          maximum: 4
+          example: 1
+        rank:
+          type: string
+          description: Order among siblings, computed by the server, at most 64 bytes (task-31). Absent on a comment.
+          minLength: 1
+          maxLength: 64
+          example: '0|hzzzzz:'
+        parent:
+          $ref: '#/components/schemas/TaskId'
+        references:
+          type: array
+          description: At most 32 (task-21), without `channel`, `subject`, `status` or `missing` (message-13).
+          items:
+            $ref: '#/components/schemas/TaskReferenceStored'
+          maxItems: 32
+          example:
+          - type: blocked_by
+            task: 300
+        deferred_until:
+          type: string
+          format: date-time
+          description: Deferred until this time (task-50).
+          example: '2026-12-07T14:03:07.123Z'
+        deferred:
+          type: boolean
+          description: Deferred indefinitely (task-50).
+          example: false
+        leased_until:
+          type: string
+          format: date-time
+          description: The owner's lease (task-14).
+          example: '2026-12-07T14:03:07.123Z'
+        metadata:
+          $ref: '#/components/schemas/Metadata'
+        context:
+          $ref: '#/components/schemas/Context'
+        reclaimed_from:
+          $ref: '#/components/schemas/IdentityId'
+        reclaimed_at:
+          type: string
+          format: date-time
+          description: Present after a reclaim (task-16).
+          example: '2026-12-06T14:03:07.123Z'
+        updated_at:
+          type: string
+          format: date-time
+          example: '2026-12-06T14:03:07.123Z'
+        updated_by:
+          $ref: '#/components/schemas/IdentityId'
+      required:
+      - id
+      - channel
+      - revision
+      - comment
+      - subject
+      - deferred
+      - updated_at
+      - updated_by
+      example:
+        id: 301
+        channel: 12
+        revision: 3
+        comment: false
+        subject: Write the contract
+        description: Derive the OpenAPI document.
+        status: in_progress
+        owner: 7
+        priority: 1
+        rank: '0|hzzzzz:'
+        references:
+        - type: relates_to
+          task: 300
+        leased_until: '2026-12-07T14:03:07.123Z'
+        metadata:
+          pr: '12'
+        context:
+          harness: claude-code
+        deferred: false
+        updated_at: '2026-12-06T14:03:07.123Z'
+        updated_by: 7
     TaskDetail:
       description: A task and, when include_comments is true, its comments (task-42).
       allOf:
@@ -7632,13 +8262,20 @@ components:
         properties:
           comments:
             type: array
-            description: The task's comments, ordered by creation (task-41).
+            description: The task's comments, ordered by creation (task-41). Absent when there are none.
             items:
               $ref: '#/components/schemas/Task'
             maxItems: 10000
-            example: []
+            example:
+            - id: 302
+              channel: 12
+              revision: 1
+              comment: true
+              subject: Looks good
+              deferred: false
+              updated_at: '2026-12-06T14:03:07.123Z'
+              updated_by: 7
         example:
-          comments: []
       example:
         id: 301
         channel: 12
@@ -7662,12 +8299,9 @@ components:
         updated_at: '2026-12-06T14:03:07.123Z'
         updated_by: 7
         blocked: false
-        open_blockers: []
-        blocks: []
         comment_count: 0
         ready: false
         depth: 1
-        comments: []
     TaskPage:
       type: object
       description: 'A page (api-40): `items` and, when more remain, `next_cursor`.'
@@ -7701,8 +8335,6 @@ components:
             updated_at: '2026-12-06T14:03:07.123Z'
             updated_by: 7
             blocked: false
-            open_blockers: []
-            blocks: []
             comment_count: 0
             ready: false
             depth: 1
@@ -7740,8 +8372,6 @@ components:
           updated_at: '2026-12-06T14:03:07.123Z'
           updated_by: 7
           blocked: false
-          open_blockers: []
-          blocks: []
           comment_count: 0
           ready: false
           depth: 1
@@ -7780,8 +8410,6 @@ components:
             updated_at: '2026-12-06T14:03:07.123Z'
             updated_by: 7
             blocked: false
-            open_blockers: []
-            blocks: []
             comment_count: 0
             ready: false
             depth: 1
@@ -7813,8 +8441,6 @@ components:
           updated_at: '2026-12-06T14:03:07.123Z'
           updated_by: 7
           blocked: false
-          open_blockers: []
-          blocks: []
           comment_count: 0
           ready: false
           depth: 1
@@ -7864,14 +8490,14 @@ components:
             task: 300
         blocks:
           type: array
-          description: Tasks this one blocks; writes a blocked_by reference on each (task-22). At most 32 (bound
+          description: An input, not the derived list of that name (api-07); tasks this one blocks; writes a blocked_by reference on each (task-22). At most 32 (bound
             chosen by this document).
           items:
-            $ref: '#/components/schemas/TaskId'
+            $ref: '#/components/schemas/TaskLinkInput'
           maxItems: 32
-          uniqueItems: true
           example:
-          - 302
+          - task: 302
+            channel: 12
         deferred_until:
           type: string
           format: date-time
@@ -7886,8 +8512,10 @@ components:
         context:
           $ref: '#/components/schemas/Context'
         before:
+          description: Steers the new position among siblings (task-31), a sibling id. An input that steers `rank`; callers never supply a rank (api-07).
           $ref: '#/components/schemas/TaskId'
         after:
+          description: Steers the new position among siblings (task-31), a sibling id. An input that steers `rank`; callers never supply a rank (api-07).
           $ref: '#/components/schemas/TaskId'
       required:
       - subject
@@ -7958,13 +8586,13 @@ components:
             task: 300
         blocks:
           type: array
-          description: Tasks this one blocks (task-22). At most 32 (bound chosen by this document).
+          description: An input, not the derived list of that name (api-07); tasks this one blocks (task-22). At most 32 (bound chosen by this document).
           items:
-            $ref: '#/components/schemas/TaskId'
+            $ref: '#/components/schemas/TaskLinkInput'
           maxItems: 32
-          uniqueItems: true
           example:
-          - 302
+          - task: 302
+            channel: 12
         leased_until:
           type:
           - string
@@ -7977,8 +8605,10 @@ components:
         context:
           $ref: '#/components/schemas/Context'
         before:
+          description: Steers the new position among siblings (task-31), a sibling id. An input that steers `rank`; callers never supply a rank (api-07).
           $ref: '#/components/schemas/TaskId'
         after:
+          description: Steers the new position among siblings (task-31), a sibling id. An input that steers `rank`; callers never supply a rank (api-07).
           $ref: '#/components/schemas/TaskId'
       additionalProperties: false
       example:
@@ -8147,6 +8777,82 @@ components:
         served_count: 0
         used_count: 0
         accessed_at: '2026-12-06T14:03:07.123Z'
+    MemoryRevision:
+      type: object
+      description: A memory revision as a message carries it (message-13), only the revision's stored fields. No `incorrect`, `pruned`, `served_count`, `used_count` or `accessed_at`; `get_memory` gives the current view.
+      additionalProperties: false
+      properties:
+        id:
+          $ref: '#/components/schemas/MemoryId'
+        channel:
+          $ref: '#/components/schemas/ChannelId'
+        revision:
+          $ref: '#/components/schemas/Revision'
+        subject:
+          type: string
+          description: At most 200 bytes. Absent when none.
+          minLength: 1
+          maxLength: 200
+          pattern: "^[^\\x00-\\x1f\\x7f-\\x9f\L\P\u202A-\u202E\u2066-\u2069\u200E\u200F\u061C]*$"
+          example: Release steps
+        content:
+          type: string
+          description: 1 byte to 64 KiB.
+          minLength: 1
+          maxLength: 65536
+          pattern: ^[^\x00]*$
+          example: Tag the release, then publish.
+        tags:
+          type: array
+          description: Absent when none.
+          items:
+            $ref: '#/components/schemas/Tag'
+          maxItems: 10
+          example:
+          - release
+        metadata:
+          $ref: '#/components/schemas/Metadata'
+        context:
+          $ref: '#/components/schemas/Context'
+        created_by:
+          $ref: '#/components/schemas/IdentityId'
+        created_at:
+          type: string
+          format: date-time
+          example: '2026-12-06T14:03:07.123Z'
+        updated_by:
+          $ref: '#/components/schemas/IdentityId'
+        updated_at:
+          type: string
+          format: date-time
+          example: '2026-12-06T14:03:07.123Z'
+      required:
+      - id
+      - channel
+      - revision
+      - content
+      - created_by
+      - created_at
+      - updated_by
+      - updated_at
+      example:
+        id: 88
+        channel: 12
+        revision: 3
+        subject: Release steps
+        content: Tag the release, then publish.
+        tags:
+        - release
+        metadata:
+          repo: agentmesh
+          branch: main
+        context:
+          harness: claude-code
+          model: opus
+        created_by: 7
+        created_at: '2026-12-06T14:03:07.123Z'
+        updated_by: 7
+        updated_at: '2026-12-06T14:03:07.123Z'
     MemoryHistoryPage:
       type: object
       description: 'A page (api-40): `items` and, when more remain, `next_cursor`.'
@@ -8288,6 +8994,7 @@ components:
         context:
           $ref: '#/components/schemas/Context'
         if_revision:
+          description: A precondition on `revision`, not a value for it (memory-03, api-07).
           $ref: '#/components/schemas/Revision'
       additionalProperties: false
       example:
@@ -8347,10 +9054,8 @@ components:
         applied: 1
     SetStatusRequest:
       type: object
-      description: Sets the calling agent's status from one of its own sessions (status-03, access-41).
+      description: Sets the calling agent's status from one of its own sessions, named by the header Agentmesh-Session (status-03, access-41, delivery-08).
       properties:
-        session:
-          $ref: '#/components/schemas/SessionId'
         tag:
           type: string
           description: The status tag (status-02). offline is reported by the server only.
@@ -8379,12 +9084,10 @@ components:
         context:
           $ref: '#/components/schemas/Context'
       required:
-      - session
       - tag
       - text
       additionalProperties: false
       example:
-        session: s_01HXYZ
         tag: implementing
         text: writing the OpenAPI document
     StatusRevision:

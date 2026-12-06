@@ -12,7 +12,7 @@
 
 ## Global Constraints
 
-- Sources are read for ideas only; no text or code is copied from `ericfitz/agentmesh-archive` (local `/Users/efitz/Projects/agentmesh-archive`) or agentbus (`/Users/efitz/Projects/agentbus`).
+- Sources are read for ideas only; no text or code is copied from `ericfitz/agentmesh-archive` (a sibling checkout of the repository, `../agentmesh-archive`) or agentbus (a sibling checkout, `../agentbus`).
 - No backward compatibility: no field, name, code or behavior is kept because it exists today; each is kept only because the contract wants it.
 - Rule identifiers: `<area>-<NN>` in lowercase (`access-01`, `delivery-14`), unique across the contract, written in bold at the start of the rule line: `**access-01** An agent outside a scope ...`. A rule is never renumbered; a dropped rule's line is replaced by `**access-07** (withdrawn: <reason>)`.
 - Every rule is one testable statement: a conformance test named `TestRule_<area>_<NN>` must be able to prove it on both engines.
@@ -43,7 +43,7 @@
 
 - [ ] **Step 1: Write `docs/contract/README.md`:** purpose (the contract is the source of meaning, `api/openapi.yaml` the source of the wire), the rule format and identifier convention from Global Constraints, the Decisions section format, and the area index: `glossary.md`, `identity.md`, `access.md`, `channels-messages.md`, `delivery.md`, `tasks.md`, `memories.md`, `search.md`, `operations.md` (statuses, health, inspection, metrics), `api-conventions.md`.
 - [ ] **Step 2: Write `docs/contract/sources.md`:** for each area, the archive and agentbus sources to mine, with paths. Seed from: archive ADRs 0001 to 0030; archive specs `2026-10-19-agentbus2-design.md`, `2026-10-23-federated-identity-design.md`, `2026-10-23-slack-bridge-design.md`, `2026-10-25-accesscheck-design.md`, `2026-10-25-channel-visibility-design.md`, `2026-10-25-health-design.md`, `2026-10-27-agent-status-design.md`, `2026-10-27-write-inspection-design.md`, `2026-11-03-agent-board-and-status-nudge-design.md`; archive code `internal/core/access/decide.go` and `internal/core/{channels,messaging,delivery,sessions,tasks,memories,search,scopes,statuses,identities,health}`; archive `internal/conformance/bus` and `docs/journeys.md`; agentbus specs of 2026-09-17 (task lists), 2026-09-24 (message subjects), 2026-09-27 (task channel and memory expiry), 2026-10-06 (structured tags), 2026-11-03 (agent status), 2026-11-27 (memory hygiene; search kinds, scope and semantic; search tags all-of), 2026-11-28 (maintenance lease takeover); archive issues #92 to #97, #13, #21, #23, #31, #37 (assign each to its area).
-- [ ] **Step 3: Verify:** `ls /Users/efitz/Projects/agentmesh-archive/docs/superpowers/specs /Users/efitz/Projects/agentbus/docs/superpowers/specs` shows every file `sources.md` names; every backlog issue appears exactly once (`rg -o '#(9[2-7]|13|21|23|31|37)\b' docs/contract/sources.md | sort | uniq -d` prints nothing).
+- [ ] **Step 3: Verify:** `ls ../agentmesh-archive/docs/superpowers/specs ../agentbus/docs/superpowers/specs` shows every file `sources.md` names; every backlog issue appears exactly once (`rg -o '#(9[2-7]|13|21|23|31|37)\b' docs/contract/sources.md | sort | uniq -d` prints nothing).
 - [ ] **Step 4: Commit** `docs(contract): skeleton and source map`.
 
 ### Task 2: Glossary and entity model
