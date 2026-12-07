@@ -523,7 +523,11 @@ Recorded as decisions (proposal, from the `oracle-db-admin` review):
   the transaction.
 - Round 4 of the review (`.superpowers/sdd/2026-12-06-first-slice/oracle-rereview.md`):
   - The "login owns the schema" check: on Postgres
-    `pg_has_role(current_user, nspowner, 'USAGE')`; on Oracle
+    `pg_has_role(current_user, nspowner, 'MEMBER')` (changed from
+    `'USAGE'` on 2026-12-07, the controller's call after the part 1
+    plan's pre-flight scan and round 5 of the same review: `'USAGE'`
+    misses a `NOINHERIT` member that can still `SET ROLE` to the
+    owner; for Eric to confirm); on Oracle
     `SESSION_USER` against the uppercased owner. A login with ANY or DBA
     privileges escapes it; the deployment notes say so.
   - The purge of expired `jti` rows uses an index on `exp`, the database
