@@ -54,7 +54,7 @@ Agents see `incorrect` but never `pruned`, `served_count` or `used_count` (a pru
 
 **memory-30** A memory is *served* each time it appears in the result of an agent's `get_memory` or in an agent's search hits, counted once per memory per call. Reads by humans, and `memory_history`, are not serves. `served_count` may be updated after the read returns, within one `maintenance_interval_seconds` (health-05).
 
-**memory-31** `memory_feedback` takes a list of {`memory`, `verdict`} pairs, where `verdict` is `used` or `incorrect`, and needs `read` on each memory's channel. The server validates every pair before applying any; an unknown, deleted or (for an agent) pruned memory is refused with `not_found`, and an unknown verdict or a task or chat id with `validation` (`not_found` first when both occur), naming each bad pair, and nothing is applied. `used` increments `used_count`; `incorrect` sets the `incorrect` flag. Feedback from the memory's author counts.
+**memory-31** `memory_feedback` takes 1 to 100 {`memory`, `verdict`} pairs, where `memory` is a memory id and `verdict` is `used` or `incorrect`, and needs `read` on each memory's channel. The server validates every pair before applying any, and nothing is applied if one is bad: an id that is not a live memory the caller may read (a deleted memory, a task id, an id that names nothing, or for an agent a pruned memory) is refused with `not_found`, so the answer never tells a task from nothing, and an unknown verdict or a `memory` that is not an id with `validation` (`not_found` first when both occur), naming each bad pair. `used` increments `used_count`; `incorrect` sets the `incorrect` flag. Feedback from the memory's author counts.
 
 **memory-32** `accessed_at` is set on create and edit, and refreshed by every serve and every `used` feedback; the refresh for a serve may be applied after the read returns, within one `maintenance_interval_seconds` (health-05).
 
@@ -97,7 +97,7 @@ Either setting of a rule at 0 disables that rule.
 
 ### Feedback errors and asynchronous counters
 - Sources: memory-31 refused an unknown memory with `validation` while memory-41 and memory-05 answer `not_found`; Oracle review (every agent search writing hot rows).
-- Choice: memory-31 uses `not_found` for unknown, deleted and agent-pruned memories and `validation` for a bad verdict or a task or chat id; serve counts and `accessed_at` on a serve may lag by one maintenance interval (memory-30, memory-32).
+- Choice: memory-31 uses `not_found` for unknown, deleted and agent-pruned memories and `validation` for a bad verdict; serve counts and `accessed_at` on a serve may lag by one maintenance interval (memory-30, memory-32).
 - Call: proposal
 
 ### Optimistic concurrency on edit
@@ -118,4 +118,11 @@ Either setting of a rule at 0 disables that rule.
 ### Write-only callers get receipts
 - Sources: security review of the contract (2026-12-06): a caller with `write` and no `read` received the full memory.
 - Choice: access-24, cited from memory-01 and memory-02.
+- Call: proposal
+
+### Feedback names memories only
+- Sources: review of the contract (2026-12-06): memory-31 refused "a task or chat id" with `validation`, but a chat message has no id (it has a `seq`) and a task id answered differently from an id that names nothing; the 100-pair bound was only in the OpenAPI document.
+- Options: `validation` for a task id; `not_found` for every id that is not a readable memory.
+- Choice: memory-31: `memory` is a memory id; any id that is not a live memory the caller may read is `not_found`, `validation` is left for a bad verdict or a value that is not an id; 1 to 100 pairs.
+- Reason: telling a task id from an unknown one would reveal that a task exists to a caller who may not read it.
 - Call: proposal

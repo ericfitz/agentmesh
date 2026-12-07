@@ -31,21 +31,21 @@ a message of type `task` (message-10).
 | `updated_at` | time | n/a | never | The revision's `created_at` |
 | `updated_by` | id of an identity | n/a | never | The revision's sender |
 
-Derived on read, never stored: `blocked` (boolean), `open_blockers` ({`task`, `channel`} of the open targets, absent when none), `blocks` ({`task`, `channel`} of tasks that list this one as `blocked_by`, absent when none), `comment_count`, `ready` (task-34), `depth` (task-32) and, on a reference, `channel`, `subject`, `status` and `missing` (task-23). A client never sets a field of this table that the server sets or derives (api-07): `id`, `revision`, `rank`, `updated_at`, `updated_by`, `reclaimed_from`, `reclaimed_at`, or any derived field. A task message carries only stored fields (message-13).
+Derived on read, never stored: `blocked` (boolean), `open_blockers` ({`task`, `channel`} of the open targets the reader may read, absent when none), `blocks` ({`task`, `channel`} of the tasks the reader may read that list this one as `blocked_by`, absent when none), `comment_count`, `ready` (task-34), `depth` (task-32) and, on a reference, `channel`, `subject`, `status` and `missing` (task-23). A client never sets a field of this table that the server sets or derives (api-07): `id`, `revision`, `rank`, `updated_at`, `updated_by`, `reclaimed_from`, `reclaimed_at`, or any derived field. A task message carries only stored fields (message-13).
 
 ## Status and ownership
 
-**task-10** A task is created `pending` (a comment has no status). The transitions are: `pending` to `in_progress`, `completed` or `rejected`; `in_progress` to `pending`, `completed` or `rejected`; `completed` and `rejected` to `pending` (reopen). `completed` or `rejected` to `in_progress` is refused with `conflict` (reopen first).
+**task-10** A task is created `pending` (a comment has no status). The transitions are: `pending` to `in_progress`, `completed` or `rejected`; `in_progress` to `pending`, `completed` or `rejected`; `completed` and `rejected` to `pending` (reopen). Every other change of `status` (for example `completed` or `rejected` to `in_progress`: reopen first) is refused with `conflict` (not retryable).
 
-**task-11** An `in_progress` task always has an owner; a change that would leave it without one is refused with `validation`. `completed` and `rejected` keep the owner as the record of who closed it. Moving to `pending` clears the owner unless the same change sets one.
+**task-11** An `in_progress` task always has an owner; a change that would leave it without one is refused with `validation`. The owner set by a change must be a live `agent` or `human` the caller may see (access-30): naming a retired identity, the `server` identity, an unknown id or one the caller may not see is `validation`, the same answer for all four, and the check is serialized with retirement (identity-71). `completed` and `rejected` keep the owner as the record of who closed it. Moving to `pending` clears the owner unless the same change sets one.
 
 **task-12** `claim` sets `in_progress` and makes the caller the owner, atomically. It succeeds only when the task is `pending`, unowned or owned by the caller, not blocked, not deferred (task-52), and not a comment; otherwise it is refused with `conflict` naming the reason. Of two claims racing for one task, exactly one succeeds; the other gets `conflict`.
 
-**task-13** `release` returns an `in_progress` task to `pending` and clears its owner and lease. Anyone with `write` may release a task, its owner or not (task-17).
+**task-13** `release` returns an `in_progress` task to `pending` and clears its owner and lease. Anyone with `write` may release a task, its owner or not (task-17). Releasing a task that is not `in_progress` is refused with `conflict` (not retryable).
 
 **task-14** `leased_until` is an absolute time the owner chooses for an `in_progress` task; it must be in the future when set, else `validation`. Leaving `in_progress` clears it.
 
-**task-15** An `in_progress` task is *abandoned* when its lease has passed, or when its owner has had no live session (delivery-03) for `task_owner_grace_minutes` (default 15).
+**task-15** An `in_progress` task is *abandoned* when its lease has passed, or when its owner is an agent that has had no live session (delivery-03) for `task_owner_grace_minutes` (default 15). The grace applies to agent owners only: a task owned by a human is abandoned only when its `leased_until` has passed, and without a lease a human's claim holds until the human releases or completes it, or someone with `write` releases it (task-13). A task whose owner is retired is abandoned whatever its lease.
 
 **task-16** The server reclaims an abandoned task: it writes a revision returning it to `pending` with no owner and no lease, setting `reclaimed_from` (the previous owner) and `reclaimed_at`. Reclaim happens in maintenance and before any read or write of the list returns, so a reader never sees an abandoned task as `in_progress`. The mark clears when the task is claimed, gets an owner, or leaves `pending`.
 
@@ -53,13 +53,13 @@ Derived on read, never stored: `blocked` (boolean), `open_blockers` ({`task`, `c
 
 ## Structure and references
 
-**task-20** `parent` names a task of the same list; a parent in another list, a missing parent, a comment as parent of a non-comment, or a change that would make a task its own ancestor is refused with `validation`. Depth (counting the top level as 1) is at most 8.
+**task-20** `parent` names a task of the same list; a parent in another list, a missing parent, a comment as parent of a non-comment, or a change that would make a task its own ancestor is refused with `validation`. A task whose depth (counting the top level as 1) would exceed 8 is refused with `validation`.
 
-**task-21** A reference is {`type`, `task`, `channel`}: `channel` is the target's list, required when the target is in another list and defaulting to the same list. The types are `blocked_by` (readiness: task-33), `relates_to`, `duplicates` and `supersedes` (no effect on readiness). A reference may name a task in another list; adding one needs `read` on that list: a list the caller cannot see (access-13) answers `not_found`, and a visible list without `read` answers `forbidden`. A task that is not in the named list answers `not_found`.
+**task-21** A reference is {`type`, `task`, `channel`}: `channel` is the target's list, required when the target is in another list and defaulting to the same list. The types are `blocked_by` (readiness: task-33), `relates_to`, `duplicates` and `supersedes` (no effect on readiness). A reference may name a task in another list; adding one needs `read` on that list: a list the caller cannot see (access-13) answers `not_found`, and a visible list without `read` answers `forbidden`. A task that is not in the named list answers `not_found`. A `blocked_by` reference to the task itself, or one that would make a cycle of `blocked_by` references, is refused with `validation`. The cycle check walks every `blocked_by` edge regardless of the caller's read access, and a refusal names no task. One request's cycle checks are one walk over the graph with all the edges the request adds; for every reference it adds, they share a budget of 10000 edges visited, and no task's `blocked_by` edges are walked twice in one request; a request whose references would make a chain longer than 1000 edges (measured as the largest shortest-path distance, in `blocked_by` edges, from a new reference's target to any task reachable from it, so the answer does not depend on walk order), or whose checks exhaust the budget, is refused with `validation` and changes nothing.
 
-**task-22** `blocked_by` is stored on the waiting task. A create or update may also give `blocks` ({`task`, `channel`} of tasks this one blocks, `channel` required when the target is in another list): the server writes a `blocked_by` reference onto each named task in the same transaction, as a revision of that task, which needs `write` on its list.
+**task-22** `blocked_by` is stored on the waiting task. A create or update may also give `blocks` (at most 32 entries, {`task`, `channel`} of tasks this one blocks, `channel` required when the target is in another list): the server writes a `blocked_by` reference onto each named task in the same transaction, as a revision of that task, which needs `write` on its list; a `blocks` entry naming this task, or one that would make a cycle, is refused with `validation` (task-21); the cycle checks for `blocks` entries draw on the same per-request budget as the request's `blocked_by` references.
 
-**task-23** A reference whose target is later deleted stays on the task and is returned with its `type`, `task` and `missing: true`; a missing `blocked_by` target counts as resolved. A readable target is returned with `type`, `task`, `channel`, `subject` and `status` (absent on a comment); a reference to a task in a list the reader cannot `read` is returned with only `type` and `task`, so `channel` is present only when the target is readable. Entries of `blocks` and `open_blockers` follow the same rule: `{task, channel}`, and for an unreadable target only `task`.
+**task-23** A reference whose target is later deleted stays on the task and is returned with its `type`, `task` and `missing: true`; a missing `blocked_by` target counts as resolved. A readable target is returned with `type`, `task`, `channel`, `subject` and `status` (absent on a comment); a reference to a task in a list the reader cannot `read` is returned with only `type` and `task`, so `channel` is present only when the target is readable. Entries of `blocks` and `open_blockers` are derived for the reader and list only the tasks the reader may `read`, as `{task, channel}`; an unreadable task is left out, so `blocked` can be true with no `open_blockers`.
 
 **task-24** `delete_task` deletes a task and its comments and answers 204; deleting a task that is the parent of a non-comment task is refused with `conflict`. It writes one final message of type `task` for each deleted task whose `task` member is `{id, revision, deleted: true}` (the revision number increments), so subscribers learn of the deletion; the earlier revisions disappear at once (channel-14). A final message is kept for the list's task revision retention (task-70), counted from the deletion, then deleted. A deleted task's id is never reused.
 
@@ -71,7 +71,7 @@ Derived on read, never stored: `blocked` (boolean), `open_blockers` ({`task`, `c
 
 **task-32** `list_tasks` returns tasks in depth-first tree order by rank, each with its `depth`, unless `ready` is set (task-35).
 
-**task-33** A task is *blocked* while any of its `blocked_by` targets exists and is neither `completed` nor `rejected`. `open_blockers` lists those targets.
+**task-33** A task is *blocked* while any of its `blocked_by` targets exists and is neither `completed` nor `rejected`. `blocked` is computed over all targets; `open_blockers` lists only those blocking targets the reader may read (task-23).
 
 **task-34** A task is *ready* when it is `pending`, unowned, not blocked, not deferred and has no deferred ancestor (task-52), is not a comment, and has no child that is neither a comment nor `completed` nor `rejected` (a task with open subtasks is not itself startable).
 
@@ -103,11 +103,11 @@ Derived on read, never stored: `blocked` (boolean), `open_blockers` ({`task`, `c
 
 **task-63** `task_history` returns a task's revisions, newest first, each with its fields, `updated_by`, `updated_at` and `context`.
 
-**task-64** Server-written revisions (reclaim, deferral expiry, `blocks` writes) have the acting identity as sender when a request caused them, and the reserved `server` identity otherwise (identity-07).
+**task-64** Server-written revisions (reclaim, deferral expiry, `blocks` writes) have the acting identity as sender when a request caused them, and the reserved `server` identity otherwise (identity-09); the revisions written by a retirement (its reclaims and its clearing of `pending` owners) are the exception and have the `server` identity as sender (identity-71).
 
 ## Compaction
 
-**task-70** The revisions of a task that has been `completed` or `rejected` for the list's task revision retention (channel-16) are deleted except its current revision. The current revision of a task is never deleted by retention; chat retention (channel-13) does not apply to task lists.
+**task-70** The revisions of a task that has been `completed` or `rejected` for the list's task revision retention (channel-16) are deleted except its current revision. The current revision of a task is never deleted by retention; chat retention applies to a task list's `notice` and `acl_change` messages only (channel-13), never to task revisions.
 
 **task-71** Compaction beyond task-70 (rolling finished work up, summarizing it, converting it to memories, deleting closed tasks) is not done by the server. A separate companion service may do it as an API client, with the task, memory and history operations of this contract.
 
@@ -170,7 +170,7 @@ Derived on read, never stored: `blocked` (boolean), `open_blockers` ({`task`, `c
 
 ### A reserved server identity
 - Sources: archive reclaim revisions carry an empty sender; glossary: `sender` is always an identity.
-- Choice: task-64 names the reserved `server` identity (identity-07) for writes no request caused.
+- Choice: task-64 names the reserved `server` identity (identity-09) for writes no request caused.
 - Call: proposal
 
 ### References can be followed across lists
@@ -187,4 +187,33 @@ Derived on read, never stored: `blocked` (boolean), `open_blockers` ({`task`, `c
 ### Write-only callers get receipts
 - Sources: security review of the contract (2026-12-06): a caller with `write` and no `read` received the full task, which holds content it may not read.
 - Choice: access-24, cited from task-60: the full object with `read`, else `{id, revision}`.
+- Call: proposal
+
+### Human owners are never reclaimed by grace
+- Sources: Eric (2026-12-06), review of the contract: task-15 reclaimed a task whose owner had no live session for 15 minutes, which for a human (who has no session in the sense agents do) would strip a task the human is working on.
+- Options: the grace applies to every owner; to agents only, with a human's claim held until released; a lease required for humans.
+- Choice: task-15: the grace applies to agent owners only; a human-owned task is abandoned only when its `leased_until` has passed, and without a lease the claim holds until the human releases or completes it or someone with `write` releases it (task-13).
+- Call: Eric, 2026-12-06
+
+### Transitions, release, depth and cycles are stated
+- Sources: review of the contract (2026-12-06): the OpenAPI document refused illegal transitions with `conflict`, a depth above 8 with `validation` and a release of a task that is not in progress, while task-10, task-20 and task-13 named only some of those cases; a `blocked_by` reference to the task itself or a cycle was unstated.
+- Choice: task-10 (every unlisted change of `status` is `conflict`, not retryable), task-13 (releasing a task that is not `in_progress` is `conflict`, not retryable), task-20 (depth above 8 is `validation`), task-21 and task-22 (a self-reference or a cycle of `blocked_by` references is `validation`).
+- Call: proposal
+
+### Derived lists show only what the reader may read
+- Sources: security review of the contract (2026-12-06): `blocks` and `open_blockers` listed a task in a list the reader cannot read by its id and list, though the reference form itself gives an unreadable target only `type` and `task`.
+- Choice: task-23: `blocks` and `open_blockers` include only the tasks the reader may read; unreadable ones are left out. A reference the reader holds still shows an unreadable target as `{type, task}`.
+- Reason: a derived list would otherwise tell the reader that an unreadable list holds a task blocked by or blocking a task it can read.
+- Call: proposal
+
+### Blockers, cycle bound and retention of task-list messages
+- Sources: security review of the contract (2026-12-06): task-33 did not say `open_blockers` is filtered for the reader; the cycle check had no bound and could cross lists the caller cannot read; task-70 said chat retention does not apply to task lists, though a task list holds `notice` and `acl_change` messages (channel-13).
+- Choice: task-33 (`blocked` over all targets, `open_blockers` only readable ones); task-21 (every edge walked, a refusal names no task, a chain over 1000 edges or a request visiting over 10000 edges is `validation`); task-70 (chat retention applies to a task list's `notice` and `acl_change` messages only, never to task revisions).
+- Reason: the answer must not depend on tasks the caller cannot read; the traversal must not become an unbounded query.
+- Call: proposal
+
+### Cycle-check budget and live owners
+- Sources: security review of the contract (2026-12-06): the 1000-edge bound limited one chain, not the work of a check, so a branching graph could still cost an unbounded traversal; a task could be assigned to a retired identity, and a claim committed just after retirement left a task nobody could release.
+- Choice: task-21 (a 10000-edge budget per request shared across its references, each task's edges walked once, exhaustion is `validation`); task-11 (an owner must be live, serialized with retirement); task-15 (a retired owner's task is abandoned whatever its lease).
+- Reason: the work of one request must be bounded, not only the length of one chain; ownership must always rest with an identity that can act.
 - Call: proposal

@@ -15,7 +15,7 @@ operation; these rules are what it must say.
 
 **api-04** The member names of a request are checked first, on the request as sent: an unknown member (api-05) and a server-managed member (api-07) are refused even when their value is `null` or `""`. Every other member is then normalized before it is validated: a member whose value is `""` is treated as `null`, and an empty array means the member is absent, except in an ACL (access-23): `acl: []` on `create_channel` is an ACL with no entries, and `permissions: []` in an ACL change entry deletes the entry. Then, in a request that is not an update, a `null` member is removed (absent). An update (`update_task`, `edit_memory`) follows RFC 7396 (JSON Merge Patch): a member that is omitted keeps its value; a member set to `null` removes it; a map (`metadata`) merges key by key, a key set to `null` being removed; an array replaces the old one whole, and an empty array removes it. Removing a required member is refused with `validation`. The keys of the maps `metadata` and `context` are not normalized: their map schemas govern them. The OpenAPI schemas describe a request after normalization. An update accepts `application/merge-patch+json` and `application/json` alike. A response omits an absent member and never contains `null`, `""` or an empty array, except in three places: a list operation's `items` (glossary-06), the `entries` of an ACL (`get_acl`, access-21; an ACL with no entries is real) and the `messages` of a batch (delivery-22).
 
-**api-05** A request member, query parameter or enum value the operation does not define is refused with `validation` naming it. Header names are not checked.
+**api-05** A request member, query parameter or enum value the operation does not define is refused with `validation` naming it. Header names are not checked, with one exception: api-50 refuses an `Idempotency-Key` on the operations it exempts.
 
 **api-07** A field whose value the server sets or derives is never accepted as input, in any operation: a request that carries one, in a body or as a query parameter, is refused with `validation` naming it (api-05). The categories, with examples:
 - identifiers and ordering the server assigns: `id`, `seq`, `revision`, `rank`;
@@ -27,6 +27,8 @@ operation; these rules are what it must say.
 An input that steers such a field is a separate, named input and stays allowed: `before` and `after` steer `rank` (task-31); `blocks` on `create_task` and `update_task` is an input that writes `blocked_by` references onto the named tasks (task-22), not the derived list of that name; the header `Agentmesh-Session` chooses the `session` of a write (delivery-08); `if_revision` conditions an edit on `revision` (memory-03); a filter that selects by such a field (the `since` and `until` of `history`, `subscribed`, `ready`) selects, it does not set it. The times a client may supply are those of glossary-09. Member names are checked before values are normalized (api-04), so a server-managed member is refused even when its value is `null` or `""`.
 
 **api-06** An operation's name, wherever the contract, a log line, a metric label, an inspection request or an idempotency record carries one, is its OpenAPI `operationId` in snake_case (`updateTask` is `update_task`).
+
+**api-08** String bounds are in bytes (glossary-07). A schema's `maxLength` counts characters and is an upper bound only: a value within it can still exceed the byte bound, and the server enforces the byte bound, refusing a value over it with `validation`.
 
 ## Errors
 
@@ -65,7 +67,7 @@ The OAuth endpoints answer their RFCs' error bodies (`invalid_client`, `invalid_
 
 **api-31** A request over a limit is refused with `rate_limited` and a `Retry-After` header: whole seconds, rounded up, until the request would be allowed.
 
-**api-32** The token endpoint (which also serves token exchange), the revocation endpoint and the registration endpoints limit every attempt per source address (`rate_auth_per_minute`, default 30), and failed attempts per (`client_id`, source address) pair with the same setting. There is no limit per `client_id` alone, so nobody can lock an agent out from another address. The *source address* is the TCP peer address, unless the peer is listed in the server setting `trusted_proxies` (empty by default), in which case it is the rightmost address in `X-Forwarded-For` that is not a trusted proxy; IPv6 addresses are counted per /64. The TCP peer is the source address when the peer is not in `trusted_proxies`, when `X-Forwarded-For` is absent or unparseable, and when every entry in it is a trusted proxy. A refusal is HTTP 429 with `Retry-After` (api-31) and the OAuth error `temporarily_unavailable`.
+**api-32** The token endpoint (which also serves token exchange), the revocation endpoint and the registration endpoints limit every attempt per source address (`rate_auth_per_minute`, default 30), and failed attempts per (`client_id`, source address) pair with the same setting. There is no limit per `client_id` alone, so nobody can lock an agent out from another address. The *source address* is the TCP peer address, unless the peer is listed in the server setting `trusted_proxies` (empty by default), in which case it is the rightmost address in `X-Forwarded-For` that is not a trusted proxy; IPv6 addresses are counted per /64. Several `X-Forwarded-For` header lines are combined in order into one list. The TCP peer is the source address when the peer is not in `trusted_proxies`, when `X-Forwarded-For` is absent, when every entry in it is a trusted proxy, and when an entry reached while walking from the right is unparseable (an unparseable entry is never skipped). A refusal is HTTP 429 with `Retry-After` (api-31) and the OAuth error `temporarily_unavailable`.
 
 ## Pagination
 
@@ -75,11 +77,11 @@ The OAuth endpoints answer their RFCs' error bodies (`invalid_client`, `invalid_
 
 ## Idempotency
 
-**api-50** Every mutating operation accepts an optional `Idempotency-Key` header (1 to 128 bytes of printable ASCII), except `open_session`, `receive` (its `ack` parameter included), `peek`, `watch`, `touch_session` and the OAuth endpoints (registration and client update included), and except every operation whose response carries a secret (`create_identity`, `reset_credential`, `create_enrollment_token`; the OAuth endpoints that return a secret or a registration access token are among those above). Those are refused with `validation` when they carry one, because a replayed response would keep the secret in the idempotency record.
+**api-50** Every mutating operation accepts an optional `Idempotency-Key` header (1 to 128 bytes of printable ASCII), except `open_session`, `receive` (its `ack` parameter included), `peek`, `watch`, `touch_session` and the OAuth endpoints (registration and client update included), and except every operation whose response carries a secret (`create_identity`, `reset_credential`, `create_enrollment_token`; the OAuth endpoints that return a secret or a registration access token are among those above). Those are refused with `validation` when they carry one, because a replayed response would keep the secret in the idempotency record. This refusal of a header is an exception to api-05, under which header names are not checked.
 
-**api-51** Keys are scoped per identity and kept for `idempotency_retention_hours` (default 24). A request with a key seen before for the same identity, operation and an identical body returns the first result without running again; with a different operation or body it is refused with `conflict` (not retryable). The comparison covers the operation, the path, the query parameters, the `Agentmesh-Session` header and the body. Session validation and current authorization run before a replay is returned, so a replay never answers a caller who may no longer act. A replay returns the original status and a body built for the caller's current permissions: the same mutation result, but a task or memory revision becomes a receipt (access-24) when the caller no longer holds `read` on the channel, and task references follow task-23 for the current reader. The server stores the result (ids, revision, status), not the response bytes. When the stored revision or message no longer exists (deleted, removed by retention, or pruned for an agent), the replay returns the original status and never content: a task or memory result becomes a receipt of the stored id and revision (access-24), and a `send` result keeps `seq` and `created_at`, with `thread_root` only under message-30's read test. A replay never runs the mutation again. Two requests with the same new key at once: one runs, the other is refused with `conflict` (retryable). A key whose request has been in progress for more than 60 seconds without completing is released, and the next request with that key runs.
+**api-51** Keys are scoped per identity and kept for `idempotency_retention_hours` (default 24). A request with a key seen before for the same identity, operation and an identical body returns the first result without running again; with a different operation or body it is refused with `conflict` (not retryable). The comparison covers the operation, the path, the query parameters, the `Agentmesh-Session` header and the body. Session validation and current authorization run before a replay is returned, so a replay never answers a caller who may no longer act. A replay returns the original status and a body built for the caller's current permissions in every case: any member the caller could not receive from a fresh request now is projected away or replaced by its receipt form. A task or memory revision becomes a receipt (access-24) when the caller no longer holds `read` on the channel; `thread_root` is returned only under message-30's read test; the Channel body of `create_channel` becomes the receipt `{id}` when the caller may no longer see the channel (access-13, for example after the creator left the ACL) or the channel has since been deleted, so hidden and deleted answer alike; and task references follow task-23 for the current reader. The server stores the result (ids, revision, status), not the response bytes. When the stored revision or message no longer exists (deleted, removed by retention, or pruned for an agent), the replay returns the original status and never content: a task or memory result becomes a receipt of the stored id and revision (access-24), and a `send` result keeps `seq` and `created_at`, with `thread_root` only under message-30's read test. A replay never runs the mutation again. Two requests with the same new key at once: one runs, the other is refused with `conflict` (retryable). A key whose request has been in progress for more than 60 seconds without completing is released, and the next request with that key runs.
 
-**api-52** Only completed responses are kept: a request that failed with a retryable error stores nothing, so a retry with the same key runs again.
+**api-52** Only completed responses are kept: a request that failed with a retryable error stores nothing, so a retry with the same key runs again. A completed non-retryable error is kept and replayed with its problem's `code` and `errors` members, stored as the result; a result that names several objects (`delete_task` with comments) stores each object's id and revision.
 
 ## Concurrency
 
@@ -213,4 +215,39 @@ The OAuth endpoints answer their RFCs' error bodies (`invalid_client`, `invalid_
 ### Replays of results that no longer exist
 - Sources: security and storage review of the contract (2026-12-06): a task or memory can be deleted, or a message removed, while its idempotency key is still kept.
 - Choice: api-51: such a replay returns the original status and never content (a receipt for a task or memory; `seq` and `created_at` for a send); the mutation never runs again.
+- Call: proposal
+
+### String bounds are bytes, not characters
+- Sources: review of the contract (2026-12-06): a generated validator's `maxLength` counts characters, while the contract and the Oracle columns bound bytes (glossary-07).
+- Options: bound characters everywhere; keep bytes and treat `maxLength` as an upper bound only.
+- Choice: api-08: the contract's bounds are bytes; `maxLength` in a schema is an upper bound only, and the server enforces the byte bound.
+- Reason: a byte bound fits the Oracle column limit, and a character limit would let multi-byte text exceed it.
+- Call: proposal
+
+### The idempotency header refusal is an exception to api-05
+- Sources: review of the contract (2026-12-06): api-05 said header names are not checked, while api-50 refuses an `Idempotency-Key` on exempt operations.
+- Choice: both rules say so: api-50's refusal is the one exception.
+- Call: proposal
+
+### A replay is built for the caller's current access, in every case
+- Sources: security review of the contract (2026-12-06): api-51 projected a task or memory revision and task references, but `thread_root` on a replayed or duplicate send after the caller lost `read`, and the Channel body of `create_channel` after the creator left the ACL, still followed the first answer.
+- Choice: api-51 (and message-41): the general form. Any member the caller could not receive from a fresh request now is projected away or replaced by its receipt form: a revision becomes `{id, revision}`, `thread_root` is dropped without `read`, a Channel becomes `{id}` when the caller may no longer see it.
+- Reason: what a caller may be told is decided at each answer.
+- Call: proposal
+
+### Stored errors and multi-object results
+- Sources: storage review of the contract (2026-12-06): a replayed non-retryable error needs the problem's `code` and reason stored, and a result with several objects (`delete_task` with comments) needs a child table.
+- Choice: api-52: a completed non-retryable error is replayed with its problem's `code` and `errors` members; a multi-object result stores each object's id and revision.
+- Call: proposal
+
+### Source address residue
+- Sources: security review of the contract (2026-12-06): several `X-Forwarded-For` header lines were undefined, and an unparseable entry reached from the right could be skipped.
+- Choice: api-32: header lines are combined in order into one list; an unparseable entry reached while walking from the right makes the TCP peer the source address, and is never skipped.
+- Reason: skipping an unparseable entry would let a client choose an address by padding the header.
+- Call: proposal
+
+### A replay of create_channel for a deleted channel
+- Sources: security review of the contract (2026-12-06): api-51 gave the receipt `{id}` for a channel the caller may no longer see, but not for one deleted since, so a replay could tell hidden from deleted.
+- Choice: api-51: a replay whose channel has been deleted also returns the `{id}` receipt.
+- Reason: a replay must not probe whether a channel the creator lost sight of still exists.
 - Call: proposal

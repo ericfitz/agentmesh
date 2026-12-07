@@ -13,9 +13,9 @@ agent status board, health, the write-inspection webhook, and metrics.
 
 **status-04** An identity with no live session (delivery-03) is reported as `offline`, with its last stored status kept beside it (`last_tag`, `last_text`) and `since` the time that status was set. Nothing is written when a session closes or lapses.
 
-**status-05** An agent's current status is served on its `list_identities` entry (identity-53), as `status`, in the form status-04 gives (`offline` with `last_tag`, `last_text` and `since` when the agent has no live session); an agent that never set a status has no `status`. There is no separate status list. `status_history` returns one agent's revisions, newest first.
+**status-05** An agent's current status is served on its `list_identities` entry (identity-53), as `status`, in the form status-04 gives (`offline` with `last_tag`, `last_text` and `since` when the agent has no live session); an agent that never set a status has no `status`. There is no separate status list. `status_history` returns one agent's revisions, newest first; for a human, who has no status, it answers an empty list.
 
-**status-06** Each identity keeps its newest `status_history_count` revisions (1 to 1000, default 20), counting the current one; the oldest beyond that are deleted by the same write. Status revisions are deleted with their identity and never by time.
+**status-06** Each identity keeps its newest `status_history_count` revisions (1 to 1000, default 20), counting the current one; the oldest beyond that are deleted by the same write. Status revisions are kept for as long as the identity exists, a retired identity included (identities are never deleted), and are never deleted by time.
 
 **status-07** Status changes are not delivered as messages; clients read the board.
 
@@ -26,11 +26,11 @@ agent status board, health, the write-inspection webhook, and metrics.
 **health-02** `health` reports readiness. It answers 503 with a fixed `unavailable` problem ("store unreachable") when the database cannot be reached; the cause goes only to the server log. Otherwise it answers 200 with a document whose detail depends on the caller:
 - no credentials: `status` only (`ok` or `degraded`);
 - any identity: also the build (`build`: the server version, the full git commit id, the commit time, the Go version, and whether the tree had uncommitted changes), `started_at`, the database engine and schema version, and the embedding state (search-33, search-34: configured or not, the last pass's outcome and time, pending and rejected counts);
-- an administrator: also this replica's maintenance state (last run, its outcome, whether it holds the maintenance lock), the inspection state (inspect-05) and every current warning (for example "no administrator exists", identity-66).
+- an administrator: also this replica's maintenance state (last run, its outcome, whether it holds the maintenance lock), the inspection state (inspect-05) and every current warning (for example "no administrator exists", identity-66, or a bootstrap-bound channel whose name differs from its file entry, identity-68: the next start would fail).
 
 **health-03** A request to `health` that presents an invalid or expired token is refused with `unauthenticated`, not answered at the no-credentials tier, so a client with a stale token sees the failure.
 
-**health-04** `status` is `degraded` when any of these holds: the embedding provider's last pass failed; the inspector's last call failed; maintenance has not completed on any replica for three maintenance intervals (health-05); no administrator exists. The no-credentials tier says only that something is wrong, not what.
+**health-04** `status` is `degraded` when any of these holds: the embedding provider's last pass failed; the inspector's last call failed; maintenance has not completed on any replica for three maintenance intervals (health-05); no administrator exists. A bootstrap-bound channel whose name differs from its file entry (identity-68) is a warning only and never makes `status` `degraded`. The no-credentials tier says only that something is wrong, not what.
 
 **health-05** Maintenance runs on a replica every `maintenance_interval_seconds` (1 to 3600, default 60), under the maintenance lock (health-02). A *maintenance interval* is that period.
 
@@ -76,7 +76,7 @@ agent status board, health, the write-inspection webhook, and metrics.
 
 **log-04** When an OpenTelemetry exporter is configured, log records are also exported through it, carrying the trace and span ids of the request that caused them (metrics-04). Off otherwise.
 
-**log-05** Administrative actions are logged at `info` with `audit: true`: the operation, the acting identity, the target, the outcome, and the bootstrap file's label when the bootstrap file caused it. Administrative actions are identity and credential changes, list changes (`users`, `admins`), scope changes, channel retention overrides, enrollment tokens issued, and each bootstrap apply. There is no durable audit store in the server; ACL changes are also kept as `acl_change` messages (access-12).
+**log-05** Administrative actions are logged at `info` with `audit: true`: the operation, the acting identity, the target, the outcome, and the bootstrap file's label when the bootstrap file caused it. Administrative actions are identity and credential changes, list changes (`users`, `admins`), scope changes, channel ACL changes, channel retention overrides, enrollment tokens issued, and each bootstrap apply. There is no durable audit store in the server; ACL changes are also kept as `acl_change` messages (access-12) until chat retention removes them (channel-16).
 
 ## Decisions
 
@@ -87,7 +87,7 @@ agent status board, health, the write-inspection webhook, and metrics.
 
 ### Maintenance interval and list order
 - Sources: task-51 and health-04 used a "maintenance interval" with no setting; api-41 required every list to name its order and `list_statuses` did not.
-- Choice: health-05 defines `maintenance_interval_seconds` (default 60); status-05 orders by identity name.
+- Choice: health-05 defines `maintenance_interval_seconds` (default 60); status-05 first ordered the status list by identity name, and its entries are now members of `list_identities`, ordered as identity-53 says (by name).
 - Call: proposal
 
 ### Context on status reports (#97)
@@ -147,4 +147,15 @@ agent status board, health, the write-inspection webhook, and metrics.
 ### The inspection webhook has a wire format
 - Sources: review of the contract (2026-12-06): inspect-02 and inspect-03 described the exchange and named no member; an operator writes the inspector against this text.
 - Choice: inspect-02 and inspect-03 name the members; the OpenAPI document carries the webhook `inspectWrite`; operations are named by their `operationId` in snake_case (api-06).
+- Call: proposal
+
+### Status revisions outlive nothing but the count
+- Sources: review of the contract (2026-12-06): status-06 said revisions are deleted with their identity, but identities are never deleted (identity-02, identity-51); `status_history` for a human was unstated.
+- Choice: status-06: kept for as long as the identity exists, retired included, never deleted by time (only the count of status-06 trims); status-05: a human's `status_history` is an empty list.
+- Call: proposal
+
+### A warning for a renamed bootstrap channel
+- Sources: security review of the contract (2026-12-06): renaming a bootstrap-created channel fails the next start (identity-68), which the operator may learn of only at a crash restart.
+- Choice: health-02 (administrator tier) lists the mismatch as a warning, and health-04 counts it as degraded (superseded: health-04 now treats it as a warning only, so a channel admin cannot move the public `status`).
+- Reason: the operator should be told while the server is still running.
 - Call: proposal

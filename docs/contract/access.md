@@ -10,9 +10,9 @@ nothing else in the server decides access.
 1. **Authentication.** A request without a valid server token is refused with `unauthenticated`, except the open operations of the access table.
 2. **Scope gate.** A scoped agent and an object outside its scope: refused with `not_found`, worded as if the object did not exist; the one exception is `send` to an inbox (access-22).
 3. **Visibility.** An object the caller may not see (access-13 for channels, access-30 for identities, the session rule access-40): refused with `not_found`, worded as if the object did not exist.
-4. **Permission.** A visible object and a missing permission or role: refused with `forbidden`, naming what is missing.
+4. **Permission.** A visible object and a missing permission or role: refused with `forbidden`, naming what is missing. Memory feedback is the exception: its ids name no channel the caller chose, so any id that is not a live memory the caller may read is `not_found`, never `forbidden` (memory-31).
 
-**access-02** The groups an ACL entry may name are `everyone` (every live identity except `server`), `admins` (every live identity whose administrator flag is set) and `humans` (every live identity of kind `human`); a retired identity belongs to no group (identity-55). Membership is evaluated at the moment of each decision, never stored. The group names are reserved and can never be identity names (glossary-11). A fourth group, `visible_to_owner` (every identity that may see an inbox's owner, channel-05), appears only in the ACL `get_acl` returns for an inbox; no request can name it, and an entry naming it is refused with `validation`.
+**access-02** The groups an ACL entry may name are `everyone` (every live identity except `server`), `admins` (every live identity whose administrator flag is set) and `humans` (every live identity of kind `human`); a retired identity belongs to no group (identity-55). Membership is evaluated at the moment of each decision, never stored. The group names are reserved and can never be identity names (glossary-11). A fourth group, `visible_to_owner` (every identity that may see an inbox's owner, channel-07), appears only in the ACL `get_acl` returns for an inbox; no request can name it, and an entry naming it is refused with `validation`.
 
 **access-03** An identity's channel permissions are the union of the permissions of every ACL entry that applies to it: entries naming it, `everyone`, `admins` when it is an administrator, and `humans` when it is a human. A retired identity matches no entry (identity-55).
 
@@ -26,11 +26,11 @@ nothing else in the server decides access.
 
 **access-12** Every ACL change is appended to the channel as a message of type `acl_change` (message-13), sent by the identity that made it, whose `acl_change` member holds the entries before and after, so a self-grant by an administrator is visible to the channel's readers.
 
-**access-13** A caller may *see* a channel (its name, kind and existence) when it is an administrator, or when at least one ACL entry on the channel applies to it (access-03). A channel the caller may not see answers every operation with `not_found`.
+**access-13** A caller may *see* a channel (its name, kind and existence) when it is an administrator, or when at least one ACL entry on the channel applies to it (access-03). A channel the caller may not see answers every operation with `not_found`, except `unsubscribe` and the channel filter of `receive` and `watch` for a channel the identity holds a subscription to (access-15).
 
 **access-14** A visible channel and a missing permission is `forbidden`, naming the missing permission.
 
-**access-15** `unsubscribe`, and naming a channel in a `receive` filter, need only the scope gate: an identity whose entries were revoked can still unsubscribe.
+**access-15** `unsubscribe`, and naming a channel in the channel filter of `receive` or `watch` (delivery-26), need the scope gate and, for a channel the caller may not see (access-13), a subscription of the identity to it; without one they answer `not_found`. An identity whose entries were revoked can therefore still unsubscribe, and no identity learns of a channel it has never subscribed to.
 
 **access-16** Channel creation is allowed to every identity when the server setting `channel_creation` is `open` (the default), and only to administrators when it is `admins`.
 
@@ -42,13 +42,15 @@ nothing else in the server decides access.
 
 **access-20** An ACL entry may name any identity the caller may see (access-30) or a group. Naming an identity the caller may not see is refused with `not_found`. An entry naming a scoped agent on a channel outside that agent's scope is accepted and has no effect (the scope gate runs first).
 
-**access-21** `get_acl` returns a channel's current ACL entries (principal and permissions) to a caller holding `read` on the channel, or to a server administrator; anyone else gets `forbidden`, or `not_found` when it may not see the channel (access-13). It shows readers what `acl_change` messages already show them (access-12), without depending on those messages' retention. The entries are ordered groups first (`everyone`, `admins`, `humans`, `visible_to_owner`), then identities by name (glossary-12). For an inbox it returns the owner with `read` and one entry `{group: visible_to_owner, permissions: [write]}` (channel-05); the ACL of an inbox cannot be changed.
+**access-21** `get_acl` returns a channel's current ACL entries (principal and permissions) to a caller holding `read` on the channel, or to a server administrator; anyone else gets `forbidden`, or `not_found` when it may not see the channel (access-13). It shows readers what `acl_change` messages already show them (access-12), without depending on those messages' retention. The entries are ordered groups first (`everyone`, `admins`, `humans`, `visible_to_owner`), then identities by name (glossary-12). For an inbox it returns the owner with `read` and one entry `{group: visible_to_owner, permissions: [write]}` (channel-08); the ACL of an inbox cannot be changed (channel-09).
 
-**access-22** The scope gate (access-01 step 2) lets a scoped agent `send` to the inbox of any identity it may see (access-30: humans, administrators and its own scope's agents), though that inbox is outside its scope; the inbox's own ACL then decides (channel-05). Only `send`: the agent cannot read, subscribe to, get, list or search that inbox, and this opens no other channel outside its scope.
+**access-22** The scope gate (access-01 step 2) lets a scoped agent `send` to the inbox of any identity it may see (access-30: humans, administrators and its own scope's agents), though that inbox is outside its scope; the inbox's own ACL then decides (channel-07). Only `send`: the agent cannot read, subscribe to, get, list or search that inbox, and this opens no other channel outside its scope.
 
-**access-23** *Changing an ACL.* A change names entries (`identity` or `group`, and `permissions`); each sets the named principal's permissions exactly, and principals it does not name are untouched. An entry with `permissions: []` deletes the principal's entry (api-04 makes this an exception to "an empty array is absent"); the other rules are access-19, access-20 and access-50. `change_acl` answers 204 with no body for every caller, because the caller may hold `admin` without `read`; callers read the ACL with `get_acl` (access-21).
+**access-23** *Changing an ACL.* A change names entries (`identity` or `group`, and `permissions`); each sets the named principal's permissions exactly, and principals it does not name are untouched. An entry with `permissions: []` deletes the principal's entry (api-04 makes this an exception to "an empty array is absent"); the other rules are access-19, access-20, access-25 and access-50. `change_acl` answers 204 with no body for every caller, because the caller may hold `admin` without `read`; callers read the ACL with `get_acl` (access-21).
 
 **access-24** *Receipts.* A mutation that returns a task or memory revision (`create_task`, `update_task`, `claim`, `release`, `defer`, `undefer`, `create_memory`, `edit_memory`, `restore_memory`, `clear_memory_flag`, including the update that changes nothing and returns the current revision, task-60) returns the full object only when the caller holds `read` on the channel. Otherwise it returns the receipt `{id, revision}`, so a caller that may only write receives no content it cannot read.
+
+**access-25** A request that names an ACL (the `acl` of `create_channel`, the body of `change_acl`) names at most 100 entries, and a channel's ACL holds at most 1000 entries; a request over either bound, including a change that would leave more than 1000 entries, is refused with `validation`.
 
 ## Scopes
 
@@ -101,35 +103,35 @@ Each row is an operation, the object it acts on, what it requires after the scop
 | `reset_credential` | identity | identity | administrator | `forbidden` |
 | enrollment tokens create, list, revoke | identity | server | administrator | `forbidden` |
 | `users` and `admins` add, remove, list | identity | server | administrator | `forbidden` |
-| create channel | channel | server | access-16; not in a `done` scope (access-34) | `forbidden`, `conflict` |
+| create channel | channel | server | access-16, access-25; not in a `done` scope (access-34) | `forbidden`, `conflict`, `validation` |
 | `list_channels` (channel-18) | channel | channels | authenticated; filtered by access-13 | none (filter) |
 | `get_channel` (channel-18) | channel | channel | see (access-13) | `not_found` |
-| change ACL | channel | channel | `admin`; access-19, access-23 | `forbidden` |
+| change ACL | channel | channel | `admin`; access-19, access-23, access-25; never an inbox (channel-09) | `forbidden`, `validation`, `conflict` |
 | get ACL | channel | channel | `read`, or a server administrator (access-21) | `forbidden` |
-| rename channel | channel | channel | `admin`; access-31 for the new name | `forbidden`, `validation` |
+| rename channel | channel | channel | `admin`; access-31 for the new name; never an inbox (channel-09) | `forbidden`, `validation`, `conflict` |
 | set channel catch-up bound | delivery | channel | `admin` | `forbidden` |
 | set channel retention override | channel | channel | administrator (channel-16) | `forbidden` |
-| delete channel | channel | channel | `admin`; never an inbox (channel-05) | `forbidden` |
+| delete channel | channel | channel | `admin`; never an inbox (channel-09) | `forbidden`, `conflict` |
 | redact message | message | channel | `admin` | `forbidden` |
 | subscribe | delivery | channel | `read` | `forbidden` |
-| unsubscribe | delivery | channel | scope gate only (access-15); never the identity's own inbox (delivery-13) | `conflict` |
+| unsubscribe | delivery | channel | scope gate; a channel the caller may not see needs a subscription (access-15); never the identity's own inbox (channel-09, delivery-13) | `not_found`, `conflict` |
 | send | message | channel | `write`; a reply target the sender may read or sent itself (message-30); on behalf of a human also `relay` (access-50), access-51 and access-53; a scoped agent sending to an inbox, access-22 | `forbidden` |
 | history | message | channel | `read` | `forbidden` |
-| receive | delivery | session | own session (access-40); delivers only channels it may `read` | `not_found`, `session_lapsed` |
+| receive | delivery | session | own session (access-40); delivers only channels it may `read`; a filter naming a channel it may not see needs a subscription (access-15) | `not_found`, `session_lapsed` |
 | open or resume session | delivery | self | authenticated | `unauthenticated` |
 | close session | delivery | session | own session (access-40); a gone or lapsed session succeeds (delivery-07) | `not_found` |
 | touch session | delivery | session | own session (access-40) | `not_found`, `session_lapsed` |
 | peek | delivery | session | own session; counts only channels it may `read` | `not_found`, `session_lapsed` |
-| watch | delivery | session | own session; wakes only for channels it may `read` | `not_found`, `session_lapsed` |
+| watch | delivery | session | own session; wakes only for channels it may `read`; a filter as for receive (access-15) | `not_found`, `session_lapsed` |
 | tag subscribe, tag unsubscribe, list tag subscriptions | delivery | self | authenticated | `unauthenticated` |
 | create, update, claim, release, defer, undefer, delete task | task | task list | `write`; a cross-list reference also `read` on its target's list (task-21); `blocks` also `write` on each target's list | `forbidden`, `not_found` |
 | get task, list tasks, task history | task | task list | `read` | `forbidden` |
 | create, edit, delete memory | memory | memory channel | `write`; for an agent, never a pruned memory (memory-41) | `forbidden`, `not_found` |
 | get memory, memory history | memory | memory channel | `read`; for an agent, never a pruned memory | `forbidden`, `not_found` |
-| memory feedback | memory | memory channel | `read` on each memory's channel | `forbidden`, `not_found`, `validation` |
+| memory feedback | memory | memory channel | `read` on each memory's channel; any id that is not a live memory the caller may read is `not_found` (memory-31) | `not_found`, `validation` |
 | restore memory, clear memory flag | memory | memory channel | a human with `write` (memory-42) | `forbidden` |
 | set status | status | own identity | an agent, from its own session (access-41, delivery-08) | `forbidden`, `validation`, `not_found`, `session_lapsed` |
-| status history | status | identities | authenticated; only identities the caller may see (access-30) | `not_found` |
+| status history | status | identities | authenticated; only identities the caller may see (access-30); a human's history is empty (status-05) | `not_found` |
 | health | health | server | none; detail by tier (health-02) | `unauthenticated` for an invalid token |
 | liveness (`/livez`) | health | server | none | none |
 | metrics (separate listener) | metrics | server | an OIDC token whose (issuer, subject) is in `metrics_readers` (metrics-05) | 401 |
@@ -196,7 +198,7 @@ Each row is an operation, the object it acts on, what it requires after the scop
 - Call: Eric, 2026-12-06
 
 ### Scoped agents send to inboxes; the inbox ACL is readable
-- Sources: review of the contract (2026-12-06): channel-05 and access-30 let a scoped agent write to a human's inbox, while access-01 step 2 refused it every object outside its scope; `get_acl` had no form for the inbox's rule.
+- Sources: review of the contract (2026-12-06): channel-07 and access-30 let a scoped agent write to a human's inbox, while access-01 step 2 refused it every object outside its scope; `get_acl` had no form for the inbox's rule.
 - Options: no scoped access to unscoped inboxes; send only; read as well.
 - Choice: access-22 (send only, to any identity the agent may see); `get_acl` on an inbox shows the owner with `read` and the synthetic group `visible_to_owner` with `write` (access-02, access-21).
 - Reason: reaching a human is the point of a direct message; nothing else outside the scope opens.
@@ -216,4 +218,35 @@ Each row is an operation, the object it acts on, what it requires after the scop
 - Sources: security review of the contract (2026-12-06): `acl: []` read as absent gave the permissive default; a caller with only `write` received the full task or memory revision, including content it could not read.
 - Choice: access-17 and access-23 (an empty ACL is an ACL; `permissions: []` deletes an entry; `change_acl` answers 204 with no body, so an administrator without `read` is told nothing it cannot read); access-24 (the full object only with `read`, else `{id, revision}`).
 - Reason: the unsafe reading of an empty value is the permissive one; a write permission must not become a read.
+- Call: proposal
+
+### Hidden channels and unsubscribing
+- Sources: review of the contract (2026-12-06): access-15 let `unsubscribe` and a `receive` channel filter name a channel after the scope gate alone, so a channel the caller may not see (access-13) could answer differently from one that does not exist.
+- Options: the scope gate only (the first draft); `not_found` for every channel the caller may not see; `not_found` unless the identity holds a subscription to it.
+- Choice: access-13 and access-15: `not_found` unless the identity holds a subscription, so a revoked subscriber can still unsubscribe; delivery-13 and delivery-26 follow, and `watch` takes the same filter.
+- Reason: the one case that must still work is leaving a channel whose entries were revoked; everything else about a hidden channel stays hidden.
+- Call: proposal
+
+### ACL bounds
+- Sources: review of the contract (2026-12-06): the OpenAPI document bounded an ACL request at 100 entries and an ACL at 1000, with the contract silent.
+- Choice: access-25: at most 100 entries named per request (`create_channel`, `change_acl`) and at most 1000 per channel, both `validation`; the bootstrap file's channel `acl` follows the same 100 (identity-68).
+- Call: proposal
+
+### An administrator without read learns a little
+- Sources: security review of the contract (2026-12-06): a server administrator holds `admin` on every channel and nothing else (access-11), yet two answers tell it something.
+- Choice: accepted, recorded only. (1) A channel `admin` without `read` can change an ACL it cannot read: access-10 keeps the permissions independent, and `change_acl` answers 204, so it learns nothing back. (2) An administrator without `read` learns the message type from `redact_message`'s answer (`conflict` for a message that is not `chat`, message-34) and learns that an entry is protected from `change_acl`'s `forbidden` (access-19). Neither is content.
+- Reason: refusing either would make the administrator permission depend on `read`, which access-10 and access-11 keep apart.
+- Call: proposal
+
+### Scope retirement has no bridge mode
+- Sources: archive scopes: `scopes done -retire with_bridge|normal` (`with_bridge` retired the scope once its Slack channel was archived, and was `conflict` for a scope with no live bridge; ADR 0009 and the bridge design); the design's rule that server-side bridge behaviors are generalized or moved into the bridge.
+- Options: keep a retirement mode on `done`; drop it and let the bridge act as a client.
+- Choice: not adopted. A scope has one retirement, an administrator's (access-33, access-34); the server has no retirement mode and no Slack concept.
+- Reason: the mode existed only to wait for an external system; an operator or the bridge's own tooling archives the Slack channel and then retires the scope, and `done` already stops new identities and channels (access-34).
+- Call: proposal
+
+### Memory feedback answers `not_found` only
+- Sources: security review of the contract (2026-12-06): memory-31 answers `not_found` for every id that is not a readable live memory, but the access table still listed `forbidden`, which would tell a caller which ids are memories in channels it can see but not read.
+- Choice: the memory feedback row drops `forbidden` and cites memory-31; access-01 step 4 states the exception; the OpenAPI operation declares no 403.
+- Reason: the ids of `memory_feedback` name no channel the caller chose, so a permission refusal would reveal that an id is a memory.
 - Call: proposal

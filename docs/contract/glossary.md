@@ -41,7 +41,7 @@ precision, `name` and `line` follow the text rules below.
 
 ### Identity
 
-A principal that authenticates: an agent or a human; the one exception is the reserved `server` identity, which never authenticates (identity-07).
+A principal that authenticates: an agent or a human; the one exception is the reserved `server` identity, which never authenticates (identity-08).
 
 | Field | Type | Bound | Absent? | Meaning |
 |---|---|---|---|---|
@@ -92,6 +92,7 @@ A one-time or limited-use secret that lets a new agent register when registratio
 | `uses_left` | integer | 0 to 1000 | never | Counts down to 0 (identity-13) |
 | `expires_at` | time | n/a | never | n/a |
 | `created_at` | time | n/a | never | n/a |
+| `replaces` | boolean | n/a | absent on an ordinary token | `true` on a reset token (identity-52): registering with it replaces the credential of the agent named by `identity_name` instead of creating an identity |
 | `revoked_at` | time | n/a | absent while not revoked | Set by revocation (identity-54) |
 
 ### Server token

@@ -13,7 +13,7 @@ each engine computes it (Postgres `tsvector` and pgvector, Oracle Text and
 
 ## The operation
 
-**search-10** `search` takes: `query` (a line, at most 1024 bytes and at most 32 words), `mode` (`text`, `semantic` or `hybrid`; default `text`), and filters: `kinds` (any of `chat`, `memory`, `task`), `channels` (a list), `tags` (patterns, all of which must match), `sender`, `since` and `until` (times), `include_comments` and `include_deferred` (tasks; default false, task-42 and task-52), `order` (search-17), and a page size (1 to 50, default 20) with an opaque cursor.
+**search-10** `search` takes: `query` (a line, at most 1024 bytes and at most 32 words), `mode` (`text`, `semantic` or `hybrid`; default `text`), and filters: `kinds` (any of `chat`, `memory`, `task`), `channels` (a list of at most 100 channel ids), `tags` (patterns, all of which must match), `sender` (an identity id), `since` and `until` (times), `include_comments` and `include_deferred` (tasks; default false, task-42 and task-52), `order` (search-17), and a page size (1 to 50, default 20) with an opaque cursor.
 
 **search-11** A search needs a non-empty `query` or at least one tag. A search with tags and no query returns matches newest first, whatever the mode. A search with neither is refused with `validation`. An unknown kind or mode is refused with `validation` naming it.
 
@@ -25,7 +25,7 @@ each engine computes it (Postgres `tsvector` and pgvector, Oracle Text and
 
 **search-15** `semantic` mode ranks items by the cosine similarity of their embedding to the query's embedding; the ranking may be approximate. `hybrid` combines the `text` and `semantic` rankings by reciprocal rank fusion (k = 60). Within each mode, flagged memories come after unflagged ones before the page is cut (memory-33).
 
-**search-16** The server defines word analysis once and applies it the same way to stored text and to queries, on both engines: text is normalized to NFC; letters are lowercased by Unicode simple case mapping; a *word* is a maximal run of Unicode letters, digits and combining marks, and any other character separates words; there are no stop words; a word longer than 64 bytes is not indexed and matches nothing; a fixed English stemmer is applied to bare words only, never to prefixes or to the words of a phrase. Accents and other diacritics are significant (`resume` does not match `résumé`). The engines match only these prepared tokens. Tag patterns, channel names and sender names are lowercase by definition (glossary "Tag", glossary-03), and a filter given in uppercase is lowercased before matching. Semantic mode sends the query to the provider as written.
+**search-16** The server defines word analysis once and applies it the same way to stored text and to queries, on both engines: text is normalized to NFC; letters are lowercased by Unicode simple case mapping; a *word* is a maximal run of Unicode letters, digits and combining marks, and any other character separates words; there are no stop words; a word longer than 64 bytes is not indexed and matches nothing; a fixed English stemmer is applied to bare words only, never to prefixes or to the words of a phrase. Accents and other diacritics are significant (`resume` does not match `résumé`). The engines match only these prepared tokens. Tag patterns are lowercase by definition (glossary "Tag"), and a tag filter given in uppercase is lowercased before matching; the `channels` and `sender` filters are ids, not names, so no case rule applies to them. Semantic mode sends the query to the provider as written.
 
 **search-17** Results come in one total order, chosen by `order`:
 - `relevance` (the default when there is a query): by `score`, highest first;
@@ -37,7 +37,7 @@ Within either, flagged memories come after unflagged ones (search-15), and ties 
 
 ## What search may never reveal
 
-**search-20** Every hit, and every snippet, score and count a search returns, comes from an item the caller may `read` at the moment of the search: channel visibility and scope (access-01), inbox ownership (channel-05), the `inboxes` switch (channel-06), and, for an agent, never a pruned memory (memory-41) nor a deferred task unless asked (task-52).
+**search-20** Every hit, and every snippet, score and count a search returns, comes from an item the caller may `read` at the moment of the search: channel visibility and scope (access-01), inbox ownership (channel-07), the `inboxes` switch (channel-06), and, for an agent, never a pruned memory (memory-41) nor a deferred task unless asked (task-52).
 
 **search-21** A deleted, redacted or retention-removed item never appears in any mode, even when its index entry or embedding has not been removed yet: results are checked against the live items when the search runs. This includes items of a channel that was deleted and not yet purged (channel-12).
 
@@ -51,7 +51,7 @@ Within either, flagged memories come after unflagged ones (search-15), and ties 
 
 **search-32** Embedding happens after the write commits, outside the write's transaction: a slow or failing provider never delays or fails a write. A new revision of a task or memory is embedded afresh; until it is, the item has no semantic match.
 
-**search-33** A `semantic` or `hybrid` response reports `semantic_pending`: how many searchable items exist that have no embedding yet, so a caller knows the semantic half may be incomplete.
+**search-33** A `semantic` or `hybrid` response reports `semantic_pending`: how many searchable items exist that have no embedding yet, so a caller knows the semantic half may be incomplete. It is the global count, the figure health gives any identity (health-02), and is never filtered by what the caller may read.
 
 **search-34** When the provider rejects one item (HTTP 400, 413 or 422 for that item alone), the server records it as rejected and stops retrying it until it changes or the model changes; the other items are embedded. Any other failure (authentication, rate limit, server error, network) is retried on the next pass and marks nothing. The latest pass's outcome and the rejected count are reported by health (`operations.md`).
 
@@ -110,4 +110,11 @@ Within either, flagged memories come after unflagged ones (search-15), and ties 
 - Sources: Eric (2026-12-06) asked about result ordering; agentbus ADR 0031 (tags-only search newest first).
 - Choice: search-17 and search-18: relevance by default with a query, `newest` on request or with tags only, a total order through time and `seq` tie-breaks, and cursors that never repeat or go backward.
 - Reason: agents page through results; a tie without a tie-break can repeat or skip hits between pages, and "the newest messages about X" is a common agent question.
+- Call: proposal
+
+### Search counts and prefixes are global
+- Sources: security review of the contract (2026-12-06): `semantic_pending` and `prefix_too_broad` are computed over items the caller may not read.
+- Options: filter both by the caller's access; compute both globally and say so.
+- Choice: search-33: `semantic_pending` is the global number of items not yet embedded, the same figure health-02 gives every identity, with no per-caller filtering. search-14: `prefix_too_broad` is decided over the whole index by design; it reveals only that more than 5000 indexed words share a prefix. Search filters are channel and sender ids, not names (search-10, search-16).
+- Reason: filtering would need the caller's reads at index level, and the figures reveal a count or a prefix property, not an item.
 - Call: proposal

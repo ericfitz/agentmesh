@@ -39,6 +39,9 @@ in review:
 - Call: Eric | Eric (security) | proposal
 ```
 
+`Options` and `Reason` are required when alternatives were weighed. An
+entry carried over from a source with no alternatives may omit them.
+
 `Eric (security)` marks a call with security weight; each is asked of Eric
 on its own before the area goes to review.
 
