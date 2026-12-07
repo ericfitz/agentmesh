@@ -113,16 +113,23 @@ client).
   a feature the server does not implement (for example `createChannel`
   with kind `tasks`, `sendMessage` with `tags`): refused with
   `not_implemented` naming the member or value, nothing changed (Eric).
-  Request bounds, authentication and rate limits run before the 501
-  check, the check runs before any resource lookup, and `detail` names
+  Authentication and the request-count rate limits run before the 501
+  check and are judged on headers alone (the byte charge and the failed
+  client-id attempts are counted as the body is read or the attempt
+  fails); a declared length over the request bound is
+  refused at once, and any other body is bounded as it is read, after
+  authentication, never buffered before it (Eric, 2026-12-07); the
+  check runs before any resource lookup, and `detail` names
   the member or the enum value the spec defines, never echoing other
   input (proposal).
   The same change states that rate limits (api-30, api-32) are counted
   per replica, so with N replicas the effective limit is up to N times
-  the setting, an accepted risk (Eric). It also adds a rule limiting
-  failed bearer authentications per source address (the api-32 address,
-  `rate_auth_per_minute`), so random bearers cannot spend the database
-  pool freely (proposal). Made in the contract and spec
+  the setting, an accepted risk (Eric). It also adds a rule capping the
+  server-token lookups each replica runs at once, below its database
+  pool, so random bearers cannot spend the pool; a bearer that fails the
+  prefix and length check never reaches the database, and nobody is
+  locked out by address (Eric, 2026-12-07; this replaces a per-address
+  limit on failed bearers). Made in the contract and spec
   before any server code, with the usual reviews.
 - **Generator:** oapi-codegen (current major, which supports OpenAPI 3.1)
   strict server on `net/http` with the standard library router. The
@@ -132,8 +139,8 @@ client).
   JSON), request bounds, problem+json errors (api conventions), bearer
   authentication (opaque token hash lookup, after a check of the token's
   prefix and length, so a malformed bearer costs no query), rate limits
-  with `Retry-After` including the per-address authentication-attempt
-  limit, and the access context. The in-memory limiter tables have a
+  with `Retry-After` including the per-address limit on the
+  authentication endpoints (api-32), and the access context. The in-memory limiter tables have a
   size bound and evict the oldest idle key (proposal). Unknown members refused, normalization and
   JSON Merge Patch follow `api-conventions.md`.
 - **One access decision point** driven by the contract's access table,
