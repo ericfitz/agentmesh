@@ -49,15 +49,18 @@ An input that steers such a field is a separate, named input and stays allowed: 
 | `inspection_rejected` | 422 | no | The write-inspection webhook refused the write (inspect-04) |
 | `rate_limited` | 429 | yes | Over a rate limit; carries `Retry-After` (api-31) |
 | `internal` | 500 | yes | A server fault; the cause is logged, never returned |
+| `not_implemented` | 501 | no | The server does not implement the operation, or a feature the request uses (api-13) |
 | `unavailable` | 503 | per case | A dependency is unavailable (database, inspector, embedding provider) |
 
-The OAuth endpoints answer their RFCs' error bodies (`invalid_client`, `invalid_grant`, `invalid_request`, `invalid_client_metadata`, `temporarily_unavailable`; identity-21, identity-28) instead of problems, registration and client update included.
+The OAuth endpoints answer their RFCs' error bodies (`invalid_client`, `invalid_grant`, `invalid_request`, `invalid_client_metadata`, `temporarily_unavailable`; identity-21, identity-28) instead of problems, registration and client update included. `not_implemented` and `payload_too_large` are the exceptions: they are problems on every endpoint (api-13, api-20), since the RFCs define no error for either.
 
 **api-12** `detail` never contains another identity's private data, content the caller may not read, a host name, a connection string or a secret. `internal` and `unavailable` details are fixed texts.
 
+**api-13** An operation the server does not implement is refused with `not_implemented` and changes nothing. So is a request to an implemented operation that carries a member, a query parameter or an enum value belonging to a feature the server does not implement: nothing changes, and `detail` names the member, or the value when it is one the OpenAPI document enumerates; no other input is echoed. Like an unknown member (api-04), such a member or parameter is judged on the request as sent, so it is refused even when its value is `null` or empty; a request that is also malformed (a body that is not the JSON the operation takes, or a name api-05 or api-07 refuses) answers `validation`. Authentication (api-34), the rate limits that need only the request's headers (api-30's limit on requests, api-32's limit per source address) and the check for an unimplemented operation are judged on those headers alone, in that order, and a request refused by one of them is answered without its body being read. A declared `Content-Length` over `max_request_bytes` is refused at once (api-20); any other body is measured as it is read, after those checks, so an oversized request without valid credentials may answer `unauthenticated`, and one to an unimplemented operation `not_implemented`; api-30's limit on bytes is charged with the bytes read, and api-32's limit on failed attempts when an attempt fails. The check for an input needs the body: it is made when the body is decoded, after authentication and before any object the request names is looked up, so the answer never shows whether an object exists. `/livez` is implemented by every server (health-01).
+
 ## Bounds
 
-**api-20** A request body larger than `max_request_bytes` (default 1 MiB) is refused with `payload_too_large` before it is parsed. Field bounds (glossary, each area) are checked after parsing and refused with `validation`, never truncated (glossary-07).
+**api-20** A request body larger than `max_request_bytes` (default 1 MiB) is refused with `payload_too_large` before it is parsed. Field bounds (glossary, each area) are checked after parsing and refused with `validation`, never truncated (glossary-07). A request refused for another reason before its body is read (api-13) may answer that refusal instead.
 
 **api-21** Every list and search operation has a page size bound: default 50, at most 200, unless its area states others (delivery-22, search-10).
 
@@ -68,6 +71,10 @@ The OAuth endpoints answer their RFCs' error bodies (`invalid_client`, `invalid_
 **api-31** A request over a limit is refused with `rate_limited` and a `Retry-After` header: whole seconds, rounded up, until the request would be allowed.
 
 **api-32** The token endpoint (which also serves token exchange), the revocation endpoint and the registration endpoints limit every attempt per source address (`rate_auth_per_minute`, default 30), and failed attempts per (`client_id`, source address) pair with the same setting. There is no limit per `client_id` alone, so nobody can lock an agent out from another address. The *source address* is the TCP peer address, unless the peer is listed in the server setting `trusted_proxies` (empty by default), in which case it is the rightmost address in `X-Forwarded-For` that is not a trusted proxy; IPv6 addresses are counted per /64. Several `X-Forwarded-For` header lines are combined in order into one list. The TCP peer is the source address when the peer is not in `trusted_proxies`, when `X-Forwarded-For` is absent, when every entry in it is a trusted proxy, and when an entry reached while walking from the right is unparseable (an unparseable entry is never skipped). A refusal is HTTP 429 with `Retry-After` (api-31) and the OAuth error `temporarily_unavailable`.
+
+**api-33** Rate limits (api-30, api-32) are counted by each server replica on its own, in memory: with N replicas the effective limit is up to N times the setting, and a restart clears the counts. Replay protection for client assertions (identity-28) is not a rate limit and is shared by every replica.
+
+**api-34** A request to an operation that takes a server token (`bearerAuth`) is authenticated by one database lookup of the token's hash (identity-23). A bearer that does not have a server token's prefix and length is refused with `unauthenticated` and causes no lookup. Each replica runs a bounded number of these lookups at a time, fewer than its database connections; a request whose lookup cannot start within a short fixed wait is refused with `unavailable` (retryable) and may be sent again. No request is refused because of earlier failures, from its address or from anywhere else: nobody can lock a token holder out. The bound covers server tokens only; enrollment tokens, registration access tokens and client authentication at the token endpoint are limited by api-32.
 
 ## Pagination
 
@@ -251,3 +258,29 @@ The OAuth endpoints answer their RFCs' error bodies (`invalid_client`, `invalid_
 - Choice: api-51: a replay whose channel has been deleted also returns the `{id}` receipt.
 - Reason: a replay must not probe whether a channel the creator lost sight of still exists.
 - Call: proposal
+
+### Operations and inputs outside the implemented set answer 501
+- Sources: the first-slice design (2026-12-06), Part 1: server foundation, which implements a subset of the contract's operations.
+- Choice: api-11's `not_implemented` (501) and api-13: an unimplemented operation, or a member, query parameter or enum value of an unimplemented feature, is refused and changes nothing; `detail` names the member or enumerated value and echoes no other input.
+- Reason: a client learns plainly what this server does not do, instead of a 404 or a silently ignored input (proposal).
+- Call: Eric, 2026-12-06; the `detail` rule: proposal; the order of the checks is the fourth entry's ("No body is read before authentication").
+
+### Rate limits are per replica
+- Sources: the first-slice design (2026-12-06), Part 1: server foundation.
+- Choice: api-33: rate limits are counted in memory by each replica; replay protection for client assertions stays shared.
+- Reason: Eric accepted per-replica counting as a risk (2026-12-06). The cost: with N replicas the effective limit is up to N times the setting.
+- Call: Eric, 2026-12-06, accepted risk
+
+### Server-token lookups are bounded per replica, with no lockout
+- Sources: the security review of the first-slice design, 2026-12-06: a random well-formed bearer costs a database query; the security reviews of this plan, 2026-12-07.
+- Options: A, count failed bearers per source address and refuse every bearer from an address over the limit; B, cap the lookups a replica runs at once and refuse malformed bearers without one.
+- Choice: B (api-34).
+- Reason: under A one sender with no credential, at 30 requests a minute, locks out every client behind its address, which api-32 promises nobody can do; B protects the pool and locks nobody out.
+- Call: Eric, 2026-12-07; the wait before `unavailable` and the size of the bound are the plan's, see "File structure and builder's decisions".
+
+### No body is read before authentication
+- Sources: the security reviews of the first-slice plan, 2026-12-07.
+- Options: A, judge the body bound before authentication, which for a body of undeclared length means reading it first, and then cap the bodies a replica holds for requests it has not authenticated, at the price that enough stalled uploads refuse every request with a body; B, judge authentication, the header-only rate limits and the operation's 501 on headers alone, and bound a body only as it is read.
+- Choice: B (api-13, api-20).
+- Reason, from first principles: the order of A protects nothing, since a request refused at authentication never has its body read; the cost of B is that an oversized request without valid credentials answers `unauthenticated`.
+- Call: Eric, 2026-12-07
