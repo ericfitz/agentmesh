@@ -1,0 +1,9 @@
+# go generate runs in internal/api, so output is relative to that directory:
+# the file written is internal/api/api.gen.go.
+package: api
+generate:
+  std-http-server: true
+  strict-server: true
+  models: true
+  embedded-spec: true
+output: api.gen.go

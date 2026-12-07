@@ -1,0 +1,83 @@
+# Done gate: make check.
+#
+# Concurrent runs: two `make check` runs in one tree are not supported. They share
+# bin/govulncheck, .local/test-out/unit.json, .local/generate-check/ and
+# internal/api/api.gen.go (which generate-check regenerates and puts back), so
+# one run can read the other's half-written files and fail or report the other's
+# results. Run one at a time, or use a separate worktree per run.
+SHELL := /bin/bash
+TAGS := store,apitest
+TEST_OUT := .local/test-out
+TOOLS := github.com/oapi-codegen/oapi-codegen/v2/cmd/oapi-codegen golang.org/x/vuln/cmd/govulncheck gotest.tools/gotestsum
+
+# Files changed on this branch, in the working tree, and untracked; override with CHANGED=...
+# Without origin/main the branch's base is unknown: the targets that use CHANGED
+# fail naming it rather than silently narrowing the selection.
+ifeq ($(origin CHANGED),undefined)
+ifneq ($(filter check selected selected-print,$(or $(MAKECMDGOALS),check)),)
+MERGE_BASE := $(shell git merge-base HEAD origin/main 2>/dev/null)
+ifeq ($(MERGE_BASE),)
+$(error cannot compute CHANGED: no merge base with origin/main; run git fetch origin, or pass CHANGED=...)
+endif
+CHANGED_RAW := $(shell { git diff --name-only $(MERGE_BASE) && git diff --name-only HEAD && git ls-files --others --exclude-standard; } 2>/dev/null && echo CHANGED-OK)
+ifeq ($(filter CHANGED-OK,$(CHANGED_RAW)),)
+$(error cannot compute CHANGED: git diff or git ls-files failed; pass CHANGED=... or fix the repository)
+endif
+CHANGED := $(sort $(filter-out CHANGED-OK,$(CHANGED_RAW)))
+endif
+endif
+
+# Selection map: one line per row, changed paths -> suite.
+SELECTED := $(sort \
+	$(if $(filter scripts/% Makefile,$(CHANGED)),scripts-test) \
+)
+
+.PHONY: check lint generate generate-check unit vuln scripts-test selected selected-print
+
+check: lint generate-check unit vuln selected
+
+lint:
+	scripts/check-tools.sh make golangci-lint vacuum shellcheck
+	golangci-lint run --build-tags $(TAGS) ./...
+	vacuum lint -r api/vacuum-ruleset.yaml -n info api/openapi.yaml
+	shellcheck scripts/*.sh scripts/tests/*.sh
+	scripts/public-scan.sh
+
+generate:
+	go generate ./internal/api/...
+
+# Regenerates and compares with the working file, committed or not, then puts
+# the working file back, so the check changes nothing.
+GEN := internal/api/api.gen.go internal/api/operation_ids.gen.go
+GEN_SAVED := .local/generate-check
+generate-check:
+	@mkdir -p $(GEN_SAVED)
+	@for f in $(GEN); do cp "$$f" "$(GEN_SAVED)/$$(basename "$$f")"; done
+	@restore() { for f in $(GEN); do cp "$(GEN_SAVED)/$$(basename "$$f")" "$$f"; done; }; \
+	if ! go generate ./internal/api/...; then restore; exit 1; fi; \
+	stale=""; for f in $(GEN); do cmp -s "$(GEN_SAVED)/$$(basename "$$f")" "$$f" || stale="$$stale $$f"; done; \
+	if [[ -z $$stale ]]; then echo "generate-check: generated files are up to date"; \
+	else restore; echo "generate-check: stale:$$stale; run make generate" >&2; exit 1; fi
+
+unit:
+	go mod verify
+	go mod verify -modfile=tools.mod
+	CGO_ENABLED=0 GOOS=linux go build ./...
+	go vet -tags $(TAGS) ./...
+	@mkdir -p $(TEST_OUT)
+	go tool -modfile=tools.mod gotestsum --format pkgname-and-test-fails --jsonfile $(TEST_OUT)/unit.json -- ./...
+
+vuln:
+	go build -modfile=tools.mod -o bin/govulncheck golang.org/x/vuln/cmd/govulncheck
+	GOOS=linux bin/govulncheck -tags $(TAGS) ./...
+	@# govulncheck has no -modfile; the tools of tools.mod are built and scanned as binaries.
+	go build -modfile=tools.mod -o bin/tools/ $(TOOLS)
+	@set -e; for b in bin/tools/*; do echo "govulncheck $$b"; bin/govulncheck -mode=binary "$$b"; done
+
+scripts-test:
+	@set -e; for t in scripts/tests/*.test.sh; do echo "== $$t"; bash "$$t"; done
+
+selected: $(SELECTED)
+
+selected-print:
+	@$(if $(SELECTED),echo $(SELECTED),:)
