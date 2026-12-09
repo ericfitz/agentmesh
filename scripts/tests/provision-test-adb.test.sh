@@ -1097,6 +1097,27 @@ if ((ok)) && ! { check [ "$rc" -ne 0 ] && check grep -q "could not move" <<<"$ou
 fi
 result "a password file or binding that appears during the run is kept, and the stop never advises removing it" $ok
 
+# The derived copy is written under .local/test-db.json.lock, shared with
+# scripts/dev-db.sh: a held lock stops the run before the copy is read, the
+# lock is not taken over, and the copy (with dev-db.sh's postgres key) is left
+# as it was. Once the lock is gone the next run keeps the postgres key.
+fresh
+printf '{"postgres": {"host": "127.0.0.1", "port": 55433}}\n' >"$local/test-db.json"
+mkdir "$local/test-db.json.lock"
+copy_before=$(filesum "$local/test-db.json")
+prov --oci-only
+ok=0
+if check [ "$rc" -ne 0 ] && check grep -q "test-db.json.lock" <<<"$out" && check [ -d "$local/test-db.json.lock" ] &&
+	check [ "$(filesum "$local/test-db.json")" = "$copy_before" ]; then
+	ok=1
+fi
+rmdir "$local/test-db.json.lock"
+clear_log
+prov --oci-only
+if ((ok)) && ! { check [ "$rc" -eq 0 ] && check [ "$(jq -r .postgres.port "$local/test-db.json")" = 55433 ] &&
+	check [ "$(copyval connect)" = fakedb1_tp ] && check [ ! -e "$local/test-db.json.lock" ]; }; then ok=0; fi
+result "a held test-db.json lock stops the copy's write; after it is gone the postgres key survives" $ok
+
 echo "$run run, $passed passed, $failed failed, $skipped skipped"
 if ((failed > 0)); then
 	printf 'failed: %s\n' "${failed_names[@]}"

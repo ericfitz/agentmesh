@@ -1,0 +1,223 @@
+package storetest
+
+import (
+	"context"
+	"database/sql"
+	"database/sql/driver"
+	"errors"
+	"fmt"
+	"strconv"
+	"time"
+
+	"github.com/ericfitz/agentmesh/internal/secret"
+	"github.com/ericfitz/agentmesh/internal/store"
+	"github.com/ericfitz/agentmesh/internal/store/pg"
+)
+
+// pgTarget is the Postgres test database, from the postgres key of
+// .local/test-db.json and AGENTMESH_TEST_PG_PW.
+type pgTarget struct {
+	Host     string
+	Port     int
+	Database string
+	User     string
+	Password secret.String
+}
+
+// connect is the connection string without credentials. The host is checked
+// to be a loopback IP literal before any dial, by CheckIdentity.
+func (t pgTarget) connect() string {
+	return "host='" + t.Host + "' port=" + strconv.Itoa(t.Port) + " dbname='" + t.Database + "' sslmode=disable"
+}
+
+// pgAdmin is the Postgres test admin (am_test_admin).
+type pgAdmin struct {
+	target pgTarget
+	p      *pinned
+}
+
+func newPgAdmin(t pgTarget, c driver.Connector) *pgAdmin {
+	return &pgAdmin{target: t, p: newPinned(c)}
+}
+
+func newPgAdminFor(t pgTarget) (*pgAdmin, error) {
+	c, err := pg.NewConnector(t.connect(), t.User, t.Password.Reveal(), 10*time.Second, store.Dial)
+	if err != nil {
+		return nil, err
+	}
+	return newPgAdmin(t, store.NewBoundedConnector(c)), nil
+}
+
+func (a *pgAdmin) close() error { return a.p.close() }
+
+// CheckIdentity proves the session is the test database's: the configured
+// host parses as a loopback IP literal (checked before dialing; the server's
+// own address proves nothing in a container), and on a new session the first
+// statements read current_database(), which must be the configured database,
+// and the precondition createrole_self_grant = 'set, inherit'.
+func (a *pgAdmin) CheckIdentity(ctx context.Context) error {
+	a.p.mu.Lock()
+	defer a.p.mu.Unlock()
+	a.p.drop()
+	if !isLoopbackIP(a.target.Host) {
+		return fmt.Errorf("storetest: postgres host %q in .local/test-db.json is not a loopback IP literal", a.target.Host)
+	}
+	if err := a.p.fresh(ctx); err != nil {
+		return store.DescribeError("storetest: postgres admin session", err, a.target.Password.Reveal(), a.target.connect())
+	}
+	var db, grant string
+	const qdb, qgrant = "SELECT current_database()", "SELECT current_setting('createrole_self_grant')"
+	if err := a.p.conn.QueryRowContext(ctx, qdb).Scan(&db); err != nil {
+		a.p.drop()
+		return store.DescribeError("storetest: postgres identity check", err, qdb)
+	}
+	if db != a.target.Database {
+		a.p.drop()
+		return fmt.Errorf("storetest: postgres identity check: connected to database %q, want %q", db, a.target.Database)
+	}
+	if err := a.p.conn.QueryRowContext(ctx, qgrant).Scan(&grant); err != nil {
+		a.p.drop()
+		return store.DescribeError("storetest: postgres precondition check", err, qgrant)
+	}
+	if grant != "set, inherit" {
+		a.p.drop()
+		return fmt.Errorf("storetest: createrole_self_grant of %s is %q, want 'set, inherit'; run scripts/dev-db.sh up", a.target.User, grant)
+	}
+	a.p.checked = true
+	return nil
+}
+
+// CreateRun creates the owner (a login role and its schema), each extra owner
+// the same way, the runtime role, and the runtime user holding the role, in
+// that order. Passwords are checked against NewPassword's form and sent as
+// SCRAM verifiers; no error carries one or a statement. On failure the error
+// is a *CreateRunError naming only what this call created.
+func (a *pgAdmin) CreateRun(ctx context.Context, names RunNames) error {
+	a.p.mu.Lock()
+	defer a.p.mu.Unlock()
+	if !a.p.checked {
+		return ErrNotChecked
+	}
+	if err := names.validate(true); err != nil {
+		return err
+	}
+	for _, u := range append(names.owners(), names.Runtime) {
+		if err := checkPassword(u); err != nil {
+			return err
+		}
+	}
+	created := RunNames{RunID: names.RunID, noSchema: map[string]bool{}}
+	fail := func(err error) error { return &CreateRunError{Created: created, Err: err} }
+	for i, o := range names.owners() {
+		if err := a.createLogin(ctx, o); err != nil {
+			return fail(err)
+		}
+		if i == 0 {
+			created.Owner.Name = o.Name
+		} else {
+			created.ExtraOwners = append(created.ExtraOwners, RunUser{Name: o.Name})
+		}
+		// The schema is recorded only once it exists: one that was there
+		// before (a collision) is never this attempt's to drop.
+		created.noSchema[o.Name] = true
+		if err := a.p.do(ctx, "create schema "+o.Name, `CREATE SCHEMA "`+o.Name+`" AUTHORIZATION "`+o.Name+`"`); err != nil {
+			return fail(err)
+		}
+		delete(created.noSchema, o.Name)
+	}
+	if err := a.p.do(ctx, "create role "+names.Role, `CREATE ROLE "`+names.Role+`" NOLOGIN`); err != nil {
+		return fail(err)
+	}
+	created.Role = names.Role
+	if err := a.createLogin(ctx, names.Runtime); err != nil {
+		return fail(err)
+	}
+	created.Runtime.Name = names.Runtime.Name
+	if err := a.p.do(ctx, "grant "+names.Role+" to "+names.Runtime.Name, `GRANT "`+names.Role+`" TO "`+names.Runtime.Name+`"`); err != nil {
+		return fail(err)
+	}
+	return nil
+}
+
+func (a *pgAdmin) createLogin(ctx context.Context, u RunUser) error {
+	v, err := pg.ScramVerifier(u.Password.Reveal())
+	if err != nil {
+		return fmt.Errorf("storetest: create role %s: %w", u.Name, err)
+	}
+	//nolint:gosec // the name matched the run-name pattern; the verifier is base64 and '$', ':' only.
+	stmt := `CREATE ROLE "` + u.Name + `" LOGIN PASSWORD '` + v + `'`
+	return a.p.do(ctx, "create role "+u.Name, stmt, v, u.Password.Reveal())
+}
+
+// KillSessions terminates every session of user, a run login.
+func (a *pgAdmin) KillSessions(ctx context.Context, user string) error {
+	a.p.mu.Lock()
+	defer a.p.mu.Unlock()
+	return a.kill(ctx, user)
+}
+
+func (a *pgAdmin) kill(ctx context.Context, user string) error {
+	if !a.p.checked {
+		return ErrNotChecked
+	}
+	if _, _, _, ok := ParseRunName(user); !ok {
+		return fmt.Errorf("storetest: kill sessions: %q is not a run name", user)
+	}
+	// Wait up to 5 s for each backend to exit, so the drops that follow do not
+	// race a session that is still going.
+	err := a.p.query(ctx, "SELECT pg_terminate_backend(pid, 5000) FROM pg_stat_activity WHERE usename = $1 AND pid <> pg_backend_pid()",
+		func(*sql.Rows) error { return nil }, user)
+	if err != nil && !errors.Is(err, ErrNotChecked) {
+		return store.DescribeError("storetest: kill sessions of "+user, err)
+	}
+	return err
+}
+
+// DropRun terminates the run's sessions, drops each owner's schema and what it
+// owns, then the logins and the role. Empty names are skipped; "already gone"
+// (3F000, 42704) counts as done.
+func (a *pgAdmin) DropRun(ctx context.Context, names RunNames) error {
+	a.p.mu.Lock()
+	defer a.p.mu.Unlock()
+	if !a.p.checked {
+		return ErrNotChecked
+	}
+	if err := names.validate(false); err != nil {
+		return err
+	}
+	for _, u := range append(names.owners(), names.Runtime) {
+		if u.Name == "" {
+			continue
+		}
+		if err := a.kill(ctx, u.Name); err != nil {
+			return err
+		}
+	}
+	for _, o := range names.owners() {
+		if o.Name == "" {
+			continue
+		}
+		if !names.noSchema[o.Name] {
+			if err := a.p.dropStep(ctx, "drop schema "+o.Name, `DROP SCHEMA "`+o.Name+`" CASCADE`); err != nil {
+				return err
+			}
+		}
+		if err := a.p.dropStep(ctx, "drop owned by "+o.Name, `DROP OWNED BY "`+o.Name+`"`); err != nil {
+			return err
+		}
+	}
+	drops := []string{names.Runtime.Name}
+	for _, o := range names.owners() {
+		drops = append(drops, o.Name)
+	}
+	drops = append(drops, names.Role)
+	for _, r := range drops {
+		if r == "" {
+			continue
+		}
+		if err := a.p.dropStep(ctx, "drop role "+r, `DROP ROLE "`+r+`"`); err != nil {
+			return err
+		}
+	}
+	return nil
+}

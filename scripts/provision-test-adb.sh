@@ -196,12 +196,15 @@ stage_root=$keys_dir/.agentmesh-provision
 # One run at a time, across every checkout on this machine.
 lock=$keys_dir/.agentmesh-provision.lock
 own_lock=0
+copy_lock=$local_dir/test-db.json.lock
+own_copy_lock=0
 temps=()
 tempfiles=()
 cleanup() {
 	local t
 	for t in ${temps[@]+"${temps[@]}"}; do rm -rf "$t"; done
 	for t in ${tempfiles[@]+"${tempfiles[@]}"}; do rm -f "$t"; done
+	if ((own_copy_lock)); then rmdir "$copy_lock" 2>/dev/null || true; fi
 	if ((own_lock)); then rmdir "$lock" 2>/dev/null || true; fi
 }
 trap cleanup EXIT
@@ -627,11 +630,23 @@ fi
 # published through an exclusive temporary file in its own directory; other keys
 # are kept. It is read again here, and an unreadable or malformed copy is left as it is.
 [[ ! -L $local_dir && -d $local_dir ]] || die "$local_dir is a symlink or not a directory"
+# The read, merge and rename run under .local/test-db.json.lock, which
+# scripts/dev-db.sh takes too, so neither drops the other's key. It is never
+# taken over: a lock left by a run that died is removed by hand. It is held
+# only around the read, merge and rename, so a short bounded wait is enough.
+copy_wait=10
+until mkdir "$copy_lock" 2>/dev/null; do
+	((copy_wait > 0)) || die "another run holds the lock $copy_lock (if none is running, remove that directory)"
+	sleep 1
+	copy_wait=$((copy_wait - 1))
+done
+own_copy_lock=1
 read_copy
 t=$(mktemp "$local_dir/.test-db.json.XXXXXXXX") || die "could not create a temporary file in $local_dir"
 tempfiles+=("$t")
 jq --arg t "$tenancy" --arg c "$comp" --arg a "$adb" --arg w "$wallet_dir" --arg n "$alias" --arg s "$w_sha" \
 	'.oracle = ((.oracle | if type == "object" then . else {} end) + {tenancy_ocid: $t, compartment_ocid: $c, adb_ocid: $a, wallet_dir: $w, connect: $n, wallet_adb_ocid: $a, wallet_sha256: $s})' <<<"$prev" >"$t"
 mv -f "$t" "$copy_file"
+# The copy lock is released by the exit cleanup alone, while this run owns it.
 say "connect $alias: recorded in $copy_file"
 say "done (--oci-only: the account phase is Task 6)"

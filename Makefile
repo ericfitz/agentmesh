@@ -30,9 +30,10 @@ endif
 # Selection map: one line per row, changed paths -> suite.
 SELECTED := $(sort \
 	$(if $(filter scripts/% Makefile,$(CHANGED)),scripts-test) \
+	$(if $(filter internal/store/% internal/secret/% tools/dbreset/% tools/adbsetup/% tools/pgscram/% deploy/compose.yaml scripts/dev-db.sh go.mod go.sum,$(CHANGED)),store-test) \
 )
 
-.PHONY: check lint generate generate-check unit vuln scripts-test selected selected-print
+.PHONY: check lint generate generate-check unit vuln scripts-test store-test selected selected-print
 
 check: lint generate-check unit vuln selected
 
@@ -76,6 +77,27 @@ vuln:
 
 scripts-test:
 	@set -e; for t in scripts/tests/*.test.sh; do echo "== $$t"; bash "$$t"; done
+
+# The store suite on the engines AGENTMESH_TEST_ENGINES selects (default both).
+# Only the selected engines' keys are loaded. The run fails if any file under
+# $(TEST_OUT) holds a loaded key's value or the test sentinel password.
+# Task 14's store-test-tokens is this recipe with another STORE_PKGS.
+STORE_PKGS ?= ./internal/store/... ./tools/...
+export AGENTMESH_TEST_ENGINES ?= postgres,oracle
+comma := ,
+STORE_ENGINES := $(subst $(comma), ,$(AGENTMESH_TEST_ENGINES))
+STORE_KEYS = $(if $(filter postgres,$(STORE_ENGINES)),AGENTMESH_TEST_PG_PW) $(if $(filter oracle,$(STORE_ENGINES)),AGENTMESH_TEST_ADB_PW)
+store-test:
+	@$(if $(strip $(STORE_KEYS)),:,echo "store-test: AGENTMESH_TEST_ENGINES selects no known engine" >&2; exit 1)
+	$(if $(filter postgres,$(STORE_ENGINES)),scripts/dev-db.sh up)
+	@mkdir -p $(TEST_OUT)
+	scripts/with-keys.sh --scan $(TEST_OUT) $(strip $(STORE_KEYS)) -- \
+		go tool -modfile=tools.mod gotestsum --format pkgname-and-test-fails --jsonfile $(TEST_OUT)/store.json -- \
+		-tags store -p 1 $(STORE_PKGS)
+	@# grep exits 0 on a hit and 2 or more on an error: both fail the target.
+	@rc=0; grep -rlF -e 'SENTINEL-pw-7f3a' -e 'SENTINELpw7f3aSENTINELpw' $(TEST_OUT) || rc=$$?; \
+	if [[ $$rc -eq 0 ]]; then echo "store-test: the files above hold a test sentinel password" >&2; exit 1; \
+	elif [[ $$rc -ne 1 ]]; then echo "store-test: the sentinel scan of $(TEST_OUT) failed (grep exit $$rc)" >&2; exit 1; fi
 
 selected: $(SELECTED)
 

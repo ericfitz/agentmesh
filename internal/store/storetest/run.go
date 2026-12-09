@@ -1,0 +1,315 @@
+// Package storetest is the store suite's harness: one run per selected engine
+// (an owner user with the probe fixture, a runtime role and a runtime user),
+// created by the test admin after its identity check and dropped at the end.
+package storetest
+
+import (
+	"context"
+	"crypto/rand"
+	"database/sql"
+	"errors"
+	"fmt"
+	"math/big"
+	"os"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/ericfitz/agentmesh/internal/store"
+	"github.com/ericfitz/agentmesh/internal/store/dialect"
+	"github.com/ericfitz/agentmesh/internal/store/ora"
+)
+
+// Options configure a package's run.
+type Options struct {
+	// ExtraOwners is the number of extra, empty owner users (0 to 99).
+	ExtraOwners int
+}
+
+func (o Options) validate() error {
+	if o.ExtraOwners < 0 || o.ExtraOwners > 99 {
+		return fmt.Errorf("storetest: Options.ExtraOwners is %d, want 0 to 99", o.ExtraOwners)
+	}
+	return nil
+}
+
+// runtimePoolCap is the runtime pool's cap per run.
+const runtimePoolCap = 4
+
+// Env is one engine's run: the runtime store, the owner's pool and the names.
+type Env struct {
+	Engine      dialect.Engine
+	DB          *store.DB
+	Owner       *sql.DB
+	Config      store.Config
+	RunID       string
+	OwnerName   string
+	RuntimeUser string
+	RuntimeRole string
+
+	names    RunNames
+	admin    closingAdmin
+	newAdm   func() (closingAdmin, error)
+	ownerDB  *store.DB
+	extras   []ExtraOwner
+	extraDBs []*store.DB
+}
+
+// ExtraOwner is an empty owner user of the run, for tests that apply a schema
+// of their own. Owner is logged in as it; Config is the run's runtime user
+// with it as the owner.
+type ExtraOwner struct {
+	Name   string
+	Owner  *sql.DB
+	Config store.Config
+}
+
+type closingAdmin interface {
+	Admin
+	close() error
+}
+
+var envs []*Env
+
+// Main runs the package's tests with one run per selected engine, created
+// after the admin's identity check and torn down at the end.
+func Main(m *testing.M, opts Options) {
+	os.Exit(run(m, opts))
+}
+
+func run(m *testing.M, opts Options) int {
+	if err := opts.validate(); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	wd, err := os.Getwd()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "storetest:", err)
+		return 1
+	}
+	tg, err := loadTargets(os.Getenv, wd)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	code := 0
+	for _, e := range tg.engines {
+		env, err := setupEngine(tg, e, opts)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "storetest: %s run setup: %v\n", e, err)
+			code = 1
+			break
+		}
+		envs = append(envs, env)
+	}
+	if code == 0 {
+		code = m.Run()
+	}
+	for _, env := range envs {
+		if err := teardown(env); err != nil {
+			fmt.Fprintf(os.Stderr, "storetest: %s run teardown: %v\n", env.Engine, err)
+			code = 1
+		}
+	}
+	envs = nil
+	return code
+}
+
+// setupRun checks the admin's identity and only then creates the run.
+// checked reports whether the check passed (so a partial run may be dropped).
+func setupRun(ctx context.Context, a Admin, names RunNames) (checked bool, err error) {
+	if err := a.CheckIdentity(ctx); err != nil {
+		return false, err
+	}
+	return true, a.CreateRun(ctx, names)
+}
+
+func adminFactory(tg targets, e dialect.Engine) func() (closingAdmin, error) {
+	switch e {
+	case dialect.Postgres:
+		return func() (closingAdmin, error) { return newPgAdminFor(*tg.pg) }
+	case dialect.Oracle:
+		return func() (closingAdmin, error) {
+			t := tg.ora
+			c, err := ora.NewConnector(ora.DSN(t.Connect, t.User, t.Password.Reveal(), t.WalletDir, 10), store.Dial)
+			if err != nil {
+				return nil, err
+			}
+			return newOraAdmin(store.NewBoundedConnector(c)), nil
+		}
+	}
+	return nil
+}
+
+func storeConfig(tg targets, e dialect.Engine, u RunUser, owner string, maxOpen int) store.Config {
+	c := store.Config{
+		Engine: e, User: u.Name, Password: u.Password, Owner: owner,
+		MaxOpenConns: maxOpen, MaxIdleConns: maxOpen,
+		ConnMaxLifetime: 30 * time.Minute, ConnMaxIdleTime: 5 * time.Minute,
+	}
+	switch e {
+	case dialect.Postgres:
+		c.Connect = tg.pg.connect()
+	case dialect.Oracle:
+		c.Connect, c.WalletDir = tg.ora.Connect, tg.ora.WalletDir
+	}
+	return c
+}
+
+func setupEngine(tg targets, e dialect.Engine, opts Options) (*Env, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	newAdm := adminFactory(tg, e)
+	admin, err := newAdm()
+	if err != nil {
+		return nil, err
+	}
+	names, err := NewRunNames(NewRunID(time.Now()), opts.ExtraOwners)
+	if err != nil {
+		_ = admin.close()
+		return nil, err
+	}
+	env := &Env{
+		Engine: e, RunID: names.RunID, OwnerName: names.Owner.Name,
+		RuntimeUser: names.Runtime.Name, RuntimeRole: names.Role,
+		names: names, admin: admin, newAdm: newAdm,
+	}
+	checked, err := setupRun(ctx, admin, names)
+	if err != nil {
+		var partial *CreateRunError
+		if checked && errors.As(err, &partial) {
+			// Roll back only what this attempt created: a name that collided
+			// with another run's object is never killed or dropped.
+			err = errors.Join(err, dropOnly(admin, partial.Created))
+		}
+		_ = admin.close()
+		return nil, err
+	}
+	if err := env.open(ctx, tg); err != nil {
+		return nil, errors.Join(err, teardown(env))
+	}
+	return env, nil
+}
+
+// open applies the fixture as the owner, then opens the runtime pool (the role
+// was granted before it, so its first connection holds it) and the extra
+// owners' pools.
+func (env *Env) open(ctx context.Context, tg targets) error {
+	var err error
+	n := env.names
+	env.ownerDB, err = store.Open(ctx, storeConfig(tg, env.Engine, n.Owner, n.Owner.Name, 2))
+	if err != nil {
+		return err
+	}
+	env.Owner = env.ownerDB.SQL()
+	for _, stmt := range fixture(env.Engine, n.Owner.Name, n.Role) {
+		if _, err := env.Owner.ExecContext(ctx, stmt); err != nil {
+			return fmt.Errorf("fixture: %w", err)
+		}
+	}
+	env.Config = storeConfig(tg, env.Engine, n.Runtime, n.Owner.Name, runtimePoolCap)
+	if env.DB, err = store.Open(ctx, env.Config); err != nil {
+		return err
+	}
+	for _, x := range n.ExtraOwners {
+		db, err := store.Open(ctx, storeConfig(tg, env.Engine, x, x.Name, 2))
+		if err != nil {
+			return err
+		}
+		env.extraDBs = append(env.extraDBs, db)
+		env.extras = append(env.extras, ExtraOwner{
+			Name: x.Name, Owner: db.SQL(),
+			Config: storeConfig(tg, env.Engine, n.Runtime, x.Name, runtimePoolCap),
+		})
+	}
+	return nil
+}
+
+// dropOnly checks the admin's identity again and drops exactly names.
+func dropOnly(admin Admin, names RunNames) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	if err := admin.CheckIdentity(ctx); err != nil {
+		return err
+	}
+	return admin.DropRun(ctx, names)
+}
+
+// teardown closes the pools, checks the admin's identity again (its session
+// may have idled out) and drops the run.
+func teardown(env *Env) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	for _, db := range append([]*store.DB{env.DB, env.ownerDB}, env.extraDBs...) {
+		if db != nil {
+			_ = db.Close()
+		}
+	}
+	defer func() { _ = env.admin.close() }()
+	if err := env.admin.CheckIdentity(ctx); err != nil {
+		return err
+	}
+	return env.admin.DropRun(ctx, env.names)
+}
+
+// EachEngine runs fn as a subtest per selected engine.
+func EachEngine(t *testing.T, fn func(t *testing.T, env *Env)) {
+	t.Helper()
+	if len(envs) == 0 {
+		t.Fatal("storetest: no run: the package's TestMain must call storetest.Main")
+	}
+	for _, env := range envs {
+		t.Run(string(env.Engine), func(t *testing.T) { fn(t, env) })
+	}
+}
+
+// Unique returns prefix followed by "_" and 10 random base-36 characters.
+func (env *Env) Unique(prefix string) string {
+	var b strings.Builder
+	b.WriteString(prefix)
+	b.WriteByte('_')
+	limit := big.NewInt(int64(len(base36)))
+	for range 10 {
+		n, err := rand.Int(rand.Reader, limit)
+		if err != nil {
+			panic("storetest: crypto/rand failed: " + err.Error())
+		}
+		b.WriteByte(base36[n.Int64()])
+	}
+	return b.String()
+}
+
+// SecondPool opens another runtime pool with the run's configuration.
+func (env *Env) SecondPool(t *testing.T) *store.DB {
+	t.Helper()
+	db, err := store.Open(t.Context(), env.Config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	return db
+}
+
+// Admin returns the harness's admin.
+func (env *Env) Admin() Admin { return env.admin }
+
+// NewAdmin returns a second admin with a pinned session of its own,
+// unchecked until its CheckIdentity.
+func (env *Env) NewAdmin(t *testing.T) Admin {
+	t.Helper()
+	a, err := env.newAdm()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = a.close() })
+	return a
+}
+
+// ExtraOwner returns extra owner i, from 1 to Options.ExtraOwners.
+func (env *Env) ExtraOwner(t *testing.T, i int) ExtraOwner {
+	t.Helper()
+	if i < 1 || i > len(env.extras) {
+		t.Fatalf("storetest: ExtraOwner(%d): the run has %d extra owners", i, len(env.extras))
+	}
+	return env.extras[i-1]
+}

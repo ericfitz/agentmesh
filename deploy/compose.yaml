@@ -1,0 +1,37 @@
+# Local development services, compose project agentmesh-dev.
+# Started by scripts/dev-db.sh up, which runs every docker compose call through
+# scripts/with-keys.sh: the superuser password reaches the container only as a
+# compose secret read through POSTGRES_PASSWORD_FILE. Every TCP connection
+# from outside the container uses scram-sha-256 (the image's default); nothing
+# here sets a trust method. The image keeps trust on the container's own local
+# socket and loopback, reachable only through Docker's control (docker exec).
+# AGENTMESH_DEV_PG_PORT is set by dev-db.sh (55433; another port only in its
+# self-test, with another project name).
+name: agentmesh-dev
+
+services:
+  postgres:
+    image: postgres:18@sha256:64c8b0d31e4ab6ea665e8426ea406a94bf52de3c05b3a4a8bf713704eefa9328
+    ports:
+      - "127.0.0.1:${AGENTMESH_DEV_PG_PORT:-55433}:5432"
+    environment:
+      POSTGRES_PASSWORD_FILE: /run/secrets/pg_super_pw
+    secrets:
+      - pg_super_pw
+    volumes:
+      - pgdata:/var/lib/postgresql
+    healthcheck:
+      # Over TCP: during first initialization the temporary server listens on
+      # the socket only, so a TCP answer means the real server is up.
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -p 5432 -U postgres"]
+      interval: 2s
+      timeout: 3s
+      retries: 60
+      start_period: 10s
+
+secrets:
+  pg_super_pw:
+    environment: AGENTMESH_DEV_PG_SUPER_PW
+
+volumes:
+  pgdata:
