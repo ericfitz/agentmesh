@@ -1,0 +1,297 @@
+#!/usr/bin/env bash
+# shellcheck disable=SC2016 # jq programs and eval'd text, on purpose
+# A stand-in for the OCI CLI, used only by scripts/tests/provision-test-adb.test.sh,
+# which puts it first on PATH as "oci". It contacts nothing.
+#
+# It accepts only the subcommands and flags recorded in scripts/tests/oci-shapes/
+# (and the --from-json keys recorded there), and rejects anything else by name.
+# State lives in $FAKE_OCI_STATE:
+#   tenancy            the id the profile resolves to
+#   compartments.json  [{id, name, compartment-id, lifecycle-state}]
+#   adbs.json          [{id, compartment-id, display-name, db-name, lifecycle-state, admin-pw-sha}]
+#   quota              the Always Free ADB count available, or "unknown"
+#   counter            the last id number handed out
+#   argv.log           one line per invocation: its arguments
+# FAKE_OCI_FAIL_AT=<subcommand>     fails once at it, before it takes effect.
+# FAKE_OCI_FAIL_AFTER=<subcommand>  once: it takes effect, then exits nonzero.
+# FAKE_OCI_SLEEP_AT=<subcommand>   writes its own pid to $FAKE_OCI_STATE/sleeping, then
+#                                  becomes "sleep 30" (same pid), so a test can signal it alone.
+# FAKE_OCI_EMPTY_LIST=silent       a list with no items prints nothing, as the real CLI does
+#                                  (the default prints {"data": []}).
+# FAKE_OCI_ADB_LIST_RAW=<text>     "db autonomous-database list" prints <text> verbatim.
+# FAKE_OCI_WALLET_FIFO=1           the wallet zip's first entry is marked as a FIFO.
+# The tenancy's root compartment has no parent ("compartment-id": null), as in OCI.
+# An update is refused unless the database is AVAILABLE; a create is refused below
+# version 23, for a version not offered as Always Free OLTP, without mTLS required,
+# or for a workload other than OLTP.
+# A STOPPING database becomes STOPPED on its second read; RESTARTING becomes AVAILABLE on its second read (so the wait loop, not the first bound read, sees it).
+# Ids have the form fake_<kind>_<n>, never the shape of a real one.
+set -euo pipefail
+set +xv
+
+die() {
+	echo "fake-oci: $*" >&2
+	exit 2
+}
+
+[[ -n ${FAKE_OCI_STATE:-} && -d ${FAKE_OCI_STATE:-} ]] || die "FAKE_OCI_STATE is not set to a directory; refusing to run"
+state=$FAKE_OCI_STATE
+shapes="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/oci-shapes"
+[[ -d $shapes ]] || die "shapes directory $shapes not found"
+
+printf '%s\n' "$*" >>"$state/argv.log"
+
+if [[ $# -eq 1 && $1 == --version ]]; then
+	echo "3.97.1"
+	exit 0
+fi
+
+# Global options come first.
+while [[ $# -gt 0 && $1 == --* ]]; do
+	grep -qxF "flag $1" "$shapes/_global.txt" || die "unknown global option $1"
+	[[ $# -ge 2 ]] || die "global option $1 needs a value"
+	shift 2
+done
+
+words=()
+while [[ $# -gt 0 && $1 != --* ]]; do
+	words+=("$1")
+	shift
+done
+[[ ${#words[@]} -gt 0 ]] || die "no subcommand"
+sub="${words[*]}"
+shape="$shapes/$(
+	IFS=_
+	echo "${words[*]}"
+).txt"
+[[ -f $shape ]] || die "unknown subcommand '$sub'"
+
+declare -A arg=()
+while [[ $# -gt 0 ]]; do
+	f=$1
+	shift
+	grep -qxF "flag $f" "$shape" || die "unknown flag $f for '$sub'"
+	case $f in
+	--all | --include-root) arg[$f]=true ;;
+	*)
+		[[ $# -ge 1 ]] || die "flag $f needs a value"
+		arg[$f]=$1
+		shift
+		;;
+	esac
+done
+
+# --from-json: its keys must be recorded; each fills the matching flag unless given.
+if [[ -n ${arg[--from-json]:-} ]]; then
+	path=${arg[--from-json]#file://}
+	[[ $path != "${arg[--from-json]}" ]] || die "--from-json must be file://"
+	[[ -f $path ]] || die "--from-json file not found"
+	# The keys are read in full first: a failed read is refused, never an unchecked input.
+	jkeys=$(jq -r 'if type == "object" then keys[] else error("not an object") end' "$path" 2>/dev/null) ||
+		die "--from-json input is not a JSON object"
+	[[ -n $jkeys ]] || die "--from-json input has no keys"
+	while IFS= read -r k; do
+		grep -qxF "json $k" "$shape" || die "unknown --from-json key $k for '$sub'"
+		flag="--$(sed -E 's/([A-Z])/-\1/g' <<<"$k" | tr '[:upper:]' '[:lower:]')"
+		if [[ -z ${arg[$flag]:-} ]]; then
+			arg[$flag]=$(jq -r --arg k "$k" '.[$k] | if type == "string" then . else tojson end' "$path")
+		fi
+	done <<<"$jkeys"
+fi
+
+fail_marker() { printf '%s/failed-%s-%s' "$state" "$1" "${sub// /_}"; }
+if [[ ${FAKE_OCI_FAIL_AT:-} == "$sub" && ! -e $(fail_marker at) ]]; then
+	: >"$(fail_marker at)"
+	echo "ServiceError: injected failure at $sub (fake_request_0)" >&2
+	exit 1
+fi
+if [[ ${FAKE_OCI_SLEEP_AT:-} == "$sub" ]]; then
+	echo "$$" >"$state/sleeping.new"
+	mv "$state/sleeping.new" "$state/sleeping"
+	exec sleep 30
+fi
+fail_after=0
+if [[ ${FAKE_OCI_FAIL_AFTER:-} == "$sub" && ! -e $(fail_marker after) ]]; then
+	: >"$(fail_marker after)"
+	fail_after=1
+fi
+finish() {
+	if ((fail_after)); then
+		echo "ServiceError: injected failure after $sub took effect (fake_request_0)" >&2
+		exit 1
+	fi
+	exit 0
+}
+
+next_id() {
+	local n
+	n=$(($(cat "$state/counter" 2>/dev/null || echo 0) + 1))
+	echo "$n" >"$state/counter"
+	echo "fake_$1_$n"
+}
+
+not_found() {
+	echo "ServiceError: {\"code\": \"NotAuthorizedOrNotFound\", \"status\": 404, \"message\": \"$1 not found\"}" >&2
+	exit 1
+}
+
+# list_out JSON: prints {data: ...}, or nothing for an empty list when FAKE_OCI_EMPTY_LIST=silent.
+list_out() {
+	case ${FAKE_OCI_EMPTY_LIST:-} in
+	'') printf '%s\n' "$1" ;;
+	silent) jq -e '.data | length > 0' <<<"$1" >/dev/null && printf '%s\n' "$1" || true ;;
+	*) die "FAKE_OCI_EMPTY_LIST must be empty or silent" ;;
+	esac
+}
+versions='{"data": [
+	{"version": "19c", "db-workload": "OLTP", "is-free-tier-enabled": true},
+	{"version": "23ai", "db-workload": "OLTP", "is-free-tier-enabled": true},
+	{"version": "26ai", "db-workload": "OLTP", "is-free-tier-enabled": false},
+	{"version": "27ai", "db-workload": "DW", "is-free-tier-enabled": true}]}'
+
+need() { [[ -n ${arg[$1]:-} ]] || die "'$sub' needs $1"; }
+
+tenancy=$(cat "$state/tenancy")
+comps=$state/compartments.json
+adbs=$state/adbs.json
+[[ -f $comps ]] || echo '[]' >"$comps"
+[[ -f $adbs ]] || echo '[]' >"$adbs"
+
+update_json() {
+	local file=$1
+	shift
+	jq "$@" "$file" >"$file.new"
+	mv "$file.new" "$file"
+}
+
+adb_view() {
+	jq --arg id "$1" '.[] | select(.id == $id) | del(."admin-pw-sha", ."stopping-reads", ."restarting-reads") | . + {
+		"connection-strings": {
+			"all-connection-strings": {"TP": ("fakehost:1522/fakesvc_" + (."db-name" | ascii_downcase) + "_tp.fake.invalid")},
+			"profiles": [{"display-name": ((."db-name" | ascii_downcase) + "_tp"), "value": ("fakesvc_" + (."db-name" | ascii_downcase) + "_tp.fake.invalid")}]
+		}}' "$adbs"
+}
+
+case $sub in
+"iam compartment list")
+	[[ -z ${arg[--compartment-id]:-} ]] || die "this fake answers compartment list only for the profile's tenancy"
+	jq --arg t "$tenancy" --arg inc "${arg[--include-root]:-}" '{data: (
+		(if $inc == "true" then [{id: $t, "compartment-id": null, name: "fake-root", "lifecycle-state": "ACTIVE"}] else [] end)
+		+ [.[] | select(."compartment-id" == $t)])}' "$comps"
+	;;
+"iam compartment get")
+	need --compartment-id
+	c=$(jq --arg id "${arg[--compartment-id]}" '.[] | select(.id == $id)' "$comps")
+	[[ -n $c ]] || not_found "${arg[--compartment-id]}"
+	jq '{data: .}' <<<"$c"
+	;;
+"iam compartment create")
+	need --compartment-id
+	need --name
+	[[ ${arg[--compartment-id]} == "$tenancy" ]] || die "compartment create under a parent other than the tenancy"
+	id=$(next_id compartment)
+	update_json "$comps" --arg id "$id" --arg p "$tenancy" --arg n "${arg[--name]}" '. + [{id: $id, name: $n, "compartment-id": $p, "lifecycle-state": "ACTIVE"}]'
+	jq --arg id "$id" '{data: (.[] | select(.id == $id))}' "$comps"
+	finish
+	;;
+"limits resource-availability get")
+	need --service-name
+	need --limit-name
+	need --compartment-id
+	q=$(cat "$state/quota")
+	if [[ $q == unknown || ${arg[--limit-name]} != adb-free-count || ${arg[--service-name]} != database ]]; then
+		not_found "limit ${arg[--limit-name]}"
+	fi
+	jq -n --argjson q "$q" '{data: {available: $q, used: 0}}'
+	;;
+"db autonomous-db-version list")
+	need --compartment-id
+	# The real list is not filtered by --db-workload here: the script must filter it.
+	list_out "$versions"
+	;;
+"db autonomous-database list")
+	need --compartment-id
+	if [[ -n ${FAKE_OCI_ADB_LIST_RAW:-} ]]; then
+		printf '%s\n' "$FAKE_OCI_ADB_LIST_RAW"
+		exit 0
+	fi
+	list_out "$(jq --arg c "${arg[--compartment-id]}" --arg n "${arg[--display-name]:-}" --arg ne "${arg[--lifecycle-state-not-equal-to]:-}" \
+		'{data: [.[] | select(."compartment-id" == $c)
+			| select($n == "" or (."display-name" | ascii_downcase) == ($n | ascii_downcase))
+			| select($ne == "" or ."lifecycle-state" != $ne) | del(."admin-pw-sha")]}' "$adbs")"
+	;;
+"db autonomous-database get")
+	need --autonomous-database-id
+	v=$(adb_view "${arg[--autonomous-database-id]}")
+	[[ -n $v ]] || not_found "${arg[--autonomous-database-id]}"
+	# Each read moves a database that is being provisioned or updated on to AVAILABLE.
+	update_json "$adbs" --arg id "${arg[--autonomous-database-id]}" \
+		'map(if .id == $id and (."lifecycle-state" == "PROVISIONING" or ."lifecycle-state" == "UPDATING" or ."lifecycle-state" == "STARTING") then ."lifecycle-state" = "AVAILABLE"
+			elif .id == $id and ."lifecycle-state" == "STOPPING" and (."stopping-reads" // 0) >= 1 then ."lifecycle-state" = "STOPPED" | del(."stopping-reads")
+			elif .id == $id and ."lifecycle-state" == "RESTARTING" and (."restarting-reads" // 0) >= 1 then ."lifecycle-state" = "AVAILABLE" | del(."restarting-reads")
+			elif .id == $id and ."lifecycle-state" == "RESTARTING" then ."restarting-reads" = ((."restarting-reads" // 0) + 1)
+			elif .id == $id and ."lifecycle-state" == "STOPPING" then ."stopping-reads" = ((."stopping-reads" // 0) + 1) else . end)'
+	jq '{data: .}' <<<"$v"
+	;;
+"db autonomous-database create")
+	for f in --compartment-id --display-name --db-name --admin-password --db-version --is-free-tier --db-workload --is-mtls-connection-required; do need $f; done
+	[[ ${arg[--is-free-tier]} == true ]] || die "create without the free tier"
+	[[ ${arg[--is-mtls-connection-required]} == true ]] || die "create without mTLS required"
+	[[ ${arg[--db-workload]} == OLTP ]] || die "create with a workload other than OLTP"
+	if ! [[ ${arg[--db-version]} =~ ^([0-9]+) ]] || ((BASH_REMATCH[1] < 23)); then die "create with a version below 23"; fi
+	jq -e --arg v "${arg[--db-version]}" '[.data[] | select(.version == $v and ."db-workload" == "OLTP" and ."is-free-tier-enabled" == true)] | length == 1' \
+		<<<"$versions" >/dev/null || die "create with a version not offered as Always Free OLTP"
+	id=$(next_id adb)
+	sha=$(printf '%s' "${arg[--admin-password]}" | shasum -a 256 | cut -d' ' -f1)
+	update_json "$adbs" --arg id "$id" --arg c "${arg[--compartment-id]}" --arg n "${arg[--display-name]}" --arg d "${arg[--db-name]}" --arg s "$sha" --arg v "${arg[--db-version]}" \
+		'. + [{id: $id, "compartment-id": $c, "display-name": $n, "db-name": $d, "db-version": $v, "lifecycle-state": "PROVISIONING", "admin-pw-sha": $s,
+		"is-free-tier": true, "db-workload": "OLTP", "is-mtls-connection-required": true}]'
+	adb_view "$id" | jq '{data: .}'
+	finish
+	;;
+"db autonomous-database update")
+	[[ $(jq -r --arg id "${arg[--autonomous-database-id]:-}" '.[] | select(.id == $id) | ."lifecycle-state"' "$adbs") == AVAILABLE ]] || {
+		echo 'ServiceError: {"code": "IncorrectState", "status": 409, "message": "the database is not AVAILABLE"}' >&2
+		exit 1
+	}
+	need --autonomous-database-id
+	need --admin-password
+	[[ -n $(adb_view "${arg[--autonomous-database-id]}") ]] || not_found "${arg[--autonomous-database-id]}"
+	sha=$(printf '%s' "${arg[--admin-password]}" | shasum -a 256 | cut -d' ' -f1)
+	update_json "$adbs" --arg id "${arg[--autonomous-database-id]}" --arg s "$sha" \
+		'map(if .id == $id then ."admin-pw-sha" = $s | ."lifecycle-state" = "UPDATING" else . end)'
+	adb_view "${arg[--autonomous-database-id]}" | jq '{data: .}'
+	finish
+	;;
+"db autonomous-database start")
+	need --autonomous-database-id
+	[[ -n $(adb_view "${arg[--autonomous-database-id]}") ]] || not_found "${arg[--autonomous-database-id]}"
+	update_json "$adbs" --arg id "${arg[--autonomous-database-id]}" 'map(if .id == $id then ."lifecycle-state" = "STARTING" else . end)'
+	adb_view "${arg[--autonomous-database-id]}" | jq '{data: .}'
+	finish
+	;;
+"db autonomous-database generate-wallet")
+	need --autonomous-database-id
+	need --password
+	need --file
+	[[ ${arg[--generate-type]:-} == SINGLE ]] || die "generate-wallet without --generate-type SINGLE"
+	v=$(adb_view "${arg[--autonomous-database-id]}")
+	[[ -n $v ]] || not_found "${arg[--autonomous-database-id]}"
+	db=$(jq -r '."db-name" | ascii_downcase' <<<"$v")
+	w=$(mktemp -d "$state/wallet.XXXXXX")
+	printf 'fake auto-login wallet %s\n' "$RANDOM$RANDOM" >"$w/cwallet.sso"
+	printf 'fake pkcs12 wallet %s\n' "$RANDOM$RANDOM" >"$w/ewallet.p12"
+	printf '%s_tp = (description=(address=(protocol=tcps)(port=1522)(host=fakehost))(connect_data=(service_name=fakesvc_%s_tp.fake.invalid)))\n' "$db" "$db" >"$w/tnsnames.ora"
+	printf 'WALLET_LOCATION = (SOURCE = (METHOD = file) (METHOD_DATA = (DIRECTORY="?/network/admin")))\n' >"$w/sqlnet.ora"
+	(cd "$w" && zip -q "${arg[--file]}" cwallet.sso ewallet.p12 tnsnames.ora sqlnet.ora)
+	if [[ ${FAKE_OCI_WALLET_FIFO:-} == 1 ]]; then
+		# The first central directory entry's Unix mode (external attributes, high half) becomes 0010600.
+		perl -0777 -i -pe 'my $p = index($_, "PK\x01\x02"); die "no central directory\n" if $p < 0; substr($_, $p + 40, 2) = pack("v", 010600);' "${arg[--file]}"
+	fi
+	rm -rf "$w"
+	finish
+	;;
+*)
+	die "subcommand '$sub' has a shape but no fake behavior"
+	;;
+esac

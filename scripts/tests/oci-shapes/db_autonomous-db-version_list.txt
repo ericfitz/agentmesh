@@ -1,0 +1,15 @@
+# oci db autonomous-db-version list (OCI CLI 3.97.1); names only, recorded offline
+flag --all
+flag --compartment-id
+flag --db-workload
+flag --from-json
+flag --limit
+flag --page
+flag --page-size
+flag --sort-order
+json compartmentId
+json dbWorkload
+json limit
+json page
+json pageSize
+json sortOrder

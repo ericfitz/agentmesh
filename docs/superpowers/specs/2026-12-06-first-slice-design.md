@@ -2,8 +2,10 @@
 
 Status: approved by Eric, 2026-12-06. Step 2 of the reset design
 (`2026-12-05-agentmesh-reset-design.md`, "Order of work"). Decisions
-marked "Eric" were made in the design conversation of 2026-12-06; items
-marked "proposal" are the controller's calls, open to correction.
+marked "Eric" were made in the design conversation of 2026-12-06; those
+marked "Eric, 2026-12-07" were made while part 1 was planned and built,
+and replace the text they are attached to. Items marked "proposal" are
+the controller's calls, open to correction.
 
 ## Intent and the why
 
@@ -297,7 +299,9 @@ client).
   ADB's lifecycle state with `oci db autonomous-database get`. A stopped
   ADB (Always Free ADBs stop after about 7 idle days) is started and
   waited for, then the tests run (Eric); a reclaimed one fails the gate
-  and prints the provisioning script's command. Diagnostics name only
+  and prints the provisioning script's command, whose run then stops
+  with a manual step (Eric, 2026-12-07: create-once, below).
+  Diagnostics name only
   non-secret inputs; no password, wallet content or token appears in a
   command argument, a trace, a log or a captured request or response
   body, and a test with sentinel credentials checks failure output and
@@ -367,9 +371,25 @@ client).
   a wallet plus an IP access list). The script runs only after Eric's
   `Approve:` line. It checks the Always Free quota and the compartment
   first and fails naming what is missing; a second run finds the
-  compartment and ADB and changes nothing; a run that failed midway is
-  completed by the next (it never creates a second ADB); a reclaimed ADB
-  is recreated and its wallet replaced. The admin and wallet passwords
+  compartment and ADB and changes nothing. The script is create-once
+  (Eric, 2026-12-07: create-once; recorded in
+  `docs/adr/0002-create-once-test-database-provisioning.md`; this
+  replaces "a run that failed midway is completed by the next" and "a
+  reclaimed ADB is recreated and its wallet replaced"). It only ever
+  creates: it never replaces or deletes a credential file, the binding
+  or a database, adopts no existing database and resets no password.
+  The one exception is the wallet, which is generated again, with its
+  password, when its provenance does not hold; so a run that failed at
+  the wallet step is completed by the next. In any state the script
+  cannot settle unambiguously (the bound ADB gone, reclaimed or
+  unreadable; a failed create, or one whose reply was lost; an ADB of
+  the configured name with no binding; the binding without the admin
+  password file, or the reverse) it stops and prints the exact manual
+  step, saying what the run already did or that it changed nothing; it
+  never creates a second ADB. The binding to the one ADB is a single
+  machine-wide file in `~/.keys/`, shared by every checkout; `.local/`
+  holds a copy, rewritten on each successful run. The admin and wallet
+  passwords
   never appear as `oci` command arguments (they are passed through
   files the script creates at mode 0600). Provisioning notes go in
   `docs/` and carry no OCID, tenancy, ADB host name, wallet service

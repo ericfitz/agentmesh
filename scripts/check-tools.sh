@@ -53,7 +53,7 @@ usage() {
 	exit 2
 }
 
-known=(vacuum golangci-lint shellcheck compose oci openssl make)
+known=(vacuum golangci-lint shellcheck compose oci openssl make jq unzip)
 [[ $# -gt 0 ]] || usage
 for t in "$@"; do
 	case " ${known[*]} " in
@@ -100,6 +100,12 @@ for t in "$@"; do
 				check openssl 3.0 "$out"
 			fi
 		fi
+		;;
+	jq)
+		if have jq; then check jq 1.6 "$(jq --version 2>&1)"; fi
+		;;
+	unzip)
+		if have unzip; then check unzip 6.0 "$(unzip -v 2>&1 | head -n 1)"; fi
 		;;
 	make)
 		if have make; then

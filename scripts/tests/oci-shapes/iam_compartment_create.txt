@@ -1,0 +1,18 @@
+# oci iam compartment create (OCI CLI 3.97.1); names only, recorded offline
+flag --compartment-id
+flag --defined-tags
+flag --description
+flag --freeform-tags
+flag --from-json
+flag --max-wait-seconds
+flag --name
+flag --wait-for-state
+flag --wait-interval-seconds
+json compartmentId
+json definedTags
+json description
+json freeformTags
+json maxWaitSeconds
+json name
+json waitForState
+json waitIntervalSeconds

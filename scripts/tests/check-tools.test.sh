@@ -26,6 +26,8 @@ version: 0.12.0"
 	stub make "GNU Make 3.81"
 	stub docker "Docker Compose version v5.8.1"
 	stub oci "3.97.1"
+	stub jq "jq-1.8.2"
+	stub unzip "UnZip 6.00 of 20 April 2009, by Info-ZIP"
 }
 
 run=0 passed=0 failed=0 failed_names=()
@@ -46,7 +48,7 @@ result() {
 }
 
 good_stubs
-check vacuum golangci-lint shellcheck openssl make compose oci
+check vacuum golangci-lint shellcheck openssl make compose oci jq unzip
 ok=0; [[ $rc -eq 0 ]] && ok=1; result "tools at or above their minimums pass" $ok
 
 check vacuum bogus
@@ -73,6 +75,16 @@ good_stubs
 stub golangci-lint "golangci-lint has version 2.14.0 built with go1.26.3 from (unknown)"
 check golangci-lint
 ok=0; [[ $rc -eq 1 && $out == *"built with Go 1.26.3, minimum 1.27"* ]] && ok=1; result "golangci-lint built with an older Go refused" $ok
+good_stubs
+
+stub jq "jq-1.5"
+check jq unzip
+ok=0; [[ $rc -eq 1 && $out == *"jq: found 1.5, minimum 1.6"* ]] && ok=1; result "jq below the minimum fails naming found and minimum" $ok
+good_stubs
+
+stub unzip "UnZip 5.52 of 28 February 2005, by Info-ZIP"
+check unzip
+ok=0; [[ $rc -eq 1 && $out == *"unzip: found 5.52, minimum 6.0"* ]] && ok=1; result "unzip below the minimum fails naming found and minimum" $ok
 good_stubs
 
 echo "$run run, $passed passed, $failed failed"

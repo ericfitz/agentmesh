@@ -1,0 +1,14 @@
+# oci db autonomous-database generate-wallet (OCI CLI 3.97.1); names only, recorded offline
+flag --autonomous-database-id
+flag --file
+flag --from-json
+flag --generate-type
+flag --is-regional
+flag --opc-dry-run
+flag --password
+json autonomousDatabaseId
+json file
+json generateType
+json isRegional
+json opcDryRun
+json password

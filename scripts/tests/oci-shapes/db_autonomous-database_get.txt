@@ -1,0 +1,4 @@
+# oci db autonomous-database get (OCI CLI 3.97.1); names only, recorded offline
+flag --autonomous-database-id
+flag --from-json
+json autonomousDatabaseId

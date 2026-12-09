@@ -1,0 +1,14 @@
+# oci db autonomous-database start (OCI CLI 3.97.1); names only, recorded offline
+flag --autonomous-database-id
+flag --from-json
+flag --if-match
+flag --max-wait-seconds
+flag --opc-dry-run
+flag --wait-for-state
+flag --wait-interval-seconds
+json autonomousDatabaseId
+json ifMatch
+json maxWaitSeconds
+json opcDryRun
+json waitForState
+json waitIntervalSeconds
