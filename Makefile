@@ -33,7 +33,7 @@ SELECTED := $(sort \
 	$(if $(filter internal/store/% internal/secret/% tools/dbreset/% tools/adbsetup/% tools/pgscram/% deploy/compose.yaml scripts/dev-db.sh go.mod go.sum,$(CHANGED)),store-test) \
 )
 
-.PHONY: check lint generate generate-check unit vuln scripts-test store-test selected selected-print
+.PHONY: check lint generate generate-check unit vuln scripts-test preflight store-test selected selected-print
 
 check: lint generate-check unit vuln selected
 
@@ -87,9 +87,13 @@ export AGENTMESH_TEST_ENGINES ?= postgres,oracle
 comma := ,
 STORE_ENGINES := $(subst $(comma), ,$(AGENTMESH_TEST_ENGINES))
 STORE_KEYS = $(if $(filter postgres,$(STORE_ENGINES)),AGENTMESH_TEST_PG_PW) $(if $(filter oracle,$(STORE_ENGINES)),AGENTMESH_TEST_ADB_PW)
-store-test:
+# The test databases are reachable: the bound ADB is checked and started when
+# oracle is selected, and the local database is brought up when postgres is.
+preflight:
+	scripts/test-preflight.sh
+
+store-test: preflight
 	@$(if $(strip $(STORE_KEYS)),:,echo "store-test: AGENTMESH_TEST_ENGINES selects no known engine" >&2; exit 1)
-	$(if $(filter postgres,$(STORE_ENGINES)),scripts/dev-db.sh up)
 	@mkdir -p $(TEST_OUT)
 	scripts/with-keys.sh --scan $(TEST_OUT) $(strip $(STORE_KEYS)) -- \
 		go tool -modfile=tools.mod gotestsum --format pkgname-and-test-fails --jsonfile $(TEST_OUT)/store.json -- \

@@ -8,7 +8,7 @@ import (
 )
 
 const goodPg = `{"host": "127.0.0.1", "port": 55433, "database": "agentmesh_test", "admin_user": "am_test_admin"}`
-const goodOra = `{"connect": "(DESCRIPTION=)", "wallet_dir": "/w", "admin_user": "amtest_admin", "adb_ocid": "kept"}`
+const goodOra = `{"connect": "(DESCRIPTION=)", "wallet_dir": "/w", "admin_user": "am_test_admin", "adb_ocid": "kept"}`
 
 // repoWith writes .local/test-db.json holding body and returns a directory
 // below the repository root to start the walk from.
@@ -40,7 +40,7 @@ func TestLoadTargets_Good(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(tg.engines) != 2 || tg.pg.Port != 55433 || tg.ora.User != "amtest_admin" {
+	if len(tg.engines) != 2 || tg.pg.Port != 55433 || tg.ora.User != "am_test_admin" {
 		t.Errorf("targets = %+v", tg)
 	}
 }
@@ -71,6 +71,8 @@ func TestLoadTargets_Refuses(t *testing.T) {
 		{"non-loopback host", pgWith(`"host": "192.0.2.10"`), pgOnly, "postgres.host"},
 		{"host name", pgWith(`"host": "localhost"`), pgOnly, "postgres.host"},
 		{"empty host", pgWith(`"host": ""`), pgOnly, "postgres.host"},
+		{"oracle admin_user ADMIN", `{"oracle": ` + strings.Replace(goodOra, `"am_test_admin"`, `"ADMIN"`, 1) + `}`, map[string]string{EnvEngines: "oracle", EnvAdbPW: "b"}, "oracle.admin_user"},
+		{"oracle admin_user upper case", `{"oracle": ` + strings.Replace(goodOra, `"am_test_admin"`, `"AM_TEST_ADMIN"`, 1) + `}`, map[string]string{EnvEngines: "oracle", EnvAdbPW: "b"}, "oracle.admin_user"},
 		{"missing oracle connect", `{"oracle": {"admin_user": "a"}}`, map[string]string{EnvEngines: "oracle", EnvAdbPW: "b"}, "oracle.connect"},
 	}
 	for _, c := range cases {

@@ -11,13 +11,13 @@ import (
 	"fmt"
 	"math/big"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/ericfitz/agentmesh/internal/store"
 	"github.com/ericfitz/agentmesh/internal/store/dialect"
-	"github.com/ericfitz/agentmesh/internal/store/ora"
 )
 
 // Options configure a package's run.
@@ -48,6 +48,7 @@ type Env struct {
 	RuntimeRole string
 
 	names    RunNames
+	ora      oraRun
 	admin    closingAdmin
 	newAdm   func() (closingAdmin, error)
 	ownerDB  *store.DB
@@ -129,19 +130,24 @@ func adminFactory(tg targets, e dialect.Engine) func() (closingAdmin, error) {
 	case dialect.Postgres:
 		return func() (closingAdmin, error) { return newPgAdminFor(*tg.pg) }
 	case dialect.Oracle:
+		// One pin for every admin of the Env, Env.NewAdmin's included.
+		pin := &targetPin{}
 		return func() (closingAdmin, error) {
-			t := tg.ora
-			c, err := ora.NewConnector(ora.DSN(t.Connect, t.User, t.Password.Reveal(), t.WalletDir, 10), store.Dial)
+			home, err := os.UserHomeDir()
 			if err != nil {
-				return nil, err
+				return nil, fmt.Errorf("storetest: the home directory: %w", err)
 			}
-			return newOraAdmin(store.NewBoundedConnector(c)), nil
+			t := tg.ora
+			return newOraAdminFor(filepath.Join(home, ".keys"), tg.local, ConnectorDialer(OraConnectorFactory(t.User, t.Password)), pin), nil
 		}
 	}
 	return nil
 }
 
-func storeConfig(tg targets, e dialect.Engine, u RunUser, owner string, maxOpen int) store.Config {
+// storeConfig is a pool's configuration for the run. On Oracle it dials the
+// descriptor and the wallet snapshot of the admin's first passing check
+// (run), never the alias or the wallet directory the copy names.
+func storeConfig(tg targets, run oraRun, e dialect.Engine, u RunUser, owner string, maxOpen int) store.Config {
 	c := store.Config{
 		Engine: e, User: u.Name, Password: u.Password, Owner: owner,
 		MaxOpenConns: maxOpen, MaxIdleConns: maxOpen,
@@ -151,7 +157,7 @@ func storeConfig(tg targets, e dialect.Engine, u RunUser, owner string, maxOpen 
 	case dialect.Postgres:
 		c.Connect = tg.pg.connect()
 	case dialect.Oracle:
-		c.Connect, c.WalletDir = tg.ora.Connect, tg.ora.WalletDir
+		c.Connect, c.WalletDir = run.Connect, run.WalletDir
 	}
 	return c
 }
@@ -185,6 +191,11 @@ func setupEngine(tg targets, e dialect.Engine, opts Options) (*Env, error) {
 		_ = admin.close()
 		return nil, err
 	}
+	if a, ok := admin.(*oraAdmin); ok {
+		if env.ora, err = a.runConfig(); err != nil {
+			return nil, errors.Join(err, teardown(env))
+		}
+	}
 	if err := env.open(ctx, tg); err != nil {
 		return nil, errors.Join(err, teardown(env))
 	}
@@ -197,7 +208,7 @@ func setupEngine(tg targets, e dialect.Engine, opts Options) (*Env, error) {
 func (env *Env) open(ctx context.Context, tg targets) error {
 	var err error
 	n := env.names
-	env.ownerDB, err = store.Open(ctx, storeConfig(tg, env.Engine, n.Owner, n.Owner.Name, 2))
+	env.ownerDB, err = store.Open(ctx, storeConfig(tg, env.ora, env.Engine, n.Owner, n.Owner.Name, 2))
 	if err != nil {
 		return err
 	}
@@ -207,19 +218,19 @@ func (env *Env) open(ctx context.Context, tg targets) error {
 			return fmt.Errorf("fixture: %w", err)
 		}
 	}
-	env.Config = storeConfig(tg, env.Engine, n.Runtime, n.Owner.Name, runtimePoolCap)
+	env.Config = storeConfig(tg, env.ora, env.Engine, n.Runtime, n.Owner.Name, runtimePoolCap)
 	if env.DB, err = store.Open(ctx, env.Config); err != nil {
 		return err
 	}
 	for _, x := range n.ExtraOwners {
-		db, err := store.Open(ctx, storeConfig(tg, env.Engine, x, x.Name, 2))
+		db, err := store.Open(ctx, storeConfig(tg, env.ora, env.Engine, x, x.Name, 2))
 		if err != nil {
 			return err
 		}
 		env.extraDBs = append(env.extraDBs, db)
 		env.extras = append(env.extras, ExtraOwner{
 			Name: x.Name, Owner: db.SQL(),
-			Config: storeConfig(tg, env.Engine, n.Runtime, x.Name, runtimePoolCap),
+			Config: storeConfig(tg, env.ora, env.Engine, n.Runtime, x.Name, runtimePoolCap),
 		})
 	}
 	return nil
@@ -312,4 +323,10 @@ func (env *Env) ExtraOwner(t *testing.T, i int) ExtraOwner {
 		t.Fatalf("storetest: ExtraOwner(%d): the run has %d extra owners", i, len(env.extras))
 	}
 	return env.extras[i-1]
+}
+
+// oraAdminFactory makes the Oracle admins of one Env.
+func oraAdminFactory(keysDir, localDir string, dial Dialer) func() (closingAdmin, error) {
+	pin := &targetPin{}
+	return func() (closingAdmin, error) { return newOraAdminFor(keysDir, localDir, dial, pin), nil }
 }

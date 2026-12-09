@@ -30,6 +30,11 @@ func DSN(connect, user, password, walletDir string, connectTimeoutSeconds int) s
 	if walletDir != "" {
 		q.Set("wallet", walletDir)
 		q.Set("ssl", "true")
+		// The server-name match: the server's certificate must verify, against
+		// the wallet's certificates, for the descriptor's host. go-ora's default
+		// is on; it is set here so no change of default can turn it off, and no
+		// other option of this function sets it.
+		q.Set("ssl verify", "true")
 	}
 	u := url.URL{
 		Scheme:   "oracle",

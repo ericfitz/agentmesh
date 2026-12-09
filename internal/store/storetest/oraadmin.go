@@ -6,32 +6,170 @@ import (
 	"database/sql/driver"
 	"errors"
 	"fmt"
+	"io"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/sijms/go-ora/v2/network"
+
+	"github.com/ericfitz/agentmesh/internal/secret"
+	"github.com/ericfitz/agentmesh/internal/store"
+	"github.com/ericfitz/agentmesh/internal/store/ora"
 )
 
-// errOracleTargetCheck is CheckIdentity's answer until Task 6 wires it to the
-// target check: the Oracle harness creates nothing before that check exists.
-var errOracleTargetCheck = errors.New("storetest: the Oracle target check is not wired yet (Task 6 wires CheckIdentity to CheckTarget); the Oracle harness creates nothing until then")
-
-// oraAdmin is the Oracle test admin.
+// oraAdmin is the Oracle test admin (am_test_admin). Its only connection is
+// the pinned session of its latest CheckTarget; it dials nowhere else. Every
+// check is kept, with its wallet snapshot, until the admin's close: the run's
+// store.Config names the first check's snapshot (oraRun), and the teardown
+// closes every pool of the run before it closes the admin.
 type oraAdmin struct {
-	p *pinned
+	p                 *pinned
+	keysDir, localDir string
+	dial              Dialer
+	checks            []TargetCheck
+	run               oraRun
+	// pin holds the bound database and wallet of the run's first passing
+	// check, shared by every admin of one Env; every later check must name the
+	// same, or it is refused before it dials.
+	pin *targetPin
+	// adopted admins work over a check their caller made (AdoptOracleCheck)
+	// and cannot check again.
+	adopted bool
+	// onCreated, when set, is told each name whose CREATE returned nil, before
+	// the next CREATE (adbsetup's acceptance record).
+	onCreated func(name string) error
 }
 
-func newOraAdmin(c driver.Connector) *oraAdmin { return &oraAdmin{p: newPinned(c)} }
+// oraRun is what the run's Oracle store.Config dials: the first passing
+// check's descriptor and wallet snapshot.
+type oraRun struct{ Connect, WalletDir string }
 
-func (a *oraAdmin) close() error { return a.p.close() }
+// newOraAdminFor is the harness's Oracle admin: it logs in as the account
+// through dial, after LoadOracleTarget(keysDir, localDir) and CheckTarget.
+func newOraAdminFor(keysDir, localDir string, dial Dialer, pin *targetPin) *oraAdmin {
+	if pin == nil {
+		pin = &targetPin{}
+	}
+	return &oraAdmin{p: &pinned{}, keysDir: keysDir, localDir: localDir, dial: dial, pin: pin}
+}
 
-// CheckIdentity dials nothing and fails until Task 6.
-func (a *oraAdmin) CheckIdentity(context.Context) error {
+// targetPin is one Env's pinned target: the binding's id, the wallet's id and
+// its digest from the run's first passing check, by any of its admins.
+type targetPin struct {
+	mu sync.Mutex
+	t  *OracleTarget
+}
+
+// check refuses a target other than the pinned one; set pins t when none is.
+func (p *targetPin) check(t OracleTarget) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.t != nil && (t.AdbOCID != p.t.AdbOCID || t.WalletSHA256 != p.t.WalletSHA256 || t.WalletAdbOCID != p.t.WalletAdbOCID) {
+		return &TargetRefusedError{Err: errors.New("storetest: the binding or the wallet changed since this run's first check (another database or wallet); refused before any statement")}
+	}
+	return nil
+}
+
+// errPinRefused is the pin's refusal of a second, different target.
+var errPinRefused = errors.New("storetest: another admin of this run pinned a different binding or wallet; refused")
+
+// set pins t when no target is pinned; a pin set to another target (one
+// raced past check by a concurrent admin of the same Env) is a refusal.
+func (p *targetPin) set(t OracleTarget) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.t == nil {
+		p.t = &t
+		return nil
+	}
+	if t.AdbOCID != p.t.AdbOCID || t.WalletSHA256 != p.t.WalletSHA256 || t.WalletAdbOCID != p.t.WalletAdbOCID {
+		return &TargetRefusedError{Err: errPinRefused}
+	}
+	return nil
+}
+
+// AdoptOracleCheck returns the Oracle admin over a check the caller made and
+// owns (adbsetup, dbreset): its statements go over tc.Conn and nowhere else,
+// and its CheckIdentity refuses, because a lost session is replaced only by a
+// whole new CheckTarget. Closing the check stays the caller's.
+//
+// onCreated, when given, is called with each name whose CREATE returned nil,
+// before the next statement; its error stops CreateRun, which then reports
+// that name among CreateRunError.Created.
+func AdoptOracleCheck(tc TargetCheck, onCreated ...func(name string) error) Admin {
+	a := &oraAdmin{p: &pinned{conn: tc.Conn, checked: tc.Conn != nil}, adopted: true}
+	if len(onCreated) > 0 {
+		a.onCreated = onCreated[0]
+	}
+	return a
+}
+
+func (a *oraAdmin) close() error {
+	a.p.mu.Lock()
+	a.p.drop()
+	a.p.mu.Unlock()
+	var errs []error
+	for _, c := range a.checks {
+		errs = append(errs, c.Close())
+	}
+	a.checks = nil
+	return errors.Join(append(errs, a.p.close())...)
+}
+
+// runConfig is the run's Oracle descriptor and wallet snapshot, from the
+// first passing check; it fails before any check has passed.
+func (a *oraAdmin) runConfig() (oraRun, error) {
+	a.p.mu.Lock()
+	defer a.p.mu.Unlock()
+	if a.run.Connect == "" {
+		return oraRun{}, ErrNotChecked
+	}
+	return a.run, nil
+}
+
+// CheckIdentity loads the target (the machine-wide binding, then the copy)
+// and checks it with CheckTarget as the account; the session it returns
+// becomes the admin's only connection. When the account's login answers
+// ORA-28001 or ORA-28002, the error names the code and points at the
+// provisioning script, run while no suite is running.
+func (a *oraAdmin) CheckIdentity(ctx context.Context) error {
 	a.p.mu.Lock()
 	defer a.p.mu.Unlock()
 	a.p.drop()
-	return errOracleTargetCheck
+	if a.adopted {
+		return errors.New("storetest: this Oracle admin works over its caller's check; check again through a new CheckTarget")
+	}
+	t, err := LoadOracleTarget(a.keysDir, a.localDir)
+	if err != nil {
+		return err
+	}
+	if a.pin == nil {
+		a.pin = &targetPin{}
+	}
+	if err := a.pin.check(t); err != nil {
+		return err
+	}
+	tc, err := CheckTarget(ctx, t, t.Connect, a.dial)
+	if err != nil {
+		var oe *network.OracleError
+		if IsDialError(err) && errors.As(err, &oe) && (oe.ErrCode == 28001 || oe.ErrCode == 28002) {
+			return fmt.Errorf("storetest: the test account's login answered ORA-%05d (its password has expired or expires soon): run the provisioning script while no suite is running", oe.ErrCode)
+		}
+		return err
+	}
+	if err := a.pin.set(t); err != nil {
+		_ = tc.Close()
+		return err
+	}
+	a.checks = append(a.checks, tc)
+	if a.run.Connect == "" {
+		a.run = oraRun{Connect: tc.Descriptor, WalletDir: tc.WalletDir}
+	}
+	a.p.conn = tc.Conn
+	a.p.checked = true
+	return nil
 }
 
 func oq(name string) string { return `"` + strings.ToUpper(name) + `"` }
@@ -67,6 +205,9 @@ func (a *oraAdmin) CreateRun(ctx context.Context, names RunNames) error {
 		} else {
 			created.ExtraOwners = append(created.ExtraOwners, RunUser{Name: o.Name})
 		}
+		if err := a.noteCreated(o.Name); err != nil {
+			return fail(err)
+		}
 		if err := a.p.do(ctx, "grant to "+o.Name, "GRANT CREATE SESSION, CREATE TABLE, CREATE SEQUENCE, CREATE PROCEDURE TO "+oq(o.Name)); err != nil {
 			return fail(err)
 		}
@@ -75,21 +216,36 @@ func (a *oraAdmin) CreateRun(ctx context.Context, names RunNames) error {
 		return fail(err)
 	}
 	created.Role = names.Role
+	if err := a.noteCreated(names.Role); err != nil {
+		return fail(err)
+	}
 	if err := a.createUser(ctx, names.Runtime, ""); err != nil {
 		return fail(err)
 	}
 	created.Runtime.Name = names.Runtime.Name
+	if err := a.noteCreated(names.Runtime.Name); err != nil {
+		return fail(err)
+	}
 	if err := a.p.do(ctx, "grant to "+names.Runtime.Name, "GRANT CREATE SESSION, "+oq(names.Role)+" TO "+oq(names.Runtime.Name)); err != nil {
 		return fail(err)
 	}
 	return nil
 }
 
+// noteCreated hands a name whose CREATE returned nil to the caller's record
+// (AdoptOracleCheck's onCreated); an error stops CreateRun there.
+func (a *oraAdmin) noteCreated(name string) error {
+	if a.onCreated == nil {
+		return nil
+	}
+	return a.onCreated(name)
+}
+
 func (a *oraAdmin) createUser(ctx context.Context, u RunUser, tail string) error {
 	pw := u.Password.Reveal()
 	//nolint:gosec // the name matched the run-name pattern; the password matched [A-Za-z0-9]{24}.
 	stmt := "CREATE USER " + oq(u.Name) + ` IDENTIFIED BY "` + pw + `"` + tail
-	return a.p.do(ctx, "create user "+u.Name, stmt, pw)
+	return a.p.do(ctx, "create user "+u.Name, stmt)
 }
 
 // KillSessions kills every live session of user, on every instance (the ADB
@@ -194,4 +350,57 @@ func (a *oraAdmin) dropUser(ctx context.Context, name string) error {
 		case <-time.After(dropUserPause):
 		}
 	}
+}
+
+// ConnectorFactory makes the driver.Connector of one login for a wallet
+// snapshot and a descriptor that CheckTarget hands over.
+type ConnectorFactory func(walletDir, descriptor string) (driver.Connector, error)
+
+// OraConnectorFactory is go-ora's connector for user and pw, with the
+// session connector's bounded handshake and every socket through store.Dial.
+// The server-name match stays on (internal/store/ora). Connect errors are
+// redacted of the password and the DSN.
+func OraConnectorFactory(user string, pw secret.String) ConnectorFactory {
+	return func(walletDir, descriptor string) (driver.Connector, error) {
+		dsn := ora.DSN(descriptor, user, pw.Reveal(), walletDir, 10)
+		c, err := ora.NewConnector(dsn, store.Dial)
+		if err != nil {
+			return nil, secret.Redact(err, pw.Reveal(), dsn, descriptor)
+		}
+		return &redactingConnector{inner: store.NewBoundedConnector(c), redact: []string{pw.Reveal(), dsn, descriptor}}, nil
+	}
+}
+
+// ConnectorDialer is a Dialer over f, with no limit on logins (the account's).
+func ConnectorDialer(f ConnectorFactory) Dialer {
+	return func(_ context.Context, walletDir, descriptor string) (*sql.DB, error) {
+		c, err := f(walletDir, descriptor)
+		if err != nil {
+			return nil, err
+		}
+		return sql.OpenDB(c), nil
+	}
+}
+
+type redactingConnector struct {
+	inner  driver.Connector
+	redact []string
+}
+
+func (c *redactingConnector) Connect(ctx context.Context) (driver.Conn, error) {
+	conn, err := c.inner.Connect(ctx)
+	if err != nil {
+		return nil, secret.Redact(err, c.redact...)
+	}
+	return conn, nil
+}
+
+func (c *redactingConnector) Driver() driver.Driver { return c.inner.Driver() }
+
+// Close closes the inner connector when it is an io.Closer.
+func (c *redactingConnector) Close() error {
+	if cl, ok := c.inner.(io.Closer); ok {
+		return cl.Close()
+	}
+	return nil
 }

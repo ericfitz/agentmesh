@@ -63,13 +63,13 @@ func (a *pgAdmin) CheckIdentity(ctx context.Context) error {
 		return fmt.Errorf("storetest: postgres host %q in .local/test-db.json is not a loopback IP literal", a.target.Host)
 	}
 	if err := a.p.fresh(ctx); err != nil {
-		return DescribeError("storetest: postgres admin session", err, a.target.Password.Reveal(), a.target.connect())
+		return DescribeError("storetest: postgres admin session", err)
 	}
 	var db, grant string
 	const qdb, qgrant = "SELECT current_database()", "SELECT current_setting('createrole_self_grant')"
 	if err := a.p.conn.QueryRowContext(ctx, qdb).Scan(&db); err != nil {
 		a.p.drop()
-		return DescribeError("storetest: postgres identity check", err, qdb)
+		return DescribeError("storetest: postgres identity check", err)
 	}
 	if db != a.target.Database {
 		a.p.drop()
@@ -77,7 +77,7 @@ func (a *pgAdmin) CheckIdentity(ctx context.Context) error {
 	}
 	if err := a.p.conn.QueryRowContext(ctx, qgrant).Scan(&grant); err != nil {
 		a.p.drop()
-		return DescribeError("storetest: postgres precondition check", err, qgrant)
+		return DescribeError("storetest: postgres precondition check", err)
 	}
 	if grant != "set, inherit" {
 		a.p.drop()
@@ -146,7 +146,7 @@ func (a *pgAdmin) createLogin(ctx context.Context, u RunUser) error {
 	}
 	//nolint:gosec // the name matched the run-name pattern; the verifier is base64 and '$', ':' only.
 	stmt := `CREATE ROLE "` + u.Name + `" LOGIN PASSWORD '` + v + `'`
-	return a.p.do(ctx, "create role "+u.Name, stmt, v, u.Password.Reveal())
+	return a.p.do(ctx, "create role "+u.Name, stmt)
 }
 
 // KillSessions terminates every session of user, a run login.

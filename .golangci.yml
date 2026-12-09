@@ -33,3 +33,7 @@ linters:
               desc: tokens and passwords come from crypto/rand only
   exclusions:
     generated: strict
+
+formatters:
+  enable:
+    - gofmt

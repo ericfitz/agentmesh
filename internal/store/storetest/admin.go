@@ -6,6 +6,7 @@ import (
 	"database/sql/driver"
 	"errors"
 	"fmt"
+	"io"
 	"regexp"
 	"strconv"
 	"strings"
@@ -158,6 +159,9 @@ func (p *pinned) drop() {
 // fresh takes a new session for a check. Caller holds mu.
 func (p *pinned) fresh(ctx context.Context) error {
 	p.drop()
+	if p.db == nil {
+		return ErrNotChecked
+	}
 	c, err := p.db.Conn(ctx)
 	if err != nil {
 		return err
@@ -209,6 +213,9 @@ func (p *pinned) close() error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.drop()
+	if p.db == nil {
+		return nil
+	}
 	return p.db.Close()
 }
 
@@ -261,13 +268,13 @@ func alreadyGone(err error) bool {
 }
 
 // do runs one statement; its error is labeled with op and carries a server
-// code or redacted text only (DescribeError), never the statement.
-func (p *pinned) do(ctx context.Context, op, stmt string, redact ...string) error {
+// code or its class only (DescribeError), never the statement or any text.
+func (p *pinned) do(ctx context.Context, op, stmt string) error {
 	if err := p.exec(ctx, stmt); err != nil {
 		if errors.Is(err, ErrNotChecked) {
 			return err
 		}
-		return DescribeError("storetest: "+op, err, append([]string{stmt}, redact...)...)
+		return DescribeError("storetest: "+op, err)
 	}
 	return nil
 }
@@ -301,3 +308,53 @@ type CreateRunError struct {
 
 func (e *CreateRunError) Error() string { return e.Err.Error() }
 func (e *CreateRunError) Unwrap() error { return e.Err }
+
+// SecondConnectError is OnceConnector's answer to every Connect after the
+// first: no dial was made. First holds the first attempt's error (nil when
+// that login passed). The type has no Unwrap, so it neither is nor wraps
+// driver.ErrBadConn and database/sql stops dialing at it.
+type SecondConnectError struct{ First error }
+
+func (e *SecondConnectError) Error() string {
+	if e.First == nil {
+		return "storetest: a second login was refused without dialing (one login per run; the first login passed)"
+	}
+	return "storetest: a second login was refused without dialing (one login per run; the first attempt failed)"
+}
+
+// OnceConnector wraps c so that it is dialed at most once: the first Connect
+// calls c.Connect (guarded by a sync.Once, so a concurrent caller waits for
+// it and sees its outcome), and every later Connect fails without dialing,
+// returning a *SecondConnectError. ADMIN's Dialer opens its pool over it, so
+// one ADMIN login per run is enforced below database/sql, which calls Connect
+// again after a driver.ErrBadConn. Driver is forwarded, and Close when c
+// implements io.Closer.
+func OnceConnector(c driver.Connector) driver.Connector { return &onceConnector{c: c} }
+
+type onceConnector struct {
+	c     driver.Connector
+	once  sync.Once
+	first error
+}
+
+func (o *onceConnector) Connect(ctx context.Context) (driver.Conn, error) {
+	ran := false
+	var conn driver.Conn
+	o.once.Do(func() {
+		ran = true
+		conn, o.first = o.c.Connect(ctx)
+	})
+	if ran {
+		return conn, o.first
+	}
+	return nil, &SecondConnectError{First: o.first}
+}
+
+func (o *onceConnector) Driver() driver.Driver { return o.c.Driver() }
+
+func (o *onceConnector) Close() error {
+	if cl, ok := o.c.(io.Closer); ok {
+		return cl.Close()
+	}
+	return nil
+}

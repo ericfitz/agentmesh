@@ -21,18 +21,18 @@ const (
 	EnvAdbPW   = "AGENTMESH_TEST_ADB_PW"
 )
 
-// oraTarget is the Oracle test database, from the oracle key of
-// .local/test-db.json and AGENTMESH_TEST_ADB_PW. Task 6 completes it.
+// oraTarget is the Oracle test account, from the oracle key of
+// .local/test-db.json and AGENTMESH_TEST_ADB_PW. What it dials comes from
+// CheckTarget (the binding, a verified wallet snapshot and its descriptor).
 type oraTarget struct {
-	Connect   string
-	WalletDir string
-	User      string
-	Password  secret.String
+	User     string
+	Password secret.String
 }
 
 // targets are the selected engines' test databases, in selection order.
 type targets struct {
 	engines []dialect.Engine
+	local   string
 	pg      *pgTarget
 	ora     *oraTarget
 }
@@ -95,7 +95,7 @@ func loadTargets(getenv func(string) string, startDir string) (targets, error) {
 	if err := json.Unmarshal(raw, &top); err != nil {
 		return targets{}, fmt.Errorf("storetest: %s does not parse: %w", path, err)
 	}
-	t := targets{engines: engines}
+	t := targets{engines: engines, local: filepath.Dir(path)}
 	for _, e := range engines {
 		section, ok := top[string(e)]
 		if !ok {
@@ -144,6 +144,10 @@ func parsePg(section json.RawMessage, getenv func(string) string) (*pgTarget, er
 	return &pgTarget{Host: v.Host, Port: v.Port, Database: v.Database, User: v.AdminUser, Password: secret.New(pw)}, nil
 }
 
+// OracleAccount is the Oracle test account's name: the provisioning script's
+// account phase creates it, and the harness logs in as it and nothing else.
+const OracleAccount = "am_test_admin"
+
 // parseOra reads the members the harness uses; the oracle key also holds the
 // provisioning script's members, which are not the harness's to judge.
 func parseOra(section json.RawMessage, getenv func(string) string) (*oraTarget, error) {
@@ -160,12 +164,14 @@ func parseOra(section json.RawMessage, getenv func(string) string) (*oraTarget, 
 		return nil, errors.New("oracle.connect is missing")
 	case v.AdminUser == "":
 		return nil, errors.New("oracle.admin_user is missing (Task 6 creates the test account)")
+	case v.AdminUser != OracleAccount:
+		return nil, fmt.Errorf("oracle.admin_user is not %s, the test account the provisioning script creates", OracleAccount)
 	}
 	pw := getenv(EnvAdbPW)
 	if pw == "" {
 		return nil, fmt.Errorf("the environment variable %s is not set (run the suite through make store-test)", EnvAdbPW)
 	}
-	return &oraTarget{Connect: v.Connect, WalletDir: v.WalletDir, User: v.AdminUser, Password: secret.New(pw)}, nil
+	return &oraTarget{User: v.AdminUser, Password: secret.New(pw)}, nil
 }
 
 // validName reports whether a configured database or login name may

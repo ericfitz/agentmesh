@@ -194,3 +194,7 @@ func pinOf(a Admin) *pinned {
 	}
 	panic("unknown admin")
 }
+
+// newOraAdmin is an Oracle admin over a recording connector, for tests that
+// mark its session checked with forceChecked (its CheckIdentity cannot pass).
+func newOraAdmin(c driver.Connector) *oraAdmin { return &oraAdmin{p: newPinned(c)} }

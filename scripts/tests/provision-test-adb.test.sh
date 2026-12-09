@@ -8,6 +8,8 @@ set -euo pipefail
 set +xv
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=scripts/tests/selftest-keys.sh
+. "$here/selftest-keys.sh"
 script="$(cd "$here/.." && pwd)/provision-test-adb.sh"
 [[ -f $script ]] || { echo "provision-test-adb.test: $script not found" >&2; exit 1; }
 [[ -x $here/fake-oci ]] || { echo "provision-test-adb.test: $here/fake-oci is missing or not executable" >&2; exit 1; }
@@ -17,7 +19,10 @@ real_chmod=$(command -v chmod)
 real_mv=$(command -v mv)
 
 top=$(mktemp -d)
-trap 'rm -rf "$top"' EXIT
+# Directories made outside the root (the stand-in of case 41, its sibling, case 39's
+# temporary package) are removed with it, however the test ends.
+cleanup_extra=()
+trap 'rm -rf "$top" ${cleanup_extra[@]+"${cleanup_extra[@]}"}' EXIT
 fakebin=$top/bin
 mkdir "$fakebin"
 printf '#!/bin/sh\nexec bash "%s" "$@"\n' "$here/fake-oci" >"$fakebin/oci"
@@ -30,9 +35,19 @@ fi
 
 export AGENTMESH_KEYS_SELFTEST=1
 export AGENTMESH_PROVISION_POLL_SECONDS=0
+# The inherited values are never read: this test sets each itself.
+unset AGENTMESH_KEYS_DIR AGENTMESH_LOCAL_DIR ADBSETUP_PKG ADBSETUP_HELPER_EXIT ADBSETUP_HELPER_LOG
+# Case 41 moves HOME; the account phase's real go build keeps the caches it has now.
+GOCACHE=$(go env GOCACHE) GOMODCACHE=$(go env GOMODCACHE)
+export GOCACHE GOMODCACHE
 unset FAKE_OCI_FAIL_AT FAKE_OCI_FAIL_AFTER FAKE_OCI_SLEEP_AT FAKE_OCI_EMPTY_LIST FAKE_OCI_ADB_LIST_RAW FAKE_OCI_WALLET_FIFO STUB_FIND STUB_DGST MV_MODE pw
 
 ADMIN=AGENTMESH_TEST_ADB_ADMIN_PW
+ACCT=AGENTMESH_TEST_ADB_PW
+MARKER=.agentmesh-selftest-keys
+HELPER_PKG=./scripts/tests/adbsetup-helper
+# acct_phase: 1 from case 36 on, where the account key file is expected.
+acct_phase=0
 WALLETPW=AGENTMESH_TEST_ADB_WALLET_PW
 BINDING=agentmesh-adb-binding.json
 config='{"oci_profile":"fakeprofile","oci_region":"fakeregion","compartment_name":"fake-compartment-x","adb_display_name":"fake-adb-display","adb_db_name":"FAKEDB1"}'
@@ -44,10 +59,11 @@ fresh() {
 	keys=$c/keys local=$c/local state=$c/state tmpd=$c/tmp
 	mkdir -m 700 "$keys"
 	mkdir "$local" "$state" "$tmpd"
+	selftest_mark_keys "$top" "$keys"
 	printf '%s\n' "$config" >"$local/test-adb.json"
 	echo fake_tenancy_0 >"$state/tenancy"
 	echo 1 >"$state/quota"
-	export AGENTMESH_KEYS_DIR=$keys AGENTMESH_LOCAL_DIR=$local FAKE_OCI_STATE=$state TMPDIR=$tmpd
+	export AGENTMESH_KEYS_DIR=$keys AGENTMESH_LOCAL_DIR=$local FAKE_OCI_STATE=$state TMPDIR=$tmpd ADBSETUP_HELPER_LOG=$c/helper.log
 	: >"$state/argv.log"
 }
 
@@ -102,13 +118,59 @@ lone_audit() {
 		'at least 1 hour after the modification time (Audit ingestion lag)' "younger than the tenancy's Audit retention" \
 		'subcompartments included' 'the database search found no candidate either' 'Otherwise the result is uncertain: keep the file' \
 		'exactly one such database' 'record its binding by hand as docs/test-databases.md describes' \
-		'If you are uncertain, keep the password file and leave every database and binding untouched'; do
+		'If you are uncertain, keep the password file and leave every database and binding untouched' \
+		'If this file may have been written or edited by hand, for any reason (the steps of statuses 6 and 7, or the stop for a missing admin password file), its modification time dates that write, not the create' \
+		'do not bind and do not terminate from this step; keep the file and leave every candidate untouched' \
+		'Only for a file never written or edited by hand does the following apply' \
+		'Such a file has no further step here: the stop stays until Eric decides'; do
 		grep -qF -- "$e" <<<"$out" || { why="the lone-file step lacks: $e"; return 1; }
 	done
+	edit_first || return 1
+	no_event_conditioned || return 1
 	for e in 'it is your test database' 'at or after'; do
 		! grep -qF -- "$e" <<<"$out" || { why="the lone-file step still says: $e"; return 1; }
 	done
 	step_guarded
+}
+# edit_first: the edit-history decision comes before the whole Audit procedure,
+# and the edited branch holds no "at that time".
+edit_first() {
+	local step pre
+	step=$(sed -n 's/^provision-test-adb: manual step: //p' <<<"$out")
+	pre=${step%%An earlier create*}
+	[[ $pre != "$step" && $pre == *"do not bind and do not terminate from this step"* ]] ||
+		{ why="the edit-history decision does not come before the Audit procedure"; return 1; }
+	[[ $pre != *"at that time"* ]] || { why="the edited branch says at that time"; return 1; }
+	return 0
+}
+# no_event_conditioned: in the no-event branch, every sentence that offers removing
+# the file carries the condition that the file was never edited by hand.
+no_event_conditioned() {
+	local step s lc
+	step=$(sed -n 's/^provision-test-adb: manual step: //p' <<<"$out")
+	step=${step//. /$'\n'}
+	while IFS= read -r s; do
+		lc=${s,,}
+		[[ $lc == *"no createautonomousdatabase event by your principal"* && $lc == *remove* ]] || continue
+		[[ $lc == *"never written or edited by hand"* ]] || { why="a removal in the no-event branch lacks the hand-edit condition: $s"; return 1; }
+	done <<<"$step"
+	return 0
+}
+# console_opening: the manual step opens with the OCID comparison and prints no id.
+console_opening() {
+	local step
+	step=$(sed -n 's/^provision-test-adb: manual step: //p' <<<"$out")
+	[[ $step == "in the OCI console, open the database whose OCID equals adb_ocid in $keys/$BINDING"* && $step == *"if they differ, change nothing"* ]] ||
+		{ why="the step does not open with the OCID comparison"; return 1; }
+	! grep -qE 'fake_[a-z]+_[0-9]+' <<<"$step" || { why="the step prints an id"; return 1; }
+}
+# hand_write: the step's sentences on writing the admin password file by hand.
+hand_write() {
+	local e
+	for e in "never in or by an agent's session" '24 letters and digits' 'in an editor in your own terminal, not with a shell command and not from an agent' \
+		'backup or swap file' "never paste the password into a chat or an agent's prompt" 'no tool writes this file' "export $ADMIN='<password>', and its mode 600"; do
+		grep -qF -- "$e" <<<"$out" || { why="the step lacks: $e"; return 1; }
+	done
 }
 # no_terminate_offer: the manual step never offers terminating a database.
 no_terminate_offer() {
@@ -129,6 +191,9 @@ step_guarded() {
 	step=${step//; /$'\n'}
 	while IFS= read -r s; do
 		lc=${s,,}
+		# A prohibition is no offer: the edited branch's "do not bind and do not
+		# terminate" is taken out before the sentence is judged.
+		lc=${lc//"do not bind and do not terminate"/}
 		[[ $lc == *remove* || $lc == *terminat* || $lc == *"record its binding"* ]] || continue
 		[[ $lc == *"so linked"* || $lc == *"no createautonomousdatabase event by your principal"* ]] ||
 			{ why="an offer without the audit link: $s"; return 1; }
@@ -146,7 +211,7 @@ secrets=() secret_names=()
 load_secrets() {
 	local n v rc=0
 	secrets=() secret_names=()
-	for n in $ADMIN $WALLETPW; do
+	for n in $ADMIN $WALLETPW $ACCT; do
 		[[ -f $keys/$n ]] || continue
 		if ! v=$(keyval "$n"); then
 			why="${why:+$why; }the key file $n cannot be sourced"
@@ -197,6 +262,12 @@ hygiene() {
 		[[ -e $f ]] || continue
 		case ${f##*/} in
 		"$ADMIN" | "$WALLETPW" | "$BINDING" | agentmesh-adb-wallet | .agentmesh-provision) ;;
+		"$MARKER")
+			[[ -f $f && ! -L $f ]] || { why="the marker is not a regular file"; return 1; }
+			;;
+		"$ACCT")
+			((acct_phase)) || { why="stray entry in the keys directory: ${f##*/} (before the account phase's cases)"; return 1; }
+			;;
 		*) why="stray entry in the keys directory: ${f##*/}"; return 1 ;;
 		esac
 	done
@@ -329,6 +400,7 @@ for variant in 'adbs "[]"' 'adbs "map(.\"lifecycle-state\" = \"TERMINATED\")"' '
 	unset FAKE_OCI_FAIL_AT
 	if ! { check [ "$rc" -ne 0 ] && check stopped && check grep -q 'to start over' <<<"$out" &&
 		check grep -q 'only once you have matched its OCID to adb_ocid in' <<<"$out" && check [ "$(grep -c 'independently identified' <<<"$out" || true)" -eq 0 ] &&
+		check grep -qF "remove $keys/$BINDING, $keys/$ADMIN and $keys/$ACCT to start over" <<<"$out" &&
 		{ [[ $variant != export* ]] || check grep -q 'run again first' <<<"$out"; } &&
 		check [ "$(mutating_calls)" -eq 0 ] && check [ "$(filesum "$keys/$ADMIN" "$keys/$BINDING")" = "$before" ]; }; then
 		why="$variant: $why"
@@ -345,7 +417,7 @@ rm -f "${keys:?}/${ADMIN:?}"
 clear_log
 prov --oci-only
 ok=0
-if check [ "$rc" -ne 0 ] && check stopped && check grep -q "reset the ADMIN password in the console and write it to .*$ADMIN" <<<"$out" &&
+if check [ "$rc" -ne 0 ] && check stopped && check console_opening && check hand_write && check grep -qF "write it into $keys/$ADMIN yourself" <<<"$out" &&
 	check [ "$(cloud_calls)" -eq 0 ] && check [ ! -e "$keys/$ADMIN" ]; then
 	ok=1
 fi
@@ -797,6 +869,16 @@ if check [ "$first_rc" -ne 0 ] && check [ "$rc" -ne 0 ] && check stopped && chec
 	check lone_audit && check [ "$(grep -c -e 'did not reach OCI' -e 'to start over' <<<"$out" || true)" -eq 0 ]; then
 	ok=1
 fi
+# The file's time moved forward past the create (as a hand edit would): the step is the same.
+step_before=$(sed -n 's/^provision-test-adb: manual step: //p' <<<"$out")
+touch "$keys/$ADMIN"
+when2=$(mtime_utc "$keys/$ADMIN")
+prov --oci-only
+step_after=$(sed -n 's/^provision-test-adb: manual step: //p' <<<"$out")
+if ((ok)) && ! { check [ "$rc" -ne 0 ] && check lone_audit && check [ "${step_after//"$when2"/T}" = "${step_before//"$when"/T}" ]; }; then
+	why="after touch: $why"
+	ok=0
+fi
 local=$local_a
 export AGENTMESH_LOCAL_DIR=$local
 (umask 077 && jq -n --arg c "$(jq -r '.[0].id' "$state/compartments.json")" --arg a "$(jq -r '.[0].id' "$state/adbs.json")" \
@@ -1117,6 +1199,303 @@ prov --oci-only
 if ((ok)) && ! { check [ "$rc" -eq 0 ] && check [ "$(jq -r .postgres.port "$local/test-db.json")" = 55433 ] &&
 	check [ "$(copyval connect)" = fakedb1_tp ] && check [ ! -e "$local/test-db.json.lock" ]; }; then ok=0; fi
 result "a held test-db.json lock stops the copy's write; after it is gone the postgres key survives" $ok
+
+# The account phase (Task 6). From here on every run builds the helper through
+# ADBSETUP_PKG (the real go build, the real with-keys.sh, a compiled program);
+# the account's key file is expected in the keys directory.
+acct_phase=1
+export ADBSETUP_PKG=$HELPER_PKG
+helper_runs() { if [[ -e $c/helper.log ]]; then grep -c -x end "$c/helper.log" || true; else echo 0; fi; }
+# helper_args: the arguments of the helper's last run, one line.
+helper_args() { awk '/^exe /{a=""} /^arg /{a=a (a==""?"":" ") substr($0,5)} END{print a}' "$c/helper.log" 2>/dev/null || true; }
+acct_form() { grep -qE "^export $ACCT='[A-Za-z0-9]{24}'\$" "$keys/$ACCT" && [ "$(wc -l <"$keys/$ACCT" | tr -d ' ')" = 1 ]; }
+mode600() { [[ $(ls -l "$1") == -rw-------* ]]; }
+no_phase() { [ "$(helper_runs)" -eq 0 ] && [ ! -e "$keys/$ACCT" ]; }
+
+# 36. After a first run the phase ran once, after the OCI phase, with both password
+# variables, no password and no --set-password among its arguments; the account key
+# file exists with mode 600 in the generator's form; the binary was built in staging.
+fresh
+prov
+ok=0
+pstage=$(cd -P "$keys/.agentmesh-provision" 2>/dev/null && pwd -P || echo none)
+if check [ "$rc" -eq 0 ] && check [ "$(helper_runs)" -eq 1 ] &&
+	check [ "$(helper_args)" = "--keys-dir $keys --local-dir $local" ] &&
+	check grep -qx "env $ADMIN" "$c/helper.log" && check grep -qx "env $ACCT" "$c/helper.log" &&
+	check [ "$(grep -c -e set-password -e "$(keyval "$ADMIN")" -e "$(keyval "$ACCT")" "$c/helper.log" || true)" -eq 0 ] &&
+	check grep -q -e "^exe $pstage/" -e "^exe $keys/.agentmesh-provision/" "$c/helper.log" && check mode600 "$keys/$ACCT" && check acct_form &&
+	check [ "$(calls 'generate-wallet')" -eq 1 ] && check hygiene; then
+	ok=1
+fi
+result "the account phase runs once after a first run, built in staging, and writes its key file" $ok
+
+# 37. A second run runs it once more with the same arguments; the key file is kept.
+acct_before=$(filesum "$keys/$ACCT")
+prov
+ok=0
+if check [ "$rc" -eq 0 ] && check [ "$(helper_runs)" -eq 2 ] && check [ "$(helper_args)" = "--keys-dir $keys --local-dir $local" ] &&
+	check [ "$(filesum "$keys/$ACCT")" = "$acct_before" ] && check hygiene; then
+	ok=1
+fi
+# Status 5 on a first run: a stop that names the key file it wrote.
+fresh
+ADBSETUP_HELPER_EXIT=5 prov
+if ((ok)) && ! { check [ "$rc" -ne 0 ] && check stopped_after "wrote the account key file $keys/$ACCT" &&
+	check grep -q 'manual step: in the OCI console, .*as ADMIN, .*drop the user am_test_admin' <<<"$out"; }; then
+	why="status 5, first run: $why"
+	ok=0
+fi
+acct_before=$(filesum "$keys/$ACCT")
+ADBSETUP_HELPER_EXIT=5 prov
+if ((ok)) && ! { check [ "$rc" -ne 0 ] && check stopped && check grep -q 'manual step: in the OCI console, .*as ADMIN, .*drop the user am_test_admin' <<<"$out" &&
+	check [ "$(filesum "$keys/$ACCT")" = "$acct_before" ]; }; then
+	why="status 5, later run: $why"
+	ok=0
+fi
+# The key file appears while the run generates it: kept, and the phase did not run.
+fresh
+prov --oci-only
+astub=$c/astub
+mkdir "$astub"
+cat >"$astub/openssl" <<STUB
+#!/bin/sh
+if [ "\$1" = rand ] && [ "\$2" = -base64 ] && [ ! -e "$c/planted" ]; then
+	: >"$c/planted"
+	(umask 077 && printf "export $ACCT='plantedbyanotherprocess'\n" >"$keys/$ACCT")
+fi
+exec "$real_openssl" "\$@"
+STUB
+chmod +x "$astub/openssl"
+PATH="$astub:$PATH" prov
+planted=$(filesum "$keys/$ACCT")
+if ((ok)) && ! { check [ "$rc" -ne 0 ] && check [ -e "$c/planted" ] && check grep -q "$ACCT appeared during the run" <<<"$out" &&
+	check grep -q "manual step: keep .*$ACCT and run the script again" <<<"$out" &&
+	check grep -q plantedbyanotherprocess "$keys/$ACCT" && check [ "$(helper_runs)" -eq 0 ]; }; then
+	why="planted key file: $why"
+	ok=0
+fi
+prov
+if ((ok)) && ! { check [ "$rc" -eq 0 ] && check [ "$(helper_runs)" -eq 1 ] && check [ "$(filesum "$keys/$ACCT")" = "$planted" ]; }; then
+	why="after the planted key file: $why"
+	ok=0
+fi
+result "a second run runs the phase again and keeps the key file; status 5 stops; a planted key file is kept" $ok
+
+# 38. A run that failed at generate-wallet, then the run that completes it.
+fresh
+FAKE_OCI_FAIL_AT="db autonomous-database generate-wallet" prov
+first_rc=$rc first_runs=$(helper_runs)
+prov
+ok=0
+if check [ "$first_rc" -ne 0 ] && check [ "$first_runs" -eq 0 ] && check [ "$rc" -eq 0 ] && check [ "$(helper_runs)" -eq 1 ]; then ok=1; fi
+result "after a failed generate-wallet the phase runs once, in the completing run" $ok
+
+# 39. The phase does not run, and its key file is not written, after a stop or a
+# failure of the OCI phase (Task 3's states, re-created without --oci-only), with
+# --oci-only, or when the build fails.
+# Case 35's state: an openssl stub plants the admin password file during its generation.
+pstub=$top/pstub
+mkdir "$pstub"
+cat >"$pstub/openssl" <<STUB
+#!/bin/sh
+if [ "\$1" = rand ] && [ "\$2" = -base64 ] && [ ! -e "\$PLANT_DIR/planted" ]; then
+	: >"\$PLANT_DIR/planted"
+	(umask 077 && printf "export $ADMIN='plantedbyanotherprocess'\n" >"\$PLANT_DIR/keys/$ADMIN")
+fi
+exec "$real_openssl" "\$@"
+STUB
+chmod +x "$pstub/openssl"
+# shellcheck disable=SC2034 # read by the eval'd variants
+comp50='[{id: "fake_compartment_50", name: "fake-compartment-x", "compartment-id": "fake_tenancy_0", "lifecycle-state": "ACTIVE"}]'
+ok=1
+for variant in \
+	'jq -n "$comp50" >"$state/compartments.json"; jq -n "[$match]" >"$state/adbs.json"; prov' \
+	'jq -n "$comp50" >"$state/compartments.json"; FAKE_OCI_ADB_LIST_RAW="not json" prov' \
+	'FAKE_OCI_WALLET_FIFO=1 prov' \
+	'FAKE_OCI_FAIL_AFTER="db autonomous-database create" prov --oci-only; jq ".oci_region = \"otherregion\" | .compartment_name = \"fake-compartment-y\" | .adb_display_name = \"fake-adb-b\" | .adb_db_name = \"FAKEDB2\"" <<<"$config" >"$local/test-adb.json"; prov' \
+	'STUB_FIND=sum PATH="$wstub:$PATH" prov' \
+	'prov --oci-only; adbs "map(del(.\"display-name\"))"; prov' \
+	'PLANT_DIR=$c PATH="$pstub:$PATH" prov' \
+	'FAKE_OCI_FAIL_AT="db autonomous-database create" prov' \
+	'FAKE_OCI_FAIL_AFTER="db autonomous-database create" prov; prov' \
+	'prov --oci-only; adbs "[]"; prov' \
+	'prov --oci-only; adbs "map(.\"lifecycle-state\" = \"TERMINATED\")"; prov' \
+	'prov --oci-only; rm -f "${keys:?}/${ADMIN:?}"; prov' \
+	'prov --oci-only; adbs "map(.\"compartment-id\" = \"fake_compartment_99\")"; prov' \
+	'prov --oci-only; adbs "map(.\"db-name\" = \"OTHERDB\")"; prov' \
+	'FAKE_OCI_FAIL_AT="db autonomous-database get" prov' \
+	'FAKE_OCI_FAIL_AT="db autonomous-database create" prov; prov' \
+	'printf "[1]\n" >"$local/test-db.json"; prov' \
+	'prov --oci-only'; do
+	fresh
+	eval "$variant"
+	if ! { { [[ $variant == 'prov --oci-only' ]] || check [ "$rc" -ne 0 ]; } && check no_phase; }; then
+		why="$variant: $why"
+		ok=0
+		break
+	fi
+done
+if ((ok)); then
+	fresh
+	# A package that fails to compile, made for this run only (go's ./... skips "_" directories).
+	broken=$(mktemp -d "$here/_adbsetup-broken.XXXXXX")
+	cleanup_extra+=("$broken")
+	printf 'package main\n\nfunc main() { notDefined() }\n' >"$broken/main.go"
+	ADBSETUP_PKG=./scripts/tests/${broken##*/} prov
+	rm -rf "${broken:?}"
+	if ! { check [ "$rc" -ne 0 ] && check grep -q 'go build' <<<"$out" && check grep -q 'notDefined' <<<"$out" && check no_phase && check [ ! -e "$c/helper.log" ]; }; then
+		why="build failure: $why"
+		ok=0
+	fi
+fi
+result "the phase does not run after an OCI-phase stop or failure, with --oci-only, or when its build fails" $ok
+
+# 40. The statuses, through the real wrapper and the compiled helper.
+fresh
+prov --oci-only
+sums_before=$(filesum "$keys/$ADMIN" "$keys/$WALLETPW" "$keys/$BINDING")
+ok=1
+declare -A outs=()
+for st in 3 4 5 6 7 9; do
+	ADBSETUP_HELPER_EXIT=$st prov
+	outs[$st]=$out
+	step=$(sed -n 's/^provision-test-adb: manual step: //p' <<<"$out")
+	common=0
+	check [ "$rc" -ne 0 ] && check leak_check && check [ "$(grep -c -i -e 'to start over' -e terminat <<<"$out" || true)" -eq 0 ] && common=1
+	r=0
+	case $st in
+	3) check grep -q 'wallet connection' <<<"$out" && check [ -z "$step" ] || r=1 ;;
+	4) check grep -q 'adbsetup failed' <<<"$out" && check [ -z "$step" ] && check grep -q 'adbsetup-helper: exiting with status 4' <<<"$out" || r=1 ;;
+	5) { check grep -q 'drop the user am_test_admin' <<<"$step" && check console_opening; } || r=1 ;;
+	6) { check grep -q "^in the OCI console, open the database whose OCID equals adb_ocid in $keys/$BINDING" <<<"$step" &&
+		check grep -q 'if they differ, change nothing' <<<"$step" &&
+		check grep -qF "set ADMIN's password there to the value already in $keys/$ADMIN" <<<"$step" &&
+		check grep -q 'No tool rewrites the key file' <<<"$step" && check grep -q 'read the value from the file yourself' <<<"$step" &&
+		check grep -q "never paste it into a chat or an agent's prompt" <<<"$step" &&
+		check grep -q 'as it refuses a recent password, take this step instead: set a new ADMIN password' <<<"$step" && check console_opening; } || r=1 ;;
+	7) { check grep -q "^in the OCI console, open the database whose OCID equals adb_ocid in $keys/$BINDING" <<<"$step" &&
+		check grep -q 'if they differ, change nothing' <<<"$step" &&
+		check grep -qF 'set a new ADMIN password in the console (this also unlocks ADMIN)' <<<"$step" &&
+		check grep -q '24 letters and digits' <<<"$step" && check grep -q "never in or by an agent's session" <<<"$step" &&
+		check grep -qF "write it into $keys/$ADMIN yourself, in an editor in your own terminal, not with a shell command and not from an agent's session" <<<"$step" &&
+		check grep -qF "export $ADMIN='<password>', and its mode 600" <<<"$step" && check grep -q 'backup or swap file' <<<"$step" &&
+		check grep -q 'no tool writes this file' <<<"$step" && check grep -q "never paste the password into a chat or an agent's prompt" <<<"$step" &&
+		check [ "$(grep -c 'value already in' <<<"$step" || true)" -eq 0 ] && check console_opening && check hand_write; } || r=1 ;;
+	9) check grep -q 'failed with status 9' <<<"$out" && check [ -z "$step" ] || r=1 ;;
+	esac
+	if ((r != 0 || !common)); then
+		why="status $st: $why"
+		ok=0
+		break
+	fi
+done
+if ((ok)); then
+	acct_sum=$(filesum "$keys/$ACCT")
+	distinct=$(for st in 3 4 5 6 7 9; do printf '%s' "${outs[$st]}" | shasum -a 256; done | sort -u | wc -l | tr -d ' ')
+	if ! { check [ "$distinct" -eq 6 ] && check [ "$(filesum "$keys/$ADMIN" "$keys/$WALLETPW" "$keys/$BINDING")" = "$sums_before" ] &&
+		check [ "$(filesum "$keys/$ACCT")" = "$acct_sum" ] && check hygiene; }; then
+		ok=0
+	fi
+fi
+# The wrapper's own failure: a key file that sets another variable.
+fresh
+prov --oci-only
+(umask 077 && printf "export OTHER_VARIABLE='x'\n" >"$keys/$ACCT")
+acct_sum=$(filesum "$keys/$ACCT")
+prov
+if ((ok)) && ! { check [ "$rc" -ne 0 ] && check grep -q 'failed with status 1' <<<"$out" && check grep -qF "key file $keys/$ACCT" <<<"$out" &&
+	check [ "$(grep -c 'manual step' <<<"$out" || true)" -eq 0 ] && check [ ! -e "$c/helper.log" ] &&
+	check [ "$(filesum "$keys/$ACCT")" = "$acct_sum" ]; }; then
+	why="wrapper failure: $why"
+	ok=0
+fi
+# The planted file is not a key file: the closing secrets check would refuse it.
+rm -f "${keys:?}/${ACCT:?}"
+result "each status of the phase has its own outcome, and the wrapper's failure is a failure" $ok
+
+# 41. The override's condition, with HOME at a synthetic directory.
+real_home=$HOME
+standin=$(env -u TMPDIR mktemp -d)
+cleanup_extra+=("$standin")
+sib=${top}-sibling
+mkdir -p "$sib"
+cleanup_extra+=("$sib")
+synth=$top/home-a
+mkdir -p "$synth"
+mkdir -m 700 "$synth/.keys"
+(umask 077 && printf "export SYNTHETIC_KEY='synthetic'\n" >"$synth/.keys/SYNTHETIC_KEY")
+export HOME=$synth
+ok=1
+# refused LABEL: the last run was refused naming ADBSETUP_PKG, before anything.
+refused() {
+	if ! { check [ "$rc" -ne 0 ] && check grep -q 'ADBSETUP_PKG' <<<"$out" && check [ "$(cloud_calls)" -eq 0 ] &&
+		check [ ! -e "$c/helper.log" ] && check [ ! -e "$local/test-db.json" ] && check [ ! -e "$keys/$ADMIN" ]; }; then
+		why="$1: $why"
+		return 1
+	fi
+}
+fresh
+rc=0
+out=$(unset AGENTMESH_KEYS_SELFTEST; bash "$script" 2>&1) || rc=$?
+refused 'no AGENTMESH_KEYS_SELFTEST' || ok=0
+if ((ok)); then fresh; rc=0; out=$(unset AGENTMESH_KEYS_DIR; bash "$script" 2>&1) || rc=$?; refused 'no AGENTMESH_KEYS_DIR' || ok=0; fi
+if ((ok)); then fresh; rc=0; out=$(AGENTMESH_KEYS_DIR='' bash "$script" 2>&1) || rc=$?; refused 'empty AGENTMESH_KEYS_DIR' || ok=0; fi
+if ((ok)); then fresh; rm -f "${keys:?}/${MARKER:?}"; prov; refused 'no marker' || ok=0; fi
+if ((ok)); then
+	fresh; rm -f "${keys:?}/${MARKER:?}"; : >"$c/real-marker"; ln -s "$c/real-marker" "$keys/$MARKER"; prov; refused 'symlinked marker' || ok=0
+fi
+if ((ok)); then fresh; rm -f "${keys:?}/${MARKER:?}"; mkdir "$keys/$MARKER"; prov; refused 'marker directory' || ok=0; fi
+# The synthetic $HOME/.keys: its marker is planted here directly (the helper refuses it).
+: >"$synth/.keys/$MARKER"
+home_before=$(find "$synth/.keys" -mindepth 1 | sort | tr '\n' ' ')$(filesum "$synth/.keys/$MARKER")
+ln -s "$synth/.keys" "$top/home-link"
+for kd in "$synth/.keys" "$top/home-link" "$synth/.keys/../.keys"; do
+	((ok)) || break
+	fresh
+	rc=0
+	out=$(AGENTMESH_KEYS_DIR=$kd bash "$script" 2>&1) || rc=$?
+	refused "\$HOME/.keys as $kd" || ok=0
+done
+# The split home: HOME at one directory, AGENTMESH_KEYS_DIR naming .keys in a second.
+if ((ok)); then
+	fresh
+	mkdir -p "$top/home-b"
+	mkdir -m 700 "$top/home-b/.keys"
+	keys=$top/home-b/.keys
+	export AGENTMESH_KEYS_DIR=$keys
+	prov
+	refused 'split home without a marker' || ok=0
+	if ((ok)); then
+		selftest_mark_keys "$top" "$keys"
+		prov
+		if ! { check [ "$rc" -eq 0 ] && check [ "$(helper_runs)" -eq 1 ]; }; then why="split home with the marker: $why"; ok=0; fi
+	fi
+fi
+# The marker's own rule.
+if ((ok)); then
+	export AGENTMESH_KEYS_DIR=$standin
+	fresh
+	if ! { check [ ! -e "$standin/$MARKER" ] && check [ -f "$keys/$MARKER" ] &&
+		check [ "$AGENTMESH_KEYS_DIR" = "$keys" ]; }; then why="inherited AGENTMESH_KEYS_DIR: $why"; ok=0; fi
+	ln -s "$standin" "$top/standin-link"
+	mkdir -p "$top/inner"
+	for d in "$standin" "$top/standin-link" "$top/inner/../.." "$sib"; do
+		((ok)) || break
+		if selftest_mark_keys "$top" "$d" 2>/dev/null; then why="the marker helper accepted $d"; ok=0; fi
+	done
+	if ((ok)) && ! { check [ ! -e "$standin/$MARKER" ] && check [ ! -e "$sib/$MARKER" ] && check [ ! -e "$top/../$MARKER" ]; }; then
+		why="a refused directory holds a marker: $why"
+		ok=0
+	fi
+	if ((ok)); then
+		if selftest_mark_keys "$top" "$synth/.keys" 2>/dev/null; then why="the marker helper accepted \$HOME/.keys"; ok=0; fi
+		home_after=$(find "$synth/.keys" -mindepth 1 | sort | tr '\n' ' ')$(filesum "$synth/.keys/$MARKER")
+		[[ $home_after == "$home_before" ]] || { why="\$HOME/.keys changed"; ok=0; }
+	fi
+fi
+export HOME=$real_home
+rm -rf "${standin:?}" "${sib:?}"
+result "ADBSETUP_PKG is honored only for a marked self-test keys directory that is not \$HOME/.keys" $ok
 
 echo "$run run, $passed passed, $failed failed, $skipped skipped"
 if ((failed > 0)); then

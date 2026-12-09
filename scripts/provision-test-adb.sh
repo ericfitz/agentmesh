@@ -2,7 +2,7 @@
 # shellcheck disable=SC2016 # jq programs, on purpose
 # Provisions the test Oracle Autonomous Database (Always Free) in OCI. Create-once.
 #
-#   scripts/provision-test-adb.sh --oci-only
+#   scripts/provision-test-adb.sh [--oci-only]
 #
 # Reads .local/test-adb.json (oci_profile, oci_region, compartment_name,
 # adb_display_name, adb_db_name). The machine-wide binding, the authority, is
@@ -34,9 +34,20 @@
 # tool-owned staging directory ~/.keys/.agentmesh-provision/, swept after the
 # lock is taken. It prints names, never an id or a secret.
 #
-# --oci-only is required until the account phase exists (Task 6).
+# The account phase (Task 6) runs after the OCI phase has succeeded, never after a
+# stop or a failure, and not with --oci-only. It builds tools/adbsetup into the
+# staging directory (before any key file is generated or credential loaded),
+# writes ~/.keys/AGENTMESH_TEST_ADB_PW once if it is missing (create-once), and
+# runs the binary through scripts/with-keys.sh; the binary's exit status selects
+# the outcome (0 done; 3, 4 and any other status a failure; 5, 6 and 7 a stop
+# with its manual step). It needs go on PATH.
+#
 # AGENTMESH_KEYS_DIR and AGENTMESH_LOCAL_DIR override the two directories for
 # self-tests only: they are honored only when AGENTMESH_KEYS_SELFTEST=1.
+# ADBSETUP_PKG replaces the package built for the account phase (the self-test's
+# helper); it is honored only when AGENTMESH_KEYS_SELFTEST=1, AGENTMESH_KEYS_DIR
+# is set, that directory holds the self-test marker .agentmesh-selftest-keys (a
+# regular file, no symlink) and is not $HOME/.keys, and refused otherwise.
 set -euo pipefail
 set +xv
 # No automatic export: an inherited allexport would put every value, the generated
@@ -85,6 +96,7 @@ limit_name='adb-free-count'
 home_region_note="Always Free databases are created only in the tenancy's home region"
 admin_key=AGENTMESH_TEST_ADB_ADMIN_PW
 wallet_key=AGENTMESH_TEST_ADB_WALLET_PW
+acct_key=AGENTMESH_TEST_ADB_PW
 wallet_name=agentmesh-adb-wallet
 poll_seconds=${AGENTMESH_PROVISION_POLL_SECONDS:-30}
 poll_max=${AGENTMESH_PROVISION_POLL_MAX:-120}
@@ -96,7 +108,20 @@ for a in "$@"; do
 	*) die "unknown argument '$a' (accepted: --oci-only)" ;;
 	esac
 done
-((oci_only)) || die "the account phase is not implemented yet; run with --oci-only"
+# The account phase's package. The override is refused, naming it, before the
+# build, before any credential is loaded and before any file is read or written.
+adbsetup_pkg=./tools/adbsetup
+if [[ -n ${ADBSETUP_PKG+x} ]]; then
+	[[ ${AGENTMESH_KEYS_SELFTEST:-} == 1 && -n ${AGENTMESH_KEYS_DIR:-} ]] ||
+		die "ADBSETUP_PKG is set outside a self-test (it needs AGENTMESH_KEYS_SELFTEST=1 and AGENTMESH_KEYS_DIR); refused"
+	marker=$AGENTMESH_KEYS_DIR/.agentmesh-selftest-keys
+	[[ -f $marker && ! -L $marker ]] ||
+		die "ADBSETUP_PKG is set but AGENTMESH_KEYS_DIR holds no self-test marker (a regular file .agentmesh-selftest-keys); refused"
+	[[ ! $AGENTMESH_KEYS_DIR -ef ${HOME:-/nonexistent}/.keys ]] ||
+		die "ADBSETUP_PKG is set and AGENTMESH_KEYS_DIR is \$HOME/.keys; refused"
+	[[ $ADBSETUP_PKG =~ ^\./[A-Za-z0-9_./-]+$ ]] || die "ADBSETUP_PKG is not a package path of the form ./dir"
+	adbsetup_pkg=$ADBSETUP_PKG
+fi
 [[ $poll_seconds =~ ^[0-9]+$ ]] || die "AGENTMESH_PROVISION_POLL_SECONDS is not a whole number"
 [[ $poll_max =~ ^[1-9][0-9]*$ ]] || die "AGENTMESH_PROVISION_POLL_MAX is not a positive whole number"
 
@@ -108,6 +133,9 @@ keys_dir=${AGENTMESH_KEYS_DIR:-$HOME/.keys}
 local_dir=${AGENTMESH_LOCAL_DIR:-$root/.local}
 
 bash "$root/scripts/check-tools.sh" oci jq openssl unzip >/dev/null
+if ((!oci_only)); then
+	command -v go >/dev/null 2>&1 || die "go is not on PATH (the account phase builds tools/adbsetup; run with --oci-only to skip it)"
+fi
 
 # .local is checked before anything in it is read.
 [[ ! -L $local_dir ]] || die "$local_dir is a symlink"
@@ -190,6 +218,7 @@ secure "$keys_dir" dir
 binding_file=$keys_dir/agentmesh-adb-binding.json
 admin_file=$keys_dir/$admin_key
 wallet_pw_file=$keys_dir/$wallet_key
+acct_file=$keys_dir/$acct_key
 wallet_dir=$keys_dir/$wallet_name
 stage_root=$keys_dir/.agentmesh-provision
 
@@ -200,11 +229,17 @@ copy_lock=$local_dir/test-db.json.lock
 own_copy_lock=0
 temps=()
 tempfiles=()
+# release_copy_lock: the one removal of the copy lock, under this run's ownership
+# flag; the exit cleanup and the release before the account phase both call it.
+release_copy_lock() {
+	if ((own_copy_lock)); then rmdir "$copy_lock" 2>/dev/null || true; fi
+	own_copy_lock=0
+}
 cleanup() {
 	local t
 	for t in ${temps[@]+"${temps[@]}"}; do rm -rf "$t"; done
 	for t in ${tempfiles[@]+"${tempfiles[@]}"}; do rm -f "$t"; done
-	if ((own_copy_lock)); then rmdir "$copy_lock" 2>/dev/null || true; fi
+	release_copy_lock
 	if ((own_lock)); then rmdir "$lock" 2>/dev/null || true; fi
 }
 trap cleanup EXIT
@@ -234,7 +269,7 @@ stagetemp() {
 	printf -v "$1" '%s' "$__st"
 }
 
-for f in "$binding_file" "$admin_file" "$wallet_pw_file"; do
+for f in "$binding_file" "$admin_file" "$wallet_pw_file" "$acct_file"; do
 	! exists "$f" || secure "$f" file
 done
 # wallet_name_ok NAME: the only entry names a wallet may hold.
@@ -268,7 +303,11 @@ field() {
 	printf '%s' "$v"
 }
 
-start_over="remove $binding_file and $admin_file to start over, once the bound database is gone: terminate it in the console only once you have matched its OCID to adb_ocid in $binding_file (recorded from its create), or wait until OCI has reclaimed it"
+start_over="remove $binding_file, $admin_file and $acct_file to start over, once the bound database is gone: terminate it in the console only once you have matched its OCID to adb_ocid in $binding_file (recorded from its create), or wait until OCI has reclaimed it"
+# The console steps (the missing admin password file, statuses 5, 6 and 7)
+# open with the OCID comparison; they print no id.
+ocid_check="in the OCI console, open the database whose OCID equals adb_ocid in $binding_file, comparing the two yourself on this machine; if they differ, change nothing, in the console or in any file"
+newpw_step="set a new ADMIN password in the console (this also unlocks ADMIN); generate it yourself, in your own terminal, never in or by an agent's session, in the generator's form: 24 letters and digits, with an upper-case letter, a lower-case letter and a digit, and without \"admin\"; before the next run, write it into $admin_file yourself, in an editor in your own terminal, not with a shell command and not from an agent's session; keep the file's one line, export $admin_key='<password>', and its mode 600; check afterwards that the editor left no backup or swap file in $keys_dir; never paste the password into a chat or an agent's prompt; no tool writes this file; then run the script again"
 read_failed="a read can fail for a while: if the database $display_name still exists in the console, run again first; if it is gone, $start_over"
 # lone_step: the manual step for an admin password file without a binding. The file
 # is never to be removed on local evidence: a create from any checkout on this
@@ -277,7 +316,7 @@ read_failed="a read can fail for a while: if the database $display_name still ex
 lone_step() {
 	local when
 	when=$(mtime_utc "$admin_file") || when='unknown (the file cannot be read here)'
-	printf '%s' "keep $admin_file; the script will not continue while it stands alone. An earlier create from any checkout on this machine may have reached OCI with it. The modification time, $when, only narrows the candidates: allow a few minutes of clock slack around it. Search every OCI profile (tenancy) that any checkout on this machine uses, in each tenancy's home region (Always Free databases exist only there), across every compartment; OCI Search, with a structured query on autonomousdatabase resources whose timeCreated is near that time, is the quick way. Logging Search over the _Audit log, subcompartments included, is the quick way to search Audit (oci audit event list covers one compartment, without subcompartments). A candidate is yours only when it is independently linked to the original create: an OCI Audit event for CreateAutonomousDatabase with a success (2xx) status, whose data.resourceId is that database's OCID, made by the principal of that profile (each tenancy has its own) at that time, and the display name and database name, checked on the database itself, are the display name and database name your configuration held then, and exactly one such database. If exactly one database is so linked, record its binding by hand as docs/test-databases.md describes, or terminate it and, once it is TERMINATED, remove $admin_file and run again. If there is no CreateAutonomousDatabase event by your principal with a success status around that time, and the search ran at least 1 hour after the modification time (Audit ingestion lag), and the file is younger than the tenancy's Audit retention, and the search covered every compartment, subcompartments included, of each tenancy in its home region, by that profile's principal, and the database search found no candidate either, then no database was created from the file: remove $admin_file and run again. Otherwise the result is uncertain: keep the file. If you are uncertain, keep the password file and leave every database and binding untouched"
+	printf '%s' "keep $admin_file; the script will not continue while it stands alone. If this file may have been written or edited by hand, for any reason (the steps of statuses 6 and 7, or the stop for a missing admin password file), its modification time dates that write, not the create: do not bind and do not terminate from this step; keep the file and leave every candidate untouched. Such a file has no further step here: the stop stays until Eric decides. Only for a file never written or edited by hand does the following apply. An earlier create from any checkout on this machine may have reached OCI with it. The modification time, $when, only narrows the candidates: allow a few minutes of clock slack around it. Search every OCI profile (tenancy) that any checkout on this machine uses, in each tenancy's home region (Always Free databases exist only there), across every compartment; OCI Search, with a structured query on autonomousdatabase resources whose timeCreated is near that time, is the quick way. Logging Search over the _Audit log, subcompartments included, is the quick way to search Audit (oci audit event list covers one compartment, without subcompartments). A candidate is yours only when it is independently linked to the original create: an OCI Audit event for CreateAutonomousDatabase with a success (2xx) status, whose data.resourceId is that database's OCID, made by the principal of that profile (each tenancy has its own) at that time, and the display name and database name, checked on the database itself, are the display name and database name your configuration held then, and exactly one such database. If exactly one database is so linked, record its binding by hand as docs/test-databases.md describes, or terminate it and, once it is TERMINATED, remove $admin_file and run again. If the file was never written or edited by hand, and there is no CreateAutonomousDatabase event by your principal with a success status around that time, and the search ran at least 1 hour after the modification time (Audit ingestion lag), and the file is younger than the tenancy's Audit retention, and the search covered every compartment, subcompartments included, of each tenancy in its home region, by that profile's principal, and the database search found no candidate either, then no database was created from the file: remove $admin_file and run again. Otherwise the result is uncertain: keep the file. If you are uncertain, keep the password file and leave every database and binding untouched"
 }
 # race_step: the manual step when the binding appeared while this run held the lock.
 race_step() {
@@ -306,7 +345,7 @@ if exists "$binding_file"; then
 	[[ $b_region == "$region" ]] ||
 		stop "the configured oci_region differs from the region in $binding_file" "set oci_region in $config back to the bound region, or $start_over"
 	exists "$admin_file" ||
-		stop "$binding_file exists but the admin password file $admin_file is missing" "reset the ADMIN password in the console and write it to $admin_file as one line export $admin_key='<password>' with mode 600"
+		stop "$binding_file exists but the admin password file $admin_file is missing" "$ocid_check. Then $newpw_step"
 elif exists "$admin_file"; then
 	step=$(lone_step)
 	stop "the admin password file $admin_file exists without a binding ($binding_file): an earlier create may have reached OCI with it" "$step"
@@ -647,6 +686,57 @@ tempfiles+=("$t")
 jq --arg t "$tenancy" --arg c "$comp" --arg a "$adb" --arg w "$wallet_dir" --arg n "$alias" --arg s "$w_sha" \
 	'.oracle = ((.oracle | if type == "object" then . else {} end) + {tenancy_ocid: $t, compartment_ocid: $c, adb_ocid: $a, wallet_dir: $w, connect: $n, wallet_adb_ocid: $a, wallet_sha256: $s})' <<<"$prev" >"$t"
 mv -f "$t" "$copy_file"
-# The copy lock is released by the exit cleanup alone, while this run owns it.
 say "connect $alias: recorded in $copy_file"
-say "done (--oci-only: the account phase is Task 6)"
+# The copy lock is released here: the account phase's tool merges its own keys
+# into the copy under the same lock.
+release_copy_lock
+
+if ((oci_only)); then
+	say "done (--oci-only: the account phase was not run)"
+	exit 0
+fi
+
+# The account phase. The manual steps of its stops; each prints no id.
+account_step="$ocid_check. Then, as ADMIN, in the console's SQL tool, drop the user am_test_admin, then run the script again, which creates it with the password in $acct_file"
+admin_pw_step="$ocid_check. Then set ADMIN's password there to the value already in $admin_file (the reset also unlocks ADMIN), then run the script again. No tool rewrites the key file; read the value from the file yourself and never paste it into a chat or an agent's prompt. If the console refuses that value, as it refuses a recent password, take this step instead: $newpw_step"
+admin_locked_step="$ocid_check. Then $newpw_step. The database is kept: change nothing else"
+acct_race_step() {
+	printf '%s' "keep $acct_file and run the script again; the next run uses it as any key file that exists"
+}
+
+# The tool is built first, in this script's own environment (no password in it),
+# before the key file is generated and before any credential is loaded. go run is
+# not used: its exit status is not the program's.
+bin=''
+stagetemp bin
+rm -f "$bin"
+(cd "$root" && go build -o "$bin" "$adbsetup_pkg") || die "the build of $adbsetup_pkg (go build) failed; the account phase loaded nothing and wrote nothing"
+
+if exists "$acct_file"; then
+	secure "$acct_file" file
+	say "key file $acct_key: kept"
+else
+	newapw=''
+	stagetemp newapw
+	genpw "$newapw" "$acct_key"
+	pw=''
+	put "$newapw" "$acct_file" acct_race_step
+	changed "wrote the account key file $acct_file"
+	say "key file $acct_key: written"
+fi
+
+# with-keys.sh replaces itself with the binary (exec): the status read here is
+# the binary's own. A failure of the wrapper itself (exit 1) is "any other status".
+set +e
+bash "$root/scripts/with-keys.sh" "$admin_key" "$acct_key" -- "$bin" --keys-dir "$keys_dir" --local-dir "$local_dir"
+st=$?
+set -e
+case $st in
+0) say "done" ;;
+5) stop "the account am_test_admin exists and its login with the key file's password was refused" "$account_step" ;;
+6) stop "ADMIN's login was refused as a wrong password" "$admin_pw_step" ;;
+7) stop "ADMIN is locked, or its password has expired or expires soon" "$admin_locked_step" ;;
+3) die "the wallet connection to the database failed before any login was answered; the design's fallback (TLS without a wallet, plus an access list) needs Eric, because it publishes an address" ;;
+4) die "adbsetup failed (its own output above names the item or the code)" ;;
+*) die "the account phase failed with status $st" ;;
+esac
