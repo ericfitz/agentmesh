@@ -113,7 +113,7 @@ func TestConnector_StalledHandshakeClosesSocket(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			sc := newSessionConnector(inner, "SELECT 1")
+			sc := newSessionConnector(inner, "SELECT 1", false)
 			done := make(chan error, 1)
 			go func() {
 				conn, err := sc.Connect(context.Background())
@@ -194,7 +194,7 @@ func TestConnector_StalledSetupClosesSocket(t *testing.T) {
 	connectTimeout = 300 * time.Millisecond
 	t.Cleanup(func() { connectTimeout = old })
 	port, accepted := stalledListener(t)
-	sc := newSessionConnector(rawConnector{"127.0.0.1:" + strconv.Itoa(port)}, "SET x")
+	sc := newSessionConnector(rawConnector{"127.0.0.1:" + strconv.Itoa(port)}, "SET x", false)
 	start := time.Now()
 	if _, err := sc.Connect(context.Background()); err == nil {
 		t.Fatal("a stalled setup succeeded")
@@ -208,7 +208,7 @@ func TestConnector_StalledSetupClosesSocket(t *testing.T) {
 		t.Fatalf("the socket was not closed: %v", err)
 	}
 
-	ok := newSessionConnector(rawConnector{"127.0.0.1:" + strconv.Itoa(port)}, "")
+	ok := newSessionConnector(rawConnector{"127.0.0.1:" + strconv.Itoa(port)}, "", false)
 	ctx, cancel := context.WithCancel(context.Background())
 	conn, err := ok.Connect(ctx)
 	if err != nil {

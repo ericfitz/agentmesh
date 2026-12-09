@@ -262,3 +262,28 @@ func TestSetup_PreexistingSchemaKeptLive(t *testing.T) {
 		}
 	})
 }
+
+// TestDropRun_Twice: a run dropped a second time (its users and role already
+// gone) drops cleanly; on Oracle the role's second DROP answers ORA-01924.
+func TestDropRun_Twice(t *testing.T) {
+	EachEngine(t, func(t *testing.T, env *Env) {
+		ctx := t.Context()
+		a := env.NewAdmin(t)
+		if err := a.CheckIdentity(ctx); err != nil {
+			t.Fatal(err)
+		}
+		names, err := NewRunNames(NewRunID(time.Now()), 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := a.CreateRun(ctx, names); err != nil {
+			t.Fatal(err)
+		}
+		if err := a.DropRun(ctx, names); err != nil {
+			t.Fatalf("first drop: %v", err)
+		}
+		if err := a.DropRun(ctx, names); err != nil {
+			t.Fatalf("second drop: %v", err)
+		}
+	})
+}

@@ -161,6 +161,30 @@ scripts/test-preflight.sh
 
 `make store-test` runs it first (`make preflight` runs it alone). With `oracle` among `AGENTMESH_TEST_ENGINES` it checks the binding, the wallet directory and `AGENTMESH_TEST_ADB_PW` by name, mode and owner, reads the bound database by `adb_ocid` and makes the checks above on the reply, starts a `STOPPED` database and waits for it (at most 10 minutes), and waits for a `STARTING` one. A bound database that is gone or terminated fails the gate, printing `bash scripts/provision-test-adb.sh`. It creates nothing and writes no file in `~/.keys/`. With `postgres` among the engines it then runs `scripts/dev-db.sh up`; with postgres alone it makes no Oracle check and no OCI call.
 
+## Store suite on the ADB
+
+Measured on 2026-12-09, from one machine, on the first conformance run (plan Task 7).
+
+| Figure | Value | How |
+| --- | --- | --- |
+| Sessions, two suites at once | Peak 11 over two measured runs. Per run: the owner 1, the runtime user up to 5 (tests that open pools of their own beside the capped one are counted), and 2 `am_test_admin` sessions | `TestOra_MeasureSessions`, sampling `GV$SESSION` every 200 ms while two Oracle store suites ran at once; both suites passed |
+| Worst case, two suites at once | About 20: per suite 2 `am_test_admin` + 1 owner + 5 runtime = 8, plus up to 2 more while the `storetest` admin tests run two extra admins (`env.NewAdmin`) beside the run's own, and a killed session's slot that can stay open briefly while the server rolls it back: about 10, times 2 suites. A suite runs one test process at a time (`-p 1`), and no test starts another process. A 200 ms sample can miss a short peak, so the worst case, not the sample, is what is compared with the limit | Counted from the breakdown above and the `storetest` admin tests |
+| Session limit | 30: "Maximum of 30 simultaneous database sessions" for an Always Free Autonomous Database ([Oracle's Always Free documentation](https://docs.oracle.com/en/cloud/paas/autonomous-database/serverless/adbsb/autonomous-always-free.html), read 2026-12-09). Not readable from the database: the account gets ORA-00942 on `V$PARAMETER`, and `SESSIONS_PER_USER` is `UNLIMITED` | The worst case (about 20) stays under 30, so the harness pool cap stays 4; no refusal (ORA-00018, ORA-12516, ORA-02391) was seen |
+| A new connection (dial, mTLS, login, session setup) | Median 0.58 s (0.54 s to 0.59 s over 5) | `TestOra_Figures`: `store.Open` with its ping |
+| One-row primary-key `SELECT` on `probe` | Median 84 ms (78 ms to 169 ms over 20) | `TestOra_Figures`, on one held session |
+
+The measuring tests run only when `AGENTMESH_TEST_MEASURE_SECONDS` is set (1 to 3600; the session sampler runs that long), by hand.
+
+`TestLeftoverRuns` lists the `amtest_` names of other runs that the test admin can see: on Postgres, roles and schemas; on Oracle, users and the roles the account holds (`USER_ROLE_PRIVS`). A role that the account no longer holds is not visible to it: the database-wide role check is the provisioning script's `DBA_ROLES` scan as `ADMIN`. Set `AGENTMESH_TEST_LEFTOVERS=quiescent` to fail on any such name (run it when no other suite runs), or `sample` to only log them beside running suites.
+
+`make store-test` runs the whole store test process, both engines, with `TZ=Asia/Kolkata` (a non-UTC zone without daylight saving time). go-ora sets an Oracle session's time zone at login to the process's local offset, and the store's session setup sets it back to UTC; `TestSession_TimeZone` fails when the process zone is UTC (the gate would prove nothing there), then checks that the Oracle session's time zone is `+00:00`. The test package embeds `time/tzdata`, so the zone needs no zoneinfo on the host.
+
+What the run showed about Oracle sessions:
+
+- go-ora's `Close` sends a logoff without a rollback, and an Oracle logoff commits an open transaction. Every Oracle session the store opens therefore closes its raw socket before go-ora's `Close`, so the logoff never reaches the server. The server then rolls the transaction back on its own, after `Close` has returned: its locks and its session slot can outlive `Close` for a while. A `DROP USER` right after a kill can meet such a lock (ORA-00604 over ORA-00054); the harness retries it like ORA-01940.
+- go-ora runs `Commit` and `Rollback` under the transaction's context, and every call under its own context. Once that context has ended, go-ora sends a break, and the server answers the session's next call with ORA-01013. A session that saw an ended context is never reused: the store discards it (`InTx`, and the session's reset for any other call).
+- `DROP ROLE` of a role that is already gone answers this account ORA-01924, not ORA-01919. The harness counts it as done only when the account no longer holds the role, and reports the absence as inferred; the provisioning script confirms it in `DBA_ROLES` as `ADMIN` before clearing its record.
+
 ## Self-test
 
 ```

@@ -92,3 +92,23 @@ func TestSetup_PreexistingSchemaKept(t *testing.T) {
 		t.Error("the rollback did not drop the role it created")
 	}
 }
+
+// A check whose context ends while it runs never marks the admin checked.
+func TestPgAdmin_CheckEndedCtxNotChecked(t *testing.T) {
+	rc := newRecordingConnector("agentmesh_test")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	rc.onRecord = func(q string) {
+		if strings.Contains(q, "createrole_self_grant") {
+			cancel()
+		}
+	}
+	a := newPgAdmin(testTarget("127.0.0.1"), rc)
+	defer func() { _ = a.close() }()
+	if err := a.CheckIdentity(ctx); err == nil {
+		t.Fatal("CheckIdentity under an ended ctx passed")
+	}
+	if err := a.CreateRun(context.Background(), mustNames(t)); !errors.Is(err, ErrNotChecked) {
+		t.Errorf("CreateRun: %v, want ErrNotChecked", err)
+	}
+}

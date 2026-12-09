@@ -118,7 +118,7 @@ func openWith(ctx context.Context, cfg Config, inner driver.Connector, extra []s
 		d = ora.Dialect{}
 	}
 	redact := append([]string{cfg.Password.Reveal(), cfg.Connect}, extra...)
-	conn := newSessionConnector(inner, d.SessionSetup(cfg.Owner))
+	conn := newSessionConnector(inner, d.SessionSetup(cfg.Owner), cfg.Engine == dialect.Oracle)
 	conn.redact = redact
 	db := sql.OpenDB(conn)
 	db.SetMaxOpenConns(cfg.MaxOpenConns)
@@ -203,11 +203,11 @@ func retryable(c dialect.Class) bool {
 // rollback) and, after a pause of 10 to 50 ms, run again in a fresh
 // transaction, at most 3 attempts in all, unless ctx has ended.
 //
-// The session goes back to the pool only when its rollback returned nil; it
-// is closed after any rollback error, after sql.ErrTxDone (database/sql may
-// still be rolling back under an ended ctx, and go-ora can answer a cancel
-// with ORA-01013 without rolling back), after a LostConnection error and after
-// a failed commit.
+// The session goes back to the pool only when its rollback returned nil and
+// ctx has not ended; it is closed after any rollback error, once ctx has
+// ended, after sql.ErrTxDone (database/sql may still be rolling back under an
+// ended ctx, and go-ora can answer a cancel with ORA-01013 without rolling
+// back), after a LostConnection error and after a failed commit.
 //
 // An attempt whose rollback found the transaction already ended is never
 // retried. An attempt whose rollback failed is not retried either, with one
@@ -261,7 +261,16 @@ func (d *DB) attempt(ctx context.Context, setup string, fn func(tx *sql.Tx) erro
 	if err != nil {
 		return retryable(d.Class(err)), describe(d.d, "store: transaction", err)
 	}
-	defer func() { _ = conn.Close() }()
+	defer func() {
+		// go-ora runs Commit and Rollback under the transaction's ctx; once it
+		// has ended, go-ora sends a break that the server answers on the
+		// session's next call (ORA-01013). A session whose ctx ended is never
+		// pooled, whatever its rollback or commit returned.
+		if ctx.Err() != nil {
+			discard(conn)
+		}
+		_ = conn.Close()
+	}()
 	tx, err := conn.BeginTx(ctx, nil)
 	if err != nil {
 		if d.Class(err) == dialect.LostConnection {

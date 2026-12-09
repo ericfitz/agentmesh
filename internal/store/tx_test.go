@@ -466,3 +466,27 @@ func TestInSerializableTx_SetFailureDescribed(t *testing.T) {
 		t.Fatalf("err %q: want the described SET TRANSACTION failure", err)
 	}
 }
+
+// TestInTx_RollbackAfterCtxEndNeverPooled: fn ends ctx and returns at once,
+// so InTx's own rollback can beat database/sql's ctx-end rollback and return
+// nil. go-ora runs that rollback under the transaction's ended ctx and sends
+// a break, which the server answers on the session's next call (ORA-01013,
+// seen on the ADB): a session whose ctx ended is never pooled.
+func TestInTx_RollbackAfterCtxEndNeverPooled(t *testing.T) {
+	drv := &txDriver{plain: true}
+	db := fakeDBWith(t, drv, 0)
+	for range 20 {
+		ctx, cancel := context.WithCancel(t.Context())
+		_ = db.InTx(ctx, func(*sql.Tx) error {
+			cancel()
+			return ctx.Err()
+		})
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for drv.closes.Load() < drv.connects.Load() && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if o, c, idle := drv.connects.Load(), drv.closes.Load(), db.db.Stats().Idle; c != o || idle != 0 {
+		t.Errorf("opened %d, closed %d, idle %d: a session whose ctx ended was pooled", o, c, idle)
+	}
+}

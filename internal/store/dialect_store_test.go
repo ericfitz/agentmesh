@@ -161,7 +161,10 @@ func lockRow(ctx context.Context, tx *sql.Tx, d dialect.Dialect, id int64, wait 
 
 func begin(t *testing.T, s *store.DB) *sql.Tx {
 	t.Helper()
-	tx, err := s.SQL().BeginTx(t.Context(), nil)
+	// Not t.Context(): it ends before the cleanup's rollback, and go-ora runs
+	// a rollback under the transaction's ended ctx with a break that the
+	// server answers on the pooled session's next call (ORA-01013).
+	tx, err := s.SQL().BeginTx(context.WithoutCancel(t.Context()), nil)
 	if err != nil {
 		t.Fatal(safe(s, err))
 	}

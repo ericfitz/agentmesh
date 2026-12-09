@@ -218,7 +218,7 @@ func TestConnector_EachConnectBounded(t *testing.T) {
 	old := connectTimeout
 	connectTimeout = 200 * time.Millisecond
 	t.Cleanup(func() { connectTimeout = old })
-	c := newSessionConnector(stallingConnector{}, "SET x")
+	c := newSessionConnector(stallingConnector{}, "SET x", false)
 	done := make(chan error, 1)
 	go func() {
 		_, err := c.Connect(context.Background())

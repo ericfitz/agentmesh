@@ -5,9 +5,16 @@ import (
 	"database/sql/driver"
 	"errors"
 	"fmt"
+	"io"
+	"net"
+	"sync/atomic"
 	"time"
 
+	goora "github.com/sijms/go-ora/v2"
+
 	"github.com/ericfitz/agentmesh/internal/secret"
+	"github.com/ericfitz/agentmesh/internal/store/dialect"
+	"github.com/ericfitz/agentmesh/internal/store/ora"
 )
 
 // sessionConnector wraps an engine's connector: every new connection runs the
@@ -17,11 +24,18 @@ type sessionConnector struct {
 	inner  driver.Connector
 	setup  string
 	redact []string
+	// oracle: every connection must be go-ora's; any other type is refused.
+	// A go-ora connection is handed out as an oraSession in either mode.
+	oracle bool
 }
 
-func newSessionConnector(inner driver.Connector, setup string) *sessionConnector {
-	return &sessionConnector{inner: inner, setup: setup}
+func newSessionConnector(inner driver.Connector, setup string, oracle bool) *sessionConnector {
+	return &sessionConnector{inner: inner, setup: setup, oracle: oracle}
 }
+
+// errUnknownOracleConn refuses an Oracle connection of a type other than
+// go-ora's: it could not be closed socket-first (oraSession).
+var errUnknownOracleConn = errors.New("store: the Oracle driver returned a connection of an unknown type")
 
 func (c *sessionConnector) Driver() driver.Driver { return c.inner.Driver() }
 
@@ -77,6 +91,13 @@ func (c *sessionConnector) Connect(ctx context.Context) (driver.Conn, error) {
 		}
 		return nil, secret.Redact(r.err, c.redact...)
 	}
+	// A go-ora connection is always handed out as an oraSession, whatever
+	// the engine said; for Oracle, any other type is refused.
+	oc, isOra := r.conn.(*goora.Connection)
+	if c.oracle && !isOra {
+		_ = r.conn.Close()
+		return nil, errUnknownOracleConn
+	}
 	if c.setup != "" {
 		if err := c.runSetup(ctx, r.conn); err != nil {
 			_ = r.conn.Close()
@@ -92,14 +113,23 @@ func (c *sessionConnector) Connect(ctx context.Context) (driver.Conn, error) {
 		return nil, fmt.Errorf("connect: %w", ctx.Err())
 	}
 	disarmed = true
+	if isOra {
+		return &oraSession{Connection: oc, sockets: sockets}, nil
+	}
 	return r.conn, nil
 }
 
 // NewBoundedConnector wraps inner (whose sockets come from Dial) so every
 // connection's handshake is bounded the same way as a store's, with no
-// session setup. The test-database admins use it.
-func NewBoundedConnector(inner driver.Connector) driver.Connector {
-	return newSessionConnector(inner, "")
+// session setup. The test-database admins use it. engine says which driver
+// inner is: for Oracle every connection must be go-ora's and is handed out
+// as an oraSession (any other type is refused). An unknown or empty engine
+// is refused with an error naming it.
+func NewBoundedConnector(inner driver.Connector, engine dialect.Engine) (driver.Connector, error) {
+	if !engine.Valid() {
+		return nil, fmt.Errorf("store: bounded connector: unknown engine %q", engine)
+	}
+	return newSessionConnector(inner, "", engine == dialect.Oracle), nil
 }
 
 func (c *sessionConnector) runSetup(ctx context.Context, conn driver.Conn) error {
@@ -130,3 +160,153 @@ func (c *sessionConnector) runSetup(ctx context.Context, conn driver.Conn) error
 	}
 	return nil
 }
+
+// oraSession is a go-ora session whose Close first closes the session's raw
+// sockets, then runs go-ora's Close. go-ora's Close sends a logoff without a
+// rollback, and an Oracle logoff commits an open transaction (seen on the
+// ADB): with the socket closed first the logoff never reaches the server,
+// which rolls the transaction back when the connection drops (later, on its
+// own: locks and the session slot can outlive Close). Every close of an
+// Oracle session goes this way, the store's discards and database/sql's own
+// closes alike.
+//
+// It also records a ctx that ended on any call (statements, prepare, ping,
+// begin, and the transaction's Commit and Rollback, which go-ora runs under
+// the BeginTx ctx). go-ora answers an ended ctx with a break that the server
+// can answer on the session's next call (ORA-01013), so ResetSession then
+// returns driver.ErrBadConn and database/sql closes the session instead of
+// reusing it. Every other method is go-ora's, promoted.
+type oraSession struct {
+	*goora.Connection
+	sockets  *socketSet
+	ctxEnded atomic.Bool
+}
+
+// oraClose is go-ora's Close; tests replace it.
+var oraClose = (*goora.Connection).Close
+
+// note records ctx's end, once a call under it has returned.
+func (s *oraSession) note(ctx context.Context) {
+	if ctx.Err() != nil {
+		s.ctxEnded.Store(true)
+	}
+}
+
+// Close closes the raw sockets, then runs go-ora's Close. go-ora's error for
+// the transport it then finds closed is expected and dropped; any other
+// error is described (code or class only).
+func (s *oraSession) Close() error {
+	s.sockets.closeAll()
+	err := oraClose(s.Connection)
+	if err == nil || closedTransport(err) {
+		return nil
+	}
+	return describe(ora.Dialect{}, "store: close oracle session", err)
+}
+
+// closedTransport reports the error of a write or read on a socket that was
+// closed on purpose.
+func closedTransport(err error) bool {
+	return errors.Is(err, net.ErrClosed) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrClosedPipe)
+}
+
+func (s *oraSession) ExecContext(ctx context.Context, q string, args []driver.NamedValue) (driver.Result, error) {
+	r, err := s.Connection.ExecContext(ctx, q, args)
+	s.note(ctx)
+	return r, err
+}
+
+func (s *oraSession) QueryContext(ctx context.Context, q string, args []driver.NamedValue) (driver.Rows, error) {
+	r, err := s.Connection.QueryContext(ctx, q, args)
+	s.note(ctx)
+	return r, err
+}
+
+func (s *oraSession) Ping(ctx context.Context) error {
+	err := s.Connection.Ping(ctx)
+	s.note(ctx)
+	return err
+}
+
+func (s *oraSession) PrepareContext(ctx context.Context, q string) (driver.Stmt, error) {
+	st, err := s.Connection.PrepareContext(ctx, q)
+	s.note(ctx)
+	if err != nil {
+		return nil, err
+	}
+	gs, ok := st.(*goora.Stmt)
+	if !ok {
+		_ = st.Close()
+		return nil, errors.New("store: the Oracle driver returned a statement of an unknown type")
+	}
+	return &oraStmt{Stmt: gs, s: s}, nil
+}
+
+func (s *oraSession) BeginTx(ctx context.Context, opts driver.TxOptions) (driver.Tx, error) {
+	tx, err := s.Connection.BeginTx(ctx, opts)
+	s.note(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return &oraTx{Tx: tx, ctx: ctx, s: s}, nil
+}
+
+// ResetSession refuses a session that saw an ended ctx.
+func (s *oraSession) ResetSession(ctx context.Context) error {
+	if s.ctxEnded.Load() {
+		return driver.ErrBadConn
+	}
+	return s.Connection.ResetSession(ctx)
+}
+
+// oraTx notes the BeginTx ctx after Commit and Rollback.
+type oraTx struct {
+	driver.Tx
+	ctx context.Context //nolint:containedctx // go-ora runs Commit and Rollback under it
+	s   *oraSession
+}
+
+func (t *oraTx) Commit() error {
+	err := t.Tx.Commit()
+	t.s.note(t.ctx)
+	return err
+}
+
+func (t *oraTx) Rollback() error {
+	err := t.Tx.Rollback()
+	t.s.note(t.ctx)
+	return err
+}
+
+// oraStmt notes the ctx of a prepared statement's calls.
+type oraStmt struct {
+	*goora.Stmt
+	s *oraSession
+}
+
+func (st *oraStmt) ExecContext(ctx context.Context, args []driver.NamedValue) (driver.Result, error) {
+	r, err := st.Stmt.ExecContext(ctx, args)
+	st.s.note(ctx)
+	return r, err
+}
+
+func (st *oraStmt) QueryContext(ctx context.Context, args []driver.NamedValue) (driver.Rows, error) {
+	r, err := st.Stmt.QueryContext(ctx, args)
+	st.s.note(ctx)
+	return r, err
+}
+
+var (
+	_ driver.Conn               = (*oraSession)(nil)
+	_ driver.ConnBeginTx        = (*oraSession)(nil)
+	_ driver.ExecerContext      = (*oraSession)(nil)
+	_ driver.QueryerContext     = (*oraSession)(nil)
+	_ driver.ConnPrepareContext = (*oraSession)(nil)
+	_ driver.Pinger             = (*oraSession)(nil)
+	_ driver.NamedValueChecker  = (*oraSession)(nil)
+	_ driver.SessionResetter    = (*oraSession)(nil)
+	_ driver.Stmt               = (*oraStmt)(nil)
+	_ driver.StmtExecContext    = (*oraStmt)(nil)
+	_ driver.StmtQueryContext   = (*oraStmt)(nil)
+	_ driver.NamedValueChecker  = (*oraStmt)(nil)
+)

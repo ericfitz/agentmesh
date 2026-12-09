@@ -136,6 +136,7 @@ type runner struct {
 	// DBA_ROLES with neither makes it false; otherwise it is left as it was.
 	refused, leftover, dbaRolesOK bool
 	recordDone                    bool
+	keptRun                       string // the acceptance run kept for an unconfirmed role
 	sessionLimit                  *string
 	hnswNeeds                     *bool
 }
@@ -522,7 +523,8 @@ func (r *runner) record() (int, bool) {
 		r.say("recorded acceptance run %s: no name was confirmed created; nothing dropped, record removed", quoted(r.recorded))
 		return 0, true
 	}
-	if err := storetest.AdoptOracleCheck(r.acct).DropRun(r.ctx, names); err != nil {
+	inferred, err := storetest.DropRunInferred(r.ctx, storetest.AdoptOracleCheck(r.acct), names)
+	if err != nil {
 		if refusedOnly(err) {
 			if merr := mergeCopy(r.cfg.LocalDir, func(o map[string]any) { o["reset_as_admin"] = true }); merr != nil {
 				return r.fail(exitFail, "write .local/test-db.json: %v", merr), false
@@ -530,6 +532,12 @@ func (r *runner) record() (int, bool) {
 			return r.fail(exitFail, "the drop of the recorded acceptance run %s was refused (%v); reset_as_admin is now true and the record is kept. %s", quoted(r.recorded), err, escalation(r.recorded, r.listed)), false
 		}
 		return r.fail(exitFail, "the drop of the recorded acceptance run %s failed: %v", r.recorded, err), false
+	}
+	if !r.confirmAbsent(inferred) {
+		if merr := mergeCopy(r.cfg.LocalDir, func(o map[string]any) { o["reset_as_admin"] = true }); merr != nil {
+			return r.fail(exitFail, "write .local/test-db.json: %v", merr), false
+		}
+		return r.fail(exitFail, "the drop of the recorded acceptance run %s left a role whose absence ADMIN could not confirm; reset_as_admin is now true and the record is kept. %s", quoted(r.recorded), escalation(r.recorded, r.listed)), false
 	}
 	if err := clearRecord(r.cfg.LocalDir); err != nil {
 		return r.fail(exitFail, "write .local/test-db.json: %v", err), false
@@ -600,6 +608,31 @@ func refusedGrant(err error) bool {
 	return errors.As(err, &oe) && ora.Classify(err) != dialect.LostConnection && !oe.Bad()
 }
 
+// errUnconfirmed marks a drop that returned nil after inferring a role's
+// absence (ORA-01924) that ADMIN could not confirm in DBA_ROLES.
+var errUnconfirmed = errors.New("a dropped role's absence was inferred and not confirmed in DBA_ROLES")
+
+// confirmAbsent reads DBA_ROLES as ADMIN, on its pinned session, for each
+// role whose absence DropRun inferred from ORA-01924 (a role that exists
+// but is not granted to the account reads the same to the account). It is
+// true only when every one reads absent; it names a role that exists or
+// whose read failed.
+func (r *runner) confirmAbsent(roles []string) bool {
+	for _, role := range roles {
+		var n int
+		err := r.admin.Conn.QueryRowContext(r.ctx, "SELECT COUNT(*) FROM dba_roles WHERE role = :1", strings.ToUpper(role)).Scan(&n)
+		switch {
+		case err != nil:
+			r.say("FAILED: ADMIN could not read DBA_ROLES for the role %s (%v)", quoted(strings.ToLower(role)), r.describe("dba_roles", err))
+			return false
+		case n != 0:
+			r.say("the role %s still exists (DBA_ROLES) though the account no longer holds it", quoted(strings.ToLower(role)))
+			return false
+		}
+	}
+	return true
+}
+
 // refusedOnly reports whether err carries ORA-01031 and no other code.
 func refusedOnly(err error) bool {
 	var oe *network.OracleError
@@ -654,10 +687,16 @@ func (r *runner) acceptance() (int, bool) {
 	}
 	r.ownerItems(names)
 	r.runtimeItems(adm, names)
-	err = adm.DropRun(r.ctx, names)
+	inferred, err := storetest.DropRunInferred(r.ctx, adm, names)
 	if err != nil && refusedOnly(err) {
 		r.refused = true
 		r.say("the drop of the acceptance run %s was refused; the record is kept. %s", quoted(runID), escalation(runID, r.created))
+	}
+	if err == nil && !r.confirmAbsent(inferred) {
+		r.refused = true
+		r.say("the drop of the acceptance run %s left a role whose absence ADMIN could not confirm; the record is kept. %s", quoted(runID), escalation(runID, r.created))
+		r.keptRun = runID
+		err = errUnconfirmed
 	}
 	if r.item("drop both users and the role (DropRun)", err) {
 		r.recordDone = true
@@ -676,8 +715,17 @@ func (r *runner) createFailed(adm storetest.Admin, runID string, err error) int 
 		created = ce.Created
 	}
 	var derr error
+	var inferred []string
 	if created.Owner.Name != "" || created.Runtime.Name != "" || created.Role != "" || len(created.ExtraOwners) > 0 {
-		derr = adm.DropRun(r.ctx, created)
+		inferred, derr = storetest.DropRunInferred(r.ctx, adm, created)
+	}
+	if derr == nil && !r.confirmAbsent(inferred) {
+		derr = errUnconfirmed
+		if mergeCopy(r.cfg.LocalDir, func(o map[string]any) { o["reset_as_admin"] = true }) == nil {
+			r.say("what the acceptance run %s created left a role whose absence ADMIN could not confirm; the record is kept and reset_as_admin is now true. %s", quoted(runID), escalation(runID, r.created))
+		} else {
+			r.say("what the acceptance run %s created left a role whose absence ADMIN could not confirm; the record is kept. %s", quoted(runID), escalation(runID, r.created))
+		}
 	}
 	collided := oraIs(err, 1920, 1921)
 	if derr == nil {
@@ -808,7 +856,9 @@ func (r *runner) roles() {
 		}
 		lc := strings.ToLower(role)
 		id, suffix, _, ok := storetest.ParseRunName(lc)
-		if !ok || suffix != "g" {
+		if !ok || suffix != "g" || id == r.keptRun {
+			// The kept acceptance run's role is named once, with its
+			// --acceptance step, never --run.
 			continue
 		}
 		r.leftover = true

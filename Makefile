@@ -95,7 +95,7 @@ preflight:
 store-test: preflight
 	@$(if $(strip $(STORE_KEYS)),:,echo "store-test: AGENTMESH_TEST_ENGINES selects no known engine" >&2; exit 1)
 	@mkdir -p $(TEST_OUT)
-	scripts/with-keys.sh --scan $(TEST_OUT) $(strip $(STORE_KEYS)) -- \
+	TZ=Asia/Kolkata scripts/with-keys.sh --scan $(TEST_OUT) $(strip $(STORE_KEYS)) -- \
 		go tool -modfile=tools.mod gotestsum --format pkgname-and-test-fails --jsonfile $(TEST_OUT)/store.json -- \
 		-tags store -p 1 $(STORE_PKGS)
 	@# grep exits 0 on a hit and 2 or more on an error: both fail the target.

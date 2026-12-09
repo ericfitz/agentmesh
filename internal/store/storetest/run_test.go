@@ -471,3 +471,27 @@ func TestErrorClass_Cases(t *testing.T) {
 		}
 	}
 }
+
+// An Oracle check whose context ends while it runs never marks the admin checked.
+func TestOraAdmin_CheckEndedCtxNotChecked(t *testing.T) {
+	f := newOraFixture(t)
+	f.writeCopy(t, map[string]any{"wallet_dir": f.wallet, "connect": fxAlias, "account_adb_ocid": fxAdb,
+		"identity_attr": "CON_NAME", "identity_value": "FAKEDB1"})
+	rc := identityDB(nil, "FAKEDB1", "x", "y")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	rc.onRecord = func(q string) {
+		if strings.Contains(q, "SYS_CONTEXT") {
+			cancel()
+		}
+	}
+	d := &fakeDialer{rc: rc}
+	a := newOraAdminFor(f.keys, f.local, d.dial, nil)
+	defer func() { _ = a.close() }()
+	if err := a.CheckIdentity(ctx); err == nil {
+		t.Fatal("CheckIdentity under an ended ctx passed")
+	}
+	if err := a.CreateRun(context.Background(), mustNames(t)); !errors.Is(err, ErrNotChecked) {
+		t.Errorf("CreateRun: %v, want ErrNotChecked", err)
+	}
+}

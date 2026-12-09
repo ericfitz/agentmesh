@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"strconv"
 	"strings"
 	"sync"
@@ -16,6 +17,7 @@ import (
 
 	"github.com/ericfitz/agentmesh/internal/secret"
 	"github.com/ericfitz/agentmesh/internal/store"
+	"github.com/ericfitz/agentmesh/internal/store/dialect"
 	"github.com/ericfitz/agentmesh/internal/store/ora"
 )
 
@@ -159,6 +161,11 @@ func (a *oraAdmin) CheckIdentity(ctx context.Context) error {
 		}
 		return err
 	}
+	if err := ctx.Err(); err != nil {
+		// The check's session may owe a break's answer: never marked checked.
+		_ = tc.Close()
+		return fmt.Errorf("storetest: oracle identity check: %w", err)
+	}
 	if err := a.pin.set(t); err != nil {
 		_ = tc.Close()
 		return err
@@ -290,25 +297,50 @@ func (a *oraAdmin) kill(ctx context.Context, user string) error {
 	return nil
 }
 
-// dropUserAttempts bounds the attempts of DROP USER on ORA-01940.
+// dropUserAttempts bounds the attempts of DROP USER (dropUserRetryable).
 const dropUserAttempts = 10
 
 // dropUserPause is the pause between those attempts; tests shorten it.
 var dropUserPause = time.Second
 
 // DropRun kills the sessions of every run login (the owner, each extra owner,
-// the runtime user) first, then drops those users (CASCADE), retrying
-// ORA-01940 (user connected) up to 10 times one second apart, then drops the
-// role. Empty names are skipped; ORA-01918, ORA-01919 and ORA-00030 count as
-// done.
+// the runtime user) first, then drops those users (CASCADE), then the role.
+// Empty names are skipped; ORA-01918, ORA-01919 and ORA-00030 count as done.
+//
+// DROP USER is retried, up to 10 attempts one second apart, on ORA-01940
+// (the user is still connected) and on ORA-00604 over ORA-00054 (a killed
+// session's transaction still holds a table lock while the server rolls it
+// back); each retry writes one line to stderr.
+//
+// DROP ROLE answered ORA-01924 ("not granted or does not exist", what this
+// account gets for a role that is already gone) counts as done only when the
+// account's USER_ROLE_PRIVS, re-read on the same session, no longer lists the
+// role. That absence is inferred, not seen: a role that exists but is not
+// granted to the account reads the same. DropRun returns nil then; callers
+// that must know use DropRunInferred and confirm the absence (adbsetup reads
+// DBA_ROLES as ADMIN).
 func (a *oraAdmin) DropRun(ctx context.Context, names RunNames) error {
+	_, err := a.dropRun(ctx, names)
+	return err
+}
+
+// DropRunInferred is a.DropRun, and also returns the roles whose absence was
+// inferred from ORA-01924 rather than seen (Oracle only; none on Postgres).
+func DropRunInferred(ctx context.Context, a Admin, names RunNames) (inferred []string, err error) {
+	if oa, ok := a.(*oraAdmin); ok {
+		return oa.dropRun(ctx, names)
+	}
+	return nil, a.DropRun(ctx, names)
+}
+
+func (a *oraAdmin) dropRun(ctx context.Context, names RunNames) ([]string, error) {
 	a.p.mu.Lock()
 	defer a.p.mu.Unlock()
 	if !a.p.checked {
-		return ErrNotChecked
+		return nil, ErrNotChecked
 	}
 	if err := names.validate(false); err != nil {
-		return err
+		return nil, err
 	}
 	var users []string
 	for _, u := range append(names.owners(), names.Runtime) {
@@ -318,20 +350,70 @@ func (a *oraAdmin) DropRun(ctx context.Context, names RunNames) error {
 	}
 	for _, u := range users {
 		if err := a.kill(ctx, u); err != nil {
-			return err
+			return nil, err
 		}
 	}
 	for _, u := range users {
 		if err := a.dropUser(ctx, u); err != nil {
-			return err
+			return nil, err
 		}
 	}
-	if names.Role != "" {
-		if err := a.p.dropStep(ctx, "drop role "+names.Role, "DROP ROLE "+oq(names.Role)); err != nil {
-			return err
-		}
+	if names.Role == "" {
+		return nil, nil
 	}
-	return nil
+	inferred, err := a.dropRole(ctx, names.Role)
+	if err != nil {
+		return nil, err
+	}
+	if inferred {
+		return []string{names.Role}, nil
+	}
+	return nil, nil
+}
+
+// dropRole drops role; inferred reports a role whose absence was inferred
+// from ORA-01924 (DropRun's rule), on the same pinned session.
+func (a *oraAdmin) dropRole(ctx context.Context, role string) (inferred bool, err error) {
+	op := "drop role " + role
+	err = a.p.dropStep(ctx, op, "DROP ROLE "+oq(role))
+	var oe *network.OracleError
+	if err == nil || !errors.As(err, &oe) || oe.ErrCode != 1924 {
+		return false, err
+	}
+	listed := false
+	rerr := a.p.query(ctx, "SELECT 1 FROM user_role_privs WHERE granted_role = :1", func(*sql.Rows) error {
+		listed = true // called once per row
+		return nil
+	}, strings.ToUpper(role))
+	switch {
+	case rerr != nil:
+		return false, errors.Join(err, DescribeError("storetest: "+op+": re-read user_role_privs", rerr))
+	case listed:
+		return false, err
+	}
+	return true, nil
+}
+
+// dropUserRetryable reports whether DROP USER may succeed once the server
+// has finished with the user's sessions: ORA-01940 (still connected), and
+// ORA-00604 over ORA-00054 (a killed session's transaction still holds a
+// table lock while it is rolled back; seen on the ADB). go-ora keeps only
+// the top code, so the inner one is read from the message's code list.
+func dropUserRetryable(err error) bool {
+	var oe *network.OracleError
+	if !errors.As(err, &oe) {
+		return false
+	}
+	return oe.ErrCode == 1940 || (oe.ErrCode == 604 && strings.Contains(oe.ErrMsg, "\nORA-00054:"))
+}
+
+// oraCodeOf is err's top ORA- code.
+func oraCodeOf(err error) string {
+	var oe *network.OracleError
+	if errors.As(err, &oe) {
+		return fmt.Sprintf("ORA-%05d", oe.ErrCode)
+	}
+	return "an error"
 }
 
 func (a *oraAdmin) dropUser(ctx context.Context, name string) error {
@@ -340,10 +422,10 @@ func (a *oraAdmin) dropUser(ctx context.Context, name string) error {
 		if err == nil {
 			return nil
 		}
-		var oe *network.OracleError
-		if !errors.As(err, &oe) || oe.ErrCode != 1940 || attempt >= dropUserAttempts {
+		if !dropUserRetryable(err) || attempt >= dropUserAttempts {
 			return err
 		}
+		fmt.Fprintf(os.Stderr, "storetest: drop user %s: attempt %d answered %s; retrying\n", name, attempt, oraCodeOf(err))
 		select {
 		case <-ctx.Done():
 			return fmt.Errorf("storetest: drop user %s: %w", name, ctx.Err())
@@ -367,7 +449,11 @@ func OraConnectorFactory(user string, pw secret.String) ConnectorFactory {
 		if err != nil {
 			return nil, secret.Redact(err, pw.Reveal(), dsn, descriptor)
 		}
-		return &redactingConnector{inner: store.NewBoundedConnector(c), redact: []string{pw.Reveal(), dsn, descriptor}}, nil
+		bc, err := store.NewBoundedConnector(c, dialect.Oracle)
+		if err != nil {
+			return nil, err
+		}
+		return &redactingConnector{inner: bc, redact: []string{pw.Reveal(), dsn, descriptor}}, nil
 	}
 }
 

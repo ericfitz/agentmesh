@@ -11,6 +11,7 @@ import (
 
 	"github.com/ericfitz/agentmesh/internal/secret"
 	"github.com/ericfitz/agentmesh/internal/store"
+	"github.com/ericfitz/agentmesh/internal/store/dialect"
 	"github.com/ericfitz/agentmesh/internal/store/pg"
 )
 
@@ -45,7 +46,11 @@ func newPgAdminFor(t pgTarget) (*pgAdmin, error) {
 	if err != nil {
 		return nil, err
 	}
-	return newPgAdmin(t, store.NewBoundedConnector(c)), nil
+	bc, err := store.NewBoundedConnector(c, dialect.Postgres)
+	if err != nil {
+		return nil, err
+	}
+	return newPgAdmin(t, bc), nil
 }
 
 func (a *pgAdmin) close() error { return a.p.close() }
@@ -82,6 +87,11 @@ func (a *pgAdmin) CheckIdentity(ctx context.Context) error {
 	if grant != "set, inherit" {
 		a.p.drop()
 		return fmt.Errorf("storetest: createrole_self_grant of %s is %q, want 'set, inherit'; run scripts/dev-db.sh up", a.target.User, grant)
+	}
+	if err := ctx.Err(); err != nil {
+		// The check's session may owe a cancel's answer: never marked checked.
+		a.p.drop()
+		return fmt.Errorf("storetest: postgres identity check: %w", err)
 	}
 	a.p.checked = true
 	return nil

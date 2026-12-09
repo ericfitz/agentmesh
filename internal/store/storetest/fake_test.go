@@ -24,10 +24,14 @@ type recordingConnector struct {
 	failOn map[string][]error
 	// rows maps a query fragment to the rows it returns.
 	rows map[string][][]driver.Value
+	// args holds each query's last bound values.
+	args map[string][]driver.Value
+	// onRecord, when set, sees each statement before it is answered.
+	onRecord func(q string)
 }
 
 func newRecordingConnector(database string) *recordingConnector {
-	return &recordingConnector{database: database, broken: map[int]bool{}, failOn: map[string][]error{}, rows: map[string][][]driver.Value{}}
+	return &recordingConnector{database: database, broken: map[int]bool{}, failOn: map[string][]error{}, rows: map[string][][]driver.Value{}, args: map[string][]driver.Value{}}
 }
 
 func (c *recordingConnector) Connect(context.Context) (driver.Conn, error) {
@@ -74,6 +78,9 @@ type fakeSession struct {
 }
 
 func (s *fakeSession) record(q string) error {
+	if s.c.onRecord != nil {
+		s.c.onRecord(q)
+	}
 	s.c.mu.Lock()
 	defer s.c.mu.Unlock()
 	if s.c.broken[s.id] {
@@ -123,10 +130,17 @@ func (s *fakeSession) ExecContext(_ context.Context, q string, _ []driver.NamedV
 	return driver.RowsAffected(0), nil
 }
 
-func (s *fakeSession) QueryContext(_ context.Context, q string, _ []driver.NamedValue) (driver.Rows, error) {
+func (s *fakeSession) QueryContext(_ context.Context, q string, args []driver.NamedValue) (driver.Rows, error) {
 	if err := s.record(q); err != nil {
 		return nil, err
 	}
+	s.c.mu.Lock()
+	vals := make([]driver.Value, 0, len(args))
+	for _, a := range args {
+		vals = append(vals, a.Value)
+	}
+	s.c.args[q] = vals
+	s.c.mu.Unlock()
 	switch {
 	case strings.Contains(q, "current_database()"):
 		return &fakeRows{vals: [][]driver.Value{{s.c.database}}}, nil

@@ -177,7 +177,9 @@ func (p *pinned) exec(ctx context.Context, stmt string, args ...any) error {
 		return ErrNotChecked
 	}
 	_, err := p.conn.ExecContext(ctx, stmt, args...)
-	if err != nil && lostSession(err) {
+	if (err != nil && lostSession(err)) || interrupted(ctx, err) {
+		// The result stands (a CREATE that succeeded is still reported);
+		// only the session is not reused.
 		p.drop()
 	}
 	return err
@@ -189,7 +191,7 @@ func (p *pinned) query(ctx context.Context, q string, fn func(*sql.Rows) error, 
 		return ErrNotChecked
 	}
 	err := p.readRows(ctx, q, fn, args...)
-	if err != nil && lostSession(err) {
+	if (err != nil && lostSession(err)) || interrupted(ctx, err) {
 		p.drop()
 	}
 	return err
@@ -226,6 +228,15 @@ func (p *pinned) close() error {
 // PANIC severity) counts as lost, so the admin fails closed. Besides the
 // LostConnection class, Postgres 57P02 and 57P03, ORA-01092 and 12570, and
 // every code go-ora marks bad (OracleError.Bad) end the session.
+// interrupted reports a statement whose ctx ended (whatever it returned,
+// success included) or that was answered ORA-01013 or go-ora's break: the
+// session may still owe the server's answer to a break, so it is never
+// reused (the pin is dropped).
+func interrupted(ctx context.Context, err error) bool {
+	var oe *network.OracleError
+	return ctx.Err() != nil || errors.Is(err, network.ErrConnReset) || (errors.As(err, &oe) && oe.ErrCode == 1013)
+}
+
 func lostSession(err error) bool {
 	if errors.Is(err, sql.ErrConnDone) {
 		return true

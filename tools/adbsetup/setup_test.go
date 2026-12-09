@@ -68,6 +68,9 @@ type fakeOra struct {
 	onStmt    func(login, q string)
 	hnswErr   error
 	lastGv    string
+	// role1924 answers the account's DROP ROLE of a role it did not create,
+	// or of an absent role, with ORA-01924, as the ADB does.
+	role1924 bool
 }
 
 func newFakeOra() *fakeOra {
@@ -261,6 +264,9 @@ func (c *fakeConn) handle(q string, args []driver.NamedValue) ([][]driver.Value,
 		db.roles[n] = c.login
 	case reDropRole.MatchString(q):
 		n := strings.ToUpper(reDropRole.FindStringSubmatch(q)[1])
+		if db.role1924 && c.login == tAcct && db.roles[n] != tAcct {
+			return nil, network.NewOracleError(1924)
+		}
 		if db.roles[n] == "" {
 			return nil, network.NewOracleError(1919)
 		}
@@ -278,6 +284,15 @@ func (c *fakeConn) handle(q string, args []driver.NamedValue) ([][]driver.Value,
 		if db.sessions[db.lastGv] > 0 {
 			db.sessions[db.lastGv]--
 		}
+	case strings.Contains(q, "FROM dba_roles WHERE role = :1"):
+		if c.login != tAdmin {
+			return nil, network.NewOracleError(942)
+		}
+		n := int64(0)
+		if db.roles[arg()] != "" {
+			n = 1
+		}
+		return [][]driver.Value{{n}}, nil
 	case strings.Contains(q, "FROM dba_roles"):
 		var rows [][]driver.Value
 		for _, r := range sortedKeys(db.roles) {
@@ -289,7 +304,7 @@ func (c *fakeConn) handle(q string, args []driver.NamedValue) ([][]driver.Value,
 	case strings.Contains(q, "FROM user_role_privs"):
 		var rows [][]driver.Value
 		for _, r := range sortedKeys(db.roles) {
-			if db.roles[r] == c.login && strings.HasPrefix(r, runPrefix) {
+			if db.roles[r] == c.login && strings.HasPrefix(r, runPrefix) && (len(args) == 0 || arg() == r) {
 				rows = append(rows, []driver.Value{r})
 			}
 		}
@@ -1681,5 +1696,84 @@ func TestRunWithoutList(t *testing.T) {
 	}
 	if h.oracle()["acceptance_run"] != runA {
 		t.Error("the record was not kept")
+	}
+}
+
+// Fix round 1 of Task 7: a role whose absence DropRun inferred from
+// ORA-01924 is confirmed absent in DBA_ROLES as ADMIN before the record is
+// cleared; a role that still exists keeps the record and prints the
+// --acceptance step, never --run. The run's unlisted user (a sibling name)
+// is never named or dropped.
+func TestInferredRoleAbsence(t *testing.T) {
+	for _, path := range []string{"recorded run", "fresh acceptance", "failed create"} {
+		for _, exists := range []bool{false, true} {
+			name := path + map[bool]string{false: ", role gone", true: ", role exists"}[exists]
+			t.Run(name, func(t *testing.T) {
+				h := newHarness(t)
+				h.db.role1924 = true
+				var sibling string
+				switch path {
+				case "recorded run":
+					ao, _, ag := upperNames(runA)
+					h.bound(map[string]any{"acceptance_run": runA, "acceptance_created": []string{strings.ToLower(ag)}})
+					sibling = ao
+					h.db.users[ao] = true
+					if exists {
+						h.db.roles[ag] = "OLDACCOUNT"
+					}
+				default:
+					h.bound(nil)
+					if path == "failed create" {
+						h.db.addRule(tAcct, `_U" IDENTIFIED BY`, network.NewOracleError(1031))
+					}
+					// Just before the account drops its own new role, the role
+					// is either gone or held by another account.
+					h.db.onStmt = func(login, q string) {
+						if login != tAcct || !strings.HasPrefix(q, `DROP ROLE "AMTEST_`) {
+							return
+						}
+						n := strings.ToUpper(reDropRole.FindStringSubmatch(q)[1])
+						h.db.mu.Lock()
+						if exists {
+							h.db.roles[n] = "OLDACCOUNT"
+						} else {
+							delete(h.db.roles, n)
+						}
+						h.db.mu.Unlock()
+					}
+				}
+				code := h.run()
+				out := h.out.String()
+				o := h.oracle()
+				_, kept := o["acceptance_run"]
+				if exists {
+					if code != exitFail || !kept || o["reset_as_admin"] != true ||
+						!strings.Contains(out, "--acceptance ") || strings.Contains(out, "--run") || !strings.Contains(out, "DBA_ROLES") {
+						t.Errorf("exit %d, record kept %v, reset_as_admin %v:\n%s", code, kept, o["reset_as_admin"], out)
+					}
+				} else if kept || (path != "failed create" && code != exitOK) {
+					t.Errorf("exit %d, record kept %v:\n%s", code, kept, out)
+				}
+				if sibling != "" {
+					if strings.Contains(out, strings.ToLower(sibling)) || !h.db.users[sibling] {
+						t.Errorf("the unlisted sibling %s was named or dropped:\n%s", sibling, out)
+					}
+					for _, q := range h.db.stmts("") {
+						if strings.Contains(q, sibling) {
+							t.Errorf("a statement named the sibling: %q", q)
+						}
+					}
+				}
+				confirmed := false
+				for _, q := range h.db.stmts(tAdmin) {
+					if strings.Contains(q, "FROM dba_roles WHERE role = :1") {
+						confirmed = true
+					}
+				}
+				if !confirmed {
+					t.Error("ADMIN never read DBA_ROLES for the inferred role")
+				}
+			})
+		}
 	}
 }
