@@ -35,13 +35,13 @@ func TestConnector_ResolvesOwnerTables(t *testing.T) {
 		cfg.ConnMaxLifetime = time.Millisecond
 		db, err := store.Open(t.Context(), cfg)
 		if err != nil {
-			t.Fatal(err)
+			t.Fatal(safe(env.DB, err))
 		}
 		defer func() { _ = db.Close() }()
 		for i := range 12 {
 			var n int64
 			if err := db.SQL().QueryRowContext(t.Context(), "SELECT count(*) FROM probe").Scan(&n); err != nil {
-				t.Fatalf("query %d: %v", i+1, err)
+				t.Fatalf("query %d: %s", i+1, safe(db, err))
 			}
 			time.Sleep(2 * time.Millisecond)
 		}
@@ -62,7 +62,7 @@ func TestConnector_CurrentSchema(t *testing.T) {
 			q, want = "SELECT SYS_CONTEXT('USERENV','CURRENT_SCHEMA') FROM dual", strings.ToUpper(env.OwnerName)
 		}
 		if err := env.DB.SQL().QueryRowContext(t.Context(), q).Scan(&got); err != nil {
-			t.Fatal(err)
+			t.Fatal(safe(env.DB, err))
 		}
 		if got != want {
 			t.Errorf("current schema = %q, want %q", got, want)
@@ -80,7 +80,7 @@ func TestRuntimeUser_NoDDL(t *testing.T) {
 		var oe *network.OracleError
 		privilege := (errors.As(err, &pe) && pe.Code == "42501") || (errors.As(err, &oe) && oe.ErrCode == 1031)
 		if !privilege {
-			t.Errorf("CREATE TABLE failed, but not for lack of privilege: %v", err)
+			t.Errorf("CREATE TABLE failed, but not for lack of privilege: %s", safe(env.DB, err))
 		}
 	})
 }
@@ -93,7 +93,7 @@ func TestPool_Limits(t *testing.T) {
 		cfg := env.Config
 		cfg.MaxOpenConns = 0
 		if _, err := store.Open(t.Context(), cfg); err == nil || !strings.Contains(err.Error(), "db_max_open_conns") {
-			t.Errorf("a zero cap: err = %v, want one naming db_max_open_conns", err)
+			t.Errorf("a zero cap: err = %s, want one naming db_max_open_conns", safe(env.DB, err))
 		}
 	})
 }
@@ -104,7 +104,7 @@ func TestTimeRoundTrip(t *testing.T) {
 		name := env.Unique("time")
 		ins := "INSERT INTO probe (name, at) VALUES (" + d.Placeholder(1) + ", " + d.Now() + ")"
 		if _, err := env.DB.SQL().ExecContext(t.Context(), ins, name); err != nil {
-			t.Fatal(err)
+			t.Fatal(safe(env.DB, err))
 		}
 		var render string
 		switch env.Engine {
@@ -117,7 +117,7 @@ func TestTimeRoundTrip(t *testing.T) {
 		var text string
 		q := "SELECT at, " + render + " FROM probe WHERE name = " + d.Placeholder(1)
 		if err := env.DB.SQL().QueryRowContext(t.Context(), q, name).Scan(&at, &text); err != nil {
-			t.Fatal(err)
+			t.Fatal(safe(env.DB, err))
 		}
 		if at.Location() != time.UTC {
 			t.Errorf("at is in %v, want UTC", at.Location())

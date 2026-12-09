@@ -11,8 +11,6 @@ import (
 	"time"
 
 	"github.com/sijms/go-ora/v2/network"
-
-	"github.com/ericfitz/agentmesh/internal/store"
 )
 
 // errOracleTargetCheck is CheckIdentity's answer until Task 6 wires it to the
@@ -125,7 +123,7 @@ func (a *oraAdmin) kill(ctx context.Context, user string) error {
 		if errors.Is(err, ErrNotChecked) {
 			return err
 		}
-		return store.DescribeError("storetest: read sessions of "+user, err)
+		return DescribeError("storetest: read sessions of "+user, err)
 	}
 	for _, s := range found {
 		id := strconv.FormatInt(s.sid, 10) + "," + strconv.FormatInt(s.serial, 10) + ",@" + strconv.FormatInt(s.inst, 10)

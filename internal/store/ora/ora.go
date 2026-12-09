@@ -8,31 +8,9 @@ import (
 	"net"
 	"net/url"
 	"strconv"
-	"strings"
 
 	goora "github.com/sijms/go-ora/v2"
-
-	"github.com/ericfitz/agentmesh/internal/store/dialect"
 )
-
-// Dialect is the Oracle dialect.
-type Dialect struct{}
-
-var _ dialect.Dialect = Dialect{}
-
-// Engine returns dialect.Oracle.
-func (Dialect) Engine() dialect.Engine { return dialect.Oracle }
-
-// Placeholder returns :n.
-func (Dialect) Placeholder(n int) string { return ":" + strconv.Itoa(n) }
-
-// Now is the database clock in UTC.
-func (Dialect) Now() string { return "SYS_EXTRACT_UTC(SYSTIMESTAMP)" }
-
-// SessionSetup makes the owner (stored in upper case) the current schema.
-func (Dialect) SessionSetup(owner string) string {
-	return `ALTER SESSION SET CURRENT_SCHEMA = "` + strings.ToUpper(owner) + `"`
-}
 
 // DSN builds go-ora's URL for a full connect descriptor (passed through its
 // connStr option; no alias is resolved), an optional wallet directory and a
@@ -40,6 +18,10 @@ func (Dialect) SessionSetup(owner string) string {
 // a time.Time bound to a statement must still be passed as .UTC(). The result
 // holds the password: it is passed to the driver only, and is one of the
 // values an error is redacted of.
+//
+// No read or statement timeout option may be added here: a timeout on a live
+// session surfaces as a network error, which classes LostConnection and is
+// retried by InTx. Bound waits with contexts and ForUpdate instead.
 func DSN(connect, user, password, walletDir string, connectTimeoutSeconds int) string {
 	q := url.Values{}
 	q.Set("connStr", connect)

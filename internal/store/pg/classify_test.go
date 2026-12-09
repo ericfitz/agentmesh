@@ -1,0 +1,69 @@
+package pg
+
+import (
+	"context"
+	"database/sql/driver"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"testing"
+
+	"github.com/jackc/pgx/v5/pgconn"
+
+	"github.com/ericfitz/agentmesh/internal/store/dialect"
+)
+
+type row struct {
+	name string
+	err  error
+	want dialect.Class
+}
+
+func pgErr(code string) error {
+	return fmt.Errorf("op: %w", &pgconn.PgError{Code: code, Severity: "ERROR"})
+}
+
+func check(t *testing.T, rows []row) {
+	t.Helper()
+	for _, r := range rows {
+		if got := Classify(r.err); got != r.want {
+			t.Errorf("%s: Classify = %v, want %v", r.name, got, r.want)
+		}
+		if got := (Dialect{}).Classify(r.err); got != r.want {
+			t.Errorf("%s: Dialect.Classify = %v, want %v", r.name, got, r.want)
+		}
+	}
+}
+
+func TestClassify_Codes(t *testing.T) {
+	check(t, []row{
+		{"23505", pgErr("23505"), dialect.UniqueViolation},
+		{"55P03", pgErr("55P03"), dialect.LockTimeout},
+		{"40001", pgErr("40001"), dialect.Serialization},
+		{"40P01", pgErr("40P01"), dialect.Deadlock},
+		{"08000", pgErr("08000"), dialect.LostConnection},
+		{"08003", pgErr("08003"), dialect.LostConnection},
+		{"08006", pgErr("08006"), dialect.LostConnection},
+		{"57P01", pgErr("57P01"), dialect.LostConnection},
+		{"23502", pgErr("23502"), dialect.Constraint},
+		{"23503", pgErr("23503"), dialect.Constraint},
+		{"23514", pgErr("23514"), dialect.Constraint},
+		{"22001", pgErr("22001"), dialect.Constraint},
+		{"42501", pgErr("42501"), dialect.Privilege},
+		{"25P02", pgErr("25P02"), dialect.TxAborted},
+		{"unlisted code", pgErr("42P01"), dialect.Other},
+		{"FATAL unlisted code (bad password)", fmt.Errorf("op: %w", &pgconn.PgError{Code: "28P01", Severity: "FATAL"}), dialect.Other},
+		{"driver.ErrBadConn", fmt.Errorf("op: %w", driver.ErrBadConn), dialect.LostConnection},
+		{"io.EOF", fmt.Errorf("op: %w", io.EOF), dialect.LostConnection},
+		{"io.ErrUnexpectedEOF", fmt.Errorf("op: %w", io.ErrUnexpectedEOF), dialect.LostConnection},
+		{"net.Error", fmt.Errorf("op: %w", &net.OpError{Op: "read", Err: errors.New("reset")}), dialect.LostConnection},
+		{"context deadline", fmt.Errorf("op: %w", context.DeadlineExceeded), dialect.Other},
+		{"context canceled", fmt.Errorf("op: %w", context.Canceled), dialect.Other},
+		{"plain error", errors.New("x"), dialect.Other},
+		{"nil", nil, dialect.Other},
+	})
+	t.Run("session_limit", func(t *testing.T) {
+		check(t, []row{{"53300", pgErr("53300"), dialect.SessionLimit}})
+	})
+}

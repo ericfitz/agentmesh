@@ -4,12 +4,17 @@ package store
 
 import (
 	"context"
+	"crypto/rand"
 	"database/sql"
 	"database/sql/driver"
 	"errors"
 	"fmt"
+	"math/big"
 	"regexp"
 	"time"
+
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/sijms/go-ora/v2/network"
 
 	"github.com/ericfitz/agentmesh/internal/secret"
 	"github.com/ericfitz/agentmesh/internal/store/dialect"
@@ -89,7 +94,8 @@ func Open(ctx context.Context, cfg Config) (*DB, error) {
 	case dialect.Postgres:
 		inner, err := pg.NewConnector(cfg.Connect, cfg.User, cfg.Password.Reveal(), connectTimeout, Dial)
 		if err != nil {
-			return nil, DescribeError("store: open "+string(cfg.Engine)+" store", err, cfg.Connect, cfg.Password.Reveal())
+			// NewConnector's own error, fixed text without the connect string.
+			return nil, fmt.Errorf("store: open %s store: %w", cfg.Engine, err)
 		}
 		return openWith(ctx, cfg, inner, nil)
 	case dialect.Oracle:
@@ -123,7 +129,257 @@ func openWith(ctx context.Context, cfg Config, inner driver.Connector, extra []s
 	defer cancel()
 	if err := db.PingContext(pctx); err != nil {
 		_ = db.Close()
-		return nil, DescribeError("store: open "+string(cfg.Engine)+" store", err, redact...)
+		return nil, describe(d, "store: open "+string(cfg.Engine)+" store", err)
 	}
 	return &DB{db: db, d: d}, nil
+}
+
+// ErrCommitUnknown wraps a failed commit: the transaction may or may not
+// have committed, so it is never retried here (only behind an idempotency
+// receipt, part 2). It is also returned when the outcome is known but the
+// commit call failed (sql.ErrTxDone; pgx turning a commit of an aborted
+// transaction into a rollback), and for a serialization failure (40001)
+// raised at COMMIT, by design. The cause stays reachable for Class.
+var ErrCommitUnknown = errors.New("store: the commit's outcome is unknown")
+
+// ErrNotRetried marks every InTx or InSerializableTx error for an attempt it
+// decided not to retry because its rollback failed or found the transaction
+// already ended, whatever the classes of fn's error and the rollback's.
+var ErrNotRetried = errors.New("store: the attempt was not retried")
+
+// maxAttempts bounds InTx.
+const maxAttempts = 3
+
+// Class classifies err with the store's dialect: it reports the class the
+// engine's classifier finds first in the error tree, where a server error
+// wins over a plain Go error. An InTx error that was not retried (a failed
+// rollback, an ended transaction) holds fn's error and the rollback's, so
+// its class may be either's. errors.Is(err, ErrNotRetried), not the class,
+// says whether a retry happened; callers never retry InTx themselves on the
+// class alone.
+func (d *DB) Class(err error) dialect.Class { return d.d.Classify(err) }
+
+// Describe is the store's safe describer for production use: err labeled
+// with op and its server code (SQLSTATE or ORA-) or, for any other error, its
+// class under the store's dialect, never driver text (the dialect.Describe
+// rule). The cause stays reachable through errors.Is/As. Describe errors
+// before logging them or putting them in a response.
+func (d *DB) Describe(op string, err error) error { return describe(d.d, op, err) }
+
+// describe is Describe for a dialect.
+func describe(dl dialect.Dialect, op string, err error) error {
+	var pe *pgconn.PgError
+	var oe *network.OracleError
+	switch {
+	case errors.As(err, &pe):
+		return pg.Describe(op, err)
+	case errors.As(err, &oe), dl.Engine() == dialect.Oracle:
+		return ora.Describe(op, err)
+	}
+	return pg.Describe(op, err)
+}
+
+// retryable reports whether an attempt that failed before its commit was sent
+// may run again in a fresh transaction.
+func retryable(c dialect.Class) bool {
+	return c == dialect.Serialization || c == dialect.Deadlock || c == dialect.LostConnection
+}
+
+// InTx runs fn in a transaction and commits it.
+//
+// fn must do database work only through tx, be safe to run again, never call
+// tx.Commit or tx.Rollback, and never run a statement that commits by itself
+// (Oracle DDL): a retried attempt runs it afresh.
+//
+// Errors returned by fn come back unchanged (the same value), so the caller's
+// errors.Is/As and wrapping work; they can hold driver text, so describe them
+// (Describe) before logging. InTx describes only the errors it makes itself
+// (begin, rollback, an ended transaction, commit), whose text never includes
+// fn's error text, at most its class.
+//
+// Each attempt runs on a session of its own. An attempt that fails before the
+// commit with a Serialization, Deadlock or LostConnection error is rolled
+// back (ORA-00060 undoes only the victim's statement; its locks stay until the
+// rollback) and, after a pause of 10 to 50 ms, run again in a fresh
+// transaction, at most 3 attempts in all, unless ctx has ended.
+//
+// The session goes back to the pool only when its rollback returned nil; it
+// is closed after any rollback error, after sql.ErrTxDone (database/sql may
+// still be rolling back under an ended ctx, and go-ora can answer a cancel
+// with ORA-01013 without rolling back), after a LostConnection error and after
+// a failed commit.
+//
+// An attempt whose rollback found the transaction already ended is never
+// retried. An attempt whose rollback failed is not retried either, with one
+// exception: when fn's error was LostConnection the server has already ended
+// the session's transaction, so the attempt is retried. An error that ends
+// the retries this way wraps ErrNotRetried, whatever the classes of fn's
+// error and the rollback's. A panic in fn rolls back (by the same rule) and goes on.
+//
+// A failed commit is never retried: it returns ErrCommitUnknown wrapping the
+// described cause.
+func (d *DB) InTx(ctx context.Context, fn func(tx *sql.Tx) error) error {
+	return d.run(ctx, "", fn)
+}
+
+// serializable is InSerializableTx's first statement, valid on both engines.
+const serializable = "SET TRANSACTION ISOLATION LEVEL SERIALIZABLE"
+
+// InSerializableTx is InTx with a serializable transaction, begun the same
+// way on both engines: a plain BeginTx (go-ora v2.9.0 refuses any
+// sql.TxOptions isolation) and SET TRANSACTION ISOLATION LEVEL SERIALIZABLE
+// as each attempt's first statement. Every InTx rule applies (retries, the
+// session discard rule, ErrNotRetried, ErrCommitUnknown, described errors).
+// A failed SET TRANSACTION is handled as an error of the attempt, described
+// like the other errors InTx makes itself, under the label "store: set
+// transaction".
+//
+// Postgres's serializable isolation (SSI) often reports a serialization
+// failure at COMMIT: that is ErrCommitUnknown and is not retried. Oracle
+// reports ORA-08177 at the statement, inside fn: that is retried.
+func (d *DB) InSerializableTx(ctx context.Context, fn func(tx *sql.Tx) error) error {
+	return d.run(ctx, serializable, fn)
+}
+
+// run is InTx and InSerializableTx: attempts with setup as the first
+// statement of each transaction (none when empty).
+func (d *DB) run(ctx context.Context, setup string, fn func(tx *sql.Tx) error) error {
+	for attempt := 1; ; attempt++ {
+		retry, err := d.attempt(ctx, setup, fn)
+		if err == nil || !retry || attempt >= maxAttempts || ctx.Err() != nil {
+			return err
+		}
+		if pause(ctx) != nil {
+			return err
+		}
+	}
+}
+
+// attempt runs one InTx attempt and says whether it may be retried.
+func (d *DB) attempt(ctx context.Context, setup string, fn func(tx *sql.Tx) error) (retry bool, err error) {
+	conn, err := d.db.Conn(ctx)
+	if err != nil {
+		return retryable(d.Class(err)), describe(d.d, "store: transaction", err)
+	}
+	defer func() { _ = conn.Close() }()
+	tx, err := conn.BeginTx(ctx, nil)
+	if err != nil {
+		if d.Class(err) == dialect.LostConnection {
+			discard(conn)
+		}
+		return retryable(d.Class(err)), describe(d.d, "store: transaction", err)
+	}
+	finished := false
+	defer func() {
+		// Only a panic in fn gets here unfinished.
+		if !finished && tx.Rollback() != nil {
+			discard(conn)
+		}
+	}()
+	var ferr error
+	own := false // ferr is an error of InTx's own (the setup), to be described
+	if setup != "" {
+		if _, ferr = tx.ExecContext(ctx, setup); ferr != nil {
+			own = true
+		}
+	}
+	if ferr == nil {
+		ferr = fn(tx)
+	}
+	finished = true
+	if ferr != nil {
+		c := d.Class(ferr)
+		lost := c == dialect.LostConnection
+		rerr := tx.Rollback()
+		if lost || rerr != nil {
+			discard(conn)
+		}
+		causes := []error{ferr, rerr, ErrNotRetried}
+		label := "store: transaction: "
+		if own {
+			label = "store: set transaction: "
+		}
+		switch {
+		case errors.Is(rerr, sql.ErrTxDone):
+			return false, &attemptError{
+				text: label + "the transaction had already ended after an error of class " + c.String() + ", not retried",
+				errs: causes,
+			}
+		case rerr != nil && !lost:
+			return false, &attemptError{
+				text: label + "the rollback after an error of class " + c.String() +
+					" failed, not retried (" + describe(d.d, "rollback", rerr).Error() + ")",
+				errs: causes,
+			}
+		}
+		if own {
+			return retryable(c), describe(d.d, "store: set transaction", ferr)
+		}
+		return retryable(c), ferr
+	}
+	if cerr := tx.Commit(); cerr != nil {
+		discard(conn)
+		return false, fmt.Errorf("%w: %w", ErrCommitUnknown, describe(d.d, "store: commit", cerr))
+	}
+	return false, nil
+}
+
+// attemptError is InTx's error when an attempt's rollback failed or found the
+// transaction already ended: it was not retried. It wraps fn's error (or the
+// failed SET TRANSACTION), the rollback's error and ErrNotRetried. DB.Class
+// reports the class its classifier finds first in that tree (a server error
+// wins over a plain Go error); ErrNotRetried, not the class, says that no
+// retry happened. Its text is fixed words plus classes, never error text.
+type attemptError struct {
+	text string
+	errs []error
+}
+
+func (e *attemptError) Error() string   { return e.text }
+func (e *attemptError) Unwrap() []error { return e.errs }
+
+// discard closes conn's session instead of returning it to the pool:
+// database/sql closes a connection whose Raw callback returns
+// driver.ErrBadConn.
+//
+// database/sql can race here: when ctx ended, its awaitDone goroutine may
+// still be rolling back and releasing the connection while Raw grabs it, and
+// a double release panics. The panic is recovered; database/sql's own path
+// then closes the session (a ctx-end rollback discards it).
+func discard(conn *sql.Conn) {
+	defer func() { _ = recover() }()
+	_ = conn.Raw(func(any) error { return driver.ErrBadConn })
+}
+
+// pause waits 10 to 50 ms (random, so two sessions that collided do not
+// collide again in step), or until ctx ends.
+func pause(ctx context.Context) error {
+	n, err := rand.Int(rand.Reader, big.NewInt(41))
+	if err != nil {
+		n = big.NewInt(20)
+	}
+	t := time.NewTimer(time.Duration(10+n.Int64()) * time.Millisecond)
+	defer t.Stop()
+	select {
+	case <-t.C:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// ExecUpsert runs stmt, a Dialect.Upsert statement. On Oracle two sessions
+// merging one new key can leave the second with ORA-00001, so a
+// UniqueViolation there runs the statement once more (it then finds the
+// row). Postgres's ON CONFLICT needs no second try and never gets one. Its
+// error is described.
+func ExecUpsert(ctx context.Context, q dialect.Execer, d dialect.Dialect, stmt string, args ...any) (sql.Result, error) {
+	res, err := q.ExecContext(ctx, stmt, args...)
+	if err != nil && d.Engine() == dialect.Oracle && d.Classify(err) == dialect.UniqueViolation {
+		res, err = q.ExecContext(ctx, stmt, args...)
+	}
+	if err != nil {
+		return nil, describe(d, "store: upsert", err)
+	}
+	return res, nil
 }

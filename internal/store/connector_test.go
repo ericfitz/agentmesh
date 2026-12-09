@@ -184,7 +184,7 @@ func TestOpen_ErrorsCarryCodeNotText(t *testing.T) {
 	}{
 		"postgres": {&pgconn.PgError{Code: "28P01", Message: "failed for " + dsn}, "SQLSTATE 28P01"},
 		"oracle":   {&network.OracleError{ErrCode: 1017, ErrMsg: "ORA-01017: " + dsn}, "ORA-01017"},
-		"other":    {fmt.Errorf("dial %s (%s, %s)", dsn, url.QueryEscape(pw), cfg.Connect), "dial"},
+		"other":    {fmt.Errorf("dial %s (%s, %s)", dsn, url.QueryEscape(pw), cfg.Connect), "store: open oracle store: Other"},
 	}
 	for name, c := range cases {
 		_, err := openWith(context.Background(), cfg, failingConnector{c.err}, []string{dsn})
@@ -195,7 +195,7 @@ func TestOpen_ErrorsCarryCodeNotText(t *testing.T) {
 		if !strings.Contains(msg, c.want) {
 			t.Errorf("%s: error lacks %q", name, c.want)
 		}
-		for _, v := range []string{pw, url.QueryEscape(pw), "oracle://u:", cfg.Connect, "failed for"} {
+		for _, v := range []string{pw, url.QueryEscape(pw), "oracle://u:", cfg.Connect, "failed for", "dial "} {
 			if strings.Contains(msg, v) {
 				t.Errorf("%s: error holds %q", name, v)
 			}

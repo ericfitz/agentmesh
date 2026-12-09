@@ -1,4 +1,4 @@
-package store
+package storetest
 
 import (
 	"errors"
@@ -10,6 +10,9 @@ import (
 	"github.com/ericfitz/agentmesh/internal/secret"
 )
 
+// DescribeError is for the test harness and admin tooling only; production
+// code describes errors with store.Describe, which keeps no driver text.
+//
 // DescribeError returns err labeled with op. A server error is described by
 // its code alone (SQLSTATE or ORA-), never its message, which can echo a
 // statement or a connect string; any other error keeps its text with every

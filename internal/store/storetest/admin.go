@@ -15,7 +15,9 @@ import (
 	"github.com/sijms/go-ora/v2/network"
 
 	"github.com/ericfitz/agentmesh/internal/secret"
-	"github.com/ericfitz/agentmesh/internal/store"
+	"github.com/ericfitz/agentmesh/internal/store/dialect"
+	"github.com/ericfitz/agentmesh/internal/store/ora"
+	"github.com/ericfitz/agentmesh/internal/store/pg"
 )
 
 // Admin runs the test-database operations that create, drop or kill, as the
@@ -213,20 +215,31 @@ func (p *pinned) close() error {
 // lostSession reports whether err leaves the session's state unknown. Only
 // an error the server reported on a live session, with a code that does not
 // end the session, keeps it; anything else (a driver or network error, a
-// context end, a session-ending code) counts as lost, so the admin fails
-// closed. Task 5's error classes (LostConnection) refine this.
+// context end, sql.ErrConnDone, a session-ending code or a Postgres FATAL or
+// PANIC severity) counts as lost, so the admin fails closed. Besides the
+// LostConnection class, Postgres 57P02 and 57P03, ORA-01092 and 12570, and
+// every code go-ora marks bad (OracleError.Bad) end the session.
 func lostSession(err error) bool {
+	if errors.Is(err, sql.ErrConnDone) {
+		return true
+	}
 	var pe *pgconn.PgError
 	if errors.As(err, &pe) {
-		return strings.HasPrefix(pe.Code, "08") || pe.Code == "57P01" || pe.Code == "57P02" || pe.Code == "57P03"
+		sev := pe.SeverityUnlocalized
+		if sev == "" {
+			sev = pe.Severity
+		}
+		return sev == "FATAL" || sev == "PANIC" || pe.Code == "57P02" || pe.Code == "57P03" ||
+			pg.Classify(err) == dialect.LostConnection
 	}
 	var oe *network.OracleError
 	if errors.As(err, &oe) {
 		switch oe.ErrCode {
-		case 28, 1012, 1092, 2396, 3113, 3114, 3135, 12537, 12570:
+		case 1092, 12570:
 			return true
 		}
-		return false
+		// go-ora marks its connection bad on these (OracleError.Bad).
+		return oe.Bad() || ora.Classify(err) == dialect.LostConnection
 	}
 	return true
 }
@@ -248,13 +261,13 @@ func alreadyGone(err error) bool {
 }
 
 // do runs one statement; its error is labeled with op and carries a server
-// code or redacted text only (store.DescribeError), never the statement.
+// code or redacted text only (DescribeError), never the statement.
 func (p *pinned) do(ctx context.Context, op, stmt string, redact ...string) error {
 	if err := p.exec(ctx, stmt); err != nil {
 		if errors.Is(err, ErrNotChecked) {
 			return err
 		}
-		return store.DescribeError("storetest: "+op, err, append([]string{stmt}, redact...)...)
+		return DescribeError("storetest: "+op, err, append([]string{stmt}, redact...)...)
 	}
 	return nil
 }

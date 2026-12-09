@@ -1,0 +1,128 @@
+package ora
+
+import (
+	"context"
+	"database/sql"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/ericfitz/agentmesh/internal/store/dialect"
+)
+
+var placeholderPattern = regexp.MustCompile(`^:[1-9][0-9]{0,4}$`)
+
+// Dialect is the Oracle dialect.
+type Dialect struct{}
+
+var _ dialect.Dialect = Dialect{}
+
+// Engine returns dialect.Oracle.
+func (Dialect) Engine() dialect.Engine { return dialect.Oracle }
+
+// Placeholder returns :n.
+func (Dialect) Placeholder(n int) string { return ":" + strconv.Itoa(n) }
+
+// Now is the database clock in UTC.
+func (Dialect) Now() string { return "SYS_EXTRACT_UTC(SYSTIMESTAMP)" }
+
+// SessionSetup makes the owner (stored in upper case) the current schema and
+// sets the session time zone to UTC, in one ALTER SESSION (its SET clause
+// takes several parameter = value pairs).
+func (Dialect) SessionSetup(owner string) string {
+	return `ALTER SESSION SET CURRENT_SCHEMA = "` + strings.ToUpper(owner) + `" TIME_ZONE = '+00:00'`
+}
+
+// Bool returns 1 or 0: the column is NUMBER(1).
+func (Dialect) Bool(b bool) any {
+	if b {
+		return 1
+	}
+	return 0
+}
+
+// NowPlusMillis is Now plus the bound number of milliseconds.
+func (d Dialect) NowPlusMillis(placeholder string) string {
+	dialect.MustPlaceholder(placeholderPattern, placeholder)
+	return d.Now() + " + NUMTODSINTERVAL(" + placeholder + " / 1000, 'SECOND')"
+}
+
+// ForUpdate is FOR UPDATE WAIT n, n the wait in whole seconds rounded up and
+// at least 1; the wait covers the one statement, so there is no setup or
+// reset.
+func (Dialect) ForUpdate(wait time.Duration) (setup, suffix, reset string, err error) {
+	if wait <= 0 || wait > dialect.MaxWait {
+		return "", "", "", dialect.ErrBadWait
+	}
+	s := wait / time.Second
+	if wait%time.Second != 0 {
+		s++
+	}
+	return "", " FOR UPDATE WAIT " + strconv.FormatInt(int64(s), 10), "", nil
+}
+
+// Upsert is MERGE INTO table USING (SELECT :1 AS k ... FROM dual): each
+// placeholder appears once, so the arguments are the same as Postgres's.
+// The key columns are never in the UPDATE SET.
+func (d Dialect) Upsert(table string, keyCols, setCols []string) string {
+	dialect.MustIdent(table)
+	dialect.MustIdent(keyCols...)
+	dialect.MustIdent(setCols...)
+	if len(keyCols) == 0 {
+		panic("dialect: Upsert needs at least one key column")
+	}
+	cols := append(append([]string{}, keyCols...), setCols...)
+	sel := make([]string, len(cols))
+	vals := make([]string, len(cols))
+	for i, c := range cols {
+		sel[i] = d.Placeholder(i+1) + " AS " + c
+		vals[i] = "s." + c
+	}
+	on := make([]string, len(keyCols))
+	for i, c := range keyCols {
+		on[i] = "t." + c + " = s." + c
+	}
+	var b strings.Builder
+	b.WriteString("MERGE INTO " + table + " t USING (SELECT " + strings.Join(sel, ", ") + " FROM dual) s")
+	b.WriteString(" ON (" + strings.Join(on, " AND ") + ")")
+	if len(setCols) > 0 {
+		set := make([]string, len(setCols))
+		for i, c := range setCols {
+			set[i] = "t." + c + " = s." + c
+		}
+		b.WriteString(" WHEN MATCHED THEN UPDATE SET " + strings.Join(set, ", "))
+	}
+	b.WriteString(" WHEN NOT MATCHED THEN INSERT (" + strings.Join(cols, ", ") + ") VALUES (" + strings.Join(vals, ", ") + ")")
+	return b.String()
+}
+
+// Limit is FETCH FIRST n ROWS ONLY.
+func (Dialect) Limit(placeholder string) string {
+	dialect.MustPlaceholder(placeholderPattern, placeholder)
+	return " FETCH FIRST " + placeholder + " ROWS ONLY"
+}
+
+// KeysetAfter is c1 >= p1a AND (c1 > p1b OR c2 > p2): three distinct
+// placeholders, because go-ora binds positional arguments by occurrence.
+func (Dialect) KeysetAfter(c1, c2, p1a, p1b, p2 string) string {
+	dialect.MustIdent(c1, c2)
+	dialect.MustPlaceholder(placeholderPattern, p1a, p1b, p2)
+	if p1a == p1b || p1a == p2 || p1b == p2 {
+		panic("dialect: KeysetAfter needs three distinct placeholders")
+	}
+	return c1 + " >= " + p1a + " AND (" + c1 + " > " + p1b + " OR " + c2 + " > " + p2 + ")"
+}
+
+// InsertReturningID appends RETURNING id INTO an out bind after args.
+func (d Dialect) InsertReturningID(ctx context.Context, q dialect.Execer, insert string, args ...any) (int64, error) {
+	var id int64
+	all := append(append([]any{}, args...), sql.Out{Dest: &id})
+	if _, err := q.ExecContext(ctx, insert+" RETURNING id INTO "+d.Placeholder(len(args)+1), all...); err != nil {
+		return 0, Describe("store: insert returning id", err)
+	}
+	return id, nil
+}
+
+// Classify is Classify.
+func (Dialect) Classify(err error) dialect.Class { return Classify(err) }

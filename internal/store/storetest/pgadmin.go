@@ -63,13 +63,13 @@ func (a *pgAdmin) CheckIdentity(ctx context.Context) error {
 		return fmt.Errorf("storetest: postgres host %q in .local/test-db.json is not a loopback IP literal", a.target.Host)
 	}
 	if err := a.p.fresh(ctx); err != nil {
-		return store.DescribeError("storetest: postgres admin session", err, a.target.Password.Reveal(), a.target.connect())
+		return DescribeError("storetest: postgres admin session", err, a.target.Password.Reveal(), a.target.connect())
 	}
 	var db, grant string
 	const qdb, qgrant = "SELECT current_database()", "SELECT current_setting('createrole_self_grant')"
 	if err := a.p.conn.QueryRowContext(ctx, qdb).Scan(&db); err != nil {
 		a.p.drop()
-		return store.DescribeError("storetest: postgres identity check", err, qdb)
+		return DescribeError("storetest: postgres identity check", err, qdb)
 	}
 	if db != a.target.Database {
 		a.p.drop()
@@ -77,7 +77,7 @@ func (a *pgAdmin) CheckIdentity(ctx context.Context) error {
 	}
 	if err := a.p.conn.QueryRowContext(ctx, qgrant).Scan(&grant); err != nil {
 		a.p.drop()
-		return store.DescribeError("storetest: postgres precondition check", err, qgrant)
+		return DescribeError("storetest: postgres precondition check", err, qgrant)
 	}
 	if grant != "set, inherit" {
 		a.p.drop()
@@ -168,7 +168,7 @@ func (a *pgAdmin) kill(ctx context.Context, user string) error {
 	err := a.p.query(ctx, "SELECT pg_terminate_backend(pid, 5000) FROM pg_stat_activity WHERE usename = $1 AND pid <> pg_backend_pid()",
 		func(*sql.Rows) error { return nil }, user)
 	if err != nil && !errors.Is(err, ErrNotChecked) {
-		return store.DescribeError("storetest: kill sessions of "+user, err)
+		return DescribeError("storetest: kill sessions of "+user, err)
 	}
 	return err
 }
