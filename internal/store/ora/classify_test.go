@@ -63,6 +63,7 @@ func TestClassify_Codes(t *testing.T) {
 		{"ORA-02290", oraErr(2290), dialect.Constraint},
 		{"ORA-01031", oraErr(1031), dialect.Privilege},
 		{"ORA-00942", oraErr(942), dialect.Privilege},
+		{"ORA-41900", oraErr(41900), dialect.Privilege},
 		{"unlisted code", oraErr(904), dialect.Other},
 		{"driver.ErrBadConn", fmt.Errorf("op: %w", driver.ErrBadConn), dialect.LostConnection},
 		{"io.EOF", fmt.Errorf("op: %w", io.EOF), dialect.LostConnection},

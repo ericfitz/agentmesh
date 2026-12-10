@@ -116,13 +116,15 @@ db-reset:
 	scripts/db-reset.sh
 
 # A run that died is finished by the next: the stale sweep runs first.
+# -timeout 30m: the applier's package alone takes about 10 minutes on the ADB,
+# go test's default package timeout.
 store-test: preflight
 	@$(if $(strip $(STORE_KEYS)),:,echo "store-test: AGENTMESH_TEST_ENGINES selects no known engine" >&2; exit 1)
 	env -u DB_RESET_RUN -u DB_RESET_RUN_GIVEN scripts/db-reset.sh --no-preflight
 	@mkdir -p $(TEST_OUT)
 	TZ=Asia/Kolkata scripts/with-keys.sh --scan $(TEST_OUT) $(strip $(STORE_KEYS)) -- \
 		go tool -modfile=tools.mod gotestsum --format pkgname-and-test-fails --jsonfile $(TEST_OUT)/store.json -- \
-		-tags store -p 1 $(STORE_PKGS)
+		-tags store -p 1 -timeout 30m $(STORE_PKGS)
 	@# grep exits 0 on a hit and 2 or more on an error: both fail the target.
 	@rc=0; grep -rlF -e 'SENTINEL-pw-7f3a' -e 'SENTINELpw7f3aSENTINELpw' $(TEST_OUT) || rc=$$?; \
 	if [[ $$rc -eq 0 ]]; then echo "store-test: the files above hold a test sentinel password" >&2; exit 1; \

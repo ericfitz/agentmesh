@@ -84,8 +84,9 @@ ORDER BY t.relname, con.conname, k.ord`
 // matched unquoted: pg_get_constraintdef quotes a name only when it is not
 // a plain lower-case identifier or is a key word that is not unreserved, and
 // the loader refuses both as object names (schema/reserved.go holds every
-// pg_get_keywords() word with catcode <> 'U'). A name it quotes would leave
-// the column "other:", not wrongly a string(n).
+// pg_get_keywords() word with catcode <> 'U'). This holds under the default
+// quote_all_identifiers = off; with it on every name is quoted. A name it
+// quotes would leave the column "other:", not wrongly a string(n).
 var lengthCheck = regexp.MustCompile(`^CHECK \(\(octet_length\(([a-z][a-z0-9_]*)\) <= ([1-9][0-9]*)\)\)$`)
 
 func (c catalog) read(ctx context.Context, q dialect.Queryer) (dialect.Snapshot, dialect.Checks, error) {

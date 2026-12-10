@@ -120,7 +120,9 @@ func TestLoad_Headers(t *testing.T) {
 	for _, h := range []string{"", "table", "table t", "table t()", "table t(a,)", "table t(a) x", "column t.c", "column t.c text",
 		"column t.c string(0)", "column t.c string(4001)", "column t c id", "not-null t", "not-null t.c x", "index t_ix t(a) uniq",
 		"index t_ix", "constraint t.k", "constraint t.k foreign-key(a)", "constraint t.k unique(a) u(b)", "seed x", "grant t",
-		"drop-table t.c", "drop-column t", "drop-constraint t", "table t(a,a)", "table t(" + strings.Repeat("a", 31) + ")"} {
+		"drop-table t.c", "drop-column t", "drop-constraint t", "table t(a,a)",
+		"table schema_version(a)", "column schema_lease.c integer", "drop-table schema_progress", "index i schema_lease(a)",
+		"constraint t.k foreign-key(a) schema_version(id)", "drop-constraint schema_lease.schema_lease_pk", "table t(" + strings.Repeat("a", 31) + ")"} {
 		if _, err := parseHeader(h); err == nil {
 			t.Errorf("%q: accepted", h)
 		}
@@ -152,6 +154,8 @@ func TestLoad_Rejects(t *testing.T) {
 		"token_in_table":          "postgres/0001_a.sql:1",
 		"non_ascii":               "postgres/0001_a.sql:2",
 		"reserved_name":           "postgres/0001_a.sql:3",
+		"applier_table":           "postgres/0001_a.sql:3",
+		"applier_grant":           "postgres/0001_a.sql:3",
 	}
 	for name, where := range cases {
 		t.Run(name, func(t *testing.T) {

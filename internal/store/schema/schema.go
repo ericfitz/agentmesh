@@ -16,6 +16,7 @@ import (
 	"io/fs"
 	"reflect"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -288,7 +289,7 @@ func parseHeader(h string) (Statement, error) {
 		err = want(0)
 	case dialect.KindDropTable:
 		if err = want(1); err == nil {
-			o.Table, err = parseIdent(args[0])
+			o.Table, err = parseTable(args[0])
 		}
 	case dialect.KindDropConstraint:
 		if err = want(1); err == nil {
@@ -368,7 +369,7 @@ func checkGrant(sql string) error {
 		}
 		seen[p] = true
 	}
-	_, err := parseIdent(m[2])
+	_, err := parseTable(m[2])
 	return err
 }
 
@@ -405,15 +406,33 @@ func Substitute(sql, role string) (string, error) {
 	return strings.ReplaceAll(sql, RoleToken, role), nil
 }
 
+// applierTables are the schema applier's own tables (package applier): no
+// statement of a schema file names one as its table, its referenced table or
+// a grant's object.
+var applierTables = []string{"schema_version", "schema_lease", "schema_progress"}
+
+// parseTable is parseIdent for a table name, which is never one of the
+// applier's own tables.
+func parseTable(s string) (string, error) {
+	if _, err := parseIdent(s); err != nil {
+		return "", err
+	}
+	if slices.Contains(applierTables, s) {
+		return "", fmt.Errorf("%q is a table of the schema applier", s)
+	}
+	return s, nil
+}
+
 func parseDotted(s string) (string, string, error) {
 	m := dotted.FindStringSubmatch(s)
 	if m == nil {
 		return "", "", fmt.Errorf("%q is not <table>.<name> of object names", s)
 	}
-	for _, n := range m[1:] {
-		if _, err := parseIdent(n); err != nil {
-			return "", "", err
-		}
+	if _, err := parseTable(m[1]); err != nil {
+		return "", "", err
+	}
+	if _, err := parseIdent(m[2]); err != nil {
+		return "", "", err
 	}
 	return m[1], m[2], nil
 }
@@ -423,7 +442,7 @@ func parseTableCols(s string) (string, []string, error) {
 	if m == nil {
 		return "", nil, fmt.Errorf("%q is not <table>(<column>,...)", s)
 	}
-	if _, err := parseIdent(m[1]); err != nil {
+	if _, err := parseTable(m[1]); err != nil {
 		return "", nil, err
 	}
 	cols, err := parseList(m[2])

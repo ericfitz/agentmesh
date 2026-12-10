@@ -54,7 +54,7 @@ func codeClass(code int) dialect.Class {
 		return dialect.Constraint
 	case 18, 12516, 12520, 2391:
 		return dialect.SessionLimit
-	case 1031, 942:
+	case 1031, 942, 41900: // 41900: "missing <privilege> privilege on <object>" (23ai)
 		return dialect.Privilege
 	}
 	return dialect.Other

@@ -12,7 +12,9 @@ import "strings"
 //	SELECT word FROM pg_get_keywords() WHERE catcode <> 'U'
 //
 // on PostgreSQL 18.7 (postgres:18). An unquoted name that is none of these is
-// stored by Oracle in upper case and given back by Postgres unquoted.
+// stored by Oracle in upper case and given back by Postgres unquoted (under
+// the default quote_all_identifiers = off; with it on, Postgres quotes every
+// name).
 var reserved = func() map[string]bool {
 	m := map[string]bool{}
 	for _, w := range strings.Fields(oracleReserved + " " + postgresKeywords) {
