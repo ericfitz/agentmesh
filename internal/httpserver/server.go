@@ -28,7 +28,7 @@ type Deps struct {
 
 // New builds the handler: the body guard (the unread-body rule for every
 // answer), recover, request id, access log, the operation
-// lookup, the declared-length check, the body read, then the generated
+// lookup, the declared-length check, the 501 check, the body read, then the generated
 // router. Every error answer is a problem.
 func New(d Deps) (http.Handler, error) {
 	var missing []string
@@ -81,8 +81,12 @@ func New(d Deps) (http.Handler, error) {
 		routes[op.Method+" "+op.Path] = op
 	}
 
+	// Wrapped inside out: each line runs before the one above it.
 	var h http.Handler = mux
 	h = middleware.BodyRead(d.MaxRequestBytes, timeout)(h)
+	h = middleware.NotImplemented(d.Implemented)(h)
+	// Tasks 18 and 19 add the header-only checks (bearer, rate limits) here,
+	// after NotImplemented's line, so that they run before it.
 	h = middleware.DeclaredLength(d.MaxRequestBytes)(h)
 	h = middleware.Operation(mux, routes)(h)
 	h = middleware.AccessLog(log)(h)
