@@ -111,7 +111,7 @@ func TestDialect_Text(t *testing.T) {
 		{d.NowPlusMillis(":2"), "SYS_EXTRACT_UTC(SYSTIMESTAMP) + NUMTODSINTERVAL(:2 / 1000, 'SECOND')"},
 		{d.Limit(":3"), " FETCH FIRST :3 ROWS ONLY"},
 		{d.KeysetAfter("n", "id", ":1", ":2", ":3"), "n >= :1 AND (n > :2 OR id > :3)"},
-		{d.SessionSetup("am_owner"), `ALTER SESSION SET CURRENT_SCHEMA = "AM_OWNER" TIME_ZONE = '+00:00'`},
+		{d.SessionSetup("am_owner"), `ALTER SESSION SET CURRENT_SCHEMA = "AM_OWNER" TIME_ZONE = '+00:00' NLS_SORT = BINARY NLS_COMP = BINARY`},
 		{d.Upsert("probe", []string{"name"}, []string{"n", "flag"}),
 			"MERGE INTO probe t USING (SELECT :1 AS name, :2 AS n, :3 AS flag FROM dual) s ON (t.name = s.name)" +
 				" WHEN MATCHED THEN UPDATE SET t.n = s.n, t.flag = s.flag" +

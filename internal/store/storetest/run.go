@@ -316,6 +316,15 @@ func FindLocalDir(startDir string) (string, error) {
 	return filepath.Dir(p), nil
 }
 
+// Engines lists the engines of the package's runs, in run order.
+func Engines() []dialect.Engine {
+	out := make([]dialect.Engine, 0, len(envs))
+	for _, env := range envs {
+		out = append(out, env.Engine)
+	}
+	return out
+}
+
 // EachEngine runs fn as a subtest per selected engine.
 func EachEngine(t *testing.T, fn func(t *testing.T, env *Env)) {
 	t.Helper()

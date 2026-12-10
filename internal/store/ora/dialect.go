@@ -28,10 +28,11 @@ func (Dialect) Placeholder(n int) string { return ":" + strconv.Itoa(n) }
 func (Dialect) Now() string { return "SYS_EXTRACT_UTC(SYSTIMESTAMP)" }
 
 // SessionSetup makes the owner (stored in upper case) the current schema and
-// sets the session time zone to UTC, in one ALTER SESSION (its SET clause
-// takes several parameter = value pairs).
+// sets the session time zone to UTC and NLS_SORT and NLS_COMP to BINARY (byte
+// order and byte comparison whatever the client's NLS settings), in one ALTER
+// SESSION (its SET clause takes several parameter = value pairs).
 func (Dialect) SessionSetup(owner string) string {
-	return `ALTER SESSION SET CURRENT_SCHEMA = "` + strings.ToUpper(owner) + `" TIME_ZONE = '+00:00'`
+	return `ALTER SESSION SET CURRENT_SCHEMA = "` + strings.ToUpper(owner) + `" TIME_ZONE = '+00:00' NLS_SORT = BINARY NLS_COMP = BINARY`
 }
 
 // Bool returns 1 or 0: the column is NUMBER(1).

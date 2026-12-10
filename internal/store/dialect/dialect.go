@@ -89,6 +89,9 @@ type Dialect interface {
 	InsertReturningID(ctx context.Context, q Execer, insert string, args ...any) (int64, error)
 	// Classify sorts an error from this engine into a Class.
 	Classify(err error) Class
+	// Catalog is the engine's catalog reader for owner's schema. owner must
+	// already match the owner pattern.
+	Catalog(owner string) Catalog
 }
 
 // Class is the kind of a database error the shared layer acts on.

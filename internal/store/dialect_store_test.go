@@ -51,18 +51,22 @@ func ownPool(t *testing.T, env *storetest.Env, maxOpen int) *store.DB {
 	return db
 }
 
-// killRuntime kills every session of the run's runtime user, and drops the
-// shared store's idle connections at the end of the test, so a later test
-// never gets a killed one.
+// killRuntime kills every session of the run's runtime user and drops the
+// shared store's idle connections at once and again at the end of the test,
+// so neither the test nor a later one gets a killed session: pgx's
+// ResetSession pings an idle connection only after it has been idle for a
+// second, so a killed one handed out sooner fails with SQLSTATE 57P01.
 func killRuntime(t *testing.T, env *storetest.Env) {
 	t.Helper()
 	if err := env.Admin().KillSessions(t.Context(), env.RuntimeUser); err != nil {
 		t.Fatalf("kill sessions: %s", safe(env.DB, err))
 	}
-	t.Cleanup(func() {
+	drain := func() {
 		env.DB.SQL().SetMaxIdleConns(0)
 		env.DB.SQL().SetMaxIdleConns(min(env.Config.MaxIdleConns, env.Config.MaxOpenConns))
-	})
+	}
+	drain()
+	t.Cleanup(drain)
 }
 
 func wantClass(t *testing.T, env *storetest.Env, err error, want dialect.Class) {
