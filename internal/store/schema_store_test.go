@@ -59,7 +59,7 @@ func TestCatalog_Descriptors(t *testing.T) {
 		for _, s := range files[0].Statements {
 			if s.Kind == dialect.KindSeed || s.Kind == dialect.KindGrant {
 				if _, err := c.Has(t.Context(), x.Owner, s.Kind, s.Object); !errors.Is(err, dialect.ErrNoObject) {
-					t.Errorf("Has(%s) error %v, want ErrNoObject", s.Kind, err)
+					t.Errorf("Has(%s) error %v, want ErrNoObject", s.Kind, safe(env.DB, err))
 				}
 				continue
 			}
@@ -158,11 +158,11 @@ func TestCatalog_OwnerSession(t *testing.T) {
 		case dialect.Oracle:
 			// The runtime user's connection: its USER_* views are its own.
 			if _, err := c.Snapshot(t.Context(), env.DB.SQL()); !errors.Is(err, dialect.ErrNotOwnerSession) {
-				t.Fatalf("Snapshot: %v, want ErrNotOwnerSession", err)
+				t.Fatalf("Snapshot: %v, want ErrNotOwnerSession", safe(env.DB, err))
 			}
 			_, err := c.Has(t.Context(), env.DB.SQL(), dialect.KindDropTable, dialect.Object{Table: "identities"})
 			if !errors.Is(err, dialect.ErrNotOwnerSession) {
-				t.Fatalf("Has: %v, want ErrNotOwnerSession", err)
+				t.Fatalf("Has: %v, want ErrNotOwnerSession", safe(env.DB, err))
 			}
 			// The runtime user with the owner as its CURRENT_SCHEMA: the
 			// USER_* views still follow the session user (it owns no table).
@@ -178,7 +178,7 @@ func TestCatalog_OwnerSession(t *testing.T) {
 				t.Fatalf("USER_TABLES in the runtime session lists %d tables, want 0 (the session user's)", n)
 			}
 			if _, err := c.Snapshot(t.Context(), rt); !errors.Is(err, dialect.ErrNotOwnerSession) {
-				t.Fatalf("Snapshot with CURRENT_SCHEMA the owner: %v, want ErrNotOwnerSession", err)
+				t.Fatalf("Snapshot with CURRENT_SCHEMA the owner: %v, want ErrNotOwnerSession", safe(env.DB, err))
 			}
 			// The owner with another CURRENT_SCHEMA: refused too.
 			ow := pinned(t, env, x.Owner)
@@ -186,7 +186,7 @@ func TestCatalog_OwnerSession(t *testing.T) {
 				t.Fatal(safe(env.DB, err))
 			}
 			if _, err := c.Snapshot(t.Context(), ow); !errors.Is(err, dialect.ErrNotOwnerSession) {
-				t.Fatalf("Snapshot as the owner with another CURRENT_SCHEMA: %v, want ErrNotOwnerSession", err)
+				t.Fatalf("Snapshot as the owner with another CURRENT_SCHEMA: %v, want ErrNotOwnerSession", safe(env.DB, err))
 			}
 		case dialect.Postgres:
 			want, err := c.Snapshot(t.Context(), x.Owner)
@@ -233,7 +233,7 @@ func TestCatalog_CheckWithoutColumns(t *testing.T) {
 		}
 		ok, err := c.Has(t.Context(), x.Owner, dialect.KindConstraint, dialect.Object{Table: "lock_rows", Constraint: "lock_rows_true_ck", ConstraintKind: dialect.Check})
 		if err != nil || !ok {
-			t.Fatalf("Has(constraint check()) = %v, %v; want true", ok, err)
+			t.Fatalf("Has(constraint check()) = %v, %v; want true", ok, safe(env.DB, err))
 		}
 	})
 }

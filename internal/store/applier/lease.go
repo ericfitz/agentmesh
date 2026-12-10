@@ -92,16 +92,18 @@ func (r *run) lockLeaseIn(ctx context.Context, tx *sql.Tx) (holder sql.NullStrin
 	}
 	var exp int
 	q := "SELECT holder, expires_at, CASE WHEN expires_at <= " + r.d.Now() + " THEN 1 ELSE 0 END FROM schema_lease WHERE id = 1" + lk.suffix
-	if err := tx.QueryRowContext(ctx, q).Scan(&holder, &expiresAt, &exp); err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return holder, expiresAt, false, errors.New("applier: the schema_lease row is missing")
-		}
-		return holder, expiresAt, false, r.describe("lock the schema lease", err)
+	serr := tx.QueryRowContext(ctx, q).Scan(&holder, &expiresAt, &exp)
+	if serr != nil && !errors.Is(serr, sql.ErrNoRows) {
+		// On Postgres tx is aborted and the reset would fail too.
+		return holder, expiresAt, false, r.describe("lock the schema lease", serr)
 	}
 	if lk.reset != "" {
 		if _, err := tx.ExecContext(ctx, lk.reset); err != nil {
 			return holder, expiresAt, false, r.describe("lock the schema lease", err)
 		}
+	}
+	if serr != nil {
+		return holder, expiresAt, false, errors.New("applier: the schema_lease row is missing")
 	}
 	return holder, expiresAt, exp == 1, nil
 }
@@ -187,7 +189,10 @@ func (r *run) renew(ctx context.Context) error {
 const releaseTimeout = 5 * time.Second
 
 // releaseLockWait caps the release's wait for the lease row below
-// releaseTimeout, so that a held row answers LockTimeout first.
+// releaseTimeout, so that a held row answers LockTimeout first. That
+// guarantee holds on the pinned-session path; on the fresh-session path the
+// dial and session check share the same releaseTimeout, so a slow dial can
+// leave the context to end first.
 const releaseLockWait = 4 * time.Second
 
 // release frees the run's lease, so that only a run that died leaves it

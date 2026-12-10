@@ -33,7 +33,7 @@ func endPinnedSession(t *testing.T, e dialect.Engine, victim, killer Admin) {
 		}
 		var ok bool
 		if err := kp.conn.QueryRowContext(ctx, "SELECT pg_terminate_backend($1, 5000)", pid).Scan(&ok); err != nil || !ok {
-			t.Fatalf("terminate %d: %v %v", pid, ok, err)
+			t.Fatalf("terminate %d: %v %v", pid, ok, DescribeError("error", err))
 		}
 	case dialect.Oracle:
 		var sid, serial, inst int64
@@ -130,13 +130,13 @@ func TestAdmin_LostSessionFailsClosed(t *testing.T) {
 			}
 		}
 		if err := first.CreateRun(ctx, names); !errors.Is(err, ErrNotChecked) {
-			t.Errorf("CreateRun after the loss: %v, want ErrNotChecked", err)
+			t.Errorf("CreateRun after the loss: %v, want ErrNotChecked", DescribeError("error", err))
 		}
 		if err := first.CheckIdentity(ctx); err != nil {
 			t.Fatal(err)
 		}
 		if err := first.CreateRun(ctx, names); err != nil {
-			t.Fatalf("CreateRun after a new check: %v", err)
+			t.Fatalf("CreateRun after a new check: %v", DescribeError("error", err))
 		}
 		if !exists(t, env.Engine, second, names.Owner.Name) {
 			t.Error("the owner does not exist after CreateRun")
@@ -153,7 +153,7 @@ func TestEnv_ExtraOwners(t *testing.T) {
 			}
 			var one int
 			if err := x.Owner.QueryRowContext(t.Context(), oneQuery(env.Engine)).Scan(&one); err != nil {
-				t.Errorf("extra owner %d cannot log in: %v", i, err)
+				t.Errorf("extra owner %d cannot log in: %v", i, DescribeError("error", err))
 			}
 		}
 	})
@@ -184,17 +184,17 @@ func TestSetup_CollisionKeepsExistingRun(t *testing.T) {
 		checked, err := setupRun(ctx, adm, names)
 		var partial *CreateRunError
 		if !checked || !errors.As(err, &partial) {
-			t.Fatalf("setup of colliding names: checked %v, err %v", checked, err)
+			t.Fatalf("setup of colliding names: checked %v, err %v", checked, DescribeError("error", err))
 		}
 		if err := dropOnly(adm, partial.Created); err != nil {
 			t.Fatal(err)
 		}
 		if err := env.DB.SQL().PingContext(ctx); err != nil {
-			t.Errorf("the existing run's pool no longer works: %v", err)
+			t.Errorf("the existing run's pool no longer works: %v", DescribeError("error", err))
 		}
 		var n int64
 		if err := env.DB.SQL().QueryRowContext(ctx, "SELECT count(*) FROM probe").Scan(&n); err != nil {
-			t.Errorf("the existing run's schema is gone: %v", err)
+			t.Errorf("the existing run's schema is gone: %v", DescribeError("error", err))
 		}
 		checker := env.NewAdmin(t)
 		if err := checker.CheckIdentity(ctx); err != nil {
@@ -245,7 +245,7 @@ func TestSetup_PreexistingSchemaKeptLive(t *testing.T) {
 		checked, err := setupRun(ctx, adm, names)
 		var partial *CreateRunError
 		if !checked || !errors.As(err, &partial) {
-			t.Fatalf("setup over an existing schema: checked %v, err %v", checked, err)
+			t.Fatalf("setup over an existing schema: checked %v, err %v", checked, DescribeError("error", err))
 		}
 		if err := dropOnly(adm, partial.Created); err != nil {
 			t.Fatal(err)
@@ -254,11 +254,11 @@ func TestSetup_PreexistingSchemaKeptLive(t *testing.T) {
 		defer p.mu.Unlock()
 		var c int
 		if err := p.conn.QueryRowContext(ctx, `SELECT c FROM "`+names.Owner.Name+`".keep`).Scan(&c); err != nil || c != 7 {
-			t.Errorf("the existing schema's table: %d, %v", c, err)
+			t.Errorf("the existing schema's table: %d, %v", c, DescribeError("error", err))
 		}
 		var roles int
 		if err := p.conn.QueryRowContext(ctx, "SELECT count(*) FROM pg_roles WHERE rolname = $1", names.Owner.Name).Scan(&roles); err != nil || roles != 0 {
-			t.Errorf("the role this attempt created was not dropped: %d, %v", roles, err)
+			t.Errorf("the role this attempt created was not dropped: %d, %v", roles, DescribeError("error", err))
 		}
 	})
 }
@@ -280,10 +280,10 @@ func TestDropRun_Twice(t *testing.T) {
 			t.Fatal(err)
 		}
 		if err := a.DropRun(ctx, names); err != nil {
-			t.Fatalf("first drop: %v", err)
+			t.Fatalf("first drop: %v", DescribeError("error", err))
 		}
 		if err := a.DropRun(ctx, names); err != nil {
-			t.Fatalf("second drop: %v", err)
+			t.Fatalf("second drop: %v", DescribeError("error", err))
 		}
 	})
 }

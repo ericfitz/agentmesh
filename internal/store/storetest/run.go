@@ -393,12 +393,9 @@ func (env *Env) OwnerStore() *store.DB { return env.ownerDB }
 // the test's cleanup revokes it.
 func (env *Env) GrantOwnerRole(t *testing.T, member string, inherit bool) {
 	t.Helper()
-	a, ok := env.admin.(*pgAdmin)
-	if !ok {
-		t.Fatalf("storetest: GrantOwnerRole: %s has no role membership to grant", env.Engine)
-	}
-	if !slices.ContainsFunc(env.extras, func(x ExtraOwner) bool { return x.Name == member }) {
-		t.Fatalf("storetest: GrantOwnerRole: %q is not an extra owner of the run", member)
+	a, err := env.ownerRoleAdmin(member)
+	if err != nil {
+		t.Fatal(err)
 	}
 	stmt := `GRANT "` + env.OwnerName + `" TO "` + member + `" WITH INHERIT ` + strings.ToUpper(strconv.FormatBool(inherit))
 	if err := a.membership(t.Context(), "grant "+env.OwnerName+" to "+member, stmt); err != nil {
@@ -411,6 +408,20 @@ func (env *Env) GrantOwnerRole(t *testing.T, member string, inherit bool) {
 			t.Errorf("storetest: %v", err)
 		}
 	})
+}
+
+// ownerRoleAdmin is GrantOwnerRole's refusals: the run's Postgres admin, or
+// an error when the engine has no role membership to grant or member is not
+// one of the run's extra owners.
+func (env *Env) ownerRoleAdmin(member string) (*pgAdmin, error) {
+	a, ok := env.admin.(*pgAdmin)
+	if !ok {
+		return nil, fmt.Errorf("storetest: GrantOwnerRole: %s has no role membership to grant", env.Engine)
+	}
+	if !slices.ContainsFunc(env.extras, func(x ExtraOwner) bool { return x.Name == member }) {
+		return nil, fmt.Errorf("storetest: GrantOwnerRole: %q is not an extra owner of the run", member)
+	}
+	return a, nil
 }
 
 // Admin returns the harness's admin.

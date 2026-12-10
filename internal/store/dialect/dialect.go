@@ -66,7 +66,12 @@ type Dialect interface {
 	// order; reset always runs after the SELECT (either of setup and reset may
 	// be empty). On Postgres a failed SELECT aborts the transaction, so its
 	// reset fails too and the transaction must be rolled back. A wait of zero
-	// or less, or over MaxWait, is ErrBadWait.
+	// or less, or over MaxWait, is ErrBadWait. On Oracle, FOR UPDATE WAIT n
+	// can give up up to about a second early (measured on the ADB: WAIT 1
+	// answered after 0.41 to 0.56 s), so the effective wait is in (n-1, n]
+	// seconds; a caller that expects a held row passes 2 s or more. The wait
+	// is not rounded up further: the applier's release relies on WAIT 4
+	// ending inside its 5 s context.
 	ForUpdate(wait time.Duration) (setup, suffix, reset string, err error)
 	// Upsert inserts a row of keyCols then setCols, bound in that order at
 	// placeholders 1 to n, or updates setCols of the row whose keyCols match.

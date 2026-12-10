@@ -700,3 +700,40 @@ func TestSafe_HidesScannedValues(t *testing.T) {
 		}
 	})
 }
+
+// TestForUpdate_ResetRestoresLockTimeout: on Postgres, ForUpdate's reset puts
+// back the lock_timeout in effect before its setup, whether the session or
+// the transaction set it, not the server default (issue #14).
+func TestForUpdate_ResetRestoresLockTimeout(t *testing.T) {
+	storetest.EachEngine(t, func(t *testing.T, env *storetest.Env) {
+		d, db := env.DB.Dialect(), env.DB.SQL()
+		if d.Engine() != dialect.Postgres {
+			t.Skip("Oracle's WAIT covers one statement: there is no reset")
+		}
+		id := insertProbe(t, db, d, env.Unique("rt"), 1)
+		for _, c := range []struct{ name, set, want string }{
+			{"transaction", "SET LOCAL lock_timeout = '7s'", "7s"},
+			{"session", "SET lock_timeout = '9s'", "9s"},
+		} {
+			t.Run(c.name, func(t *testing.T) {
+				// begin's cleanup rolls back, which undoes a session SET too.
+				tx := begin(t, env.DB)
+				if _, err := tx.ExecContext(t.Context(), c.set); err != nil {
+					t.Fatal(safe(env.DB, err))
+				}
+				for range 2 {
+					if err := lockRow(t.Context(), tx, d, id, time.Second); err != nil {
+						t.Fatal(safe(env.DB, err))
+					}
+					var got string
+					if err := tx.QueryRowContext(t.Context(), "SELECT current_setting('lock_timeout')").Scan(&got); err != nil {
+						t.Fatal(safe(env.DB, err))
+					}
+					if got != c.want {
+						t.Errorf("lock_timeout after the reset = %q, want %q", got, c.want)
+					}
+				}
+			})
+		}
+	})
+}

@@ -91,9 +91,29 @@ func TestRuntimeGrants(t *testing.T) {
 		for tb, col := range map[string]string{"schema_lease": "holder", "schema_progress": "checksum"} {
 			denied = append(denied, "SELECT count(*) FROM "+tb, "UPDATE "+tb+" SET "+col+" = 'x'", "DELETE FROM "+tb)
 		}
-		denied = append(denied, "INSERT INTO schema_lease (id, holder, expires_at) VALUES (2, NULL, "+d.Now()+")")
+		denied = append(denied,
+			"INSERT INTO schema_lease (id, holder, expires_at) VALUES (2, NULL, "+d.Now()+")",
+			"INSERT INTO schema_progress (file_version, checksum, statements_done, completed) VALUES (99, 'x', 0, "+p(1)+")",
+			"CREATE TABLE grants_denied (c int)")
+		if d.Engine() == dialect.Postgres {
+			denied = append(denied, "TRUNCATE lock_rows", "TRUNCATE counters")
+		} else {
+			denied = append(denied, "TRUNCATE TABLE lock_rows", "TRUNCATE TABLE counters")
+		}
+		// The owner sees both applier tables, so a denial below is a missing
+		// grant, not a missing table (ORA-00942 is class Privilege too).
+		for _, tb := range []string{"schema_lease", "schema_progress"} {
+			var n int
+			if err := env.Owner.QueryRowContext(t.Context(), "SELECT count(*) FROM "+tb).Scan(&n); err != nil { //nolint:gosec // a table name from a fixed list
+				t.Fatalf("the owner cannot read %s: %s", tb, safe(env.DB, err))
+			}
+		}
 		for _, st := range denied {
-			err := runtimeStmt(t, env, st)
+			var args []any
+			if strings.Contains(st, p(1)) {
+				args = []any{d.Bool(false)}
+			}
+			err := runtimeStmt(t, env, st, args...)
 			if c := env.DB.Class(err); c != dialect.Privilege {
 				t.Errorf("runtime %q = %s (class %s), want Privilege", st, safe(env.DB, err), c)
 			}

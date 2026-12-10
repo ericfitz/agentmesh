@@ -5,7 +5,9 @@ package store_test
 import (
 	"context"
 	"errors"
+	"strconv"
 	"testing"
+	"time"
 
 	"github.com/ericfitz/agentmesh/internal/store"
 	"github.com/ericfitz/agentmesh/internal/store/dialect"
@@ -33,7 +35,9 @@ func TestStartup_VersionMismatch(t *testing.T) {
 			t.Fatal(safe(env.DB, err))
 		}
 		t.Cleanup(func() {
-			if err := set(context.Background(), want); err != nil {
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+			if err := set(ctx, want); err != nil {
 				t.Errorf("restore schema_version: %s", safe(env.DB, err))
 			}
 		})
@@ -60,7 +64,8 @@ func TestStartup_SchemaNotApplied(t *testing.T) {
 		if !errors.As(err, &vm) || vm.Have != 0 || vm.Want != schema.Version() {
 			t.Fatalf("CheckStartup = %v, want *VersionMismatchError{Have: 0, Want: %d}", err, schema.Version())
 		}
-		if got, wantText := err.Error(), "schema version 0, this server needs 1: run agentmesh-server admin schema apply"; schema.Version() == 1 && got != wantText {
+		wantText := "schema version 0, this server needs " + strconv.Itoa(schema.Version()) + ": run agentmesh-server admin schema apply"
+		if got := err.Error(); got != wantText {
 			t.Errorf("text %q, want %q", got, wantText)
 		}
 	})
@@ -69,7 +74,7 @@ func TestStartup_SchemaNotApplied(t *testing.T) {
 func TestStartup_RefusesOwnerLogin(t *testing.T) {
 	storetest.EachEngine(t, func(t *testing.T, env *storetest.Env) {
 		if err := store.CheckStartup(t.Context(), env.OwnerStore()); !errors.Is(err, store.ErrLoginOwnsSchema) {
-			t.Errorf("the owner's login: CheckStartup = %v, want ErrLoginOwnsSchema", err)
+			t.Errorf("the owner's login: CheckStartup = %v, want ErrLoginOwnsSchema", safe(env.DB, err))
 		}
 		if env.Engine != dialect.Postgres {
 			return
@@ -87,7 +92,7 @@ func TestStartup_RefusesOwnerLogin(t *testing.T) {
 				}
 				defer func() { _ = db.Close() }()
 				if err := store.CheckStartup(t.Context(), db); !errors.Is(err, store.ErrLoginOwnsSchema) {
-					t.Errorf("a member of the owner role: CheckStartup = %v, want ErrLoginOwnsSchema", err)
+					t.Errorf("a member of the owner role: CheckStartup = %v, want ErrLoginOwnsSchema", safe(env.DB, err))
 				}
 			})
 		}

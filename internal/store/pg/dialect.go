@@ -40,11 +40,18 @@ func (d Dialect) NowPlusMillis(placeholder string) string {
 	return d.Now() + " + " + placeholder + "::double precision * interval '1 millisecond'"
 }
 
+// savedLockTimeout is the placeholder setting in which ForUpdate's setup
+// keeps, transaction-locally, the lock_timeout it replaces.
+const savedLockTimeout = "agentmesh.saved_lock_timeout"
+
 // ForUpdate sets a transaction-local lock timeout of wait (rounded up to a
-// whole millisecond: '0ms' would wait forever) before the SELECT, and resets
-// it after the SELECT, so later row waits in the transaction are not bounded
-// by it (Oracle's WAIT covers one statement). SET LOCAL lasts to the end of
-// the transaction, so all three run inside one.
+// whole millisecond: '0ms' would wait forever) before the SELECT, and its
+// reset puts back the lock_timeout in effect before the setup (whether the
+// session, the transaction or the server set it), so later row waits in the
+// transaction keep their own bound (Oracle's WAIT covers one statement).
+// The setup saves the old value and sets the new one in one round trip: the
+// subquery's set_config runs first, as the WHERE needs its result. Both
+// settings are transaction-local, so all three run inside one transaction.
 func (Dialect) ForUpdate(wait time.Duration) (setup, suffix, reset string, err error) {
 	if wait <= 0 || wait > dialect.MaxWait {
 		return "", "", "", dialect.ErrBadWait
@@ -53,9 +60,11 @@ func (Dialect) ForUpdate(wait time.Duration) (setup, suffix, reset string, err e
 	if wait%time.Millisecond != 0 {
 		ms++
 	}
-	return "SET LOCAL lock_timeout = '" + strconv.FormatInt(int64(ms), 10) + "ms'",
+	return "SELECT set_config('lock_timeout', '" + strconv.FormatInt(int64(ms), 10) + "ms', true)" +
+			" FROM (SELECT set_config('" + savedLockTimeout + "', current_setting('lock_timeout'), true) AS saved) s" +
+			" WHERE s.saved IS NOT NULL",
 		" FOR UPDATE",
-		"SET LOCAL lock_timeout = DEFAULT",
+		"SELECT set_config('lock_timeout', current_setting('" + savedLockTimeout + "'), true)",
 		nil
 }
 

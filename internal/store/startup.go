@@ -55,14 +55,18 @@ func CheckStartup(ctx context.Context, db *DB) error {
 
 // ownsSchema reports whether the session's login owns db's schema. Postgres:
 // pg_has_role(..., 'MEMBER'), since 'USAGE' answers false for a NOINHERIT
-// member that can still SET ROLE to the owner. Oracle: the session user
-// against the owner in upper case.
+// member that can still SET ROLE to the owner, asked of both session_user
+// and current_user, so that a login-time SET ROLE cannot hide a login that
+// is a member of the owner role. A superuser is a member of every role, so
+// it is refused too. Oracle: the session user against the owner in upper
+// case.
 func (d *DB) ownsSchema(ctx context.Context) (bool, error) {
 	switch d.d.Engine() {
 	case dialect.Postgres:
 		var owns bool
 		err := d.db.QueryRowContext(ctx,
-			"SELECT pg_has_role(current_user, n.nspowner, 'MEMBER') FROM pg_namespace n WHERE n.nspname = $1", d.owner).Scan(&owns)
+			"SELECT pg_has_role(session_user, n.nspowner, 'MEMBER') OR pg_has_role(current_user, n.nspowner, 'MEMBER')"+
+				" FROM pg_namespace n WHERE n.nspname = $1", d.owner).Scan(&owns)
 		if errors.Is(err, sql.ErrNoRows) {
 			return false, fmt.Errorf("store: start check: the schema %q does not exist", d.owner)
 		}
@@ -82,7 +86,10 @@ func (d *DB) ownsSchema(ctx context.Context) (bool, error) {
 
 // schemaVersion reads the stored schema version: 0 when the table is not
 // there for the login (Postgres 42P01; Oracle ORA-00942, which also answers
-// a table the login holds no grant on) or holds no row.
+// a table the login holds no grant on) or holds no row. The engines diverge
+// when the login lacks SELECT on schema_version: Oracle reads version 0
+// (ORA-00942 hides a missing grant as absence) and Postgres returns 42501
+// described; both fail closed.
 func (d *DB) schemaVersion(ctx context.Context) (int, error) {
 	var v int
 	err := d.db.QueryRowContext(ctx, "SELECT version FROM schema_version WHERE id = 1").Scan(&v)

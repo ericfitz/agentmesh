@@ -623,7 +623,7 @@ func TestApplier_AlreadyExistsElsewhereFails(t *testing.T) {
 		f.ddl("CREATE INDEX f_a_name_ix ON f_a (name)") // statement 3, ahead of the resume point (2)
 		_, err := f.apply(f.opts("resume", files))
 		if err == nil || !strings.Contains(err.Error(), "0001_five.sql statement 3") {
-			t.Fatalf("Apply = %v, want an error naming statement 3", err)
+			t.Fatalf("Apply = %v, want an error naming statement 3", f.safe(err))
 		}
 		if f.done() != 2 {
 			t.Errorf("progress = %d, want 2", f.done())
@@ -982,7 +982,7 @@ func TestApplier_UnknownRole(t *testing.T) {
 		var rec recorder
 		_, err := f.apply(applier.WithHook(o, rec.hook(nil)))
 		if err == nil || !strings.Contains(err.Error(), `"amtest_no_such_role"`) {
-			t.Errorf("Apply = %v, want an error naming the role", err)
+			t.Errorf("Apply = %v, want an error naming the role", f.safe(err))
 		}
 		if s := rec.at(applier.HookBefore); len(s) != 0 {
 			t.Errorf("statements ran: %v", s)
@@ -1016,7 +1016,7 @@ func TestApplier_BuiltinRoleRefused(t *testing.T) {
 			o.RuntimeRole = role
 			_, err := f.apply(o)
 			if err == nil || !strings.Contains(err.Error(), "built-in") {
-				t.Errorf("role %q: Apply = %v, want a built-in refusal", role, err)
+				t.Errorf("role %q: Apply = %v, want a built-in refusal", role, f.safe(err))
 			}
 		}
 		f.noTables()
@@ -1070,7 +1070,7 @@ func TestApplier_LoginRoleRefused(t *testing.T) {
 		var rec recorder
 		_, err := f.apply(applier.WithHook(o, rec.hook(nil)))
 		if err == nil || !strings.Contains(err.Error(), "can log in") || !strings.Contains(err.Error(), `"`+env.RuntimeUser+`"`) {
-			t.Errorf("Apply = %v, want a refusal naming the login", err)
+			t.Errorf("Apply = %v, want a refusal naming the login", f.safe(err))
 		}
 		if s := rec.at(applier.HookBefore); len(s) != 0 {
 			t.Errorf("statements ran: %v", s)
@@ -1099,13 +1099,13 @@ func TestApplier_RolesViewUnreadable(t *testing.T) {
 		o := applier.WithRolesView(f.opts("fallback", files), "amtest_no_such_view")
 		o.RuntimeRole = env.RuntimeUser
 		if _, err := f.apply(o); err == nil || !strings.Contains(err.Error(), "can log in") {
-			t.Errorf("login as role, fallback: Apply = %v, want a refusal", err)
+			t.Errorf("login as role, fallback: Apply = %v, want a refusal", f.safe(err))
 		}
 		f.noTables()
 		o = applier.WithRolesView(f.opts("fallback", files), "amtest_no_such_view")
 		o.RuntimeRole = "dwrole"
 		if _, err := f.apply(o); err == nil || !strings.Contains(err.Error(), "built-in") {
-			t.Errorf("dwrole, fallback: Apply = %v, want a built-in refusal", err)
+			t.Errorf("dwrole, fallback: Apply = %v, want a built-in refusal", f.safe(err))
 		}
 		f.noTables()
 		if res := f.mustApply(applier.WithRolesView(f.opts("fallback", files), "amtest_no_such_view")); res.ToVersion != 1 {
@@ -1417,10 +1417,10 @@ func TestApplier_ReleaseWaitCapped(t *testing.T) {
 		_, err := f.apply(o)
 		elapsed := time.Since(start)
 		if !errors.Is(err, errBoom) || f.env.DB.Class(err) != dialect.LockTimeout {
-			t.Errorf("Apply = %v (class %s), want the hook's error joined with LockTimeout", err, f.env.DB.Class(err))
+			t.Errorf("Apply = %s (class %s), want the hook's error joined with LockTimeout", f.safe(err), f.env.DB.Class(err))
 		}
-		if start.IsZero() || elapsed > 5*time.Second {
-			t.Errorf("the release took %v after the row was locked, want under 5s", elapsed)
+		if start.IsZero() || elapsed > 4800*time.Millisecond {
+			t.Errorf("the release took %v after the row was locked, want under 4.8s", elapsed)
 		}
 	})
 }

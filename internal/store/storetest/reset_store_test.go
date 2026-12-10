@@ -53,7 +53,7 @@ func cleanupReset(t *testing.T, env *Env, id string) {
 	}
 	defer func() { _ = a.close() }()
 	if _, err := Reset(ctx, a, ResetOptions{RunID: id}); err != nil {
-		t.Errorf("cleanup reset of %s: %v", id, err)
+		t.Errorf("cleanup reset of %s: %v", id, DescribeError("error", err))
 	}
 }
 
@@ -108,7 +108,7 @@ func TestReset_DropsRun(t *testing.T) {
 		}
 		for _, s := range stmts {
 			if _, err := owner.SQL().ExecContext(ctx, s); err != nil {
-				t.Fatalf("%s: %v", s, err)
+				t.Fatalf("%s: %v", s, DescribeError("error", err))
 			}
 		}
 		rt, err := store.Open(ctx, userConfig(env, names.Runtime, names.Owner.Name))
@@ -153,7 +153,7 @@ func TestReset_SecondRunFindsNothing(t *testing.T) {
 		}
 		res, err := Reset(t.Context(), a, ResetOptions{RunID: names.RunID})
 		if err != nil || len(res.Users)+len(res.Roles)+len(res.Schemas) != 0 {
-			t.Errorf("second reset: %+v, %v", res, err)
+			t.Errorf("second reset: %+v, %v", res, DescribeError("error", err))
 		}
 	})
 }
@@ -209,7 +209,7 @@ func TestReset_Overlapping(t *testing.T) {
 		wg.Wait()
 		for i, err := range errs {
 			if err != nil {
-				t.Errorf("reset %d: %v", i, err)
+				t.Errorf("reset %d: %v", i, DescribeError("error", err))
 			}
 		}
 		gone(t, env, a, names.Owner.Name, names.Runtime.Name, names.Role, names.ExtraOwners[0].Name)
@@ -321,7 +321,7 @@ func TestReset_RefusesWrongDatabase(t *testing.T) {
 			t.Fatal("a reset of the wrong database passed")
 		}
 		if msg := err.Error(); !strings.Contains(strings.ToUpper(msg), "AMTEST_WRONG_DB") || found == "" || !strings.Contains(msg, found) {
-			t.Errorf("the error does not name the expected and the found value: %v", err)
+			t.Errorf("the error does not name the expected and the found value: %v", DescribeError("error", err))
 		}
 		for _, n := range []string{names.Owner.Name, names.Runtime.Name, names.Role} {
 			if !exists(t, env.Engine, a, n) {
@@ -408,7 +408,7 @@ func TestReset_IgnoresOtherNames(t *testing.T) {
 		res, err := Reset(t.Context(), env.NewAdmin(t), ResetOptions{Stale: true, Now: time.Now().Add(100 * time.Hour),
 			only: map[string]bool{mine.RunID: true}})
 		if err != nil || !slices.Contains(res.Roles, mine.Role) {
-			t.Fatalf("%+v %v", res, err)
+			t.Fatalf("%+v %v", res, DescribeError("error", err))
 		}
 		if !nameExists(t, env.Engine, a, user) || !nameExists(t, env.Engine, a, role) {
 			t.Error("a name that is not a run name was dropped")
@@ -425,7 +425,7 @@ func TestReset_KillsOnlyRunSessions(t *testing.T) {
 			t.Fatal(err)
 		}
 		if _, _, err := bystander.ListRunNames(t.Context()); err != nil {
-			t.Errorf("the second admin session did not survive the reset: %v", err)
+			t.Errorf("the second admin session did not survive the reset: %v", DescribeError("error", err))
 		}
 	})
 }
@@ -445,7 +445,7 @@ func TestReset_KeepsForeignSchema(t *testing.T) {
 		}
 		_, err := Reset(t.Context(), env.NewAdmin(t), ResetOptions{RunID: id})
 		if err == nil || !strings.Contains(err.Error(), "schema "+owner+" is owned by am_test_admin") {
-			t.Errorf("err %v", err)
+			t.Errorf("err %v", DescribeError("error", err))
 		}
 		if !schemaExists(t, a, owner) || !nameExists(t, env.Engine, a, owner) {
 			t.Error("the foreign schema or the login was dropped")
@@ -455,7 +455,7 @@ func TestReset_KeepsForeignSchema(t *testing.T) {
 		defer p.mu.Unlock()
 		var n int
 		if err := p.conn.QueryRowContext(context.Background(), `SELECT count(*) FROM pg_tables WHERE schemaname = $1 AND tablename = 'marker'`, owner).Scan(&n); err != nil || n != 1 {
-			t.Errorf("the marker table is gone: %d %v", n, err)
+			t.Errorf("the marker table is gone: %d %v", n, DescribeError("error", err))
 		}
 	})
 }
@@ -527,7 +527,7 @@ func TestStageForeignSchema_Collisions(t *testing.T) {
 				err := p.conn.QueryRowContext(context.Background(), c.marker, owner).Scan(&n)
 				p.mu.Unlock()
 				if err != nil || n != 1 {
-					t.Errorf("the pre-existing %s and its marker did not survive: %d %v", c.at, n, err)
+					t.Errorf("the pre-existing %s and its marker did not survive: %d %v", c.at, n, DescribeError("error", err))
 				}
 			})
 		}

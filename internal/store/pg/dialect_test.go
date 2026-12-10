@@ -26,13 +26,13 @@ func TestForUpdate_RefusesNonPositiveWait(t *testing.T) {
 		w    time.Duration
 		want string
 	}{
-		{300 * time.Millisecond, "SET LOCAL lock_timeout = '300ms'"},
-		{time.Microsecond, "SET LOCAL lock_timeout = '1ms'"},
-		{1500*time.Millisecond + time.Microsecond, "SET LOCAL lock_timeout = '1501ms'"},
-		{24 * time.Hour, "SET LOCAL lock_timeout = '86400000ms'"},
+		{300 * time.Millisecond, setupFor("300ms")},
+		{time.Microsecond, setupFor("1ms")},
+		{1500*time.Millisecond + time.Microsecond, setupFor("1501ms")},
+		{24 * time.Hour, setupFor("86400000ms")},
 	} {
 		s, x, r, err := (Dialect{}).ForUpdate(c.w)
-		if err != nil || s != c.want || x != " FOR UPDATE" || r != "SET LOCAL lock_timeout = DEFAULT" {
+		if err != nil || s != c.want || x != " FOR UPDATE" || r != "SELECT set_config('lock_timeout', current_setting('agentmesh.saved_lock_timeout'), true)" {
 			t.Errorf("ForUpdate(%v) = %q %q %q %v", c.w, s, x, r, err)
 		}
 	}
@@ -99,4 +99,10 @@ func TestDialect_RefusesBadText(t *testing.T) {
 			f()
 		}()
 	}
+}
+
+func setupFor(ms string) string {
+	return "SELECT set_config('lock_timeout', '" + ms + "', true)" +
+		" FROM (SELECT set_config('agentmesh.saved_lock_timeout', current_setting('lock_timeout'), true) AS saved) s" +
+		" WHERE s.saved IS NOT NULL"
 }
