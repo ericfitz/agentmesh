@@ -5,7 +5,9 @@ package httpserver
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"net"
@@ -16,13 +18,59 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ericfitz/agentmesh/internal/access"
 	"github.com/ericfitz/agentmesh/internal/handlers/handlerstest"
 	"github.com/ericfitz/agentmesh/internal/middleware"
+	"github.com/ericfitz/agentmesh/internal/store/tokens"
 )
 
 // validToken is one fixed, well-formed server token (amtok_ and 43 base64url
-// characters). Until Task 18 nothing reads it.
+// characters). The helper's fake authenticator maps it to alice.
 const validToken = "amtok_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+
+// alice is validToken's identity.
+var alice = access.Principal{IdentityID: 1, Name: "alice", Kind: access.Agent}
+
+// tokenN is a well-formed server token numbered n, distinct from validToken.
+func tokenN(n int) string { return fmt.Sprintf("amtok_%043d", n) }
+
+// fakeAuth is the helper's authenticator: it maps the hashes of the tokens
+// it was given to identities and counts its Lookup calls.
+type fakeAuth struct {
+	mu     sync.Mutex
+	byHash map[string]access.Principal
+	calls  int
+}
+
+func newFakeAuth() *fakeAuth {
+	f := &fakeAuth{byHash: map[string]access.Principal{}}
+	f.Add(validToken, alice)
+	return f
+}
+
+// Add makes raw a valid token of p.
+func (f *fakeAuth) Add(raw string, p access.Principal) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.byHash[tokens.Hash(raw)] = p
+}
+
+func (f *fakeAuth) Lookup(_ context.Context, hash string) (access.Principal, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls++
+	if p, ok := f.byHash[hash]; ok {
+		return p, nil
+	}
+	return access.Principal{}, tokens.ErrNotFound
+}
+
+// Calls returns the number of Lookup calls so far.
+func (f *fakeAuth) Calls() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.calls
+}
 
 // proto selects the protocol of a started test server.
 type proto int
@@ -82,19 +130,22 @@ type testServer struct {
 	Deps    Deps
 	Handler http.Handler
 	Stub    *handlerstest.Stub
+	Auth    *fakeAuth
 	Log     *logBuffer
 	Level   *slog.LevelVar
 }
 
-// newTestServer builds Deps around a new stub (bound 1 MiB, the default body
-// timeout, log level info), applies mods, and builds the handler.
+// newTestServer builds Deps around a new stub and the fake authenticator
+// (bound 1 MiB, the default body timeout and limits, log level info),
+// applies mods, and builds the handler.
 func newTestServer(t *testing.T, mods ...func(*Deps)) *testServer {
 	t.Helper()
-	ts := &testServer{t: t, Stub: handlerstest.New(), Log: &logBuffer{}, Level: &slog.LevelVar{}}
+	ts := &testServer{t: t, Stub: handlerstest.New(), Auth: newFakeAuth(), Log: &logBuffer{}, Level: &slog.LevelVar{}}
 	ts.Deps = Deps{
 		Log:             middleware.NewLogger(ts.Log, ts.Level),
 		Impl:            ts.Stub,
 		Implemented:     handlerstest.Implemented,
+		Auth:            ts.Auth,
 		MaxRequestBytes: 1 << 20,
 		Now:             time.Now,
 	}

@@ -79,7 +79,10 @@ func (s *statusWriter) Write(b []byte) (int, error) {
 func (s *statusWriter) Unwrap() http.ResponseWriter { return s.ResponseWriter }
 
 // reqInfo is filled by the inner middleware for the access log.
-type reqInfo struct{ op *opmeta.Op }
+type reqInfo struct {
+	op       *opmeta.Op
+	identity string // the authenticated identity's name (log-02)
+}
 
 type reqInfoKey struct{}
 
@@ -90,7 +93,7 @@ func infoFrom(ctx context.Context) *reqInfo {
 
 // AccessLog writes one line per request (log-02): method, the route
 // template (never the raw path or the query string), status, duration, request_id, the operation's name and a
-// problem's code. No header value, query value or body byte is logged
+// problem's code, and the identity's name once authenticated. No header value, query value or body byte is logged
 // (log-03). A request whose handler panicked is logged as the 500 internal
 // that Recover answers.
 func AccessLog(log *slog.Logger) func(http.Handler) http.Handler {
@@ -131,6 +134,9 @@ func AccessLog(log *slog.Logger) func(http.Handler) http.Handler {
 				}
 				if info.op != nil {
 					attrs = append(attrs, slog.String("operation", info.op.Name))
+				}
+				if info.identity != "" {
+					attrs = append(attrs, slog.String("identity", info.identity))
 				}
 				if code != "" {
 					attrs = append(attrs, slog.String("code", string(code)))

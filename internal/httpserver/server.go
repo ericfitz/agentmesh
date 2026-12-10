@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/netip"
+	"reflect"
 	"slices"
 	"strings"
 	"time"
@@ -14,7 +16,21 @@ import (
 	"github.com/ericfitz/agentmesh/internal/middleware"
 	"github.com/ericfitz/agentmesh/internal/opmeta"
 	"github.com/ericfitz/agentmesh/internal/problem"
+	"github.com/ericfitz/agentmesh/internal/ratelimit"
 )
+
+// The default limits (api-30, api-32), used for a zero field of Limits.
+const (
+	DefaultRequestsPerMinute   = 600
+	DefaultWriteBytesPerMinute = 8 << 20
+	DefaultAuthPerMinute       = 30
+)
+
+// Limits are the rate limits (api-30, api-32), each per minute; zero is the
+// default and a negative value is refused.
+type Limits struct {
+	RequestsPerMinute, WriteBytesPerMinute, AuthPerMinute int
+}
 
 // Deps are the server's dependencies.
 type Deps struct {
@@ -22,6 +38,9 @@ type Deps struct {
 	Impl            api.StrictServerInterface
 	Implemented     map[string]bool // exact operationIds the implementation serves
 	Unsupported     []opmeta.Input  // inputs of implemented operations refused with not_implemented (api-13)
+	Auth            middleware.Authenticator
+	Limits          Limits
+	TrustedProxies  []netip.Prefix // api-32's trusted_proxies
 	MaxRequestBytes int64
 	BodyReadTimeout time.Duration // zero: middleware.DefaultBodyReadTimeout
 	Now             func() time.Time
@@ -29,9 +48,12 @@ type Deps struct {
 
 // New builds the handler: the body guard (the unread-body rule for every
 // answer), recover, request id, access log, the operation
-// lookup, the declared-length check, the 501 check, the body read,
-// request validation and normalization (with the 501 check for inputs),
-// then the generated router. Every error answer is a problem.
+// lookup, the declared-length check, bearer authentication, the request
+// limit per identity, the limit per address on the authentication
+// endpoints, the 501 check, the body read, the byte charge, request
+// validation and normalization (with the 501 check for inputs), then the
+// generated router. Every error answer is a problem, except the OAuth
+// endpoints' 429.
 func New(d Deps) (http.Handler, error) {
 	var missing []string
 	if d.Log == nil {
@@ -48,6 +70,24 @@ func New(d Deps) (http.Handler, error) {
 	}
 	if d.BodyReadTimeout < 0 {
 		missing = append(missing, "BodyReadTimeout")
+	}
+	if d.Limits.RequestsPerMinute < 0 {
+		missing = append(missing, "Limits.RequestsPerMinute")
+	}
+	if d.Limits.WriteBytesPerMinute < 0 {
+		missing = append(missing, "Limits.WriteBytesPerMinute")
+	}
+	if d.MaxRequestBytes > 0 && int64(orDefault(d.Limits.WriteBytesPerMinute, DefaultWriteBytesPerMinute)) < d.MaxRequestBytes {
+		missing = append(missing, "Limits.WriteBytesPerMinute (below MaxRequestBytes)")
+	}
+	if d.Limits.AuthPerMinute < 0 {
+		missing = append(missing, "Limits.AuthPerMinute")
+	}
+	for _, p := range d.TrustedProxies {
+		if !p.IsValid() {
+			missing = append(missing, "TrustedProxies")
+			break
+		}
 	}
 	if len(missing) > 0 {
 		return nil, fmt.Errorf("httpserver: missing or invalid Deps: %s", strings.Join(missing, ", "))
@@ -75,6 +115,14 @@ func New(d Deps) (http.Handler, error) {
 		return nil, fmt.Errorf("httpserver: Implemented names no operationId: %s", strings.Join(unknown, ", "))
 	}
 
+	if isNil(d.Auth) {
+		for _, op := range table.All() {
+			if op.Bearer != opmeta.BearerNone {
+				return nil, errors.New("httpserver: missing Deps: Auth (an operation takes a bearer)")
+			}
+		}
+	}
+
 	unsupported, err := middleware.NewUnsupported(d.Unsupported, d.Implemented, table)
 	if err != nil {
 		return nil, fmt.Errorf("httpserver: %w", err)
@@ -88,13 +136,22 @@ func New(d Deps) (http.Handler, error) {
 		routes[op.Method+" "+op.Path] = op
 	}
 
+	requests := ratelimit.New(orDefault(d.Limits.RequestsPerMinute, DefaultRequestsPerMinute), ratelimit.DefaultMaxKeys, d.Now)
+	writeBytes := ratelimit.New(orDefault(d.Limits.WriteBytesPerMinute, DefaultWriteBytesPerMinute), ratelimit.DefaultMaxKeys, d.Now)
+	addresses := ratelimit.New(orDefault(d.Limits.AuthPerMinute, DefaultAuthPerMinute), ratelimit.DefaultMaxKeys, d.Now)
+	chargeAround, chargeCheck := middleware.WriteBytes(writeBytes)
+	trusted := slices.Clone(d.TrustedProxies)
+
 	// Wrapped inside out: each line runs before the one above it.
 	var h http.Handler = mux
 	h = middleware.Validate(doc, table, unsupported)(h)
+	h = chargeCheck(h)
 	h = middleware.BodyRead(d.MaxRequestBytes, timeout)(h)
+	h = chargeAround(h)
 	h = middleware.NotImplemented(d.Implemented)(h)
-	// Tasks 18 and 19 add the header-only checks (bearer, rate limits) here,
-	// after NotImplemented's line, so that they run before it.
+	h = middleware.AddressLimit(addresses, trusted)(h)
+	h = middleware.RequestLimit(requests)(h)
+	h = middleware.Bearer(d.Auth)(h)
 	h = middleware.DeclaredLength(d.MaxRequestBytes)(h)
 	h = middleware.Operation(mux, routes)(h)
 	h = middleware.AccessLog(log)(h)
@@ -102,6 +159,27 @@ func New(d Deps) (http.Handler, error) {
 	h = middleware.Recover(log)(h)
 	h = middleware.BodyGuard(h)
 	return h, nil
+}
+
+func orDefault(v, def int) int {
+	if v == 0 {
+		return def
+	}
+	return v
+}
+
+// isNil reports whether a is nil or holds a nil pointer, map, slice,
+// channel or function: a typed nil would panic at its first Lookup.
+func isNil(a middleware.Authenticator) bool {
+	if a == nil {
+		return true
+	}
+	v := reflect.ValueOf(a)
+	switch v.Kind() {
+	case reflect.Pointer, reflect.Map, reflect.Slice, reflect.Chan, reflect.Func:
+		return v.IsNil()
+	}
+	return false
 }
 
 // newMux registers every operation of the generated router on a new

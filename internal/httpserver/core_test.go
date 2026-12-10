@@ -254,7 +254,7 @@ func TestRule_api_20(t *testing.T) {
 
 			// Declared 1025: refused at once.
 			if p == h1 {
-				resp, b, _ := rawH1(t, srv, "POST /v1/channels HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\nContent-Length: 1025", nil)
+				resp, b, _ := rawH1(t, srv, "POST /v1/channels HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer "+validToken+"\r\nContent-Type: application/json\r\nContent-Length: 1025", nil)
 				checkProblem(t, resp, b, 413, "payload_too_large")
 			} else {
 				resp, b := do(bytes.NewReader(channelBody(bound+1)), bound+1)
@@ -263,7 +263,7 @@ func TestRule_api_20(t *testing.T) {
 			// Undeclared 1025 and 10 MiB: 413, the handler never ran.
 			for _, n := range []int64{bound + 1, 10 << 20} {
 				if p == h1 {
-					head := "POST /v1/channels HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked"
+					head := "POST /v1/channels HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer " + validToken + "\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked"
 					resp, b, _ := rawH1(t, srv, head, chunked(&countingReader{n: n}))
 					checkProblem(t, resp, b, 413, "payload_too_large")
 				} else {
@@ -349,7 +349,7 @@ func TestBounds_SlowBody(t *testing.T) {
 			srv, c := ts.Serve(p)
 			start := time.Now()
 			if p == h1 {
-				head := "POST /v1/channels HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\nContent-Length: 100"
+				head := "POST /v1/channels HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer " + validToken + "\r\nContent-Type: application/json\r\nContent-Length: 100"
 				resp, b, conn := rawH1(t, srv, head, strings.NewReader("{\"n"))
 				pr := checkProblem(t, resp, b, 400, "validation")
 				if pr["detail"] != "request body could not be read" {
@@ -427,7 +427,7 @@ func TestBounds_DeadlineCleared(t *testing.T) {
 func TestBounds_UnreadBodyCloses(t *testing.T) {
 	ts := newTestServer(t, func(d *Deps) { d.MaxRequestBytes = 1024 })
 	srv, _ := ts.Serve(h1)
-	resp, _, conn := rawH1(t, srv, "POST /v1/channels HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\nContent-Length: 1025", nil)
+	resp, _, conn := rawH1(t, srv, "POST /v1/channels HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer "+validToken+"\r\nContent-Type: application/json\r\nContent-Length: 1025", nil)
 	if resp.StatusCode != 413 || !resp.Close {
 		t.Errorf("declared oversize: status %d, Connection %q", resp.StatusCode, resp.Header.Get("Connection"))
 	}
@@ -436,11 +436,11 @@ func TestBounds_UnreadBodyCloses(t *testing.T) {
 		t.Errorf("declared oversize: connection not closed within 1 second: %v", err)
 	}
 	body := channelBody(64)
-	resp, _, _ = rawH1(t, srv, "POST /v1/channels HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\nContent-Length: 64", bytes.NewReader(body))
+	resp, _, _ = rawH1(t, srv, "POST /v1/channels HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer "+validToken+"\r\nContent-Type: application/json\r\nContent-Length: 64", bytes.NewReader(body))
 	if resp.StatusCode != 201 || resp.Close {
 		t.Errorf("read body: status %d, Connection %q", resp.StatusCode, resp.Header.Get("Connection"))
 	}
-	resp, _, _ = rawH1(t, srv, "GET /v1/channels HTTP/1.1\r\nHost: x", nil)
+	resp, _, _ = rawH1(t, srv, "GET /v1/channels HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer "+validToken, nil)
 	if resp.StatusCode != 200 || resp.Close {
 		t.Errorf("no body: status %d, Connection %q", resp.StatusCode, resp.Header.Get("Connection"))
 	}

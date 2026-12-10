@@ -45,15 +45,26 @@ func expectClosedFast(t *testing.T, name string, a answer, start time.Time, conn
 func TestBounds_EarlyAnswersClose(t *testing.T) {
 	ts := newTestServer(t)
 	srv, _ := ts.Serve(h1)
-	for _, head := range []string{
-		"POST /nope HTTP/1.1\r\nHost: x\r\nContent-Length: 10",
-		"POST /nope HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked",
-		"GET /livez/ HTTP/1.1\r\nHost: x\r\nContent-Length: 10",
-		"HEAD /livez HTTP/1.1\r\nHost: x\r\nContent-Length: 10",
+	for _, tc := range []struct {
+		head   string
+		status int
+	}{
+		{"POST /nope HTTP/1.1\r\nHost: x\r\nContent-Length: 10", 404},
+		{"POST /nope HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked", 404},
+		{"GET /livez/ HTTP/1.1\r\nHost: x\r\nContent-Length: 10", 404},
+		{"HEAD /livez HTTP/1.1\r\nHost: x\r\nContent-Length: 10", 404},
+		// An unimplemented operation, refused before its body is read
+		// (issue #21): 501 with the token, 401 without.
+		{"POST /v1/channels/1/memories HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer " + validToken + "\r\nContent-Length: 10", 501},
+		{"POST /v1/channels/1/memories HTTP/1.1\r\nHost: x\r\nContent-Length: 10", 401},
 	} {
 		start := time.Now()
-		a, _, conn := rawH1(t, srv, head, nil)
-		expectClosedFast(t, strings.SplitN(head, "\r\n", 2)[0], a, start, conn)
+		a, _, conn := rawH1(t, srv, tc.head, nil)
+		name := strings.SplitN(tc.head, "\r\n", 2)[0]
+		if a.StatusCode != tc.status {
+			t.Errorf("%s: status %d, want %d", name, a.StatusCode, tc.status)
+		}
+		expectClosedFast(t, name, a, start, conn)
 	}
 }
 
