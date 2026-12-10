@@ -4,6 +4,7 @@ import (
 	"context"
 
 	"github.com/ericfitz/agentmesh/internal/api"
+	"github.com/ericfitz/agentmesh/internal/opmeta"
 )
 
 // Server is the production implementation: every operation not overridden
@@ -19,3 +20,8 @@ var Implemented = map[string]bool{"getLiveness": true}
 func (Server) GetLiveness(context.Context, api.GetLivenessRequestObject) (api.GetLivenessResponseObject, error) {
 	return api.GetLiveness200Response{}, nil
 }
+
+// Unsupported lists the inputs of implemented operations that the server
+// does not implement (api-13). Empty in part 1: getLiveness takes no body
+// and no query parameter.
+var Unsupported []opmeta.Input

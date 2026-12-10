@@ -5,7 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
+	"net/http/httptest"
 	"net/http/httptrace"
 	"regexp"
 	"strings"
@@ -14,6 +16,7 @@ import (
 
 	"github.com/ericfitz/agentmesh/internal/api"
 	"github.com/ericfitz/agentmesh/internal/handlers/handlerstest"
+	"github.com/ericfitz/agentmesh/internal/middleware"
 	"github.com/ericfitz/agentmesh/internal/opmeta"
 	"github.com/ericfitz/agentmesh/internal/problem"
 )
@@ -54,13 +57,24 @@ func TestBounds_EarlyAnswersClose(t *testing.T) {
 	}
 }
 
-// TestRecover_UnreadBodyCloses: a handler that panics before the body is
-// read, on a stalled declared body, is answered at once and the connection closes.
+// TestRecover_UnreadBodyCloses: a panic answered while the body is unread
+// closes an HTTP/1.1 connection at once (Task 15's security fix). Through
+// the real chain a stub handler can no longer panic with the body unread (a
+// body on a bodyless operation is refused, and every other body is read
+// first), but a middleware before the body read, or an OAuth operation, can
+// still reach this path. So it runs on a hand-built chain in production's
+// order (BodyGuard, Recover, RequestID) over a handler that panics without
+// reading the body, on the wire. New exposes no seam to panic before the body
+// read, so the production order itself is pinned only by reading server.go.
 func TestRecover_UnreadBodyCloses(t *testing.T) {
-	ts := newTestServer(t, func(d *Deps) { d.Impl = panicImpl{handlerstest.New()} })
-	srv, _ := ts.Serve(h1)
+	var h http.Handler = http.HandlerFunc(func(http.ResponseWriter, *http.Request) { panic("boom") })
+	h = middleware.RequestID(h)
+	h = middleware.Recover(slog.New(slog.DiscardHandler))(h)
+	h = middleware.BodyGuard(h)
+	srv := httptest.NewServer(h)
+	t.Cleanup(srv.Close)
 	start := time.Now()
-	a, b, conn := rawH1(t, srv, "GET /v1/channels HTTP/1.1\r\nHost: x\r\nContent-Length: 10", nil)
+	a, b, conn := rawH1(t, srv, "POST /x HTTP/1.1\r\nHost: x\r\nContent-Length: 10", nil)
 	checkProblem(t, a, b, 500, "internal")
 	expectClosedFast(t, "panic", a, start, conn)
 }

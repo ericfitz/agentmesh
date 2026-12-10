@@ -33,6 +33,7 @@ var pathParam = regexp.MustCompile(`\{[^}]+\}`)
 func concretePath(op *opmeta.Op) string { return pathParam.ReplaceAllString(op.Path, "1") }
 
 func TestRule_api_13(t *testing.T) {
+	t.Run("input", api13Input)
 	t.Run("operation", func(t *testing.T) {
 		ts := newTestServer(t, func(d *Deps) { d.Impl = panicAll{} })
 		n := 0

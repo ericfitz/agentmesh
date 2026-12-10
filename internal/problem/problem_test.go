@@ -61,10 +61,10 @@ func TestConstructors(t *testing.T) {
 	if e := NotImplementedOperation("get_history"); e.Code != NotImplemented || e.Detail != "The operation get_history is not implemented." {
 		t.Errorf("NotImplementedOperation = %+v", e)
 	}
-	if e := NotImplementedInput("tags", ""); e.Code != NotImplemented || e.Detail != "The member tags is not implemented." {
+	if e := NotImplementedInput("send_message", "tags", ""); e.Code != NotImplemented || e.Detail != "The member tags of send_message is not implemented." {
 		t.Errorf("NotImplementedInput member = %+v", e)
 	}
-	if e := NotImplementedInput("kind", "tasks"); e.Code != NotImplemented || e.Detail != "The value tasks of kind is not implemented." {
+	if e := NotImplementedInput("create_channel", "kind", "tasks"); e.Code != NotImplemented || e.Detail != "The value tasks of kind is not implemented." {
 		t.Errorf("NotImplementedInput value = %+v", e)
 	}
 	v := Validation(MemberError{Member: "limit", Reason: "must be at most 200"})

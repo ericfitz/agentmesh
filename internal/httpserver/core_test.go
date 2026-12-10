@@ -511,6 +511,9 @@ func TestRule_health_01(t *testing.T) {
 	}
 }
 
+// TestBounds_BodylessOperation: a body sent to an operation that takes none
+// is refused with validation (api-05; Task 17 fix round 1) without being
+// read, and an HTTP/1.1 connection closes at once.
 func TestBounds_BodylessOperation(t *testing.T) {
 	ts := newTestServer(t, func(d *Deps) { d.MaxRequestBytes = 1024 })
 	// HTTP/1.1, chunked body that never ends.
@@ -520,11 +523,11 @@ func TestBounds_BodylessOperation(t *testing.T) {
 	t.Cleanup(func() { _ = pw.Close() })
 	go func() { _, _ = io.WriteString(pw, "5\r\nhello\r\n") }()
 	resp, _, _ := rawH1(t, srv, "GET /livez HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked", pr)
-	if resp.StatusCode != 200 || !resp.Close || time.Since(start) > time.Second {
+	if resp.StatusCode != 400 || !resp.Close || time.Since(start) > time.Second {
 		t.Errorf("h1 chunked: status %d Connection %q after %v", resp.StatusCode, resp.Header.Get("Connection"), time.Since(start))
 	}
 	resp, _, _ = rawH1(t, srv, "GET /livez HTTP/1.1\r\nHost: x\r\nContent-Length: 4096", nil)
-	if resp.StatusCode != 200 {
+	if resp.StatusCode != 400 || !resp.Close {
 		t.Errorf("h1 declared over the bound: status %d", resp.StatusCode)
 	}
 	// HTTP/2, a body that never ends.
@@ -540,7 +543,7 @@ func TestBounds_BodylessOperation(t *testing.T) {
 		t.Fatal(err)
 	}
 	_ = resp2.Body.Close()
-	if resp2.StatusCode != 200 || time.Since(start) > time.Second {
+	if resp2.StatusCode != 400 || time.Since(start) > time.Second {
 		t.Errorf("h2: status %d after %v", resp2.StatusCode, time.Since(start))
 	}
 	r = ts.NewRequest(srv2.URL, "GET", "/livez", &countingReader{n: 4096})
@@ -550,7 +553,7 @@ func TestBounds_BodylessOperation(t *testing.T) {
 		t.Fatal(err)
 	}
 	_ = resp2.Body.Close()
-	if resp2.StatusCode != 200 {
+	if resp2.StatusCode != 400 {
 		t.Errorf("h2 declared over the bound: status %d", resp2.StatusCode)
 	}
 	// Straight to the chain: zero bytes read.
@@ -559,7 +562,7 @@ func TestBounds_BodylessOperation(t *testing.T) {
 		r := ts.NewRequest("", "GET", "/livez", cr)
 		r.ContentLength = length
 		rec := ts.ServeDirect(r)
-		if rec.Code != 200 || cr.Count() != 0 {
+		if rec.Code != 400 || cr.Count() != 0 {
 			t.Errorf("length %d: status %d, read %d bytes", length, rec.Code, cr.Count())
 		}
 	}

@@ -168,3 +168,13 @@ func SnakeName(operationID string) string {
 	}
 	return b.String()
 }
+
+// Input names an input of an implemented operation that belongs to a feature
+// the server does not implement (api-13). In is "body" or "query"; Name is a
+// top-level body member or a query parameter. Without Values the entry means
+// the member or parameter itself, whatever its value; with them only those
+// values, each one the schema's enum lists.
+type Input struct {
+	Operation, In, Name string
+	Values              []string
+}

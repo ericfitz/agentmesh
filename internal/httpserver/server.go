@@ -21,6 +21,7 @@ type Deps struct {
 	Log             *slog.Logger
 	Impl            api.StrictServerInterface
 	Implemented     map[string]bool // exact operationIds the implementation serves
+	Unsupported     []opmeta.Input  // inputs of implemented operations refused with not_implemented (api-13)
 	MaxRequestBytes int64
 	BodyReadTimeout time.Duration // zero: middleware.DefaultBodyReadTimeout
 	Now             func() time.Time
@@ -28,8 +29,9 @@ type Deps struct {
 
 // New builds the handler: the body guard (the unread-body rule for every
 // answer), recover, request id, access log, the operation
-// lookup, the declared-length check, the 501 check, the body read, then the generated
-// router. Every error answer is a problem.
+// lookup, the declared-length check, the 501 check, the body read,
+// request validation and normalization (with the 501 check for inputs),
+// then the generated router. Every error answer is a problem.
 func New(d Deps) (http.Handler, error) {
 	var missing []string
 	if d.Log == nil {
@@ -73,6 +75,11 @@ func New(d Deps) (http.Handler, error) {
 		return nil, fmt.Errorf("httpserver: Implemented names no operationId: %s", strings.Join(unknown, ", "))
 	}
 
+	unsupported, err := middleware.NewUnsupported(d.Unsupported, d.Implemented, table)
+	if err != nil {
+		return nil, fmt.Errorf("httpserver: %w", err)
+	}
+
 	log := d.Log
 	mux := newMux(d.Impl, log)
 
@@ -83,6 +90,7 @@ func New(d Deps) (http.Handler, error) {
 
 	// Wrapped inside out: each line runs before the one above it.
 	var h http.Handler = mux
+	h = middleware.Validate(doc, table, unsupported)(h)
 	h = middleware.BodyRead(d.MaxRequestBytes, timeout)(h)
 	h = middleware.NotImplemented(d.Implemented)(h)
 	// Tasks 18 and 19 add the header-only checks (bearer, rate limits) here,

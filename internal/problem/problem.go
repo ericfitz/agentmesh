@@ -117,11 +117,12 @@ func NotImplementedOperation(name string) *Error {
 	return New(NotImplemented, "The operation "+name+" is not implemented.")
 }
 
-// NotImplementedInput refuses a member, or an enumerated value of a member,
-// that belongs to an unimplemented feature (api-13). value is empty for a member.
-func NotImplementedInput(member, value string) *Error {
+// NotImplementedInput refuses a member of an operation (its snake_case name,
+// api-06), or an enumerated value of a member, that belongs to an
+// unimplemented feature (api-13). value is empty for a member.
+func NotImplementedInput(operation, member, value string) *Error {
 	if value == "" {
-		return New(NotImplemented, "The member "+member+" is not implemented.")
+		return New(NotImplemented, "The member "+member+" of "+operation+" is not implemented.")
 	}
 	return New(NotImplemented, "The value "+value+" of "+member+" is not implemented.")
 }
