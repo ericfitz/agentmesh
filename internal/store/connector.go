@@ -58,6 +58,8 @@ func (c *sessionConnector) Connect(ctx context.Context) (driver.Conn, error) {
 	}
 	// The sockets Dial makes for this attempt are closed when ctx ends, which
 	// unblocks a driver that ignores ctx; disarmed once setup has succeeded.
+	// An Oracle session keeps the set after that, for its socket-first Close
+	// and for SessionAbort (bound.go).
 	sockets := &socketSet{}
 	ctx = context.WithValue(ctx, socketSetKey{}, sockets)
 	stop := context.AfterFunc(ctx, sockets.closeAll)

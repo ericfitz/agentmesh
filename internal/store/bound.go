@@ -2,8 +2,10 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"net"
 	"sync"
+	"sync/atomic"
 )
 
 // The connect bound covers a connection's whole handshake (dial, TLS, login
@@ -52,6 +54,9 @@ func Dial(ctx context.Context, network, addr string) (net.Conn, error) {
 	if err != nil {
 		return nil, err
 	}
+	if w := dialWrap.Load(); w != nil {
+		c = (*w)(c)
+	}
 	if s, ok := ctx.Value(socketSetKey{}).(*socketSet); ok && !s.add(c) {
 		// The set closes when the attempt ends; never return (nil, nil).
 		if err := context.Cause(ctx); err != nil {
@@ -60,4 +65,35 @@ func Dial(ctx context.Context, network, addr string) (net.Conn, error) {
 		return nil, net.ErrClosed
 	}
 	return c, nil
+}
+
+// dialWrap, when set, wraps every socket Dial makes. Only the store-tagged
+// test hook (SetDialWrapForTest) sets it.
+var dialWrap atomic.Pointer[func(net.Conn) net.Conn]
+
+// After setup an Oracle session keeps its socketSet (oraSession.sockets), so
+// a session whose read is frozen can still be ended by closing its sockets:
+// go-ora answers an ended context with a break and then reads the server's
+// reply with no deadline, which on a silent peer waits for the kernel's TCP
+// retransmit timeout (minutes). SessionAbort hands out that close. Today only
+// the wake poller arms it, for its pinned session; the runtime pool and the
+// applier do not.
+
+// SessionAbort returns a function that closes conn's raw sockets, ending any
+// call blocked on them; it reports whether it closed anything. Call it before
+// any statement runs on conn, and fire the function from another goroutine
+// (a timer or context.AfterFunc): database/sql serializes Raw and Close
+// behind a call in flight. A Postgres session gets a function that closes
+// nothing (false): pgx sets a socket deadline when a context ends, so its
+// reads end without it.
+func SessionAbort(conn *sql.Conn) (abort func() bool, err error) {
+	abort = func() bool { return false }
+	err = conn.Raw(func(dc any) error {
+		if s, ok := dc.(*oraSession); ok {
+			sockets := s.sockets
+			abort = func() bool { sockets.closeAll(); return true }
+		}
+		return nil
+	})
+	return abort, err
 }
