@@ -27,13 +27,18 @@ CHANGED := $(sort $(filter-out CHANGED-OK,$(CHANGED_RAW)))
 endif
 endif
 
+# The store row: a change only under internal/store/tokens/ runs that package
+# alone (store-test-tokens); any other store path runs the whole suite.
+STORE_CHANGED := $(filter internal/store/% internal/access/% internal/secret/% tools/dbreset/% tools/adbsetup/% tools/pgscram/% deploy/compose.yaml scripts/dev-db.sh go.mod go.sum,$(CHANGED))
+STORE_SUITE := $(if $(STORE_CHANGED),$(if $(filter-out internal/store/tokens/%,$(STORE_CHANGED)),store-test,store-test-tokens))
+
 # Selection map: one line per row, changed paths -> suite.
 SELECTED := $(sort \
 	$(if $(filter scripts/% Makefile,$(CHANGED)),scripts-test) \
-	$(if $(filter internal/store/% internal/secret/% tools/dbreset/% tools/adbsetup/% tools/pgscram/% deploy/compose.yaml scripts/dev-db.sh go.mod go.sum,$(CHANGED)),store-test) \
+	$(STORE_SUITE) \
 )
 
-.PHONY: check lint generate generate-check unit vuln scripts-test preflight store-test db-reset selected selected-print
+.PHONY: check lint generate generate-check unit vuln scripts-test preflight store-test store-test-tokens db-reset selected selected-print
 
 check: lint generate-check unit vuln selected
 
@@ -81,7 +86,6 @@ scripts-test:
 # The store suite on the engines AGENTMESH_TEST_ENGINES selects (default both).
 # Only the selected engines' keys are loaded. The run fails if any file under
 # $(TEST_OUT) holds a loaded key's value or the test sentinel password.
-# Task 14's store-test-tokens is this recipe with another STORE_PKGS.
 STORE_PKGS ?= ./internal/store/... ./tools/...
 export AGENTMESH_TEST_ENGINES ?= postgres,oracle
 comma := ,
@@ -129,6 +133,11 @@ store-test: preflight
 	@rc=0; grep -rlF -e 'SENTINEL-pw-7f3a' -e 'SENTINELpw7f3aSENTINELpw' $(TEST_OUT) || rc=$$?; \
 	if [[ $$rc -eq 0 ]]; then echo "store-test: the files above hold a test sentinel password" >&2; exit 1; \
 	elif [[ $$rc -ne 1 ]]; then echo "store-test: the sentinel scan of $(TEST_OUT) failed (grep exit $$rc)" >&2; exit 1; fi
+
+# store-test with the tokens package alone: the same recipe, so its sweep,
+# preflight, --scan and sentinel check are not written twice.
+store-test-tokens:
+	$(MAKE) store-test STORE_PKGS=./internal/store/tokens/...
 
 selected: $(SELECTED)
 

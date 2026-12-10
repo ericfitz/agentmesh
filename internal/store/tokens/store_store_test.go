@@ -1,0 +1,286 @@
+//go:build store
+
+package tokens_test
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/ericfitz/agentmesh/internal/access"
+	"github.com/ericfitz/agentmesh/internal/store"
+	"github.com/ericfitz/agentmesh/internal/store/dialect"
+	"github.com/ericfitz/agentmesh/internal/store/storetest"
+	"github.com/ericfitz/agentmesh/internal/store/tokens"
+)
+
+func TestMain(m *testing.M) { storetest.Main(m, storetest.Options{}) }
+
+func safe(s *store.DB, err error) string {
+	if err == nil {
+		return "<nil>"
+	}
+	return s.Describe("error", err).Error()
+}
+
+func insert(ctx context.Context, db *store.DB, id int64, hash string, life time.Duration) (int64, time.Time, error) {
+	var rid int64
+	var exp time.Time
+	err := db.InTx(ctx, func(tx *sql.Tx) error {
+		var err error
+		rid, exp, err = tokens.NewStore(db).Insert(ctx, tx, id, hash, life)
+		return err
+	})
+	return rid, exp, err
+}
+
+func del(t *testing.T, db *store.DB, hash string) bool {
+	t.Helper()
+	var deleted bool
+	err := db.InTx(t.Context(), func(tx *sql.Tx) error {
+		var err error
+		deleted, err = tokens.NewStore(db).Delete(t.Context(), tx, hash)
+		return err
+	})
+	if err != nil {
+		t.Fatal(safe(db, err))
+	}
+	return deleted
+}
+
+func TestRule_identity_22(t *testing.T) {
+	storetest.EachEngine(t, func(t *testing.T, env *storetest.Env) {
+		id := storetest.SeedIdentity(t, env, env.Unique("tok22"), access.Agent, false)
+		raw, hash, err := tokens.New()
+		if err != nil {
+			t.Fatal(err)
+		}
+		rid, retExp, err := insert(t.Context(), env.DB, id, hash, time.Hour)
+		if err != nil {
+			t.Fatal(safe(env.DB, err))
+		}
+		p := env.DB.Dialect().Placeholder
+		var h string
+		var iid int64
+		var exp, created time.Time
+		if err := env.DB.SQL().QueryRowContext(t.Context(),
+			"SELECT token_hash, identity_id, expires_at, created_at FROM server_tokens WHERE id = "+p(1), rid).
+			Scan(&h, &iid, &exp, &created); err != nil {
+			t.Fatal(safe(env.DB, err))
+		}
+		if strings.Contains(h, raw) || strings.Contains(h, raw[len(tokens.Prefix):]) || h != hash {
+			t.Error("token_hash is not the token's hash alone")
+		}
+		if !retExp.Equal(exp) || retExp.Location() != time.UTC {
+			t.Errorf("Insert returned expires_at %v, want the stored %v in UTC", retExp, exp)
+		}
+		if d := exp.Sub(created) - time.Hour; d < -2*time.Millisecond || d > 2*time.Millisecond {
+			t.Errorf("expires_at - created_at is %v off the lifetime", d)
+		}
+		if iid != id {
+			t.Errorf("identity_id %d, want %d", iid, id)
+		}
+		if _, _, err := insert(t.Context(), env.DB, id, hash, time.Hour); env.DB.Class(err) != dialect.UniqueViolation {
+			t.Errorf("a second Insert of the hash: class %v, want UniqueViolation (%s)", env.DB.Class(err), safe(env.DB, err))
+		}
+	})
+}
+
+func TestRule_identity_23(t *testing.T) {
+	storetest.EachEngine(t, func(t *testing.T, env *storetest.Env) {
+		s := tokens.NewStore(env.DB)
+		name := env.Unique("tok23")
+		id := storetest.SeedIdentity(t, env, name, access.Human, true)
+		raw := storetest.SeedToken(t, env, id, time.Hour)
+
+		got, err := s.Lookup(t.Context(), tokens.Hash(raw))
+		if err != nil {
+			t.Fatal(safe(env.DB, err))
+		}
+		var stored time.Time
+		if err := env.DB.SQL().QueryRowContext(t.Context(),
+			"SELECT expires_at FROM server_tokens WHERE token_hash = "+env.DB.Dialect().Placeholder(1), tokens.Hash(raw)).Scan(&stored); err != nil {
+			t.Fatal(safe(env.DB, err))
+		}
+		if got.IdentityID != id || got.Name != name || got.Kind != access.Human || !got.Admin || got.ScopeID != nil ||
+			!got.TokenExpiresAt.Equal(stored) || got.TokenExpiresAt.Location() != time.UTC {
+			t.Errorf("Lookup = %+v; want identity %d %q human admin, expiring %v UTC", got, id, name, stored)
+		}
+
+		// A non-admin agent's flag and kind come back too.
+		aid := storetest.SeedIdentity(t, env, env.Unique("tok23a"), access.Agent, false)
+		if a, err := s.Lookup(t.Context(), tokens.Hash(storetest.SeedToken(t, env, aid, time.Hour))); err != nil || a.Admin || a.Kind != access.Agent {
+			t.Errorf("Lookup of an agent's token = %+v, %s", a, safe(env.DB, err))
+		}
+
+		_, unknown, _ := tokens.New()
+		if _, err := s.Lookup(t.Context(), unknown); !errors.Is(err, tokens.ErrNotFound) {
+			t.Errorf("unknown hash: %s, want ErrNotFound", safe(env.DB, err))
+		}
+
+		// Expiry by the database clock: the host compares no time.
+		short := storetest.SeedToken(t, env, id, time.Second)
+		if _, err := s.Lookup(t.Context(), tokens.Hash(short)); err != nil {
+			t.Fatalf("a fresh 1 s token: %s", safe(env.DB, err))
+		}
+		time.Sleep(1500 * time.Millisecond)
+		if _, err := s.Lookup(t.Context(), tokens.Hash(short)); !errors.Is(err, tokens.ErrNotFound) {
+			t.Errorf("token expired 0.5 s ago: %s, want ErrNotFound", safe(env.DB, err))
+		}
+
+		// Revocation on one pool is seen at once on another.
+		other := env.SecondPool(t)
+		s2 := tokens.NewStore(other)
+		if _, err := s2.Lookup(t.Context(), tokens.Hash(raw)); err != nil {
+			t.Fatal(safe(env.DB, err))
+		}
+		if !del(t, env.DB, tokens.Hash(raw)) {
+			t.Fatal("Delete of a stored token reports nothing deleted")
+		}
+		if _, err := s2.Lookup(t.Context(), tokens.Hash(raw)); !errors.Is(err, tokens.ErrNotFound) {
+			t.Errorf("Lookup on a second pool after Delete: %s, want ErrNotFound", safe(env.DB, err))
+		}
+
+		// Retirement.
+		live := storetest.SeedToken(t, env, id, time.Hour)
+		if _, err := s.Lookup(t.Context(), tokens.Hash(live)); err != nil {
+			t.Fatal(safe(env.DB, err))
+		}
+		d := env.DB.Dialect()
+		if err := env.DB.InTx(t.Context(), func(tx *sql.Tx) error {
+			_, err := tx.ExecContext(t.Context(), "UPDATE identities SET retired_at = "+d.Now()+" WHERE id = "+d.Placeholder(1), id) //nolint:gosec // dialect text only; the id is bound
+			return err
+		}); err != nil {
+			t.Fatal(safe(env.DB, err))
+		}
+		if _, err := s.Lookup(t.Context(), tokens.Hash(live)); !errors.Is(err, tokens.ErrNotFound) {
+			t.Errorf("token of a retired identity: %s, want ErrNotFound", safe(env.DB, err))
+		}
+	})
+}
+
+func TestTokens_DeleteUnknown(t *testing.T) {
+	storetest.EachEngine(t, func(t *testing.T, env *storetest.Env) {
+		_, hash, _ := tokens.New()
+		if del(t, env.DB, hash) {
+			t.Error("Delete of an unknown hash reports a deletion")
+		}
+	})
+}
+
+// TestTokens_RefusedInput: malformed hashes and out-of-range ids and
+// lifetimes are refused before any statement.
+func TestTokens_RefusedInput(t *testing.T) {
+	storetest.EachEngine(t, func(t *testing.T, env *storetest.Env) {
+		s := tokens.NewStore(env.DB)
+		_, good, _ := tokens.New()
+		for _, h := range []string{"", strings.ToUpper(good), good[:63], good + "0", strings.Repeat("g", 64)} {
+			if _, err := s.Lookup(t.Context(), h); !errors.Is(err, tokens.ErrNotFound) {
+				t.Errorf("Lookup(malformed) = %s, want ErrNotFound", safe(env.DB, err))
+			}
+			if _, _, err := insert(t.Context(), env.DB, 1, h, time.Hour); !errors.Is(err, tokens.ErrBadHash) {
+				t.Errorf("Insert(malformed) = %s, want ErrBadHash", safe(env.DB, err))
+			}
+			err := env.DB.InTx(t.Context(), func(tx *sql.Tx) error { _, err := s.Delete(t.Context(), tx, h); return err })
+			if !errors.Is(err, tokens.ErrBadHash) {
+				t.Errorf("Delete(malformed) = %s, want ErrBadHash", safe(env.DB, err))
+			}
+		}
+		for _, c := range []struct {
+			id   int64
+			life time.Duration
+		}{{0, time.Hour}, {-1, time.Hour}, {1, 0}, {1, -time.Second}, {1, time.Microsecond}} {
+			if _, _, err := insert(t.Context(), env.DB, c.id, good, c.life); !errors.Is(err, tokens.ErrBadInput) {
+				t.Errorf("Insert(id %d, lifetime %v) = %s, want ErrBadInput", c.id, c.life, safe(env.DB, err))
+			}
+		}
+	})
+}
+
+func setScope(t *testing.T, env *storetest.Env, id, scope int64) {
+	t.Helper()
+	d := env.DB.Dialect()
+	if err := env.DB.InTx(t.Context(), func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(t.Context(), "UPDATE identities SET scope_id = "+d.Placeholder(1)+" WHERE id = "+d.Placeholder(2), scope, id) //nolint:gosec // placeholders only
+		return err
+	}); err != nil {
+		t.Fatal(safe(env.DB, err))
+	}
+}
+
+// TestTokens_ScopedAgent: Lookup returns the identity's exact scope.
+func TestTokens_ScopedAgent(t *testing.T) {
+	storetest.EachEngine(t, func(t *testing.T, env *storetest.Env) {
+		id := storetest.SeedIdentity(t, env, env.Unique("tokscope"), access.Agent, false)
+		setScope(t, env, id, 4242)
+		p, err := tokens.NewStore(env.DB).Lookup(t.Context(), tokens.Hash(storetest.SeedToken(t, env, id, time.Hour)))
+		if err != nil {
+			t.Fatal(safe(env.DB, err))
+		}
+		if p.ScopeID == nil || *p.ScopeID != 4242 {
+			t.Errorf("ScopeID = %v, want 4242", p.ScopeID)
+		}
+	})
+}
+
+func countTokens(t *testing.T, env *storetest.Env, id int64) int {
+	t.Helper()
+	var n int
+	if err := env.DB.SQL().QueryRowContext(t.Context(),
+		"SELECT count(*) FROM server_tokens WHERE identity_id = "+env.DB.Dialect().Placeholder(1), id).Scan(&n); err != nil {
+		t.Fatal(safe(env.DB, err))
+	}
+	return n
+}
+
+// TestRule_identity_08: the server identity gets no token, and a token row
+// for it (a mistaken issuance) does not authenticate; a retired identity
+// gets no token either.
+func TestRule_identity_08(t *testing.T) {
+	storetest.EachEngine(t, func(t *testing.T, env *storetest.Env) {
+		srv := storetest.SeedIdentity(t, env, env.Unique("toksrv"), access.Server, true)
+		_, hash, _ := tokens.New()
+		if _, _, err := insert(t.Context(), env.DB, srv, hash, time.Hour); !errors.Is(err, tokens.ErrNotIssuable) {
+			t.Errorf("Insert for the server identity = %s, want ErrNotIssuable", safe(env.DB, err))
+		}
+		if n := countTokens(t, env, srv); n != 0 {
+			t.Errorf("%d token rows for the server identity, want 0", n)
+		}
+
+		d := env.DB.Dialect()
+		p := d.Placeholder
+		raw, h2, _ := tokens.New()
+		if err := env.DB.InTx(t.Context(), func(tx *sql.Tx) error {
+			_, err := tx.ExecContext(t.Context(), "INSERT INTO server_tokens (token_hash, identity_id, expires_at, created_at) VALUES ("+ //nolint:gosec // dialect text only
+				p(1)+", "+p(2)+", "+d.NowPlusMillis(p(3))+", "+d.Now()+")", h2, srv, int64(3600000))
+			return err
+		}); err != nil {
+			t.Fatal(safe(env.DB, err))
+		}
+		if _, err := tokens.NewStore(env.DB).Lookup(t.Context(), tokens.Hash(raw)); !errors.Is(err, tokens.ErrNotFound) {
+			t.Errorf("Lookup of a server-identity token = %s, want ErrNotFound", safe(env.DB, err))
+		}
+
+		ret := storetest.SeedIdentity(t, env, env.Unique("tokret"), access.Agent, false)
+		if err := env.DB.InTx(t.Context(), func(tx *sql.Tx) error {
+			_, err := tx.ExecContext(t.Context(), "UPDATE identities SET retired_at = "+d.Now()+" WHERE id = "+p(1), ret) //nolint:gosec // dialect text only
+			return err
+		}); err != nil {
+			t.Fatal(safe(env.DB, err))
+		}
+		_, h3, _ := tokens.New()
+		if _, _, err := insert(t.Context(), env.DB, ret, h3, time.Hour); !errors.Is(err, tokens.ErrNotIssuable) {
+			t.Errorf("Insert for a retired identity = %s, want ErrNotIssuable", safe(env.DB, err))
+		}
+		_, h4, _ := tokens.New()
+		if _, _, err := insert(t.Context(), env.DB, 9007199254740990, h4, time.Hour); !errors.Is(err, tokens.ErrNotIssuable) {
+			t.Errorf("Insert for an unknown identity = %s, want ErrNotIssuable", safe(env.DB, err))
+		}
+		if n := countTokens(t, env, ret); n != 0 {
+			t.Errorf("%d token rows for the retired identity, want 0", n)
+		}
+	})
+}
