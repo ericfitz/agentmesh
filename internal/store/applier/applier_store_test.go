@@ -15,6 +15,7 @@ import (
 	"testing/fstest"
 	"time"
 
+	"github.com/ericfitz/agentmesh/internal/store"
 	"github.com/ericfitz/agentmesh/internal/store/applier"
 	"github.com/ericfitz/agentmesh/internal/store/dialect"
 	"github.com/ericfitz/agentmesh/internal/store/schema"
@@ -1118,6 +1119,17 @@ func TestApplier_RolesViewUnreadable(t *testing.T) {
 func TestApplier_WrongSessionTarget(t *testing.T) {
 	storetest.EachEngine(t, func(t *testing.T, env *storetest.Env) {
 		f := newFx(t, env)
+		// The run's owner holds the schema the harness applied: the refused
+		// run must leave it as it was.
+		other := func() dialect.Snapshot {
+			t.Helper()
+			s, err := f.d.Catalog(env.OwnerName).Snapshot(t.Context(), env.Owner)
+			if err != nil {
+				t.Fatal(f.safe(err))
+			}
+			return s
+		}
+		before := other()
 		var rec recorder
 		o := applier.WithHook(f.opts("wrong", f.load("five")), rec.hook(nil))
 		_, err := applier.Apply(t.Context(), env.Owner, f.d, f.c, o)
@@ -1128,14 +1140,8 @@ func TestApplier_WrongSessionTarget(t *testing.T) {
 			t.Errorf("statements ran: %v", s)
 		}
 		f.noTables()
-		s, err := f.d.Catalog(env.OwnerName).Snapshot(t.Context(), env.Owner)
-		if err != nil {
-			t.Fatal(f.safe(err))
-		}
-		for _, tb := range s.Tables {
-			if strings.HasPrefix(tb.Name, "schema_") {
-				t.Errorf("the other owner got table %s", tb.Name)
-			}
+		if after := other(); !reflect.DeepEqual(after, before) {
+			t.Errorf("the other owner's schema changed:\n got %+v\nwant %+v", after, before)
 		}
 	})
 }
@@ -1372,6 +1378,69 @@ func TestApplier_ReleaseAfterCancel(t *testing.T) {
 		}
 		if res := f.mustApply(f.opts("later", files)); res.ToVersion != 1 {
 			t.Errorf("the later run = %+v, want version 1", res)
+		}
+	})
+}
+
+// TestApplier_ReleaseWaitCapped: the release waits for the lease row at most
+// min(LockWait, 4 s), so with LockWait 30 s a row held through the release
+// answers LockTimeout within the release's 5 s, and no fresh session waits
+// again.
+func TestApplier_ReleaseWaitCapped(t *testing.T) {
+	storetest.EachEngine(t, func(t *testing.T, env *storetest.Env) {
+		f := newFx(t, env)
+		files := f.load("five")
+		var start time.Time
+		var blocker *sql.Tx
+		t.Cleanup(func() {
+			if blocker != nil {
+				_ = blocker.Rollback()
+			}
+		})
+		o := applier.WithHook(f.opts("capped", files), func(ctx context.Context, p applier.HookPoint, _ dialect.Execer, _ string, i int) error {
+			if p != applier.HookBefore || i != 2 {
+				return nil
+			}
+			tx, err := f.x.Owner.BeginTx(ctx, nil)
+			if err != nil {
+				return err
+			}
+			blocker = tx
+			var id int
+			if err := tx.QueryRowContext(ctx, "SELECT id FROM schema_lease WHERE id = 1 FOR UPDATE").Scan(&id); err != nil {
+				return err
+			}
+			start = time.Now()
+			return errBoom
+		})
+		o.LockWait, o.Lease = 30*time.Second, time.Minute
+		_, err := f.apply(o)
+		elapsed := time.Since(start)
+		if !errors.Is(err, errBoom) || f.env.DB.Class(err) != dialect.LockTimeout {
+			t.Errorf("Apply = %v (class %s), want the hook's error joined with LockTimeout", err, f.env.DB.Class(err))
+		}
+		if start.IsZero() || elapsed > 5*time.Second {
+			t.Errorf("the release took %v after the row was locked, want under 5s", elapsed)
+		}
+	})
+}
+
+// TestApplier_TakeCommitUnknown: a take whose commit is in doubt (it did
+// commit; the seam reports it unknown) runs no statement and releases the
+// lease by holder name.
+func TestApplier_TakeCommitUnknown(t *testing.T) {
+	storetest.EachEngine(t, func(t *testing.T, env *storetest.Env) {
+		f := newFx(t, env)
+		var rec recorder
+		o := applier.WithTakeCommitUnknown(applier.WithHook(f.opts("doubt", f.load("five")), rec.hook(nil)))
+		if _, err := f.apply(o); !errors.Is(err, store.ErrCommitUnknown) {
+			t.Fatalf("Apply = %s, want ErrCommitUnknown", f.safe(err))
+		}
+		if s := rec.at(applier.HookBefore); len(s) != 0 {
+			t.Errorf("statements ran: %v", s)
+		}
+		if l := f.lease(); l.Holder.Valid {
+			t.Errorf("lease holder = %q, want NULL (released after the take in doubt)", l.Holder.String)
 		}
 	})
 }

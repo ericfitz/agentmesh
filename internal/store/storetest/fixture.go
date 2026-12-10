@@ -6,9 +6,10 @@ import (
 	"github.com/ericfitz/agentmesh/internal/store/dialect"
 )
 
-// fixture is the statement list, run as the owner, that creates the probe
-// tables in the plan's type mapping and grants them to the runtime role.
-func fixture(e dialect.Engine, owner, role string) []string {
+// fixture is the statement list, run as the owner after the applier (which
+// granted the runtime role USAGE on the schema on Postgres), that creates the
+// probe tables in the plan's type mapping and grants them to the runtime role.
+func fixture(e dialect.Engine, role string) []string {
 	switch e {
 	case dialect.Postgres:
 		return []string{
@@ -24,7 +25,6 @@ func fixture(e dialect.Engine, owner, role string) []string {
 				parent_id bigint CONSTRAINT probe_parent_fk REFERENCES probe_parent (id),
 				CONSTRAINT probe_name_uq UNIQUE (name))`,
 			`CREATE INDEX probe_parent_id_ix ON probe (parent_id)`,
-			`GRANT USAGE ON SCHEMA "` + owner + `" TO "` + role + `"`,
 			`GRANT SELECT, INSERT, UPDATE, DELETE ON probe_parent, probe TO "` + role + `"`,
 		}
 	case dialect.Oracle:

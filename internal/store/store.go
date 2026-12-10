@@ -45,8 +45,9 @@ var connectTimeout = 10 * time.Second
 
 // DB is an open store.
 type DB struct {
-	db *sql.DB
-	d  dialect.Dialect
+	db    *sql.DB
+	d     dialect.Dialect
+	owner string // Config.Owner: the schema the sessions resolve names in
 }
 
 // SQL returns the pool.
@@ -131,7 +132,7 @@ func openWith(ctx context.Context, cfg Config, inner driver.Connector, extra []s
 		_ = db.Close()
 		return nil, describe(d, "store: open "+string(cfg.Engine)+" store", err)
 	}
-	return &DB{db: db, d: d}, nil
+	return &DB{db: db, d: d, owner: cfg.Owner}, nil
 }
 
 // ErrCommitUnknown wraps a failed commit: the transaction may or may not

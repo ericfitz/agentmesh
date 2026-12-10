@@ -159,6 +159,17 @@ func (a *pgAdmin) createLogin(ctx context.Context, u RunUser) error {
 	return a.p.do(ctx, "create role "+u.Name, stmt)
 }
 
+// membership checks the admin's identity again (its session may have idled
+// out) and runs stmt, a role grant or revoke between the run's names.
+func (a *pgAdmin) membership(ctx context.Context, op, stmt string) error {
+	if err := a.CheckIdentity(ctx); err != nil {
+		return err
+	}
+	a.p.mu.Lock()
+	defer a.p.mu.Unlock()
+	return a.p.do(ctx, op, stmt)
+}
+
 // KillSessions terminates every session of user, a run login.
 func (a *pgAdmin) KillSessions(ctx context.Context, user string) error {
 	a.p.mu.Lock()

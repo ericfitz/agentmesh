@@ -38,3 +38,10 @@ func WithPinnedReleaseFailure(o Options) Options {
 	o.failPinnedRelease = true
 	return o
 }
+
+// WithTakeCommitUnknown returns o whose take, after it committed, reports its
+// commit outcome as unknown (store.ErrCommitUnknown).
+func WithTakeCommitUnknown(o Options) Options {
+	o.failTakeCommit = true
+	return o
+}

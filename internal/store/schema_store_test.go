@@ -11,7 +11,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"testing"
 
 	"github.com/ericfitz/agentmesh/internal/store/dialect"
@@ -19,46 +18,21 @@ import (
 	"github.com/ericfitz/agentmesh/internal/store/storetest"
 )
 
-// applied records, per engine, the product schema applied to extra owner 1.
-var applied sync.Map // dialect.Engine -> *applyOnce
-
-type applyOnce struct {
-	once sync.Once
-	err  error
-}
-
-// productOwner applies the schema files to the run's extra owner 1 once per
-// engine, as that owner, in order, with the runtime role substituted, and
-// returns the owner.
+// productOwner is the run's owner, which holds the product schema the
+// harness applied with the applier (its own three tables included) and the
+// probe fixture.
 func productOwner(t *testing.T, env *storetest.Env) storetest.ExtraOwner {
 	t.Helper()
-	x := env.ExtraOwner(t, 1)
-	v, _ := applied.LoadOrStore(env.Engine, &applyOnce{})
-	a := v.(*applyOnce)
-	a.once.Do(func() {
-		files, err := schema.Load(env.Engine)
-		if err != nil {
-			a.err = err
-			return
-		}
-		for _, f := range files {
-			for _, s := range f.Statements {
-				q, err := schema.Substitute(s.SQL, env.RuntimeRole)
-				if err != nil {
-					a.err = err
-					return
-				}
-				if _, err := x.Owner.ExecContext(t.Context(), q); err != nil {
-					a.err = errors.New(f.Name + " statement " + strconv.Itoa(s.Index) + ": " + safe(env.DB, err))
-					return
-				}
-			}
-		}
+	return storetest.ExtraOwner{Name: env.OwnerName, Owner: env.Owner, Config: env.Config}
+}
+
+// applied drops the probe fixture's tables from s, leaving the schema the
+// applier installed.
+func applied(s dialect.Snapshot) dialect.Snapshot {
+	s.Tables = slices.DeleteFunc(slices.Clone(s.Tables), func(tb dialect.TableInfo) bool {
+		return strings.HasPrefix(tb.Name, "probe")
 	})
-	if a.err != nil {
-		t.Fatalf("apply the schema files: %v", a.err)
-	}
-	return x
+	return s
 }
 
 func catalogOf(env *storetest.Env, x storetest.ExtraOwner) dialect.Catalog {
@@ -208,7 +182,7 @@ func TestCatalog_OwnerSession(t *testing.T) {
 			}
 			// The owner with another CURRENT_SCHEMA: refused too.
 			ow := pinned(t, env, x.Owner)
-			if _, err := ow.ExecContext(t.Context(), env.DB.Dialect().SessionSetup(env.OwnerName)); err != nil {
+			if _, err := ow.ExecContext(t.Context(), env.DB.Dialect().SessionSetup(env.ExtraOwner(t, 1).Name)); err != nil {
 				t.Fatal(safe(env.DB, err))
 			}
 			if _, err := c.Snapshot(t.Context(), ow); !errors.Is(err, dialect.ErrNotOwnerSession) {
@@ -227,7 +201,7 @@ func TestCatalog_OwnerSession(t *testing.T) {
 			if err != nil {
 				t.Fatal(safe(env.DB, err))
 			}
-			if len(got.Tables) != 4 || !reflect.DeepEqual(got, want) {
+			if len(applied(got).Tables) != 7 || !reflect.DeepEqual(got, want) {
 				t.Fatalf("snapshot with search_path public:\n got %+v\nwant %+v", got, want)
 			}
 		}
@@ -312,15 +286,15 @@ func TestCatalogParity(t *testing.T) {
 		if err != nil {
 			t.Fatal(safe(env.DB, err))
 		}
-		snaps[env.Engine] = s
+		snaps[env.Engine] = applied(s)
 	})
 	pg, okPg := snaps[dialect.Postgres]
 	ora, okOra := snaps[dialect.Oracle]
 	if !okPg || !okOra {
 		t.Fatal("a snapshot is missing")
 	}
-	if len(pg.Tables) != 4 {
-		t.Fatalf("postgres snapshot has %d tables, want 4: %+v", len(pg.Tables), pg)
+	if len(pg.Tables) != 7 {
+		t.Fatalf("postgres snapshot has %d tables, want 7: %+v", len(pg.Tables), pg)
 	}
 	if !reflect.DeepEqual(pg, ora) {
 		t.Fatalf("snapshots differ:\npostgres %+v\noracle   %+v", pg, ora)
@@ -455,7 +429,7 @@ func TestSchema_IDMax(t *testing.T) {
 		if err := rows.Err(); err != nil {
 			t.Fatal(safe(env.DB, err))
 		}
-		want := []string{"identities.id=9007199254740991", "server_tokens.id=9007199254740991"}
+		want := []string{"identities.id=9007199254740991", "probe.id=9007199254740991", "probe_parent.id=9007199254740991", "server_tokens.id=9007199254740991"}
 		if !slices.Equal(got, want) {
 			t.Fatalf("identity maxima %q, want %q", got, want)
 		}

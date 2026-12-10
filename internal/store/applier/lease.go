@@ -161,6 +161,9 @@ func (r *run) take(ctx context.Context) error {
 	if n == 0 {
 		return &held
 	}
+	if r.o.failTakeCommit {
+		return fmt.Errorf("%w: applier: take the schema lease (test seam)", store.ErrCommitUnknown)
+	}
 	return nil
 }
 
@@ -187,11 +190,12 @@ const releaseTimeout = 5 * time.Second
 // releaseTimeout, so that a held row answers LockTimeout first.
 const releaseLockWait = 4 * time.Second
 
-// release frees the run's lease, on a context of its own, so that only a
-// run that died leaves it held.
+// release frees the run's lease, so that only a run that died leaves it
+// held. ctx is the release's own bounded context (releaseTimeout, independent
+// of the caller's cancellation), made by Apply: on the fresh-session path it
+// also bounds acquiring and checking the session, so the whole path is one
+// releaseTimeout.
 func (r *run) release(ctx context.Context) error {
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), releaseTimeout)
-	defer cancel()
 	r.releasing = true
 	defer func() { r.releasing = false }()
 	_, _, err := r.leaseUpdate(ctx, "release the schema lease",

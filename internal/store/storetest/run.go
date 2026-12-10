@@ -1,5 +1,6 @@
 // Package storetest is the store suite's harness: one run per selected engine
-// (an owner user with the probe fixture, a runtime role and a runtime user),
+// (an owner user holding the product schema, applied by the applier, and the
+// probe fixture; a runtime role and a runtime user),
 // created by the test admin after its identity check and dropped at the end.
 package storetest
 
@@ -12,12 +13,16 @@ import (
 	"math/big"
 	"os"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/ericfitz/agentmesh/internal/store"
+	"github.com/ericfitz/agentmesh/internal/store/applier"
 	"github.com/ericfitz/agentmesh/internal/store/dialect"
+	"github.com/ericfitz/agentmesh/internal/store/schema"
 )
 
 // Options configure a package's run.
@@ -59,10 +64,14 @@ type Env struct {
 // ExtraOwner is an empty owner user of the run, for tests that apply a schema
 // of their own. Owner is logged in as it; Config is the run's runtime user
 // with it as the owner.
+//
+// Login is the extra owner's own login with itself as the owner, for tests
+// that open a pool as it (with another owner, say).
 type ExtraOwner struct {
 	Name   string
 	Owner  *sql.DB
 	Config store.Config
+	Login  store.Config
 }
 
 type closingAdmin interface {
@@ -163,7 +172,8 @@ func storeConfig(tg targets, run oraRun, e dialect.Engine, u RunUser, owner stri
 }
 
 func setupEngine(tg targets, e dialect.Engine, opts Options) (*Env, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	// The run's creation and the applier's run of the product schema.
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
 	newAdm := adminFactory(tg, e)
 	admin, err := newAdm()
@@ -202,9 +212,10 @@ func setupEngine(tg targets, e dialect.Engine, opts Options) (*Env, error) {
 	return env, nil
 }
 
-// open applies the fixture as the owner, then opens the runtime pool (the role
-// was granted before it, so its first connection holds it) and the extra
-// owners' pools.
+// open applies the product schema with the applier (on the owner's pool, as
+// the run's runtime role) and then the probe fixture, as the owner; it then
+// opens the runtime pool (the role was granted before it, so its first
+// connection holds it) and the extra owners' pools, which stay empty.
 func (env *Env) open(ctx context.Context, tg targets) error {
 	var err error
 	n := env.names
@@ -213,7 +224,17 @@ func (env *Env) open(ctx context.Context, tg targets) error {
 		return err
 	}
 	env.Owner = env.ownerDB.SQL()
-	for _, stmt := range fixture(env.Engine, n.Owner.Name, n.Role) {
+	files, err := schema.Load(env.Engine)
+	if err != nil {
+		return err
+	}
+	d := env.ownerDB.Dialect()
+	if _, err := applier.Apply(ctx, env.Owner, d, d.Catalog(n.Owner.Name), applier.Options{
+		Owner: n.Owner.Name, RuntimeRole: n.Role, Holder: applier.NewHolder(), Files: files,
+	}); err != nil {
+		return fmt.Errorf("apply the schema: %w", env.ownerDB.Describe("apply", err))
+	}
+	for _, stmt := range fixture(env.Engine, n.Role) {
 		if _, err := env.Owner.ExecContext(ctx, stmt); err != nil {
 			return fmt.Errorf("fixture: %w", err)
 		}
@@ -231,6 +252,7 @@ func (env *Env) open(ctx context.Context, tg targets) error {
 		env.extras = append(env.extras, ExtraOwner{
 			Name: x.Name, Owner: db.SQL(),
 			Config: storeConfig(tg, env.ora, env.Engine, n.Runtime, x.Name, runtimePoolCap),
+			Login:  storeConfig(tg, env.ora, env.Engine, x, x.Name, 2),
 		})
 	}
 	return nil
@@ -361,6 +383,34 @@ func (env *Env) SecondPool(t *testing.T) *store.DB {
 	}
 	t.Cleanup(func() { _ = db.Close() })
 	return db
+}
+
+// OwnerStore returns the store the harness opened as the owner's login.
+func (env *Env) OwnerStore() *store.DB { return env.ownerDB }
+
+// GrantOwnerRole makes member, one of the run's extra owners, a member of
+// the owner's role (Postgres), WITH INHERIT inherit, through the test admin;
+// the test's cleanup revokes it.
+func (env *Env) GrantOwnerRole(t *testing.T, member string, inherit bool) {
+	t.Helper()
+	a, ok := env.admin.(*pgAdmin)
+	if !ok {
+		t.Fatalf("storetest: GrantOwnerRole: %s has no role membership to grant", env.Engine)
+	}
+	if !slices.ContainsFunc(env.extras, func(x ExtraOwner) bool { return x.Name == member }) {
+		t.Fatalf("storetest: GrantOwnerRole: %q is not an extra owner of the run", member)
+	}
+	stmt := `GRANT "` + env.OwnerName + `" TO "` + member + `" WITH INHERIT ` + strings.ToUpper(strconv.FormatBool(inherit))
+	if err := a.membership(t.Context(), "grant "+env.OwnerName+" to "+member, stmt); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+		defer cancel()
+		if err := a.membership(ctx, "revoke "+env.OwnerName+" from "+member, `REVOKE "`+env.OwnerName+`" FROM "`+member+`"`); err != nil {
+			t.Errorf("storetest: %v", err)
+		}
+	})
 }
 
 // Admin returns the harness's admin.

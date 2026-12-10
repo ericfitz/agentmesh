@@ -63,6 +63,7 @@ type Options struct {
 	rolesView string   // tests only: read in place of DBA_ROLES
 
 	failPinnedRelease bool // tests only: the release on the pinned session fails
+	failTakeCommit    bool // tests only: the take commits and reports its commit unknown
 }
 
 // Result is what one Apply did: the schema version before and after, and the
@@ -143,7 +144,10 @@ type run struct {
 // the lease (or takes over o.TakeOver's expired lease), grants the runtime
 // role SELECT on schema_version, runs each statement not yet recorded as
 // done, and releases the lease (conditionally: only while it names this
-// run) on every return but a *LeaseHeldError and a run that died.
+// run). The release runs after a take that succeeded, on every return but a
+// run that died, and after a take whose commit is in doubt; never after a
+// definitive refusal of the take (*LeaseHeldError, ErrTakeOverRefused) or an
+// error before it (ADR 0003, "Release paths").
 func Apply(ctx context.Context, db *sql.DB, d dialect.Dialect, c dialect.Catalog, o Options) (Result, error) {
 	r := &run{d: d, c: c}
 	if err := r.configure(o); err != nil {
@@ -180,9 +184,15 @@ func Apply(ctx context.Context, db *sql.DB, d dialect.Dialect, c dialect.Catalog
 		// After errDeadline the pinned session was interrupted and may still
 		// hold an open transaction (a seed's): its release's commit must never
 		// commit it, so the release goes to a fresh session.
-		rerr := r.release(ctx)
+		var rerr error
 		if r.o.failPinnedRelease {
 			rerr = errors.New("applier: the pinned release failed (test seam)")
+		} else {
+			// A context of its own: the caller's cancellation and deadline
+			// never cut the release short.
+			pctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), releaseTimeout)
+			rerr = r.release(pctx)
+			cancel()
 		}
 		if rerr == nil {
 			return res, err

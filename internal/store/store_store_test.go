@@ -25,7 +25,7 @@ const sentinel = "SENTINEL-pw-7f3a"
 // server instead of refusing it; make store-test looks for it in artifacts.
 const formSentinel = "SENTINELpw7f3aSENTINELpw"
 
-// One extra owner holds the product schema files (schema_store_test.go).
+// One extra owner, left empty: a schema that was never applied (startup_store_test.go).
 func TestMain(m *testing.M) { storetest.Main(m, storetest.Options{ExtraOwners: 1}) }
 
 func TestConnector_ResolvesOwnerTables(t *testing.T) {

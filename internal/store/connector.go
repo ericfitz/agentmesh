@@ -195,6 +195,12 @@ func (s *oraSession) note(ctx context.Context) {
 // Close closes the raw sockets, then runs go-ora's Close. go-ora's error for
 // the transport it then finds closed is expected and dropped; any other
 // error is described (code or class only).
+//
+// Keep the socket-first order: go-ora's Close alone sends a logoff, and a
+// clean logoff commits an open transaction on Oracle. Cutting the socket
+// first makes the server see a lost session and roll the abandoned
+// transaction back, which the applier relies on when it discards a session
+// interrupted by its own deadline (errDeadline) with a seed still open.
 func (s *oraSession) Close() error {
 	s.sockets.closeAll()
 	err := oraClose(s.Connection)
