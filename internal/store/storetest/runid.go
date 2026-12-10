@@ -38,6 +38,24 @@ func NewRunID(now time.Time) string {
 
 var runName = regexp.MustCompile(`^amtest_(r[0-9a-z]{11})_(o|u|g|a[1-9][0-9]?o)$`)
 
+// oraRunName is the run-name grammar as Oracle stores the names: upper-case
+// ASCII only. Catalog bytes are folded to lower case only when they match it
+// exactly, so no Unicode case mapping (U+212A KELVIN SIGN to k) can make a
+// name ours.
+var oraRunName = regexp.MustCompile(`^AMTEST_R[0-9A-Z]{11}_(O|U|G|A[1-9][0-9]?O)$`)
+
+// foldOracleName returns the run name of an Oracle catalog name, and false
+// when the bytes are not the upper-case ASCII grammar exactly.
+func foldOracleName(stored string) (string, bool) {
+	if !oraRunName.MatchString(stored) {
+		return "", false
+	}
+	return strings.ToLower(stored), true
+}
+
+// FoldOracleName is foldOracleName for tools outside the package.
+func FoldOracleName(stored string) (string, bool) { return foldOracleName(stored) }
+
 // ParseRunName splits a name the harness created into its run id and suffix
 // and reads the creation time from the id. Only lower-case names are
 // accepted: callers lowercase Oracle's upper-case catalog names first.

@@ -13,10 +13,10 @@ import (
 func TestOtherRunNames(t *testing.T) {
 	rc := newRecordingConnector("x")
 	rc.rows["user_role_privs"] = [][]driver.Value{
-		{"amtest_r0000000aaaa_o"}, // a leftover, in the first row
-		{"amtest_r0000000mine_o"},
-		{"amtest_r0000000bbbb_g"}, // a role without a user
-		{"amtest_r0000000mine_g"},
+		{"amtest_r0000000aaaa_o", "u"}, // a leftover, in the first row
+		{"amtest_r0000000mine_o", "u"},
+		{"amtest_r0000000bbbb_g", "r"}, // a role without a user
+		{"amtest_r0000000mine_g", "r"},
 	}
 	a := newOraAdmin(rc)
 	defer func() { _ = a.close() }()

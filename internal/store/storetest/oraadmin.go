@@ -36,9 +36,14 @@ type oraAdmin struct {
 	// check, shared by every admin of one Env; every later check must name the
 	// same, or it is refused before it dials.
 	pin *targetPin
+	// fixed, when set, is the target every check uses, loaded once by the
+	// caller (dbreset --acceptance), never reloaded from the files.
+	fixed *OracleTarget
 	// adopted admins work over a check their caller made (AdoptOracleCheck)
 	// and cannot check again.
 	adopted bool
+	// dbaRoles lists roles from DBA_ROLES (ADMIN) instead of USER_ROLE_PRIVS.
+	dbaRoles bool
 	// onCreated, when set, is told each name whose CREATE returned nil, before
 	// the next CREATE (adbsetup's acceptance record).
 	onCreated func(name string) error
@@ -108,6 +113,23 @@ func AdoptOracleCheck(tc TargetCheck, onCreated ...func(name string) error) Admi
 	return a
 }
 
+// NewOracleAdminFor is the test account's Oracle admin that checks the
+// given target, loaded once by its caller, on every CheckIdentity and never
+// reloads it; dial logs in as the account. close releases it.
+func NewOracleAdminFor(t OracleTarget, dial Dialer) (a Admin, closeFn func() error) {
+	oa := newOraAdminFor("", "", dial, nil)
+	oa.fixed = &t
+	return oa, oa.close
+}
+
+// AdoptOracleAdminCheck is AdoptOracleCheck for a check made as ADMIN
+// (dbreset --as-admin): its ListRunNames reads the roles from DBA_ROLES.
+func AdoptOracleAdminCheck(tc TargetCheck) Admin {
+	a := AdoptOracleCheck(tc).(*oraAdmin)
+	a.dbaRoles = true
+	return a
+}
+
 func (a *oraAdmin) close() error {
 	a.p.mu.Lock()
 	a.p.drop()
@@ -143,9 +165,14 @@ func (a *oraAdmin) CheckIdentity(ctx context.Context) error {
 	if a.adopted {
 		return errors.New("storetest: this Oracle admin works over its caller's check; check again through a new CheckTarget")
 	}
-	t, err := LoadOracleTarget(a.keysDir, a.localDir)
-	if err != nil {
-		return err
+	var t OracleTarget
+	if a.fixed != nil {
+		t = *a.fixed
+	} else {
+		var err error
+		if t, err = LoadOracleTarget(a.keysDir, a.localDir); err != nil {
+			return err
+		}
 	}
 	if a.pin == nil {
 		a.pin = &targetPin{}

@@ -33,7 +33,7 @@ SELECTED := $(sort \
 	$(if $(filter internal/store/% internal/secret/% tools/dbreset/% tools/adbsetup/% tools/pgscram/% deploy/compose.yaml scripts/dev-db.sh go.mod go.sum,$(CHANGED)),store-test) \
 )
 
-.PHONY: check lint generate generate-check unit vuln scripts-test preflight store-test selected selected-print
+.PHONY: check lint generate generate-check unit vuln scripts-test preflight store-test db-reset selected selected-print
 
 check: lint generate-check unit vuln selected
 
@@ -92,8 +92,33 @@ STORE_KEYS = $(if $(filter postgres,$(STORE_ENGINES)),AGENTMESH_TEST_PG_PW) $(if
 preflight:
 	scripts/test-preflight.sh
 
+# Drops the selected engines' stale runs (older than storetest.StaleAfter), or
+# one run with RUN=<run id>. RUN reaches scripts/db-reset.sh only through the
+# environment, never in the recipe's text; the script checks it before the
+# preflight and before any key is loaded.
+# RUN is taken unexpanded ($(value RUN)), from the command line or the
+# environment; a RUN that is given at all, even empty, is checked as a run id
+# and never turns into a stale sweep.
+# make would export RUN itself to every recipe, expanding it: it never is.
+# Its origin is read first (unexport makes it "file").
+# The DB_RESET_* variables are internal: override makes them win over the
+# command line, the environment and -e. They are simple variables, so the
+# export passes RUN's text unexpanded. GNU Make 3.81 cannot combine override
+# and export on a target-specific variable, so they are global: they reach
+# every recipe's environment, only scripts/db-reset.sh reads them, and
+# store-test's sweep line clears them (env -u) before it runs that script.
+override DB_RESET_RUN_ORIGIN := $(origin RUN)
+unexport RUN
+override DB_RESET_RUN := $(value RUN)
+override DB_RESET_RUN_GIVEN := $(if $(filter undefined,$(DB_RESET_RUN_ORIGIN)),,1)
+export DB_RESET_RUN DB_RESET_RUN_GIVEN
+db-reset:
+	scripts/db-reset.sh
+
+# A run that died is finished by the next: the stale sweep runs first.
 store-test: preflight
 	@$(if $(strip $(STORE_KEYS)),:,echo "store-test: AGENTMESH_TEST_ENGINES selects no known engine" >&2; exit 1)
+	env -u DB_RESET_RUN -u DB_RESET_RUN_GIVEN scripts/db-reset.sh --no-preflight
 	@mkdir -p $(TEST_OUT)
 	TZ=Asia/Kolkata scripts/with-keys.sh --scan $(TEST_OUT) $(strip $(STORE_KEYS)) -- \
 		go tool -modfile=tools.mod gotestsum --format pkgname-and-test-fails --jsonfile $(TEST_OUT)/store.json -- \

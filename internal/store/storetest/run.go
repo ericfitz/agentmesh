@@ -246,8 +246,9 @@ func dropOnly(admin Admin, names RunNames) error {
 	return admin.DropRun(ctx, names)
 }
 
-// teardown closes the pools, checks the admin's identity again (its session
-// may have idled out) and drops the run.
+// teardown closes the pools and resets the run (Reset checks the admin's
+// identity again, since its session may have idled out, and drops every
+// name of the run it finds).
 func teardown(env *Env) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
@@ -257,10 +258,62 @@ func teardown(env *Env) error {
 		}
 	}
 	defer func() { _ = env.admin.close() }()
-	if err := env.admin.CheckIdentity(ctx); err != nil {
-		return err
+	_, err := Reset(ctx, env.admin, ResetOptions{RunID: env.RunID})
+	return err
+}
+
+// OpenAdmin returns engine e's test admin as the harness makes it (from the
+// copy .local/test-db.json found from startDir, and the environment),
+// unchecked; close releases it. A copy or a variable the engine needs and
+// lacks is refused, naming it, before any dial.
+func OpenAdmin(getenv func(string) string, startDir string, e dialect.Engine) (a Admin, closeFn func() error, err error) {
+	if !e.Valid() {
+		return nil, nil, fmt.Errorf("storetest: unknown engine %q", e)
 	}
-	return env.admin.DropRun(ctx, env.names)
+	only := func(k string) string {
+		if k == EnvEngines {
+			return string(e)
+		}
+		return getenv(k)
+	}
+	tg, err := loadTargets(only, startDir)
+	if err != nil {
+		return nil, nil, err
+	}
+	adm, err := adminFactory(tg, e)()
+	if err != nil {
+		return nil, nil, err
+	}
+	return adm, adm.close, nil
+}
+
+// OpenOracleAdminFor is the account's Oracle admin as OpenAdmin makes it
+// (the copy's admin_user and the environment's password, refused before any
+// dial when missing), but checking t, which the caller loaded once, instead
+// of reloading the binding and the copy.
+func OpenOracleAdminFor(getenv func(string) string, startDir string, t OracleTarget) (a Admin, closeFn func() error, err error) {
+	only := func(k string) string {
+		if k == EnvEngines {
+			return string(dialect.Oracle)
+		}
+		return getenv(k)
+	}
+	tg, err := loadTargets(only, startDir)
+	if err != nil {
+		return nil, nil, err
+	}
+	a, closeFn = NewOracleAdminFor(t, ConnectorDialer(OraConnectorFactory(tg.ora.User, tg.ora.Password)))
+	return a, closeFn, nil
+}
+
+// FindLocalDir is the checkout's .local/ directory, found from startDir as
+// the harness finds it.
+func FindLocalDir(startDir string) (string, error) {
+	p, err := findTestDBFile(startDir)
+	if err != nil {
+		return "", err
+	}
+	return filepath.Dir(p), nil
 }
 
 // EachEngine runs fn as a subtest per selected engine.

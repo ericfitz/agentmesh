@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -606,7 +607,7 @@ func checkIdentity(ctx context.Context, conn *sql.Conn, t OracleTarget) (attr, v
 	if t.IdentityAttr != "" {
 		got := vals[attrIndex(t.IdentityAttr)]
 		if got != t.IdentityValue {
-			return "", "", false, fmt.Errorf("storetest: target check: %s is not the recorded identity_value", t.IdentityAttr)
+			return "", "", false, fmt.Errorf("storetest: target check: %s is %s, not the recorded identity_value %s", t.IdentityAttr, strconv.Quote(got), strconv.Quote(t.IdentityValue))
 		}
 		return t.IdentityAttr, got, cloudChecked, nil
 	}

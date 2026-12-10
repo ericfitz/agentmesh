@@ -12,6 +12,9 @@ name: agentmesh-dev
 services:
   postgres:
     image: postgres:18@sha256:64c8b0d31e4ab6ea665e8426ea406a94bf52de3c05b3a4a8bf713704eefa9328
+    # A failed statement is not logged with its text: a failed CREATE ROLE of
+    # the store harness carries a SCRAM verifier.
+    command: ["postgres", "-c", "log_min_error_statement=panic"]
     ports:
       - "127.0.0.1:${AGENTMESH_DEV_PG_PORT:-55433}:5432"
     environment:

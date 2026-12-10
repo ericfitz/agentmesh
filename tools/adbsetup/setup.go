@@ -510,7 +510,7 @@ func (r *runner) record() (int, bool) {
 	if !r.hasList || r.listBad {
 		return r.fail(exitFail, "acceptance_created in .local/test-db.json is missing or not a list of names (it lives beside acceptance_run); nothing was dropped or created"), false
 	}
-	names, ok := listedNames(r.recorded, r.listed)
+	names, ok := storetest.ListedNames(r.recorded, r.listed)
 	if !ok {
 		return r.fail(exitFail, "acceptance_created in .local/test-db.json holds a name that is not of the recorded run; nothing was dropped or created"), false
 	}
@@ -554,29 +554,6 @@ func escalation(runID string, listed []string) string {
 		q = append(q, quoted(strings.ToLower(n)))
 	}
 	return "Remove exactly the listed names (" + strings.Join(q, ", ") + ") as ADMIN, an explicit operator step: dbreset --engine oracle --acceptance " + quoted(runID) + " --as-admin"
-}
-
-// listedNames builds the RunNames of the names listed as created; ok is false
-// when a name is not a run name of id.
-func listedNames(id string, listed []string) (storetest.RunNames, bool) {
-	n := storetest.RunNames{RunID: id}
-	for _, name := range listed {
-		got, suffix, _, ok := storetest.ParseRunName(strings.ToLower(name))
-		if !ok || got != id {
-			return storetest.RunNames{}, false
-		}
-		switch suffix {
-		case "o":
-			n.Owner.Name = strings.ToLower(name)
-		case "u":
-			n.Runtime.Name = strings.ToLower(name)
-		case "g":
-			n.Role = strings.ToLower(name)
-		default:
-			return storetest.RunNames{}, false
-		}
-	}
-	return n, true
 }
 
 // clearRecord removes the acceptance record (the id and its list).
@@ -675,7 +652,12 @@ func (r *runner) acceptance() (int, bool) {
 	listed := []string{}
 	adm := storetest.AdoptOracleCheck(r.acct, func(name string) error {
 		next := append(append([]string{}, listed...), name)
-		if err := mergeCopy(r.cfg.LocalDir, func(o map[string]any) { o["acceptance_created"] = next }); err != nil {
+		// The run id is written with every list: the two keys live together,
+		// even if another process removed them between two appends.
+		if err := mergeCopy(r.cfg.LocalDir, func(o map[string]any) {
+			o["acceptance_run"] = runID
+			o["acceptance_created"] = next
+		}); err != nil {
 			return fmt.Errorf("could not list %s in .local/test-db.json: %w", name, err)
 		}
 		listed = next
@@ -854,9 +836,9 @@ func (r *runner) roles() {
 		if own[role] {
 			continue
 		}
-		lc := strings.ToLower(role)
+		lc, folded := storetest.FoldOracleName(role)
 		id, suffix, _, ok := storetest.ParseRunName(lc)
-		if !ok || suffix != "g" || id == r.keptRun {
+		if !folded || !ok || suffix != "g" || id == r.keptRun {
 			// The kept acceptance run's role is named once, with its
 			// --acceptance step, never --run.
 			continue
@@ -955,57 +937,7 @@ func (r *runner) endMerge() error {
 	})
 }
 
-// mergeCopy edits the copy's oracle object under .local/test-db.json.lock
-// (shared with the provisioning script and scripts/dev-db.sh), keeping every
-// other key, and publishes it through an exclusive temporary file in .local/.
-// A symlinked file or directory is refused.
+// mergeCopy is storetest.MergeCopy (the copy's one lock protocol).
 func mergeCopy(localDir string, edit func(o map[string]any)) error {
-	lock := filepath.Join(localDir, "test-db.json.lock")
-	deadline := time.Now().Add(10 * time.Second)
-	for os.Mkdir(lock, 0o700) != nil {
-		if time.Now().After(deadline) {
-			return fmt.Errorf("another run holds the lock %s (if none is running, remove that directory)", lock)
-		}
-		time.Sleep(200 * time.Millisecond)
-	}
-	defer func() { _ = os.Remove(lock) }()
-	top, oraw, err := storetest.ReadCopy(localDir)
-	if err != nil {
-		return err
-	}
-	o := map[string]any{}
-	for k, v := range oraw {
-		var x any
-		if err := json.Unmarshal(v, &x); err != nil {
-			return err
-		}
-		o[k] = x
-	}
-	edit(o)
-	raw, err := json.Marshal(o)
-	if err != nil {
-		return err
-	}
-	top["oracle"] = raw
-	out, err := json.MarshalIndent(top, "", "  ")
-	if err != nil {
-		return err
-	}
-	f, err := os.CreateTemp(localDir, ".test-db.json.")
-	if err != nil {
-		return fmt.Errorf("could not create a temporary file in %s", localDir)
-	}
-	tmp := f.Name()
-	_, err = f.Write(append(out, '\n'))
-	if cerr := f.Close(); err == nil {
-		err = cerr
-	}
-	if err == nil {
-		err = os.Rename(tmp, filepath.Join(localDir, "test-db.json"))
-	}
-	if err != nil {
-		_ = os.Remove(tmp)
-		return err
-	}
-	return nil
+	return storetest.MergeCopy(localDir, edit)
 }

@@ -698,7 +698,7 @@ fi
 
 # The account phase. The manual steps of its stops; each prints no id.
 account_step="$ocid_check. Then, as ADMIN, in the console's SQL tool, drop the user am_test_admin, then run the script again, which creates it with the password in $acct_file"
-admin_pw_step="$ocid_check. Then set ADMIN's password there to the value already in $admin_file (the reset also unlocks ADMIN), then run the script again. No tool rewrites the key file; read the value from the file yourself and never paste it into a chat or an agent's prompt. If the console refuses that value, as it refuses a recent password, take this step instead: $newpw_step"
+admin_pw_step="$ocid_check. Then set ADMIN's password there to the value already in $admin_file (the password change also unlocks ADMIN), then run the script again. No tool rewrites the key file; read the value from the file yourself and never paste it into a chat or an agent's prompt. If the console refuses that value, as it refuses a recent password, take this step instead: $newpw_step"
 admin_locked_step="$ocid_check. Then $newpw_step. The database is kept: change nothing else"
 acct_race_step() {
 	printf '%s' "keep $acct_file and run the script again; the next run uses it as any key file that exists"

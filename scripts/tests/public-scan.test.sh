@@ -83,6 +83,21 @@ result "fixture value in an untracked file fails without being printed" $ok
 secret=""
 
 new_repo
+secret="Identityvaluezz1"
+printf '{"oracle":{"identity_value":"%s"},"postgres":{}}\n' "$secret" >"$repo/.local/test-db.json"
+printf 'notes\nconnected to %s here\n' "$secret" >"$repo/untracked.txt"
+scan
+ok=0; [[ $rc -ne 0 && $out == *"untracked.txt:2:"*identity_value* && $out != *"$secret"* ]] && ok=1
+result "the copy's identity_value in an untracked file fails without being printed" $ok
+secret=""
+
+new_repo
+printf '{"postgres":{}}\n' >"$repo/.local/test-db.json"
+scan
+ok=0; [[ $rc -eq 0 && $out == *"no identity_value"* ]] && ok=1
+result "a copy without identity_value passes" $ok
+
+new_repo
 name=$(basename "$repo")
 printf '{"adb_db_name":"%s"}\n' "$name" >"$repo/.local/test-adb.json"
 for i in 1 2 3; do echo "$name file $i" >"$repo/f$i.txt"; done

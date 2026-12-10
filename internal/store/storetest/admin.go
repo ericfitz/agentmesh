@@ -31,6 +31,8 @@ type Admin interface {
 	DropRun(ctx context.Context, names RunNames) error
 	KillSessions(ctx context.Context, user string) error
 	CheckIdentity(ctx context.Context) error
+	ListRunNames(ctx context.Context) (users, roles []string, err error)
+	Engine() dialect.Engine
 }
 
 // ErrNotChecked is returned, and nothing is sent, by an admin whose session

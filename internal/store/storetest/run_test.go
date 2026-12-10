@@ -46,6 +46,11 @@ func (r *callRecorder) KillSessions(context.Context, string) error {
 	r.calls = append(r.calls, "KillSessions")
 	return nil
 }
+func (r *callRecorder) ListRunNames(context.Context) ([]string, []string, error) {
+	r.calls = append(r.calls, "ListRunNames")
+	return nil, nil, nil
+}
+func (r *callRecorder) Engine() dialect.Engine { return dialect.Postgres }
 func (r *callRecorder) CheckIdentity(context.Context) error {
 	r.calls = append(r.calls, "CheckIdentity")
 	return r.checkErr

@@ -41,48 +41,59 @@ labels=("OCID" "Oracle cloud host" "OCI region identifier" "macOS home directory
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 
-# Fixture values from .local/test-adb.json. Each value stays in a file: it is
-# never held in a shell variable or passed as an argument. Each becomes a
+value_keys=()
+repo_name=$(basename "$root")
+module_last=""
+if [[ -f go.mod ]]; then
+	module_last=$(awk '$1 == "module" { n = split($2, p, "/"); print p[n]; exit }' go.mod)
+fi
+# add_value FILE FILTER LABEL: the string at the jq FILTER of FILE (null: not
+# compared) becomes a pattern named LABEL.
+add_value() {
+	local file=$1 filter=$2 key=$3 kind raw i
+	kind=$(jq -r "($filter) | type" "$file") || die "could not read $key from $file"
+	case $kind in
+	null)
+		echo "public-scan: $file has no $key; not compared"
+		return 0
+		;;
+	string) ;;
+	*) die "$file key $key is a $kind, want a string" ;;
+	esac
+	raw=$tmp/raw-$key
+	jq -j "$filter" "$file" >"$raw" || die "could not read $key from $file"
+	(($(wc -l <"$raw") == 0)) || die "$file key $key holds a line break"
+	if (($(wc -c <"$raw") < 8)); then
+		echo "public-scan: skipped $key (shorter than 8 characters)"
+	elif printf '%s' "$repo_name" | cmp -s - "$raw" || printf '%s' "$module_last" | cmp -s - "$raw"; then
+		echo "public-scan: skipped $key (equal to the project's own name)"
+	else
+		i=${#value_keys[@]}
+		{
+			printf '(^|[^A-Za-z0-9])'
+			sed 's/[][\.*^$+?(){}|/]/\\&/g' "$raw" | tr -d '\n'
+			printf '($|[^A-Za-z0-9])\n'
+		} >"$tmp/value$i" || die "could not prepare the pattern for $key"
+		value_keys+=("$key")
+	fi
+}
+# Fixture values from .local/test-adb.json, and the database's identity value
+# from the copy .local/test-db.json. Each value stays in a file: it is never
+# held in a shell variable or passed as an argument. Each becomes a
 # case-insensitive regex bounded by anything that is not a letter or digit (so
 # "_" is a boundary), read by grep with -f.
-value_keys=()
-fixture=.local/test-adb.json
-if [[ -f $fixture ]]; then
+for fixture in .local/test-adb.json .local/test-db.json; do
+	[[ -f $fixture ]] || continue
 	command -v jq >/dev/null 2>&1 || die "jq not found on PATH (needed to read $fixture)"
 	jq -e 'type == "object"' "$fixture" >/dev/null 2>&1 || die "$fixture is not a JSON object"
-	repo_name=$(basename "$root")
-	module_last=""
-	if [[ -f go.mod ]]; then
-		module_last=$(awk '$1 == "module" { n = split($2, p, "/"); print p[n]; exit }' go.mod)
+	if [[ $fixture == .local/test-adb.json ]]; then
+		for key in oci_region compartment_name adb_display_name adb_db_name; do
+			add_value "$fixture" ".[\"$key\"]" "$key"
+		done
+	else
+		add_value "$fixture" '.oracle.identity_value? // null' identity_value
 	fi
-	for key in oci_region compartment_name adb_display_name adb_db_name; do
-		kind=$(jq -r --arg k "$key" '.[$k] | type' "$fixture")
-		case $kind in
-		null)
-			echo "public-scan: $fixture has no $key; not compared"
-			continue
-			;;
-		string) ;;
-		*) die "$fixture key $key is a $kind, want a string" ;;
-		esac
-		raw=$tmp/raw-$key
-		jq -j --arg k "$key" '.[$k]' "$fixture" >"$raw" || die "could not read $key from $fixture"
-		(($(wc -l <"$raw") == 0)) || die "$fixture key $key holds a line break"
-		if (($(wc -c <"$raw") < 8)); then
-			echo "public-scan: skipped $key (shorter than 8 characters)"
-		elif printf '%s' "$repo_name" | cmp -s - "$raw" || printf '%s' "$module_last" | cmp -s - "$raw"; then
-			echo "public-scan: skipped $key (equal to the project's own name)"
-		else
-			i=${#value_keys[@]}
-			{
-				printf '(^|[^A-Za-z0-9])'
-				sed 's/[][\.*^$+?(){}|/]/\\&/g' "$raw" | tr -d '\n'
-				printf '($|[^A-Za-z0-9])\n'
-			} >"$tmp/value$i" || die "could not prepare the pattern for $key"
-			value_keys+=("$key")
-		fi
-	done
-fi
+done
 
 hits=0
 errors=0

@@ -186,7 +186,7 @@ func (a *pgAdmin) kill(ctx context.Context, user string) error {
 // DropRun terminates the run's sessions, drops each owner's schema and what it
 // owns, then the logins and the role. Empty names are skipped; "already gone"
 // (3F000, 42704) counts as done.
-func (a *pgAdmin) DropRun(ctx context.Context, names RunNames) error {
+func (a *pgAdmin) DropRun(ctx context.Context, names RunNames) (err error) {
 	a.p.mu.Lock()
 	defer a.p.mu.Unlock()
 	if !a.p.checked {
@@ -194,6 +194,41 @@ func (a *pgAdmin) DropRun(ctx context.Context, names RunNames) error {
 	}
 	if err := names.validate(false); err != nil {
 		return err
+	}
+	// Overlapping drops of one run (two resets, each with its own admin)
+	// are serialized: concurrent DROP ROLE of one role can fail with XX000
+	// ("could not find tuple for role"). The lock is the session's (two-int
+	// form: a fixed class and the hash of the run's key, bound, never
+	// concatenated); a lost or closed session releases it. Its wait ends
+	// when ctx does (pgx cancels the query and the pin is dropped), and the
+	// callers bound ctx. A hashtext collision between two runs only
+	// serializes their drops, which is harmless. When the release cannot be
+	// confirmed the pin is dropped, so closing the session releases the lock;
+	// the drops' own error is kept first.
+	key := NamePrefix + names.RunID
+	if err := a.p.exec(ctx, pgLockStmt, key); err != nil {
+		if errors.Is(err, ErrNotChecked) {
+			return err
+		}
+		return DescribeError("storetest: lock run "+names.RunID, err)
+	}
+	defer func() {
+		if a.unlock(ctx, key) != nil {
+			// Closing the session releases the lock; the drops' own result
+			// (err) stands.
+			a.p.drop()
+		}
+	}()
+	// Every owner's schema must be its own login's (or absent) before
+	// anything is killed or dropped: a same-named schema of anyone else is
+	// never dropped.
+	for _, o := range names.owners() {
+		if o.Name == "" || names.noSchema[o.Name] {
+			continue
+		}
+		if err := a.checkSchemaOwner(ctx, o.Name); err != nil {
+			return err
+		}
 	}
 	for _, u := range append(names.owners(), names.Runtime) {
 		if u.Name == "" {
@@ -228,6 +263,51 @@ func (a *pgAdmin) DropRun(ctx context.Context, names RunNames) error {
 		if err := a.p.dropStep(ctx, "drop role "+r, `DROP ROLE "`+r+`"`); err != nil {
 			return err
 		}
+	}
+	return nil
+}
+
+// pgLockClass is the advisory lock class of run drops: 0x616d7073, the
+// ASCII bytes of "amps" (1634562163), used by both the lock and the unlock.
+const pgLockClass = "1634562163"
+
+const (
+	pgLockStmt   = "SELECT pg_advisory_lock(" + pgLockClass + ", hashtext($1))"
+	pgUnlockStmt = "SELECT pg_advisory_unlock(" + pgLockClass + ", hashtext($1))"
+)
+
+// unlock releases the run's lock; an error or a false answer means the
+// release was not confirmed. Caller holds mu.
+func (a *pgAdmin) unlock(ctx context.Context, key string) error {
+	released := false
+	err := a.p.query(ctx, pgUnlockStmt, func(r *sql.Rows) error { return r.Scan(&released) }, key)
+	switch {
+	case err != nil:
+		return err
+	case !released:
+		return errors.New("storetest: the run's advisory lock was not held at release")
+	}
+	return nil
+}
+
+// checkSchemaOwner refuses a schema named name that its login does not own.
+// Caller holds mu.
+func (a *pgAdmin) checkSchemaOwner(ctx context.Context, name string) error {
+	// LEFT JOIN: a schema whose owner row is missing is refused, not
+	// treated as absent.
+	var owner sql.NullString
+	found := false
+	err := a.p.query(ctx, "SELECT r.rolname FROM pg_namespace n LEFT JOIN pg_roles r ON r.oid = n.nspowner WHERE n.nspname = $1",
+		func(r *sql.Rows) error { found = true; return r.Scan(&owner) }, name)
+	switch {
+	case errors.Is(err, ErrNotChecked):
+		return err
+	case err != nil:
+		return DescribeError("storetest: read the owner of schema "+name, err)
+	case found && !owner.Valid:
+		return fmt.Errorf("storetest: schema %s has no owner row; nothing of it was dropped", name)
+	case found && owner.String != name:
+		return fmt.Errorf("storetest: schema %s is owned by %s, not by the run login %s; nothing of it was dropped", name, owner.String, name)
 	}
 	return nil
 }

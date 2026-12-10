@@ -1777,3 +1777,52 @@ func TestInferredRoleAbsence(t *testing.T) {
 		}
 	}
 }
+
+// TestAppendWritesBothKeys: each per-name append writes acceptance_run and
+// the list together, so keys removed between two appends come back whole:
+// never a list without its run id.
+func TestAppendWritesBothKeys(t *testing.T) {
+	h := newHarness(t)
+	h.bound(nil)
+	h.db.onStmt = func(_, q string) {
+		if strings.HasPrefix(q, `CREATE ROLE "AMTEST_`) {
+			if err := mergeCopy(h.local, func(o map[string]any) {
+				delete(o, "acceptance_run")
+				delete(o, "acceptance_created")
+			}); err != nil {
+				t.Error(err)
+			}
+		}
+	}
+	// The run stops after the runtime user is listed: its session is lost.
+	h.db.lostAfter[tAcct] = `GRANT CREATE SESSION, "AMTEST_`
+	if code := h.run(); code != exitFail {
+		t.Fatalf("exit %d\n%s", code, h.out.String())
+	}
+	o := h.oracle()
+	id, _ := o["acceptance_run"].(string)
+	list, _ := o["acceptance_created"].([]any)
+	if id == "" || len(list) != 3 {
+		t.Fatalf("record %v %v", o["acceptance_run"], o["acceptance_created"])
+	}
+	for i, s := range []string{"o", "g", "u"} {
+		if list[i] != storetest.RunName(id, s) {
+			t.Errorf("list %v", list)
+		}
+	}
+}
+
+// A leftover role is reported only when its stored bytes are the upper-case
+// grammar exactly: a lower-case or Kelvin-sign spelling is not a run's role.
+func TestLeftoverRoleExactGrammar(t *testing.T) {
+	h := newHarness(t)
+	h.bound(nil)
+	h.db.roles["amtest_r0000000cccc_g"] = "OLDACCOUNT"
+	h.db.roles["AMTEST_R0000000DDDK_G"] = "OLDACCOUNT"
+	if code := h.run(); code != exitOK {
+		t.Fatalf("exit %d\n%s", code, h.out.String())
+	}
+	if out := h.out.String(); strings.Contains(out, "leftover role") {
+		t.Errorf("a name outside the stored grammar was reported:\n%s", out)
+	}
+}
