@@ -88,10 +88,14 @@ func (c Config) validate() error {
 // 10 seconds derived from ctx (the drivers' own dials are bounded the same
 // way). Errors name the store and engine and carry a server code or redacted
 // text, never the connect string or the password.
-func Open(ctx context.Context, cfg Config) (*DB, error) { return open(ctx, cfg, Dial) }
+func Open(ctx context.Context, cfg Config) (*DB, error) {
+	return open(ctx, cfg, Dial, sessionProtocolQuery)
+}
 
 // open is Open with the raw sockets made by dial.
-func open(ctx context.Context, cfg Config, dial func(context.Context, string, string) (net.Conn, error)) (*DB, error) {
+// tlsQuery is the Oracle session protocol query (sessionProtocolQuery outside
+// tests).
+func open(ctx context.Context, cfg Config, dial func(context.Context, string, string) (net.Conn, error), tlsQuery string) (*DB, error) {
 	if err := cfg.validate(); err != nil {
 		return nil, err
 	}
@@ -102,14 +106,14 @@ func open(ctx context.Context, cfg Config, dial func(context.Context, string, st
 			// NewConnector's own error, fixed text without the connect string.
 			return nil, fmt.Errorf("store: open %s store: %w", cfg.Engine, err)
 		}
-		return openWith(ctx, cfg, inner, nil)
+		return openWith(ctx, cfg, inner, nil, tlsQuery)
 	case dialect.Oracle:
 		dsn := ora.DSN(cfg.Connect, cfg.User, cfg.Password.Reveal(), cfg.WalletDir, int((connectTimeout+time.Second-1)/time.Second))
 		inner, err := ora.NewConnector(dsn, dial)
 		if err != nil {
 			return nil, err
 		}
-		return openWith(ctx, cfg, inner, []string{dsn})
+		return openWith(ctx, cfg, inner, []string{dsn}, tlsQuery)
 	default:
 		return nil, fmt.Errorf("store: db_engine %q is not postgres or oracle", cfg.Engine)
 	}
@@ -117,7 +121,7 @@ func open(ctx context.Context, cfg Config, dial func(context.Context, string, st
 
 // openWith opens the pool over inner; extra are more values errors are
 // redacted of (the DSN).
-func openWith(ctx context.Context, cfg Config, inner driver.Connector, extra []string) (*DB, error) {
+func openWith(ctx context.Context, cfg Config, inner driver.Connector, extra []string, tlsQuery string) (*DB, error) {
 	var d dialect.Dialect = pg.Dialect{}
 	if cfg.Engine == dialect.Oracle {
 		d = ora.Dialect{}
@@ -125,6 +129,7 @@ func openWith(ctx context.Context, cfg Config, inner driver.Connector, extra []s
 	redact := append([]string{cfg.Password.Reveal(), cfg.Connect}, extra...)
 	conn := newSessionConnector(inner, d.SessionSetup(cfg.Owner), cfg.Engine == dialect.Oracle)
 	conn.redact = redact
+	conn.tlsQuery = tlsQuery
 	db := sql.OpenDB(conn)
 	db.SetMaxOpenConns(cfg.MaxOpenConns)
 	db.SetMaxIdleConns(min(cfg.MaxIdleConns, cfg.MaxOpenConns))

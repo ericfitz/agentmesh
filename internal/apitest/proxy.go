@@ -64,3 +64,11 @@ func (g *gatedConn) Close() error {
 	g.p.mu.Unlock()
 	return g.Conn.Close()
 }
+
+// NewProxy returns an open gate, for tests outside this package that pass
+// sockets through it (store.SetDialWrapForTest with Wrap).
+func NewProxy() *Proxy { return newGate() }
+
+// Wrap passes c through the gate: tracked while open, closed at once while
+// stopped.
+func (p *Proxy) Wrap(c net.Conn) net.Conn { return p.wrap(c) }

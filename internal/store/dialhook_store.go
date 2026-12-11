@@ -25,5 +25,12 @@ func OpenForTest(ctx context.Context, cfg Config, wrap func(net.Conn) net.Conn) 
 			return nil, err
 		}
 		return wrap(c), nil
-	})
+	}, sessionProtocolQuery)
+}
+
+// OpenWithSessionProtocolQueryForTest is Open with the Oracle session
+// protocol check run with query in place of the real one, so a test can see a
+// real session refused. Tests only (the store and apitest tags).
+func OpenWithSessionProtocolQueryForTest(ctx context.Context, cfg Config, query string) (*DB, error) {
+	return open(ctx, cfg, Dial, query)
 }

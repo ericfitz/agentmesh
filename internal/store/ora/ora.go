@@ -30,14 +30,19 @@ func DSN(connect, user, password, walletDir string, connectTimeoutSeconds int) s
 	q.Set("connStr", connect)
 	q.Set("connection timeout", strconv.Itoa(max(connectTimeoutSeconds, 1)))
 	q.Set("server location", "UTC")
+	// TLS is always on. go-ora gives an ADDRESS that names no PROTOCOL the
+	// connection's default protocol, which is TCPS only with ssl set, so with
+	// it unset such an address would connect in plain text whatever the
+	// configuration check saw elsewhere in the descriptor. Without a wallet the
+	// server's certificate verifies against the system roots.
+	q.Set("ssl", "true")
+	// The server-name match: the server's certificate must verify, against the
+	// wallet's certificates or the system roots, for the descriptor's host.
+	// go-ora's default is on; it is set here so no change of default can turn
+	// it off, and no other option of this function sets it.
+	q.Set("ssl verify", "true")
 	if walletDir != "" {
 		q.Set("wallet", walletDir)
-		q.Set("ssl", "true")
-		// The server-name match: the server's certificate must verify, against
-		// the wallet's certificates, for the descriptor's host. go-ora's default
-		// is on; it is set here so no change of default can turn it off, and no
-		// other option of this function sets it.
-		q.Set("ssl verify", "true")
 	}
 	u := url.URL{
 		Scheme:   "oracle",
@@ -49,8 +54,9 @@ func DSN(connect, user, password, walletDir string, connectTimeoutSeconds int) s
 	return u.String()
 }
 
-// NewConnector returns go-ora's connector for the DSN. A non-nil dial makes
-// every raw socket through it (go-ora's Dialer hook), so the caller can close
+// NewConnector returns go-ora's connector for the DSN. Every raw socket is made
+// by dial (a nil dial is a plain net.Dialer) through go-ora's Dialer hook and
+// wrapped in the TLS guard, so the caller can close
 // a socket whose handshake stalls: go-ora v2.9.0 does not end a stalled TLS
 // handshake or read when the connect context ends.
 //
@@ -61,13 +67,23 @@ func DSN(connect, user, password, walletDir string, connectTimeoutSeconds int) s
 func NewConnector(dsn string, dial func(ctx context.Context, network, addr string) (net.Conn, error)) (driver.Connector, error) {
 	c := newGoOra(dsn)
 	if dial == nil {
-		return c, nil
+		dial = (&net.Dialer{}).DialContext
 	}
 	oc, ok := c.(*goora.OracleConnector)
 	if !ok {
 		return nil, errors.New("ora: go-ora's connector has no known Dialer hook")
 	}
-	oc.Dialer(dialFunc(dial))
+	// Every socket go-ora dials, including one for a listener redirect, is
+	// guarded: its first write must start a TLS handshake (tlsGuard). This
+	// is the primary TLS control; the store's session protocol check runs
+	// after login and trusts the server's answer.
+	oc.Dialer(dialFunc(func(ctx context.Context, network, addr string) (net.Conn, error) {
+		c, err := dial(ctx, network, addr)
+		if err != nil || c == nil {
+			return c, err
+		}
+		return guardConn(c), nil
+	}))
 	return oc, nil
 }
 

@@ -101,6 +101,8 @@ func TestOpen_RefusesBadConfig(t *testing.T) {
 	}
 }
 
+// The Oracle address is TCPS: the dial guard refuses a socket whose first
+// write is not a TLS handshake, so a plain-TCP address no longer stalls.
 func testConfig(engine dialect.Engine, port int) Config {
 	cfg := Config{
 		Engine:       engine,
@@ -114,7 +116,7 @@ func testConfig(engine dialect.Engine, port int) Config {
 	case dialect.Postgres:
 		cfg.Connect = "host=127.0.0.1 port=" + strconv.Itoa(port) + " dbname=x sslmode=disable"
 	case dialect.Oracle:
-		cfg.Connect = "(DESCRIPTION=(ADDRESS=(PROTOCOL=tcp)(HOST=127.0.0.1)(PORT=" + strconv.Itoa(port) + "))(CONNECT_DATA=(SERVICE_NAME=x)))"
+		cfg.Connect = "(DESCRIPTION=(ADDRESS=(PROTOCOL=tcps)(HOST=127.0.0.1)(PORT=" + strconv.Itoa(port) + "))(CONNECT_DATA=(SERVICE_NAME=x)))"
 	}
 	return cfg
 }
@@ -187,7 +189,7 @@ func TestOpen_ErrorsCarryCodeNotText(t *testing.T) {
 		"other":    {fmt.Errorf("dial %s (%s, %s)", dsn, url.QueryEscape(pw), cfg.Connect), "store: open oracle store: Other"},
 	}
 	for name, c := range cases {
-		_, err := openWith(context.Background(), cfg, failingConnector{c.err}, []string{dsn})
+		_, err := openWith(context.Background(), cfg, failingConnector{c.err}, []string{dsn}, sessionProtocolQuery)
 		if err == nil {
 			t.Fatalf("%s: Open succeeded", name)
 		}

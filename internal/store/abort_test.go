@@ -60,7 +60,10 @@ func TestConnector_OracleCloseAbortsSocket(t *testing.T) {
 		return nil
 	}
 	t.Cleanup(func() { oraClose = (*goora.Connection).Close })
-	conn, err := newSessionConnector(goOraFake{ln.Addr().String()}, "", true).Connect(t.Context())
+	sc := newSessionConnector(goOraFake{ln.Addr().String()}, "", true)
+	// The fake session cannot answer the TLS check's query.
+	sc.tlsCheck = func(context.Context, driver.QueryerContext, string) error { return nil }
+	conn, err := sc.Connect(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -141,6 +144,8 @@ func TestConnector_EngineIsExplicit(t *testing.T) {
 		if !ok || sc.oracle != (e == dialect.Oracle) {
 			t.Fatalf("%s: the connector's Oracle mode is not the engine's", e)
 		}
+		// The fake session cannot answer the TLS check's query.
+		sc.tlsCheck = func(context.Context, driver.QueryerContext, string) error { return nil }
 		conn, err := sc.Connect(t.Context())
 		if err != nil {
 			t.Fatalf("%s: %v", e, err)

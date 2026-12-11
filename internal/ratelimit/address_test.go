@@ -76,3 +76,16 @@ func TestSourceAddress_Allocations(t *testing.T) {
 		t.Errorf("%d bytes allocated per call for a 1 MiB header decided by its last entry; want O(1)", per)
 	}
 }
+
+// A peer on a Unix socket has one fixed key, whatever X-Forwarded-For says;
+// an address that does not parse keeps the invalid key.
+func TestSourceAddress_UnixPeer(t *testing.T) {
+	r := &http.Request{RemoteAddr: UnixPeer, Header: http.Header{"X-Forwarded-For": {"1.2.3.4"}}}
+	all := []netip.Prefix{netip.MustParsePrefix("0.0.0.0/0"), netip.MustParsePrefix("::/0")}
+	if got := SourceAddress(r, all); got != "unix" {
+		t.Errorf("SourceAddress = %q, want unix", got)
+	}
+	if got := SourceAddress(&http.Request{RemoteAddr: "@"}, nil); got != invalidPeer {
+		t.Errorf("unparsable peer = %q, want %q", got, invalidPeer)
+	}
+}

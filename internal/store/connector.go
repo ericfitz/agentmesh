@@ -27,10 +27,16 @@ type sessionConnector struct {
 	// oracle: every connection must be go-ora's; any other type is refused.
 	// A go-ora connection is handed out as an oraSession in either mode.
 	oracle bool
+	// tlsQuery is the session protocol query (sessionProtocolQuery); only a
+	// store test sets another.
+	tlsQuery string
+	// tlsCheck is checkSessionTLS; unit tests over a fake go-ora session,
+	// which cannot answer a query, replace it.
+	tlsCheck func(context.Context, driver.QueryerContext, string) error
 }
 
 func newSessionConnector(inner driver.Connector, setup string, oracle bool) *sessionConnector {
-	return &sessionConnector{inner: inner, setup: setup, oracle: oracle}
+	return &sessionConnector{inner: inner, setup: setup, oracle: oracle, tlsQuery: sessionProtocolQuery, tlsCheck: checkSessionTLS}
 }
 
 // errUnknownOracleConn refuses an Oracle connection of a type other than
@@ -88,6 +94,11 @@ func (c *sessionConnector) Connect(ctx context.Context) (driver.Conn, error) {
 		return nil, fmt.Errorf("connect: %w", ctx.Err())
 	}
 	if r.err != nil {
+		// The Oracle dial guard (ora.ErrNotTLS) refused a socket whose first
+		// write was not a TLS handshake; it names no host.
+		if errors.Is(r.err, ora.ErrNotTLS) {
+			return nil, ErrConnNotTLS
+		}
 		if ctx.Err() != nil {
 			return nil, fmt.Errorf("connect: %w", ctx.Err())
 		}
@@ -99,6 +110,26 @@ func (c *sessionConnector) Connect(ctx context.Context) (driver.Conn, error) {
 	if c.oracle && !isOra {
 		_ = r.conn.Close()
 		return nil, errUnknownOracleConn
+	}
+	// Secondary TLS check: the dial guard (ora.NewConnector) is the primary
+	// control, since it refuses a plain socket before any byte is written.
+	// This one asks the server, after login, so it trusts the server's
+	// answer; it is checked before setup and refuses what the guard could
+	// not see.
+	if isOra {
+		if err := c.tlsCheck(ctx, oc, c.tlsQuery); err != nil {
+			// Sockets first, as oraSession.Close does: no logoff reaches a
+			// server the session may not have reached over TLS.
+			sockets.closeAll()
+			_ = oraClose(oc)
+			if ctx.Err() != nil {
+				return nil, fmt.Errorf("connect: %w", ctx.Err())
+			}
+			if errors.Is(err, ErrSessionNotTLS) {
+				return nil, ErrSessionNotTLS
+			}
+			return nil, fmt.Errorf("session protocol check: %w", secret.Redact(err, c.redact...))
+		}
 	}
 	if c.setup != "" {
 		if err := c.runSetup(ctx, r.conn); err != nil {

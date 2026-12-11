@@ -9,13 +9,21 @@ import (
 // invalidPeer is the key of a request whose TCP peer cannot be parsed.
 const invalidPeer = "invalid"
 
-// SourceAddress is api-32's source address of r, as a bounded key: an IPv4
+// UnixPeer is the RemoteAddr the server gives every request on a Unix
+// socket listener, and its fixed key: such peers have no address.
+const UnixPeer = "unix"
+
+// SourceAddress is api-32's source address of r, as a bounded key: UnixPeer
+// for a request on a Unix socket, an IPv4
 // address, or an IPv6 /64 prefix. It is the TCP peer, unless the peer is in
 // trusted; then it is the rightmost X-Forwarded-For entry (all header lines
 // in order, as one list) that is not in trusted. The peer is the answer when
 // the header is absent, when every entry is trusted, and when an entry
 // reached from the right does not parse (it is never skipped).
 func SourceAddress(r *http.Request, trusted []netip.Prefix) string {
+	if r.RemoteAddr == UnixPeer {
+		return UnixPeer
+	}
 	ap, err := netip.ParseAddrPort(r.RemoteAddr)
 	if err != nil {
 		return invalidPeer
