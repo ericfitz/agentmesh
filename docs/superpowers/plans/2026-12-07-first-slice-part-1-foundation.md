@@ -1025,9 +1025,9 @@ What waits for part 2: a session's watch generation, bumped with the `watch` cou
 - [ ] **Step 1: Write the failing self-test** (temporary `AGENTMESH_KEYS_DIR` and `AGENTMESH_LOCAL_DIR`; one line per case and a count).
   1. First run: the four files exist; both keys have mode 600; `openssl verify -CAfile ca.crt server.crt` succeeds; the CA certificate shows critical name constraints for the three names and `pathlen:0`; the server certificate shows `CA:FALSE` and `serverAuth` only.
   2. Second run: the SHA-256 of all four files is unchanged.
-  3. `server.crt` deleted: the server key and certificate are regenerated and the CA files are unchanged.
-  4. The CA certificate deleted: all four files are regenerated (the old server certificate would not chain).
-  5. A server certificate that expires within a day (made with `AGENTMESH_TLS_SERVER_DAYS=0`): the next run replaces it.
+  3. `server.crt` deleted: it is re-issued from the existing server key; both keys and `ca.crt` are unchanged.
+  4. The CA certificate deleted: it is re-issued from the existing CA key with the same subject, so the existing server certificate still chains; the keys are unchanged. (Ruling of the Task 22 review, 2026-12-11: the keys in the keys directory are the authoritative state and each checkout's certificates are derived from them, so one worktree never rotates another's keys. The script never replaces or deletes a key: it creates a key only when the file is absent (the CA key first), and refuses, naming the file and the fix, a key that is not an unencrypted P-256 key, a server key with no CA key, and two equal keys.)
+  5. A server certificate that expires within a day (made with `AGENTMESH_TLS_SERVER_DAYS=1`; OpenSSL 4 refuses `-days 0`): the next run replaces it.
   6. A certificate with `evil.example` in its subject alternative names (not only its common name), signed with the test CA key, fails `openssl verify` against `ca.crt`; so does a certificate issued by the server certificate's key (`CA:FALSE`).
   7. A key file that exists with mode 644 fails the run naming the file and changes nothing.
   8. Two runs at once: the second fails naming the lock directory; the first completes.
