@@ -255,11 +255,184 @@ ok=0
 if ! grep -q 'POSTGRES_PASSWORD:' "$compose_file" && ! grep -q 'POSTGRES_HOST_AUTH_METHOD' "$compose_file"; then ok=1; fi
 result "compose.yaml holds neither POSTGRES_PASSWORD: nor POSTGRES_HOST_AUTH_METHOD" $ok
 
-# 13. The container's log.
+# 13. The development database, its logins and its role.
+# cluster SQL...: psql as the superuser over the container's local socket
+# (the server's trust rule for its own socket), the statements on standard input.
+cluster() {
+	docker exec -i "$container" psql -X -q -t -A -v ON_ERROR_STOP=1 -U postgres -d postgres "$@"
+}
+ok=0
+mode_ok=1
+for k in AGENTMESH_DEV_PG_OWNER_PW AGENTMESH_DEV_PG_APP_PW; do
+	[[ -f $keys/$k && $(stat -f '%Lp' "$keys/$k" 2>/dev/null || stat -c '%a' "$keys/$k") == 600 && $(keyval "$k") =~ ^[A-Za-z0-9]{24}$ ]] || mode_ok=0
+done
+((mode_ok)) && ok=1
+result "the owner and runtime keys exist, mode 600, 24 characters" $ok
+
+ok=0
+roles=$(cluster <<'SQL' 2>&1 || true
+SELECT string_agg(r, ',' ORDER BY r) FROM (
+  SELECT format('%s:%s%s%s%s%s%s', rolname, rolcanlogin, rolsuper, rolcreaterole, rolcreatedb, rolreplication, rolbypassrls) AS r
+  FROM pg_roles WHERE rolname IN ('agentmesh_owner', 'agentmesh_runtime', 'agentmesh_app')) x;
+SELECT pg_has_role('agentmesh_app', 'agentmesh_runtime', 'MEMBER'),
+       pg_has_role('agentmesh_app', 'agentmesh_owner', 'MEMBER'),
+       pg_has_role('agentmesh_runtime', 'agentmesh_owner', 'MEMBER'),
+       pg_has_role('am_test_admin', 'agentmesh_owner', 'MEMBER'),
+       pg_has_role('am_test_admin', 'agentmesh_runtime', 'MEMBER'),
+       EXISTS (SELECT FROM pg_database WHERE datname = 'agentmesh_dev');
+SQL
+)
+[[ $(head -n 1 <<<"$roles") == "agentmesh_app:tfffff,agentmesh_owner:tfffff,agentmesh_runtime:ffffff" ]] &&
+	[[ $(tail -n 1 <<<"$roles") == "t|f|f|f|f|t" ]] && ok=1
+result "agentmesh_dev exists; owner and app log in, runtime does not, none is privileged; app is a member of the runtime role only; am_test_admin is a member of none" $ok
+
+ok=0
+schema_owner=$(cluster -d agentmesh_dev <<<"SELECT nspowner::regrole::text FROM pg_namespace WHERE nspname = 'agentmesh_owner';" 2>&1 || true)
+[[ $schema_owner == agentmesh_owner ]] && ok=1
+result "the schema agentmesh_owner in agentmesh_dev is owned by the owner login" $ok
+
+# devclient USER KEY [psql args...]: psql from another container, KEY's value as the password.
+devclient() {
+	local user=$1 key=$2 image
+	shift 2
+	image=$(docker inspect --format '{{.Config.Image}}' "$container")
+	"$with_keys" "$key" -- bash -c 'export PGPASSWORD=${!1}; shift; exec "$@"' _ "$key" \
+		docker run --rm -i --network "$network" -e PGPASSWORD "$image" \
+		psql -X -w -h postgres -U "$user" -d agentmesh_dev -v ON_ERROR_STOP=1 -tA "$@"
+}
+ok=0
+app_out=$(devclient agentmesh_app AGENTMESH_DEV_PG_APP_PW -c 'SELECT current_user' 2>&1 || true)
+owner_out=$(devclient agentmesh_owner AGENTMESH_DEV_PG_OWNER_PW -c 'CREATE TABLE agentmesh_owner.devdb_probe (a int); DROP TABLE agentmesh_owner.devdb_probe; SELECT current_user' 2>&1 || true)
+app_ddl=$(devclient agentmesh_app AGENTMESH_DEV_PG_APP_PW -c 'CREATE TABLE agentmesh_owner.devdb_probe (a int)' 2>&1 || true)
+cross=$(devclient agentmesh_app AGENTMESH_DEV_PG_OWNER_PW -c 'SELECT 1' 2>&1 || true)
+[[ $app_out == agentmesh_app && $owner_out == *agentmesh_owner && $app_ddl == *"permission denied"* && $cross == *"password authentication failed"* ]] && ok=1
+result "the app login connects and cannot create a table in the owner's schema, the owner login can, and each password is its own login's" $ok
+
+# 14. The container's log.
 ok=0
 docker logs "$container" >"$out_dir/postgres.log" 2>&1 &&
-	"$with_keys" --scan "$out_dir" AGENTMESH_DEV_PG_SUPER_PW AGENTMESH_TEST_PG_PW -- true >/dev/null && ok=1
-result "the postgres container's log holds neither key" $ok
+	"$with_keys" --scan "$out_dir" AGENTMESH_DEV_PG_SUPER_PW AGENTMESH_TEST_PG_PW AGENTMESH_DEV_PG_OWNER_PW AGENTMESH_DEV_PG_APP_PW -- true >/dev/null && ok=1
+result "the postgres container's log holds none of the four keys" $ok
+
+# 15. A second INT, TERM or HUP during the exit cleanup does not abort it: the
+# run's lock is removed. The self-test hold keeps the cleanup running long
+# enough to signal it.
+ok=0
+AGENTMESH_DEV_CLEANUP_HOLD=8 bash "$script" up >"$tmp/hold.log" 2>&1 &
+ph=$!
+for _ in $(seq 1 120); do
+	grep -q 'cleanup holding' "$tmp/hold.log" 2>/dev/null && break
+	sleep 1
+done
+held=0
+if grep -q 'cleanup holding' "$tmp/hold.log" 2>/dev/null; then
+	held=1
+	kill -TERM "$ph" 2>/dev/null || true
+	kill -INT "$ph" 2>/dev/null || true
+	kill -HUP "$ph" 2>/dev/null || true
+fi
+rh=0
+wait "$ph" || rh=$?
+((held && rh == 0)) && [[ ! -e $keys/.agentmesh-dev-db.lock ]] && ok=1
+result "INT, TERM and HUP during the exit cleanup are ignored: the run ends 0 and its lock is removed" $ok
+
+# 16. Drift is converged away. The fixture is checked: it must exit 0, and each
+# drift class is asserted to have landed before up runs (a fixture that stopped
+# halfway would make the case vacuous). Classes: an ADMIN option for am_test_admin
+# on the owner; extra memberships of the app; the owner in the runtime role; a
+# chained ADMIN grant (the app granted to stray with ADMIN OPTION, which grants
+# it on to stray2); attributes; a role setting, a role-in-database setting and a
+# database setting; the database owner; and ACL entries (a superuser CONNECT grant
+# to a stray role, a TEMPORARY grant to PUBLIC made by a non-owner with GRANT
+# OPTION).
+ok=0
+fixture_ok=0
+cluster >"$tmp/fixture.out" 2>&1 <<'SQL' && fixture_ok=1
+CREATE ROLE devdb_stray;
+CREATE ROLE devdb_stray2;
+CREATE ROLE devdb_stray3;
+GRANT agentmesh_owner TO am_test_admin WITH ADMIN OPTION;
+GRANT pg_read_server_files TO agentmesh_app;
+GRANT devdb_stray3 TO agentmesh_app;
+GRANT agentmesh_runtime TO agentmesh_owner;
+GRANT agentmesh_app TO devdb_stray WITH ADMIN OPTION;
+GRANT agentmesh_app TO devdb_stray2 GRANTED BY devdb_stray;
+ALTER ROLE agentmesh_app CREATEDB CONNECTION LIMIT 1;
+ALTER ROLE agentmesh_owner SET search_path = public;
+ALTER ROLE agentmesh_app IN DATABASE agentmesh_dev SET work_mem = '64MB';
+ALTER DATABASE agentmesh_dev SET statement_timeout = '1s';
+GRANT CONNECT ON DATABASE agentmesh_dev TO devdb_stray3;
+GRANT ALL ON DATABASE agentmesh_dev TO devdb_stray WITH GRANT OPTION;
+SET ROLE devdb_stray;
+GRANT TEMPORARY ON DATABASE agentmesh_dev TO PUBLIC;
+RESET ROLE;
+ALTER DATABASE agentmesh_dev OWNER TO am_test_admin;
+SQL
+landed=$(cluster <<'SQL' 2>&1 || true
+SELECT (SELECT count(*) FROM pg_auth_members am JOIN pg_roles r ON r.oid = am.roleid JOIN pg_roles u ON u.oid = am.member WHERE r.rolname = 'agentmesh_owner' AND u.rolname = 'am_test_admin' AND am.admin_option)
+ , (SELECT count(*) FROM pg_auth_members am JOIN pg_roles r ON r.oid = am.roleid JOIN pg_roles u ON u.oid = am.member WHERE r.rolname IN ('pg_read_server_files', 'devdb_stray3') AND u.rolname = 'agentmesh_app')
+ , (SELECT count(*) FROM pg_auth_members am JOIN pg_roles r ON r.oid = am.roleid JOIN pg_roles u ON u.oid = am.member WHERE r.rolname = 'agentmesh_runtime' AND u.rolname = 'agentmesh_owner')
+ , (SELECT count(*) FROM pg_auth_members am JOIN pg_roles r ON r.oid = am.roleid JOIN pg_roles u ON u.oid = am.member JOIN pg_roles g ON g.oid = am.grantor WHERE r.rolname = 'agentmesh_app' AND ((u.rolname = 'devdb_stray' AND am.admin_option) OR (u.rolname = 'devdb_stray2' AND g.rolname = 'devdb_stray')))
+ , (SELECT count(*) FROM pg_roles WHERE rolname = 'agentmesh_app' AND rolcreatedb AND rolconnlimit = 1)
+ , (SELECT count(*) FROM pg_roles WHERE rolname = 'agentmesh_owner' AND rolconfig IS NOT NULL)
+ , (SELECT count(*) FROM pg_db_role_setting s JOIN pg_database d ON d.oid = s.setdatabase WHERE d.datname = 'agentmesh_dev')
+ , (SELECT count(*) FROM pg_database WHERE datname = 'agentmesh_dev' AND pg_get_userbyid(datdba) = 'am_test_admin')
+ , (SELECT count(*) FROM pg_database d, aclexplode(d.datacl) x WHERE d.datname = 'agentmesh_dev' AND x.grantee = 0 AND x.grantor = (SELECT oid FROM pg_roles WHERE rolname = 'devdb_stray'))
+ , (SELECT count(*) FROM pg_database d, aclexplode(d.datacl) x WHERE d.datname = 'agentmesh_dev' AND x.privilege_type = 'CONNECT' AND x.grantee = (SELECT oid FROM pg_roles WHERE rolname = 'devdb_stray3'));
+SQL
+)
+# 1 admin, 2 extra memberships, 1 owner in runtime, 2 chain rows, 1 attributes,
+# 1 role setting, 2 database-level settings (role-in-database and database), 1 owner,
+# 1 PUBLIC grant by a non-owner (made under the new owner: grantor re-owned), 1 CONNECT:
+# the counts are compared as one row.
+landed_ok=0
+[[ $landed == "1|2|1|2|1|1|2|1|1|1" ]] && landed_ok=1
+up up
+((rc == 0)) || echo "dev-db.test: case 16: up after the drift failed: $out" >&2
+conv=$(cluster <<'SQL' 2>&1 || true
+SELECT count(*) FROM pg_auth_members am JOIN pg_roles r ON r.oid = am.roleid JOIN pg_roles u ON u.oid = am.member
+  WHERE r.rolname IN ('agentmesh_owner', 'agentmesh_runtime', 'agentmesh_app') OR u.rolname IN ('agentmesh_owner', 'agentmesh_runtime', 'agentmesh_app');
+SELECT pg_has_role('agentmesh_app', 'agentmesh_runtime', 'MEMBER'), pg_has_role('am_test_admin', 'pg_signal_backend', 'MEMBER');
+SELECT rolcreatedb, rolconnlimit, coalesce(rolconfig::text, 'none') FROM pg_roles WHERE rolname IN ('agentmesh_app', 'agentmesh_owner') ORDER BY rolname;
+SELECT pg_get_userbyid(datdba), coalesce(datacl::text, 'none') FROM pg_database WHERE datname = 'agentmesh_dev';
+SELECT count(*) FROM pg_db_role_setting s JOIN pg_database d ON d.oid = s.setdatabase WHERE d.datname = 'agentmesh_dev';
+SQL
+)
+cluster >/dev/null 2>&1 <<<"DROP ROLE devdb_stray; DROP ROLE devdb_stray2; DROP ROLE devdb_stray3;" || true
+acl=$(sed -n 5p <<<"$conv")
+((fixture_ok)) || echo "dev-db.test: case 16: the drift fixture failed: $(cat "$tmp/fixture.out")" >&2
+((landed_ok)) || echo "dev-db.test: case 16: the drift did not fully land (counts: $landed)" >&2
+[[ $(sed -n 1p <<<"$conv") == 1 && $(sed -n 2p <<<"$conv") == "t|t" &&
+	$(sed -n 3p <<<"$conv") == "f|-1|none" && $(sed -n 4p <<<"$conv") == "f|-1|none" &&
+	$acl == "postgres|{postgres=CTc/postgres,agentmesh_owner=c/postgres,agentmesh_app=c/postgres}" &&
+	$(sed -n 6p <<<"$conv") == 0 ]] && ((fixture_ok && landed_ok && rc == 0)) && ok=1
+((ok)) || printf 'dev-db.test: case 16: state after up (memberships; app/runtime membership; app, owner attributes; database owner, settings, ACL; setting rows):\n%s\n' "$conv" >&2
+result "after drift in every class (memberships, a chained ADMIN grant, attributes, role, role-in-database and database settings, the database owner, ACL entries), up converges to the one allowed membership and restates the rest" $ok
+
+# 17. A grant of an UNRELATED role to a managed login is not revoked with CASCADE:
+# when another role holds that role through the login's grant option, up refuses,
+# naming the role and the login, and the other role's membership is untouched.
+ok=0
+cluster >"$tmp/fixture17.out" 2>&1 <<'SQL' && f17=1 || f17=0
+CREATE ROLE devdb_r;
+CREATE ROLE devdb_u;
+GRANT devdb_r TO agentmesh_app WITH ADMIN OPTION;
+GRANT devdb_r TO devdb_u GRANTED BY agentmesh_app;
+SQL
+held() { cluster <<<"SELECT count(*) FROM pg_auth_members am JOIN pg_roles r ON r.oid = am.roleid JOIN pg_roles u ON u.oid = am.member WHERE r.rolname = 'devdb_r' AND u.rolname = 'devdb_u';" 2>&1 || true; }
+before17=$(held)
+up up
+refuse_rc=$rc refuse_out=$out
+after17=$(held)
+cluster >/dev/null 2>&1 <<'SQL' || true
+REVOKE devdb_r FROM devdb_u GRANTED BY agentmesh_app;
+REVOKE devdb_r FROM agentmesh_app;
+DROP ROLE devdb_u;
+DROP ROLE devdb_r;
+SQL
+up up
+((f17 && refuse_rc != 0 && rc == 0)) && [[ $before17 == 1 && $after17 == 1 && $refuse_out == *devdb_r* && $refuse_out == *agentmesh_app* && $refuse_out == *devdb_u* && $refuse_out == *"by hand"* ]] && ok=1
+result "a grant of an unrelated role to a managed login with dependent grants makes up refuse, naming the role, the login and the dependents, and the dependent membership is untouched; once removed, up succeeds" $ok
 
 echo "$run run, $passed passed, $failed failed"
 if ((failed > 0)); then

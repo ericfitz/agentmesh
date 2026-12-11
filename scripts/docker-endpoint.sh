@@ -1,12 +1,16 @@
 #!/usr/bin/env bash
-# Sourced by scripts/dev-db.sh and scripts/tests/dev-db.test.sh; running it
-# does nothing.
+# Sourced by scripts/dev-db.sh, scripts/dev-up.sh, scripts/dev-down.sh,
+# scripts/tests/dev-db.test.sh, scripts/tests/dev-up.smoke.sh and the image
+# target of the Makefile; running it does nothing.
 #
 # pin_docker_endpoint: resolves the Docker endpoint (DOCKER_HOST, else the
 # active context's endpoint), refuses anything that is not a local unix socket,
 # and pins it: DOCKER_HOST is exported with that endpoint and DOCKER_CONTEXT is
 # unset, so every later docker call reaches the same daemon. Call it before
-# any other docker call and before any key is read. Prints the reason and
+# any other docker call and before any key is read. It also pins the image
+# builder: BUILDX_BUILDER is set to default (the builder bound to the pinned
+# DOCKER_HOST) and BUILDKIT_HOST is unset, so no inherited setting can send a
+# build to another engine. Prints the reason and
 # returns 1 when it refuses.
 # safe_context NAME: NAME if it matches ^[A-Za-z0-9._-]{1,64}$, else "(unnamed)".
 safe_context() {
@@ -40,5 +44,6 @@ pin_docker_endpoint() {
 		return 1
 	fi
 	export DOCKER_HOST=$endpoint
-	unset DOCKER_CONTEXT
+	export BUILDX_BUILDER=default
+	unset DOCKER_CONTEXT BUILDKIT_HOST
 }

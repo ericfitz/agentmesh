@@ -41,9 +41,10 @@ SELECTED := $(sort \
 	$(if $(filter scripts/% Makefile,$(CHANGED)),scripts-test) \
 	$(STORE_SUITE) \
 	$(if $(API_CHANGED),api-test) \
+	$(if $(filter deploy/Dockerfile,$(CHANGED)),image) \
 )
 
-.PHONY: check lint generate generate-check unit vuln scripts-test preflight store-test store-test-tokens api-test api-test-postgres api-test-oracle db-reset selected selected-print
+.PHONY: check lint generate generate-check unit vuln scripts-test image dev-up dev-down dev-up-test preflight store-test store-test-tokens api-test api-test-postgres api-test-oracle db-reset selected selected-print
 
 check: lint generate-check unit vuln selected
 
@@ -87,6 +88,28 @@ vuln:
 
 scripts-test:
 	@set -e; for t in scripts/tests/*.test.sh; do echo "== $$t"; bash "$$t"; done
+
+# The server image, agentmesh-server:dev (deploy/Dockerfile; the context
+# excludes .local/ and .git/ through .dockerignore).
+# Docker is reached through the same endpoint pinning as the scripts: a local
+# unix socket only, never a remote DOCKER_HOST or context.
+image:
+	. scripts/docker-endpoint.sh && pin_docker_endpoint && docker build -f deploy/Dockerfile -t agentmesh-server:dev .
+
+# The local stack (compose project agentmesh-dev): the server with TLS at
+# https://localhost:8421. dev-down keeps the database volume; run
+# scripts/dev-down.sh --purge to remove it. dev-up passes nothing to
+# scripts/dev-up.sh; run it directly for --take-over.
+dev-up:
+	scripts/dev-up.sh
+
+dev-down:
+	scripts/dev-down.sh
+
+# The smoke test of the real local stack (builds, starts and cycles it, then
+# leaves it up). It is not in scripts-test: Task 24's release-check calls it.
+dev-up-test:
+	bash scripts/tests/dev-up.smoke.sh
 
 # The store suite on the engines AGENTMESH_TEST_ENGINES selects (default both).
 # Only the selected engines' keys are loaded. The run fails if any file under

@@ -1,0 +1,16 @@
+# The development server's configuration (compose service server). It holds no
+# secret: the runtime user's password is the compose secret pg_app_pw.
+# trusted_proxies is deliberately absent: every client reaches the published
+# port through Docker's gateway address, which must never be trusted.
+listen: 0.0.0.0:8421
+tls_cert_file: /etc/agentmesh/tls/server.crt
+tls_key_file: /etc/agentmesh/tls/server.key
+log_level: info
+db_engine: postgres
+# sslmode=disable is for the private compose network only (the development
+# Postgres image has no TLS); never copy it to another environment (issue #34).
+db_connect: postgres://postgres:5432/agentmesh_dev?sslmode=disable
+db_user: agentmesh_app
+db_password_file: /run/secrets/pg_app_pw
+db_owner: agentmesh_owner
+db_runtime_role: agentmesh_runtime

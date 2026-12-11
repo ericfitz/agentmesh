@@ -1040,14 +1040,14 @@ What waits for part 2: a session's watch generation, bumped with the `watch` cou
 **Database-touching:** yes (it creates database roles and applies the schema in the local Postgres).
 
 **Files:**
-- Create: `deploy/Dockerfile`, `deploy/server.yaml`, `deploy/apply.yaml`, `scripts/dev-up.sh`, `scripts/dev-down.sh`, `scripts/tests/dev-up.test.sh`
+- Create: `deploy/Dockerfile`, `deploy/server.yaml`, `deploy/apply.yaml`, `scripts/dev-up.sh`, `scripts/dev-down.sh`, `scripts/tests/dev-up.smoke.sh`
 - Modify: `deploy/compose.yaml` (the `schema-apply` and `server` services), `scripts/dev-db.sh` (the development database and roles), `Makefile` (`image`, `dev-up`, `dev-down`; the row `deploy/Dockerfile` → `image`)
 
 **Interfaces:**
 - Consumes: `agentmesh-server` (Task 21), `scripts/local-tls.sh`, `scripts/dev-db.sh`, `scripts/with-keys.sh`.
 - Produces: the image `agentmesh-server:dev`; the stack `agentmesh-dev` with the server at `https://localhost:8421`; `~/.keys/AGENTMESH_DEV_PG_OWNER_PW` and `~/.keys/AGENTMESH_DEV_PG_APP_PW` (Task 4 made `AGENTMESH_DEV_PG_SUPER_PW`); in Postgres the database `agentmesh_dev`, the owner login `agentmesh_owner` with its schema, the runtime login `agentmesh_app` and the role `agentmesh_runtime`.
 
-- [ ] **Step 1: Write the failing smoke test `scripts/tests/dev-up.test.sh`** (it runs `scripts/dev-up.sh` and asserts; local Docker is pre-approved).
+- [ ] **Step 1: Write the failing smoke test `scripts/tests/dev-up.smoke.sh`** (it runs `scripts/dev-up.sh` and asserts; local Docker is pre-approved).
   1. `curl --cacert .local/tls/ca.crt https://localhost:8421/livez` answers 200; the same without `--cacert` fails on the certificate.
   2. `https://localhost:8421/v1/whoami` without a token answers 401 with `application/problem+json`.
   3. `docker compose -p agentmesh-dev port server 8421` and `port postgres 5432` both start with `127.0.0.1:`.
@@ -1061,7 +1061,7 @@ What waits for part 2: a session's watch generation, bumped with the `watch` cou
   11. The development owner, its login and the runtime role are created by the Postgres superuser over the container's local socket, never through `am_test_admin`'s login: after `dev-up.sh`, `pg_has_role('am_test_admin', 'agentmesh_owner', 'MEMBER')` is false (security review of this plan, round 5).
 - [ ] **Step 2: Write `deploy/Dockerfile`:** a build stage on the official Go 1.27 image and a final stage on a distroless static, non-root image, both by digest; `CGO_ENABLED=0 go build -trimpath` of `./cmd/agentmesh-server`; the context excludes `.local/` (`.dockerignore`, Task 2). After any Dockerfile edit, `docker build` runs before the tests; an unexpected failure is checked against `.dockerignore` and stale layers (`--no-cache`) first.
 - [ ] **Step 3: Extend compose and the scripts.** `schema-apply` runs `admin schema apply` once as the owner and `server` starts only after it completed; `server` listens on `0.0.0.0:8421` inside the container with TLS and is published on 127.0.0.1 only. Passwords reach the containers as compose secrets taken from the environment that `scripts/with-keys.sh` loads, each service declaring only its own (the split between owner and runtime user means nothing if the server can read the owner's password); none is an environment variable of a container; the server key is a read-only bind of the one file, and the server's user is the host user's id so the mode need not be loosened. `scripts/dev-up.sh` checks its preconditions, runs `local-tls.sh` and `dev-db.sh up` (which now also makes the development database, logins and role idempotently and sets their passwords from the key files as verifiers, as in Task 4), builds and starts; `--take-over <holder>` is passed through to `schema-apply` and to nothing else. `scripts/dev-down.sh` stops the stack and keeps the volume; `--purge` removes it. The gateway address is never put in `trusted_proxies`.
-- [ ] **Step 4: Run** `bash scripts/tests/dev-up.test.sh` (expected `11 run, 11 passed, 0 failed`) and `make check`.
+- [ ] **Step 4: Run** `make dev-up-test` (runs `scripts/tests/dev-up.smoke.sh`; expected `12 run, 12 passed, 0 failed`) and `make check`.
 - [ ] **Step 5: Hand to the controller** for the reviews (`oracle-db-admin` included) and the commit `feat(deploy): container image and local compose with TLS`.
 
 ### Task 24: The selection map, `make release-check` and the deployment notes

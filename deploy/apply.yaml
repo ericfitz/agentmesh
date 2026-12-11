@@ -1,0 +1,12 @@
+# The development schema apply's configuration (compose service schema-apply):
+# `admin schema apply` as the owner login. It holds no secret: the owner's
+# password is the compose secret pg_owner_pw, which the server never receives.
+db_engine: postgres
+# sslmode=disable is for the private compose network only (the development
+# Postgres image has no TLS); never copy it to another environment (issue #34).
+db_connect: postgres://postgres:5432/agentmesh_dev?sslmode=disable
+db_user: agentmesh_owner
+db_password_file: /run/secrets/pg_owner_pw
+db_owner: agentmesh_owner
+db_runtime_role: agentmesh_runtime
+log_level: info
