@@ -172,7 +172,8 @@ func (c *sessionConnector) runSetup(ctx context.Context, conn driver.Conn) error
 // Oracle session goes this way, the store's discards and database/sql's own
 // closes alike.
 //
-// It also records a ctx that ended on any call (statements, prepare, ping,
+// It also records a call that failed on a lost connection (noteErr), and a
+// ctx that ended on any call (statements, prepare, ping,
 // begin, and the transaction's Commit and Rollback, which go-ora runs under
 // the BeginTx ctx). go-ora answers an ended ctx with a break that the server
 // can answer on the session's next call (ORA-01013), so ResetSession then
@@ -182,6 +183,7 @@ type oraSession struct {
 	*goora.Connection
 	sockets  *socketSet
 	ctxEnded atomic.Bool
+	lost     atomic.Bool // a call failed with a lost connection
 }
 
 // oraClose is go-ora's Close; tests replace it.
@@ -191,6 +193,25 @@ var oraClose = (*goora.Connection).Close
 func (s *oraSession) note(ctx context.Context) {
 	if ctx.Err() != nil {
 		s.ctxEnded.Store(true)
+	}
+}
+
+// noteErr is note, and also records a call's failure on a lost connection:
+// go-ora marks a session bad only for some transport errors (not a read on
+// a closed or reset socket), so without this a dead session would go back
+// to the pool and fail every request after an outage.
+func (s *oraSession) noteErr(ctx context.Context, err error) {
+	s.note(ctx)
+	if err != nil && ora.Classify(err) == dialect.LostConnection {
+		s.lost.Store(true)
+	}
+}
+
+// noteLost records a fetch's or a close's lost connection; io.EOF there
+// is the end of results.
+func (s *oraSession) noteLost(err error) {
+	if err != nil && !errors.Is(err, io.EOF) && ora.Classify(err) == dialect.LostConnection {
+		s.lost.Store(true)
 	}
 }
 
@@ -220,25 +241,28 @@ func closedTransport(err error) bool {
 
 func (s *oraSession) ExecContext(ctx context.Context, q string, args []driver.NamedValue) (driver.Result, error) {
 	r, err := s.Connection.ExecContext(ctx, q, args)
-	s.note(ctx)
+	s.noteErr(ctx, err)
 	return r, err
 }
 
 func (s *oraSession) QueryContext(ctx context.Context, q string, args []driver.NamedValue) (driver.Rows, error) {
 	r, err := s.Connection.QueryContext(ctx, q, args)
-	s.note(ctx)
-	return r, err
+	s.noteErr(ctx, err)
+	if err != nil {
+		return r, err
+	}
+	return s.wrapRows(r), nil
 }
 
 func (s *oraSession) Ping(ctx context.Context) error {
 	err := s.Connection.Ping(ctx)
-	s.note(ctx)
+	s.noteErr(ctx, err)
 	return err
 }
 
 func (s *oraSession) PrepareContext(ctx context.Context, q string) (driver.Stmt, error) {
 	st, err := s.Connection.PrepareContext(ctx, q)
-	s.note(ctx)
+	s.noteErr(ctx, err)
 	if err != nil {
 		return nil, err
 	}
@@ -252,16 +276,16 @@ func (s *oraSession) PrepareContext(ctx context.Context, q string) (driver.Stmt,
 
 func (s *oraSession) BeginTx(ctx context.Context, opts driver.TxOptions) (driver.Tx, error) {
 	tx, err := s.Connection.BeginTx(ctx, opts)
-	s.note(ctx)
+	s.noteErr(ctx, err)
 	if err != nil {
 		return nil, err
 	}
 	return &oraTx{Tx: tx, ctx: ctx, s: s}, nil
 }
 
-// ResetSession refuses a session that saw an ended ctx.
+// ResetSession refuses a session that saw an ended ctx or a lost connection.
 func (s *oraSession) ResetSession(ctx context.Context) error {
-	if s.ctxEnded.Load() {
+	if s.ctxEnded.Load() || s.lost.Load() {
 		return driver.ErrBadConn
 	}
 	return s.Connection.ResetSession(ctx)
@@ -276,13 +300,13 @@ type oraTx struct {
 
 func (t *oraTx) Commit() error {
 	err := t.Tx.Commit()
-	t.s.note(t.ctx)
+	t.s.noteErr(t.ctx, err)
 	return err
 }
 
 func (t *oraTx) Rollback() error {
 	err := t.Tx.Rollback()
-	t.s.note(t.ctx)
+	t.s.noteErr(t.ctx, err)
 	return err
 }
 
@@ -294,14 +318,17 @@ type oraStmt struct {
 
 func (st *oraStmt) ExecContext(ctx context.Context, args []driver.NamedValue) (driver.Result, error) {
 	r, err := st.Stmt.ExecContext(ctx, args)
-	st.s.note(ctx)
+	st.s.noteErr(ctx, err)
 	return r, err
 }
 
 func (st *oraStmt) QueryContext(ctx context.Context, args []driver.NamedValue) (driver.Rows, error) {
 	r, err := st.Stmt.QueryContext(ctx, args)
-	st.s.note(ctx)
-	return r, err
+	st.s.noteErr(ctx, err)
+	if err != nil {
+		return r, err
+	}
+	return st.s.wrapRows(r), nil
 }
 
 var (
@@ -318,3 +345,40 @@ var (
 	_ driver.StmtQueryContext   = (*oraStmt)(nil)
 	_ driver.NamedValueChecker  = (*oraStmt)(nil)
 )
+
+// rowsCore is the part of a driver's rows that can see a lost connection.
+type rowsCore interface {
+	Next(dest []driver.Value) error
+	Close() error
+}
+
+// oraRows is go-ora's *DataSet with Next and Close noting a lost
+// connection (end of results, io.EOF, is not one). Every other method of
+// the DataSet, the ColumnType* ones and NextResultSet included, is promoted
+// unchanged.
+type oraRows struct {
+	*goora.DataSet
+	core rowsCore
+	s    *oraSession
+}
+
+func (r *oraRows) Next(dest []driver.Value) error {
+	err := r.core.Next(dest)
+	r.s.noteLost(err)
+	return err
+}
+
+func (r *oraRows) Close() error {
+	err := r.core.Close()
+	r.s.noteLost(err)
+	return err
+}
+
+// wrapRows wraps go-ora's *DataSet; any other rows type (a ref cursor
+// passed back as an argument) is returned unchanged.
+func (s *oraSession) wrapRows(rows driver.Rows) driver.Rows {
+	if ds, ok := rows.(*goora.DataSet); ok {
+		return &oraRows{DataSet: ds, core: ds, s: s}
+	}
+	return rows
+}

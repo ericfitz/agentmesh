@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
+	"net"
 	"regexp"
 	"time"
 
@@ -87,13 +88,16 @@ func (c Config) validate() error {
 // 10 seconds derived from ctx (the drivers' own dials are bounded the same
 // way). Errors name the store and engine and carry a server code or redacted
 // text, never the connect string or the password.
-func Open(ctx context.Context, cfg Config) (*DB, error) {
+func Open(ctx context.Context, cfg Config) (*DB, error) { return open(ctx, cfg, Dial) }
+
+// open is Open with the raw sockets made by dial.
+func open(ctx context.Context, cfg Config, dial func(context.Context, string, string) (net.Conn, error)) (*DB, error) {
 	if err := cfg.validate(); err != nil {
 		return nil, err
 	}
 	switch cfg.Engine {
 	case dialect.Postgres:
-		inner, err := pg.NewConnector(cfg.Connect, cfg.User, cfg.Password.Reveal(), connectTimeout, Dial)
+		inner, err := pg.NewConnector(cfg.Connect, cfg.User, cfg.Password.Reveal(), connectTimeout, dial)
 		if err != nil {
 			// NewConnector's own error, fixed text without the connect string.
 			return nil, fmt.Errorf("store: open %s store: %w", cfg.Engine, err)
@@ -101,7 +105,7 @@ func Open(ctx context.Context, cfg Config) (*DB, error) {
 		return openWith(ctx, cfg, inner, nil)
 	case dialect.Oracle:
 		dsn := ora.DSN(cfg.Connect, cfg.User, cfg.Password.Reveal(), cfg.WalletDir, int((connectTimeout+time.Second-1)/time.Second))
-		inner, err := ora.NewConnector(dsn, Dial)
+		inner, err := ora.NewConnector(dsn, dial)
 		if err != nil {
 			return nil, err
 		}

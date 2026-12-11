@@ -21,6 +21,7 @@ import (
 	"github.com/ericfitz/agentmesh/internal/access"
 	"github.com/ericfitz/agentmesh/internal/handlers/handlerstest"
 	"github.com/ericfitz/agentmesh/internal/middleware"
+	"github.com/ericfitz/agentmesh/internal/store/pg"
 	"github.com/ericfitz/agentmesh/internal/store/tokens"
 )
 
@@ -35,15 +36,19 @@ var alice = access.Principal{IdentityID: 1, Name: "alice", Kind: access.Agent}
 func tokenN(n int) string { return fmt.Sprintf("amtok_%043d", n) }
 
 // fakeAuth is the helper's authenticator: it maps the hashes of the tokens
-// it was given to identities and counts its Lookup calls.
+// it was given to identities and counts its Lookup calls and the calls in
+// flight. A hook registered for a token takes over its Lookup (to block,
+// fail or see the cancellation).
 type fakeAuth struct {
-	mu     sync.Mutex
-	byHash map[string]access.Principal
-	calls  int
+	mu                  sync.Mutex
+	byHash              map[string]access.Principal
+	hooks               map[string]func(context.Context) (access.Principal, error)
+	calls               int
+	inFlight, maxFlight int
 }
 
 func newFakeAuth() *fakeAuth {
-	f := &fakeAuth{byHash: map[string]access.Principal{}}
+	f := &fakeAuth{byHash: map[string]access.Principal{}, hooks: map[string]func(context.Context) (access.Principal, error){}}
 	f.Add(validToken, alice)
 	return f
 }
@@ -55,14 +60,40 @@ func (f *fakeAuth) Add(raw string, p access.Principal) {
 	f.byHash[tokens.Hash(raw)] = p
 }
 
-func (f *fakeAuth) Lookup(_ context.Context, hash string) (access.Principal, error) {
+// Hook makes fn answer raw's Lookup.
+func (f *fakeAuth) Hook(raw string, fn func(context.Context) (access.Principal, error)) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.hooks[tokens.Hash(raw)] = fn
+}
+
+func (f *fakeAuth) Lookup(ctx context.Context, hash string) (access.Principal, error) {
+	f.mu.Lock()
 	f.calls++
-	if p, ok := f.byHash[hash]; ok {
+	f.inFlight++
+	f.maxFlight = max(f.maxFlight, f.inFlight)
+	hook := f.hooks[hash]
+	p, ok := f.byHash[hash]
+	f.mu.Unlock()
+	defer func() {
+		f.mu.Lock()
+		f.inFlight--
+		f.mu.Unlock()
+	}()
+	if hook != nil {
+		return hook(ctx)
+	}
+	if ok {
 		return p, nil
 	}
 	return access.Principal{}, tokens.ErrNotFound
+}
+
+// InFlight returns the calls in flight now and the most ever in flight.
+func (f *fakeAuth) InFlight() (now, most int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.inFlight, f.maxFlight
 }
 
 // Calls returns the number of Lookup calls so far.
@@ -146,6 +177,8 @@ func newTestServer(t *testing.T, mods ...func(*Deps)) *testServer {
 		Impl:            ts.Stub,
 		Implemented:     handlerstest.Implemented,
 		Auth:            ts.Auth,
+		StoreClass:      pg.Dialect{}.Classify,
+		AuthLookups:     8,
 		MaxRequestBytes: 1 << 20,
 		Now:             time.Now,
 	}

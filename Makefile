@@ -32,13 +32,18 @@ endif
 STORE_CHANGED := $(filter internal/store/% internal/access/% internal/secret/% tools/dbreset/% tools/adbsetup/% tools/pgscram/% deploy/compose.yaml scripts/dev-db.sh go.mod go.sum,$(CHANGED))
 STORE_SUITE := $(if $(STORE_CHANGED),$(if $(filter-out internal/store/tokens/%,$(STORE_CHANGED)),store-test,store-test-tokens))
 
+# The API row: the HTTP chain, its packages, the store under it and the
+# suite run api-test (Postgres unless AGENTMESH_API_ENGINE says otherwise).
+API_CHANGED := $(filter api/% internal/store/% internal/api/% internal/middleware/% internal/httpserver/% internal/problem/% internal/opmeta/% internal/ratelimit/% internal/handlers/% internal/access/% internal/secret/% internal/config/% internal/apitest/% cmd/%,$(CHANGED))
+
 # Selection map: one line per row, changed paths -> suite.
 SELECTED := $(sort \
 	$(if $(filter scripts/% Makefile,$(CHANGED)),scripts-test) \
 	$(STORE_SUITE) \
+	$(if $(API_CHANGED),api-test) \
 )
 
-.PHONY: check lint generate generate-check unit vuln scripts-test preflight store-test store-test-tokens db-reset selected selected-print
+.PHONY: check lint generate generate-check unit vuln scripts-test preflight store-test store-test-tokens api-test api-test-postgres api-test-oracle db-reset selected selected-print
 
 check: lint generate-check unit vuln selected
 
@@ -138,6 +143,50 @@ store-test: preflight
 # preflight, --scan and sentinel check are not written twice.
 store-test-tokens:
 	$(MAKE) store-test STORE_PKGS=./internal/store/tokens/...
+
+# The API integration suite on one engine, AGENTMESH_API_ENGINE (default
+# postgres). The selector is taken unexpanded ($(value), as RUN is above),
+# checked in the shell as quoted data before anything runs, and only then
+# mapped to one of two fixed targets, whose engine and key are literal. Only
+# that engine is selected for storetest, so only its key is loaded; the stale
+# sweep, TZ and the sentinel check are store-test's. ./cmd/... joins once
+# cmd/ exists (Task 21).
+# An absent selector means postgres; one given empty is refused like any
+# other value that is not an engine.
+override API_ENGINE_GIVEN := $(value AGENTMESH_API_ENGINE)
+override API_ENGINE_SET := $(if $(filter undefined,$(origin AGENTMESH_API_ENGINE)),,1)
+unexport AGENTMESH_API_ENGINE
+export API_ENGINE_GIVEN API_ENGINE_SET
+api-test:
+	@if [[ -n "$${API_ENGINE_SET}" ]]; then engine="$${API_ENGINE_GIVEN}"; else engine=postgres; fi; \
+	case "$$engine" in \
+	postgres) exec $(MAKE) --no-print-directory api-test-postgres ;; \
+	oracle) exec $(MAKE) --no-print-directory api-test-oracle ;; \
+	*) printf "api-test: AGENTMESH_API_ENGINE is '%s', want postgres or oracle\n" "$$engine" >&2; exit 1 ;; \
+	esac
+
+API_GOTEST = go tool -modfile=tools.mod gotestsum --format pkgname-and-test-fails --jsonfile $(TEST_OUT)/api.json -- \
+	-tags apitest -p 1 -timeout 30m ./internal/apitest/... $(if $(wildcard cmd),./cmd/...)
+# grep exits 0 on a hit and 2 or more on an error: both fail the target.
+API_SENTINEL = rc=0; grep -rlF -e 'SENTINEL-pw-7f3a' -e 'SENTINELpw7f3aSENTINELpw' $(TEST_OUT) || rc=$$?; \
+	if [[ $$rc -eq 0 ]]; then echo "api-test: the files above hold a test sentinel password" >&2; exit 1; \
+	elif [[ $$rc -ne 1 ]]; then echo "api-test: the sentinel scan of $(TEST_OUT) failed (grep exit $$rc)" >&2; exit 1; fi
+
+api-test-postgres:
+	scripts/dev-db.sh up
+	AGENTMESH_TEST_ENGINES=postgres env -u DB_RESET_RUN -u DB_RESET_RUN_GIVEN scripts/db-reset.sh --no-preflight
+	@mkdir -p $(TEST_OUT)
+	TZ=Asia/Kolkata AGENTMESH_TEST_ENGINES=postgres AGENTMESH_API_ENGINE=postgres \
+		scripts/with-keys.sh --scan $(TEST_OUT) AGENTMESH_TEST_PG_PW -- $(API_GOTEST)
+	@$(API_SENTINEL)
+
+api-test-oracle:
+	$(MAKE) --no-print-directory preflight AGENTMESH_TEST_ENGINES=oracle
+	AGENTMESH_TEST_ENGINES=oracle env -u DB_RESET_RUN -u DB_RESET_RUN_GIVEN scripts/db-reset.sh --no-preflight
+	@mkdir -p $(TEST_OUT)
+	TZ=Asia/Kolkata AGENTMESH_TEST_ENGINES=oracle AGENTMESH_API_ENGINE=oracle \
+		scripts/with-keys.sh --scan $(TEST_OUT) AGENTMESH_TEST_ADB_PW -- $(API_GOTEST)
+	@$(API_SENTINEL)
 
 selected: $(SELECTED)
 

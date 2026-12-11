@@ -17,7 +17,14 @@ import (
 	"github.com/ericfitz/agentmesh/internal/opmeta"
 	"github.com/ericfitz/agentmesh/internal/problem"
 	"github.com/ericfitz/agentmesh/internal/ratelimit"
+	"github.com/ericfitz/agentmesh/internal/store/dialect"
 )
+
+// StoreProblem is the one place a store error becomes an answer.
+// See middleware.StoreProblem, which the chain's own store errors use.
+func StoreProblem(c dialect.Class, commitUnknown bool) *problem.Error {
+	return middleware.StoreProblem(c, commitUnknown)
+}
 
 // The default limits (api-30, api-32), used for a zero field of Limits.
 const (
@@ -34,16 +41,21 @@ type Limits struct {
 
 // Deps are the server's dependencies.
 type Deps struct {
-	Log             *slog.Logger
-	Impl            api.StrictServerInterface
-	Implemented     map[string]bool // exact operationIds the implementation serves
-	Unsupported     []opmeta.Input  // inputs of implemented operations refused with not_implemented (api-13)
-	Auth            middleware.Authenticator
-	Limits          Limits
-	TrustedProxies  []netip.Prefix // api-32's trusted_proxies
-	MaxRequestBytes int64
-	BodyReadTimeout time.Duration // zero: middleware.DefaultBodyReadTimeout
-	Now             func() time.Time
+	Log            *slog.Logger
+	Impl           api.StrictServerInterface
+	Implemented    map[string]bool // exact operationIds the implementation serves
+	Unsupported    []opmeta.Input  // inputs of implemented operations refused with not_implemented (api-13)
+	Auth           middleware.Authenticator
+	StoreClass     func(error) dialect.Class // the store's error classifier
+	AuthLookups    int                       // token lookups at once (api-34); at least 1
+	AuthLookupWait time.Duration             // zero: middleware.DefaultAuthLookupWait
+	// AuthLookupTimeout bounds one lookup; zero: middleware.DefaultAuthLookupTimeout.
+	AuthLookupTimeout time.Duration
+	Limits            Limits
+	TrustedProxies    []netip.Prefix // api-32's trusted_proxies
+	MaxRequestBytes   int64
+	BodyReadTimeout   time.Duration // zero: middleware.DefaultBodyReadTimeout
+	Now               func() time.Time
 }
 
 // New builds the handler: the body guard (the unread-body rule for every
@@ -70,6 +82,18 @@ func New(d Deps) (http.Handler, error) {
 	}
 	if d.BodyReadTimeout < 0 {
 		missing = append(missing, "BodyReadTimeout")
+	}
+	if d.StoreClass == nil {
+		missing = append(missing, "StoreClass")
+	}
+	if d.AuthLookups < 1 {
+		missing = append(missing, "AuthLookups")
+	}
+	if d.AuthLookupWait < 0 {
+		missing = append(missing, "AuthLookupWait")
+	}
+	if d.AuthLookupTimeout < 0 {
+		missing = append(missing, "AuthLookupTimeout")
 	}
 	if d.Limits.RequestsPerMinute < 0 {
 		missing = append(missing, "Limits.RequestsPerMinute")
@@ -151,7 +175,13 @@ func New(d Deps) (http.Handler, error) {
 	h = middleware.NotImplemented(d.Implemented)(h)
 	h = middleware.AddressLimit(addresses, trusted)(h)
 	h = middleware.RequestLimit(requests)(h)
-	h = middleware.Bearer(d.Auth)(h)
+	h = middleware.Bearer(d.Auth, middleware.LookupBound{
+		Slots:   d.AuthLookups,
+		Wait:    orDefaultDuration(d.AuthLookupWait, middleware.DefaultAuthLookupWait),
+		Timeout: orDefaultDuration(d.AuthLookupTimeout, middleware.DefaultAuthLookupTimeout),
+		Class:   d.StoreClass,
+		Log:     log,
+	})(h)
 	h = middleware.DeclaredLength(d.MaxRequestBytes)(h)
 	h = middleware.Operation(mux, routes)(h)
 	h = middleware.AccessLog(log)(h)
@@ -162,6 +192,13 @@ func New(d Deps) (http.Handler, error) {
 }
 
 func orDefault(v, def int) int {
+	if v == 0 {
+		return def
+	}
+	return v
+}
+
+func orDefaultDuration(v, def time.Duration) time.Duration {
 	if v == 0 {
 		return def
 	}

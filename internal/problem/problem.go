@@ -37,11 +37,13 @@ const (
 const (
 	DetailInternal         = "An internal error occurred."
 	DetailStoreUnreachable = "store unreachable"
+	DetailServerBusy       = "server busy"            // api-34: no token lookup slot within the wait
+	DetailCommitUnknown    = "commit outcome unknown" // the store may or may not have committed
 )
 
 // unavailableDetails are the approved fixed details of unavailable (api-12);
 // any other is answered as DetailStoreUnreachable.
-var unavailableDetails = []string{DetailStoreUnreachable}
+var unavailableDetails = []string{DetailStoreUnreachable, DetailServerBusy, DetailCommitUnknown}
 
 type codeInfo struct {
 	status int

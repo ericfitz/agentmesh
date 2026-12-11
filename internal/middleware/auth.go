@@ -3,14 +3,35 @@ package middleware
 import (
 	"context"
 	"errors"
+	"fmt"
+	"log/slog"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/ericfitz/agentmesh/internal/access"
 	"github.com/ericfitz/agentmesh/internal/opmeta"
 	"github.com/ericfitz/agentmesh/internal/problem"
+	"github.com/ericfitz/agentmesh/internal/store/dialect"
 	"github.com/ericfitz/agentmesh/internal/store/tokens"
 )
+
+// The defaults of the bound on token lookups (api-34).
+const (
+	DefaultAuthLookupWait    = 500 * time.Millisecond
+	DefaultAuthLookupTimeout = 5 * time.Second
+)
+
+// LookupBound bounds the token lookups of one replica (api-34): at most
+// Slots at once, a request waiting at most Wait for a slot, each lookup
+// running at most Timeout. Class sorts a lookup's store error; Log takes
+// the error type of an unexpected failure (never the token or its hash).
+type LookupBound struct {
+	Slots         int
+	Wait, Timeout time.Duration
+	Class         func(error) dialect.Class
+	Log           *slog.Logger
+}
 
 // Authenticator looks a server token's hash up as a principal; a hash that
 // names no valid token is tokens.ErrNotFound. *tokens.Store satisfies it.
@@ -32,7 +53,14 @@ func unauthenticated() *problem.Error {
 // counted. An optional bearer that is absent passes unauthenticated. The
 // principal goes into the context and the access log's identity. Every
 // other operation passes with its Authorization header unread.
-func Bearer(auth Authenticator) func(http.Handler) http.Handler {
+//
+// A lookup needs one of b.Slots slots: a request that gets none within
+// b.Wait answers unavailable (server busy, retryable). The lookup runs on
+// the request's goroutine under b.Timeout, and its slot is released once,
+// when Lookup has returned: a client that goes away only cancels the
+// context. A request that needs no lookup takes no slot.
+func Bearer(auth Authenticator, b LookupBound) func(http.Handler) http.Handler {
+	slots := make(chan struct{}, b.Slots)
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			op := OpFrom(r.Context())
@@ -55,14 +83,27 @@ func Bearer(auth Authenticator) func(http.Handler) http.Handler {
 				problem.Write(w, r, unauthenticated())
 				return
 			}
-			p, err := auth.Lookup(r.Context(), tokens.Hash(raw))
+			if !acquire(r.Context(), slots, b.Wait) {
+				busy := problem.New(problem.Unavailable, problem.DetailServerBusy)
+				busy.Retryable = true
+				problem.Write(w, r, busy)
+				return
+			}
+			p, timedOut, err := lookup(r.Context(), auth, tokens.Hash(raw), b.Timeout, slots)
+			if timedOut && r.Context().Err() == nil {
+				// The lookup's own deadline, whatever the driver returned:
+				// go-ora gives a connection break or ORA-01013 (both Other),
+				// and a result that arrives only after the deadline is
+				// refused as well, never handed on.
+				problem.Write(w, r, StoreProblem(dialect.LostConnection, false))
+				return
+			}
 			if errors.Is(err, tokens.ErrNotFound) {
 				problem.Write(w, r, unauthenticated())
 				return
 			}
 			if err != nil {
-				// Task 19 bounds the lookup; until then any other error is internal.
-				problem.Write(w, r, problem.From(err))
+				problem.Write(w, r, lookupProblem(r, err, b))
 				return
 			}
 			if info := infoFrom(r.Context()); info != nil {
@@ -71,4 +112,65 @@ func Bearer(auth Authenticator) func(http.Handler) http.Handler {
 			next.ServeHTTP(w, r.WithContext(access.WithPrincipal(r.Context(), p)))
 		})
 	}
+}
+
+// acquire takes a slot, waiting at most wait; it fails, holding nothing,
+// when the wait ends or the request is canceled first. A slot taken for a
+// request that is already canceled is given back at once.
+func acquire(ctx context.Context, slots chan struct{}, wait time.Duration) bool {
+	got := false
+	select {
+	case slots <- struct{}{}:
+		got = true
+	default:
+		t := time.NewTimer(wait)
+		defer t.Stop()
+		select {
+		case slots <- struct{}{}:
+			got = true
+		case <-t.C:
+		case <-ctx.Done():
+		}
+	}
+	if got && ctx.Err() != nil {
+		<-slots
+		return false
+	}
+	return got
+}
+
+// lookup runs one Lookup under timeout and releases the held slot when it
+// has returned, whatever its outcome. timedOut is the lookup context's own
+// state when Lookup returned, before its cancel.
+func lookup(ctx context.Context, auth Authenticator, hash string, timeout time.Duration, slots chan struct{}) (p access.Principal, timedOut bool, err error) {
+	defer func() { <-slots }()
+	lctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	p, err = auth.Lookup(lctx, hash)
+	return p, lctx.Err() != nil, err
+}
+
+// lookupProblem answers a failed lookup that did not time out: the store
+// classes of an unreachable store are unavailable and retryable; anything
+// else is internal, its type logged at error level unless the client has
+// gone (debug).
+func lookupProblem(r *http.Request, err error, b LookupBound) *problem.Error {
+	switch c := b.Class(err); c {
+	case dialect.LostConnection, dialect.SessionLimit, dialect.LockTimeout:
+		return StoreProblem(c, false)
+	}
+	if r.Context().Err() != nil {
+		// The client went away: nobody reads the answer, and it is no fault.
+		if b.Log != nil {
+			b.Log.LogAttrs(r.Context(), slog.LevelDebug, "token lookup ended: client gone",
+				slog.String("request_id", RequestIDFrom(r.Context())))
+		}
+		return problem.New(problem.Internal, problem.DetailInternal)
+	}
+	if b.Log != nil {
+		b.Log.LogAttrs(r.Context(), slog.LevelError, "token lookup failed",
+			slog.String("request_id", RequestIDFrom(r.Context())),
+			slog.String("error_type", fmt.Sprintf("%T", err)))
+	}
+	return problem.New(problem.Internal, problem.DetailInternal)
 }

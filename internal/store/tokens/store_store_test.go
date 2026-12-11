@@ -6,9 +6,12 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/sijms/go-ora/v2/network"
 
 	"github.com/ericfitz/agentmesh/internal/access"
 	"github.com/ericfitz/agentmesh/internal/store"
@@ -24,6 +27,20 @@ func safe(s *store.DB, err error) string {
 		return "<nil>"
 	}
 	return s.Describe("error", err).Error()
+}
+
+// classAndCode names err's class, its Go type and, for an Oracle error, its
+// ORA- code: never its text, a host or a token.
+func classAndCode(s *store.DB, err error) string {
+	out := fmt.Sprintf("class %s, type %T", s.Dialect().Classify(err), err)
+	var oe *network.OracleError
+	if errors.As(err, &oe) {
+		out += fmt.Sprintf(", ORA-%05d", oe.ErrCode)
+	}
+	if u := errors.Unwrap(err); u != nil {
+		out += fmt.Sprintf(", cause type %T", u)
+	}
+	return out
 }
 
 func insert(ctx context.Context, db *store.DB, id int64, hash string, life time.Duration) (int64, time.Time, error) {
@@ -124,7 +141,7 @@ func TestRule_identity_23(t *testing.T) {
 		// Expiry by the database clock: the host compares no time.
 		short := storetest.SeedToken(t, env, id, time.Second)
 		if _, err := s.Lookup(t.Context(), tokens.Hash(short)); err != nil {
-			t.Fatalf("a fresh 1 s token: %s", safe(env.DB, err))
+			t.Fatalf("a fresh 1 s token: %s", classAndCode(env.DB, err))
 		}
 		time.Sleep(1500 * time.Millisecond)
 		if _, err := s.Lookup(t.Context(), tokens.Hash(short)); !errors.Is(err, tokens.ErrNotFound) {

@@ -347,6 +347,16 @@ func Engines() []dialect.Engine {
 	return out
 }
 
+// EnvOf returns the package's run on engine e, if it has one.
+func EnvOf(e dialect.Engine) (*Env, bool) {
+	for _, env := range envs {
+		if env.Engine == e {
+			return env, true
+		}
+	}
+	return nil, false
+}
+
 // EachEngine runs fn as a subtest per selected engine.
 func EachEngine(t *testing.T, fn func(t *testing.T, env *Env)) {
 	t.Helper()
