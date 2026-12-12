@@ -125,7 +125,8 @@ func Start(ctx context.Context, cfg store.Config, interval time.Duration, log *s
 	p.last = first
 	rctx, cancel := context.WithCancel(ctx)
 	p.cancel = cancel
-	go p.run(rctx)
+	stopAfter := context.AfterFunc(rctx, p.closeSubs)
+	go p.run(rctx, stopAfter)
 	return p, nil
 }
 
@@ -153,18 +154,39 @@ func (p *Poller) Subscribe() (events <-chan Event, cancel func()) {
 	}
 }
 
-// Stop stops the poller and waits for its goroutine, which closes the
-// connection, the pool and every subscription. It may be called again. A
-// read in flight ends at once, or AbortGrace later on a silent peer; a
-// connect in flight is waited for (at most ConnectTimeout).
+// Stop stops the poller, closes every subscription immediately and waits for
+// its goroutine, which closes the connection and the pool. It may be called
+// again. A read in flight ends at once, or AbortGrace later on a silent peer;
+// a connect in flight is waited for (at most ConnectTimeout).
 func (p *Poller) Stop() {
-	p.cancel()
-	<-p.done
+	_ = p.StopContext(context.Background())
 }
 
-func (p *Poller) run(ctx context.Context) {
+// StopContext stops the poller, closes every subscription immediately and waits
+// for its goroutine to finish or for ctx to end. If ctx ends while a connect or
+// frozen read is still unwinding, StopContext returns ctx.Err(); the goroutine
+// finishes closing its connection and pool once the driver call returns (never
+// canceling a go-ora connect mid-flight).
+func (p *Poller) StopContext(ctx context.Context) error {
+	p.cancel()
+	p.closeSubs()
+	select {
+	case <-p.done:
+		return nil
+	default:
+	}
+	select {
+	case <-p.done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (p *Poller) run(ctx context.Context, stopAfter func() bool) {
 	defer close(p.done)
 	defer p.shutdown()
+	defer stopAfter()
 	t := time.NewTicker(p.interval)
 	defer t.Stop()
 	for {
@@ -182,16 +204,23 @@ func (p *Poller) run(ctx context.Context) {
 	}
 }
 
-func (p *Poller) shutdown() {
-	p.closeConn(false)
-	_ = p.db.Close()
+func (p *Poller) closeSubs() {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	if p.closed {
+		return
+	}
 	p.closed = true
 	for ch := range p.subs {
 		close(ch)
 	}
 	clear(p.subs)
+}
+
+func (p *Poller) shutdown() {
+	p.closeSubs()
+	p.closeConn(false)
+	_ = p.db.Close()
 }
 
 // poll reads the counters, taking a new connection first when the last was
@@ -357,6 +386,9 @@ func (p *Poller) fail(ctx context.Context, err error) {
 func (p *Poller) publish(e Event) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	if p.closed {
+		return
+	}
 	for ch := range p.subs {
 		select {
 		case ch <- e:

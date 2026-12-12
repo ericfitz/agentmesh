@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -22,6 +23,7 @@ import (
 	"github.com/ericfitz/agentmesh/internal/store"
 	"github.com/ericfitz/agentmesh/internal/store/dialect"
 	"github.com/ericfitz/agentmesh/internal/store/storetest"
+	"github.com/ericfitz/agentmesh/internal/store/wake"
 )
 
 // Extra owner 1 holds an applied schema whose version is lowered; extra
@@ -269,5 +271,104 @@ func TestAdminSchemaApply(t *testing.T) {
 	}
 	if h := leaseHolder(); h != "" {
 		t.Errorf("the lease is still held by %q", h)
+	}
+}
+
+type stuckPoller struct {
+	real  *wake.Poller
+	block chan struct{}
+}
+
+func (s *stuckPoller) Stop() {
+	<-s.block
+	s.real.Stop()
+}
+
+func (s *stuckPoller) StopContext(ctx context.Context) error {
+	select {
+	case <-s.block:
+		return s.real.StopContext(ctx)
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// Regression test for #45: serve() uses a bounded StopContext rather than an
+// unbounded defer poller.Stop(). Reverting serve() to defer poller.Stop()
+// hangs this test until the 2 s assertion fails.
+func TestServe_PollerStopBounded(t *testing.T) {
+	x := env(t)
+	path := writeStoreConfig(t, x.Config, nil)
+
+	block := make(chan struct{})
+	var realPoller *wake.Poller
+	var mu sync.Mutex
+	origStart := startWake
+	origTimeout := wakeStopTimeout
+	startWake = func(ctx context.Context, cfg store.Config, interval time.Duration, log *slog.Logger) (wakePoller, error) {
+		p, err := wake.Start(ctx, cfg, interval, log)
+		if err != nil {
+			return nil, err
+		}
+		mu.Lock()
+		realPoller = p
+		mu.Unlock()
+		return &stuckPoller{real: p, block: block}, nil
+	}
+	wakeStopTimeout = 100 * time.Millisecond
+	t.Cleanup(func() {
+		startWake = origStart
+		wakeStopTimeout = origTimeout
+		close(block)
+		mu.Lock()
+		p := realPoller
+		mu.Unlock()
+		if p != nil {
+			p.Stop()
+		}
+	})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var out syncBuf
+	done := make(chan int, 1)
+	go func() { done <- run(ctx, []string{"serve", "--config", path}, nil, &out, &out) }()
+
+	deadline := time.Now().Add(30 * time.Second)
+	for !strings.Contains(out.String(), `"msg":"serving"`) {
+		select {
+		case code := <-done:
+			t.Fatalf("serve exited %d before serving: %s", code, out.String())
+		case <-time.After(20 * time.Millisecond):
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("serve did not start: %s", out.String())
+		}
+	}
+
+	begun := time.Now()
+	cancel()
+	select {
+	case code := <-done:
+		if code != 0 {
+			t.Fatalf("serve exited %d: %s", code, out.String())
+		}
+		if elapsed := time.Since(begun); elapsed > 3*time.Second {
+			t.Errorf("serve shutdown took %v with 100 ms wakeStopTimeout", elapsed)
+		}
+	case <-time.After(4 * time.Second):
+		t.Fatal("serve hung on poller stop (want bounded StopContext, not unbounded Stop)")
+	}
+	logged := false
+	for _, line := range strings.Split(out.String(), "\n") {
+		var m map[string]any
+		if json.Unmarshal([]byte(line), &m) == nil && m["msg"] == "wake poller stop timed out" {
+			if lvl, _ := m["level"].(string); strings.EqualFold(lvl, "error") {
+				logged = true
+			}
+		}
+	}
+	if !logged {
+		t.Errorf("output lacks error-level wake poller timeout record: %s", out.String())
 	}
 }
