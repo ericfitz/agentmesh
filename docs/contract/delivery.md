@@ -88,7 +88,7 @@ cursors, receive, acknowledgement, peek and watch. Message order is
 
 **delivery-30** `peek` returns, per channel and for the tag feed, how many messages are waiting above the session's cursors, without handing out a batch or moving a cursor. Messages of the pending batch are not counted.
 
-**delivery-31** `watch` is a long poll on one session: it returns as soon as a message the session would be delivered (delivery-22, delivery-25, delivery-26) is committed above `after` (a seq; without `after` the watch starts at the session's cursors), or when `timeout` passes (at most `watch_max_seconds`, default 50). It answers a wake (the highest seq, a count and the channels), a timeout (no content), or `replaced`.
+**delivery-31** `watch` is a long poll on one session: it returns as soon as a message the session would be delivered (delivery-22, delivery-25, delivery-26) is committed above `after` (a seq; without `after` the watch starts at the session's cursors), or when `timeout` passes (at most `watch_max_seconds`, default 50). It answers a wake (the highest seq, a count and the channels), a timeout (no content), or `replaced`. A timeout may come early: a stopping replica answers one, and the client arms again. A `timeout` above `watch_max_seconds` is `validation` naming `timeout`, and a replica that holds too many watches refuses another with a retryable `unavailable` (ADR 0005 Decision 5).
 
 **delivery-32** A session has at most one armed watch. A new watch on the session ends the earlier one with `replaced`, on every replica within 3 seconds; a replaced watcher must not retry.
 

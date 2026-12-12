@@ -12,7 +12,7 @@ nothing else in the server decides access.
 3. **Visibility.** An object the caller may not see (access-13 for channels, access-30 for identities, the session rule access-40): refused with `not_found`, worded as if the object did not exist.
 4. **Permission.** A visible object and a missing permission or role: refused with `forbidden`, naming what is missing. Memory feedback is the exception: its ids name no channel the caller chose, so any id that is not a live memory the caller may read is `not_found`, never `forbidden` (memory-31).
 
-**access-02** The groups an ACL entry may name are `everyone` (every live identity except `server`), `admins` (every live identity whose administrator flag is set) and `humans` (every live identity of kind `human`); a retired identity belongs to no group (identity-55). Membership is evaluated at the moment of each decision, never stored. The group names are reserved and can never be identity names (glossary-11). A fourth group, `visible_to_owner` (every identity that may see an inbox's owner, channel-07), appears only in the ACL `get_acl` returns for an inbox; no request can name it, and an entry naming it is refused with `validation`.
+**access-02** The groups an ACL entry may name are `everyone` (every live identity except `server`), `admins` (every live identity whose administrator flag is set) and `humans` (every live identity of kind `human`); a retired identity belongs to no group (identity-55). Membership is evaluated at the moment of each decision, never stored. The group names are reserved and can never be identity names (glossary-11). `humans` is accepted in an ACL and matches nobody while no human identity exists (ADR 0005 Ambiguity 14). A fourth group, `visible_to_owner` (every identity that may see an inbox's owner, channel-07), appears only in the ACL `get_acl` returns for an inbox; no request can name it, and an entry naming it is refused with `validation`.
 
 **access-03** An identity's channel permissions are the union of the permissions of every ACL entry that applies to it: entries naming it, `everyone`, `admins` when it is an administrator, and `humans` when it is a human. A retired identity matches no entry (identity-55).
 
@@ -32,7 +32,7 @@ nothing else in the server decides access.
 
 **access-15** `unsubscribe`, and naming a channel in the channel filter of `receive` or `watch` (delivery-26), need the scope gate and, for a channel the caller may not see (access-13), a subscription of the identity to it; without one they answer `not_found`. An identity whose entries were revoked can therefore still unsubscribe, and no identity learns of a channel it has never subscribed to.
 
-**access-16** Channel creation is allowed to every identity when the server setting `channel_creation` is `open` (the default), and only to administrators when it is `admins`.
+**access-16** Channel creation is allowed to every identity when the server setting `channel_creation` is `open` (the default), and only to administrators when it is `admins`. The replicas of a deployment are expected to share this setting; a difference is logged (identity-10; ADR 0005 Ambiguity 12).
 
 **access-17** A channel created without an ACL gets the default ACL: `everyone` with `read` and `write`, the creator with `read`, `write` and `admin`, and `admins` with `admin`. A channel created with an ACL gets exactly that ACL; a creator who leaves itself out holds nothing on it. The default applies only when `acl` is omitted or `null`: `acl: []` creates a channel with no entries, on which nobody but server administrators, through access-11, may act (api-04).
 
@@ -94,7 +94,7 @@ Each row is an operation, the object it acts on, what it requires after the scop
 | `info` (`GET /v1/info`, api-71) | api | server | open | none |
 | `register` | identity | server | open, by registration mode (identity-11) | OAuth errors |
 | token endpoint | identity | server | open; the grant's own authentication | OAuth errors |
-| token revocation | identity | server token | the token's holder: possession of the server token, or client authentication (identity-26) | OAuth errors |
+| token revocation | identity | server token | the token's holder: possession of the server token; any other value changes nothing (identity-26; ADR 0005 Decision 2) | OAuth errors |
 | client update (RFC 7592) | identity | agent | the registration access token | OAuth errors |
 | `whoami` | identity | self | authenticated | `unauthenticated` |
 | `list_identities` | identity | identities | authenticated; filtered by access-30 | none (filter) |

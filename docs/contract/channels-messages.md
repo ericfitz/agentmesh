@@ -16,7 +16,7 @@ sessions is in `delivery.md`; tasks and memories in their own files.
 
 **channel-05** An `inbox` channel is one identity's direct-message inbox. The server creates it when the identity is created, named `dm/<identity name>`; nobody else can create a channel whose first name component is `dm`.
 
-**channel-07** An inbox's ACL is fixed: the owner holds `read`, and every identity that may see the owner (access-30) holds `write`, so a scoped agent may send to the inbox of any identity it may see (access-22).
+**channel-07** An inbox's ACL is fixed: the owner holds `read`, and every identity that may see the owner (access-30) holds `write`, so a scoped agent may send to the inbox of any identity it may see (access-22). An inbox has no stored ACL entries: its ACL is computed (ADR 0005 Ambiguity 4).
 
 **channel-08** `get_acl` on an inbox returns the owner with `read` and one synthetic entry `{group: visible_to_owner, permissions: [write]}` (access-21).
 
@@ -26,7 +26,7 @@ sessions is in `delivery.md`; tasks and memories in their own files.
 
 **channel-20** An inbox is deleted when its owner is retired (identity-59), with the messages in it, as `delete_channel` does (channel-12).
 
-**channel-06** The server setting `inboxes` is `enabled` (the default) or `disabled`. When it is disabled, inbox channels and their messages do not exist for any API: they appear in no list, history, receive, search or count; naming one is refused with `not_found`; no inbox is created for a new identity. The stored inboxes are kept, and enabling the setting again exposes them as they were and creates at once every missing inbox of a live identity.
+**channel-06** The server setting `inboxes` is `enabled` (the default) or `disabled`. When it is disabled, inbox channels and their messages do not exist for any API: they appear in no list, history, receive, search or count; naming one is refused with `not_found`; no inbox is created for a new identity. The stored inboxes are kept, and enabling the setting again exposes them as they were and creates at once every missing inbox of a live identity. The replicas of a deployment are expected to share this setting; a difference is logged (identity-10; ADR 0005 Ambiguity 12).
 
 ## Channel lifecycle
 

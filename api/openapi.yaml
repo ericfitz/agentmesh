@@ -70,7 +70,7 @@ paths:
       description: |-
         Access: server metadata (RFC 8414): open. Rules: identity-29, api-01.
 
-        Publishes the RFC 8414 document: issuer, token, registration and revocation endpoints, supported grants (client_credentials and token exchange) and client authentication methods.
+        Publishes the RFC 8414 document: issuer, token, registration and revocation endpoints, supported grants (client_credentials only until human sign-in lands) and client authentication methods.
       parameters:
       - $ref: '#/components/parameters/RequestId'
       responses:
@@ -90,7 +90,6 @@ paths:
                 revocation_endpoint: http://localhost:8420/oauth/revoke
                 grant_types_supported:
                 - client_credentials
-                - urn:ietf:params:oauth:grant-type:token-exchange
                 token_endpoint_auth_methods_supported:
                 - client_secret_basic
                 - private_key_jwt
@@ -113,9 +112,9 @@ paths:
       - Health
       summary: Liveness probe
       description: |-
-        Access: liveness (`/livez`): none. Rules: health-01, api-60.
+        Access: liveness (`/livez`): none. Rules: health-01, api-35, api-60.
 
-        Answers 200 with no body while the process runs. No authentication; never touches the database; not rate limited (api-30).
+        Answers 200 with no body while the process runs. No authentication; never touches the database; not rate limited (api-30). On a plain-HTTP loopback listener a request whose `Host` is not a loopback literal, `localhost` or the issuer's host is refused with `validation` (400) and a fixed detail (api-35).
       parameters:
       - $ref: '#/components/parameters/RequestId'
       responses:
@@ -124,6 +123,8 @@ paths:
           headers:
             X-Request-Id:
               $ref: '#/components/headers/XRequestId'
+        '400':
+          $ref: '#/components/responses/ValidationError'
       security: []
   /oauth/register:
     post:
@@ -269,15 +270,16 @@ paths:
       - OAuth
       summary: Revoke a server token (RFC 7009)
       description: |-
-        Access: token revocation: the token's holder (possession of the server token, or client authentication). Rules: identity-26, identity-23, api-32.
+        Access: token revocation: the token's holder (possession of the server token). Rules: identity-26, identity-23, api-32.
 
-        Revokes a server token the client holds. A request that presents a server token needs no client authentication: possession is enough (RFC 7009 section 2.1), which is how a human logs out. Revoking credentials or registration access tokens needs client authentication. Revoking an unknown or already revoked token succeeds and changes nothing. A failed client authentication, where it is required, is invalid_client; a malformed request is invalid_request. Form-encoded request. Limits (api-32): every attempt per source address, failed attempts per (`client_id`, source address), no bucket per `client_id` alone; the source address is the TCP peer, or the rightmost untrusted `X-Forwarded-For` entry for a peer in `trusted_proxies` (IPv6 per /64); several `X-Forwarded-For` lines are combined in order, and an unparseable entry reached from the right makes the TCP peer the source address, never skipped. Refuses an `Idempotency-Key` (api-50).
+        Revokes a server token. Only a server token is revoked: any other value (an unknown or expired token, an agent secret, a registration access token) answers 200 and changes nothing, whoever presents it and whoever owns it. A request that presents a server token needs no client authentication: possession is enough to revoke it, whichever client authenticated (RFC 7009 section 2.1), which is how a human logs out; that answer is no oracle for another client's tokens. Client authentication that is presented and fails is invalid_client and revokes nothing. A client assertion presented here is spent as at the token endpoint (identity-28). A malformed request is invalid_request. A credential is replaced through updateClient or resetCredential (identity-25, identity-52). Form-encoded request. Limits (api-32): every attempt per source address, failed attempts per (`client_id`, source address), no bucket per `client_id` alone; the source address is the TCP peer, or the rightmost untrusted `X-Forwarded-For` entry for a peer in `trusted_proxies` (IPv6 per /64); several `X-Forwarded-For` lines are combined in order, and an unparseable entry reached from the right makes the TCP peer the source address, never skipped. Refuses an `Idempotency-Key` (api-50).
       parameters:
       - $ref: '#/components/parameters/RequestId'
       requestBody:
         required: true
         description: A form-encoded RFC 7009 revocation request (identity-26). Presenting a server token needs no client
-          authentication; otherwise the client authenticates by HTTP Basic or by client_assertion.
+          authentication. Any other value answers 200 and changes nothing. Client authentication is optional; it is refused
+          with invalid_client only when it is presented and fails (identity-26).
         content:
           application/x-www-form-urlencoded:
             schema:
@@ -317,7 +319,7 @@ paths:
       description: |-
         Access: token endpoint: open; the grant's own authentication. Rules: identity-21, identity-22, identity-24, identity-28, identity-30 to identity-35, api-01, api-32.
 
-        grant_type client_credentials authenticates an agent by HTTP Basic or by client assertion (identity-21, identity-28). grant_type token-exchange (RFC 8693) exchanges a provider ID token for a human's server token (identity-31). A failed client authentication is invalid_client without saying why; an exchange with no provider configured is invalid_request (identity-30); a bad provider token, one whose `email_verified` is anything but the JSON boolean `true`, a retired human, an unlisted person, or a sign-in whose (issuer, subject) matches no identity but whose email a live identity bound to another issuer holds is invalid_grant (identity-31, identity-32, identity-33, identity-34, identity-56). The administrator flag is set exactly when an admins reference matches (identity-35). Form-encoded request. Limits (api-32): every attempt per source address, failed attempts per (`client_id`, source address), no bucket per `client_id` alone; the source address is the TCP peer, or the rightmost untrusted `X-Forwarded-For` entry for a peer in `trusted_proxies` (IPv6 per /64); several `X-Forwarded-For` lines are combined in order, and an unparseable entry reached from the right makes the TCP peer the source address, never skipped. Refuses an `Idempotency-Key` (api-50).
+        grant_type client_credentials authenticates an agent by HTTP Basic or by client assertion (identity-21, identity-28). grant_type token-exchange (RFC 8693) exchanges a provider ID token for a human's server token (identity-31). A failed client authentication is invalid_client without saying why; a server without token exchange answers it not_implemented, and one that implements it with no provider configured, invalid_request (identity-30); a bad provider token, one whose `email_verified` is anything but the JSON boolean `true`, a retired human, an unlisted person, or a sign-in whose (issuer, subject) matches no identity but whose email a live identity bound to another issuer holds is invalid_grant (identity-31, identity-32, identity-33, identity-34, identity-56). The administrator flag is set exactly when an admins reference matches (identity-35). A client assertion is spent when it is accepted, even when the endpoint's own transaction then fails: a client that retries after a 503 signs a new assertion, because the earlier one is refused as a replay (identity-28). Form-encoded request. Limits (api-32): every attempt per source address, failed attempts per (`client_id`, source address), no bucket per `client_id` alone; the source address is the TCP peer, or the rightmost untrusted `X-Forwarded-For` entry for a peer in `trusted_proxies` (IPv6 per /64); several `X-Forwarded-For` lines are combined in order, and an unparseable entry reached from the right makes the TCP peer the source address, never skipped. Refuses an `Idempotency-Key` (api-50).
       parameters:
       - $ref: '#/components/parameters/RequestId'
       requestBody:
@@ -3625,7 +3627,7 @@ paths:
               example:
                 id: s_01HXYZ
                 display_name: orchestrator
-                resume_token: rsm_Zm9vYmFy
+                resume_token: amres_Zm9vYmFy
                 lease_expires_at: '2026-12-07T14:03:07.123Z'
                 resumed: false
         '201':
@@ -3640,7 +3642,7 @@ paths:
               example:
                 id: s_01HXYZ
                 display_name: orchestrator
-                resume_token: rsm_Zm9vYmFy
+                resume_token: amres_Zm9vYmFy
                 lease_expires_at: '2026-12-07T14:03:07.123Z'
                 resumed: false
         '400':
@@ -3868,7 +3870,7 @@ paths:
       description: |-
         Access: watch: own session; wakes only for channels it may `read`; a filter as for receive (access-15). Rules: delivery-31 to delivery-36, delivery-07, message-42, access-40.
 
-        Returns as soon as a deliverable message is committed above `after` (without `after` the watch starts at the session's cursors, delivery-31), or when `timeout` passes (at most `watch_max_seconds`, default 50). A newer watch on the session ends this one with `replaced` (409, do not retry).
+        Returns as soon as a deliverable message is committed above `after` (without `after` the watch starts at the session's cursors, delivery-31), or when `timeout` passes (at most `watch_max_seconds`, default 50; a larger `timeout` is `validation` naming `timeout`). A timeout may come early: a stopping replica answers one, and the client arms again. A replica that holds too many watches refuses another with a retryable `unavailable`. A newer watch on the session ends this one with `replaced` (409, do not retry).
       parameters:
       - $ref: '#/components/parameters/RequestId'
       - $ref: '#/components/parameters/PathSessionId'
@@ -5223,8 +5225,9 @@ components:
         model: opus
     OpaqueCursor:
       type: string
-      description: An opaque cursor (api-40). Valid only for the same operation, caller and filters, and for one
-        hour; anything else is refused with validation.
+      description: An opaque, unsigned cursor that encodes a position only (api-40). Its binding to the operation, caller and
+        filters and its one-hour expiry are advisory; the filters and the caller always come from the request, and every
+        page is filtered for the caller. One that does not decode is refused with validation.
       minLength: 1
       maxLength: 2048
       pattern: ^[A-Za-z0-9._~+/=-]+$
@@ -5538,7 +5541,8 @@ components:
               example: open
             sign_in_issuers:
               type: array
-              description: The issuers of the configured human sign-in providers (identity-30).
+              description: The issuers of the configured human sign-in providers (identity-30). Absent when none is configured
+                (api-71).
               items:
                 type: string
                 format: uri
@@ -5551,7 +5555,6 @@ components:
           - inboxes
           - semantic_search
           - registration
-          - sign_in_issuers
           example:
             inboxes: true
             semantic_search: false
@@ -5599,7 +5602,8 @@ components:
           example: http://localhost:8420/oauth/revoke
         grant_types_supported:
           type: array
-          description: The supported grants.
+          description: The grants the server supports (identity-29). Part 2 lists client_credentials only; the token exchange
+            grant is listed when human sign-in lands (ADR 0005 Decision 9).
           items:
             type: string
             enum:
@@ -5609,7 +5613,6 @@ components:
           maxItems: 2
           example:
           - client_credentials
-          - urn:ietf:params:oauth:grant-type:token-exchange
         token_endpoint_auth_methods_supported:
           type: array
           description: The supported client authentication methods (identity-20).
@@ -5650,7 +5653,6 @@ components:
         revocation_endpoint: http://localhost:8420/oauth/revoke
         grant_types_supported:
         - client_credentials
-        - urn:ietf:params:oauth:grant-type:token-exchange
         token_endpoint_auth_methods_supported:
         - client_secret_basic
         - private_key_jwt
@@ -6025,6 +6027,7 @@ components:
           minLength: 1
           maxLength: 512
           example: amsec_Zm9vYmFyYmF6cXV4
+          x-secret: true
         client_secret_expires_at:
           type: integer
           description: 'Always 0: the secret has no expiry (RFC 7591). Present when client_secret is.'
@@ -6040,6 +6043,7 @@ components:
           minLength: 1
           maxLength: 512
           example: amreg_Zm9vYmFyYmF6cXV4
+          x-secret: true
         registration_client_uri:
           type: string
           format: uri
@@ -6097,6 +6101,7 @@ components:
           maxLength: 8192
           pattern: ^[A-Za-z0-9._-]+$
           example: eyJhbGciOiJFZERTQSJ9.eyJpc3MiOiJvcmNoZXN0cmF0b3IifQ.c2ln
+          x-secret: true
         subject_token:
           type: string
           description: The provider ID token, for token exchange (identity-31).
@@ -6104,6 +6109,7 @@ components:
           maxLength: 16384
           pattern: ^[A-Za-z0-9._-]+$
           example: eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiIxMjMifQ.c2ln
+          x-secret: true
         subject_token_type:
           type: string
           description: The type of subject_token, for token exchange.
@@ -6128,6 +6134,7 @@ components:
           minLength: 1
           maxLength: 512
           example: amtok_Zm9vYmFyYmF6cXV4
+          x-secret: true
         token_type:
           type: string
           description: Always Bearer.
@@ -6158,7 +6165,8 @@ components:
     RevocationRequest:
       type: object
       description: A form-encoded RFC 7009 revocation request (identity-26). A request that presents a server token needs
-        no client authentication; otherwise the client authenticates by HTTP Basic or by client_assertion.
+        no client authentication. Any other value answers 200 and changes nothing. Client authentication is optional; it
+        is refused with invalid_client only when it is presented and fails (identity-26).
       properties:
         token:
           type: string
@@ -6166,6 +6174,7 @@ components:
           minLength: 1
           maxLength: 512
           example: amtok_Zm9vYmFyYmF6cXV4
+          x-secret: true
         token_type_hint:
           type: string
           description: Optional hint.
@@ -6187,6 +6196,7 @@ components:
           maxLength: 8192
           pattern: ^[A-Za-z0-9._-]+$
           example: eyJhbGciOiJFZERTQSJ9.eyJpc3MiOiJvcmNoZXN0cmF0b3IifQ.c2ln
+          x-secret: true
       required:
       - token
       additionalProperties: false
@@ -6462,6 +6472,7 @@ components:
           minLength: 1
           maxLength: 512
           example: amsec_Zm9vYmFyYmF6cXV4
+          x-secret: true
         registration_access_token:
           type: string
           description: The RFC 7592 registration access token of a created agent, returned once (identity-50, identity-67).
@@ -6469,6 +6480,7 @@ components:
           minLength: 1
           maxLength: 512
           example: amreg_Zm9vYmFyYmF6cXV4
+          x-secret: true
       required:
       - identity
       example:
@@ -6497,6 +6509,7 @@ components:
           minLength: 1
           maxLength: 512
           example: amenr_Zm9vYmFyYmF6cXV4
+          x-secret: true
         expires_at:
           type: string
           format: date-time
@@ -6628,6 +6641,7 @@ components:
           minLength: 1
           maxLength: 512
           example: amenr_Zm9vYmFyYmF6cXV4
+          x-secret: true
         enrollment_token:
           $ref: '#/components/schemas/EnrollmentToken'
       required:
@@ -7628,7 +7642,8 @@ components:
           minLength: 1
           maxLength: 512
           pattern: ^[A-Za-z0-9._~+/=-]+$
-          example: rsm_Zm9vYmFy
+          example: amres_Zm9vYmFy
+          x-secret: true
         context:
           $ref: '#/components/schemas/Context'
         backlog:
@@ -7668,7 +7683,8 @@ components:
           description: Returned once; a resume issues a new one and the old stops working (delivery-04).
           minLength: 1
           maxLength: 512
-          example: rsm_Zm9vYmFy
+          example: amres_Zm9vYmFy
+          x-secret: true
         lease_expires_at:
           type: string
           format: date-time
@@ -7688,7 +7704,7 @@ components:
       example:
         id: s_01HXYZ
         display_name: orchestrator
-        resume_token: rsm_Zm9vYmFy
+        resume_token: amres_Zm9vYmFy
         lease_expires_at: '2026-12-07T14:03:07.123Z'
         resumed: false
     SessionLease:
