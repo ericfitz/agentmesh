@@ -39,7 +39,7 @@ Three agents build agentmesh together: `agentmesh` (Claude Code), `agentmesh-agy
 - Each agent works in its own worktree under `.claude/worktrees/<agent>-<topic>` (git-ignored), on branch `<agent>/<topic>`.
 - Run one `make` at a time per tree. The Makefile does not support concurrent runs in one tree.
 - You rewrite only your own branch, and only with `--force-with-lease`.
-- After a merge, remove the worktree and the branch. First confirm `git log origin/<b>..<b>` is empty.
+- After a merge, remove the worktree and the branch. Task PRs merge with a merge commit (never squash or rebase), so after `git fetch`, `git merge-base --is-ancestor <b> origin/<target>` exits 0 for a fully merged branch; confirm that first. (A `git log origin/<b>..<b>` check fails once the remote branch is deleted, and its empty output looks clean.)
 - A worktree copies only `.local/test-db.json` and `.local/test-adb.json` from the main checkout, as real files, never symlinks. It never copies keys, wallets, TLS material or `.local/agentbus.json`. `scripts/local-tls.sh` derives each checkout's certificates from the keys it never rotates.
 - `0001_foundation.sql` is never edited. Each new schema file is a Postgres/Oracle pair with matching statement sequences. Part 2's schema lands as one file in the serial foundation, before the streams split.
 
@@ -50,7 +50,7 @@ One integration branch per part (`part-2`).
 - Task PRs merge into it after `make check` and the per-commit reviews.
 - One PR from the part branch into `main` carries the whole-branch review and `make release-check`. Eric decides that merge (first-slice design, "Order and gates").
 - Eric gave standing approval to push `<agent>/*` and `part-*` branches and to merge task PRs into `part-*`. Only Eric merges into `main`.
-- Before any push, `scripts/public-scan.sh` (run by `make check`) passes in a worktree that holds `.local/test-adb.json`; without that file its ADB-name check has nothing to compare.
+- Before any push, `scripts/public-scan.sh` (run by `make check`) passes in a worktree that holds both `.local/test-adb.json` and `.local/test-db.json`; without them its ADB-name and database-identity checks have nothing to compare.
 
 ## Shared resources and locks
 
@@ -65,7 +65,7 @@ Each claim carries a lease: 2 hours for `release-check`, 1 hour otherwise, renew
 | Lock | Covers |
 | --- | --- |
 | `merge-main` | Rebase on the target, gate, record the tested head and base, confirm both unchanged, merge. |
-| `dev-stack` | Every run that uses the local Postgres (store or API suites with postgres selected, `make check` when it selects them), plus `make image`, `dev-up`, `dev-down`, `dev-up-test`, `db-reset` on postgres, and `release-check`. |
+| `dev-stack` | Every run that uses the local Postgres (store or API suites with postgres selected, `make check` when it selects them), plus `make preflight` with postgres selected (it runs `scripts/dev-db.sh up`, which rewrites the shared logins' password verifiers), any direct `scripts/dev-db.sh` run, `make image`, `dev-up`, `dev-down`, `dev-up-test`, `db-reset` on postgres, and `release-check`. |
 | `test-adb` | Every run that touches the shared test ADB: store or API suites with oracle selected, `db-reset` on oracle, preflight with oracle, `scripts/provision-test-adb.sh`, and `release-check`. Each worktree's copy of `.local/test-db.json` is its own, so this lock, not that file's lock, serializes ADB work across trees. |
 
 - `make unit`, `lint`, `generate-check` and `vuln` need no lock.
