@@ -300,16 +300,54 @@ func TestCheckConnect_URLQueryReadLikePgx(t *testing.T) {
 	}
 }
 
-func TestCheckConnect_BracketedHostInKeyValue(t *testing.T) {
+func TestCheckConnect_BracketedHost(t *testing.T) {
 	hermetic(t)
-	const want = "config: db_connect host must not be bracketed in key=value form; write host=::1"
-	for _, s := range []string{"host=[::1] sslmode=verify-full", "host=a.example.com,[::1] sslmode=verify-full"} {
-		if err := CheckConnect(s, true); err == nil || err.Error() != want {
-			t.Errorf("CheckConnect(%q) = %v", s, err)
+	const want = "config: db_connect host must not be bracketed outside URL authority; write host=::1"
+	for _, s := range []string{
+		"host=[::1] sslmode=verify-full",
+		"host=a.example.com,[::1] sslmode=verify-full",
+		"host=' [::1] ' sslmode=verify-full",
+		"host=[::1]:5432 sslmode=verify-full",
+		"postgres:///x?host=[::1]&sslmode=verify-full",
+		"postgres:///x?host=%5B::1%5D&sslmode=verify-full",
+		"postgres:///x?host=%5b::1%5d&sslmode=verify-full",
+		"postgres:///x?host=a.example.com,[::1]&sslmode=verify-full",
+		"postgres:///x?host=a.example.com,%5B::1%5D&sslmode=verify-full",
+		"postgres:///x?host=[::1]:5432&sslmode=verify-full",
+		"postgres://%5Bdb.example.com%5D/x?sslmode=verify-full",
+		"postgres://[%5B::1%5D]:5432/x?sslmode=verify-full",
+		"postgres://[[::1]/x?sslmode=verify-full",
+		"host=[::1 sslmode=verify-full",
+		"host=::1] sslmode=verify-full",
+	} {
+		for _, plain := range []bool{false, true} {
+			if err := CheckConnect(s, plain); err == nil || err.Error() != want {
+				t.Errorf("CheckConnect(%q, %v) = %v; want %q", s, plain, err, want)
+			}
+		}
+		if c, err := NewConnector(s, "u", "p", time.Second, nil); err == nil || c != nil || err.Error() != want {
+			t.Errorf("NewConnector(%q) = %v, %v; want %q", s, c, err, want)
 		}
 	}
-	if err := CheckConnect("postgres://[::1]:5432/x?sslmode=verify-full", false); err != nil {
-		t.Errorf("URL form brackets: %v", err)
+	for _, s := range []string{
+		"host=::1 sslmode=verify-full",
+		"host=a.example.com,::1 sslmode=verify-full",
+		"postgres://[::1]:5432/x?sslmode=verify-full",
+		"postgres://[::1]:5432,[::2]:5432/x?sslmode=verify-full",
+		"postgres:///x?host=::1&sslmode=verify-full",
+		"postgres:///x?host=a.example.com,::1&sslmode=verify-full",
+	} {
+		if err := CheckConnect(s, false); err != nil {
+			t.Errorf("CheckConnect(%q, false) = %v; want nil", s, err)
+		}
+	}
+	// A Unix socket path containing brackets is still allowed in development mode
+	// and still refused as a Unix socket when allowPlaintext is false.
+	if err := CheckConnect("host=/tmp/pg[1] sslmode=disable", true); err != nil {
+		t.Errorf("Unix socket with brackets (allowPlaintext=true) = %v", err)
+	}
+	if err := CheckConnect("host=/tmp/pg[1] sslmode=verify-full", false); err == nil || !strings.Contains(err.Error(), "Unix-socket") {
+		t.Errorf("Unix socket with brackets (allowPlaintext=false) = %v; want Unix-socket refusal", err)
 	}
 }
 

@@ -191,8 +191,9 @@ exactly. Any other key is refused, in the URL form as well as key=value form:
 and `sslkey` (no client certificates), `options` (set per-role settings with
 `ALTER ROLE ... SET`), `target_session_attrs`, `hostaddr`, `connect_timeout`
 and `default_query_exec_mode`. Connect directly or through a session-mode
-pooler, never a transaction-mode one. Write an IPv6 host bare in key=value form
-(`host=::1`), not bracketed. Name a writer endpoint, not a host list: without
+pooler, never a transaction-mode one. Write an IPv6 host bare in key=value and
+URL query form (`host=::1`), not bracketed (brackets belong only in the URL
+authority, `postgres://[::1]`). Name a writer endpoint, not a host list: without
 `target_session_attrs` the driver takes the first host that accepts a login,
 which can be a standby. A plaintext sidecar (the Cloud SQL Auth Proxy, a local
 PgBouncer) does not meet the rule; `db_allow_plaintext` is not the way to make
