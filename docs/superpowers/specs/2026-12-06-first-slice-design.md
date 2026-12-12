@@ -79,7 +79,7 @@ tests.
   that is the same on both engines, lock rows instead of advisory locks
   or `DBMS_LOCK`, `FOR UPDATE WAIT n`, word analysis in Go, test schemas
   as Oracle users.
-- Every commit: the two security reviews (CLAUDE.md); every
+- Every commit: the security review (CLAUDE.md; one since Eric's ruling of 2026-12-12); every
   database-touching change: the `oracle-db-admin` review.
 - Go toolchain: the local toolchain is 1.27; `go.mod` pins what part 1
   chooses.
@@ -491,7 +491,7 @@ Operations in scope (operationIds): `getAuthorizationServerMetadata`,
 ## Order and gates
 
 Each part: plan (writing-plans), subagent-driven execution, per-task
-reviews, the two security reviews before every commit, the
+reviews, the security review before every commit, the
 `oracle-db-admin` review for database-touching work, a whole-branch
 review, the Done gate, then Eric decides on merge. The ADB script is
 part 1's first task (Eric). Store tasks may be built and reviewed on
