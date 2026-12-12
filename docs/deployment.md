@@ -201,9 +201,13 @@ A Unix socket is created with mode 0600 and guarded by a lock file next to it
 listens on is replaced. The check and the replacement are not atomic, so the
 socket's parent directory must be writable only by the service user.
 
-Every Unix-socket peer shares one api-32 bucket (the key `unix`). That is the
-current behavior; a proxy in front of the socket puts all its clients in that
-one bucket.
+The Unix socket serves local clients only (ADR 0004). Every Unix-socket peer
+shares one api-32 bucket (the key `unix`), chosen before `trusted_proxies` or
+`X-Forwarded-For` is read. A reverse proxy must connect over TCP and be listed
+in `trusted_proxies`; a proxy on the socket is not supported, and its clients
+would all share that one bucket. A proxy on the same host is listed as
+`127.0.0.1/32` (or `::1/128`); then any local process that can reach the TCP
+listener can choose its own api-32 source address through `X-Forwarded-For`.
 
 ## Rate limits
 

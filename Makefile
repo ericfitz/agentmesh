@@ -36,13 +36,13 @@ CODE_CHANGED := $(filter-out $(DOCS_PATHS),$(CHANGED))
 
 # Store row: a change only under internal/store/tokens/ runs that package
 # alone (store-test-tokens); any other store path runs the whole suite.
-STORE_PATHS := internal/store/% internal/access/% internal/secret/% tools/dbreset/% tools/adbsetup/% tools/pgscram/% deploy/compose.yaml scripts/dev-db.sh scripts/test-preflight.sh go.mod go.sum
+STORE_PATHS := internal/store/% internal/access/% internal/secret/% tools/dbreset/% tools/adbsetup/% tools/pgscram/% deploy/compose.yaml scripts/dev-db.sh scripts/test-preflight.sh scripts/db-reset.sh scripts/with-keys.sh Makefile go.mod go.sum
 STORE_CHANGED := $(filter $(STORE_PATHS),$(CODE_CHANGED))
 STORE_SUITE := $(if $(STORE_CHANGED),$(if $(filter-out internal/store/tokens/%,$(STORE_CHANGED)),store-test,store-test-tokens))
 
 # API row: the HTTP chain and its packages run api-test (Postgres unless
 # AGENTMESH_API_ENGINE says otherwise); CATS joins this row in part 2.
-API_PATHS := api/% internal/api/% internal/middleware/% internal/httpserver/% internal/problem/% internal/opmeta/% internal/ratelimit/% internal/handlers/% internal/access/% internal/secret/% internal/config/% internal/apitest/% cmd/% go.mod go.sum
+API_PATHS := api/% internal/store/% internal/api/% internal/middleware/% internal/httpserver/% internal/problem/% internal/opmeta/% internal/ratelimit/% internal/handlers/% internal/access/% internal/secret/% internal/config/% internal/apitest/% cmd/% go.mod go.sum
 API_CHANGED := $(filter $(API_PATHS),$(CODE_CHANGED))
 
 # Scripts row and image row.

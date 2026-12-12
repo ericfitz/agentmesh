@@ -27,3 +27,12 @@ Part 1 (the server foundation) merged into main at bfb4802. Its reviews left fiv
 - Decisions 2 to 5 are code, contract or design changes, and each lands with tests in part 2's work (or earlier, as a small task of its own).
 - Decision 1 needs only a sentence in `docs/deployment.md`.
 - Issues #30, #20, #31, #34 and #38 record the ruling, and each closes when its change lands on main.
+
+## Rulings for the implementation plan (Eric, 2026-12-11)
+
+These answer the two questions the implementation notes left to the plan.
+
+6. **The development setting is `db_allow_plaintext`** (`true` or `false`, default `false`), and `AGENTMESH_SERVER_DB_ALLOW_PLAINTEXT` may set it like any other key. The environment can already override `db_connect`, so the variable grants nothing new; the warn line at startup shows it is on.
+7. **A Unix-socket Postgres host counts as plaintext.** It is refused unless `db_allow_plaintext` is `true`. Production uses TCP with `sslmode=verify-full`, even on the database's own host.
+8. **The `db_connect` allow-list is minimal:** `host`, `port`, `dbname`, `sslmode`, `sslrootcert` and `application_name`. Any other key is refused (client certificates, `hostaddr` and `target_session_attrs` included) until a deployment needs it. (Controller's correction, 2026-12-12: `connect_timeout` was in the list Eric approved and is dropped. The connector sets the dial timeout itself and overwrites it, so the key would have no effect.)
+9. **The Postgres connector applies the same allow-list**, not only the configuration check, so no key in `db_connect` can be `passfile=`, `service=`, an alias, a repeat or an unknown key, whichever path reaches the driver. The driver still reads libpq environment variables and home-directory files for what the string leaves unset; the allow-list does not cover those (#30). The TLS judgment stays in the configuration check, because the test harness connects in plain text; every production path loads the configuration first.

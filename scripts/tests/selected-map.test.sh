@@ -31,9 +31,9 @@ check "markdown anywhere" "" internal/store/README.md
 check "LICENSE" "" LICENSE
 check ".gitignore" "" .gitignore
 check "docs and CLAUDE.md together" "" docs/a.md CLAUDE.md
-check "tokens package only" "store-test-tokens" internal/store/tokens/store.go
-check "other store path" "store-test" internal/store/dialect/dialect.go
-check "tokens and another store path" "store-test" internal/store/tokens/store.go internal/store/dialect/dialect.go
+check "tokens package only" "api-test store-test-tokens" internal/store/tokens/store.go
+check "other store path" "api-test store-test" internal/store/dialect/dialect.go
+check "tokens and another store path" "api-test store-test" internal/store/tokens/store.go internal/store/dialect/dialect.go
 check "dbreset" "store-test" tools/dbreset/main.go
 check "adbsetup" "store-test" tools/adbsetup/main.go
 check "pgscram" "store-test" tools/pgscram/main.go
@@ -56,7 +56,9 @@ check "go.sum" "api-test store-test" go.sum
 check "access" "api-test store-test" internal/access/principal.go
 check "secret" "api-test store-test" internal/secret/secret.go
 check "script" "scripts-test" scripts/dev-up.sh
-check "Makefile" "scripts-test" Makefile
+check "Makefile" "scripts-test store-test" Makefile
+check "db-reset.sh" "scripts-test store-test" scripts/db-reset.sh
+check "with-keys.sh" "scripts-test store-test" scripts/with-keys.sh
 check "Dockerfile" "image" deploy/Dockerfile
 check ".dockerignore" "image" .dockerignore
 check "a new package" "$all" internal/newpkg/x.go
@@ -81,11 +83,11 @@ git -C "$tmp" update-ref refs/remotes/origin/main HEAD
 git -C "$tmp" mv internal/store/dialect/a.go docs/moved.md
 rc=0
 out=$(cd "$tmp" && make --no-print-directory selected-print 2>&1) || rc=$?
-if [[ $rc -eq 0 && $out == "store-test" ]]; then
+if [[ $rc -eq 0 && $out == "api-test store-test" ]]; then
 	echo "PASS a file moved out of the store selects by its old path"
 	pass=$((pass + 1))
 else
-	echo "FAIL a file moved out of the store selects by its old path: want 'store-test', got '$out' (rc=$rc)"
+	echo "FAIL a file moved out of the store selects by its old path: want 'api-test store-test', got '$out' (rc=$rc)"
 	fail=$((fail + 1))
 fi
 
