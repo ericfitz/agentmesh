@@ -1,0 +1,393 @@
+-- +stmt table scopes(id,name,state,created_at,done_at,retired_at)
+CREATE TABLE scopes (
+    id NUMBER(16) GENERATED ALWAYS AS IDENTITY (MAXVALUE 9007199254740991),
+    name VARCHAR2(63 BYTE) NOT NULL,
+    state VARCHAR2(8 BYTE) NOT NULL CONSTRAINT sco_state_ck CHECK (state IN ('open', 'done', 'retired')),
+    created_at TIMESTAMP(3) NOT NULL,
+    done_at TIMESTAMP(3),
+    retired_at TIMESTAMP(3),
+    CONSTRAINT sco_pk PRIMARY KEY (id),
+    CONSTRAINT sco_name_uq UNIQUE (name)
+)
+
+-- +stmt constraint identities.identities_scope_fk foreign-key(scope_id) scopes(id)
+ALTER TABLE identities ADD CONSTRAINT identities_scope_fk FOREIGN KEY (scope_id) REFERENCES scopes (id)
+
+-- +stmt index identities_scope_ix identities(scope_id)
+CREATE INDEX identities_scope_ix ON identities (scope_id)
+
+-- +stmt table credentials(id,identity_id,kind,secret_hash,created_at,revoked_at,live_identity_id)
+CREATE TABLE credentials (
+    id NUMBER(16) GENERATED ALWAYS AS IDENTITY (MAXVALUE 9007199254740991),
+    identity_id NUMBER(16) NOT NULL CONSTRAINT cred_identity_id_fk REFERENCES identities (id),
+    kind VARCHAR2(20 BYTE) NOT NULL CONSTRAINT cred_kind_ck CHECK (kind IN ('client_secret_basic', 'private_key_jwt')),
+    secret_hash VARCHAR2(64 BYTE),
+    created_at TIMESTAMP(3) NOT NULL,
+    revoked_at TIMESTAMP(3),
+    live_identity_id NUMBER(16),
+    CONSTRAINT cred_pk PRIMARY KEY (id),
+    CONSTRAINT cred_live_identity_id_uq UNIQUE (live_identity_id),
+    CONSTRAINT cred_hash_ck CHECK ((kind = 'client_secret_basic' AND secret_hash IS NOT NULL) OR (kind <> 'client_secret_basic' AND secret_hash IS NULL)),
+    CONSTRAINT cred_live_ck CHECK ((live_identity_id IS NULL AND revoked_at IS NOT NULL) OR (live_identity_id IS NOT NULL AND live_identity_id = identity_id AND revoked_at IS NULL))
+)
+
+-- +stmt index cred_identity_id_ix credentials(identity_id)
+CREATE INDEX cred_identity_id_ix ON credentials (identity_id)
+
+-- +stmt table credential_keys(id,credential_id,ordinal,kty,crv,alg,kid,x,y)
+CREATE TABLE credential_keys (
+    id NUMBER(16) GENERATED ALWAYS AS IDENTITY (MAXVALUE 9007199254740991),
+    credential_id NUMBER(16) NOT NULL CONSTRAINT ckey_credential_id_fk REFERENCES credentials (id),
+    ordinal NUMBER(16) NOT NULL CONSTRAINT ckey_ordinal_ck CHECK (ordinal BETWEEN 1 AND 10),
+    kty VARCHAR2(8 BYTE) NOT NULL,
+    crv VARCHAR2(16 BYTE) NOT NULL,
+    alg VARCHAR2(8 BYTE) NOT NULL,
+    kid VARCHAR2(128 BYTE),
+    x VARCHAR2(128 BYTE) NOT NULL,
+    y VARCHAR2(128 BYTE),
+    CONSTRAINT ckey_pk PRIMARY KEY (id),
+    CONSTRAINT ckey_credential_id_ordinal_uq UNIQUE (credential_id, ordinal)
+)
+
+-- +stmt table reg_tokens(id,identity_id,token_hash,created_at,revoked_at,live_identity_id)
+CREATE TABLE reg_tokens (
+    id NUMBER(16) GENERATED ALWAYS AS IDENTITY (MAXVALUE 9007199254740991),
+    identity_id NUMBER(16) NOT NULL CONSTRAINT regt_identity_id_fk REFERENCES identities (id),
+    token_hash VARCHAR2(64 BYTE) NOT NULL,
+    created_at TIMESTAMP(3) NOT NULL,
+    revoked_at TIMESTAMP(3),
+    live_identity_id NUMBER(16),
+    CONSTRAINT regt_pk PRIMARY KEY (id),
+    CONSTRAINT regt_token_hash_uq UNIQUE (token_hash),
+    CONSTRAINT regt_live_identity_id_uq UNIQUE (live_identity_id),
+    CONSTRAINT regt_live_ck CHECK ((live_identity_id IS NULL AND revoked_at IS NOT NULL) OR (live_identity_id IS NOT NULL AND live_identity_id = identity_id AND revoked_at IS NULL))
+)
+
+-- +stmt index regt_identity_id_ix reg_tokens(identity_id)
+CREATE INDEX regt_identity_id_ix ON reg_tokens (identity_id)
+
+-- +stmt table enroll_tokens(id,token_hash,label,identity_name,identity_id,scope_id,uses_left,expires_at,created_at,replaces,revoked_at)
+CREATE TABLE enroll_tokens (
+    id NUMBER(16) GENERATED ALWAYS AS IDENTITY (MAXVALUE 9007199254740991),
+    token_hash VARCHAR2(64 BYTE) NOT NULL,
+    label VARCHAR2(63 BYTE),
+    identity_name VARCHAR2(63 BYTE),
+    identity_id NUMBER(16) CONSTRAINT enrt_identity_id_fk REFERENCES identities (id),
+    scope_id NUMBER(16) CONSTRAINT enrt_scope_id_fk REFERENCES scopes (id),
+    uses_left NUMBER(16) NOT NULL CONSTRAINT enrt_uses_left_ck CHECK (uses_left BETWEEN 0 AND 1000),
+    expires_at TIMESTAMP(3) NOT NULL,
+    created_at TIMESTAMP(3) NOT NULL,
+    replaces NUMBER(1) NOT NULL CONSTRAINT enrt_replaces_ck CHECK (replaces IN (0, 1)),
+    revoked_at TIMESTAMP(3),
+    CONSTRAINT enrt_pk PRIMARY KEY (id),
+    CONSTRAINT enrt_token_hash_uq UNIQUE (token_hash)
+)
+
+-- +stmt index enrt_identity_name_ix enroll_tokens(identity_name)
+CREATE INDEX enrt_identity_name_ix ON enroll_tokens (identity_name)
+
+-- +stmt index enrt_identity_id_ix enroll_tokens(identity_id)
+CREATE INDEX enrt_identity_id_ix ON enroll_tokens (identity_id)
+
+-- +stmt index enrt_scope_id_ix enroll_tokens(scope_id)
+CREATE INDEX enrt_scope_id_ix ON enroll_tokens (scope_id)
+
+-- +stmt table assertion_jtis(identity_id,jti,expires_at)
+CREATE TABLE assertion_jtis (
+    identity_id NUMBER(16) NOT NULL CONSTRAINT ajti_identity_id_fk REFERENCES identities (id),
+    jti VARCHAR2(256 BYTE) NOT NULL,
+    expires_at TIMESTAMP(3) NOT NULL,
+    CONSTRAINT ajti_pk PRIMARY KEY (identity_id, jti)
+)
+
+-- +stmt index ajti_expires_at_ix assertion_jtis(expires_at)
+CREATE INDEX ajti_expires_at_ix ON assertion_jtis (expires_at)
+
+-- +stmt table admin_refs(id,identity_id,created_at)
+CREATE TABLE admin_refs (
+    id NUMBER(16) GENERATED ALWAYS AS IDENTITY (MAXVALUE 9007199254740991),
+    identity_id NUMBER(16) NOT NULL CONSTRAINT admr_identity_id_fk REFERENCES identities (id),
+    created_at TIMESTAMP(3) NOT NULL,
+    CONSTRAINT admr_pk PRIMARY KEY (id),
+    CONSTRAINT admr_identity_id_uq UNIQUE (identity_id)
+)
+
+-- +stmt table bootstrap_bindings(id,entry_kind,entry_name,object_id,created_at)
+CREATE TABLE bootstrap_bindings (
+    id NUMBER(16) GENERATED ALWAYS AS IDENTITY (MAXVALUE 9007199254740991),
+    entry_kind VARCHAR2(20 BYTE) NOT NULL CONSTRAINT bind_entry_kind_ck CHECK (entry_kind IN ('identity', 'scope', 'channel', 'enroll_token')),
+    entry_name VARCHAR2(256 BYTE) NOT NULL,
+    object_id NUMBER(16) NOT NULL,
+    created_at TIMESTAMP(3) NOT NULL,
+    CONSTRAINT bind_pk PRIMARY KEY (id),
+    CONSTRAINT bind_entry_kind_object_id_uq UNIQUE (entry_kind, object_id)
+)
+
+-- +stmt index bind_entry_kind_name_ix bootstrap_bindings(entry_kind,entry_name)
+CREATE INDEX bind_entry_kind_name_ix ON bootstrap_bindings (entry_kind, entry_name)
+
+-- +stmt table markers(name,created_at)
+CREATE TABLE markers (
+    name VARCHAR2(63 BYTE) NOT NULL,
+    created_at TIMESTAMP(3) NOT NULL,
+    CONSTRAINT mark_pk PRIMARY KEY (name)
+)
+
+-- +stmt table shared_settings(name,value,updated_at)
+CREATE TABLE shared_settings (
+    name VARCHAR2(63 BYTE) NOT NULL,
+    value VARCHAR2(256 BYTE) NOT NULL,
+    updated_at TIMESTAMP(3) NOT NULL,
+    CONSTRAINT sset_pk PRIMARY KEY (name)
+)
+
+-- +stmt table channels(id,name,live_name,kind,scope_id,creator_id,owner_id,created_at,deleted_at)
+CREATE TABLE channels (
+    id NUMBER(16) GENERATED ALWAYS AS IDENTITY (MAXVALUE 9007199254740991),
+    name VARCHAR2(256 BYTE) NOT NULL,
+    live_name VARCHAR2(256 BYTE),
+    kind VARCHAR2(8 BYTE) NOT NULL CONSTRAINT chan_kind_ck CHECK (kind IN ('chat', 'tasks', 'memory', 'inbox')),
+    scope_id NUMBER(16) CONSTRAINT chan_scope_id_fk REFERENCES scopes (id),
+    creator_id NUMBER(16) CONSTRAINT chan_creator_id_fk REFERENCES identities (id),
+    owner_id NUMBER(16) CONSTRAINT chan_owner_id_fk REFERENCES identities (id),
+    created_at TIMESTAMP(3) NOT NULL,
+    deleted_at TIMESTAMP(3),
+    CONSTRAINT chan_pk PRIMARY KEY (id),
+    CONSTRAINT chan_live_name_uq UNIQUE (live_name),
+    CONSTRAINT chan_owner_id_uq UNIQUE (owner_id),
+    CONSTRAINT chan_owner_ck CHECK ((kind = 'inbox' AND owner_id IS NOT NULL) OR (kind <> 'inbox' AND owner_id IS NULL)),
+    CONSTRAINT chan_live_ck CHECK ((live_name IS NULL AND deleted_at IS NOT NULL) OR (live_name IS NOT NULL AND live_name = name AND deleted_at IS NULL))
+)
+
+-- +stmt index chan_scope_id_ix channels(scope_id)
+CREATE INDEX chan_scope_id_ix ON channels (scope_id)
+
+-- +stmt index chan_creator_id_ix channels(creator_id)
+CREATE INDEX chan_creator_id_ix ON channels (creator_id)
+
+-- +stmt table acl_identities(channel_id,identity_id,permissions)
+CREATE TABLE acl_identities (
+    channel_id NUMBER(16) NOT NULL CONSTRAINT acli_channel_id_fk REFERENCES channels (id),
+    identity_id NUMBER(16) NOT NULL CONSTRAINT acli_identity_id_fk REFERENCES identities (id),
+    permissions NUMBER(16) NOT NULL CONSTRAINT acli_permissions_ck CHECK (permissions BETWEEN 1 AND 15),
+    CONSTRAINT acli_pk PRIMARY KEY (channel_id, identity_id)
+)
+
+-- +stmt index acli_identity_id_ix acl_identities(identity_id)
+CREATE INDEX acli_identity_id_ix ON acl_identities (identity_id)
+
+-- +stmt table acl_groups(channel_id,group_name,permissions)
+CREATE TABLE acl_groups (
+    channel_id NUMBER(16) NOT NULL CONSTRAINT aclg_channel_id_fk REFERENCES channels (id),
+    group_name VARCHAR2(16 BYTE) NOT NULL CONSTRAINT aclg_group_name_ck CHECK (group_name IN ('everyone', 'admins', 'humans')),
+    permissions NUMBER(16) NOT NULL CONSTRAINT aclg_permissions_ck CHECK (permissions BETWEEN 1 AND 15),
+    CONSTRAINT aclg_pk PRIMARY KEY (channel_id, group_name)
+)
+
+-- +stmt table messages(seq,channel_id,sender_id,sender_kind,session_id,display_name,created_at,msg_type,subject,content,reply_to,thread_root,redacted,size_bytes)
+CREATE TABLE messages (
+    seq NUMBER(16) NOT NULL,
+    channel_id NUMBER(16) NOT NULL CONSTRAINT msg_channel_id_fk REFERENCES channels (id),
+    sender_id NUMBER(16) NOT NULL CONSTRAINT msg_sender_id_fk REFERENCES identities (id),
+    sender_kind VARCHAR2(8 BYTE) NOT NULL CONSTRAINT msg_sender_kind_ck CHECK (sender_kind IN ('agent', 'human', 'server')),
+    session_id NUMBER(16),
+    display_name VARCHAR2(200 BYTE),
+    created_at TIMESTAMP(3) NOT NULL,
+    msg_type VARCHAR2(12 BYTE) NOT NULL CONSTRAINT msg_msg_type_ck CHECK (msg_type IN ('chat', 'task', 'memory', 'acl_change', 'notice')),
+    subject VARCHAR2(200 BYTE),
+    content CLOB NOT NULL,
+    reply_to NUMBER(16),
+    thread_root NUMBER(16) NOT NULL,
+    redacted NUMBER(1) NOT NULL CONSTRAINT msg_redacted_ck CHECK (redacted IN (0, 1)),
+    size_bytes NUMBER(16) NOT NULL CONSTRAINT msg_size_bytes_ck CHECK (size_bytes >= 1),
+    CONSTRAINT msg_pk PRIMARY KEY (seq)
+)
+
+-- +stmt index msg_channel_seq_ix messages(channel_id,seq)
+CREATE INDEX msg_channel_seq_ix ON messages (channel_id, seq)
+
+-- +stmt index msg_channel_thread_seq_ix messages(channel_id,thread_root,seq)
+CREATE INDEX msg_channel_thread_seq_ix ON messages (channel_id, thread_root, seq)
+
+-- +stmt index msg_sender_id_ix messages(sender_id)
+CREATE INDEX msg_sender_id_ix ON messages (sender_id)
+
+-- +stmt table message_metadata(seq,meta_key,meta_value)
+CREATE TABLE message_metadata (
+    seq NUMBER(16) NOT NULL CONSTRAINT mmeta_seq_fk REFERENCES messages (seq),
+    meta_key VARCHAR2(64 BYTE) NOT NULL,
+    meta_value VARCHAR2(1024 BYTE) NOT NULL,
+    CONSTRAINT mmeta_pk PRIMARY KEY (seq, meta_key)
+)
+
+-- +stmt table sessions(id,identity_id,display_name,hint,resume_hash,opened_at,lease_expires_at,closed_at,next_batch_no,last_acked_batch,pending_batch_no,watch_generation)
+CREATE TABLE sessions (
+    id NUMBER(16) GENERATED ALWAYS AS IDENTITY (MAXVALUE 9007199254740991),
+    identity_id NUMBER(16) NOT NULL CONSTRAINT sess_identity_id_fk REFERENCES identities (id),
+    display_name VARCHAR2(200 BYTE) NOT NULL,
+    hint VARCHAR2(63 BYTE),
+    resume_hash VARCHAR2(64 BYTE) NOT NULL,
+    opened_at TIMESTAMP(3) NOT NULL,
+    lease_expires_at TIMESTAMP(3) NOT NULL,
+    closed_at TIMESTAMP(3),
+    next_batch_no NUMBER(16) NOT NULL,
+    last_acked_batch NUMBER(16) NOT NULL,
+    pending_batch_no NUMBER(16),
+    watch_generation NUMBER(16) NOT NULL,
+    CONSTRAINT sess_pk PRIMARY KEY (id),
+    CONSTRAINT sess_resume_hash_uq UNIQUE (resume_hash)
+)
+
+-- +stmt index sess_identity_id_ix sessions(identity_id)
+CREATE INDEX sess_identity_id_ix ON sessions (identity_id)
+
+-- +stmt table subscriptions(id,identity_id,channel_id,created_at,start_seq,acked_seq)
+CREATE TABLE subscriptions (
+    id NUMBER(16) GENERATED ALWAYS AS IDENTITY (MAXVALUE 9007199254740991),
+    identity_id NUMBER(16) NOT NULL CONSTRAINT subs_identity_id_fk REFERENCES identities (id),
+    channel_id NUMBER(16) NOT NULL CONSTRAINT subs_channel_id_fk REFERENCES channels (id),
+    created_at TIMESTAMP(3) NOT NULL,
+    start_seq NUMBER(16) NOT NULL,
+    acked_seq NUMBER(16),
+    CONSTRAINT subs_pk PRIMARY KEY (id),
+    CONSTRAINT subs_identity_id_channel_id_uq UNIQUE (identity_id, channel_id)
+)
+
+-- +stmt index subs_channel_id_ix subscriptions(channel_id)
+CREATE INDEX subs_channel_id_ix ON subscriptions (channel_id)
+
+-- +stmt table cursors(session_id,subscription_id,seq,gap_from_seq)
+CREATE TABLE cursors (
+    session_id NUMBER(16) NOT NULL CONSTRAINT curs_session_id_fk REFERENCES sessions (id),
+    subscription_id NUMBER(16) NOT NULL CONSTRAINT curs_subscription_id_fk REFERENCES subscriptions (id),
+    seq NUMBER(16) NOT NULL,
+    gap_from_seq NUMBER(16),
+    CONSTRAINT curs_pk PRIMARY KEY (session_id, subscription_id)
+)
+
+-- +stmt index curs_subscription_id_ix cursors(subscription_id)
+CREATE INDEX curs_subscription_id_ix ON cursors (subscription_id)
+
+-- +stmt table batch_items(session_id,seq,channel_id)
+CREATE TABLE batch_items (
+    session_id NUMBER(16) NOT NULL CONSTRAINT bitm_session_id_fk REFERENCES sessions (id),
+    seq NUMBER(16) NOT NULL,
+    channel_id NUMBER(16) NOT NULL,
+    CONSTRAINT bitm_pk PRIMARY KEY (session_id, seq)
+)
+
+-- +stmt table batch_channels(session_id,subscription_id,channel_id,end_seq,held_below_seq,gap_from_seq,gap_to_seq,gap_reason)
+CREATE TABLE batch_channels (
+    session_id NUMBER(16) NOT NULL CONSTRAINT bchn_session_id_fk REFERENCES sessions (id),
+    subscription_id NUMBER(16) NOT NULL,
+    channel_id NUMBER(16) NOT NULL,
+    end_seq NUMBER(16) NOT NULL,
+    held_below_seq NUMBER(16),
+    gap_from_seq NUMBER(16),
+    gap_to_seq NUMBER(16),
+    gap_reason VARCHAR2(12 BYTE) CONSTRAINT bchn_gap_reason_ck CHECK (gap_reason IN ('retention', 'catch_up')),
+    CONSTRAINT bchn_pk PRIMARY KEY (session_id, subscription_id)
+)
+
+-- +stmt table idem_receipts(id,identity_id,idem_key,operation,request_hash,attempt,started_at,completed_at,http_status,result_id,result_seq,result_ref,result_time,problem_code,errors)
+CREATE TABLE idem_receipts (
+    id NUMBER(16) GENERATED ALWAYS AS IDENTITY (MAXVALUE 9007199254740991),
+    identity_id NUMBER(16) NOT NULL CONSTRAINT idem_identity_id_fk REFERENCES identities (id),
+    idem_key VARCHAR2(128 BYTE) NOT NULL,
+    operation VARCHAR2(40 BYTE) NOT NULL,
+    request_hash VARCHAR2(64 BYTE) NOT NULL,
+    attempt VARCHAR2(32 BYTE) NOT NULL,
+    started_at TIMESTAMP(3) NOT NULL,
+    completed_at TIMESTAMP(3),
+    http_status NUMBER(16),
+    result_id NUMBER(16),
+    result_seq NUMBER(16),
+    result_ref NUMBER(16),
+    result_time TIMESTAMP(3),
+    problem_code VARCHAR2(32 BYTE),
+    errors CLOB,
+    CONSTRAINT idem_pk PRIMARY KEY (id),
+    CONSTRAINT idem_identity_id_idem_key_uq UNIQUE (identity_id, idem_key)
+)
+
+-- +stmt index idem_completed_at_ix idem_receipts(completed_at)
+CREATE INDEX idem_completed_at_ix ON idem_receipts (completed_at)
+
+-- +stmt column counters.last_created_at time
+ALTER TABLE counters ADD (last_created_at TIMESTAMP(3))
+
+-- +stmt seed
+UPDATE counters SET last_created_at = SYS_EXTRACT_UTC(SYSTIMESTAMP)
+
+-- +stmt not-null counters.last_created_at
+ALTER TABLE counters MODIFY (last_created_at NOT NULL)
+
+-- +stmt seed
+INSERT INTO identities (name, kind, admin, created_at) VALUES ('server', 'server', 0, SYS_EXTRACT_UTC(SYSTIMESTAMP))
+
+-- +stmt seed
+INSERT INTO lock_rows (name)
+    SELECT 'bootstrap' FROM dual UNION ALL SELECT 'admins' FROM dual
+
+-- +stmt grant
+GRANT SELECT, INSERT, UPDATE, DELETE ON scopes TO ${RUNTIME_ROLE}
+
+-- +stmt grant
+GRANT SELECT, INSERT, UPDATE, DELETE ON credentials TO ${RUNTIME_ROLE}
+
+-- +stmt grant
+GRANT SELECT, INSERT, UPDATE, DELETE ON credential_keys TO ${RUNTIME_ROLE}
+
+-- +stmt grant
+GRANT SELECT, INSERT, UPDATE, DELETE ON reg_tokens TO ${RUNTIME_ROLE}
+
+-- +stmt grant
+GRANT SELECT, INSERT, UPDATE, DELETE ON enroll_tokens TO ${RUNTIME_ROLE}
+
+-- +stmt grant
+GRANT SELECT, INSERT, UPDATE, DELETE ON assertion_jtis TO ${RUNTIME_ROLE}
+
+-- +stmt grant
+GRANT SELECT, INSERT, UPDATE, DELETE ON admin_refs TO ${RUNTIME_ROLE}
+
+-- +stmt grant
+GRANT SELECT, INSERT, UPDATE, DELETE ON bootstrap_bindings TO ${RUNTIME_ROLE}
+
+-- +stmt grant
+GRANT SELECT, INSERT, UPDATE, DELETE ON markers TO ${RUNTIME_ROLE}
+
+-- +stmt grant
+GRANT SELECT, INSERT, UPDATE, DELETE ON shared_settings TO ${RUNTIME_ROLE}
+
+-- +stmt grant
+GRANT SELECT, INSERT, UPDATE, DELETE ON channels TO ${RUNTIME_ROLE}
+
+-- +stmt grant
+GRANT SELECT, INSERT, UPDATE, DELETE ON acl_identities TO ${RUNTIME_ROLE}
+
+-- +stmt grant
+GRANT SELECT, INSERT, UPDATE, DELETE ON acl_groups TO ${RUNTIME_ROLE}
+
+-- +stmt grant
+GRANT SELECT, INSERT, UPDATE, DELETE ON messages TO ${RUNTIME_ROLE}
+
+-- +stmt grant
+GRANT SELECT, INSERT, UPDATE, DELETE ON message_metadata TO ${RUNTIME_ROLE}
+
+-- +stmt grant
+GRANT SELECT, INSERT, UPDATE, DELETE ON sessions TO ${RUNTIME_ROLE}
+
+-- +stmt grant
+GRANT SELECT, INSERT, UPDATE, DELETE ON subscriptions TO ${RUNTIME_ROLE}
+
+-- +stmt grant
+GRANT SELECT, INSERT, UPDATE, DELETE ON cursors TO ${RUNTIME_ROLE}
+
+-- +stmt grant
+GRANT SELECT, INSERT, UPDATE, DELETE ON batch_items TO ${RUNTIME_ROLE}
+
+-- +stmt grant
+GRANT SELECT, INSERT, UPDATE, DELETE ON batch_channels TO ${RUNTIME_ROLE}
+
+-- +stmt grant
+GRANT SELECT, INSERT, UPDATE, DELETE ON idem_receipts TO ${RUNTIME_ROLE}

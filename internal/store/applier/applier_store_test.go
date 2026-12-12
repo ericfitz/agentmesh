@@ -289,6 +289,23 @@ func (f *fx) byHand(file schema.File, n int) {
 	f.ddl(q)
 }
 
+// grown reports whether s is the table statement of a table that a later
+// file gives more columns (a column statement): its header lists the columns
+// the table was created with, so it no longer describes the table.
+func grown(files []schema.File, in schema.File, s schema.Statement) bool {
+	if s.Kind != dialect.KindTable {
+		return false
+	}
+	for _, later := range files[in.Version:] {
+		for _, ls := range later.Statements {
+			if ls.Kind == dialect.KindColumn && ls.Object.Table == s.Object.Table {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func TestApplier_FreshApply(t *testing.T) {
 	storetest.EachEngine(t, func(t *testing.T, env *storetest.Env) {
 		f := newFx(t, env)
@@ -299,7 +316,7 @@ func TestApplier_FreshApply(t *testing.T) {
 		}
 		for _, file := range files {
 			for _, s := range file.Statements {
-				if s.Kind == dialect.KindSeed || s.Kind == dialect.KindGrant {
+				if s.Kind == dialect.KindSeed || s.Kind == dialect.KindGrant || grown(files, file, s) {
 					continue
 				}
 				ok, err := f.c.Has(t.Context(), f.x.Owner, s.Kind, s.Object)
@@ -924,8 +941,12 @@ func TestApplier_OneSession(t *testing.T) {
 			return nil
 		}
 		f.mustApply(applier.WithHook(f.opts("one", files), hook))
-		if len(ids) != len(files[0].Statements) {
-			t.Fatalf("the hook saw %d statements, want %d", len(ids), len(files[0].Statements))
+		total := 0
+		for _, file := range files {
+			total += len(file.Statements)
+		}
+		if len(ids) != total {
+			t.Fatalf("the hook saw %d statements, want %d", len(ids), total)
 		}
 		for _, id := range ids {
 			if id != ids[0] {

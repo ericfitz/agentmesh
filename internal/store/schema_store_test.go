@@ -64,6 +64,9 @@ func TestCatalog_Descriptors(t *testing.T) {
 				continue
 			}
 			named++
+			if s.Kind == dialect.KindTable && s.Object.Table == "counters" {
+				continue // 0002 appends last_created_at: the 0001 header no longer lists every column
+			}
 			if !has(s.Kind, s.Object) {
 				t.Errorf("statement %d (%s %+v): Has is false", s.Index, s.Kind, s.Object)
 			}
@@ -201,7 +204,7 @@ func TestCatalog_OwnerSession(t *testing.T) {
 			if err != nil {
 				t.Fatal(safe(env.DB, err))
 			}
-			if len(applied(got).Tables) != 7 || !reflect.DeepEqual(got, want) {
+			if len(applied(got).Tables) != 28 || !reflect.DeepEqual(got, want) {
 				t.Fatalf("snapshot with search_path public:\n got %+v\nwant %+v", got, want)
 			}
 		}
@@ -293,8 +296,16 @@ func TestCatalogParity(t *testing.T) {
 	if !okPg || !okOra {
 		t.Fatal("a snapshot is missing")
 	}
-	if len(pg.Tables) != 7 {
-		t.Fatalf("postgres snapshot has %d tables, want 7: %+v", len(pg.Tables), pg)
+	// Part 1's four tables, 0002's 21 and the applier's three.
+	if len(pg.Tables) != 28 {
+		t.Fatalf("postgres snapshot has %d tables, want 28: %+v", len(pg.Tables), pg)
+	}
+	for _, tb := range pg.Tables {
+		for _, c := range tb.Columns {
+			if strings.HasPrefix(c.Type, "other:") {
+				t.Errorf("%s.%s reads as %q, outside the type mapping", tb.Name, c.Name, c.Type)
+			}
+		}
 	}
 	if !reflect.DeepEqual(pg, ora) {
 		t.Fatalf("snapshots differ:\npostgres %+v\noracle   %+v", pg, ora)
@@ -429,7 +440,13 @@ func TestSchema_IDMax(t *testing.T) {
 		if err := rows.Err(); err != nil {
 			t.Fatal(safe(env.DB, err))
 		}
-		want := []string{"identities.id=9007199254740991", "probe.id=9007199254740991", "probe_parent.id=9007199254740991", "server_tokens.id=9007199254740991"}
+		var want []string
+		for _, tb := range []string{"admin_refs", "bootstrap_bindings", "channels", "credential_keys", "credentials", "enroll_tokens",
+			"identities", "idem_receipts", "probe", "probe_parent", "reg_tokens", "scopes", "server_tokens", "sessions", "subscriptions"} {
+			want = append(want, tb+".id=9007199254740991")
+		}
+		slices.Sort(want) // the query's ORDER BY follows each engine's collation
+		slices.Sort(got)
 		if !slices.Equal(got, want) {
 			t.Fatalf("identity maxima %q, want %q", got, want)
 		}

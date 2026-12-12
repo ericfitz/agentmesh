@@ -57,6 +57,11 @@ type Dialect interface {
 	SessionSetup(owner string) string
 	// Bool is the value bound for a boolean column.
 	Bool(b bool) any
+	// Text is the value bound for a text column (up to 65536 bytes: a CLOB
+	// on Oracle): s itself on Postgres, go-ora's Clob on Oracle, where a
+	// plain string over 32767 bytes does not bind. "" is nil (NULL), as
+	// Oracle stores it; the caller refuses it first (store.CheckText).
+	Text(s string) any
 	// NowPlusMillis is the database clock plus the number of milliseconds
 	// bound at placeholder. Every placeholder argument of a Dialect method
 	// must be the engine's form ($n or :n); any other text panics.

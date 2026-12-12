@@ -106,3 +106,16 @@ func setupFor(ms string) string {
 		" FROM (SELECT set_config('agentmesh.saved_lock_timeout', current_setting('lock_timeout'), true) AS saved) s" +
 		" WHERE s.saved IS NOT NULL"
 }
+
+// TestDialect_TextValue: the value bound for a text column is the string
+// itself, and an empty string is NULL (Oracle stores "" as NULL, so both
+// engines treat it alike).
+func TestDialect_TextValue(t *testing.T) {
+	d := Dialect{}
+	if got := d.Text("a\nb"); got != "a\nb" {
+		t.Errorf("Text = %#v, want the string", got)
+	}
+	if got := d.Text(""); got != nil {
+		t.Errorf("Text(\"\") = %#v, want nil", got)
+	}
+}
