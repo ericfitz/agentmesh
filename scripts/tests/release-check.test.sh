@@ -8,10 +8,13 @@ set -euo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 rc_src=$root/scripts/release-check.sh
 ul_src=$root/scripts/unit-linux.sh
+# shellcheck source=scripts/tests/stat-shim.sh
+. "$root/scripts/tests/stat-shim.sh"
+# shellcheck source=scripts/lib/filestat.sh
+. "$root/scripts/lib/filestat.sh"
 [[ -f $rc_src ]] || { echo "release-check.test: $rc_src not found" >&2; exit 1; }
 real_git=$(command -v git)
 real_make=$(command -v make)
-real_stat=$(command -v stat)
 orig_path=$PATH
 
 tmp=$(mktemp -d)
@@ -28,13 +31,6 @@ result() { # result NAME OK(0|1)
 	fi
 }
 
-# mode_of PATH: octal mode, GNU stat first, BSD second, each validated (GNU
-# `stat -f` prints a filesystem report and exits 0).
-mode_of() {
-	local m
-	if m=$(stat -c %a "$1" 2>/dev/null) && [[ $m =~ ^[0-7]{3,4}$ ]]; then echo "$m"; elif m=$(stat -f %Lp "$1" 2>/dev/null) && [[ $m =~ ^[0-7]{3,4}$ ]]; then echo "$m"; else echo none; fi
-}
-
 home=$tmp/home
 mkdir -p "$home/.keys" "$tmp/shims"
 chmod 700 "$home/.keys"
@@ -45,6 +41,8 @@ mk_checkout() { # prints a fake checkout holding a copy of the runner
 	d=$(mktemp -d "$tmp/co.XXXXXX")
 	mkdir -p "$d/scripts"
 	cp "$rc_src" "$d/scripts/release-check.sh"
+	mkdir "$d/scripts/lib"
+	cp "$root/scripts/lib/filestat.sh" "$d/scripts/lib/"
 	echo "$d"
 }
 
@@ -92,7 +90,7 @@ if [[ $out != *RAW-LOG-MARKER* ]]; then result "the summary does not carry step 
 out_dir=$co/.local/test-out/release-check
 run_dir=$(find "$out_dir" -mindepth 1 -maxdepth 1 -type d | head -n 1)
 if [[ -s $run_dir/lint.log && -s $run_dir/dev-up-test.log ]]; then result "each step has its own log inside one fresh run directory" 1; else result "each step has its own log inside one fresh run directory" 0; fi
-mode=$(mode_of "$run_dir")
+mode=$(file_mode "$run_dir")
 if [[ $mode == 700 ]]; then result "the run directory is mode 700" 1; else result "the run directory is mode 700" 0; fi
 if [[ ! -e $lock ]]; then result "the lock is released at the end" 1; else result "the lock is released at the end" 0; fi
 
@@ -161,21 +159,6 @@ out=$(env HOME="$tmp/home3" PATH="$tmp/shims:$orig_path" bash "$co/scripts/relea
 if [[ $rc -ne 0 && $out == *"$tmp/home3/.keys"* && ! -e $tmp/home3/.keys/.agentmesh-release.lock ]]; then result "a group-writable lock parent is refused naming it" 1; else result "a group-writable lock parent is refused naming it" 0; fi
 
 # stat probing: a GNU-like and a BSD-like stat both refuse a group-writable output parent; junk is refused.
-mk_stat_shim() { # mk_stat_shim DIR gnu|bsd|junk
-	mkdir -p "$1"
-	cat >"$1/stat" <<ST
-#!/usr/bin/env bash
-case "$2:\$1" in
-gnu:-c) shift 2; exec "$real_stat" -f %Lp "\$@" ;;
-gnu:-f) printf '  File: "%s"\n    ID: 0 Namelen: 255 Type: ext2/ext3\nBlock size: 4096\n' "\$3"; exit 0 ;;
-bsd:-c) echo "stat: illegal option -- c" >&2; exit 1 ;;
-bsd:-f) exec "$real_stat" "\$@" ;;
-junk:*) echo "junk"; exit 0 ;;
-esac
-exec "$real_stat" "\$@"
-ST
-	chmod +x "$1/stat"
-}
 for flavor in gnu bsd; do
 	mk_stat_shim "$tmp/stat-$flavor" "$flavor"
 	co=$(mk_checkout)
@@ -396,6 +379,41 @@ echo "pkg/a.go export-ignore" >"$ul/.gitattributes"
 : >"$tmp/docker.args"
 ulrun "$ul"
 if [[ $rc -ne 0 && $out == *"pkg/a.go"* && ! -s $tmp/docker.args ]]; then result "an export-ignore file fails the snapshot naming it, before docker" 1; else result "an export-ignore file fails the snapshot naming it, before docker" 0; fi
+
+# A real index that git add -A in a temporary copy could not mirror is refused
+# (never silently misread): assume-unchanged and skip-worktree entries, a split
+# index, and an unmerged one. Each is refused naming what is wrong, before docker.
+refused_ul() { # refused_ul NAME REPO WORD...: ulrun REPO fails, names each WORD, and docker never ran
+	local name=$1 r=$2 w ok=1
+	shift 2
+	: >"$tmp/docker.args"
+	ulrun "$r"
+	[[ $rc -ne 0 && ! -s $tmp/docker.args ]] || ok=0
+	for w in "$@"; do [[ $out == *"$w"* ]] || ok=0; done
+	result "$name" $ok
+}
+ul=$(mk_ulrepo)
+"$real_git" -C "$ul" update-index --assume-unchanged pkg/a.go
+echo edited-but-hidden >"$ul/pkg/a.go"
+refused_ul "an assume-unchanged entry is refused naming the path, before docker" "$ul" pkg/a.go assume-unchanged
+ul=$(mk_ulrepo)
+"$real_git" -C "$ul" update-index --skip-worktree pkg/a.go
+refused_ul "a skip-worktree entry is refused naming the path, before docker" "$ul" pkg/a.go skip-worktree
+ul=$(mk_ulrepo)
+"$real_git" -C "$ul" config core.splitIndex true
+"$real_git" -C "$ul" update-index --split-index
+echo edited >"$ul/pkg/a.go"
+gitdir_before=$(cd "$ul/.git" && find . | sort | tr '\n' ' ')
+refused_ul "a split index is refused, before docker" "$ul" "split index"
+gitdir_after=$(cd "$ul/.git" && find . | sort | tr '\n' ' ')
+if [[ $gitdir_before == "$gitdir_after" ]]; then result "a split-index repository's git directory is unchanged by the refusal (no new sharedindex)" 1; else result "a split-index repository's git directory is unchanged by the refusal (no new sharedindex)" 0; fi
+ulrun "$ul" --snapshot "$tmp/snap-split"
+gitdir_after=$(cd "$ul/.git" && find . | sort | tr '\n' ' ')
+if [[ $rc -ne 0 && ! -e $tmp/snap-split && $gitdir_before == "$gitdir_after" ]]; then result "--snapshot of a split-index repository is refused and leaves the git directory unchanged" 1; else result "--snapshot of a split-index repository is refused and leaves the git directory unchanged" 0; fi
+ul=$(mk_ulrepo)
+blob=$("$real_git" -C "$ul" hash-object -w "$ul/pkg/a.go")
+printf '0 0000000000000000000000000000000000000000\tpkg/a.go\n100644 %s 2\tpkg/a.go\n100644 %s 3\tpkg/a.go\n' "$blob" "$blob" | "$real_git" -C "$ul" update-index --index-info
+refused_ul "an unmerged index is refused naming the path, before docker" "$ul" pkg/a.go unmerged
 
 # A git failure stops the run before docker is called.
 cat >"$tmp/shims/git" <<GT

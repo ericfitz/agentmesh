@@ -96,12 +96,11 @@ fi
 bash "$root/scripts/check-tools.sh" oci jq >/dev/null
 
 uid=$(id -u)
-mode_owner() {
-	if stat -f '%Lp %u' "$1" >/dev/null 2>&1; then stat -f '%Lp %u' "$1"; else stat -c '%a %u' "$1"; fi
-}
+# shellcheck source=scripts/lib/filestat.sh
+. "$root/scripts/lib/filestat.sh"
 # secure PATH dir|file: no symlink, the type, mode 700 or 600, owned by the caller.
 secure() {
-	local m o want=600
+	local m o mo want=600
 	[[ ! -L $1 ]] || die "$1 is a symlink"
 	if [[ $2 == dir ]]; then
 		[[ -d $1 ]] || die "$1 does not exist or is not a directory"
@@ -109,7 +108,8 @@ secure() {
 	else
 		[[ -f $1 ]] || die "$1 does not exist or is not a regular file"
 	fi
-	read -r m o <<<"$(mode_owner "$1")"
+	mo=$(file_mode_owner "$1") || die "cannot read the mode and owner of $1"
+	read -r m o <<<"$mo"
 	[[ $m == "$want" ]] || die "$1 has mode $m, want $want"
 	[[ $o == "$uid" ]] || die "$1 is not owned by the caller"
 }

@@ -33,7 +33,8 @@ completed files stay with the old role, so revoke from the old role by hand.
 schema version differs from the one the binary was built for; the message
 names both versions; see
 [`internal/store/startup.go`](../internal/store/startup.go) (`CheckStartup`).
-On Postgres the owner check is `pg_has_role(..., 'MEMBER')` of both `session_user` and
+On Postgres the owner check is `pg_has_role(..., 'MEMBER')` of both
+`session_user` and
 `current_user`, so a member of the owner's role (inherited or not: it could
 `SET ROLE` to the owner) and a superuser (a member of every role) are refused
 too (`ownsSchema` in the same file); `admin schema apply` refuses a session
@@ -108,8 +109,9 @@ fence).
   refused; on Postgres, and for a seed on both engines, the statement rolls
   back with its record. The run then releases its lease and fails. On Oracle,
   run the plain apply again: it resumes at that statement, which answers
-  "already exists" and is checked against the catalog. On Postgres the rerun
-  hits the same limit again (a known limitation). If the release failed
+  "already exists" (or "already gone" for a drop) and is checked against the
+  catalog. On Postgres the rerun hits the same limit again (a known
+  limitation, issue #39). If the release failed
   too, a later plain run reports the expired holder: confirm the old run has
   stopped, then use the take-over procedure above.
 - On Oracle the DDL autocommits, so a failed run can leave part of a file
@@ -153,10 +155,13 @@ another.
 `db_connect` carries no credential. Any text containing "password" is refused
 on both engines; on Postgres a `postgres://` URL also refuses any `@`
 (see [`internal/config/config.go`](../internal/config/config.go),
-`checkConnect`; the `user@` rule is Postgres-only, and Oracle checks "password" and the descriptor form). An unknown key or
+`checkConnect`; the `user@` rule is Postgres-only, and Oracle checks "password"
+and the descriptor form). An unknown key or
 variable is named in the error only when its name is plain; otherwise the
-error omits it (`decode` and `Load` in the same file). On Postgres `db_connect` is a
-`postgres://` URL or `key=value` pairs. **On Oracle it is the service's full connect descriptor**,
+error omits it (`decode` and `Load` in the same file). On Postgres `db_connect`
+is a
+`postgres://` URL or `key=value` pairs.
+**On Oracle it is the service's full connect descriptor**,
 beginning with `(`, as the wallet's `tnsnames.ora` gives it for the service:
 the server resolves no alias. Every `(ADDRESS=...)` must name `PROTOCOL=TCPS`,
 and the session is checked to be TLS after the login. The password comes from
@@ -174,9 +179,11 @@ uses `sslmode=disable` on its private network as a development-only choice,
 because its Postgres image has no TLS. A production deployment sets
 `sslmode=verify-full`. Oracle has no such choice: TCPS is required.
 
-**libpq environment variables** (`PGSSLMODE`, `PGHOST`, `PGPORT`, `PGSSLROOTCERT`
+**libpq environment variables** (`PGSSLMODE`, `PGHOST`, `PGPORT`,
+`PGSSLROOTCERT`
 and the rest) are read by the Postgres driver for anything `db_connect` leaves
-unset, outside the server's own checks ([`internal/store/pg/pg.go`](../internal/store/pg/pg.go),
+unset, outside the server's own checks
+([`internal/store/pg/pg.go`](../internal/store/pg/pg.go),
 `pgx.ParseConfig`). The driver also reads service files (`PGSERVICEFILE`,
 `PGSERVICE`, a `service=` setting) and the default certificate files in the
 service user's home directory. The service environment must not set the
@@ -219,7 +226,8 @@ effective limit is up to N times the setting, and a restart clears the counts.
   token and registration endpoints cannot know the client before they read, so
   they read up to `max_request_bytes` first, under api-32's limit per address
   and a 30-second body read deadline
-  ([`internal/middleware/bounds.go`](../internal/middleware/bounds.go), `DefaultBodyReadTimeout`).
+  ([`internal/middleware/bounds.go`](../internal/middleware/bounds.go),
+  `DefaultBodyReadTimeout`).
 - `max_request_bytes` bounds the payload admitted for a request, not the
   memory it takes: the reader can hold one byte more, and a growing buffer has
   spare capacity. Size the process with headroom.
@@ -229,13 +237,15 @@ effective limit is up to N times the setting, and a restart clears the counts.
 One replica uses `db_max_open_conns` sessions for requests plus one for the
 wake poller (a pool of its own), that is `db_max_open_conns + 1`
 (see [`internal/store/wake/wake.go`](../internal/store/wake/wake.go): `Start`).
-`admin schema apply` opens a pool of its own; it normally pins one session and may take one more for a release after a
+`admin schema apply` opens a pool of its own; it normally pins one session and
+may take one more for a release after a
 failure; replicas are stopped meanwhile (see "Applying the schema"). Over the
 replicas that are running, the sum must stay under the database's session
 limit. The Always
 Free ADB allows 30 simultaneous sessions (Oracle's documentation); a paid ADB's
 limit scales with its ECPUs, and Postgres' is `max_connections` less the slots
-reserved for superusers (`superuser_reserved_connections`) and, from Postgres 16,
+reserved for superusers (`superuser_reserved_connections`) and, from Postgres
+16,
 those reserved for roles with `pg_use_reserved_connections`
 (`reserved_connections`). `docs/test-databases.md` has the sessions the test
 suites use.
@@ -270,8 +280,10 @@ apply and the server with TLS at `https://localhost:8421`; `make dev-up-test`
 is its smoke test; it leaves the stack up, and `make dev-down` stops it.
 With the Compose and Docker versions tested (Compose 5.8.1, Docker Engine
 29.10.1), Compose copies a secret taken from `environment:` into the
-container's writable layer (not a tmpfs; `docker diff` lists the file), so the owner's password stays on the
-Docker VM's disk in the exited schema-apply container until `scripts/dev-down.sh`
+container's writable layer (not a tmpfs; `docker diff` lists the file), so the
+owner's password stays on the
+Docker VM's disk in the exited schema-apply container until
+`scripts/dev-down.sh`
 removes it. The server container cannot reach that file.
 
 ## The release check
@@ -279,7 +291,8 @@ removes it. The server container cannot reach that file.
 `make release-check` runs every suite once: lint, generate-check, unit, vuln,
 scripts-test, the store suite on both engines, the API suite on Postgres and
 again on the ADB, the unit tests in a Linux container of the pinned Go image,
-the image build and the compose smoke test (`make dev-up-test`, which leaves the stack up).
+the image build and the compose smoke test (`make dev-up-test`, which leaves the
+stack up).
 
 The Linux pass runs over a snapshot built from git objects: the real index
 plus the working changes (`git add -A` in a temporary index over a disposable
@@ -287,7 +300,10 @@ object database, so the repository's object store is not written). It holds
 tracked files with their uncommitted changes and untracked files that are not
 ignored, never the ignored ones. A submodule or nested repository with a
 commit is an empty directory in it; an untracked nested repository with no
-commit makes the snapshot fail (closed). The extracted files are compared with
+commit makes the snapshot fail (closed). So does an index the copy cannot
+mirror: an entry marked assume-unchanged or skip-worktree, a split index
+(`core.splitIndex` or a `sharedindex.*` file) or an unmerged entry; the message
+names the paths and the way to clear it. The extracted files are compared with
 the tree's list, and any difference (an `export-ignore` attribute, say) fails
 the run.
 
@@ -302,11 +318,15 @@ among it `MAKEFLAGS`, `STORE_PKGS`, every `AGENTMESH_*` variable,
 `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, `NO_PROXY` and `SSL_CERT_FILE` and
 `SSL_CERT_DIR`. Clearing the proxy variables does not force traffic through a
 proxy: a site that requires all traffic through one enforces that in its
-network configuration. Nothing exported or passed to the outer `make` changes
-what a step runs. The run's logs go to a fresh
+network configuration. The runner fixes the step list, the engine assignments
+and the test flags: nothing exported or passed to the outer `make` changes
+those. It does not neutralize `PATH`, `GOENV`, `GOPROXY` and the other
+allow-listed settings, which pass through and can change what a step does. The
+run's logs go to a fresh
 directory under `.local/test-out/release-check/` (mode 700; every directory of
 the path, `.local`, `.local/test-out` and `release-check`, must be a real
-directory owned by you, not writable by group or others, and never a symlink), and only a summary prints: on a failure the
+directory owned by you, not writable by group or others, and never a symlink),
+and only a summary prints: on a failure the
 step, its exit status, its duration and its log path, never the log's text.
 One lock per user, `~/.keys/.agentmesh-release.lock`, is held for the whole run
 and never taken over; a second run, in any checkout, is refused naming it. A

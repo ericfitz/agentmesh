@@ -82,13 +82,15 @@ mutating_calls() { grep -c -E -- 'create|update|start|generate-wallet' "$state/a
 keyval() { (set +u; . "$keys/$1"; printf '%s' "${!1}"); }
 filesum() { { cat "$@" 2>/dev/null || true; } | shasum -a 256 | cut -d' ' -f1; }
 walletsum() { [[ -d $keys/agentmesh-adb-wallet ]] || { echo none; return; }; (cd "$keys/agentmesh-adb-wallet" && find . -type f | sort | xargs cat | shasum -a 256 | cut -d' ' -f1); }
+# The mode is the shared probe's; only the modification time needs the per-OS dispatch.
+# shellcheck source=scripts/lib/filestat.sh
+. "$here/../lib/filestat.sh"
+mode() { file_mode "$1"; }
 case $(uname -s) in
 Darwin)
-	mode() { stat -f '%Lp' "$1"; }
 	mtime_utc() { date -u -r "$(stat -f '%m' "$1")" '+%Y-%m-%dT%H:%M:%SZ'; }
 	;;
 Linux)
-	mode() { stat -c '%a' "$1"; }
 	mtime_utc() { date -u -d "@$(stat -c '%Y' "$1")" '+%Y-%m-%dT%H:%M:%SZ'; }
 	;;
 *) echo "provision-test-adb.test: unsupported OS $(uname -s)" >&2; exit 1 ;;

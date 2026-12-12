@@ -14,6 +14,8 @@ set -euo pipefail
 set +xv
 
 repo=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
+# shellcheck source=scripts/lib/filestat.sh
+. "$repo/scripts/lib/filestat.sh"
 # Self-test of this script's guards only: AGENTMESH_SMOKE_SCRIPTS names a directory
 # holding stand-ins for dev-up.sh, dev-down.sh and dev-db.sh, honored only with
 # AGENTMESH_SMOKE_SELFTEST=1.
@@ -157,9 +159,7 @@ under_keys=$(grep -c "^$keys_dir/" <<<"$server_mounts" || true)
 grep -qx "$keys_dir/agentmesh-dev-server.key|/etc/agentmesh/tls/server.key|false" <<<"$server_mounts" || ok=0
 ! grep -q "^$keys_dir|" <<<"$mounts_all" || ok=0
 ! grep -q 'agentmesh-dev-ca.key' <<<"$mounts_all" || ok=0
-mode=none
-if m=$(stat -c %a "$keys_dir/agentmesh-dev-server.key" 2>/dev/null) && [[ $m =~ ^[0-7]{3,4}$ ]]; then mode=$m
-elif m=$(stat -f %Lp "$keys_dir/agentmesh-dev-server.key" 2>/dev/null) && [[ $m =~ ^[0-7]{3,4}$ ]]; then mode=$m; fi
+mode=$(file_mode "$keys_dir/agentmesh-dev-server.key" 2>/dev/null) || mode=none
 [[ $mode == 600 ]] || ok=0
 result "the server mounts exactly one path under ~/.keys (the server key, read-only), no container mounts the keys directory or the CA key, and the key file is still mode 600" $ok
 

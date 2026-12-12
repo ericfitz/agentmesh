@@ -2,7 +2,10 @@
 # Self-test for scripts/with-keys.sh. Prints one line per case and a count.
 set -euo pipefail
 
-script="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/with-keys.sh"
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+script="$(cd "$here/.." && pwd)/with-keys.sh"
+# shellcheck source=scripts/tests/stat-shim.sh
+. "$here/stat-shim.sh"
 [[ -f $script ]] || { echo "with-keys.test: $script not found" >&2; exit 1; }
 
 tmp=$(mktemp -d)
@@ -160,6 +163,19 @@ swap=$tmp/swap
 mkdir "$swap"
 invoke bash "$script" --scan "$swap" TESTKEY -- bash -c 'rmdir "$1" && ln -s "$2" "$1"' _ "$swap" "$dirty"
 ok=0; [[ $rc -ne 0 && $out == *"$swap"*symlink* ]] && ok=1; result "--scan refuses a scan root replaced by a symlink" $ok
+
+# stat flavors: the mode and owner probe must work under a GNU-like stat (where
+# `stat -f` prints a filesystem report and exits 0) and a BSD-like one, and refuse junk.
+for flavor in gnu bsd; do
+	mk_stat_shim "$tmp/stat-$flavor" "$flavor"
+	PATH="$tmp/stat-$flavor:$PATH" invoke bash "$script" TESTKEY -- "${hashcmd[@]}"
+	ok=0; [[ $rc -eq 0 && $out == "$want_hash" ]] && ok=1; result "good file exports the variable under a $flavor-like stat" $ok
+	PATH="$tmp/stat-$flavor:$PATH" invoke bash "$script" WIDEKEY -- true
+	ok=0; [[ $rc -ne 0 && $out == *"$keys/WIDEKEY"*"644"* ]] && ok=1; result "mode 644 is refused under a $flavor-like stat" $ok
+done
+mk_stat_shim "$tmp/stat-junk" junk
+PATH="$tmp/stat-junk:$PATH" invoke bash "$script" TESTKEY -- true
+ok=0; [[ $rc -ne 0 && $out == *"$keys"* ]] && ok=1; result "an unreadable mode is refused naming the path" $ok
 
 echo "$run run, $passed passed, $failed failed, $skipped skipped"
 if ((failed > 0)); then

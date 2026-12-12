@@ -13,7 +13,12 @@
 # object store is not written. After the unpacking the extracted entries are
 # compared with the tree's list; any difference (an export-ignore attribute,
 # say) fails the run. An untracked nested repository with no commit makes
-# git add -A fail, so the run fails closed there. No ignored file (.local/, .superpowers/, keys, test
+# git add -A fail, so the run fails closed there. A real index that a copy
+# could not mirror is refused instead (naming what is wrong, before any
+# temporary index exists): entries marked assume-unchanged or skip-worktree
+# (git add -A would skip their edits), a split index (a write of the copy could
+# add a shared-index file to the repository's git directory) and unmerged
+# entries. No ignored file (.local/, .superpowers/, keys, test
 # output), no .git and no file that is not in the tree is in it; a gitlink
 # (submodule) is archived as an empty directory. The snapshot lives in a
 # temporary directory removed on exit and is mounted read-only. The container
@@ -34,7 +39,9 @@
 set -euo pipefail
 set +xv
 # No inherited git redirect may steer the snapshot to another repository,
-# work tree, index or object store.
+# work tree, index or object store. Order matters: this runs before any git
+# command below resolves a path or an object, so every answer comes from the
+# repository found under $repo, never from a redirect the caller exported.
 while IFS= read -r v; do unset "$v"; done < <(env | sed -n 's/^\(GIT_[A-Za-z0-9_]*\)=.*/\1/p')
 
 repo=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
@@ -73,15 +80,39 @@ trap 'rm -rf "$tmp"' EXIT
 # starts as a copy of the real index, so tracked membership follows the
 # developer's index (a staged removal stays removed); git add -A then adds the
 # working changes and the untracked, non-ignored files.
+# refuse_unmirrorable_index REALIDX: dies naming the paths (or the files) that
+# a copy of the real index cannot stand for. Runs before any GIT_* export.
+refuse_unmirrorable_index() {
+	local realidx=$1 gitdir commondir shared hidden unmerged
+	hidden=$(git -C "$repo" ls-files -v -z | tr '\0' '\n' | sed -n -E 's/^([a-zS]) (.*)$/\2 (\1)/p' | head -n 5 | tr '\n' ' ') || die "git ls-files -v failed"
+	[[ -z $hidden ]] || die "the index marks entries assume-unchanged or skip-worktree (lowercase tag: assume-unchanged, S: skip-worktree), so their edits would not be in the snapshot: $hidden(clear with git update-index --no-assume-unchanged / --no-skip-worktree)"
+	unmerged=$(git -C "$repo" ls-files -u -z | tr '\0' '\n' | cut -f2 | sort -u | head -n 5 | tr '\n' ' ') || die "git ls-files -u failed"
+	[[ -z $unmerged ]] || die "the index has unmerged entries (resolve them first): $unmerged"
+	gitdir=$(dirname "$realidx")
+	commondir=$(git -C "$repo" rev-parse --path-format=absolute --git-common-dir) || die "git rev-parse (common dir) failed"
+	shared=$(compgen -G "$gitdir/sharedindex.*" || true; compgen -G "$commondir/sharedindex.*" || true)
+	if [[ -n $shared || $(git -C "$repo" config --type=bool --get core.splitIndex || true) == true ]]; then
+		die "the repository uses a split index (core.splitIndex or a sharedindex.* file ${shared:+in $(dirname "${shared%%$'\n'*}")}); a snapshot could add a shared-index file to its git directory. Run: git update-index --no-split-index and git config core.splitIndex false"
+	fi
+}
+
 snapshot() {
 	local dir=$1 idx tree objdir realidx expected actual
 	[[ ! -e $dir ]] || die "$dir exists; the snapshot needs a new directory"
+	# Resolved here, before GIT_OBJECT_DIRECTORY is exported below (see there).
 	objdir=$(git -C "$repo" rev-parse --path-format=absolute --git-path objects) || die "git rev-parse (objects) failed"
 	realidx=$(git -C "$repo" rev-parse --path-format=absolute --git-path index) || die "git rev-parse (index) failed"
 	[[ -f $realidx ]] || die "$realidx not found; is $repo a git repository?"
+	refuse_unmirrorable_index "$realidx"
 	mkdir -m 700 "$tmp/objects" || die "cannot create $tmp/objects"
 	idx=$tmp/index
 	cp "$realidx" "$idx" || die "cannot copy the index"
+	# Load-bearing order: $objdir and $realidx were resolved above, while
+	# GIT_OBJECT_DIRECTORY was still unset (resolved after the export, the
+	# objects path would be the disposable directory, not the repository's, and
+	# the alternate would point at itself); the export comes before the first
+	# git command that writes (add, write-tree), so nothing is written to the
+	# repository's object store.
 	export GIT_OBJECT_DIRECTORY=$tmp/objects GIT_ALTERNATE_OBJECT_DIRECTORIES=$objdir GIT_INDEX_FILE=$idx
 	git -C "$repo" add -A || die "git add -A failed (an untracked nested repository with no commit fails here, closed)"
 	tree=$(git -C "$repo" write-tree) || die "git write-tree failed"

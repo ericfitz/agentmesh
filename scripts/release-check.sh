@@ -12,11 +12,18 @@
 # Linux container, the image, and the compose smoke test (make dev-up-test,
 # which leaves the local stack up; make dev-down stops it).
 #
-# Each step starts from a known environment: env -i with an allow-list
-# (PATH, HOME, the Docker and Go settings the targets need), GOFLAGS=-count=1
-# and the engine selection as make command-line assignments, so nothing the
-# caller exported or passed to make (MAKEFLAGS, GOFLAGS, STORE_PKGS, an engine)
-# changes what a step runs. The ADB steps load their key and run the preflight
+# Each step runs with the listed variables cleared (MAKEFLAGS, STORE_PKGS, every
+# AGENTMESH_* variable, HTTP_PROXY, HTTPS_PROXY, ALL_PROXY, NO_PROXY,
+# SSL_CERT_FILE, SSL_CERT_DIR and everything else not allow-listed) and the
+# allow-listed ones kept: PATH, HOME, USER, LOGNAME, TMPDIR, LANG, LC_ALL,
+# TERM, SHELL, DOCKER_HOST, DOCKER_CONTEXT, DOCKER_CONFIG, XDG_CONFIG_HOME and
+# the Go settings GOPATH, GOROOT, GOCACHE, GOMODCACHE, GOTOOLCHAIN, GOPROXY,
+# GOSUMDB, GONOSUMDB, GONOPROXY, GOPRIVATE, GOENV and GOTMPDIR (as
+# docs/deployment.md lists them). GOFLAGS=-count=1 and the engine selection are
+# make command-line assignments, so nothing the caller exported or passed to
+# make (MAKEFLAGS, GOFLAGS, STORE_PKGS, an engine) changes the step list, the
+# engine assignments or the test flags. The kept settings are not neutralized
+# (PATH, GOENV and GOPROXY, say, change what a step does). The ADB steps load their key and run the preflight
 # through their make targets; nothing here touches a key.
 #
 # State: one lock per user, ~/.keys/.agentmesh-release.lock (a directory),
@@ -31,14 +38,18 @@
 # There are no overrides: the script runs the `make` found on PATH, the lock
 # above and the output parent above; its self-test runs a disposable copy of
 # the checkout under a temporary HOME with a `make` shim first on PATH.
-# The cleared environment drops HTTP_PROXY, HTTPS_PROXY, NO_PROXY and
-# SSL_CERT_*, so the steps fail closed behind a proxy rather than reach out
-# through one.
+# Clearing the proxy variables does not force traffic through a proxy: a site
+# that requires all traffic through one enforces that in its network
+# configuration.
 set -euo pipefail
 set +xv
 
 repo=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 lock=${HOME:?HOME is not set}/.keys/.agentmesh-release.lock
+# The mode probe (GNU stat first, BSD second, each result validated: GNU
+# `stat -f` selects filesystem status, so its output is not a mode).
+# shellcheck source=scripts/lib/filestat.sh
+. "$repo/scripts/lib/filestat.sh"
 
 die() {
 	echo "release-check: $*" >&2
@@ -58,28 +69,11 @@ ensure_dir() {
 	check_dir "$d"
 }
 
-# mode_of PATH: the octal permission bits of PATH. GNU stat is probed first
-# (stat -c %a), BSD stat second (stat -f %Lp), each captured on its own: GNU
-# `stat -f` prints a filesystem report and exits 0, so a result that is not
-# three or four octal digits is never taken. Dies naming PATH otherwise.
-mode_of() {
-	local m
-	if m=$(stat -c %a "$1" 2>/dev/null) && [[ $m =~ ^[0-7]{3,4}$ ]]; then
-		echo "$m"
-		return 0
-	fi
-	if m=$(stat -f %Lp "$1" 2>/dev/null) && [[ $m =~ ^[0-7]{3,4}$ ]]; then
-		echo "$m"
-		return 0
-	fi
-	die "cannot read the mode of $1"
-}
-
 # check_dir PATH: owned by this user, writable by no one else.
 check_dir() {
 	local d=$1 mode
 	[[ -O $d ]] || die "$d is not owned by you"
-	mode=$(mode_of "$d")
+	mode=$(file_mode "$d") || die "cannot read the mode of $d"
 	if ((8#$mode & 8#022)); then die "$d is group- or other-writable (mode $mode); refusing to write there"; fi
 }
 

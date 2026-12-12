@@ -70,7 +70,7 @@ lint:
 	scripts/check-tools.sh make golangci-lint vacuum shellcheck
 	golangci-lint run --build-tags $(TAGS) ./...
 	vacuum lint -r api/vacuum-ruleset.yaml -n info api/openapi.yaml
-	shellcheck scripts/*.sh scripts/tests/*.sh scripts/tests/fake-oci
+	shellcheck scripts/*.sh scripts/lib/*.sh scripts/tests/*.sh scripts/tests/fake-oci
 	scripts/public-scan.sh
 
 generate:

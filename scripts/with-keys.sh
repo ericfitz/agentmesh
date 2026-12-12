@@ -24,14 +24,9 @@ usage() {
 	die "usage: with-keys.sh [--scan <dir>] NAME... -- command..."
 }
 
-# mode_owner PATH: prints "<octal mode> <owner uid>" for PATH itself (no link following).
-mode_owner() {
-	if stat -f '%Lp %u' "$1" >/dev/null 2>&1; then
-		stat -f '%Lp %u' "$1"
-	else
-		stat -c '%a %u' "$1"
-	fi
-}
+here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+# shellcheck source=scripts/lib/filestat.sh
+. "$here/lib/filestat.sh"
 
 scan_dir=""
 if [[ ${1:-} == "--scan" ]]; then
@@ -63,7 +58,8 @@ uid=$(id -u)
 
 [[ ! -L $keys_dir ]] || die "keys directory $keys_dir is a symlink"
 [[ -d $keys_dir ]] || die "keys directory $keys_dir does not exist"
-read -r dmode downer <<<"$(mode_owner "$keys_dir")"
+dstat=$(file_mode_owner "$keys_dir") || die "cannot read the mode and owner of keys directory $keys_dir"
+read -r dmode downer <<<"$dstat"
 [[ $dmode == 700 ]] || die "keys directory $keys_dir has mode $dmode, want 700"
 [[ $downer == "$uid" ]] || die "keys directory $keys_dir is not owned by the caller"
 
@@ -78,7 +74,8 @@ for name in "${names[@]}"; do
 	[[ ! -L $file ]] || die "key file $file is a symlink"
 	[[ -e $file ]] || die "key file $file does not exist"
 	[[ -f $file ]] || die "key file $file is not a regular file"
-	read -r fmode fowner <<<"$(mode_owner "$file")"
+	fstat=$(file_mode_owner "$file") || die "cannot read the mode and owner of key file $file"
+	read -r fmode fowner <<<"$fstat"
 	[[ $fmode == 600 ]] || die "key file $file has mode $fmode, want 600"
 	[[ $fowner == "$uid" ]] || die "key file $file is not owned by the caller"
 	# An inherited value must not hide a file that fails to set it.

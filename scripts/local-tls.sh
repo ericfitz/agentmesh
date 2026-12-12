@@ -118,6 +118,9 @@ if [[ -n ${AGENTMESH_TLS_HOLD_SECONDS:-} ]]; then
 fi
 ca_days=1095
 
+# shellcheck source=scripts/lib/filestat.sh
+. "$repo/scripts/lib/filestat.sh"
+
 keys_dir=${AGENTMESH_KEYS_DIR:-$HOME/.keys}
 local_dir=${AGENTMESH_LOCAL_DIR:-$repo/.local}
 
@@ -126,19 +129,19 @@ command -v openssl >/dev/null 2>&1 || die "openssl is not on PATH; OpenSSL 3.0 o
 "$repo/scripts/check-tools.sh" openssl >/dev/null || die "$(command -v openssl) does not meet OpenSSL 3.0 or newer from the OpenSSL project (see the line above)"
 [[ $(openssl version) == "OpenSSL "* ]] || die "$(command -v openssl) is not the OpenSSL project's build"
 
-mode_of() {
-	if stat -f '%Lp' "$1" >/dev/null 2>&1; then stat -f '%Lp' "$1"; else stat -c '%a' "$1"; fi
-}
-
 # dir_ok DIR: not a symlink, owned by this user, not writable by group or others.
 dir_ok() {
 	[[ -d $1 && ! -L $1 ]] || die "$1 does not exist or is a symlink"
 	[[ -O $1 ]] || die "$1 is not owned by you"
-	(((8#$(mode_of "$1") & 8#022) == 0)) || die "$1 is writable by group or others (mode $(mode_of "$1")); remove that with chmod go-w"
+	local m
+	m=$(file_mode "$1") || die "cannot read the mode of $1"
+	((8#$m & 8#022)) && die "$1 is writable by group or others (mode $m); remove that with chmod go-w"
+	return 0
 }
 
 dir_ok "$keys_dir"
-[[ $(mode_of "$keys_dir") == 700 ]] || die "keys directory $keys_dir has mode $(mode_of "$keys_dir"); it must be 700"
+kmode=$(file_mode "$keys_dir") || die "cannot read the mode of $keys_dir"
+[[ $kmode == 700 ]] || die "keys directory $keys_dir has mode $kmode; it must be 700"
 [[ ! -L $local_dir ]] || die "$local_dir is a symlink"
 
 ca_key=$keys_dir/agentmesh-dev-ca.key
@@ -151,7 +154,7 @@ lock_dir=$keys_dir/.agentmesh-dev-tls.lock
 # check_destinations: every file this run may replace is absent or a regular
 # file; a key that exists has mode 600.
 check_destinations() {
-	local f
+	local f fmode
 	for f in "$ca_key" "$srv_key" "$ca_crt" "$srv_crt"; do
 		if [[ -e $f || -L $f ]]; then
 			[[ -f $f && ! -L $f ]] || die "$f is not a regular file (a symlink or directory is refused); remove it and run again"
@@ -159,7 +162,8 @@ check_destinations() {
 	done
 	for f in "$ca_key" "$srv_key"; do
 		if [[ -e $f ]]; then
-			[[ $(mode_of "$f") == 600 ]] || die "$f has mode $(mode_of "$f"); it must be 600 (fix it with chmod 600, then run again)"
+			fmode=$(file_mode "$f") || die "cannot read the mode of $f"
+			[[ $fmode == 600 ]] || die "$f has mode $fmode; it must be 600 (fix it with chmod 600, then run again)"
 		fi
 	done
 }
@@ -299,12 +303,13 @@ profile_ok() {
 
 # cert_key_ok CRT KEY: not within a day of expiring, a P-256 key that belongs to KEY.
 cert_key_ok() {
-	local a b text
+	local a b text m
 	[[ -f $1 && -f $2 ]] || return 1
 	# One certificate, owned by you and not writable by others (else re-issued at 0644).
 	pem_block "$1" CERTIFICATE || return 1
 	[[ -O $1 ]] || return 1
-	(((8#$(mode_of "$1") & 8#022) == 0)) || return 1
+	m=$(file_mode "$1") || return 1
+	(((8#$m & 8#022) == 0)) || return 1
 	openssl x509 -in "$1" -noout -checkend 86400 >/dev/null 2>&1 || return 1
 	a=$(pub_of_cert "$1") || return 1
 	b=$(pub_of_key "$2") || return 1

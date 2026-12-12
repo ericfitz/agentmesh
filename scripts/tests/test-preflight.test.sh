@@ -11,6 +11,8 @@ here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=scripts/tests/selftest-keys.sh
 . "$here/selftest-keys.sh"
 script="$(cd "$here/.." && pwd)/test-preflight.sh"
+# shellcheck source=scripts/tests/stat-shim.sh
+. "$here/stat-shim.sh"
 
 top=$(mktemp -d)
 trap 'rm -rf "$top"' EXIT
@@ -172,6 +174,29 @@ pre
 ok=0
 if check [ "$rc" -eq 1 ] && check grep -q 'AGENTMESH_TEST_ADB_PW has mode 644' <<<"$out" && check [ "$(oci_calls)" -eq 0 ] && check no_devdb; then ok=1; fi
 result "a key file of mode 644 fails naming it, with no oci call" $ok
+
+# 9b. The mode and owner probe under a GNU-like and a BSD-like stat (GNU
+# `stat -f` prints a filesystem report and exits 0), and under junk.
+for flavor in gnu bsd; do
+	mk_stat_shim "$top/stat-$flavor" "$flavor"
+	fresh
+	PATH="$top/stat-$flavor:$PATH" pre
+	ok=0
+	if ok0 && check [ "$(calls 'autonomous-database get')" -eq 1 ]; then ok=1; fi
+	result "AVAILABLE passes under a $flavor-like stat" $ok
+	fresh
+	chmod 644 "$keys/AGENTMESH_TEST_ADB_PW"
+	PATH="$top/stat-$flavor:$PATH" pre
+	ok=0
+	if check [ "$rc" -eq 1 ] && check grep -q 'AGENTMESH_TEST_ADB_PW has mode 644' <<<"$out" && check [ "$(oci_calls)" -eq 0 ]; then ok=1; fi
+	result "a key file of mode 644 is refused under a $flavor-like stat" $ok
+done
+mk_stat_shim "$top/stat-junk" junk
+fresh
+PATH="$top/stat-junk:$PATH" pre
+ok=0
+if check [ "$rc" -eq 1 ] && check grep -q "$keys" <<<"$out" && check [ "$(oci_calls)" -eq 0 ] && check no_devdb; then ok=1; fi
+result "an unreadable mode is refused naming the path, with no oci call" $ok
 
 # 10. postgres only: no Oracle check at all (no binding even), no oci call.
 fresh

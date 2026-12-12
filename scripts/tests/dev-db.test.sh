@@ -9,6 +9,8 @@ set -euo pipefail
 set +xv
 
 repo=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
+# shellcheck source=scripts/lib/filestat.sh
+. "$repo/scripts/lib/filestat.sh"
 script=$repo/scripts/dev-db.sh
 with_keys=$repo/scripts/with-keys.sh
 compose_file=$repo/deploy/compose.yaml
@@ -91,6 +93,10 @@ up() {
 }
 
 # stamp: mode, inode and modification time of each key file (never its content).
+# It keeps its own GNU-then-BSD form on purpose: it compares the raw output
+# before and after a run (nothing is parsed, no result is validated), and the
+# inode and mtime have no shared probe; scripts/lib/filestat.sh covers only the
+# mode and owner.
 stamp() { stat -c '%a %i %Y' "$keys/AGENTMESH_DEV_PG_SUPER_PW" "$keys/AGENTMESH_TEST_PG_PW" 2>/dev/null || stat -f '%p %i %m' "$keys/AGENTMESH_DEV_PG_SUPER_PW" "$keys/AGENTMESH_TEST_PG_PW"; }
 # keyval NAME: a value from this test's own disposable keys directory.
 # shellcheck disable=SC1090
@@ -264,7 +270,7 @@ cluster() {
 ok=0
 mode_ok=1
 for k in AGENTMESH_DEV_PG_OWNER_PW AGENTMESH_DEV_PG_APP_PW; do
-	km=$(stat -c %a "$keys/$k" 2>/dev/null) && [[ $km =~ ^[0-7]{3,4}$ ]] || km=$(stat -f %Lp "$keys/$k" 2>/dev/null) || km=none
+	km=$(file_mode "$keys/$k" 2>/dev/null) || km=none
 	[[ -f $keys/$k && $km == 600 && $(keyval "$k") =~ ^[A-Za-z0-9]{24}$ ]] || mode_ok=0
 done
 ((mode_ok)) && ok=1

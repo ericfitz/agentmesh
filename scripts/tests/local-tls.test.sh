@@ -6,6 +6,11 @@ set -euo pipefail
 
 script="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/local-tls.sh"
 [[ -f $script ]] || { echo "local-tls.test: $script not found" >&2; exit 1; }
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=scripts/tests/stat-shim.sh
+. "$here/stat-shim.sh"
+# shellcheck source=scripts/lib/filestat.sh
+. "$here/../lib/filestat.sh"
 
 tmp=$(mktemp -d)
 trap 'chmod -R u+rwx "$tmp" 2>/dev/null; rm -rf "$tmp"' EXIT
@@ -47,9 +52,7 @@ sums() {
 	done
 }
 
-mode() {
-	if stat -f '%Lp' "$1" >/dev/null 2>&1; then stat -f '%Lp' "$1"; else stat -c '%a' "$1"; fi
-}
+mode() { file_mode "$1"; }
 
 result() {
 	local name=$1 ok=$2
@@ -86,6 +89,25 @@ leaf() {
 }
 
 newkey() { openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out "$1" >/dev/null 2>&1; }
+
+# ---- Case 0: the mode probe under each stat flavor ----------------------------
+# A GNU-like stat answers `stat -f` with a filesystem report and exit 0; a
+# BSD-like one refuses -c; junk prints junk. The first two must still make the
+# files, the last must refuse naming the keys directory.
+for flavor in gnu bsd; do
+	mk_stat_shim "$tmp/stat-$flavor" "$flavor"
+	fresh "c1-$flavor"
+	invoke env PATH="$tmp/stat-$flavor:$PATH" bash "$script"
+	ok=1
+	[[ $rc -eq 0 && -f $srvkey && -f $srvcrt ]] || ok=0
+	result "the first run succeeds under a $flavor-like stat" $ok
+done
+mk_stat_shim "$tmp/stat-junk" junk
+fresh c1-junk
+invoke env PATH="$tmp/stat-junk:$PATH" bash "$script"
+ok=0
+[[ $rc -ne 0 && $out == *"$keys"* && ! -e $srvkey ]] && ok=1
+result "an unreadable mode is refused naming the keys directory, before any key is made" $ok
 
 # ---- Case 1: first run -------------------------------------------------------
 fresh c1

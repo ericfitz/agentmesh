@@ -180,17 +180,18 @@ read_copy() {
 }
 read_copy
 
-# The keys directory and the files kept in it.
+# The keys directory and the files kept in it. The mode and owner come from the
+# shared probe; only the modification time needs the per-OS dispatch.
+# shellcheck source=scripts/lib/filestat.sh
+. "$root/scripts/lib/filestat.sh"
 case $(uname -s) in
 Darwin)
-	mode_owner() { stat -f '%Lp %u' "$1"; }
 	mtime_utc() {
 		local s
 		s=$(stat -f '%m' "$1") && date -u -r "$s" '+%Y-%m-%dT%H:%M:%SZ'
 	}
 	;;
 Linux)
-	mode_owner() { stat -c '%a %u' "$1"; }
 	mtime_utc() {
 		local s
 		s=$(stat -c '%Y' "$1") && date -u -d "@$s" '+%Y-%m-%dT%H:%M:%SZ'
@@ -201,7 +202,7 @@ esac
 uid=$(id -u)
 # secure PATH KIND(file|dir): refuses a symlink, the wrong type, mode or owner.
 secure() {
-	local m o want=600
+	local m o mo want=600
 	[[ ! -L $1 ]] || die "$1 is a symlink"
 	if [[ $2 == dir ]]; then
 		[[ -d $1 ]] || die "$1 is not a directory"
@@ -209,7 +210,8 @@ secure() {
 	else
 		[[ -f $1 ]] || die "$1 is not a regular file"
 	fi
-	read -r m o <<<"$(mode_owner "$1")"
+	mo=$(file_mode_owner "$1") || die "cannot read the mode and owner of $1"
+	read -r m o <<<"$mo"
 	[[ $m == "$want" ]] || die "$1 has mode $m, want $want"
 	[[ $o == "$uid" ]] || die "$1 is not owned by the caller"
 }
