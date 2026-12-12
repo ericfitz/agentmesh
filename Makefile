@@ -67,7 +67,7 @@ SELECTED_ALL := $(sort \
 # store-test covers store-test-tokens: never both.
 SELECTED := $(if $(filter store-test,$(SELECTED_ALL)),$(filter-out store-test-tokens,$(SELECTED_ALL)),$(SELECTED_ALL))
 
-.PHONY: check lint generate generate-check unit vuln scripts-test image dev-up dev-down dev-up-test preflight store-test store-test-tokens api-test api-test-postgres api-test-oracle db-reset selected selected-print unit-linux release-check
+.PHONY: check lint generate generate-check unit vuln scripts-test image dev-up dev-down dev-up-test preflight store-test store-test-tokens api-test api-test-postgres api-test-oracle cats db-reset selected selected-print unit-linux release-check
 
 check: lint generate-check unit vuln selected
 
@@ -223,6 +223,13 @@ api-test-oracle:
 	TZ=Asia/Kolkata AGENTMESH_TEST_ENGINES=oracle AGENTMESH_API_ENGINE=oracle \
 		scripts/with-keys.sh --scan $(TEST_OUT) AGENTMESH_TEST_ADB_PW -- $(API_GOTEST)
 	@scripts/sentinel-scan.sh api-test $(TEST_OUT)
+
+# CATS OpenAPI fuzzing against a local loopback server (scaffolded for part 2;
+# joins the API selection row once part 2 operations exist). Pass CATS_SERVER
+# (required) and optionally CATS_OPERATIONS, CATS_PATHS, CATS_TOKEN_FILE,
+# CATS_REF_DATA, CATS_PROFILE, CATS_MAX_RPM.
+cats:
+	scripts/cats.sh
 
 selected: $(SELECTED)
 

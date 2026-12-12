@@ -53,7 +53,7 @@ usage() {
 	exit 2
 }
 
-known=(vacuum golangci-lint shellcheck compose oci openssl make jq unzip)
+known=(vacuum golangci-lint shellcheck compose oci openssl make jq unzip cats)
 [[ $# -gt 0 ]] || usage
 for t in "$@"; do
 	case " ${known[*]} " in
@@ -115,6 +115,12 @@ for t in "$@"; do
 			else
 				check make 3.81 "$out"
 			fi
+		fi
+		;;
+	cats)
+		if have cats; then
+			out=$(cats --version 2>&1)
+			check cats 15.6.0 "$(grep -m 1 'CATS version' <<<"$out" || true)"
 		fi
 		;;
 	esac
