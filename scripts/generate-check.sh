@@ -15,10 +15,9 @@
 #
 # State: a second run overwrites the saved copies and ends the same way. Two
 # overlapping runs in one tree are not supported (they share the saved copies
-# and the generated files; see the Makefile header). A run that died between the
-# regeneration and the restore leaves the regenerated files in the tree: the
-# next run saves them as its baseline, so restore them by hand (git checkout, or
-# make generate) after such a death.
+# and the generated files; see the Makefile header). HUP, INT and TERM restore the
+# saved files. After an uncatchable interruption (e.g. SIGKILL), recover any
+# local edits from .local/generate-check/ before the next run overwrites it.
 set -euo pipefail
 
 die() {
@@ -41,20 +40,34 @@ done
 mkdir -p "$saved"
 for f in "${GEN[@]}"; do cp "$root/$f" "$saved/$(basename "$f")"; done
 restore() {
-	for f in "${GEN[@]}"; do cp "$saved/$(basename "$f")" "$root/$f"; done
+	trap '' HUP INT TERM
+	local f backup failed=0
+	for f in "${GEN[@]}"; do
+		backup=$saved/${f##*/}
+		if ! cp "$backup" "$root/$f"; then
+			echo "generate-check: could not restore $f; recover it from $backup before running again" >&2
+			failed=1
+		fi
+	done
+	if ((failed)); then exit 1; fi
 }
+# Arm cleanup only after both backups exist. Bash waits for the foreground
+# generator before running a signal trap, so it cannot race the restore.
+trap restore EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 if ! go generate ./internal/api/...; then
-	restore
-	die "go generate failed; the generated files are as they were"
+	die "go generate failed"
 fi
 stale=""
 for f in "${GEN[@]}"; do
 	cmp -s "$saved/$(basename "$f")" "$root/$f" || stale="$stale $f"
 done
 if [[ -z $stale ]]; then
+	trap - EXIT HUP INT TERM
 	echo "generate-check: generated files are up to date"
 else
-	restore
 	die "stale:$stale; run make generate"
 fi

@@ -108,6 +108,62 @@ set -e
 ok=0; [[ $rc -ne 0 && $out == *"go generate failed"* ]] && cmp -s "$copy/internal/api/api.gen.go" "$tmp/before" && ok=1
 result "a failing generator fails and leaves the files as they were" $ok
 
+# Simulate a terminal closing while a generator still has writes pending.
+# For INT and TERM, signal both the check and the generator.
+cat >"$gostubs/go" <<'EOF'
+#!/bin/sh
+set -eu
+if [ "$SIGNAL" = HUP ]; then
+	kill -HUP "$PPID"
+	sleep 1
+fi
+echo regenerated >internal/api/api.gen.go
+echo regenerated >internal/api/operation_ids.gen.go
+if [ "$SIGNAL" = HUP ]; then echo finished; exit 0; fi
+kill -s "$SIGNAL" "$PPID"
+kill -s "$SIGNAL" "$$"
+EOF
+for signal in INT TERM HUP; do
+	echo "// local edit to API" >"$copy/internal/api/api.gen.go"
+	echo "// local edit to IDs" >"$copy/internal/api/operation_ids.gen.go"
+	cp "$copy/internal/api/api.gen.go" "$tmp/before-api"
+	cp "$copy/internal/api/operation_ids.gen.go" "$tmp/before-ids"
+	expected=130
+	if [[ $signal == TERM ]]; then expected=143; fi
+	if [[ $signal == HUP ]]; then expected=129; fi
+	rc=0
+	# Capture the inherited output pipe so even an orphaned generator
+	# finishes its writes before we compare the working files.
+	out=$(SIGNAL=$signal PATH="$gostubs:$PATH" bash "$copy/scripts/generate-check.sh" 2>&1) || rc=$?
+	ok=0
+	if ((rc == expected)) && [[ $signal != HUP || $out == *finished* ]] &&
+		cmp -s "$tmp/before-api" "$copy/internal/api/api.gen.go" &&
+		cmp -s "$tmp/before-ids" "$copy/internal/api/operation_ids.gen.go"; then
+		ok=1
+	fi
+	result "$signal stops the check and restores both uncommitted files" $ok
+done
+
+# Simulate a write failure for the first restore only. The other file
+# must still be recovered, and the error must identify the saved copy.
+cat >"$gostubs/cp" <<'EOF'
+#!/bin/sh
+case $1 in */.local/generate-check/api.gen.go) exit 1 ;; esac
+exec "$REAL_CP" "$@"
+EOF
+chmod +x "$gostubs/cp"
+cp "$tmp/before-api" "$copy/internal/api/api.gen.go"
+cp "$tmp/before-ids" "$copy/internal/api/operation_ids.gen.go"
+rc=0
+out=$(REAL_CP=$(command -v cp) SIGNAL=TERM PATH="$gostubs:$PATH" bash "$copy/scripts/generate-check.sh" 2>&1) || rc=$?
+ok=0
+if [[ $rc != 0 && $out == *"internal/api/api.gen.go"* && $out == *".local/generate-check/api.gen.go"* ]] &&
+	cmp -s "$tmp/before-api" "$copy/.local/generate-check/api.gen.go" &&
+	cmp -s "$tmp/before-ids" "$copy/internal/api/operation_ids.gen.go"; then
+	ok=1
+fi
+result "one restore failure names its backup and the other file is restored" $ok
+
 # No go on the PATH fails naming it (a PATH of the essentials only).
 nogo=$tmp/nogo
 mkdir -p "$nogo"
