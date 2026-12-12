@@ -28,6 +28,7 @@ version: 0.12.0"
 	stub oci "3.97.1"
 	stub jq "jq-1.8.2"
 	stub unzip "UnZip 6.00 of 20 April 2009, by Info-ZIP"
+	stub cats "CATS version 15.6.0"
 }
 
 run=0 passed=0 failed=0 failed_names=()
@@ -48,7 +49,7 @@ result() {
 }
 
 good_stubs
-check vacuum golangci-lint shellcheck openssl make compose oci jq unzip
+check vacuum golangci-lint shellcheck openssl make compose oci jq unzip cats
 ok=0; [[ $rc -eq 0 ]] && ok=1; result "tools at or above their minimums pass" $ok
 
 check vacuum bogus
@@ -85,6 +86,11 @@ good_stubs
 stub unzip "UnZip 5.52 of 28 February 2005, by Info-ZIP"
 check unzip
 ok=0; [[ $rc -eq 1 && $out == *"unzip: found 5.52, minimum 6.0"* ]] && ok=1; result "unzip below the minimum fails naming found and minimum" $ok
+good_stubs
+
+stub cats "CATS version 15.0.0"
+check cats
+ok=0; [[ $rc -eq 1 && $out == *"cats: found 15.0.0, minimum 15.6.0"* ]] && ok=1; result "cats below the minimum fails naming found and minimum" $ok
 good_stubs
 
 echo "$run run, $passed passed, $failed failed"
