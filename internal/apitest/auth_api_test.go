@@ -149,7 +149,7 @@ func TestRule_api_34(t *testing.T) {
 	})
 }
 
-var requestID = regexp.MustCompile(`^[0-9a-f]{32}$`)
+var requestID = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`)
 
 // checkOutageBody checks the fixed answer to an outage: exactly the
 // problem's members, the fixed detail, a well-formed request id, and

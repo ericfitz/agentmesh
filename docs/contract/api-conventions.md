@@ -98,7 +98,7 @@ The OAuth endpoints answer their RFCs' error bodies (`invalid_client`, `invalid_
 
 ## Request ids
 
-**api-60** A request may carry `X-Request-Id` (1 to 64 bytes of `[A-Za-z0-9._-]`); otherwise, or when it is malformed, the server assigns one. Every response carries the id in `X-Request-Id`, every problem in `request_id`, and every log line about the request in `request_id` (log-02).
+**api-60** A request may carry `X-Request-Id`: a UUID in the RFC 9562 canonical form (36 characters, lowercase hexadecimal with hyphens, any version); otherwise, or when it is malformed (uppercase included), the server assigns a version 4 UUID. Every response carries the id in `X-Request-Id`, every problem in `request_id`, and every log line about the request in `request_id` (log-02).
 
 ## Versioning
 

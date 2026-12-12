@@ -3,6 +3,7 @@ package httpserver
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"log/slog"
@@ -21,7 +22,7 @@ import (
 	"github.com/ericfitz/agentmesh/internal/middleware"
 )
 
-var requestIDPattern = regexp.MustCompile(`^[A-Za-z0-9._-]{1,64}$`)
+var requestIDPattern = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 
 // channelBody is a createChannel body of exactly n bytes (n >= 27).
 func channelBody(n int) []byte {
@@ -472,26 +473,92 @@ func TestRule_api_60(t *testing.T) {
 	if a == b {
 		t.Error("two requests got the same generated id")
 	}
-	valid := "req-7f3a._" + strings.Repeat("Z", 54)
-	if _, id := get(valid); id != valid {
-		t.Errorf("valid id %q echoed as %q", valid, id)
+	const good = "3f2a9c1e-7b4d-4e8a-9c2f-5d6e7f8a9b0c"
+	for _, keep := range []string{good, "00000000-0000-0000-0000-000000000000"} {
+		if _, id := get(keep); id != keep {
+			t.Errorf("valid id %q echoed as %q", keep, id)
+		}
 	}
 	for name, vals := range map[string][]string{
-		"65 bytes": {strings.Repeat("a", 65)},
-		"space":    {"a b"},
-		"empty":    {""},
-		"two":      {"aaa", "bbb"},
+		"old shape":    {"req-7f3a"},
+		"uppercase":    {strings.ToUpper(good)},
+		"braces":       {"{" + good + "}"},
+		"urn prefix":   {"urn:uuid:" + good},
+		"no hyphens":   {strings.ReplaceAll(good, "-", "")},
+		"one short":    {good[:35]},
+		"one long":     {good + "a"},
+		"credential":   {"amtok_" + strings.Repeat("a", 30)},
+		"empty":        {""},
+		"two lines":    {good, "4f2a9c1e-7b4d-4e8a-9c2f-5d6e7f8a9b0c"},
+		"two same":     {good, good},
+		"comma joined": {good + ",4f2a9c1e-7b4d-4e8a-9c2f-5d6e7f8a9b0c"},
+		"tab inside":   {good[:8] + "\t" + good[9:]},
+		"tab appended": {good + "\t"},
+		"arabic digit": {"\u0661" + good[2:]}, // 36 bytes: refused by the byte check
+		"fullwidth":    {"\uff13" + good[3:]}, // 36 bytes: refused by the byte check
+		"non-hex char": {strings.Replace(good, "3f", "zz", 1)},
 	} {
-		if _, id := get(vals...); id == vals[0] || (len(vals) > 1 && id == vals[1]) {
-			t.Errorf("%s: id %q kept", name, id)
+		_, id := get(vals...)
+		for _, v := range vals {
+			if id == v {
+				t.Errorf("%s: id %q kept", name, id)
+			}
 		}
+		if id[14] != '4' || !strings.ContainsRune("89ab", rune(id[19])) {
+			t.Errorf("%s: replacement %q is not a version 4 UUID", name, id)
+		}
+	}
+	seen := map[string]bool{}
+	for range 50 {
+		_, id := get()
+		if seen[id] {
+			t.Errorf("server-made id %q repeated", id)
+		}
+		seen[id] = true
 	}
 	// Every line's request_id equals the header of its response.
 	ts2 := newTestServer(t)
-	rec := ts2.ServeDirect(ts2.NewRequest("", "GET", "/livez", nil, withHeader("X-Request-Id", "abc")))
+	rec := ts2.ServeDirect(ts2.NewRequest("", "GET", "/livez", nil, withHeader("X-Request-Id", good)))
 	lines := ts2.Log.Lines(t)
-	if len(lines) != 1 || lines[0]["request_id"] != rec.Header().Get("X-Request-Id") || lines[0]["request_id"] != "abc" {
+	if len(lines) != 1 || lines[0]["request_id"] != rec.Header().Get("X-Request-Id") || lines[0]["request_id"] != good {
 		t.Errorf("log lines %v", lines)
+	}
+}
+
+// TestRule_api_60_ReplacementAgrees: when the id is replaced, the response
+// header, the problem body and the log line carry the same replacement, and a
+// malformed id never reaches the log.
+func TestRule_api_60_ReplacementAgrees(t *testing.T) {
+	const marker = "MARKER-zz9"
+	for name, vals := range map[string][]string{
+		"two valid lines": {"3f2a9c1e-7b4d-4e8a-9c2f-5d6e7f8a9b0c", "4f2a9c1e-7b4d-4e8a-9c2f-5d6e7f8a9b0c"},
+		"marker":          {marker},
+	} {
+		ts := newTestServer(t)
+		r := ts.NewRequest("", "GET", "/v1/nope", nil)
+		for _, v := range vals {
+			r.Header.Add("X-Request-Id", v)
+		}
+		rec := ts.ServeDirect(r)
+		id := rec.Header().Get("X-Request-Id")
+		for _, v := range vals {
+			if id == v {
+				t.Errorf("%s: id %q kept", name, id)
+			}
+		}
+		if !requestIDPattern.MatchString(id) {
+			t.Errorf("%s: id %q is not a UUID", name, id)
+		}
+		if p := decodeProblem(t, rec.Body.Bytes()); p["request_id"] != id {
+			t.Errorf("%s: problem request_id %v, header %q", name, p["request_id"], id)
+		}
+		lines := ts.Log.Lines(t)
+		if len(lines) != 1 || lines[0]["request_id"] != id {
+			t.Errorf("%s: log lines %v, header %q", name, lines, id)
+		}
+		if b, _ := json.Marshal(lines); strings.Contains(string(b), marker) {
+			t.Errorf("%s: marker reached the log: %s", name, b)
+		}
 	}
 }
 

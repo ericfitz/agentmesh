@@ -78,7 +78,7 @@ func TestConstructors(t *testing.T) {
 
 func TestWrite(t *testing.T) {
 	rec := httptest.NewRecorder()
-	rec.Header().Set("X-Request-Id", "req-1")
+	rec.Header().Set("X-Request-Id", "3f2a9c1e-7b4d-4e8a-9c2f-5d6e7f8a9b0c")
 	r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/v1/info", nil)
 	e := New(RateLimited, "slow down")
 	e.RetryAfter = 1500 * time.Millisecond
@@ -96,7 +96,7 @@ func TestWrite(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
 		t.Fatal(err)
 	}
-	if body["type"] != "urn:agentmesh:problem:rate_limited" || body["request_id"] != "req-1" ||
+	if body["type"] != "urn:agentmesh:problem:rate_limited" || body["request_id"] != "3f2a9c1e-7b4d-4e8a-9c2f-5d6e7f8a9b0c" ||
 		body["status"] != float64(429) || body["retryable"] != true || body["detail"] != "slow down" {
 		t.Errorf("body %v", body)
 	}

@@ -4560,15 +4560,16 @@ components:
       name: X-Request-Id
       in: header
       required: false
-      description: 'A caller-chosen request id: 1 to 64 bytes of A-Za-z0-9._-. Absent or malformed, the server assigns
-        one (api-60).'
+      description: 'A caller-chosen request id: a UUID in the RFC 9562 canonical form (36 characters, lowercase
+        hexadecimal with hyphens, any version). Absent or malformed (uppercase included), the server assigns a version 4
+        UUID (api-60).'
       schema:
         type: string
-        minLength: 1
-        maxLength: 64
-        pattern: ^[A-Za-z0-9._-]{1,64}$
-        example: req-7f3a
-      example: req-7f3a
+        minLength: 36
+        maxLength: 36
+        pattern: ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$
+        example: 3f2a9c1e-7b4d-4e8a-9c2f-5d6e7f8a9b0c
+      example: 3f2a9c1e-7b4d-4e8a-9c2f-5d6e7f8a9b0c
     IdempotencyKey:
       name: Idempotency-Key
       in: header
@@ -4702,11 +4703,11 @@ components:
       description: 'The request id: the caller''s, or the one the server assigned (api-60).'
       schema:
         type: string
-        minLength: 1
-        maxLength: 64
-        pattern: ^[A-Za-z0-9._-]{1,64}$
-        example: req-7f3a
-      example: req-7f3a
+        minLength: 36
+        maxLength: 36
+        pattern: ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$
+        example: 3f2a9c1e-7b4d-4e8a-9c2f-5d6e7f8a9b0c
+      example: 3f2a9c1e-7b4d-4e8a-9c2f-5d6e7f8a9b0c
     RetryAfter:
       description: Whole seconds, rounded up, until the request would be allowed (api-31).
       required: true
@@ -4733,7 +4734,7 @@ components:
             code: validation
             detail: limit must be at most 200
             retryable: false
-            request_id: req-7f3a
+            request_id: 3f2a9c1e-7b4d-4e8a-9c2f-5d6e7f8a9b0c
     Unauthenticated:
       description: No valid token where one is required, or an invalid one presented (unauthenticated, 401).
       headers:
@@ -4750,7 +4751,7 @@ components:
             code: unauthenticated
             detail: A valid server token is required.
             retryable: false
-            request_id: req-7f3a
+            request_id: 3f2a9c1e-7b4d-4e8a-9c2f-5d6e7f8a9b0c
     Forbidden:
       description: The caller sees the target but lacks the permission (forbidden, 403).
       headers:
@@ -4767,7 +4768,7 @@ components:
             code: forbidden
             detail: The permission write is missing.
             retryable: false
-            request_id: req-7f3a
+            request_id: 3f2a9c1e-7b4d-4e8a-9c2f-5d6e7f8a9b0c
     NotFound:
       description: The target does not exist or the caller may not see it (not_found, 404).
       headers:
@@ -4784,7 +4785,7 @@ components:
             code: not_found
             detail: The channel does not exist.
             retryable: false
-            request_id: req-7f3a
+            request_id: 3f2a9c1e-7b4d-4e8a-9c2f-5d6e7f8a9b0c
     Conflict:
       description: The target's state forbids the change (conflict, 409); not retryable except the two cases of api-73.
       headers:
@@ -4801,7 +4802,7 @@ components:
             code: conflict
             detail: The task is not pending.
             retryable: false
-            request_id: req-7f3a
+            request_id: 3f2a9c1e-7b4d-4e8a-9c2f-5d6e7f8a9b0c
     SessionLapsed:
       description: The session has lapsed; resume it with its resume token (session_lapsed, 409, delivery-07).
       headers:
@@ -4818,7 +4819,7 @@ components:
             code: session_lapsed
             detail: The session has lapsed.
             retryable: false
-            request_id: req-7f3a
+            request_id: 3f2a9c1e-7b4d-4e8a-9c2f-5d6e7f8a9b0c
     SessionLapsedOrReplaced:
       description: The session has lapsed (session_lapsed, delivery-07) or a newer watch ended this one (replaced,
         delivery-32; do not retry). Both are 409.
@@ -4837,7 +4838,7 @@ components:
             code: replaced
             detail: A newer watch on the session ended this one.
             retryable: false
-            request_id: req-7f3a
+            request_id: 3f2a9c1e-7b4d-4e8a-9c2f-5d6e7f8a9b0c
     ConflictOrSessionLapsed:
       description: The state forbids the change (conflict) or the session has lapsed (session_lapsed, delivery-07).
         Both are 409.
@@ -4856,7 +4857,7 @@ components:
             code: session_lapsed
             detail: The session has lapsed.
             retryable: false
-            request_id: req-7f3a
+            request_id: 3f2a9c1e-7b4d-4e8a-9c2f-5d6e7f8a9b0c
     PayloadTooLarge:
       description: The request body exceeds max_request_bytes (payload_too_large, 413, api-20).
       headers:
@@ -4873,7 +4874,7 @@ components:
             code: payload_too_large
             detail: The request body is larger than the limit.
             retryable: false
-            request_id: req-7f3a
+            request_id: 3f2a9c1e-7b4d-4e8a-9c2f-5d6e7f8a9b0c
     InspectionRejected:
       description: The write-inspection webhook refused the write (inspection_rejected, 422, inspect-04).
       headers:
@@ -4890,7 +4891,7 @@ components:
             code: inspection_rejected
             detail: The write was refused by inspection.
             retryable: false
-            request_id: req-7f3a
+            request_id: 3f2a9c1e-7b4d-4e8a-9c2f-5d6e7f8a9b0c
     RateLimited:
       description: Over a rate limit (rate_limited, 429); carries Retry-After (api-31).
       headers:
@@ -4909,7 +4910,7 @@ components:
             code: rate_limited
             detail: Too many requests.
             retryable: true
-            request_id: req-7f3a
+            request_id: 3f2a9c1e-7b4d-4e8a-9c2f-5d6e7f8a9b0c
     InternalError:
       description: A server fault; the cause is logged, never returned (internal, 500).
       headers:
@@ -4926,7 +4927,7 @@ components:
             code: internal
             detail: An internal error occurred.
             retryable: true
-            request_id: req-7f3a
+            request_id: 3f2a9c1e-7b4d-4e8a-9c2f-5d6e7f8a9b0c
     NotImplemented:
       description: The server does not implement the operation, or a feature the request uses (not_implemented, 501, api-13).
       headers:
@@ -4943,7 +4944,7 @@ components:
             code: not_implemented
             detail: The operation create_task is not implemented.
             retryable: false
-            request_id: req-7f3a
+            request_id: 3f2a9c1e-7b4d-4e8a-9c2f-5d6e7f8a9b0c
     Unavailable:
       description: 'A dependency is unavailable: database, inspector or embedding provider (unavailable, 503).'
       headers:
@@ -4960,7 +4961,7 @@ components:
             code: unavailable
             detail: A dependency is unavailable.
             retryable: true
-            request_id: req-7f3a
+            request_id: 3f2a9c1e-7b4d-4e8a-9c2f-5d6e7f8a9b0c
     OAuthBadRequest:
       description: The request is malformed or refused (invalid_request, invalid_grant or invalid_client_metadata;
         HTTP 400).
@@ -5288,9 +5289,10 @@ components:
         request_id:
           type: string
           description: The request id (api-60).
-          maxLength: 64
-          pattern: ^[A-Za-z0-9._-]{1,64}$
-          example: req-7f3a
+          minLength: 36
+          maxLength: 36
+          pattern: ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$
+          example: 3f2a9c1e-7b4d-4e8a-9c2f-5d6e7f8a9b0c
         errors:
           type: array
           description: 'Present on a validation problem: each bad member (api-10).'
@@ -5332,7 +5334,7 @@ components:
         code: validation
         detail: limit must be at most 200
         retryable: false
-        request_id: req-7f3a
+        request_id: 3f2a9c1e-7b4d-4e8a-9c2f-5d6e7f8a9b0c
         errors:
         - member: limit
           reason: must be at most 200
