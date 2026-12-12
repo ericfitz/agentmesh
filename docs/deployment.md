@@ -140,6 +140,7 @@ the start, naming the item. Units are in the names.
 | `db_user` | required | The login. |
 | `db_password_file` | required | A file holding the password on one line. |
 | `db_wallet_dir` | none | Oracle only; an existing directory. |
+| `db_allow_plaintext` | `false` | `true` or `false`, nothing else. Postgres only (`true` is refused with db_engine `oracle`). Development only: see below. |
 | `db_owner` | required | The schema owner's name. |
 | `db_runtime_role` | none | Required by `admin schema apply`. |
 | `db_max_open_conns` | 10 | 2 to 100. |
@@ -168,26 +169,53 @@ and the session is checked to be TLS after the login. The password comes from
 `db_password_file` (one line; one trailing newline is trimmed). The server
 checks no file mode: keep the password file and the TLS key at mode 0600.
 
-**Postgres TLS is the operator's setting.** The server does not check
-`sslmode`. A `db_connect` with `sslmode=disable` or `prefer` is accepted, and
-so is one with no `sslmode` at all, which the driver (pgx) treats as `prefer`:
-plain text if the database declines TLS, and no certificate check otherwise.
-`require` encrypts, and in this driver version it verifies the certificate
-chain only when a root CA is configured (`sslrootcert`; `sslrootcert=system`
-selects full verification); do not rely on it. The local compose stack
-uses `sslmode=disable` on its private network as a development-only choice,
-because its Postgres image has no TLS. A production deployment sets
-`sslmode=verify-full`. Oracle has no such choice: TCPS is required.
+**Postgres TLS is required.** `db_connect` must set `sslmode=verify-full`, and
+every host in it must be reached over TCP: the server checks the string and
+refuses the start otherwise, naming the key (see
+[`internal/store/pg/check.go`](../internal/store/pg/check.go), `CheckConnect`,
+which `config.Load` calls). A Unix-socket host does not meet the rule, even on
+the database's own host; use TCP. `sslrootcert` is optional: a file, or
+`system`. With `sslrootcert=system` still write `sslmode=verify-full`. When
+`sslrootcert` is absent the driver's default applies: `PGSSLROOTCERT`, then
+`~/.postgresql/root.crt`, then the system roots. The CA file is read at start
+(once when the configuration loads, once when the connector is built), so
+rotating it needs a restart. The server image must ship CA roots for
+`sslrootcert=system` or an absent `sslrootcert` (the shipped distroless image
+does; a custom image must too).
+
+The keys `db_connect` may hold on Postgres are `host`, `port`, `dbname`,
+`sslmode`, `sslrootcert` and `application_name`, each at most once and spelled
+exactly. Any other key is refused, in the URL form as well as key=value form:
+`passfile`, `service` and `servicefile` (the password comes only from
+`db_password_file`), the `ssl` alias, and every other key, including `sslcert`
+and `sslkey` (no client certificates), `options` (set per-role settings with
+`ALTER ROLE ... SET`), `target_session_attrs`, `hostaddr`, `connect_timeout`
+and `default_query_exec_mode`. Connect directly or through a session-mode
+pooler, never a transaction-mode one. Write an IPv6 host bare in key=value form
+(`host=::1`), not bracketed. Name a writer endpoint, not a host list: without
+`target_session_attrs` the driver takes the first host that accepts a login,
+which can be a standby. A plaintext sidecar (the Cloud SQL Auth Proxy, a local
+PgBouncer) does not meet the rule; `db_allow_plaintext` is not the way to make
+one work.
+
+**`db_allow_plaintext` is for development.** Set to `true` it lifts only the
+`sslmode=verify-full` and TCP rules above (a different `sslmode`, none at all,
+or a Unix socket then load); the key allow-list and the credential rules still
+apply. It is refused with `db_engine: oracle`, where TCPS is always required.
+`AGENTMESH_SERVER_DB_ALLOW_PLAINTEXT=true` in the environment can turn it on
+like any other key, so it relaxes the TLS rule from the environment too. `serve` and
+`admin schema apply` each write one warn record before their first database
+connection, whatever `log_level` is: `serve` to standard output, `admin schema
+apply` to standard error. The local compose stack sets it because its Postgres
+image has no TLS; a deployment never does.
 
 **libpq environment variables** (`PGSSLMODE`, `PGHOST`, `PGPORT`,
-`PGSSLROOTCERT`
-and the rest) are read by the Postgres driver for anything `db_connect` leaves
-unset, outside the server's own checks
-([`internal/store/pg/pg.go`](../internal/store/pg/pg.go),
-`pgx.ParseConfig`). The driver also reads service files (`PGSERVICEFILE`,
-`PGSERVICE`, a `service=` setting) and the default certificate files in the
-service user's home directory. The service environment must not set the
-variables, and the service user's home must hold no such files.
+`PGSSLROOTCERT` and the rest) are read by the Postgres driver for anything
+`db_connect` leaves unset. The driver also reads service files (`PGSERVICEFILE`,
+`PGSERVICE`) and the default certificate and password files in the service
+user's home directory. The allow-list constrains the connection string only,
+not these (issue #30). The service environment must set none of the variables,
+and the service user's home must hold no such files.
 
 ## TLS and the listener rule
 

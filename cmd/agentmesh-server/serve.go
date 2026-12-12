@@ -109,6 +109,18 @@ func openStore(ctx context.Context, cfg config.Config, cmd string, stderr io.Wri
 	return nil, fail(stderr, cmd, "store", err)
 }
 
+// plaintextWarning is the message of the record warnPlaintext writes.
+const plaintextWarning = "db_allow_plaintext is on: the Postgres connection may be plain text (development only)"
+
+// warnPlaintext writes one warn record to w when db_allow_plaintext is on. The
+// logger's minimum level is warn whatever log_level says, so log_level: error
+// cannot hide it. It is called before the first database connection.
+func warnPlaintext(w io.Writer, cfg config.Config) {
+	if cfg.DBAllowPlaintext {
+		middleware.NewLogger(w, slog.LevelWarn).Warn(plaintextWarning)
+	}
+}
+
 // serve starts in order, stopping at the first failure: configuration, the
 // listener rule, the store, the start checks, the wake poller, the listener.
 // It serves until ctx ends.
@@ -125,6 +137,7 @@ func serve(ctx context.Context, cfgPath string, env []string, stdout, stderr io.
 		return fail(stderr, cmd, "start check", err)
 	}
 	log := middleware.NewLogger(stdout, cfg.LogLevel)
+	warnPlaintext(stdout, cfg)
 	db, code := openStore(ctx, cfg, cmd, stderr)
 	if db == nil {
 		return code

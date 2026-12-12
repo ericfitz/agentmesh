@@ -23,7 +23,7 @@ import (
 //
 // connect must pass the key policy (checkKeys): only the allowed keys, spelled
 // exactly, each once. The TLS judgment is CheckConnect's, not the connector's;
-// the configuration loader is to call CheckConnect (ADR 0004, Task 3).
+// config.Load calls CheckConnect (ADR 0004).
 func NewConnector(connect, user, password string, connectTimeout time.Duration, dial func(ctx context.Context, network, addr string) (net.Conn, error)) (driver.Connector, error) {
 	if _, err := checkKeys(connect); err != nil {
 		return nil, err

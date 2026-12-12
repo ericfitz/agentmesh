@@ -25,6 +25,7 @@ import (
 	"github.com/ericfitz/agentmesh/internal/secret"
 	"github.com/ericfitz/agentmesh/internal/store"
 	"github.com/ericfitz/agentmesh/internal/store/dialect"
+	"github.com/ericfitz/agentmesh/internal/store/pg"
 )
 
 // EnvPrefix is the prefix of the variables that override keys.
@@ -41,6 +42,7 @@ type Config struct {
 	DBEngine                                                          dialect.Engine
 	DBConnect, DBUser, DBPasswordFile, DBWalletDir                    string
 	DBOwner, DBRuntimeRole                                            string
+	DBAllowPlaintext                                                  bool // development only: relaxes the Postgres TLS rule
 	DBPassword                                                        secret.String
 	DBMaxOpenConns, DBMaxIdleConns                                    int
 	DBConnMaxLifetime, DBConnMaxIdle, WakePollInterval                time.Duration
@@ -69,7 +71,7 @@ var keys = map[string]string{
 	"max_request_bytes": "1048576", "rate_requests_per_minute": "600",
 	"rate_write_bytes_per_minute": "8388608", "rate_auth_per_minute": "30", "trusted_proxies": "",
 	"db_engine": "", "db_connect": "", "db_user": "", "db_password_file": "", "db_wallet_dir": "",
-	"db_owner": "", "db_runtime_role": "", "db_max_open_conns": "10", "db_max_idle_conns": "2",
+	"db_allow_plaintext": "false", "db_owner": "", "db_runtime_role": "", "db_max_open_conns": "10", "db_max_idle_conns": "2",
 	"db_conn_max_lifetime_seconds": "1800", "db_conn_max_idle_seconds": "300",
 	"wake_poll_interval_milliseconds": "250",
 }
@@ -143,7 +145,10 @@ func decode(data []byte) (scalars map[string]string, list []string, err error) {
 			}
 			continue
 		}
-		if vn.Kind != yaml.ScalarNode || (vn.Tag != "!!str" && vn.Tag != "!!int" && vn.Tag != "!!float") {
+		// db_allow_plaintext is written as a bare true or false: a YAML boolean
+		// is accepted for it alone, and build still takes only those two texts.
+		isBool := k == "db_allow_plaintext" && vn.Tag == "!!bool"
+		if vn.Kind != yaml.ScalarNode || (vn.Tag != "!!str" && vn.Tag != "!!int" && vn.Tag != "!!float" && !isBool) {
 			return nil, nil, fmt.Errorf("config: %s must be a string or an integer", k)
 		}
 		scalars[k] = vn.Value
@@ -322,7 +327,17 @@ func build(get func(string) string, list []string) (Config, error) {
 		return Config{}, errors.New("config: db_engine must be postgres or oracle")
 	}
 	c.DBConnect, c.DBUser, c.DBWalletDir = get("db_connect"), get("db_user"), get("db_wallet_dir")
-	if e := checkConnect(c.DBEngine, c.DBConnect); e != nil {
+	switch get("db_allow_plaintext") {
+	case "true":
+		c.DBAllowPlaintext = true
+	case "false":
+	default:
+		return Config{}, errors.New("config: db_allow_plaintext must be true or false")
+	}
+	if c.DBAllowPlaintext && c.DBEngine != dialect.Postgres {
+		return Config{}, errors.New("config: db_allow_plaintext is for db_engine postgres only")
+	}
+	if e := checkConnect(c.DBEngine, c.DBConnect, c.DBAllowPlaintext); e != nil {
 		return Config{}, e
 	}
 	if c.DBWalletDir != "" && c.DBEngine != dialect.Oracle {
@@ -372,7 +387,7 @@ func ValidListen(listen string) error {
 
 // checkConnect refuses credentials in the connect string, naming the key
 // only, and on Oracle anything but a full connect descriptor.
-func checkConnect(e dialect.Engine, s string) error {
+func checkConnect(e dialect.Engine, s string, allowPlaintext bool) error {
 	// No control character: go-ora removes CR and LF before it extracts
 	// addresses, so a multiline descriptor reads differently to the driver
 	// than to this check. Both engines are held to one line.
@@ -433,15 +448,14 @@ func checkConnect(e dialect.Engine, s string) error {
 		if u.User != nil {
 			return errors.New("config: db_connect must carry no credentials (no user@ or user:password@)")
 		}
-		return nil
+		return pg.CheckConnect(s, allowPlaintext)
 	}
 	// Any "password" at all, in any case and with any spacing (sslpassword
 	// too), is refused before the string is parsed.
 	if strings.Contains(strings.ToLower(s), "password") {
 		return errors.New("config: db_connect must carry no credentials (no password parameter)")
 	}
-	_, err := keyValues(s)
-	return err
+	return pg.CheckConnect(s, allowPlaintext)
 }
 
 // asciiEqualFold compares a and b ignoring ASCII case only. strings.EqualFold
@@ -464,56 +478,6 @@ func asciiEqualFold(a, b string) bool {
 		}
 	}
 	return true
-}
-
-// keyValues returns the keys of a libpq key=value string; values may be
-// single-quoted with backslash escapes.
-func keyValues(s string) ([]string, error) {
-	bad := errors.New("config: db_connect does not parse as key=value pairs or a postgres:// URL")
-	var out []string
-	i := 0
-	for {
-		for i < len(s) && (s[i] == ' ' || s[i] == '\t' || s[i] == '\n') {
-			i++
-		}
-		if i == len(s) {
-			return out, nil
-		}
-		j := i
-		for j < len(s) && s[j] != '=' && s[j] != ' ' {
-			j++
-		}
-		key := s[i:j]
-		for j < len(s) && s[j] == ' ' {
-			j++
-		}
-		if key == "" || j == len(s) || s[j] != '=' {
-			return nil, bad
-		}
-		j++
-		for j < len(s) && s[j] == ' ' {
-			j++
-		}
-		if j < len(s) && s[j] == '\'' {
-			j++
-			for j < len(s) && s[j] != '\'' {
-				if s[j] == '\\' {
-					j++
-				}
-				j++
-			}
-			if j >= len(s) {
-				return nil, bad
-			}
-			j++
-		} else {
-			for j < len(s) && s[j] != ' ' && s[j] != '\t' && s[j] != '\n' {
-				j++
-			}
-		}
-		out = append(out, strings.ToLower(key))
-		i = j
-	}
 }
 
 // readPassword reads the one-line password file; no error holds its content.

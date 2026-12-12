@@ -19,13 +19,14 @@ const sentinel = "SENTINEL-pw-7f3a"
 // keys plus extra lines, and returns the config's path.
 func write(t *testing.T, extra string) string {
 	t.Helper()
+	hermetic(t)
 	dir := t.TempDir()
 	pw := filepath.Join(dir, "pw")
 	if err := os.WriteFile(pw, []byte(sentinel+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	return writeRaw(t, dir, "db_engine: postgres\n"+
-		"db_connect: \"host=127.0.0.1 port=5432 dbname=x\"\n"+
+		"db_connect: \"host=db.example.com port=5432 dbname=x sslmode=verify-full\"\n"+
 		"db_user: app\n"+
 		"db_password_file: "+pw+"\n"+
 		"db_owner: owner1\n"+extra)
@@ -33,11 +34,28 @@ func write(t *testing.T, extra string) string {
 
 func writeRaw(t *testing.T, dir, body string) string {
 	t.Helper()
+	hermetic(t)
 	p := filepath.Join(dir, "server.yaml")
 	if err := os.WriteFile(p, []byte(body), 0o600); err != nil { //nolint:gosec // a test file in the test's directory
 		t.Fatal(err)
 	}
 	return p
+}
+
+// hermetic changes process environment variables, so a test using it must
+// never call t.Parallel. It clears the PG* environment (restored afterward) and points HOME at
+// an empty directory, so pgx's environment and home defaults cannot change a
+// result.
+func hermetic(t *testing.T) {
+	t.Helper()
+	for _, kv := range os.Environ() {
+		name, val, _ := strings.Cut(kv, "=")
+		if strings.HasPrefix(name, "PG") {
+			_ = os.Unsetenv(name)
+			t.Cleanup(func() { _ = os.Setenv(name, val) })
+		}
+	}
+	t.Setenv("HOME", t.TempDir())
 }
 
 // override replaces a key's line in the file.
@@ -311,7 +329,7 @@ func oracleConfig(t *testing.T, connect, wallet string) string {
 	path := write(t, "")
 	body, _ := os.ReadFile(path) //nolint:gosec // the test's own file
 	s := strings.Replace(string(body), "db_engine: postgres", "db_engine: oracle", 1)
-	s = strings.Replace(s, "\"host=127.0.0.1 port=5432 dbname=x\"", "\""+connect+"\"", 1)
+	s = strings.Replace(s, "\"host=db.example.com port=5432 dbname=x sslmode=verify-full\"", "\""+connect+"\"", 1)
 	if wallet != "-" {
 		s += "db_wallet_dir: " + wallet + "\n"
 	}
@@ -448,5 +466,106 @@ func TestConfig_FileErrorsHidePath(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), r.want) || strings.Contains(err.Error(), marker) {
 			t.Errorf("row %d: err = %v, want %q without the path or the text", i, err, r.want)
 		}
+	}
+}
+
+// connectLine is a db_connect line in the file, double-quoted.
+func connectLine(v string) string { return withKey("db_connect", strconv.Quote(v)) }
+
+// withoutKey writes the base configuration minus key, plus extra.
+func withoutKey(t *testing.T, key, extra string) string {
+	t.Helper()
+	path := write(t, "")
+	body, _ := os.ReadFile(path) //nolint:gosec // the test's own file
+	var kept []string
+	for _, l := range strings.Split(string(body), "\n") {
+		if !strings.HasPrefix(l, key+":") {
+			kept = append(kept, l)
+		}
+	}
+	return writeRaw(t, filepath.Dir(path), strings.Join(kept, "\n")+extra)
+}
+
+func TestLoad_AllowPlaintextValues(t *testing.T) {
+	c, err := Load(write(t, ""), nil)
+	if err != nil || c.DBAllowPlaintext {
+		t.Fatalf("default: err %v, allow %v; want off", err, c.DBAllowPlaintext)
+	}
+	for v, want := range map[string]bool{"true": true, "false": false} {
+		c, err := Load(write(t, withKey("db_allow_plaintext", v)), nil)
+		if err != nil || c.DBAllowPlaintext != want {
+			t.Errorf("%s: err %v, allow %v", v, err, c.DBAllowPlaintext)
+		}
+	}
+	for _, v := range []string{"yes", "True", "1", `""`} {
+		_, err := Load(write(t, withKey("db_allow_plaintext", v)), nil)
+		if err == nil || !strings.Contains(err.Error(), "db_allow_plaintext") {
+			t.Errorf("%s: err = %v, want one naming db_allow_plaintext", v, err)
+		}
+	}
+	// Ruling 6: the environment may turn it on, and its value is held to the same rule.
+	c, err = Load(write(t, ""), []string{"AGENTMESH_SERVER_DB_ALLOW_PLAINTEXT=true"})
+	if err != nil || !c.DBAllowPlaintext {
+		t.Errorf("env true: err %v, allow %v", err, c.DBAllowPlaintext)
+	}
+	_, err = Load(write(t, ""), []string{"AGENTMESH_SERVER_DB_ALLOW_PLAINTEXT=yes"})
+	if err == nil || !strings.Contains(err.Error(), "db_allow_plaintext") {
+		t.Errorf("env yes: err = %v", err)
+	}
+}
+
+func TestLoad_AllowPlaintextOracle(t *testing.T) {
+	dir := t.TempDir()
+	pw := filepath.Join(dir, "pw")
+	if err := os.WriteFile(pw, []byte("x\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	body := "db_engine: oracle\ndb_connect: \"(DESCRIPTION=(ADDRESS=(PROTOCOL=TCPS)(HOST=h)(PORT=1522)))\"\n" +
+		"db_user: app\ndb_password_file: " + pw + "\ndb_owner: owner1\ndb_allow_plaintext: true\n"
+	_, err := Load(writeRaw(t, dir, body), nil)
+	if err == nil || err.Error() != "config: db_allow_plaintext is for db_engine postgres only" {
+		t.Fatalf("err = %v", err)
+	}
+	// The environment variable is held to the same rule (ruling 6).
+	_, err = Load(writeRaw(t, dir, strings.Replace(body, "db_allow_plaintext: true\n", "", 1)),
+		[]string{"AGENTMESH_SERVER_DB_ALLOW_PLAINTEXT=true"})
+	if err == nil || err.Error() != "config: db_allow_plaintext is for db_engine postgres only" {
+		t.Errorf("env true on oracle: err = %v", err)
+	}
+	_, err = Load(writeRaw(t, dir, strings.Replace(body, "true", "false", 1)), nil)
+	if err != nil {
+		t.Errorf("false on oracle: %v", err)
+	}
+}
+
+func TestLoad_PostgresTLS(t *testing.T) {
+	const plain = "host=db.example.com port=5432 dbname=x sslmode=disable"
+	if _, err := Load(withoutKey(t, "db_connect", connectLine(plain)), nil); err == nil || !strings.Contains(err.Error(), "db_connect") {
+		t.Errorf("sslmode=disable, setting off: err = %v, want a refusal", err)
+	}
+	if _, err := Load(withoutKey(t, "db_connect", connectLine(plain)+withKey("db_allow_plaintext", "true")), nil); err != nil {
+		t.Errorf("sslmode=disable, setting on: %v", err)
+	}
+	// No sslmode at all, and the URL form, are held to the same rule.
+	for _, c := range []string{"host=db.example.com dbname=x", "postgres://db.example.com/x"} {
+		if _, err := Load(withoutKey(t, "db_connect", connectLine(c)), nil); err == nil {
+			t.Errorf("%s: loaded without sslmode=verify-full", c)
+		}
+		if _, err := Load(withoutKey(t, "db_connect", connectLine(c)+withKey("db_allow_plaintext", "true")), nil); err != nil {
+			t.Errorf("%s with the setting on: %v", c, err)
+		}
+	}
+	// The setting relaxes only the TLS rule: passfile is refused either way.
+	for _, on := range []string{"false", "true"} {
+		line := connectLine("host=db.example.com sslmode=verify-full passfile=/x/pgpass") + withKey("db_allow_plaintext", on)
+		_, err := Load(withoutKey(t, "db_connect", line), nil)
+		if err == nil || !strings.Contains(err.Error(), "passfile") || strings.Contains(err.Error(), "/x/pgpass") {
+			t.Errorf("passfile, setting %s: err = %v, want one naming passfile", on, err)
+		}
+	}
+	// A key outside the allow-list is refused with the setting on.
+	line := connectLine("host=db.example.com sslmode=disable options=-csearch_path=x") + withKey("db_allow_plaintext", "true")
+	if _, err := Load(withoutKey(t, "db_connect", line), nil); err == nil {
+		t.Error("a key outside the allow-list loaded with the setting on")
 	}
 }

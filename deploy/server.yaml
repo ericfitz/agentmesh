@@ -7,8 +7,10 @@ tls_cert_file: /etc/agentmesh/tls/server.crt
 tls_key_file: /etc/agentmesh/tls/server.key
 log_level: info
 db_engine: postgres
-# sslmode=disable is for the private compose network only (the development
-# Postgres image has no TLS); never copy it to another environment (issue #34).
+# Development only: the compose stack's private network, whose Postgres image
+# has no TLS. db_allow_plaintext relaxes the sslmode=verify-full rule and makes
+# the server log a warning at start; never copy either line to a deployment.
+db_allow_plaintext: true
 db_connect: postgres://postgres:5432/agentmesh_dev?sslmode=disable
 db_user: agentmesh_app
 db_password_file: /run/secrets/pg_app_pw

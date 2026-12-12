@@ -105,13 +105,14 @@ func TestServe_LivenessRemoved(t *testing.T) {
 // writeConfig writes a configuration with a password file; extra adds lines.
 func writeConfig(t *testing.T, extra string) string {
 	t.Helper()
+	hermeticPG(t)
 	dir := t.TempDir()
 	pw := filepath.Join(dir, "pw")
 	if err := os.WriteFile(pw, []byte("x\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	p := filepath.Join(dir, "c.yaml")
-	body := "db_engine: postgres\ndb_connect: \"host=127.0.0.1 port=1 dbname=x\"\ndb_user: app\ndb_password_file: " + pw +
+	body := "db_engine: postgres\ndb_connect: \"host=127.0.0.1 port=1 dbname=x sslmode=verify-full\"\ndb_user: app\ndb_password_file: " + pw +
 		"\ndb_owner: owner1\n" + extra
 	if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
 		t.Fatal(err)

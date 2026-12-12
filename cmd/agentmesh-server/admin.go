@@ -30,6 +30,7 @@ func adminApply(ctx context.Context, cfgPath, takeOver string, env []string, std
 	if err != nil {
 		return fail(stderr, cmd, "schema files", err)
 	}
+	warnPlaintext(stderr, cfg)
 	db, code := openStore(ctx, cfg, cmd, stderr)
 	if db == nil {
 		return code

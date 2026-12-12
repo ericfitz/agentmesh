@@ -20,6 +20,7 @@ import (
 	"github.com/ericfitz/agentmesh/internal/access"
 	"github.com/ericfitz/agentmesh/internal/apitest"
 	"github.com/ericfitz/agentmesh/internal/store"
+	"github.com/ericfitz/agentmesh/internal/store/dialect"
 	"github.com/ericfitz/agentmesh/internal/store/storetest"
 )
 
@@ -55,6 +56,9 @@ func writeStoreConfig(t *testing.T, sc store.Config, extra map[string]any) strin
 	}
 	if sc.WalletDir != "" {
 		m["db_wallet_dir"] = sc.WalletDir
+	}
+	if sc.Engine == dialect.Postgres {
+		m["db_allow_plaintext"] = true // the harness connects with sslmode=disable
 	}
 	for k, v := range extra {
 		m[k] = v

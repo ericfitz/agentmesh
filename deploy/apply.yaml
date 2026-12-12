@@ -2,8 +2,10 @@
 # `admin schema apply` as the owner login. It holds no secret: the owner's
 # password is the compose secret pg_owner_pw, which the server never receives.
 db_engine: postgres
-# sslmode=disable is for the private compose network only (the development
-# Postgres image has no TLS); never copy it to another environment (issue #34).
+# Development only: the compose stack's private network, whose Postgres image
+# has no TLS. db_allow_plaintext relaxes the sslmode=verify-full rule and makes
+# the command write a warning to stderr; never copy either line to a deployment.
+db_allow_plaintext: true
 db_connect: postgres://postgres:5432/agentmesh_dev?sslmode=disable
 db_user: agentmesh_owner
 db_password_file: /run/secrets/pg_owner_pw

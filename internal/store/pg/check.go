@@ -115,7 +115,7 @@ func CheckConnect(connect string, allowPlaintext bool) error {
 		return err
 	}
 	if !allowPlaintext && keys["sslmode"] != "verify-full" {
-		return errors.New("config: db_connect must set sslmode=verify-full (or db_allow_plaintext for development)")
+		return errors.New("config: db_connect must set sslmode=verify-full (see docs/deployment.md)")
 	}
 	cfg, err := parse(connect)
 	if err != nil {
