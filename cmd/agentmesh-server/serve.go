@@ -121,6 +121,31 @@ func warnPlaintext(w io.Writer, cfg config.Config) {
 	}
 }
 
+type wakePoller interface {
+	Stop()
+	StopContext(context.Context) error
+}
+
+// startWake and wakeStopTimeout are overridden in tests to exercise serve()'s
+// bounded poller-stop wiring. Tests that mutate these package globals must not
+// run with t.Parallel().
+var (
+	startWake = func(ctx context.Context, cfg store.Config, interval time.Duration, log *slog.Logger) (wakePoller, error) {
+		return wake.Start(ctx, cfg, interval, log)
+	}
+	wakeStopTimeout = pollerStopTimeout
+)
+
+// stopPoller stops the wake poller within timeout, logging at error level if
+// an in-flight driver connect outlasts the bound (visible even at log_level error).
+func stopPoller(p interface{ StopContext(context.Context) error }, timeout time.Duration, log *slog.Logger) {
+	pctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	if err := p.StopContext(pctx); err != nil && log != nil {
+		log.Error("wake poller stop timed out")
+	}
+}
+
 // serve starts in order, stopping at the first failure: configuration, the
 // listener rule, the store, the start checks, the wake poller, the listener.
 // It serves until ctx ends.
@@ -149,14 +174,19 @@ func serve(ctx context.Context, cfgPath string, env []string, stdout, stderr io.
 		}
 		return fail(stderr, cmd, "start check", err)
 	}
-	poller, err := wake.Start(ctx, cfg.Store(), cfg.WakePollInterval, log)
+	poller, err := startWake(ctx, cfg.Store(), cfg.WakePollInterval, log)
 	if err != nil {
 		if unreachable(cfg.DBEngine, err) {
 			return fail(stderr, cmd, "wake poller: store unreachable", nil)
 		}
 		return fail(stderr, cmd, "wake poller", err)
 	}
-	defer poller.Stop()
+	var pollerStopped bool
+	defer func() {
+		if !pollerStopped {
+			stopPoller(poller, wakeStopTimeout, log)
+		}
+	}()
 	h, err := httpserver.New(deps(cfg, log, handlers.Server{}, handlers.Implemented, tokens.NewStore(db), db.Class))
 	if err != nil {
 		return fail(stderr, cmd, "handler", err)
@@ -169,6 +199,8 @@ func serve(ctx context.Context, cfgPath string, env []string, stdout, stderr io.
 	if err := s.Run(ctx); err != nil {
 		return fail(stderr, cmd, "server", err)
 	}
+	pollerStopped = true
+	stopPoller(poller, wakeStopTimeout, log)
 	log.Info("stopped")
 	return exitOK
 }

@@ -588,6 +588,19 @@ func TestWake_FrozenReadAborts(t *testing.T) {
 				t.Fatal("Stop did not return while a read was frozen")
 			}
 		})
+		t.Run("stop_context", func(t *testing.T) {
+			p, _, frozen := startFreezable(t, env)
+			frozen.Store(true)
+			// Let a poll start on the frozen socket.
+			time.Sleep(wake.DefaultInterval + 50*time.Millisecond)
+			sctx, scancel := context.WithTimeout(t.Context(), wake.AbortGrace+1500*time.Millisecond)
+			defer scancel()
+			begun := time.Now()
+			if err := p.StopContext(sctx); err != nil {
+				t.Fatalf("StopContext during frozen read failed after %v: %v (want clean stop within %v)",
+					time.Since(begun), err, wake.AbortGrace+1500*time.Millisecond)
+			}
+		})
 	})
 }
 
@@ -692,6 +705,82 @@ func TestWake_SlowFirstReadAfterReconnect(t *testing.T) {
 		time.Sleep(4 * wake.DefaultInterval)
 		if c := connects.Load(); c != 2 {
 			t.Errorf("%d connects, want Start's and one reconnect (a slow first read on a new session must not redial)", c)
+		}
+	})
+}
+
+// Regression test for #45: while a reconnect is blocked inside Connect (which
+// cannot be canceled mid-flight due to go-ora v2.9.0), StopContext closes
+// subscriptions immediately and returns ctx.Err() at its bound rather than
+// adding up to ConnectTimeout (10 s) to server shutdown.
+func TestWake_StopContextBoundedDuringSlowConnect(t *testing.T) {
+	storetest.EachEngine(t, func(t *testing.T, env *storetest.Env) {
+		var connects atomic.Int32
+		entered := make(chan struct{})
+		release := make(chan struct{})
+		var releaseOnce sync.Once
+		unblock := func() { releaseOnce.Do(func() { close(release) }) }
+		defer unblock()
+		wake.SetHooks(t, wake.Hooks{
+			Connect: func(ctx context.Context) error {
+				if connects.Add(1) == 2 {
+					close(entered)
+					select {
+					case <-release:
+					case <-ctx.Done():
+						return ctx.Err()
+					}
+				}
+				return nil
+			},
+		})
+		p, err := wake.Start(t.Context(), env.Config, wake.DefaultInterval, nil)
+		if err != nil {
+			t.Fatal(safe(env, err))
+		}
+		defer func() {
+			unblock()
+			stopWithin(t, p, wake.ConnectTimeout+wake.AbortGrace+time.Second)
+		}()
+		events, cancel := p.Subscribe()
+		defer cancel()
+
+		kill(t, env)
+		select {
+		case <-entered:
+		case <-time.After(5 * time.Second):
+			t.Fatal("poller did not enter reconnect hook after kill")
+		}
+
+		begun := time.Now()
+		sctx, scancel := context.WithTimeout(t.Context(), 250*time.Millisecond)
+		defer scancel()
+		err = p.StopContext(sctx)
+		elapsed := time.Since(begun)
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("StopContext err = %v, want context.DeadlineExceeded", err)
+		}
+		if elapsed > 2*time.Second {
+			t.Errorf("StopContext took %v with 250 ms timeout", elapsed)
+		}
+		// Subscriptions must already be closed even though Connect is still blocked.
+		select {
+		case _, ok := <-events:
+			if ok {
+				t.Fatal("received an event after StopContext, want channel closed")
+			}
+		case <-time.After(200 * time.Millisecond):
+			t.Fatal("subscriber channel did not close immediately on StopContext")
+		}
+		// Unblocking Connect lets Stop finish cleanly with no lingering goroutine.
+		// Wait up to ConnectTimeout+AbortGrace+1s: on Oracle the unblocked Connect
+		// performs a real mTLS login bounded by ConnectTimeout.
+		unblock()
+		stopWithin(t, p, wake.ConnectTimeout+wake.AbortGrace+time.Second)
+		doneCtx, doneCancel := context.WithCancel(t.Context())
+		doneCancel()
+		if err := p.StopContext(doneCtx); err != nil {
+			t.Errorf("StopContext on already-stopped poller = %v, want nil", err)
 		}
 	})
 }

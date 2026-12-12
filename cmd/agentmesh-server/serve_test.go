@@ -248,3 +248,45 @@ func TestFail_NotTLSPrintsSentinel(t *testing.T) {
 		}
 	}
 }
+
+type fakePollerStopper struct {
+	block chan struct{}
+}
+
+func (f fakePollerStopper) StopContext(ctx context.Context) error {
+	if f.block == nil {
+		return nil
+	}
+	select {
+	case <-f.block:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// Regression test for #45: stopPoller returns within its timeout and logs at
+// error level (visible even at log_level error) instead of blocking shutdown
+// for up to wake.ConnectTimeout (10 s).
+func TestStopPoller_Bounded(t *testing.T) {
+	t.Run("fast", func(t *testing.T) {
+		var logs lockedBuf
+		stopPoller(fakePollerStopper{}, time.Second, middleware.NewLogger(&logs, slog.LevelError))
+		if strings.Contains(logs.String(), "timed out") {
+			t.Errorf("unexpected timeout log: %s", logs.String())
+		}
+	})
+	t.Run("stuck", func(t *testing.T) {
+		block := make(chan struct{})
+		defer close(block)
+		var logs lockedBuf
+		begun := time.Now()
+		stopPoller(fakePollerStopper{block: block}, 80*time.Millisecond, middleware.NewLogger(&logs, slog.LevelError))
+		if elapsed := time.Since(begun); elapsed > time.Second {
+			t.Errorf("stopPoller took %v with 80 ms bound", elapsed)
+		}
+		if !strings.Contains(logs.String(), "wake poller stop timed out") {
+			t.Errorf("error-level logs lack wake poller timeout message: %s", logs.String())
+		}
+	})
+}
