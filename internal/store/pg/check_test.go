@@ -325,3 +325,26 @@ func TestCheckConnect_SSLRootCertUnreadable(t *testing.T) {
 		t.Errorf("sslrootcert=system: %v", err)
 	}
 }
+
+// TestCheckConnect_URLQueryKeyForms pins that a URL query key that differs
+// from "sslmode" by an encoded or decoded space (%20 is a space, + is a
+// space) is not the key sslmode: both strings are refused, with the setting
+// off and on, and no error names a value.
+func TestCheckConnect_URLQueryKeyForms(t *testing.T) {
+	hermetic(t)
+	for _, s := range []string{
+		"postgres://db.example.com/x?%20sslmode=verify-full",
+		"postgres://db.example.com/x?sslmode=verify-full&+sslmode=disable",
+	} {
+		for _, plain := range []bool{false, true} {
+			err := CheckConnect(s, plain)
+			if err == nil {
+				t.Errorf("CheckConnect(%q, %v) passed", s, plain)
+				continue
+			}
+			if strings.Contains(err.Error(), "disable") || strings.Contains(err.Error(), "verify-full") {
+				t.Errorf("CheckConnect(%q, %v) names a value: %v", s, plain, err)
+			}
+		}
+	}
+}

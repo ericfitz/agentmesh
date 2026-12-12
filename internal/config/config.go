@@ -386,7 +386,9 @@ func ValidListen(listen string) error {
 }
 
 // checkConnect refuses credentials in the connect string, naming the key
-// only, and on Oracle anything but a full connect descriptor.
+// only. On Oracle it refuses anything but a full connect descriptor. On
+// Postgres the rest of the judgment (hosts, keys, sslmode) is delegated to
+// pg.CheckConnect.
 func checkConnect(e dialect.Engine, s string, allowPlaintext bool) error {
 	// No control character: go-ora removes CR and LF before it extracts
 	// addresses, so a multiline descriptor reads differently to the driver
@@ -441,13 +443,9 @@ func checkConnect(e dialect.Engine, s string, allowPlaintext bool) error {
 		if strings.Contains(s, "@") || strings.Contains(decoded, "@") {
 			return errors.New("config: db_connect must carry no '@' (no credentials, no user@)")
 		}
-		u, err := url.Parse(s)
-		if err != nil { // url's text quotes the input: not printed
-			return errors.New("config: db_connect does not parse")
-		}
-		if u.User != nil {
-			return errors.New("config: db_connect must carry no credentials (no user@ or user:password@)")
-		}
+		// Everything else (hosts, keys, sslmode) is pg.CheckConnect's: no
+		// second URL parse here, which would refuse what it accepts (a
+		// multi-host URL).
 		return pg.CheckConnect(s, allowPlaintext)
 	}
 	// Any "password" at all, in any case and with any spacing (sslpassword

@@ -108,6 +108,13 @@ The OAuth endpoints answer their RFCs' error bodies (`invalid_client`, `invalid_
 
 ## Decisions
 
+### X-Request-Id is a lowercase UUID
+- Sources: ADR 0004 Decision 2 (issue #20): a client's `X-Request-Id` could carry a secret (`amtok_`, `amsec_`, `amreg_`, `amenr_`) into the access log as a correlation id.
+- Options: any short token; a UUID of any case; a lowercase UUID.
+- Choice: api-60: a UUID in the RFC 9562 canonical form (36 characters, lowercase hexadecimal with hyphens, any version); anything else, uppercase included, is replaced with a server-made version 4 UUID.
+- Reason: a UUID cannot carry a secret prefix, so none of agentmesh's prefixed secrets can become a correlation id; uppercase is replaced, not folded, so one form reaches the log.
+- Call: Eric, 2026-12-11 (ADR 0004 Decision 2)
+
 ### Error model and codes
 - Sources: archive ADR 0001 choice 3 (problem+json, one status per code, `type` as a URN), the archive's code list, ADR 0013 decision 5 (`inspection_rejected` 422).
 - Choice: api-10 to api-12; `not_registered` and `session_closed` are dropped (a closed session is gone, `not_found`); `session_lapsed` and `replaced` are kept.

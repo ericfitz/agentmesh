@@ -94,6 +94,38 @@ gencheck
 ok=0; ((rc != 0)) && ok=1; result "stale operation_ids.gen.go fails" $ok
 cp "$tmp/ids" "$copy/internal/api/operation_ids.gen.go"
 
+# A failing generator leaves the generated files as they were and fails naming it.
+gostubs=$tmp/gostubs
+mkdir -p "$gostubs"
+# shellcheck disable=SC2016 # the stub's own $1 and $@, expanded when it runs
+printf '#!/bin/sh\ncase "$1" in generate) echo broken >>"%s"; echo "stub: generate fails" >&2; exit 1;; esac\nexec "%s" "$@"\n' "$copy/internal/api/api.gen.go" "$(command -v go)" >"$gostubs/go"
+chmod +x "$gostubs/go"
+cp "$copy/internal/api/api.gen.go" "$tmp/before"
+set +e
+out=$(PATH="$gostubs:$PATH" make -C "$copy" generate-check 2>&1)
+rc=$?
+set -e
+ok=0; [[ $rc -ne 0 && $out == *"go generate failed"* ]] && cmp -s "$copy/internal/api/api.gen.go" "$tmp/before" && ok=1
+result "a failing generator fails and leaves the files as they were" $ok
+
+# No go on the PATH fails naming it (a PATH of the essentials only).
+nogo=$tmp/nogo
+mkdir -p "$nogo"
+for t in bash env dirname basename cp mkdir cmp; do ln -s "$(command -v "$t")" "$nogo/$t"; done
+set +e
+out=$(PATH="$nogo" "$nogo/bash" "$copy/scripts/generate-check.sh" 2>&1)
+rc=$?
+set -e
+ok=0; [[ $rc -ne 0 && $out == *"go not found on PATH"* ]] && ok=1
+result "no go on the PATH fails naming it" $ok
+
+set +e
+out=$(bash "$copy/scripts/generate-check.sh" extra 2>&1)
+rc=$?
+set -e
+ok=0; [[ $rc -ne 0 && $out == *"takes no argument"* ]] && ok=1
+result "an argument is refused" $ok
+
 echo "$run run, $passed passed, $failed failed"
 if ((failed > 0)); then
 	printf 'failed: %s\n' "${failed_names[@]}"

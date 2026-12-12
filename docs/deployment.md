@@ -178,8 +178,8 @@ the database's own host; use TCP. `sslrootcert` is optional: a file, or
 `system`. With `sslrootcert=system` still write `sslmode=verify-full`. When
 `sslrootcert` is absent the driver's default applies: `PGSSLROOTCERT`, then
 `~/.postgresql/root.crt`, then the system roots. The CA file is read at start
-(once when the configuration loads, once when the connector is built), so
-rotating it needs a restart. The server image must ship CA roots for
+(each time a connector is built: when the configuration loads, for the store
+pool and for the wake poller's pool), so rotating it needs a restart. The server image must ship CA roots for
 `sslrootcert=system` or an absent `sslrootcert` (the shipped distroless image
 does; a custom image must too).
 
@@ -304,6 +304,13 @@ own prefix `AGENTMESH_SERVER_` (for example `AGENTMESH_SERVER_SERVICE_HOST`),
 so the start fails with an unknown variable (fail-closed). Anyone who can
 create such a Service in the namespace can stop the next start the same way.
 Set `enableServiceLinks: false` in the pod spec, which closes both.
+
+## The image version
+
+`agentmesh-server version` prints the version the image was built with:
+`docker build -f deploy/Dockerfile --build-arg VERSION=<v> .` (letters,
+digits and `. _ + -` only; anything else fails the build). Without the
+argument it prints `dev`, the value `cmd/agentmesh-server/main.go` declares.
 
 ## The local compose stack
 

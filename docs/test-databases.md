@@ -5,7 +5,17 @@ The store suite runs every store test on two engines:
 - **Postgres**, in local Docker.
 - **Oracle**: one Always Free Autonomous Database (ADB) in OCI. It is a transaction-processing database with mTLS required, running version 23 or later. It lives in its own compartment.
 
-This page covers the ADB. Its names (OCI profile, region, compartment, display name and database name) are machine-local. They live in `.local/test-adb.json` and appear nowhere in the repository.
+## Local Postgres
+
+The Postgres side is the `postgres` service of `deploy/compose.yaml` (compose project `agentmesh-dev`, image `postgres:18` pinned by digest), published on `127.0.0.1:55433` (only the self-tests change the port, through `AGENTMESH_DEV_PG_PORT`). `scripts/dev-db.sh up` is the only step that prepares it, and `make preflight` (every store run with postgres selected) and `make api-test-postgres` both run it. It refuses a Docker endpoint that is not a local unix socket, starts the service and waits for its health check, then, over the container's own socket:
+
+- creates the database `agentmesh_test` and the login role `am_test_admin` if missing (CREATEROLE, CREATE on that database, member of `pg_signal_backend`, not a superuser; its `createrole_self_grant` is `set, inherit`), and sets its password on every run;
+- makes the development database `agentmesh_dev` for the compose server (the owner login `agentmesh_owner`, the schema `agentmesh_owner`, the role `agentmesh_runtime` and the runtime login `agentmesh_app`);
+- writes the `postgres` key of `.local/test-db.json`, keeping every other key.
+
+The passwords live in `~/.keys/` (`AGENTMESH_TEST_PG_PW` for `am_test_admin`, `AGENTMESH_DEV_PG_SUPER_PW`, `AGENTMESH_DEV_PG_OWNER_PW` and `AGENTMESH_DEV_PG_APP_PW`); `dev-db.sh` generates a missing one and never replaces an existing one. A second run changes nothing but the logins' password verifiers; overlapping runs wait on a machine-wide lock (up to 120 s). `make dev-down` keeps the database volume; `scripts/dev-down.sh --purge` removes it. Self-tests: `bash scripts/tests/dev-db.test.sh` and `bash scripts/tests/dev-db-guard.test.sh`.
+
+The rest of this page covers the ADB. Its names (OCI profile, region, compartment, display name and database name) are machine-local. They live in `.local/test-adb.json` and appear nowhere in the repository.
 
 ## Provisioning
 
@@ -236,7 +246,7 @@ bash scripts/tests/provision-test-adb.test.sh
 bash scripts/tests/test-preflight.test.sh
 ```
 
-The self-test runs the script against `scripts/tests/fake-oci`, which contacts nothing. The fake accepts only the subcommands and flags recorded offline from the installed CLI, in `scripts/tests/oci-shapes/`. `make check` runs the self-test through its `scripts-test` target.
+The self-test runs the script against `scripts/tests/fake-oci`, which contacts nothing. The fake accepts only the subcommands and flags recorded offline from the installed CLI, in `scripts/tests/oci-shapes/`. `make check` runs them through its `scripts-test` target only when that target is selected: a change under `scripts/`, to the `Makefile`, or to a path no selection row names (`make selected-print` shows the selection). Otherwise run them by hand, or `make scripts-test`.
 
 ## Release check on the ADB
 

@@ -4,4 +4,6 @@ A network server for coordinating AI agents and the humans who work with them: c
 
 This repository was re-initialized on 2026-12-05 for a clean rebuild. The design is in [docs/superpowers/specs/2026-12-05-agentmesh-reset-design.md](docs/superpowers/specs/2026-12-05-agentmesh-reset-design.md). The original implementation is preserved, for reference only, at [ericfitz/agentmesh-archive](https://github.com/ericfitz/agentmesh-archive).
 
+Deployment and configuration: [docs/deployment.md](docs/deployment.md). The done gate is `make check`; run `make release-check` before a merge.
+
 Licensed under the Apache License 2.0.

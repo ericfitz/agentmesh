@@ -132,5 +132,8 @@ func parseFlags(cmd string, args []string, from int, allowTakeOver bool) (cfg, t
 	if cfg == "" {
 		return "", "", cmd + ": --config <file> is required"
 	}
+	if seen["take-over"] && takeOver == "" {
+		return "", "", cmd + ": --take-over needs a non-empty holder"
+	}
 	return cfg, takeOver, ""
 }

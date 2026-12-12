@@ -40,7 +40,7 @@ func warnRecords(t *testing.T, out string) []map[string]any {
 
 const plaintextExtra = "db_allow_plaintext: true\n"
 
-// ADR 0004 Decision 3: with db_allow_plaintext on, serve writes one warn
+// ADR 0004 Decision 4: with db_allow_plaintext on, serve writes one warn
 // record to stdout before the first connection, whatever log_level says.
 // The port is closed, so the first connection fails.
 func TestServe_PlaintextWarn(t *testing.T) {

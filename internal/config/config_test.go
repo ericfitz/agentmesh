@@ -569,3 +569,22 @@ func TestLoad_PostgresTLS(t *testing.T) {
 		t.Error("a key outside the allow-list loaded with the setting on")
 	}
 }
+
+// A multi-host URL that verifies TLS on every host loads: the configuration
+// check leaves hosts and keys to pg.CheckConnect, which accepts it, and holds
+// no URL parse of its own that would refuse it. The credential refusals stay.
+func TestLoad_PostgresMultiHostURL(t *testing.T) {
+	const multi = "postgres://a.example.com:5432,b.example.com/x?sslmode=verify-full"
+	if _, err := Load(withoutKey(t, "db_connect", connectLine(multi)), nil); err != nil {
+		t.Errorf("multi-host URL: %v", err)
+	}
+	for _, c := range []string{
+		"postgres://u@a.example.com:5432,b.example.com/x?sslmode=verify-full",
+		"postgres://a.example.com:5432,b.example.com/x?sslmode=verify-full&Password=x",
+		"postgres://a.example.com:5432,b.example.com/x?sslmode=disable",
+	} {
+		if _, err := Load(withoutKey(t, "db_connect", connectLine(c)), nil); err == nil {
+			t.Errorf("%s: loaded", c)
+		}
+	}
+}

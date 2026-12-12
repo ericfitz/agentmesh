@@ -21,8 +21,13 @@ RUN go mod download && go mod verify
 COPY . .
 ARG TARGETOS=linux
 ARG TARGETARCH
-RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=${TARGETARCH:-$(go env GOARCH)} \
-    go build -trimpath -o /out/agentmesh-server ./cmd/agentmesh-server
+# The version `agentmesh-server version` prints: --build-arg VERSION=<v>
+# (default dev, the value main.go declares). It is data in the -X flag, never
+# shell text: a value with spaces or quotes is refused by the build.
+ARG VERSION=dev
+RUN case "$VERSION" in ""|*[!A-Za-z0-9._+-]*) echo "VERSION must be non-empty and hold only letters, digits and . _ + -" >&2; exit 1;; esac && \
+    CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=${TARGETARCH:-$(go env GOARCH)} \
+    go build -trimpath -ldflags "-X main.version=${VERSION}" -o /out/agentmesh-server ./cmd/agentmesh-server
 
 # gcr.io/distroless/static-debian13:nonroot
 FROM gcr.io/distroless/static-debian13:nonroot@sha256:8ce6dd87e9823c5b48dcfb2c8604714ccb351ce59607327bcc4957448da279b5

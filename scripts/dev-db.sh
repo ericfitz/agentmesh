@@ -29,8 +29,8 @@
 # never replaces an existing file. Every docker compose call runs through
 # scripts/with-keys.sh.
 #
-# State: a second run changes nothing but the role's password verifier (same
-# password, new salt) and rewrites the same postgres key. Overlapping runs are
+# State: a second run changes nothing but the logins' password verifiers
+# (same passwords, new salts) and rewrites the same postgres key. Overlapping runs are
 # serialized by the machine-wide lock directory ~/.keys/.agentmesh-dev-db.lock:
 # a run waits up to 120 s for it, then stops naming it. A second INT, TERM or
 # HUP during the exit cleanup is ignored, so the locks are always released. It

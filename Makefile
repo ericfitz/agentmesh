@@ -28,14 +28,19 @@ CHANGED := $(sort $(filter-out CHANGED-OK,$(CHANGED_RAW)))
 endif
 endif
 
-# Selection map (the reset design's test-selection table): one pattern list
-# per row; the rows are exactly the table's. A path may sit in several rows.
+# Selection map (the reset design's test-selection table as ADR 0004 Decision 5
+# amended it): one pattern list per row; the rows are the table's, plus the two
+# rows that decision added (a store path also selects api-test; db-reset.sh,
+# with-keys.sh and this Makefile also select store-test). A path may sit in
+# several rows.
 # Docs row: these paths run nothing beyond lint.
 DOCS_PATHS := docs/% %.md LICENSE .gitignore
 CODE_CHANGED := $(filter-out $(DOCS_PATHS),$(CHANGED))
 
 # Store row: a change only under internal/store/tokens/ runs that package
-# alone (store-test-tokens); any other store path runs the whole suite.
+# alone (store-test-tokens); any other store path runs the whole suite. The
+# API row below also selects every internal/store/ path (ADR 0004 Decision 5),
+# so a store change runs api-test too.
 STORE_PATHS := internal/store/% internal/access/% internal/secret/% tools/dbreset/% tools/adbsetup/% tools/pgscram/% deploy/compose.yaml scripts/dev-db.sh scripts/test-preflight.sh scripts/db-reset.sh scripts/with-keys.sh Makefile go.mod go.sum
 STORE_CHANGED := $(filter $(STORE_PATHS),$(CODE_CHANGED))
 STORE_SUITE := $(if $(STORE_CHANGED),$(if $(filter-out internal/store/tokens/%,$(STORE_CHANGED)),store-test,store-test-tokens))
@@ -77,17 +82,9 @@ generate:
 	go generate ./internal/api/...
 
 # Regenerates and compares with the working file, committed or not, then puts
-# the working file back, so the check changes nothing.
-GEN := internal/api/api.gen.go internal/api/operation_ids.gen.go
-GEN_SAVED := .local/generate-check
+# the working file back, so the check changes nothing (scripts/generate-check.sh).
 generate-check:
-	@mkdir -p $(GEN_SAVED)
-	@for f in $(GEN); do cp "$$f" "$(GEN_SAVED)/$$(basename "$$f")"; done
-	@restore() { for f in $(GEN); do cp "$(GEN_SAVED)/$$(basename "$$f")" "$$f"; done; }; \
-	if ! go generate ./internal/api/...; then restore; exit 1; fi; \
-	stale=""; for f in $(GEN); do cmp -s "$(GEN_SAVED)/$$(basename "$$f")" "$$f" || stale="$$stale $$f"; done; \
-	if [[ -z $$stale ]]; then echo "generate-check: generated files are up to date"; \
-	else restore; echo "generate-check: stale:$$stale; run make generate" >&2; exit 1; fi
+	scripts/generate-check.sh
 
 unit:
 	go mod verify
@@ -185,10 +182,7 @@ store-test: preflight
 	TZ=Asia/Kolkata scripts/with-keys.sh --scan $(TEST_OUT) $(strip $(STORE_KEYS)) -- \
 		go tool -modfile=tools.mod gotestsum --format pkgname-and-test-fails --jsonfile $(TEST_OUT)/store.json -- \
 		-tags store -p 1 -timeout 30m $(STORE_PKGS)
-	@# grep exits 0 on a hit and 2 or more on an error: both fail the target.
-	@rc=0; grep -rlF -e 'SENTINEL-pw-7f3a' -e 'SENTINELpw7f3aSENTINELpw' $(TEST_OUT) || rc=$$?; \
-	if [[ $$rc -eq 0 ]]; then echo "store-test: the files above hold a test sentinel password" >&2; exit 1; \
-	elif [[ $$rc -ne 1 ]]; then echo "store-test: the sentinel scan of $(TEST_OUT) failed (grep exit $$rc)" >&2; exit 1; fi
+	@scripts/sentinel-scan.sh store-test $(TEST_OUT)
 
 # store-test with the tokens package alone: the same recipe, so its sweep,
 # preflight, --scan and sentinel check are not written twice.
@@ -200,8 +194,8 @@ store-test-tokens:
 # checked in the shell as quoted data before anything runs, and only then
 # mapped to one of two fixed targets, whose engine and key are literal. Only
 # that engine is selected for storetest, so only its key is loaded; the stale
-# sweep, TZ and the sentinel check are store-test's. ./cmd/... joins once
-# cmd/ exists (Task 21).
+# sweep, TZ and the sentinel check are store-test's. The suite runs ./cmd/...
+# too.
 # An absent selector means postgres; one given empty is refused like any
 # other value that is not an engine.
 override API_ENGINE_GIVEN := $(value AGENTMESH_API_ENGINE)
@@ -209,19 +203,10 @@ override API_ENGINE_SET := $(if $(filter undefined,$(origin AGENTMESH_API_ENGINE
 unexport AGENTMESH_API_ENGINE
 export API_ENGINE_GIVEN API_ENGINE_SET
 api-test:
-	@if [[ -n "$${API_ENGINE_SET}" ]]; then engine="$${API_ENGINE_GIVEN}"; else engine=postgres; fi; \
-	case "$$engine" in \
-	postgres) exec $(MAKE) --no-print-directory api-test-postgres ;; \
-	oracle) exec $(MAKE) --no-print-directory api-test-oracle ;; \
-	*) printf "api-test: AGENTMESH_API_ENGINE is '%s', want postgres or oracle\n" "$$engine" >&2; exit 1 ;; \
-	esac
+	@MAKE='$(MAKE)' scripts/api-test-dispatch.sh
 
 API_GOTEST = go tool -modfile=tools.mod gotestsum --format pkgname-and-test-fails --jsonfile $(TEST_OUT)/api.json -- \
-	-tags apitest -p 1 -timeout 30m ./internal/apitest/... $(if $(wildcard cmd),./cmd/...)
-# grep exits 0 on a hit and 2 or more on an error: both fail the target.
-API_SENTINEL = rc=0; grep -rlF -e 'SENTINEL-pw-7f3a' -e 'SENTINELpw7f3aSENTINELpw' $(TEST_OUT) || rc=$$?; \
-	if [[ $$rc -eq 0 ]]; then echo "api-test: the files above hold a test sentinel password" >&2; exit 1; \
-	elif [[ $$rc -ne 1 ]]; then echo "api-test: the sentinel scan of $(TEST_OUT) failed (grep exit $$rc)" >&2; exit 1; fi
+	-tags apitest -p 1 -timeout 30m ./internal/apitest/... ./cmd/...
 
 api-test-postgres:
 	scripts/dev-db.sh up
@@ -229,7 +214,7 @@ api-test-postgres:
 	@mkdir -p $(TEST_OUT)
 	TZ=Asia/Kolkata AGENTMESH_TEST_ENGINES=postgres AGENTMESH_API_ENGINE=postgres \
 		scripts/with-keys.sh --scan $(TEST_OUT) AGENTMESH_TEST_PG_PW -- $(API_GOTEST)
-	@$(API_SENTINEL)
+	@scripts/sentinel-scan.sh api-test $(TEST_OUT)
 
 api-test-oracle:
 	$(MAKE) --no-print-directory preflight AGENTMESH_TEST_ENGINES=oracle
@@ -237,7 +222,7 @@ api-test-oracle:
 	@mkdir -p $(TEST_OUT)
 	TZ=Asia/Kolkata AGENTMESH_TEST_ENGINES=oracle AGENTMESH_API_ENGINE=oracle \
 		scripts/with-keys.sh --scan $(TEST_OUT) AGENTMESH_TEST_ADB_PW -- $(API_GOTEST)
-	@$(API_SENTINEL)
+	@scripts/sentinel-scan.sh api-test $(TEST_OUT)
 
 selected: $(SELECTED)
 

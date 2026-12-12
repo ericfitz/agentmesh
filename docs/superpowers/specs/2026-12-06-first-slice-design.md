@@ -541,7 +541,7 @@ Recorded as decisions (proposal, from the `oracle-db-admin` review):
   fillfactor). Its lock timeout (ORA-30006, 55P03) is a retryable
   `unavailable`, as for the watch counter; on Postgres the retry restarts
   the transaction.
-- Round 4 of the review (`.superpowers/sdd/2026-12-06-first-slice/oracle-rereview.md`):
+- Round 4 of the Oracle re-review of this design:
   - The "login owns the schema" check: on Postgres
     `pg_has_role(current_user, nspowner, 'MEMBER')` (changed from
     `'USAGE'` on 2026-12-07, the controller's call after the part 1

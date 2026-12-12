@@ -55,6 +55,8 @@ func TestCLI_Usage(t *testing.T) {
 		{[]string{"admin", "schema", "apply"}, "--config"},
 		{[]string{"admin", "schema", "apply", "--config", cfg, "--force"}, "--force"},
 		{[]string{"serve", "--config", cfg, "--take-over", "x"}, "--take-over"},
+		{[]string{"admin", "schema", "apply", "--config", cfg, "--take-over="}, "--take-over needs a non-empty holder"},
+		{[]string{"admin", "schema", "apply", "--config", cfg, "--take-over", ""}, "--take-over needs a non-empty holder"},
 		{[]string{"version", argSentinel}, "unexpected argument 2"},
 	}
 	for _, c := range cases {
