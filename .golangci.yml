@@ -1,0 +1,39 @@
+version: "2"
+
+run:
+  build-tags:
+    - store
+    - apitest
+
+linters:
+  default: standard
+  enable:
+    - errorlint
+    - gosec
+    - bodyclose
+    - sqlclosecheck
+    - rowserrcheck
+    - noctx
+    - misspell
+    - revive
+    - depguard
+  settings:
+    misspell:
+      locale: US
+    depguard:
+      rules:
+        no-math-rand:
+          files:
+            - "$all"
+            - "!$test"
+          deny:
+            - pkg: math/rand
+              desc: tokens and passwords come from crypto/rand only
+            - pkg: math/rand/v2
+              desc: tokens and passwords come from crypto/rand only
+  exclusions:
+    generated: strict
+
+formatters:
+  enable:
+    - gofmt

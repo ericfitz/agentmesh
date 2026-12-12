@@ -1,0 +1,24 @@
+# oci iam compartment list (OCI CLI 3.97.1); names only, recorded offline
+flag --access-level
+flag --all
+flag --compartment-id
+flag --compartment-id-in-subtree
+flag --from-json
+flag --include-root
+flag --lifecycle-state
+flag --limit
+flag --name
+flag --page
+flag --page-size
+flag --sort-by
+flag --sort-order
+json accessLevel
+json compartmentId
+json compartmentIdInSubtree
+json lifecycleState
+json limit
+json name
+json page
+json pageSize
+json sortBy
+json sortOrder

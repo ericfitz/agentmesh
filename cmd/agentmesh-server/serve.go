@@ -1,0 +1,161 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"time"
+
+	"github.com/ericfitz/agentmesh/internal/api"
+	"github.com/ericfitz/agentmesh/internal/config"
+	"github.com/ericfitz/agentmesh/internal/handlers"
+	"github.com/ericfitz/agentmesh/internal/httpserver"
+	"github.com/ericfitz/agentmesh/internal/middleware"
+	"github.com/ericfitz/agentmesh/internal/store"
+	"github.com/ericfitz/agentmesh/internal/store/dialect"
+	"github.com/ericfitz/agentmesh/internal/store/ora"
+	"github.com/ericfitz/agentmesh/internal/store/pg"
+	"github.com/ericfitz/agentmesh/internal/store/tokens"
+	"github.com/ericfitz/agentmesh/internal/store/wake"
+)
+
+// Server-token lookups (api-34): a request waits up to authLookupWait for
+// one of the AuthLookups slots, and a lookup runs at most authLookupTimeout.
+const (
+	authLookupWait    = 500 * time.Millisecond
+	authLookupTimeout = 5 * time.Second
+)
+
+// checkImplemented is a start check: the implemented set must hold
+// getLiveness, which every server implements (health-01).
+func checkImplemented(m map[string]bool) error {
+	if !m["getLiveness"] {
+		return errors.New("the implemented operations lack getLiveness (health-01)")
+	}
+	return nil
+}
+
+// deps builds the chain's dependencies from cfg.
+func deps(cfg config.Config, log *slog.Logger, impl api.StrictServerInterface, implemented map[string]bool,
+	auth middleware.Authenticator, class func(error) dialect.Class) httpserver.Deps {
+	return httpserver.Deps{
+		Log:               log,
+		Impl:              impl,
+		Implemented:       implemented,
+		Unsupported:       handlers.Unsupported,
+		Auth:              auth,
+		StoreClass:        class,
+		AuthLookups:       cfg.AuthLookups(),
+		AuthLookupWait:    authLookupWait,
+		AuthLookupTimeout: authLookupTimeout,
+		Limits: httpserver.Limits{
+			RequestsPerMinute:   cfg.RateRequestsPerMinute,
+			WriteBytesPerMinute: cfg.RateWriteBytesPerMinute,
+			AuthPerMinute:       cfg.RateAuthPerMinute,
+		},
+		TrustedProxies:  cfg.TrustedProxies,
+		MaxRequestBytes: cfg.MaxRequestBytes,
+		BodyReadTimeout: middleware.DefaultBodyReadTimeout,
+		Now:             time.Now,
+	}
+}
+
+// fail writes one line naming the failed step and returns exitFailure.
+//
+// A start that fails because the Oracle transport is not TLS prints that
+// sentinel's own text and nothing wrapped around it (no host).
+func fail(w io.Writer, cmd, step string, err error) int {
+	for _, s := range []error{store.ErrSessionNotTLS, store.ErrConnNotTLS} {
+		if errors.Is(err, s) {
+			err = s
+		}
+	}
+	if err == nil {
+		_, _ = fmt.Fprintf(w, "agentmesh-server: %s: %s\n", cmd, step)
+	} else {
+		_, _ = fmt.Fprintf(w, "agentmesh-server: %s: %s: %v\n", cmd, step, err)
+	}
+	return exitFailure
+}
+
+// unreachable reports an error that means the database could not be
+// reached: a lost or refused connection, or the connect deadline.
+func unreachable(e dialect.Engine, err error) bool {
+	if errors.Is(err, context.DeadlineExceeded) {
+		return true
+	}
+	if c, ok := dialect.ClassifyGo(err); ok && c == dialect.LostConnection {
+		return true
+	}
+	var d dialect.Dialect = pg.Dialect{}
+	if e == dialect.Oracle {
+		d = ora.Dialect{}
+	}
+	return d.Classify(err) == dialect.LostConnection
+}
+
+// openStore opens the store, describing a failure without host, port or
+// connect string.
+func openStore(ctx context.Context, cfg config.Config, cmd string, stderr io.Writer) (*store.DB, int) {
+	db, err := store.Open(ctx, cfg.Store())
+	if err == nil {
+		return db, exitOK
+	}
+	if ctx.Err() == nil && unreachable(cfg.DBEngine, err) {
+		return nil, fail(stderr, cmd, "store unreachable", nil)
+	}
+	return nil, fail(stderr, cmd, "store", err)
+}
+
+// serve starts in order, stopping at the first failure: configuration, the
+// listener rule, the store, the start checks, the wake poller, the listener.
+// It serves until ctx ends.
+func serve(ctx context.Context, cfgPath string, env []string, stdout, stderr io.Writer) int {
+	const cmd = "serve"
+	cfg, err := config.Load(cfgPath, env)
+	if err != nil {
+		return fail(stderr, cmd, "configuration", err)
+	}
+	if err := checkListenRule(cfg.Listen, cfg.TLS()); err != nil {
+		return fail(stderr, cmd, "listener rule", err)
+	}
+	if err := checkImplemented(handlers.Implemented); err != nil {
+		return fail(stderr, cmd, "start check", err)
+	}
+	log := middleware.NewLogger(stdout, cfg.LogLevel)
+	db, code := openStore(ctx, cfg, cmd, stderr)
+	if db == nil {
+		return code
+	}
+	defer func() { _ = db.Close() }()
+	if err := store.CheckStartup(ctx, db); err != nil {
+		if unreachable(cfg.DBEngine, err) {
+			return fail(stderr, cmd, "store unreachable", nil)
+		}
+		return fail(stderr, cmd, "start check", err)
+	}
+	poller, err := wake.Start(ctx, cfg.Store(), cfg.WakePollInterval, log)
+	if err != nil {
+		if unreachable(cfg.DBEngine, err) {
+			return fail(stderr, cmd, "wake poller: store unreachable", nil)
+		}
+		return fail(stderr, cmd, "wake poller", err)
+	}
+	defer poller.Stop()
+	h, err := httpserver.New(deps(cfg, log, handlers.Server{}, handlers.Implemented, tokens.NewStore(db), db.Class))
+	if err != nil {
+		return fail(stderr, cmd, "handler", err)
+	}
+	s, err := newServer(cfg, h, log, headerTimeout)
+	if err != nil {
+		return fail(stderr, cmd, "listener", err)
+	}
+	log.Info("serving", slog.String("address", s.Addr().String()), slog.Bool("tls", cfg.TLS()))
+	if err := s.Run(ctx); err != nil {
+		return fail(stderr, cmd, "server", err)
+	}
+	log.Info("stopped")
+	return exitOK
+}

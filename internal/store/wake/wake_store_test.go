@@ -1,0 +1,697 @@
+//go:build store
+
+package wake_test
+
+import (
+	"bytes"
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"log/slog"
+	"net"
+	"os"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/ericfitz/agentmesh/internal/store"
+	"github.com/ericfitz/agentmesh/internal/store/counters"
+	"github.com/ericfitz/agentmesh/internal/store/storetest"
+	"github.com/ericfitz/agentmesh/internal/store/wake"
+)
+
+// The counters are server-wide state: no test here runs in parallel.
+
+func TestMain(m *testing.M) { storetest.Main(m, storetest.Options{}) }
+
+func safe(env *storetest.Env, err error) string {
+	if err == nil {
+		return "<nil>"
+	}
+	return env.DB.Describe("error", err).Error()
+}
+
+// lockedBuffer is a log sink the poller's goroutine and the test share.
+type lockedBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *lockedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+// records returns the JSON log records written so far.
+func (b *lockedBuffer) records(t *testing.T) []map[string]any {
+	t.Helper()
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	var out []map[string]any
+	for line := range strings.Lines(b.buf.String()) {
+		var r map[string]any
+		if err := json.Unmarshal([]byte(line), &r); err != nil {
+			t.Fatalf("a log line is not JSON: %v", err)
+		}
+		out = append(out, r)
+	}
+	return out
+}
+
+// start starts a poller at the default interval and stops it when the test
+// ends.
+func start(t *testing.T, env *storetest.Env) *wake.Poller {
+	t.Helper()
+	p, _ := startLogged(t, env)
+	return p
+}
+
+func startLogged(t *testing.T, env *storetest.Env) (*wake.Poller, *lockedBuffer) {
+	t.Helper()
+	logs := &lockedBuffer{}
+	p, err := wake.Start(t.Context(), env.Config, wake.DefaultInterval, slog.New(slog.NewJSONHandler(logs, nil)))
+	if err != nil {
+		t.Fatal(safe(env, err))
+	}
+	// A connect can be in flight when the test ends (a reconnect after a
+	// kill or an abort), and Stop waits for it: ConnectTimeout at most.
+	t.Cleanup(func() { stopWithin(t, p, wake.ConnectTimeout+wake.AbortGrace+time.Second) })
+	return p, logs
+}
+
+// stopWithin stops p, failing the test (and leaving the poller behind)
+// when Stop does not return within limit, so a hang fails rather than
+// waiting for the package timeout.
+func stopWithin(t *testing.T, p *wake.Poller, limit time.Duration) {
+	t.Helper()
+	stopped := make(chan struct{})
+	go func() { p.Stop(); close(stopped) }()
+	select {
+	case <-stopped:
+	case <-time.After(limit):
+		t.Errorf("Stop did not return within %v", limit)
+	}
+}
+
+// ownPool opens a runtime store of its own with one connection.
+func ownPool(t *testing.T, env *storetest.Env) *store.DB {
+	t.Helper()
+	cfg := env.Config
+	cfg.MaxOpenConns, cfg.MaxIdleConns = 1, 1
+	db, err := store.Open(t.Context(), cfg)
+	if err != nil {
+		t.Fatal(safe(env, err))
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	return db
+}
+
+// bump commits a bump of name on db and returns the new value.
+func bump(t *testing.T, env *storetest.Env, db *store.DB, name string) int64 {
+	t.Helper()
+	var v int64
+	err := db.InTx(t.Context(), func(tx *sql.Tx) error {
+		var err error
+		v, err = counters.Bump(t.Context(), tx, db.Dialect(), name, 30*time.Second)
+		return err
+	})
+	if err != nil {
+		t.Fatal(safe(env, err))
+	}
+	return v
+}
+
+func valueOf(e wake.Event, name string) int64 {
+	if name == counters.Watch {
+		return e.Watch
+	}
+	return e.CommitOrder
+}
+
+// await waits up to limit for an event whose name value reaches want and
+// returns how long it took.
+func await(t *testing.T, events <-chan wake.Event, name string, want int64, limit time.Duration) time.Duration {
+	t.Helper()
+	begun := time.Now()
+	deadline := time.NewTimer(limit)
+	defer deadline.Stop()
+	for {
+		select {
+		case e, ok := <-events:
+			if !ok {
+				t.Fatal("the events channel closed")
+			}
+			if valueOf(e, name) >= want {
+				return time.Since(begun)
+			}
+		case <-deadline.C:
+			t.Fatalf("no event with %s >= %d within %v", name, want, limit)
+		}
+	}
+}
+
+func TestWake_SeesBumpFromAnotherPool(t *testing.T) {
+	storetest.EachEngine(t, func(t *testing.T, env *storetest.Env) {
+		p := start(t, env)
+		other := ownPool(t, env)
+		events, cancel := p.Subscribe()
+		defer cancel()
+		bound := wake.DefaultInterval + wake.QueryTimeout
+		for _, name := range []string{counters.Watch, counters.CommitOrder} {
+			var delays []time.Duration
+			for range 20 {
+				v := bump(t, env, other, name)
+				delays = append(delays, await(t, events, name, v, 3*time.Second))
+			}
+			longest := slices.Max(delays)
+			t.Logf("%s: the longest of 20 delays is %v", name, longest)
+			if longest > bound {
+				t.Errorf("%s: the longest delay is %v, want at most %v", name, longest, bound)
+			}
+		}
+	})
+}
+
+func TestWake_QuietWithoutChange(t *testing.T) {
+	storetest.EachEngine(t, func(t *testing.T, env *storetest.Env) {
+		p := start(t, env)
+		events, cancel := p.Subscribe()
+		defer cancel()
+		select {
+		case e := <-events:
+			t.Fatalf("an event %+v without a bump", e)
+		case <-time.After(4 * wake.DefaultInterval):
+		}
+	})
+}
+
+func TestWake_OwnConnection(t *testing.T) {
+	storetest.EachEngine(t, func(t *testing.T, env *storetest.Env) {
+		other := ownPool(t, env)
+		p := start(t, env)
+		events, cancel := p.Subscribe()
+		defer cancel()
+		held := make([]*sql.Conn, 0, env.Config.MaxOpenConns)
+		for range env.Config.MaxOpenConns {
+			c, err := env.DB.SQL().Conn(t.Context())
+			if err != nil {
+				t.Fatal(safe(env, err))
+			}
+			held = append(held, c)
+		}
+		defer func() {
+			for _, c := range held {
+				_ = c.Close()
+			}
+		}()
+		if n := env.DB.SQL().Stats().InUse; n != env.Config.MaxOpenConns {
+			t.Fatalf("%d runtime connections in use, want all %d", n, env.Config.MaxOpenConns)
+		}
+		v := bump(t, env, other, counters.Watch)
+		await(t, events, counters.Watch, v, wake.DefaultInterval+wake.QueryTimeout)
+	})
+}
+
+func TestWake_IntervalBound(t *testing.T) {
+	storetest.EachEngine(t, func(t *testing.T, env *storetest.Env) {
+		for _, d := range []time.Duration{wake.MaxInterval + time.Millisecond, 0, -time.Millisecond, time.Nanosecond, time.Millisecond - 1} {
+			p, err := wake.Start(t.Context(), env.Config, d, nil)
+			if err == nil {
+				p.Stop()
+				t.Fatalf("Start(%v) succeeded, want a refusal", d)
+			}
+			if !strings.Contains(err.Error(), "wake_poll_interval_milliseconds") {
+				t.Errorf("Start(%v): %s does not name wake_poll_interval_milliseconds", d, safe(env, err))
+			}
+		}
+		p, err := wake.Start(t.Context(), env.Config, wake.MaxInterval, nil)
+		if err != nil {
+			t.Fatalf("Start(%v): %s", wake.MaxInterval, safe(env, err))
+		}
+		p.Stop()
+	})
+}
+
+// kill ends every session of the run's runtime user and drops the shared
+// store's idle connections, now and at the end of the test.
+func kill(t *testing.T, env *storetest.Env) {
+	t.Helper()
+	if err := env.Admin().KillSessions(t.Context(), env.RuntimeUser); err != nil {
+		t.Fatalf("kill sessions: %s", safe(env, err))
+	}
+	drain := func() {
+		env.DB.SQL().SetMaxIdleConns(0)
+		env.DB.SQL().SetMaxIdleConns(min(env.Config.MaxIdleConns, env.Config.MaxOpenConns))
+	}
+	drain()
+	t.Cleanup(drain)
+}
+
+func TestWake_ReconnectsAfterKill(t *testing.T) {
+	storetest.EachEngine(t, func(t *testing.T, env *storetest.Env) {
+		p, logs := startLogged(t, env)
+		events, cancel := p.Subscribe()
+		defer cancel()
+		kill(t, env)
+		// Let a poll or two meet the killed session before the bump.
+		time.Sleep(3 * wake.DefaultInterval)
+		other := ownPool(t, env)
+		v := bump(t, env, other, counters.Watch)
+		await(t, events, counters.Watch, v, 3*time.Second)
+		// A second outage-free stretch adds no records.
+		time.Sleep(3 * wake.DefaultInterval)
+		var failed, recovered int
+		for _, r := range logs.records(t) {
+			msg, _ := r["msg"].(string)
+			switch msg {
+			case "wake: poll failed":
+				failed++
+				if c, _ := r["class"].(string); c == "" {
+					t.Errorf("the failure record has no class: %v", r)
+				}
+				for k := range r {
+					if !slices.Contains([]string{"time", "level", "msg", "class", "timeout"}, k) {
+						t.Errorf("the failure record carries %q: %v", k, r)
+					}
+				}
+			case "wake: poll recovered":
+				recovered++
+			}
+		}
+		// One outage gives one failure record; a second (a poll that failed
+		// after the recovery, a killed slot the server still answers) is
+		// tolerated.
+		if failed < 1 || failed > 2 || recovered < 1 || recovered > failed {
+			t.Errorf("%d failure and %d recovery records, want one or two failures, each recovered at most once", failed, recovered)
+		}
+	})
+}
+
+func TestWake_NoOverlap(t *testing.T) {
+	storetest.EachEngine(t, func(t *testing.T, env *storetest.Env) {
+		var running, overlaps, n atomic.Int32
+		var mu sync.Mutex
+		var starts []time.Time
+		var slowStart time.Time
+		wake.SetHooks(t, wake.Hooks{Poll: func(ctx context.Context) {
+			if running.Add(1) > 1 {
+				overlaps.Add(1)
+			}
+			defer running.Add(-1)
+			now := time.Now()
+			mu.Lock()
+			starts = append(starts, now)
+			mu.Unlock()
+			// The third poll lasts two intervals and its read.
+			if n.Add(1) == 3 {
+				mu.Lock()
+				slowStart = now
+				mu.Unlock()
+				select {
+				case <-time.After(2 * wake.DefaultInterval):
+				case <-ctx.Done():
+				}
+			}
+		}})
+		start(t, env)
+		time.Sleep(8 * wake.DefaultInterval)
+		if o := overlaps.Load(); o != 0 {
+			t.Fatalf("%d polls started while another ran", o)
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		if slowStart.IsZero() {
+			t.Fatal("the slow poll never ran")
+		}
+		var next time.Time
+		for _, s := range starts {
+			if s.After(slowStart) {
+				next = s
+				break
+			}
+		}
+		if next.IsZero() {
+			t.Fatal("no poll after the slow one")
+		}
+		// The slow poll began on a tick and ended two intervals plus its read
+		// later. A queued tick would start the next poll as it ended; the
+		// skipped one leaves it for the tick three intervals after it began.
+		gap := next.Sub(slowStart)
+		t.Logf("the next poll started %v after the slow one began", gap)
+		if gap < 11*wake.DefaultInterval/4 {
+			t.Errorf("the next poll started %v after the slow one began, want the covered tick skipped (about %v)", gap, 3*wake.DefaultInterval)
+		}
+	})
+}
+
+func TestWake_SlowConnect(t *testing.T) {
+	storetest.EachEngine(t, func(t *testing.T, env *storetest.Env) {
+		var connects atomic.Int32
+		// The hook delays the connect path under the same deadline the dial
+		// gets (ConnectTimeout); on Oracle the reconnect below also makes a
+		// real dial, which takes longer than QueryTimeout (about 0.58 s).
+		wake.SetHooks(t, wake.Hooks{Connect: func(ctx context.Context) error {
+			connects.Add(1)
+			select {
+			case <-time.After(400 * time.Millisecond):
+				return nil
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}})
+		p := start(t, env)
+		events, cancel := p.Subscribe()
+		defer cancel()
+		other := ownPool(t, env)
+		v := bump(t, env, other, counters.Watch)
+		await(t, events, counters.Watch, v, wake.DefaultInterval+wake.QueryTimeout)
+		// A reconnect goes through the slow connect too.
+		kill(t, env)
+		other = ownPool(t, env)
+		v = bump(t, env, other, counters.Watch)
+		await(t, events, counters.Watch, v, 3*time.Second)
+		if c := connects.Load(); c < 2 {
+			t.Errorf("%d connects, want the first and a reconnect", c)
+		}
+	})
+}
+
+func TestWake_SlowSubscriber(t *testing.T) {
+	storetest.EachEngine(t, func(t *testing.T, env *storetest.Env) {
+		p := start(t, env)
+		stuck, cancelStuck := p.Subscribe()
+		defer cancelStuck()
+		reader, cancelReader := p.Subscribe()
+		defer cancelReader()
+		other := ownPool(t, env)
+		var last int64
+		for range 5 {
+			last = bump(t, env, other, counters.Watch)
+			await(t, reader, counters.Watch, last, wake.DefaultInterval+wake.QueryTimeout)
+		}
+		select {
+		case e := <-stuck:
+			if e.Watch != last {
+				t.Errorf("the slow subscriber read watch %d, want the latest %d", e.Watch, last)
+			}
+		case <-time.After(time.Second):
+			t.Fatal("the slow subscriber has no event")
+		}
+		select {
+		case e := <-stuck:
+			t.Errorf("a second, stale event %+v", e)
+		default:
+		}
+	})
+}
+
+func TestWake_StopClosesSubscriptions(t *testing.T) {
+	storetest.EachEngine(t, func(t *testing.T, env *storetest.Env) {
+		p, err := wake.Start(t.Context(), env.Config, wake.DefaultInterval, nil)
+		if err != nil {
+			t.Fatal(safe(env, err))
+		}
+		events, cancel := p.Subscribe()
+		p.Stop()
+		p.Stop()
+		cancel()
+		if _, ok := <-events; ok {
+			t.Fatal("an event after Stop, want the channel closed")
+		}
+		cctx, ccancel := context.WithCancel(t.Context())
+		q, err := wake.Start(cctx, env.Config, wake.DefaultInterval, nil)
+		if err != nil {
+			t.Fatal(safe(env, err))
+		}
+		events, cancel = q.Subscribe()
+		defer cancel()
+		ccancel()
+		select {
+		case _, ok := <-events:
+			if ok {
+				t.Fatal("an event after the context ended")
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("the poller did not stop when its context ended")
+		}
+		q.Stop()
+	})
+}
+
+// TestWake_ReadRoundTrip logs the round trip of counters.Read on one pinned
+// connection (20 reads), for docs/test-databases.md.
+func TestWake_ReadRoundTrip(t *testing.T) {
+	storetest.EachEngine(t, func(t *testing.T, env *storetest.Env) {
+		cfg := env.Config
+		cfg.MaxOpenConns, cfg.MaxIdleConns = 1, 1
+		db, err := store.Open(t.Context(), cfg)
+		if err != nil {
+			t.Fatal(safe(env, err))
+		}
+		defer func() { _ = db.Close() }()
+		conn, err := db.SQL().Conn(t.Context())
+		if err != nil {
+			t.Fatal(safe(env, err))
+		}
+		defer func() { _ = conn.Close() }()
+		var rt []time.Duration
+		for range 20 {
+			begun := time.Now()
+			if _, _, err := counters.Read(t.Context(), conn, db.Dialect()); err != nil {
+				t.Fatal(safe(env, err))
+			}
+			rt = append(rt, time.Since(begun))
+		}
+		slices.Sort(rt)
+		t.Logf("%s counters.Read round trip over 20: median %v, min %v, max %v",
+			env.Engine, (rt[9]+rt[10])/2, rt[0], rt[19])
+	})
+}
+
+// frozenConn is a socket a test can freeze: then reads block until the read
+// deadline or Close, and writes are swallowed, like a peer gone silent.
+type frozenConn struct {
+	net.Conn
+	frozen    *atomic.Bool
+	mu        sync.Mutex
+	deadline  time.Time
+	closed    chan struct{}
+	closeOnce sync.Once
+}
+
+func (c *frozenConn) Read(b []byte) (int, error) {
+	for c.frozen.Load() {
+		c.mu.Lock()
+		dl := c.deadline
+		c.mu.Unlock()
+		if !dl.IsZero() && time.Now().After(dl) {
+			return 0, os.ErrDeadlineExceeded
+		}
+		select {
+		case <-c.closed:
+			return 0, net.ErrClosed
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+	return c.Conn.Read(b)
+}
+
+func (c *frozenConn) Write(b []byte) (int, error) {
+	if c.frozen.Load() {
+		return len(b), nil
+	}
+	return c.Conn.Write(b)
+}
+
+func (c *frozenConn) SetDeadline(t time.Time) error {
+	c.mu.Lock()
+	c.deadline = t
+	c.mu.Unlock()
+	return c.Conn.SetDeadline(t)
+}
+
+func (c *frozenConn) SetReadDeadline(t time.Time) error {
+	c.mu.Lock()
+	c.deadline = t
+	c.mu.Unlock()
+	return c.Conn.SetReadDeadline(t)
+}
+
+func (c *frozenConn) Close() error {
+	c.closeOnce.Do(func() { close(c.closed) })
+	return c.Conn.Close()
+}
+
+// startFreezable starts a poller whose own session's sockets (dialed while
+// it starts, before any other pool in the test) freeze when the returned
+// flag is set. Later dials are plain.
+func startFreezable(t *testing.T, env *storetest.Env) (*wake.Poller, *lockedBuffer, *atomic.Bool) {
+	t.Helper()
+	frozen := &atomic.Bool{}
+	restore := store.SetDialWrapForTest(func(c net.Conn) net.Conn {
+		return &frozenConn{Conn: c, frozen: frozen, closed: make(chan struct{})}
+	})
+	p, logs := startLogged(t, env)
+	restore()
+	return p, logs, frozen
+}
+
+// failedAt waits up to limit for the poller's failure record.
+func failedAt(t *testing.T, logs *lockedBuffer, limit time.Duration) bool {
+	t.Helper()
+	end := time.Now().Add(limit)
+	for time.Now().Before(end) {
+		for _, r := range logs.records(t) {
+			if r["msg"] == "wake: poll failed" {
+				return true
+			}
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	return false
+}
+
+func TestWake_FrozenReadAborts(t *testing.T) {
+	storetest.EachEngine(t, func(t *testing.T, env *storetest.Env) {
+		bound := wake.DefaultInterval + wake.QueryTimeout + wake.AbortGrace + time.Second
+		t.Run("poll", func(t *testing.T) {
+			p, logs, frozen := startFreezable(t, env)
+			events, cancel := p.Subscribe()
+			defer cancel()
+			frozen.Store(true)
+			begun := time.Now()
+			if !failedAt(t, logs, bound) {
+				t.Fatalf("no failed poll within %v of the freeze", bound)
+			}
+			t.Logf("the frozen poll failed after %v", time.Since(begun))
+			other := ownPool(t, env)
+			v := bump(t, env, other, counters.Watch)
+			await(t, events, counters.Watch, v, 5*time.Second)
+		})
+		t.Run("stop", func(t *testing.T) {
+			p, _, frozen := startFreezable(t, env)
+			frozen.Store(true)
+			// Let a poll start on the frozen socket.
+			time.Sleep(wake.DefaultInterval + 50*time.Millisecond)
+			stopped := make(chan struct{})
+			begun := time.Now()
+			go func() { p.Stop(); close(stopped) }()
+			select {
+			case <-stopped:
+				t.Logf("Stop returned after %v", time.Since(begun))
+			case <-time.After(wake.AbortGrace + 2*time.Second):
+				t.Fatal("Stop did not return while a read was frozen")
+			}
+		})
+	})
+}
+
+func TestWake_ConnectBackoff(t *testing.T) {
+	storetest.EachEngine(t, func(t *testing.T, env *storetest.Env) {
+		var failing atomic.Bool
+		var mu sync.Mutex
+		var attempts []time.Time
+		wake.SetHooks(t, wake.Hooks{Connect: func(context.Context) error {
+			if !failing.Load() {
+				return nil
+			}
+			mu.Lock()
+			attempts = append(attempts, time.Now())
+			mu.Unlock()
+			return errors.New("test: connect refused")
+		}})
+		p := start(t, env)
+		events, cancel := p.Subscribe()
+		defer cancel()
+		failing.Store(true)
+		killed := time.Now()
+		kill(t, env)
+		time.Sleep(3 * time.Second)
+		mu.Lock()
+		got := slices.Clone(attempts)
+		mu.Unlock()
+		t.Logf("%d connect attempts in about 3 s", len(got))
+		if len(got) == 0 {
+			t.Fatal("no connect attempt after the kill")
+		}
+		if first := got[0].Sub(killed); first > 3*wake.DefaultInterval+wake.QueryTimeout {
+			t.Errorf("the first retry came %v after the kill, want it at the next tick", first)
+		}
+		if len(got) > 6 {
+			t.Errorf("%d connect attempts in about 3 s, want at most 6 (a tick each would be about 12)", len(got))
+		}
+		failing.Store(false)
+		other := ownPool(t, env)
+		v := bump(t, env, other, counters.Watch)
+		await(t, events, counters.Watch, v, wake.MaxBackoff+2*time.Second)
+	})
+}
+
+func TestWake_TimedOutReadDiscards(t *testing.T) {
+	storetest.EachEngine(t, func(t *testing.T, env *storetest.Env) {
+		var connects, reads atomic.Int32
+		wake.SetHooks(t, wake.Hooks{
+			Connect: func(context.Context) error { connects.Add(1); return nil },
+			Read: func(ctx context.Context) error {
+				// The second read (the first tick's) runs past QueryTimeout.
+				if reads.Add(1) == 2 {
+					<-ctx.Done()
+					return ctx.Err()
+				}
+				return nil
+			},
+		})
+		start(t, env)
+		end := time.Now().Add(3 * time.Second)
+		for connects.Load() < 2 && time.Now().Before(end) {
+			time.Sleep(20 * time.Millisecond)
+		}
+		if c := connects.Load(); c < 2 {
+			t.Fatalf("%d connects after a timed-out read, want a new session", c)
+		}
+	})
+}
+
+func TestWake_SlowFirstReadAfterReconnect(t *testing.T) {
+	storetest.EachEngine(t, func(t *testing.T, env *storetest.Env) {
+		var connects atomic.Int32
+		var armed atomic.Bool
+		wake.SetHooks(t, wake.Hooks{
+			Connect: func(context.Context) error {
+				// Start's connect is the first; arm the first read of the
+				// reconnect after the kill.
+				if connects.Add(1) == 2 {
+					armed.Store(true)
+				}
+				return nil
+			},
+			Read: func(ctx context.Context) error {
+				if !armed.CompareAndSwap(true, false) {
+					return nil
+				}
+				select {
+				case <-time.After(400 * time.Millisecond):
+					return nil
+				case <-ctx.Done():
+					return ctx.Err()
+				}
+			},
+		})
+		p := start(t, env)
+		events, cancel := p.Subscribe()
+		defer cancel()
+		kill(t, env)
+		other := ownPool(t, env)
+		v := bump(t, env, other, counters.Watch)
+		await(t, events, counters.Watch, v, 5*time.Second)
+		time.Sleep(4 * wake.DefaultInterval)
+		if c := connects.Load(); c != 2 {
+			t.Errorf("%d connects, want Start's and one reconnect (a slow first read on a new session must not redial)", c)
+		}
+	})
+}

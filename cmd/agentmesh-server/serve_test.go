@@ -1,0 +1,247 @@
+package main
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"fmt"
+	"io"
+	"log/slog"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/ericfitz/agentmesh/internal/config"
+	"github.com/ericfitz/agentmesh/internal/handlers"
+	"github.com/ericfitz/agentmesh/internal/middleware"
+	"github.com/ericfitz/agentmesh/internal/store"
+	"github.com/ericfitz/agentmesh/internal/store/dialect"
+	"github.com/ericfitz/agentmesh/internal/store/pg"
+)
+
+func runCLI(args ...string) (code int, out string) {
+	var stdout, stderr bytes.Buffer
+	code = run(context.Background(), args, nil, &stdout, &stderr)
+	return code, stdout.String() + stderr.String()
+}
+
+const argSentinel = "SENTINEL-arg-91"
+
+func TestCLI_Usage(t *testing.T) {
+	cfg := filepath.Join(t.TempDir(), "none.yaml")
+	cases := []struct {
+		args []string
+		name string
+	}{
+		{nil, "missing command"},
+		{[]string{"launch"}, "unknown command: launch"},
+		{[]string{argSentinel}, "unknown command (argument 1)"},
+		{[]string{"admin", "shema", "apply"}, "shema"},
+		{[]string{"admin", argSentinel, "apply"}, "(argument 2)"},
+		{[]string{"admin", "schema", "drop"}, "drop"},
+		{[]string{"admin", "schema", argSentinel}, "(argument 3)"},
+		{[]string{"admin"}, "admin"},
+		{[]string{"serve", "--confg", cfg}, "--confg"},
+		{[]string{"serve", "--confg=" + argSentinel}, "unknown flag --confg"},
+		{[]string{"serve", "--" + argSentinel + "=x"}, "unknown flag (argument 2)"},
+		{[]string{"serve", "-" + argSentinel}, "unknown flag (argument 2)"},
+		{[]string{"serve"}, "--config"},
+		{[]string{"serve", "--config"}, "--config"},
+		{[]string{"serve", "--config", cfg, "--config", cfg}, "--config"},
+		{[]string{"serve", "--config", cfg, argSentinel}, "unexpected argument 4"},
+		{[]string{"admin", "schema", "apply"}, "--config"},
+		{[]string{"admin", "schema", "apply", "--config", cfg, "--force"}, "--force"},
+		{[]string{"serve", "--config", cfg, "--take-over", "x"}, "--take-over"},
+		{[]string{"version", argSentinel}, "unexpected argument 2"},
+	}
+	for _, c := range cases {
+		code, out := runCLI(c.args...)
+		if code != 2 || !strings.Contains(out, c.name) || strings.Contains(out, argSentinel) {
+			t.Errorf("%d args: exit %d, output %q; want 2 naming %s, without the sentinel", len(c.args), code, out, c.name)
+		}
+	}
+	if code, out := runCLI("version"); code != 0 || !strings.Contains(out, "agentmesh-server") {
+		t.Errorf("version: exit %d, %q", code, out)
+	}
+	// A configuration that cannot be read is a failure (1), not usage.
+	if code, out := runCLI("serve", "--config", cfg); code != 1 || !strings.Contains(out, "configuration") {
+		t.Errorf("serve with a missing file: exit %d, %q", code, out)
+	}
+	if code, _ := runCLI("serve", "--config="+cfg); code != 1 {
+		t.Errorf("--config=<file>: exit %d, want 1 (a missing file)", code)
+	}
+}
+
+// The printed recovery command survives POSIX sh word splitting and quoting.
+func TestTakeOverCommand(t *testing.T) {
+	path := "/tmp/my dir/it's.yaml"
+	got := takeOverCommand(path, "apply-0123")
+	want := `agentmesh-server admin schema apply --config '/tmp/my dir/it'\''s.yaml' --take-over 'apply-0123'`
+	if got != want {
+		t.Fatalf("got  %s\nwant %s", got, want)
+	}
+	out, err := exec.CommandContext(t.Context(), "/bin/sh", "-c", "printf '%s\\n' "+strings.TrimPrefix(got, "agentmesh-server ")).Output() //nolint:gosec // the test's own quoted command
+	if err != nil {
+		t.Fatal(err)
+	}
+	if lines := strings.Split(strings.TrimSuffix(string(out), "\n"), "\n"); len(lines) != 7 || lines[4] != path || lines[6] != "apply-0123" {
+		t.Errorf("sh splits it into %q", lines)
+	}
+}
+
+// Without getLiveness the start fails before the store is reached.
+func TestServe_LivenessRemoved(t *testing.T) {
+	delete(handlers.Implemented, "getLiveness")
+	t.Cleanup(func() { handlers.Implemented["getLiveness"] = true })
+	code, out := runCLI("serve", "--config", writeConfig(t, ""))
+	if code != 1 || !strings.Contains(out, "getLiveness") || strings.Contains(out, "store") {
+		t.Errorf("exit %d, %q; want 1 naming getLiveness before the store", code, out)
+	}
+}
+
+// writeConfig writes a configuration with a password file; extra adds lines.
+func writeConfig(t *testing.T, extra string) string {
+	t.Helper()
+	dir := t.TempDir()
+	pw := filepath.Join(dir, "pw")
+	if err := os.WriteFile(pw, []byte("x\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	p := filepath.Join(dir, "c.yaml")
+	body := "db_engine: postgres\ndb_connect: \"host=127.0.0.1 port=1 dbname=x\"\ndb_user: app\ndb_password_file: " + pw +
+		"\ndb_owner: owner1\n" + extra
+	if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+// The listener rule is checked before the store is reached.
+func TestServe_ListenRuleFirst(t *testing.T) {
+	code, out := runCLI("serve", "--config", writeConfig(t, "listen: 0.0.0.0:8420\n"))
+	if code != 1 || !strings.Contains(out, "listen") || strings.Contains(out, "store") {
+		t.Errorf("exit %d, %q; want 1 naming listen", code, out)
+	}
+}
+
+// admin schema apply requires db_runtime_role.
+func TestAdmin_RuntimeRoleRequired(t *testing.T) {
+	code, out := runCLI("admin", "schema", "apply", "--config", writeConfig(t, ""))
+	if code != 1 || !strings.Contains(out, "db_runtime_role") {
+		t.Errorf("exit %d, %q", code, out)
+	}
+}
+
+// Ruling 4: production must implement getLiveness.
+func TestServe_LivenessImplemented(t *testing.T) {
+	if err := checkImplemented(handlers.Implemented); err != nil {
+		t.Errorf("handlers.Implemented: %v", err)
+	}
+	if err := checkImplemented(map[string]bool{"whoami": true}); err == nil || !strings.Contains(err.Error(), "getLiveness") {
+		t.Errorf("err = %v, want one naming getLiveness", err)
+	}
+}
+
+// Ruling 1: half the pool, rounded down, and the named constants.
+func TestServe_Deps(t *testing.T) {
+	cfg := config.Config{DBMaxOpenConns: 2, MaxRequestBytes: 4096, RateRequestsPerMinute: 7, RateWriteBytesPerMinute: 8192, RateAuthPerMinute: 3}
+	d := deps(cfg, slog.New(slog.DiscardHandler), handlers.Server{}, handlers.Implemented, fakeAuth{}, pg.Dialect{}.Classify)
+	if d.AuthLookups != 1 || d.AuthLookupWait != 500*time.Millisecond || d.AuthLookupTimeout != 5*time.Second ||
+		d.MaxRequestBytes != 4096 || d.Limits.RequestsPerMinute != 7 || d.Limits.WriteBytesPerMinute != 8192 || d.Limits.AuthPerMinute != 3 ||
+		d.Implemented["getLiveness"] != true || d.Now == nil || d.BodyReadTimeout != middleware.DefaultBodyReadTimeout {
+		t.Errorf("deps = %+v", d)
+	}
+}
+
+// Ruling 5: the binary links no test-only package and no file built only
+// under the store or apitest tags.
+func TestBinary_NoTestCode(t *testing.T) {
+	root, err := filepath.Abs("../..")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.CommandContext(t.Context(), "go", "list", "-deps", "-f", "{{.ImportPath}}{{range .GoFiles}} {{.}}{{end}}", "./cmd/agentmesh-server")
+	cmd.Dir = root
+	cmd.Env = append(os.Environ(), "GOOS=linux", "CGO_ENABLED=0", "GOFLAGS=")
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("go list: %v", err)
+	}
+	tagOnly := tagOnlyFiles(t, root)
+	if len(tagOnly) == 0 {
+		t.Fatal("found no tag-only files: the scan is broken")
+	}
+	sc := bufio.NewScanner(bytes.NewReader(out))
+	for sc.Scan() {
+		f := strings.Fields(sc.Text())
+		pkg := f[0]
+		const mod = "github.com/ericfitz/agentmesh/"
+		for _, bad := range []string{"/storetest", "/apitest", "/handlerstest"} {
+			if strings.Contains(pkg, bad) {
+				t.Errorf("the binary links %s", pkg)
+			}
+		}
+		if pkg == "testing" || pkg == "net/http/httptest" ||
+			(strings.HasPrefix(pkg, mod) && (strings.HasSuffix(pkg, "test") || strings.HasSuffix(pkg, "testutil"))) {
+			t.Errorf("the binary links the test package %s", pkg)
+		}
+		if !strings.HasPrefix(pkg, mod) {
+			continue
+		}
+		for _, file := range f[1:] {
+			if rel := filepath.Join(strings.TrimPrefix(pkg, mod), file); tagOnly[rel] {
+				t.Errorf("the binary compiles %s, built only under a test tag", rel)
+			}
+		}
+	}
+}
+
+// tagOnlyFiles lists the non-test Go files whose build line names store or apitest.
+func tagOnlyFiles(t *testing.T, root string) map[string]bool {
+	t.Helper()
+	out := map[string]bool{}
+	err := filepath.WalkDir(filepath.Join(root, "internal"), func(p string, d os.DirEntry, err error) error {
+		if err != nil || d.IsDir() || !strings.HasSuffix(p, ".go") || strings.HasSuffix(p, "_test.go") {
+			return err
+		}
+		f, err := os.Open(p) //nolint:gosec // a file of the repository
+		if err != nil {
+			return err
+		}
+		defer func() { _ = f.Close() }()
+		head, _ := io.ReadAll(io.LimitReader(f, 512))
+		for _, l := range strings.Split(string(head), "\n") {
+			if strings.HasPrefix(l, "//go:build ") && (strings.Contains(l, "store") || strings.Contains(l, "apitest")) {
+				rel, _ := filepath.Rel(root, p)
+				out[rel] = true
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+// A start that fails because the Oracle transport is not TLS prints the
+// sentinel's text alone, with nothing wrapped around it (no host).
+func TestFail_NotTLSPrintsSentinel(t *testing.T) {
+	for _, sentinel := range []error{store.ErrSessionNotTLS, store.ErrConnNotTLS} {
+		var out bytes.Buffer
+		wrapped := fmt.Errorf("dial db.example.test:1522: %w", sentinel)
+		if code := fail(&out, "serve", "store", wrapped); code != exitFailure {
+			t.Fatalf("code = %d", code)
+		}
+		want := "agentmesh-server: serve: store: " + sentinel.Error() + "\n"
+		if out.String() != want {
+			t.Errorf("output %q, want %q", out.String(), want)
+		}
+		if unreachable(dialect.Oracle, sentinel) {
+			t.Errorf("%v counted as unreachable", sentinel)
+		}
+	}
+}

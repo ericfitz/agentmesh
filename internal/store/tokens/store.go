@@ -1,0 +1,136 @@
+package tokens
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"time"
+
+	"github.com/ericfitz/agentmesh/internal/access"
+	"github.com/ericfitz/agentmesh/internal/store"
+)
+
+// ErrNotFound is Lookup's answer for a hash that names no valid token: one
+// that is unknown, expired by the database clock, or whose identity is
+// retired. It is never a driver error.
+var ErrNotFound = errors.New("tokens: no valid token has this hash")
+
+// ErrBadHash is Insert's and Delete's answer for a hash not in Hash's form;
+// no statement runs.
+var ErrBadHash = errors.New("tokens: the hash is not 64 lowercase hex characters")
+
+// ErrNotIssuable is Insert's answer when the identity does not exist, is the
+// server identity (identity-08) or is retired; no row is written.
+var ErrNotIssuable = errors.New("tokens: no token can be issued for this identity")
+
+// ErrBadInput is Insert's answer for an identity id below 1 or a lifetime
+// under one millisecond; no statement runs.
+var ErrBadInput = errors.New("tokens: the identity id or lifetime is out of range")
+
+// Store reads and writes server_tokens. Nothing is cached: every Lookup asks
+// the database.
+type Store struct{ db *store.DB }
+
+// NewStore returns the token store over db.
+func NewStore(db *store.DB) *Store { return &Store{db: db} }
+
+// Insert stores hash for identityID in tx, expiring lifetime (whole
+// milliseconds) after the database clock's now, and returns the row's id and
+// expires_at (UTC). An identity that does not exist, is of kind server
+// (identity-08) or is retired is ErrNotIssuable and no row is written. The
+// check and the INSERT run in tx; an identity retired concurrently after the
+// check can get a row, which Lookup never accepts (it tests retirement too).
+//
+// A UniqueViolation (a repeated hash) aborts tx on Postgres and leaves it
+// usable on Oracle: callers treat it as ending the transaction. With 256-bit
+// tokens it is an internal error, never a conflict to report.
+func (s *Store) Insert(ctx context.Context, tx *sql.Tx, identityID int64, hash string, lifetime time.Duration) (id int64, expiresAt time.Time, err error) {
+	if !validHash(hash) {
+		return 0, time.Time{}, ErrBadHash
+	}
+	if identityID < 1 || lifetime < time.Millisecond {
+		return 0, time.Time{}, ErrBadInput
+	}
+	d := s.db.Dialect()
+	p := d.Placeholder
+	var n int64
+	if err := tx.QueryRowContext(ctx,
+		"SELECT count(*) FROM identities WHERE id = "+p(1)+" AND kind <> 'server' AND retired_at IS NULL", identityID).Scan(&n); err != nil {
+		return 0, time.Time{}, s.db.Describe("tokens: insert", err)
+	}
+	if n != 1 {
+		return 0, time.Time{}, ErrNotIssuable
+	}
+	id, err = d.InsertReturningID(ctx, tx,
+		"INSERT INTO server_tokens (token_hash, identity_id, expires_at, created_at) VALUES ("+
+			p(1)+", "+p(2)+", "+d.NowPlusMillis(p(3))+", "+d.Now()+")",
+		hash, identityID, lifetime.Milliseconds())
+	if err != nil {
+		return 0, time.Time{}, err // already described
+	}
+	if err := tx.QueryRowContext(ctx, "SELECT expires_at FROM server_tokens WHERE id = "+p(1), id).Scan(&expiresAt); err != nil {
+		return 0, time.Time{}, s.db.Describe("tokens: insert", err)
+	}
+	return id, expiresAt.UTC(), nil
+}
+
+// Lookup returns the principal whose valid token has hash, in one statement
+// that tests expiry against the database clock and the identity's
+// retirement, and excludes the server identity (identity-08). A malformed
+// hash is ErrNotFound without a statement: to a caller it is a bearer that
+// names no token.
+func (s *Store) Lookup(ctx context.Context, hash string) (access.Principal, error) {
+	if !validHash(hash) {
+		return access.Principal{}, ErrNotFound
+	}
+	d := s.db.Dialect()
+	p := d.Placeholder
+	var (
+		pr    access.Principal
+		kind  string
+		admin int64
+		scope sql.NullInt64
+	)
+	err := s.db.SQL().QueryRowContext(ctx,
+		"SELECT i.id, i.name, i.kind, CASE WHEN i.admin = "+p(1)+" THEN 1 ELSE 0 END, i.scope_id, t.expires_at"+
+			" FROM server_tokens t JOIN identities i ON i.id = t.identity_id"+
+			" WHERE t.token_hash = "+p(2)+" AND t.expires_at > "+d.Now()+" AND i.kind <> 'server' AND i.retired_at IS NULL",
+		d.Bool(true), hash).Scan(&pr.IdentityID, &pr.Name, &kind, &admin, &scope, &pr.TokenExpiresAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return access.Principal{}, ErrNotFound
+	}
+	if err != nil {
+		return access.Principal{}, s.db.Describe("tokens: lookup", err)
+	}
+	switch k := access.Kind(kind); k {
+	case access.Agent, access.Human:
+		pr.Kind = k
+	default:
+		return access.Principal{}, errors.New("tokens: the identity's kind is not agent or human")
+	}
+	pr.Admin = admin == 1
+	if scope.Valid {
+		pr.ScopeID = &scope.Int64
+	}
+	pr.TokenExpiresAt = pr.TokenExpiresAt.UTC()
+	return pr, nil
+}
+
+// Delete removes the token with hash in tx and reports whether one existed;
+// an unknown hash is not an error. A malformed hash is ErrBadHash, unlike
+// Lookup's ErrNotFound: Delete's caller hashed the token itself, so a
+// malformed hash is a programming error, not an unknown token.
+func (s *Store) Delete(ctx context.Context, tx *sql.Tx, hash string) (deleted bool, err error) {
+	if !validHash(hash) {
+		return false, ErrBadHash
+	}
+	res, err := tx.ExecContext(ctx, "DELETE FROM server_tokens WHERE token_hash = "+s.db.Dialect().Placeholder(1), hash) //nolint:gosec // a dialect placeholder only; the hash is bound
+	if err != nil {
+		return false, s.db.Describe("tokens: delete", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, s.db.Describe("tokens: delete", err)
+	}
+	return n > 0, nil
+}

@@ -1,0 +1,175 @@
+package ora
+
+import (
+	"context"
+	"database/sql/driver"
+	"errors"
+	"fmt"
+	"io"
+	"math"
+	"net"
+	"testing"
+	"time"
+
+	"github.com/sijms/go-ora/v2/network"
+
+	"github.com/ericfitz/agentmesh/internal/store/dialect"
+)
+
+type row struct {
+	name string
+	err  error
+	want dialect.Class
+}
+
+func oraErr(code int) error { return fmt.Errorf("op: %w", network.NewOracleError(code)) }
+
+func check(t *testing.T, rows []row) {
+	t.Helper()
+	for _, r := range rows {
+		if got := Classify(r.err); got != r.want {
+			t.Errorf("%s: Classify = %v, want %v", r.name, got, r.want)
+		}
+		if got := (Dialect{}).Classify(r.err); got != r.want {
+			t.Errorf("%s: Dialect.Classify = %v, want %v", r.name, got, r.want)
+		}
+	}
+}
+
+func TestClassify_Codes(t *testing.T) {
+	check(t, []row{
+		{"ORA-00001", oraErr(1), dialect.UniqueViolation},
+		{"ORA-30006", oraErr(30006), dialect.LockTimeout},
+		{"ORA-00054", oraErr(54), dialect.LockTimeout},
+		{"ORA-08177", oraErr(8177), dialect.Serialization},
+		{"ORA-00060", oraErr(60), dialect.Deadlock},
+		{"ORA-00028", oraErr(28), dialect.LostConnection},
+		{"ORA-01012", oraErr(1012), dialect.LostConnection},
+		{"ORA-03113", oraErr(3113), dialect.LostConnection},
+		{"ORA-03114", oraErr(3114), dialect.LostConnection},
+		{"ORA-12537", oraErr(12537), dialect.LostConnection},
+		{"ORA-01033", oraErr(1033), dialect.LostConnection},
+		{"ORA-01034", oraErr(1034), dialect.LostConnection},
+		{"ORA-01089", oraErr(1089), dialect.LostConnection},
+		{"ORA-02396", oraErr(2396), dialect.LostConnection},
+		{"ORA-03135", oraErr(3135), dialect.LostConnection},
+		{"ORA-12528", oraErr(12528), dialect.LostConnection},
+		{"ORA-25408", oraErr(25408), dialect.LostConnection},
+		{"go-ora ErrConnReset (break after a cancel)", fmt.Errorf("op: %w", network.ErrConnReset), dialect.Other},
+		{"ORA-01400", oraErr(1400), dialect.Constraint},
+		{"ORA-02291", oraErr(2291), dialect.Constraint},
+		{"ORA-02292", oraErr(2292), dialect.Constraint},
+		{"ORA-12899", oraErr(12899), dialect.Constraint},
+		{"ORA-02290", oraErr(2290), dialect.Constraint},
+		{"ORA-01031", oraErr(1031), dialect.Privilege},
+		{"ORA-00942", oraErr(942), dialect.Privilege},
+		{"ORA-41900", oraErr(41900), dialect.Privilege},
+		{"unlisted code", oraErr(904), dialect.Other},
+		{"driver.ErrBadConn", fmt.Errorf("op: %w", driver.ErrBadConn), dialect.LostConnection},
+		{"io.EOF", fmt.Errorf("op: %w", io.EOF), dialect.LostConnection},
+		{"io.ErrUnexpectedEOF", fmt.Errorf("op: %w", io.ErrUnexpectedEOF), dialect.LostConnection},
+		{"net.Error", fmt.Errorf("op: %w", &net.OpError{Op: "read", Err: errors.New("reset")}), dialect.LostConnection},
+		{"context deadline", fmt.Errorf("op: %w", context.DeadlineExceeded), dialect.Other},
+		{"plain error", errors.New("x"), dialect.Other},
+		{"nil", nil, dialect.Other},
+	})
+	t.Run("session_limit", func(t *testing.T) {
+		check(t, []row{
+			{"ORA-00018", oraErr(18), dialect.SessionLimit},
+			{"ORA-12516", oraErr(12516), dialect.SessionLimit},
+			{"ORA-12520", oraErr(12520), dialect.SessionLimit},
+			{"ORA-02391", oraErr(2391), dialect.SessionLimit},
+		})
+	})
+}
+
+func TestForUpdate_RefusesNonPositiveWait(t *testing.T) {
+	for _, w := range []time.Duration{0, -time.Second, 24*time.Hour + 1, math.MaxInt64} {
+		s, x, r, err := (Dialect{}).ForUpdate(w)
+		if !errors.Is(err, dialect.ErrBadWait) || s != "" || x != "" || r != "" {
+			t.Errorf("ForUpdate(%v) = %q %q %q %v", w, s, x, r, err)
+		}
+	}
+	for _, c := range []struct {
+		w    time.Duration
+		want string
+	}{
+		{300 * time.Millisecond, " FOR UPDATE WAIT 1"},
+		{time.Second, " FOR UPDATE WAIT 1"},
+		{1001 * time.Millisecond, " FOR UPDATE WAIT 2"},
+		{24 * time.Hour, " FOR UPDATE WAIT 86400"},
+	} {
+		s, x, r, err := (Dialect{}).ForUpdate(c.w)
+		if err != nil || s != "" || x != c.want || r != "" {
+			t.Errorf("ForUpdate(%v) = %q %q %q %v", c.w, s, x, r, err)
+		}
+	}
+}
+
+func TestDialect_Text(t *testing.T) {
+	d := Dialect{}
+	for _, c := range []struct{ got, want string }{
+		{d.NowPlusMillis(":2"), "SYS_EXTRACT_UTC(SYSTIMESTAMP) + NUMTODSINTERVAL(:2 / 1000, 'SECOND')"},
+		{d.Limit(":3"), " FETCH FIRST :3 ROWS ONLY"},
+		{d.KeysetAfter("n", "id", ":1", ":2", ":3"), "n >= :1 AND (n > :2 OR id > :3)"},
+		{d.SessionSetup("am_owner"), `ALTER SESSION SET CURRENT_SCHEMA = "AM_OWNER" TIME_ZONE = '+00:00' NLS_SORT = BINARY NLS_COMP = BINARY`},
+		{d.Upsert("probe", []string{"name"}, []string{"n", "flag"}),
+			"MERGE INTO probe t USING (SELECT :1 AS name, :2 AS n, :3 AS flag FROM dual) s ON (t.name = s.name)" +
+				" WHEN MATCHED THEN UPDATE SET t.n = s.n, t.flag = s.flag" +
+				" WHEN NOT MATCHED THEN INSERT (name, n, flag) VALUES (s.name, s.n, s.flag)"},
+		{d.Upsert("probe", []string{"name"}, nil),
+			"MERGE INTO probe t USING (SELECT :1 AS name FROM dual) s ON (t.name = s.name)" +
+				" WHEN NOT MATCHED THEN INSERT (name) VALUES (s.name)"},
+	} {
+		if c.got != c.want {
+			t.Errorf("got  %q\nwant %q", c.got, c.want)
+		}
+	}
+	if d.Bool(true) != 1 || d.Bool(false) != 0 {
+		t.Error("Bool")
+	}
+}
+
+func TestUpsert_RefusesBadNames(t *testing.T) {
+	for _, c := range []struct {
+		table      string
+		keys, sets []string
+	}{
+		{"probe; drop", []string{"name"}, nil},
+		{"probe", []string{"Name"}, nil},
+		{"probe", []string{"name"}, []string{"n = 1"}},
+		{"probe", nil, []string{"n"}},
+	} {
+		func() {
+			defer func() {
+				if recover() == nil {
+					t.Errorf("Upsert(%q, %q, %q) did not panic", c.table, c.keys, c.sets)
+				}
+			}()
+			_ = Dialect{}.Upsert(c.table, c.keys, c.sets)
+		}()
+	}
+}
+
+func TestDialect_RefusesBadText(t *testing.T) {
+	d := Dialect{}
+	for name, f := range map[string]func(){
+		"Limit $1":                func() { d.Limit("$1") },
+		"Limit injected":          func() { d.Limit(":1 ROWS ONLY --") },
+		"NowPlusMillis literal":   func() { d.NowPlusMillis("1500") },
+		"KeysetAfter column":      func() { d.KeysetAfter("n) OR (1=1", "id", ":1", ":2", ":3") },
+		"KeysetAfter placeholder": func() { d.KeysetAfter("n", "id", ":1", ":0", ":3") },
+		"KeysetAfter reused":      func() { d.KeysetAfter("n", "id", ":1", ":1", ":2") },
+		"KeysetAfter p1a == p2":   func() { d.KeysetAfter("n", "id", ":1", ":2", ":1") },
+		"KeysetAfter p1b == p2":   func() { d.KeysetAfter("n", "id", ":1", ":2", ":2") },
+	} {
+		func() {
+			defer func() {
+				if recover() == nil {
+					t.Errorf("%s did not panic", name)
+				}
+			}()
+			f()
+		}()
+	}
+}

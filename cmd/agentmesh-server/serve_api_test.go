@@ -1,0 +1,269 @@
+//go:build apitest
+
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"net/http"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"go.yaml.in/yaml/v4"
+
+	"github.com/ericfitz/agentmesh/internal/access"
+	"github.com/ericfitz/agentmesh/internal/apitest"
+	"github.com/ericfitz/agentmesh/internal/store"
+	"github.com/ericfitz/agentmesh/internal/store/storetest"
+)
+
+// Extra owner 1 holds an applied schema whose version is lowered; extra
+// owner 2 starts empty for admin schema apply.
+func TestMain(m *testing.M) { storetest.Main(m, storetest.Options{ExtraOwners: 2}) }
+
+func env(t *testing.T) *storetest.Env {
+	t.Helper()
+	e, err := apitest.Engine()
+	if err != nil {
+		t.Fatal(err)
+	}
+	x, ok := storetest.EnvOf(e)
+	if !ok {
+		t.Fatalf("no %s run", e)
+	}
+	return x
+}
+
+// writeStoreConfig writes a configuration for sc (password in a 0600 file
+// of a temporary directory) and returns its path.
+func writeStoreConfig(t *testing.T, sc store.Config, extra map[string]any) string {
+	t.Helper()
+	dir := t.TempDir()
+	pw := filepath.Join(dir, "pw")
+	if err := os.WriteFile(pw, []byte(sc.Password.Reveal()+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	m := map[string]any{
+		"listen": "127.0.0.1:0", "db_engine": string(sc.Engine), "db_connect": sc.Connect, "db_user": sc.User,
+		"db_password_file": pw, "db_owner": sc.Owner, "db_max_open_conns": 2, "db_max_idle_conns": 1,
+	}
+	if sc.WalletDir != "" {
+		m["db_wallet_dir"] = sc.WalletDir
+	}
+	for k, v := range extra {
+		m[k] = v
+	}
+	b, err := yaml.Marshal(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := filepath.Join(dir, "server.yaml")
+	if err := os.WriteFile(p, b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+type syncBuf struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (s *syncBuf) Write(p []byte) (int, error) { s.mu.Lock(); defer s.mu.Unlock(); return s.b.Write(p) }
+func (s *syncBuf) String() string              { s.mu.Lock(); defer s.mu.Unlock(); return s.b.String() }
+
+func runOut(t *testing.T, args ...string) (int, string) {
+	t.Helper()
+	var out syncBuf
+	code := run(t.Context(), args, nil, &out, &out)
+	return code, out.String()
+}
+
+func TestServe_Starts(t *testing.T) {
+	x := env(t)
+	path := writeStoreConfig(t, x.Config, nil)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var out syncBuf
+	done := make(chan int, 1)
+	go func() { done <- run(ctx, []string{"serve", "--config", path}, nil, &out, &out) }()
+	addr := ""
+	deadline := time.Now().Add(60 * time.Second)
+	for addr == "" {
+		for _, l := range strings.Split(out.String(), "\n") {
+			var m map[string]any
+			if json.Unmarshal([]byte(l), &m) == nil && m["msg"] == "serving" {
+				addr, _ = m["address"].(string)
+			}
+		}
+		select {
+		case code := <-done:
+			t.Fatalf("serve exited %d: %s", code, out.String())
+		case <-time.After(20 * time.Millisecond):
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("serve did not start: %s", out.String())
+		}
+	}
+	get := func(target, tok string) int {
+		req, _ := http.NewRequestWithContext(t.Context(), "GET", "http://"+addr+target, nil)
+		if tok != "" {
+			req.Header.Set("Authorization", "Bearer "+tok)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = resp.Body.Close()
+		return resp.StatusCode
+	}
+	if c := get("/livez", ""); c != 200 {
+		t.Errorf("/livez = %d", c)
+	}
+	id := storetest.SeedIdentity(t, x, x.Unique("srv"), access.Agent, false)
+	tok := storetest.SeedToken(t, x, id, time.Hour)
+	if c := get("/v1/whoami", tok); c != http.StatusNotImplemented {
+		t.Errorf("whoami = %d, want 501", c)
+	}
+	cancel()
+	select {
+	case code := <-done:
+		if code != 0 {
+			t.Errorf("exit %d: %s", code, out.String())
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("serve did not stop within 10 seconds")
+	}
+}
+
+// adminConfig is extra owner i's own login, applying for the run's role.
+func adminConfig(t *testing.T, x *storetest.Env, i int, extra ...string) string {
+	t.Helper()
+	m := map[string]any{"db_runtime_role": x.RuntimeRole}
+	for j := 0; j+1 < len(extra); j += 2 {
+		m[extra[j]] = extra[j+1]
+	}
+	return writeStoreConfig(t, x.ExtraOwner(t, i).Login, m)
+}
+
+func TestServe_VersionMismatch(t *testing.T) {
+	x := env(t)
+	if code, out := runOut(t, "admin", "schema", "apply", "--config", adminConfig(t, x, 1)); code != 0 {
+		t.Fatalf("apply: exit %d: %s", code, out)
+	}
+	if _, err := x.ExtraOwner(t, 1).Owner.ExecContext(t.Context(), "UPDATE schema_version SET version = version - 1 WHERE id = 1"); err != nil {
+		t.Fatal(storetest.DescribeError("lower the version", err))
+	}
+	code, out := runOut(t, "serve", "--config", writeStoreConfig(t, x.ExtraOwner(t, 1).Config, nil))
+	if code != 1 || !strings.Contains(out, "schema version 0") || !strings.Contains(out, "needs 1") {
+		t.Errorf("exit %d: %s; want 1 naming versions 0 and 1", code, out)
+	}
+}
+
+func TestServe_RefusesOwnerLogin(t *testing.T) {
+	x := env(t)
+	code, out := runOut(t, "serve", "--config", writeStoreConfig(t, x.ExtraOwner(t, 1).Login, nil))
+	if code != 1 || !strings.Contains(out, "owns the schema") {
+		t.Errorf("exit %d: %s; want 1 naming the owner login", code, out)
+	}
+}
+
+func TestServe_StoreUnreachable(t *testing.T) {
+	x := env(t)
+	p := apitest.NewProxy()
+	p.Stop()
+	restore := store.SetDialWrapForTest(p.Wrap)
+	defer restore()
+	code, out := runOut(t, "serve", "--config", writeStoreConfig(t, x.Config, nil))
+	if code != 1 || !strings.Contains(out, "store unreachable") {
+		t.Errorf("exit %d: %s; want 1 with store unreachable", code, out)
+	}
+	for _, re := range []string{`(?i)host\s*=\s*([^\s)]+)`, `(?i)port\s*=\s*(\d+)`, `//(?:[^@/]*@)?([^:/?]+)`, `:(\d+)[/?]`} {
+		if m := regexp.MustCompile(re).FindStringSubmatch(x.Config.Connect); m != nil && strings.Contains(out, m[1]) {
+			t.Errorf("the output holds a host or port of the connect string")
+		}
+	}
+}
+
+func TestAdminSchemaApply(t *testing.T) {
+	x := env(t)
+	// log_level warn: the applier's statement lines (info) are not written.
+	cfg := adminConfig(t, x, 2, "log_level", "warn")
+	owner := x.ExtraOwner(t, 2).Owner
+	d := x.DB.Dialect()
+	apply := func(extra ...string) (int, string) {
+		return runOut(t, append([]string{"admin", "schema", "apply", "--config", cfg}, extra...)...)
+	}
+	setLease := func(holder string, ms int) {
+		t.Helper()
+		//nolint:gosec // the dialect writes the placeholders and the clock expression
+		if _, err := owner.ExecContext(t.Context(), "UPDATE schema_lease SET holder = "+d.Placeholder(1)+", expires_at = "+
+			d.NowPlusMillis(d.Placeholder(2))+" WHERE id = 1", holder, ms); err != nil {
+			t.Fatal(storetest.DescribeError("set the lease", err))
+		}
+	}
+	leaseExpiry := func() string {
+		var at time.Time
+		if err := owner.QueryRowContext(t.Context(), "SELECT expires_at FROM schema_lease WHERE id = 1").Scan(&at); err != nil {
+			t.Fatal(storetest.DescribeError("read the lease expiry", err))
+		}
+		return at.UTC().Format(time.RFC3339)
+	}
+	leaseHolder := func() string {
+		var h *string
+		if err := owner.QueryRowContext(t.Context(), "SELECT holder FROM schema_lease WHERE id = 1").Scan(&h); err != nil {
+			t.Fatal(storetest.DescribeError("read the lease", err))
+		}
+		if h == nil {
+			return ""
+		}
+		return *h
+	}
+	holderLine := regexp.MustCompile(`(?m)^holder apply-[0-9a-f]{16}$`)
+
+	code, out := apply()
+	if code != 0 || !holderLine.MatchString(out) || !strings.Contains(out, "applied 0 -> 1") {
+		t.Fatalf("first: exit %d: %s", code, out)
+	}
+	if strings.Contains(out, `"level":"info"`) {
+		t.Errorf("log_level warn still wrote info lines: %s", out)
+	}
+	if strings.Index(out, "holder ") > strings.Index(out, "applied") {
+		t.Errorf("the holder is printed after the run: %s", out)
+	}
+	if code, out := apply(); code != 0 || !strings.Contains(out, "applied 1 -> 1, 0 statements") {
+		t.Fatalf("second: exit %d: %s", code, out)
+	}
+	setLease("other-holder", 600000)
+	if code, out := apply(); code != 1 || !strings.Contains(out, "other-holder") || !strings.Contains(out, "until "+leaseExpiry()) ||
+		strings.Contains(out, "--take-over") {
+		t.Errorf("live lease: exit %d: %s", code, out)
+	}
+	setLease("other-holder", -1000)
+	code, out = apply()
+	want := "agentmesh-server admin schema apply --config '" + cfg + "' --take-over 'other-holder'"
+	if code != 1 || !strings.Contains(out, want) || !strings.Contains(out, "old run has stopped") ||
+		!strings.Contains(out, "expired at "+leaseExpiry()) {
+		t.Errorf("expired lease: exit %d: %s", code, out)
+	}
+	if h := leaseHolder(); h != "other-holder" {
+		t.Errorf("a plain run changed the lease: holder %q", h)
+	}
+	setLease("other-holder", 600000)
+	if code, out := apply("--take-over", "other-holder"); code != 1 {
+		t.Errorf("take-over of a live lease: exit %d: %s", code, out)
+	}
+	setLease("other-holder", -1000)
+	if code, out := apply("--take-over", "other-holder"); code != 0 || !strings.Contains(out, "applied 1 -> 1") {
+		t.Errorf("take-over of the expired lease: exit %d: %s", code, out)
+	}
+	if h := leaseHolder(); h != "" {
+		t.Errorf("the lease is still held by %q", h)
+	}
+}

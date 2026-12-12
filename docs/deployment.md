@@ -1,0 +1,334 @@
+# Deployment
+
+How to run `agentmesh-server`: the database accounts, the schema apply, the
+configuration, TLS, rate limits, and the sizing and failure behavior an
+operator needs. Every statement here is checked against the code of part 1.
+
+The server is a Linux binary (`CGO_ENABLED=0 GOOS=linux`). `serve` runs the
+API; `admin schema apply` applies the schema; `version` prints the version.
+Part 1 implements the liveness operation (`/livez`) only; every other
+operation answers `not_implemented` if it reaches dispatch (bearer
+authentication, size checks and rate limits can answer first); see
+[`internal/handlers/server.go`](../internal/handlers/server.go) (`Implemented`).
+Rules
+below that concern request bodies describe the server's behavior for the
+operations that take a body, once they are implemented.
+
+## Database accounts
+
+Three database names take part. You create them; the server creates no user
+and no role.
+
+| Name | What it is | What it may do |
+| --- | --- | --- |
+| Schema owner (`db_owner`) | The account (Oracle) or schema (Postgres) that owns the tables. Its name matches `^[a-z][a-z0-9_]{0,29}$` (stored in uppercase on Oracle). | Everything the schema files do: create the tables, indexes, constraints and grants. `admin schema apply` logs in as it (`db_user` is the owner's login for that command). `serve` never uses it. |
+| Runtime user (`db_user` for `serve`) | The login the server uses. It holds the runtime role and has no DDL rights. | Reaches the owner's tables through the runtime role. The connector sets the session's schema to the owner on every connection (`ALTER SESSION SET CURRENT_SCHEMA` on Oracle, `SET search_path` on Postgres). The server's SQL never qualifies an application table with a schema. |
+| Runtime role (`db_runtime_role`) | A role, never a login: the applier refuses a name that can log in, and (when it can tell) a name that does not exist. | `SELECT`, `INSERT`, `UPDATE` and `DELETE` on each application table; `SELECT` on the version table and nothing on the applier's lease and progress tables, so `serve` cannot touch an upgrade. On Postgres also `USAGE` on the owner's schema. |
+
+`db_runtime_role` is required by `admin schema apply` and optional for
+`serve`. Changing the role between runs is unsupported: the grants of
+completed files stay with the old role, so revoke from the old role by hand.
+
+`serve` refuses to start when its login owns the schema, and when the stored
+schema version differs from the one the binary was built for; the message
+names both versions; see
+[`internal/store/startup.go`](../internal/store/startup.go) (`CheckStartup`).
+On Postgres the owner check is `pg_has_role(..., 'MEMBER')` of both
+`session_user` and
+`current_user`, so a member of the owner's role (inherited or not: it could
+`SET ROLE` to the owner) and a superuser (a member of every role) are refused
+too (`ownsSchema` in the same file); `admin schema apply` refuses a session
+whose `current_schema()` is not the owner's
+([`applier.go`](../internal/store/applier/applier.go), `checkTarget`).
+On Oracle the check compares `SESSION_USER` with the owner, and nothing more.
+
+**An escape the Oracle check cannot close:** a login with `ANY` privileges
+(for example `SELECT ANY TABLE`) or DBA rights can do what the owner can
+without being the owner, and the "login owns the schema" check does not see
+it. On Oracle give the runtime user `CREATE SESSION` and the runtime role, and
+nothing else. (`CREATE SESSION` is an Oracle privilege; on Postgres the
+runtime user needs `LOGIN`, `CONNECT` on the database (the local
+provisioning revokes `PUBLIC`'s) and membership in the runtime role, and no
+superuser, owner-role membership or other privilege.)
+
+## Applying the schema
+
+```
+agentmesh-server admin schema apply --config <file> [--take-over <holder>]
+```
+
+Stop every replica first: do not run the apply while replicas are serving.
+No DDL runs against live replicas' tables from a replica, and there are no
+rolling schema upgrades before the first release.
+The configuration is the usual one, with `db_user` (and `db_password_file`)
+of the schema owner's login and `db_runtime_role` set. The command prints
+`holder <name>` before its first statement and `applied <from> -> <to>, <n>
+statements` at the end (the count is of schema-file statements, not of the
+applier's own bookkeeping). Exit status 0 is success, 1 failure, 2 usage.
+
+### The lease
+
+The applier serializes runs with a row in a lease table of its own, committed
+when the run takes it, before the schema files' statements (Oracle commits at
+every DDL, so a held row lock would not do). The lease lasts 10 minutes and is
+renewed before each file statement, and every progress record is fenced: it is
+written only while the lease row names this run and is live, so a run whose
+lease expired or was taken over stops with no later statement
+(see [`lease.go`](../internal/store/applier/lease.go): `take`, `renew` and
+`release`; and [`progress.go`](../internal/store/applier/progress.go): the
+fence).
+
+- **A second apply while one runs** fails with `the schema lease is held by
+  <holder> until <time>; another apply is running; nothing changed`.
+- **A run that died** (killed process, lost host) leaves the lease held until
+  it expires, and leaves its progress recorded per statement. A plain run
+  that meets the expired lease changes nothing and fails with `the schema
+  lease is held by <holder> and expired at <time>; nothing changed. Confirm
+  first that the old run has stopped, then run: agentmesh-server admin schema
+  apply --config '<file>' --take-over '<holder>'`.
+- **The `--take-over` procedure:** confirm the old run has stopped (its
+  process is gone and its database sessions have ended), then run the printed
+  command. It takes the lease only when it is that holder's and expired; a
+  live lease or another holder's is refused. The run resumes at the first
+  statement not recorded as done; for a statement that answers "already
+  exists" it checks the catalog against the statement's header, and refuses
+  on a difference. The applier never takes a lease over by itself.
+- **A repeat apply after success** runs zero schema-file statements: it takes
+  and releases the lease and reissues the metadata grants (`SELECT` on the
+  version table, and on Postgres `USAGE` on the owner's schema), and changes
+  nothing else. A file that changed after it was applied is refused (an applied
+  file is never edited).
+- **A resumed check constraint** that answers "already exists" cannot have its
+  predicate verified. The run stops naming the constraint and, as for any
+  error it handles, releases its lease on the way out. Compare the constraint
+  with the file, drop it, then run the plain apply again. `--take-over` is only
+  for the lease of a run that died: an expired lease whose holder's process
+  has stopped.
+- **A statement that outlasts the lease** (a large index build, say) is not
+  stopped. On Oracle its DDL stays applied and only its progress record is
+  refused; on Postgres, and for a seed on both engines, the statement rolls
+  back with its record. The run then releases its lease and fails. On Oracle,
+  run the plain apply again: it resumes at that statement, which answers
+  "already exists" (or "already gone" for a drop) and is checked against the
+  catalog. On Postgres the rerun hits the same limit again (a known
+  limitation, issue #39). If the release failed
+  too, a later plain run reports the expired holder: confirm the old run has
+  stopped, then use the take-over procedure above.
+- On Oracle the DDL autocommits, so a failed run can leave part of a file
+  applied; the next run resumes from the recorded progress.
+
+## Configuration
+
+A YAML file of flat keys (`--config <file>`), each overridable by
+`AGENTMESH_SERVER_<KEY>` in the environment (the key in upper case;
+`trusted_proxies` takes a comma-separated list). An unknown key, an unknown
+`AGENTMESH_SERVER_` variable, a repeated key or a value out of range refuses
+the start, naming the item. Units are in the names.
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `listen` | `127.0.0.1:8420` | `<IP literal>:<port>` (never a host name) or `unix:<absolute path>`. |
+| `tls_cert_file`, `tls_key_file` | none | Both or neither. |
+| `log_level` | `info` | `debug`, `info`, `warn` or `error`. Logs are JSON on standard output and carry no token, secret or content. |
+| `max_request_bytes` | 1048576 | 1024 to 16777216. |
+| `rate_requests_per_minute` | 600 | Per identity (api-30). |
+| `rate_write_bytes_per_minute` | 8388608 | Per identity; at least `max_request_bytes`. |
+| `rate_auth_per_minute` | 30 | Per source address, on the authentication endpoints (api-32). |
+| `trusted_proxies` | empty | CIDR prefixes of proxies whose `X-Forwarded-For` is believed. |
+| `db_engine` | required | `postgres` or `oracle`. |
+| `db_connect` | required | See below. |
+| `db_user` | required | The login. |
+| `db_password_file` | required | A file holding the password on one line. |
+| `db_wallet_dir` | none | Oracle only; an existing directory. |
+| `db_owner` | required | The schema owner's name. |
+| `db_runtime_role` | none | Required by `admin schema apply`. |
+| `db_max_open_conns` | 10 | 2 to 100. |
+| `db_max_idle_conns` | 2 | 1 to `db_max_open_conns`. |
+| `db_conn_max_lifetime_seconds` | 1800 | |
+| `db_conn_max_idle_seconds` | 300 | |
+| `wake_poll_interval_milliseconds` | 250 | 1 to 500. |
+
+The default `listen` address, 127.0.0.1:8420, is the product's default. On a
+machine where another local service already holds that port, set `listen` to
+another.
+
+`db_connect` carries no credential. Any text containing "password" is refused
+on both engines; on Postgres a `postgres://` URL also refuses any `@`
+(see [`internal/config/config.go`](../internal/config/config.go),
+`checkConnect`; the `user@` rule is Postgres-only, and Oracle checks "password"
+and the descriptor form). An unknown key or
+variable is named in the error only when its name is plain; otherwise the
+error omits it (`decode` and `Load` in the same file). On Postgres `db_connect`
+is a
+`postgres://` URL or `key=value` pairs.
+**On Oracle it is the service's full connect descriptor**,
+beginning with `(`, as the wallet's `tnsnames.ora` gives it for the service:
+the server resolves no alias. Every `(ADDRESS=...)` must name `PROTOCOL=TCPS`,
+and the session is checked to be TLS after the login. The password comes from
+`db_password_file` (one line; one trailing newline is trimmed). The server
+checks no file mode: keep the password file and the TLS key at mode 0600.
+
+**Postgres TLS is the operator's setting.** The server does not check
+`sslmode`. A `db_connect` with `sslmode=disable` or `prefer` is accepted, and
+so is one with no `sslmode` at all, which the driver (pgx) treats as `prefer`:
+plain text if the database declines TLS, and no certificate check otherwise.
+`require` encrypts, and in this driver version it verifies the certificate
+chain only when a root CA is configured (`sslrootcert`; `sslrootcert=system`
+selects full verification); do not rely on it. The local compose stack
+uses `sslmode=disable` on its private network as a development-only choice,
+because its Postgres image has no TLS. A production deployment sets
+`sslmode=verify-full`. Oracle has no such choice: TCPS is required.
+
+**libpq environment variables** (`PGSSLMODE`, `PGHOST`, `PGPORT`,
+`PGSSLROOTCERT`
+and the rest) are read by the Postgres driver for anything `db_connect` leaves
+unset, outside the server's own checks
+([`internal/store/pg/pg.go`](../internal/store/pg/pg.go),
+`pgx.ParseConfig`). The driver also reads service files (`PGSERVICEFILE`,
+`PGSERVICE`, a `service=` setting) and the default certificate files in the
+service user's home directory. The service environment must not set the
+variables, and the service user's home must hold no such files.
+
+## TLS and the listener rule
+
+The server terminates TLS (1.2 or newer) from `tls_cert_file` and
+`tls_key_file`. Plain HTTP is allowed only on a listener bound to a loopback
+IP (`127.0.0.0/8`, `::1`, judged on the parsed address) or on a Unix socket;
+any other plain listener fails the start. The rule has no exception.
+
+A Unix socket is created with mode 0600 and guarded by a lock file next to it
+(`<path>.lock`), so two servers cannot take the same path. A socket nothing
+listens on is replaced. The check and the replacement are not atomic, so the
+socket's parent directory must be writable only by the service user.
+
+Every Unix-socket peer shares one api-32 bucket (the key `unix`). That is the
+current behavior; a proxy in front of the socket puts all its clients in that
+one bucket.
+
+## Rate limits
+
+Limits are counted by each replica in memory (api-33): with N replicas the
+effective limit is up to N times the setting, and a restart clears the counts.
+
+- The authentication endpoints (token, revocation, registration) limit every
+  attempt per source address (`rate_auth_per_minute`). The source address is
+  the TCP peer unless the peer is in `trusted_proxies`, in which case it is the
+  rightmost `X-Forwarded-For` entry that is not itself a trusted proxy
+  (IPv6 addresses count per /64). List only the proxies' own addresses, never
+  a wider prefix, and make the proxy append the peer address it sees rather
+  than pass a client's header through unchanged. A proxy absent from
+  `trusted_proxies` puts every client behind it in one bucket, as Docker's
+  gateway does for the local stack, which therefore never trusts the gateway.
+  Bearer authentication has no api-32 bucket: nobody is locked out of a server
+  token by earlier failures.
+- For the operations that take a body (none is implemented in part 1): no
+  body is read before authentication on an operation that takes a bearer. The
+  token and registration endpoints cannot know the client before they read, so
+  they read up to `max_request_bytes` first, under api-32's limit per address
+  and a 30-second body read deadline
+  ([`internal/middleware/bounds.go`](../internal/middleware/bounds.go),
+  `DefaultBodyReadTimeout`).
+- `max_request_bytes` bounds the payload admitted for a request, not the
+  memory it takes: the reader can hold one byte more, and a growing buffer has
+  spare capacity. Size the process with headroom.
+
+## Database sessions and server-token lookups
+
+One replica uses `db_max_open_conns` sessions for requests plus one for the
+wake poller (a pool of its own), that is `db_max_open_conns + 1`
+(see [`internal/store/wake/wake.go`](../internal/store/wake/wake.go): `Start`).
+`admin schema apply` opens a pool of its own; it normally pins one session and
+may take one more for a release after a
+failure; replicas are stopped meanwhile (see "Applying the schema"). Over the
+replicas that are running, the sum must stay under the database's session
+limit. The Always
+Free ADB allows 30 simultaneous sessions (Oracle's documentation); a paid ADB's
+limit scales with its ECPUs, and Postgres' is `max_connections` less the slots
+reserved for superusers (`superuser_reserved_connections`) and, from Postgres
+16,
+those reserved for roles with `pg_use_reserved_connections`
+(`reserved_connections`). `docs/test-databases.md` has the sessions the test
+suites use.
+
+Server-token lookups (api-34) are bounded to half the pool, rounded down
+(`db_max_open_conns / 2`). A request that cannot get a lookup slot within 500
+ms is answered 503 `server busy` (retryable), and nobody is locked out. With
+`db_max_open_conns` at its minimum of 2, the semaphore caps lookups at one;
+no connection is reserved, so other work can hold both connections and a
+lookup then waits for one.
+
+A wrong password under a restart loop can lock the runtime user (ORA-28000 on
+Oracle). The local compose stack never restarts the server by itself
+(`restart: "no"`). Under any supervisor, set a restart backoff.
+
+## Kubernetes
+
+When service links are enabled (the Kubernetes default), a Service that exists
+when the pod starts adds variables named after it (upper case, dashes as
+underscores, then `_SERVICE_HOST`, `_SERVICE_PORT` and the like) to the pods
+of its namespace. A Service named exactly `agentmesh-server`, or one whose
+name begins `agentmesh-server-`, gives variables that begin with the server's
+own prefix `AGENTMESH_SERVER_` (for example `AGENTMESH_SERVER_SERVICE_HOST`),
+so the start fails with an unknown variable (fail-closed). Anyone who can
+create such a Service in the namespace can stop the next start the same way.
+Set `enableServiceLinks: false` in the pod spec, which closes both.
+
+## The local compose stack
+
+`scripts/dev-up.sh` builds the image and starts Postgres, a one-shot schema
+apply and the server with TLS at `https://localhost:8421`; `make dev-up-test`
+is its smoke test; it leaves the stack up, and `make dev-down` stops it.
+With the Compose and Docker versions tested (Compose 5.8.1, Docker Engine
+29.10.1), Compose copies a secret taken from `environment:` into the
+container's writable layer (not a tmpfs; `docker diff` lists the file), so the
+owner's password stays on the
+Docker VM's disk in the exited schema-apply container until
+`scripts/dev-down.sh`
+removes it. The server container cannot reach that file.
+
+## The release check
+
+`make release-check` runs every suite once: lint, generate-check, unit, vuln,
+scripts-test, the store suite on both engines, the API suite on Postgres and
+again on the ADB, the unit tests in a Linux container of the pinned Go image,
+the image build and the compose smoke test (`make dev-up-test`, which leaves the
+stack up).
+
+The Linux pass runs over a snapshot built from git objects: the real index
+plus the working changes (`git add -A` in a temporary index over a disposable
+object database, so the repository's object store is not written). It holds
+tracked files with their uncommitted changes and untracked files that are not
+ignored, never the ignored ones. A submodule or nested repository with a
+commit is an empty directory in it; an untracked nested repository with no
+commit makes the snapshot fail (closed). So does an index the copy cannot
+mirror: an entry marked assume-unchanged or skip-worktree, a split index
+(as git reports it, or `core.splitIndex` set true or to a non-boolean) or an
+unmerged entry; the message
+names the paths and the way to clear it. The extracted files are compared with
+the tree's list, and any difference (an `export-ignore` attribute, say) fails
+the run.
+
+Each step starts from a cleared environment: only `PATH`, `HOME`, `USER`,
+`LOGNAME`, `TMPDIR`, `LANG`, `LC_ALL`, `TERM`, `SHELL`, `DOCKER_HOST`,
+`DOCKER_CONTEXT`, `DOCKER_CONFIG`, `XDG_CONFIG_HOME` and the Go settings
+`GOPATH`, `GOROOT`, `GOCACHE`, `GOMODCACHE`, `GOTOOLCHAIN`, `GOPROXY`,
+`GOSUMDB`, `GONOSUMDB`, `GONOPROXY`, `GOPRIVATE`, `GOENV` and `GOTMPDIR` pass
+through (so a `GOPROXY` stays in force), `GOFLAGS` is `-count=1`, and the
+engine selection is on the make command line. Everything else is cleared,
+among it `MAKEFLAGS`, `STORE_PKGS`, every `AGENTMESH_*` variable,
+`HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, `NO_PROXY` and `SSL_CERT_FILE` and
+`SSL_CERT_DIR`. Clearing the proxy variables does not force traffic through a
+proxy: a site that requires all traffic through one enforces that in its
+network configuration. The runner fixes the step list, the engine assignments
+and the test flags: nothing exported or passed to the outer `make` changes
+those. It does not neutralize `PATH`, `GOENV`, `GOPROXY` and the other
+allow-listed settings, which pass through and can change what a step does. The
+run's logs go to a fresh
+directory under `.local/test-out/release-check/` (mode 700; every directory of
+the path, `.local`, `.local/test-out` and `release-check`, must be a real
+directory owned by you, not writable by group or others, and never a symlink),
+and only a summary prints: on a failure the
+step, its exit status, its duration and its log path, never the log's text.
+One lock per user, `~/.keys/.agentmesh-release.lock`, is held for the whole run
+and never taken over; a second run, in any checkout, is refused naming it. A
+lock left by a killed run is removed by hand once no run is active.

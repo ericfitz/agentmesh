@@ -1,0 +1,128 @@
+# Local development services, compose project agentmesh-dev.
+# Started by scripts/dev-db.sh up, which runs every docker compose call through
+# scripts/with-keys.sh: the superuser password reaches the container only as a
+# compose secret read through POSTGRES_PASSWORD_FILE. Every TCP connection
+# from outside the container uses scram-sha-256 (the image's default); nothing
+# here sets a trust method. The image keeps trust on the container's own local
+# socket and loopback, reachable only through Docker's control (docker exec).
+# AGENTMESH_DEV_PG_PORT is set by dev-db.sh (55433; another port only in its
+# self-test, with another project name).
+#
+# The server (agentmesh-server:dev, built from deploy/Dockerfile) and its
+# one-shot schema-apply run only through scripts/dev-up.sh, which sets
+# AGENTMESH_DEV_UID and AGENTMESH_DEV_GID (the host user: the 0600 server key
+# is bind-mounted read-only and stays readable without loosening its mode).
+# Each service declares only its own password as a compose secret, taken from
+# the environment that scripts/with-keys.sh loads: postgres the superuser's,
+# schema-apply the owner's, server the runtime user's. None is an environment
+# variable of a container, and the server cannot read the owner's password.
+# The server is published on 127.0.0.1 only and never restarts by itself: a
+# wrong password under a restart loop could lock the runtime login (issue 30).
+# Inside the compose network the server reaches postgres over plain TCP
+# (the development image has no TLS); the network is private to the project.
+name: agentmesh-dev
+
+# Both services run the one local image; only server builds it (two builds of
+# the same tag would leave different image ids, and dev-up would recreate the
+# containers each run).
+x-agentmesh-image: &agentmesh-image
+  image: agentmesh-server:dev
+  pull_policy: never
+  user: "${AGENTMESH_DEV_UID:-65532}:${AGENTMESH_DEV_GID:-65532}"
+  restart: "no"
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  # read_only: true is not set: Compose refuses it for a service that takes a
+  # secret from the environment ("`file` is the sole supported option"), and
+  # both services do (the password must not be a file in the repository).
+
+services:
+  postgres:
+    image: postgres:18@sha256:64c8b0d31e4ab6ea665e8426ea406a94bf52de3c05b3a4a8bf713704eefa9328
+    # A failed statement is not logged with its text: a failed CREATE ROLE of
+    # the store harness carries a SCRAM verifier.
+    command: ["postgres", "-c", "log_min_error_statement=panic"]
+    ports:
+      - "127.0.0.1:${AGENTMESH_DEV_PG_PORT:-55433}:5432"
+    environment:
+      POSTGRES_PASSWORD_FILE: /run/secrets/pg_super_pw
+    secrets:
+      - pg_super_pw
+    volumes:
+      - pgdata:/var/lib/postgresql
+    healthcheck:
+      # Over TCP: during first initialization the temporary server listens on
+      # the socket only, so a TCP answer means the real server is up.
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -p 5432 -U postgres"]
+      interval: 2s
+      timeout: 3s
+      retries: 60
+      start_period: 10s
+
+  # Applies the schema once as the owner login and exits. dev-up.sh runs a
+  # one-off copy of it with --take-over when the operator asks; this service
+  # never takes a lease over.
+  schema-apply:
+    <<: *agentmesh-image
+    command: ["admin", "schema", "apply", "--config", "/etc/agentmesh/apply.yaml"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    volumes:
+      - type: bind
+        source: ./apply.yaml
+        target: /etc/agentmesh/apply.yaml
+        read_only: true
+        bind:
+          create_host_path: false
+    secrets:
+      - pg_owner_pw
+
+  server:
+    <<: *agentmesh-image
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    command: ["serve", "--config", "/etc/agentmesh/server.yaml"]
+    # dev-up.sh sets the certificate's fingerprint: a renewed certificate
+    # changes this label and so recreates the container.
+    labels:
+      agentmesh.dev.tls-cert-sha256: "${AGENTMESH_DEV_TLS_SHA256:-unset}"
+    depends_on:
+      schema-apply:
+        condition: service_completed_successfully
+    ports:
+      - "127.0.0.1:8421:8421"
+    volumes:
+      - type: bind
+        source: ./server.yaml
+        target: /etc/agentmesh/server.yaml
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ../.local/tls/server.crt
+        target: /etc/agentmesh/tls/server.crt
+        read_only: true
+        bind:
+          create_host_path: false
+      # The one key file, never the directory; the CA key is never mounted.
+      - type: bind
+        source: ${HOME}/.keys/agentmesh-dev-server.key
+        target: /etc/agentmesh/tls/server.key
+        read_only: true
+        bind:
+          create_host_path: false
+    secrets:
+      - pg_app_pw
+
+secrets:
+  pg_super_pw:
+    environment: AGENTMESH_DEV_PG_SUPER_PW
+  pg_owner_pw:
+    environment: AGENTMESH_DEV_PG_OWNER_PW
+  pg_app_pw:
+    environment: AGENTMESH_DEV_PG_APP_PW
+
+volumes:
+  pgdata:

@@ -1,0 +1,14 @@
+# oci limits resource-availability get (OCI CLI 3.97.1); names only, recorded offline
+flag --availability-domain
+flag --compartment-id
+flag --external-location
+flag --from-json
+flag --limit-name
+flag --service-name
+flag --subscription-id
+json availabilityDomain
+json compartmentId
+json externalLocation
+json limitName
+json serviceName
+json subscriptionId

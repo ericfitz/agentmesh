@@ -1,0 +1,101 @@
+#!/usr/bin/env bash
+# Self-test for `make generate-check` in a temporary git copy of the repository:
+# committed generated output that is stale against the spec fails the check, and
+# regenerated, committed output passes it. Prints one line per case and a count.
+set -euo pipefail
+
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+for f in Makefile go.mod tools.mod api/openapi.yaml internal/api/api.gen.go; do
+	[[ -f $root/$f ]] || { echo "generate-check.test: $root/$f not found" >&2; exit 1; }
+done
+command -v rsync >/dev/null 2>&1 || { echo "generate-check.test: rsync not found on PATH" >&2; exit 1; }
+
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+copy=$tmp/repo
+
+rsync -a --exclude .git --exclude .claude --exclude .superpowers --exclude .local --exclude bin "$root/" "$copy/"
+gitc() { git -C "$copy" -c user.name=selftest -c user.email=selftest@example.invalid "$@"; }
+gitc init -q
+gitc add -A
+gitc commit -qm base
+
+run=0 passed=0 failed=0 failed_names=()
+result() {
+	run=$((run + 1))
+	if (($2)); then
+		passed=$((passed + 1)); echo "PASS $1"
+	else
+		failed=$((failed + 1)); failed_names+=("$1"); echo "FAIL $1"
+	fi
+}
+gencheck() {
+	set +e
+	make -C "$copy" generate-check >/dev/null 2>&1
+	rc=$?
+	set -e
+}
+
+cp "$copy/internal/api/api.gen.go" "$tmp/fresh"
+echo >>"$copy/internal/api/api.gen.go"
+gencheck
+ok=0; ((rc != 0)) && ok=1; result "uncommitted stale output fails" $ok
+ok=0; cmp -s "$copy/internal/api/api.gen.go" "$tmp/fresh" || ok=1; result "the check leaves the working file as it was" $ok
+
+cp "$tmp/fresh" "$copy/internal/api/api.gen.go"
+printf 'x-selftest: true\n' >>"$copy/api/openapi.yaml"
+make -C "$copy" generate >/dev/null 2>&1
+gencheck
+ok=0; ((rc == 0)) && ok=1
+cmp -s "$copy/internal/api/api.gen.go" "$tmp/fresh" && ok=0
+result "up-to-date uncommitted tree passes" $ok
+gitc checkout -q -- api/openapi.yaml internal/api/api.gen.go
+
+echo >>"$copy/internal/api/api.gen.go"
+gitc commit -qam stale
+gencheck
+ok=0; ((rc != 0)) && ok=1; result "committed stale output fails" $ok
+
+cp "$tmp/fresh" "$copy/internal/api/api.gen.go"
+gitc commit -qam regenerated
+gencheck
+ok=0; ((rc == 0)) && ok=1; result "regenerated, committed output passes" $ok
+
+# The copy has no origin remote, so CHANGED cannot be computed.
+set +e
+out=$(make -C "$copy" selected-print 2>&1)
+rc=$?
+set -e
+ok=0; [[ $rc -ne 0 && $out == *"origin/main"* ]] && ok=1; result "selection without origin/main fails naming it" $ok
+set +e
+out=$(make -C "$copy" selected-print CHANGED=scripts/x.sh 2>&1)
+rc=$?
+set -e
+ok=0; [[ $rc -eq 0 && $out == "scripts-test" ]] && ok=1; result "selection with CHANGED given works without origin/main" $ok
+
+# A failing git inside the CHANGED computation fails the run loudly.
+gitc update-ref refs/remotes/origin/main HEAD
+stubs=$tmp/stubs
+mkdir -p "$stubs"
+real_git=$(command -v git)
+# shellcheck disable=SC2016 # the stub's own $1 and $@, expanded when it runs
+printf '#!/bin/sh\ncase "$1" in ls-files) echo "stub: ls-files fails" >&2; exit 1;; esac\nexec "%s" "$@"\n' "$real_git" >"$stubs/git"
+chmod +x "$stubs/git"
+set +e
+out=$(PATH="$stubs:$PATH" make -C "$copy" selected-print 2>&1)
+rc=$?
+set -e
+ok=0; [[ $rc -ne 0 && $out == *"git diff or git ls-files failed"* ]] && ok=1; result "a failing git ls-files in CHANGED fails loudly" $ok
+
+# The operationId table is covered by generate-check.
+cp "$copy/internal/api/operation_ids.gen.go" "$tmp/ids"
+echo "// stale" >>"$copy/internal/api/operation_ids.gen.go"
+gencheck
+ok=0; ((rc != 0)) && ok=1; result "stale operation_ids.gen.go fails" $ok
+cp "$tmp/ids" "$copy/internal/api/operation_ids.gen.go"
+
+echo "$run run, $passed passed, $failed failed"
+if ((failed > 0)); then
+	printf 'failed: %s\n' "${failed_names[@]}"
+	exit 1
+fi
