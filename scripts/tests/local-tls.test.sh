@@ -140,6 +140,29 @@ invoke bash "$script"
 after=$(sums "$cakey" "$srvkey" "$cacrt" "$srvcrt")
 ok=0; [[ $rc -eq 0 && $before == "$after" ]] && ok=1; result "second run leaves all four files unchanged" $ok
 
+# ---- Case 2b: an unreadable certificate mode aborts, never re-issues ---------
+# A stat that fails only for one certificate path: the run must abort naming
+# that file, and both published certificates stay byte-identical.
+for which in server ca; do
+	if [[ $which == server ]]; then target=$srvcrt; else target=$cacrt; fi
+	mkdir -p "$tmp/stat-fail-$which"
+	cat >"$tmp/stat-fail-$which/stat" <<ST
+#!/usr/bin/env bash
+for a in "\$@"; do
+	if [[ \$a == "$target" ]]; then echo "stat: simulated failure" >&2; exit 1; fi
+done
+PATH='$PATH'
+exec stat "\$@"
+ST
+	chmod +x "$tmp/stat-fail-$which/stat"
+	before=$(sums "$cakey" "$srvkey" "$cacrt" "$srvcrt")
+	invoke env PATH="$tmp/stat-fail-$which:$PATH" bash "$script"
+	after=$(sums "$cakey" "$srvkey" "$cacrt" "$srvcrt")
+	ok=0
+	[[ $rc -ne 0 && $out == *"$target"* && $before == "$after" ]] && ok=1
+	result "an unreadable $which certificate mode aborts naming the file; both certificates are unchanged" $ok
+done
+
 # ---- Case 3: server certificate deleted --------------------------------------
 before=$(sums "$cakey" "$srvkey" "$cacrt")
 rm -f "$srvcrt"

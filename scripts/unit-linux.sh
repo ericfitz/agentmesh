@@ -16,9 +16,11 @@
 # git add -A fail, so the run fails closed there. A real index that a copy
 # could not mirror is refused instead (naming what is wrong, before any
 # temporary index exists): entries marked assume-unchanged or skip-worktree
-# (git add -A would skip their edits), a split index (a write of the copy could
-# add a shared-index file to the repository's git directory) and unmerged
-# entries. No ignored file (.local/, .superpowers/, keys, test
+# (git add -A would skip their edits), a split index (git rev-parse
+# --shared-index-path names a shared index, or core.splitIndex is true or not
+# a boolean; a write of the copy could add a shared-index file to the
+# repository's git directory) and unmerged entries. Every git command runs
+# with core.fsmonitor=false, so no fsmonitor daemon starts in the repository. No ignored file (.local/, .superpowers/, keys, test
 # output), no .git and no file that is not in the tree is in it; a gitlink
 # (submodule) is archived as an empty directory. The snapshot lives in a
 # temporary directory removed on exit and is mounted read-only. The container
@@ -43,6 +45,9 @@ set +xv
 # command below resolves a path or an object, so every answer comes from the
 # repository found under $repo, never from a redirect the caller exported.
 while IFS= read -r v; do unset "$v"; done < <(env | sed -n 's/^\(GIT_[A-Za-z0-9_]*\)=.*/\1/p')
+# No fsmonitor daemon may start in the source repository (core.fsmonitor=true
+# would start one on the first git add): every git call below turns it off.
+git() { command git -c core.fsmonitor=false "$@"; }
 
 repo=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 dockerfile=$repo/deploy/Dockerfile
@@ -80,19 +85,53 @@ trap 'rm -rf "$tmp"' EXIT
 # starts as a copy of the real index, so tracked membership follows the
 # developer's index (a staged removal stays removed); git add -A then adds the
 # working changes and the untracked, non-ignored files.
-# refuse_unmirrorable_index REALIDX: dies naming the paths (or the files) that
+# refuse_unmirrorable_index: dies naming the paths (or the files) that
 # a copy of the real index cannot stand for. Runs before any GIT_* export.
 refuse_unmirrorable_index() {
-	local realidx=$1 gitdir commondir shared hidden unmerged
-	hidden=$(git -C "$repo" ls-files -v -z | tr '\0' '\n' | sed -n -E 's/^([a-zS]) (.*)$/\2 (\1)/p' | head -n 5 | tr '\n' ' ') || die "git ls-files -v failed"
+	local rec tag path n shared split present hidden unmerged
+	# NUL-delimited records read from a file (so the producer's status is
+	# checked, and the whole list is read without closing a pipe early): the
+	# status letter is only the start of a record, never of a line inside a
+	# path. Only the first five offenders are kept.
+	git -C "$repo" ls-files -v -z >"$tmp/ls-v" || die "git ls-files -v failed"
+	n=0 hidden=
+	while IFS= read -r -d '' rec; do
+		tag=${rec:0:1}
+		path=${rec:2}
+		if [[ $tag == [a-zS] ]] && ((n < 5)); then
+			hidden+="$(printf '%q' "$path") ($tag) "
+			n=$((n + 1))
+		fi
+	done <"$tmp/ls-v"
 	[[ -z $hidden ]] || die "the index marks entries assume-unchanged or skip-worktree (lowercase tag: assume-unchanged, S: skip-worktree), so their edits would not be in the snapshot: $hidden(clear with git update-index --no-assume-unchanged / --no-skip-worktree)"
-	unmerged=$(git -C "$repo" ls-files -u -z | tr '\0' '\n' | cut -f2 | sort -u | head -n 5 | tr '\n' ' ') || die "git ls-files -u failed"
+	git -C "$repo" ls-files -u -z >"$tmp/ls-u" || die "git ls-files -u failed"
+	n=0 unmerged=
+	while IFS= read -r -d '' rec; do
+		path=${rec#*$'\t'}
+		case " $unmerged" in *" $(printf '%q' "$path") "*) continue ;; esac
+		if ((n < 5)); then
+			unmerged+="$(printf '%q' "$path") "
+			n=$((n + 1))
+		fi
+	done <"$tmp/ls-u"
 	[[ -z $unmerged ]] || die "the index has unmerged entries (resolve them first): $unmerged"
-	gitdir=$(dirname "$realidx")
-	commondir=$(git -C "$repo" rev-parse --path-format=absolute --git-common-dir) || die "git rev-parse (common dir) failed"
-	shared=$(compgen -G "$gitdir/sharedindex.*" || true; compgen -G "$commondir/sharedindex.*" || true)
-	if [[ -n $shared || $(git -C "$repo" config --type=bool --get core.splitIndex || true) == true ]]; then
-		die "the repository uses a split index (core.splitIndex or a sharedindex.* file ${shared:+in $(dirname "${shared%%$'\n'*}")}); a snapshot could add a shared-index file to its git directory. Run: git update-index --no-split-index and git config core.splitIndex false"
+	# A split index is whatever git says it is (a shared-index path), not a
+	# file name pattern; a configured split mode (or one git cannot parse) is
+	# refused too, since a write of the copy would then split it.
+	shared=$(git -C "$repo" rev-parse --shared-index-path) || die "git rev-parse --shared-index-path failed"
+	split=
+	[[ -z $shared ]] || split="the index is split (shared index $shared)"
+	if present=$(git -C "$repo" config --get core.splitIndex); then
+		if ! present=$(git -C "$repo" config --type=bool --get core.splitIndex); then
+			split="core.splitIndex is not a valid boolean"
+		elif [[ $present == true ]]; then
+			split="core.splitIndex is true"
+		fi
+	else
+		(($? == 1)) || die "git config --get core.splitIndex failed"
+	fi
+	if [[ -n $split ]]; then
+		die "$split; a snapshot could add a shared-index file to the git directory. Run: git config core.splitIndex false && git update-index --no-split-index (set the config first, or git splits the index again)"
 	fi
 }
 
@@ -103,7 +142,7 @@ snapshot() {
 	objdir=$(git -C "$repo" rev-parse --path-format=absolute --git-path objects) || die "git rev-parse (objects) failed"
 	realidx=$(git -C "$repo" rev-parse --path-format=absolute --git-path index) || die "git rev-parse (index) failed"
 	[[ -f $realidx ]] || die "$realidx not found; is $repo a git repository?"
-	refuse_unmirrorable_index "$realidx"
+	refuse_unmirrorable_index
 	mkdir -m 700 "$tmp/objects" || die "cannot create $tmp/objects"
 	idx=$tmp/index
 	cp "$realidx" "$idx" || die "cannot copy the index"

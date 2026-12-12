@@ -404,7 +404,7 @@ ul=$(mk_ulrepo)
 "$real_git" -C "$ul" update-index --split-index
 echo edited >"$ul/pkg/a.go"
 gitdir_before=$(cd "$ul/.git" && find . | sort | tr '\n' ' ')
-refused_ul "a split index is refused, before docker" "$ul" "split index"
+refused_ul "a split index is refused, before docker" "$ul" "split"
 gitdir_after=$(cd "$ul/.git" && find . | sort | tr '\n' ' ')
 if [[ $gitdir_before == "$gitdir_after" ]]; then result "a split-index repository's git directory is unchanged by the refusal (no new sharedindex)" 1; else result "a split-index repository's git directory is unchanged by the refusal (no new sharedindex)" 0; fi
 ulrun "$ul" --snapshot "$tmp/snap-split"
@@ -414,6 +414,81 @@ ul=$(mk_ulrepo)
 blob=$("$real_git" -C "$ul" hash-object -w "$ul/pkg/a.go")
 printf '0 0000000000000000000000000000000000000000\tpkg/a.go\n100644 %s 2\tpkg/a.go\n100644 %s 3\tpkg/a.go\n' "$blob" "$blob" | "$real_git" -C "$ul" update-index --index-info
 refused_ul "an unmerged index is refused naming the path, before docker" "$ul" pkg/a.go unmerged
+
+# Split mode that is off is not refused, whatever a stale sharedindex.* file says.
+ul=$(mk_ulrepo)
+"$real_git" -C "$ul" config core.splitIndex true
+"$real_git" -C "$ul" update-index --split-index
+"$real_git" -C "$ul" config core.splitIndex false
+"$real_git" -C "$ul" update-index --no-split-index
+: >"$ul/.git/sharedindex.0000000000000000000000000000000000000000"
+echo edited-after-split >"$ul/pkg/a.go"
+ulrun "$ul" --snapshot "$tmp/snap-stale"
+if [[ $rc -eq 0 && $(cat "$tmp/snap-stale/pkg/a.go" 2>/dev/null) == edited-after-split ]]; then result "a repository whose split mode is off, with a stale sharedindex file, snapshots" 1; else result "a repository whose split mode is off, with a stale sharedindex file, snapshots" 0; fi
+
+# An active split index is found by asking git, not by a name pattern: a
+# repository under a directory named with [ and * is refused too (the config
+# is unset here, so only the index itself shows the split).
+ul=$(mk_ulrepo)
+"$real_git" -C "$ul" config core.splitIndex true
+"$real_git" -C "$ul" update-index --split-index
+"$real_git" -C "$ul" config --unset core.splitIndex
+echo edited >"$ul/pkg/a.go"
+weird="$tmp/we[a-z]*x"
+mv "$ul" "$weird"
+gitdir_before=$(cd "$weird/.git" && find . | sort | tr '\n' ' ')
+ulrun "$weird" --snapshot "$tmp/snap-weird"
+gitdir_after=$(cd "$weird/.git" && find . | sort | tr '\n' ' ')
+if [[ $rc -ne 0 && $out == *split* && ! -e $tmp/snap-weird && $gitdir_before == "$gitdir_after" ]]; then result "a split index under a directory named with [ and * is refused and leaves the git directory unchanged" 1; else result "a split index under a directory named with [ and * is refused and leaves the git directory unchanged" 0; fi
+
+# A malformed core.splitIndex is refused.
+ul=$(mk_ulrepo)
+"$real_git" -C "$ul" config core.splitIndex banana
+refused_ul "a malformed core.splitIndex is refused naming it, before docker" "$ul" core.splitIndex
+
+# The recovery advice in the diagnostic works when followed.
+ul=$(mk_ulrepo)
+"$real_git" -C "$ul" config core.splitIndex true
+"$real_git" -C "$ul" update-index --split-index
+ulrun "$ul" --snapshot "$tmp/snap-advice"
+first_rc=$rc
+advice=$(printf '%s\n' "$out" | sed -n 's/.*Run: //p')
+if [[ $first_rc -ne 0 && $advice == "git config core.splitIndex false && git update-index --no-split-index"* ]]; then
+	(cd "$ul" && env PATH="$orig_path" "$real_git" config core.splitIndex false && "$real_git" update-index --no-split-index)
+	ulrun "$ul" --snapshot "$tmp/snap-advice"
+	if [[ $rc -eq 0 && -d $tmp/snap-advice ]]; then result "following the split-index advice makes the snapshot succeed" 1; else result "following the split-index advice makes the snapshot succeed" 0; fi
+else
+	result "following the split-index advice makes the snapshot succeed" 0
+fi
+
+# Records are NUL-delimited: a tracked name holding a newline and then "S sample"
+# is not a skip-worktree entry.
+ul=$(mk_ulrepo)
+nl_name=$'tricky\nS sample'
+printf 'x\n' >"$ul/$nl_name"
+"$real_git" -C "$ul" add -A
+ulrun "$ul" --snapshot "$tmp/snap-newline"
+if [[ $rc -eq 0 && -f "$tmp/snap-newline/$nl_name" ]]; then result "a tracked name with a newline then 'S sample' is not refused" 1; else result "a tracked name with a newline then 'S sample' is not refused" 0; fi
+
+# Thousands of hidden entries: refused, five paths named, no early pipe close.
+ul=$(mk_ulrepo)
+mkdir "$ul/many"
+for i in $(seq 1 3000); do echo "$i" >"$ul/many/f$i"; done
+"$real_git" -C "$ul" add -A
+"$real_git" -C "$ul" -c user.email=t@example.invalid -c user.name=t commit -qm many
+"$real_git" -C "$ul" ls-files -z -- many | xargs -0 "$real_git" -C "$ul" update-index --assume-unchanged
+: >"$tmp/docker.args"
+ulrun "$ul"
+named=$(printf '%s\n' "$out" | { grep -o 'many/f[0-9]*' || true; } | wc -l | tr -d ' ')
+if [[ $rc -ne 0 && $named -eq 5 && ! -s $tmp/docker.args ]]; then result "3000 assume-unchanged entries are refused naming five paths" 1; else result "3000 assume-unchanged entries are refused naming five paths ($named named)" 0; fi
+
+# No fsmonitor daemon starts in the source repository.
+ul=$(mk_ulrepo)
+"$real_git" -C "$ul" config core.fsmonitor true
+ulrun "$ul" --snapshot "$tmp/snap-fsm"
+fsm=$(find "$ul/.git" -name 'fsmonitor--daemon*' | head -n 1)
+"$real_git" -C "$ul" -c core.fsmonitor=true fsmonitor--daemon stop >/dev/null 2>&1 || true
+if [[ $rc -eq 0 && -z $fsm ]]; then result "core.fsmonitor=true in the source repository starts no fsmonitor daemon" 1; else result "core.fsmonitor=true in the source repository starts no fsmonitor daemon ($fsm)" 0; fi
 
 # A git failure stops the run before docker is called.
 cat >"$tmp/shims/git" <<GT

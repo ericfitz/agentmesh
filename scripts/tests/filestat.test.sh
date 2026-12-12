@@ -42,6 +42,7 @@ for m in 600 700 755 775; do
 		if [[ $flavor == native ]]; then
 			PATH=$orig_path
 		else
+			PATH=$orig_path # the shim's native stat is the real one, not a previous shim
 			mk_stat_shim "$tmp/shim-$flavor" "$flavor"
 			PATH=$tmp/shim-$flavor:$orig_path
 		fi
@@ -59,10 +60,13 @@ PATH=$orig_path
 ln -s "$tmp/f600" "$tmp/link"
 chmod 600 "$tmp/f600"
 ok=0
-[[ $(file_mode "$tmp/f600") == 600 && $(file_mode "$tmp/link") != 600 ]] && ok=1
+if tm=$(file_mode "$tmp/f600") && lm=$(file_mode "$tmp/link") && [[ $lm =~ ^[0-7]{3,4}$ ]]; then
+	[[ $tm == 600 && $lm != 600 ]] && ok=1
+fi
 result "a symlink answers for the link itself, not its target" $ok
 
 # Junk output (exit 0, not a mode) is refused naming the path, with a nonzero status.
+PATH=$orig_path
 mk_stat_shim "$tmp/shim-junk" junk
 PATH=$tmp/shim-junk:$orig_path
 for fn in file_mode file_mode_owner; do

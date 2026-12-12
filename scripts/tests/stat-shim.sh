@@ -8,7 +8,9 @@
 # Put DIR first on PATH. gnu accepts `-c FORMAT PATH...` and, like GNU stat,
 # answers `-f` with a filesystem report that exits 0; bsd accepts
 # `-f FORMAT PATH...` and refuses `-c`; junk prints junk and exits 0.
-# The native stat is found once, when the shim is made.
+# The native stat is the first `stat` on the PATH in effect when the shim is
+# made, found once then: the caller keeps the real stat first on PATH (not an
+# earlier shim) while making each shim.
 
 mk_stat_shim() {
 	local dir=$1 flavor=$2 native native_kind
@@ -17,7 +19,7 @@ mk_stat_shim() {
 		return 1
 		;;
 	esac
-	native=$(PATH=${STAT_SHIM_NATIVE_PATH:-$PATH} command -v stat)
+	native=$(command -v stat)
 	if "$native" -c %a / >/dev/null 2>&1; then native_kind=gnu; else native_kind=bsd; fi
 	mkdir -p "$dir"
 	cat >"$dir/stat" <<ST

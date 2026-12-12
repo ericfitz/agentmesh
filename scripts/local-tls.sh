@@ -308,7 +308,8 @@ cert_key_ok() {
 	# One certificate, owned by you and not writable by others (else re-issued at 0644).
 	pem_block "$1" CERTIFICATE || return 1
 	[[ -O $1 ]] || return 1
-	m=$(file_mode "$1") || return 1
+	# An unreadable mode is an error, never a reason to re-issue.
+	m=$(file_mode "$1") || die "cannot read the mode of $1"
 	(((8#$m & 8#022) == 0)) || return 1
 	openssl x509 -in "$1" -noout -checkend 86400 >/dev/null 2>&1 || return 1
 	a=$(pub_of_cert "$1") || return 1
