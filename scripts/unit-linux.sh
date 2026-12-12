@@ -20,8 +20,10 @@
 # --shared-index-path names a shared index, or core.splitIndex is true or not
 # a boolean; a write of the copy could add a shared-index file to the
 # repository's git directory) and unmerged entries. Every git command runs
-# with core.fsmonitor=false, so no fsmonitor daemon starts in the repository. No ignored file (.local/, .superpowers/, keys, test
-# output), no .git and no file that is not in the tree is in it; a gitlink
+# with core.fsmonitor=false and core.hooksPath=/dev/null, so no fsmonitor
+# daemon starts and no hook runs in the repository. No ignored file (.local/,
+# .superpowers/, keys, test output), no .git and no file that is not in the
+# tree is in it; a gitlink
 # (submodule) is archived as an empty directory. The snapshot lives in a
 # temporary directory removed on exit and is mounted read-only. The container
 # runs as the host's uid and gid with no capability and no-new-privileges,
@@ -46,8 +48,10 @@ set +xv
 # repository found under $repo, never from a redirect the caller exported.
 while IFS= read -r v; do unset "$v"; done < <(env | sed -n 's/^\(GIT_[A-Za-z0-9_]*\)=.*/\1/p')
 # No fsmonitor daemon may start in the source repository (core.fsmonitor=true
-# would start one on the first git add): every git call below turns it off.
-git() { command git -c core.fsmonitor=false "$@"; }
+# would start one on the first git add), and no repository hook may run (the
+# temporary index's git add would fire post-index-change): every git call
+# below turns both off.
+git() { command git -c core.fsmonitor=false -c core.hooksPath=/dev/null "$@"; }
 
 repo=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 dockerfile=$repo/deploy/Dockerfile
@@ -98,7 +102,13 @@ refuse_unmirrorable_index() {
 	while IFS= read -r -d '' rec; do
 		tag=${rec:0:1}
 		path=${rec:2}
-		if [[ $tag == [a-zS] ]] && ((n < 5)); then
+		# Spelled out: a range like [a-z] also matches uppercase letters in
+		# bash 3.2 under a UTF-8 locale.
+		case $tag in
+		[abcdefghijklmnopqrstuvwxyz] | S) ;;
+		*) continue ;;
+		esac
+		if ((n < 5)); then
 			hidden+="$(printf '%q' "$path") ($tag) "
 			n=$((n + 1))
 		fi

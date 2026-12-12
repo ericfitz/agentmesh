@@ -302,7 +302,8 @@ ignored, never the ignored ones. A submodule or nested repository with a
 commit is an empty directory in it; an untracked nested repository with no
 commit makes the snapshot fail (closed). So does an index the copy cannot
 mirror: an entry marked assume-unchanged or skip-worktree, a split index
-(`core.splitIndex` or a `sharedindex.*` file) or an unmerged entry; the message
+(as git reports it, or `core.splitIndex` set true or to a non-boolean) or an
+unmerged entry; the message
 names the paths and the way to clear it. The extracted files are compared with
 the tree's list, and any difference (an `export-ignore` attribute, say) fails
 the run.

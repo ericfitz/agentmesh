@@ -279,7 +279,7 @@ ulrun() { # ulrun REPO [ARGS...]: runs the repo's copy with the shims first on P
 	local r=$1
 	shift
 	rc=0
-	out=$(env HOME="$home" DOCKER_HOST=unix:///nonexistent.sock PATH="$tmp/shims:$orig_path" bash "$r/scripts/unit-linux.sh" "$@" 2>&1) || rc=$?
+	out=$(env HOME="$home" DOCKER_HOST=unix:///nonexistent.sock PATH="$tmp/shims:$orig_path" "${ul_bash:-bash}" "$r/scripts/unit-linux.sh" "$@" 2>&1) || rc=$?
 }
 
 want_img=$(sed -nE 's/^FROM (golang:[^ ]+@sha256:[0-9a-f]{64}) AS build$/\1/p' "$root/deploy/Dockerfile")
@@ -489,6 +489,23 @@ ulrun "$ul" --snapshot "$tmp/snap-fsm"
 fsm=$(find "$ul/.git" -name 'fsmonitor--daemon*' | head -n 1)
 "$real_git" -C "$ul" -c core.fsmonitor=true fsmonitor--daemon stop >/dev/null 2>&1 || true
 if [[ $rc -eq 0 && -z $fsm ]]; then result "core.fsmonitor=true in the source repository starts no fsmonitor daemon" 1; else result "core.fsmonitor=true in the source repository starts no fsmonitor daemon ($fsm)" 0; fi
+
+# No repository hook runs (the temporary index's git add fires post-index-change).
+ul=$(mk_ulrepo)
+mkdir -p "$ul/.git/hooks"
+printf '#!/bin/sh\ntouch "%s"\n' "$tmp/hook-ran" >"$ul/.git/hooks/post-index-change"
+chmod +x "$ul/.git/hooks/post-index-change"
+rm -f "$tmp/hook-ran"
+ulrun "$ul" --snapshot "$tmp/snap-hook"
+if [[ $rc -eq 0 && ! -e $tmp/hook-ran ]]; then result "a post-index-change hook in the source repository does not run" 1; else result "a post-index-change hook in the source repository does not run (rc=$rc)" 0; fi
+
+# The flag check reads only lowercase and S tags under any bash and locale:
+# bash 3.2 (macOS /bin/bash) matches [a-z] against uppercase in UTF-8.
+if [[ -x /bin/bash ]] && [[ $(/bin/bash -c 'echo ${BASH_VERSINFO[0]}') -lt 4 ]]; then
+	ul=$(mk_ulrepo)
+	ul_bash=/bin/bash LC_ALL=en_US.UTF-8 ulrun "$ul" --snapshot "$tmp/snap-b32"
+	if [[ $rc -eq 0 ]]; then result "a clean repository snapshots under bash 3.2 in a UTF-8 locale" 1; else result "a clean repository snapshots under bash 3.2 in a UTF-8 locale ($out)" 0; fi
+fi
 
 # A git failure stops the run before docker is called.
 cat >"$tmp/shims/git" <<GT
