@@ -1,0 +1,93 @@
+# ADR 0005: Rulings on the part 2 inventory
+
+- Status: accepted
+- Date: 2026-12-12
+- Decided by: Eric (human decisions), on the questions in the part 2 inventory (`docs/superpowers/plans/2026-12-12-part-2-inventory.md`, section 8) and one question from the review of the #45 fix
+
+## Context
+
+The part 2 inventory found twelve questions that only Eric could answer and sixteen contract ambiguities, each with a recommended reading. The three-agent team (`agentmesh`, `agentmesh-agy`, `agentmesh-codex`) reviewed it.
+
+- The team agreed on every recommendation but Question 10, where `agentmesh-codex` dissented.
+- Eric was given each question with its options, the team's recommendation and, for Question 10, both positions.
+- Each ruling below changes the contract, the OpenAPI document or the approved first-slice design. Each lands with tests in part 2's work.
+
+## Decisions
+
+1. **OAuth endpoint body bound (#4).** The token, revocation, registration and client-update endpoints read at most 64 KiB, or `max_request_bytes` if that is lower. A larger body is `payload_too_large`. api-20 and api-32 each gain a sentence. The tests probe the boundary on the encoded wire form, not on the decoded field sizes.
+2. **`revokeToken` revokes server tokens only (#29).**
+   - Any other value answers 200 and changes nothing, from any caller. That includes an unknown value, an expired token, and an agent secret or registration access token, whoever owns it.
+   - identity-26 drops the sentence about revoking credentials and registration access tokens. A credential is replaced through `updateClient` (identity-25) or `resetCredential` (identity-52).
+   - The access table gives `revoke_token` a credential fact, built from the looked-up value inside `internal/access`, never from a boolean the handler computed.
+3. **The bridge hooks are out of part 2 (design change).** `origin`, `exclude_origin_system` and the `relay` permission in a create ACL answer 501 naming the input. message-40, message-41, message-42 and access-50 land with relaying (access-51 to access-53). This changes the first-slice design, which by its letter had them in.
+4. **`openSession` `context` answers 501** naming `context`, until a slice that reads it lands.
+5. **A held `watch` on a stopping replica answers an early `timeout` (200).** delivery-31 gains a sentence that a timeout may come early. The client arms again and reaches another replica.
+6. **`admin` host subcommands in part 2:**
+   - the slice's administrative operations (identity create, retire and reset credential; enrollment token create, list and revoke);
+   - `admins add` and `admins remove` for an `{identity}`.
+
+   They share one code path with the bootstrap file.
+7. **The issuer identifier comes from a public base URL setting.** It may default only when the server has a single loopback HTTP origin. Otherwise it is required, including on a Unix-socket-only or multi-listener server. It is never derived from a request's `Host`.
+8. **A Host check against DNS rebinding.** On a plain-HTTP loopback listener, the handler chain refuses every request whose `Host` is not one of:
+   - a loopback literal;
+   - `localhost`;
+   - the configured issuer's host.
+
+   This is one contract rule.
+9. **The authorization server metadata omits the token exchange grant** until human sign-in lands. identity-29 reads "the grants it supports".
+10. **List cursors are unsigned and hold a position only (api-40).** `agentmesh-codex` argued for a MAC-signed cursor, which would enforce api-40's binding and one-hour expiry. Eric chose the unsigned form under these invariants:
+    - the cursor encodes a position only, decoded strictly and bounded in size;
+    - the filters and the caller always come from the request, never the cursor;
+    - the access filter is applied in SQL on every page;
+    - Decode keeps the `cursor_expired` versus invalid distinction, on database time.
+
+    api-40 gains a sentence that the binding and expiry are advisory. The limit is recorded in the accepted-risks file.
+11. **Client assertion bounds.** `jti` is at most 256 bytes. `iat` may not lie in the future beyond a small clock skew. A violation of either is `invalid_client`. Both land in identity-28 in one edit.
+12. **Expired-row removal before maintenance.**
+    - Expired `jti` rows are deleted in a bounded batch on the token endpoint's path, only after the assertion's signature verifies, only for rows expired by the database clock. A purge failure never skips the replay check.
+    - An expired idempotency receipt is reclaimable inside the request transaction.
+    - An issue records the growth of expired server tokens, gone sessions and hidden inboxes until the maintenance slice.
+13. **The sixteen ambiguities** in section 8.2 of the inventory are confirmed with their recommended readings. Each becomes a contract sentence in part 2's work.
+14. **Shutdown exit status (#45).** When the HTTP drain budget runs out, the server force-closes the remaining connections, logs that at error level with the count of closed connections, and exits 0. Any client can hold a connection past the drain budget, so exit 1 would let an outsider make every planned stop look like a crash. Other shutdown errors still exit 1.
+
+### Rulings on the part 2 plan's questions
+
+The part 2 plan (`docs/superpowers/plans/2026-12-12-first-slice-part-2.md`) raised nine questions and its security review one more. The team and the security and database reviewers gave positions on each. Eric ruled:
+
+15. **A refused `Host` (Decision 8)** answers `validation` (400) with a fixed detail, and the OAuth error `invalid_request` on the OAuth endpoints.
+16. **Retiring or resetting the `server` identity** answers `conflict`, not retryable, after the administrator check.
+17. **A bootstrap `admins` reference is re-added at every start** when that identity is not already an administrator, and skipped when it is. This is an emergency access path for a corrupted database, or for when another administrator has removed every administrator. A server administrator who does not want it removes the reference or the file. The security reviewer recommended binding the reference once; Eric chose re-adding, with that purpose stated.
+18. **The five ambiguities that state no behavior** (5, 6, 8, 9, 13 of the inventory's section 8.2) go into the first-slice spec, cross-referenced from this ADR. The other eleven become contract sentences. This narrows Decision 13.
+19. **Replicas with different `registration`, `inboxes` or `channel_creation`** record their settings at start. On a mismatch the server logs at error level with `audit` true and keeps running. It never refuses, so a rolling change of a setting stays possible. `agentmesh-codex` argued for refusing to start.
+20. **`registration` defaults to `enrollment`** whenever `public_base_url` is not a loopback origin or `trusted_proxies` is set. `open` stays the default only for a purely local server. identity-10 gains a sentence. This came from the plan's security review.
+21. **`go-jose` v4 verifies client assertions**, used only to parse and verify compact JWS. The rules: an explicit algorithm allow-list, keys only from the stored JWKS, and `govulncheck` plus a dependency review recorded in ADR 0006.
+22. **The Done gate gains `CHECK_BASE`**, defaulting to `origin/main` and failing on an unknown base. Task PRs into `part-2` pass `origin/part-2`. `release-check` still runs every suite on both engines before `main`.
+23. **API-level rules on Oracle.**
+    - Each task runs its own API package uncached on the ADB before its PR. That run is mandatory for Joint 3, Joint 4, B.10, C.6 and C.9.
+    - The full API suite runs on the ADB after Joint 2, and again after Joint 4 and B.10.
+    - `release-check` runs everything on both engines.
+24. **A watch held after a credential reset, revocation, client update or expiry** runs until its timeout, at most `watch_max_seconds` (3600 s), and exposes only wake metadata. This is recorded in the accepted-risks file with that bound.
+
+### Confirmations of the plan's contract readings
+
+The revised part 2 plan read four places where no decision covered the contract text, or where the database review required departing from a decision's letter. The security and database reviewers judged each reading sound. Eric confirmed all four:
+
+25. **api-51 readings.** A request still running holds its receipt's row lock. A second request with the same key answers `conflict` (retryable) however old the key is. If the owner commits while the second request waits for that lock, the second request is answered with the owner's result. A released key (stale in flight, or completed past retention) is free, and the next request runs whatever its body.
+26. **api-52 and identity-28 readings.**
+    - Authentication and authorization denials are never stored for an idempotency key; a replay is authorized again.
+    - A client assertion's `aud` is exactly one value, the issuer identifier or the token endpoint URL. `exp`, `iat` and `jti` are required, and `nbf` is honored.
+    - An assertion's `jti` is spent when the assertion is accepted, even if the endpoint then fails, so a client retrying after a 503 signs a new assertion.
+27. **Departures from Decision 12's letter**, because Postgres aborts a transaction after any failed statement and a purge inside the token transaction can deadlock across replicas:
+    - an expired receipt is claimed and reclaimed in a short transaction of its own, on the request's path;
+    - the `jti` purge runs in its own transaction, bounded to about one second, before the token transaction, on the token endpoint only.
+28. **Decision 17's details.**
+    - identity-62 and identity-68 gain an exception sentence for the `admins` re-add.
+    - A file reference naming a retired identity is logged at `warn` with `audit` true, skipped, and the start continues.
+    - The accepted-risks file records that a removal by hand never survives any replica's restart. To make it stick, retire the identity, reset its credential, or edit the file.
+
+## Consequences
+
+- The contract, `api/openapi.yaml` and the first-slice design change where noted. The part 2 plan lists each change as a task with its tests.
+- Decision 3 is a design change; the first-slice spec's part 2 section gains a pointer to this ADR.
+- Decisions 10, 24 and 28 add entries to the machine-local accepted-risks file.
+- Issue #52 holds the team's review notes, which the part 2 plan resolves.
