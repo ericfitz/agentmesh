@@ -237,3 +237,7 @@ bash scripts/tests/test-preflight.test.sh
 ```
 
 The self-test runs the script against `scripts/tests/fake-oci`, which contacts nothing. The fake accepts only the subcommands and flags recorded offline from the installed CLI, in `scripts/tests/oci-shapes/`. `make check` runs the self-test through its `scripts-test` target.
+
+## Release check on the ADB
+
+`make release-check` (see `docs/deployment.md`) uses the ADB twice: the store suite on both engines, and the API integration suite again with `AGENTMESH_API_ENGINE=oracle`. Both run `make preflight` first. The both-engine store target loads the Postgres and the ADB test passwords (`AGENTMESH_TEST_PG_PW` and `AGENTMESH_TEST_ADB_PW`); the Oracle API target loads the ADB password only; each through `scripts/with-keys.sh`, like every other run. The API target's default is Postgres, and its selector accepts `oracle` outside a release too (`make api-test AGENTMESH_API_ENGINE=oracle`). Which suites a change needs is the Makefile's selection map (`make selected-print`; `scripts/tests/selected-map.test.sh` is its self-test): a path under `internal/store/`, `internal/access/`, `internal/secret/`, the database tools, `go.mod`, `go.sum`, `deploy/compose.yaml`, `scripts/dev-db.sh` or `scripts/test-preflight.sh` runs the store suite on both engines, `internal/store/tokens/` alone runs that package's store tests, and an unnamed path runs everything.

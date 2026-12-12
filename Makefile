@@ -10,7 +10,8 @@ TAGS := store,apitest
 TEST_OUT := .local/test-out
 TOOLS := github.com/oapi-codegen/oapi-codegen/v2/cmd/oapi-codegen golang.org/x/vuln/cmd/govulncheck gotest.tools/gotestsum
 
-# Files changed on this branch, in the working tree, and untracked; override with CHANGED=...
+# Files changed on this branch, in the working tree, and untracked (renames are
+# not detected: a moved file selects by both its old and its new path); override with CHANGED=...
 # Without origin/main the branch's base is unknown: the targets that use CHANGED
 # fail naming it rather than silently narrowing the selection.
 ifeq ($(origin CHANGED),undefined)
@@ -19,7 +20,7 @@ MERGE_BASE := $(shell git merge-base HEAD origin/main 2>/dev/null)
 ifeq ($(MERGE_BASE),)
 $(error cannot compute CHANGED: no merge base with origin/main; run git fetch origin, or pass CHANGED=...)
 endif
-CHANGED_RAW := $(shell { git diff --name-only $(MERGE_BASE) && git diff --name-only HEAD && git ls-files --others --exclude-standard; } 2>/dev/null && echo CHANGED-OK)
+CHANGED_RAW := $(shell { git diff --no-renames --name-only $(MERGE_BASE) && git diff --no-renames --name-only HEAD && git ls-files --others --exclude-standard; } 2>/dev/null && echo CHANGED-OK)
 ifeq ($(filter CHANGED-OK,$(CHANGED_RAW)),)
 $(error cannot compute CHANGED: git diff or git ls-files failed; pass CHANGED=... or fix the repository)
 endif
@@ -27,24 +28,41 @@ CHANGED := $(sort $(filter-out CHANGED-OK,$(CHANGED_RAW)))
 endif
 endif
 
-# The store row: a change only under internal/store/tokens/ runs that package
+# Selection map (the reset design's test-selection table): one pattern list
+# per row; the rows are exactly the table's. A path may sit in several rows.
+# Docs row: these paths run nothing beyond lint.
+DOCS_PATHS := docs/% %.md LICENSE .gitignore
+CODE_CHANGED := $(filter-out $(DOCS_PATHS),$(CHANGED))
+
+# Store row: a change only under internal/store/tokens/ runs that package
 # alone (store-test-tokens); any other store path runs the whole suite.
-STORE_CHANGED := $(filter internal/store/% internal/access/% internal/secret/% tools/dbreset/% tools/adbsetup/% tools/pgscram/% deploy/compose.yaml scripts/dev-db.sh go.mod go.sum,$(CHANGED))
+STORE_PATHS := internal/store/% internal/access/% internal/secret/% tools/dbreset/% tools/adbsetup/% tools/pgscram/% deploy/compose.yaml scripts/dev-db.sh scripts/test-preflight.sh go.mod go.sum
+STORE_CHANGED := $(filter $(STORE_PATHS),$(CODE_CHANGED))
 STORE_SUITE := $(if $(STORE_CHANGED),$(if $(filter-out internal/store/tokens/%,$(STORE_CHANGED)),store-test,store-test-tokens))
 
-# The API row: the HTTP chain, its packages, the store under it and the
-# suite run api-test (Postgres unless AGENTMESH_API_ENGINE says otherwise).
-API_CHANGED := $(filter api/% internal/store/% internal/api/% internal/middleware/% internal/httpserver/% internal/problem/% internal/opmeta/% internal/ratelimit/% internal/handlers/% internal/access/% internal/secret/% internal/config/% internal/apitest/% cmd/%,$(CHANGED))
+# API row: the HTTP chain and its packages run api-test (Postgres unless
+# AGENTMESH_API_ENGINE says otherwise); CATS joins this row in part 2.
+API_PATHS := api/% internal/api/% internal/middleware/% internal/httpserver/% internal/problem/% internal/opmeta/% internal/ratelimit/% internal/handlers/% internal/access/% internal/secret/% internal/config/% internal/apitest/% cmd/% go.mod go.sum
+API_CHANGED := $(filter $(API_PATHS),$(CODE_CHANGED))
 
-# Selection map: one line per row, changed paths -> suite.
-SELECTED := $(sort \
-	$(if $(filter scripts/% Makefile,$(CHANGED)),scripts-test) \
+# Scripts row and image row.
+SCRIPTS_PATHS := scripts/% Makefile
+IMAGE_PATHS := deploy/Dockerfile .dockerignore
+
+# Last row: any other %.go, or any path no row names, selects everything.
+UNNAMED_CHANGED := $(filter-out $(STORE_PATHS) $(API_PATHS) $(SCRIPTS_PATHS) $(IMAGE_PATHS),$(CODE_CHANGED))
+
+SELECTED_ALL := $(sort \
+	$(if $(filter $(SCRIPTS_PATHS),$(CODE_CHANGED)),scripts-test) \
 	$(STORE_SUITE) \
 	$(if $(API_CHANGED),api-test) \
-	$(if $(filter deploy/Dockerfile,$(CHANGED)),image) \
+	$(if $(filter $(IMAGE_PATHS),$(CODE_CHANGED)),image) \
+	$(if $(UNNAMED_CHANGED),store-test api-test scripts-test) \
 )
+# store-test covers store-test-tokens: never both.
+SELECTED := $(if $(filter store-test,$(SELECTED_ALL)),$(filter-out store-test-tokens,$(SELECTED_ALL)),$(SELECTED_ALL))
 
-.PHONY: check lint generate generate-check unit vuln scripts-test image dev-up dev-down dev-up-test preflight store-test store-test-tokens api-test api-test-postgres api-test-oracle db-reset selected selected-print
+.PHONY: check lint generate generate-check unit vuln scripts-test image dev-up dev-down dev-up-test preflight store-test store-test-tokens api-test api-test-postgres api-test-oracle db-reset selected selected-print unit-linux release-check
 
 check: lint generate-check unit vuln selected
 
@@ -86,6 +104,16 @@ vuln:
 	go build -modfile=tools.mod -o bin/tools/ $(TOOLS)
 	@set -e; for b in bin/tools/*; do echo "govulncheck $$b"; bin/govulncheck -mode=binary "$$b"; done
 
+# The unit tests once more in a Linux container of the pinned Go image.
+unit-linux:
+	scripts/unit-linux.sh
+
+# The kitchen-sink run, before a release: every suite, the store and API
+# suites on both engines, a Linux pass, the image and the compose smoke test.
+# Logs go to $(TEST_OUT)/release-check/; only a summary prints.
+release-check:
+	scripts/release-check.sh
+
 scripts-test:
 	@set -e; for t in scripts/tests/*.test.sh; do echo "== $$t"; bash "$$t"; done
 
@@ -107,7 +135,7 @@ dev-down:
 	scripts/dev-down.sh
 
 # The smoke test of the real local stack (builds, starts and cycles it, then
-# leaves it up). It is not in scripts-test: Task 24's release-check calls it.
+# leaves it up). It is not in scripts-test: release-check calls it.
 dev-up-test:
 	bash scripts/tests/dev-up.smoke.sh
 

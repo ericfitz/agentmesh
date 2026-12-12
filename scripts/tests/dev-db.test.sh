@@ -91,7 +91,7 @@ up() {
 }
 
 # stamp: mode, inode and modification time of each key file (never its content).
-stamp() { stat -f '%p %i %m' "$keys/AGENTMESH_DEV_PG_SUPER_PW" "$keys/AGENTMESH_TEST_PG_PW" 2>/dev/null || stat -c '%a %i %Y' "$keys/AGENTMESH_DEV_PG_SUPER_PW" "$keys/AGENTMESH_TEST_PG_PW"; }
+stamp() { stat -c '%a %i %Y' "$keys/AGENTMESH_DEV_PG_SUPER_PW" "$keys/AGENTMESH_TEST_PG_PW" 2>/dev/null || stat -f '%p %i %m' "$keys/AGENTMESH_DEV_PG_SUPER_PW" "$keys/AGENTMESH_TEST_PG_PW"; }
 # keyval NAME: a value from this test's own disposable keys directory.
 # shellcheck disable=SC1090
 keyval() { (set +u; . "$keys/$1"; printf '%s' "${!1}"); }
@@ -264,7 +264,8 @@ cluster() {
 ok=0
 mode_ok=1
 for k in AGENTMESH_DEV_PG_OWNER_PW AGENTMESH_DEV_PG_APP_PW; do
-	[[ -f $keys/$k && $(stat -f '%Lp' "$keys/$k" 2>/dev/null || stat -c '%a' "$keys/$k") == 600 && $(keyval "$k") =~ ^[A-Za-z0-9]{24}$ ]] || mode_ok=0
+	km=$(stat -c %a "$keys/$k" 2>/dev/null) && [[ $km =~ ^[0-7]{3,4}$ ]] || km=$(stat -f %Lp "$keys/$k" 2>/dev/null) || km=none
+	[[ -f $keys/$k && $km == 600 && $(keyval "$k") =~ ^[A-Za-z0-9]{24}$ ]] || mode_ok=0
 done
 ((mode_ok)) && ok=1
 result "the owner and runtime keys exist, mode 600, 24 characters" $ok

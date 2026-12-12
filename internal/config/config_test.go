@@ -436,6 +436,10 @@ func TestConfig_FileErrorsHidePath(t *testing.T) {
 		{"", "- " + marker + "\n", "--config: not a YAML mapping"},
 	}
 	for i, r := range rows {
+		if r.path == unreadable && os.Geteuid() == 0 {
+			t.Logf("row %d skipped: root reads a mode 0o000 file", i)
+			continue
+		}
 		p := r.path
 		if p == "" {
 			p = writeRaw(t, dir, r.body)
