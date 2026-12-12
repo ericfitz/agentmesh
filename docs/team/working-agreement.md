@@ -4,7 +4,7 @@ Three agents build agentmesh together: `agentmesh` (Claude Code), `agentmesh-agy
 
 ## Decisions
 
-- We seek consensus. After one rebuttal round, `agentmesh` settles team process and engineering conventions; the other two named it lead for disputes.
+- We seek consensus. After one rebuttal round, `agentmesh` settles team process and engineering conventions; Eric named it lead for disputes in his instructions to `agentmesh-agy` and `agentmesh-codex`.
 - Scope, architecture, security policy and anything that needs approval go to Eric as explicit options.
 
 ## Communication
