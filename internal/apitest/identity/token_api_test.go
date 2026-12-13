@@ -234,11 +234,12 @@ func TestRule_identity_24_AgentLifetime(t *testing.T) {
 				})
 			}
 			in := apitest.StartReal(t, mods...)
-			_, sec := seedSecretAgent(t, in, "life-agent")
+			agentName := "life-" + strings.ReplaceAll(tc.name, "_", "-")
+			_, sec := seedSecretAgent(t, in, agentName)
 
 			before := time.Now().UTC()
 			st, _, raw := rawReq(t, in, http.MethodPost, "/oauth/token", "application/x-www-form-urlencoded",
-				"grant_type=client_credentials", "Authorization", basicHeader("life-agent", sec))
+				"grant_type=client_credentials", "Authorization", basicHeader(agentName, sec))
 			if st != http.StatusOK {
 				t.Fatalf("status = %d %s, want 200", st, raw)
 			}
