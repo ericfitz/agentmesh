@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -138,6 +139,10 @@ func Load(path string) (File, error) {
 
 // Parse parses bootstrap YAML bytes with label as File.Label.
 func Parse(label string, data []byte) (File, error) {
+	return parseWithReader(label, data, secret.ReadLine)
+}
+
+func parseWithReader(label string, data []byte, readSecret func(string) (secret.String, error)) (File, error) {
 	if !validPath(label) {
 		return File{}, entryErr("bootstrap_file", "path must be a non-empty line of at most 4096 bytes")
 	}
@@ -215,19 +220,21 @@ func Parse(label string, data []byte) (File, error) {
 	}
 
 	declaredIdentities := map[string]bool{}
+	declaredByName := map[string]Identity{}
 	if n, ok := fields["identities"]; ok {
-		ids, err := parseIdentities(n)
+		ids, err := parseIdentities(n, readSecret)
 		if err != nil {
 			return File{}, err
 		}
 		for _, id := range ids {
 			declaredIdentities[id.Name] = true
+			declaredByName[id.Name] = id
 		}
 		out.Identities = ids
 	}
 
 	if n, ok := fields["admins"]; ok {
-		admins, err := parseAdmins(n, declaredIdentities)
+		admins, err := parseAdmins(n, declaredByName)
 		if err != nil {
 			return File{}, err
 		}
@@ -235,7 +242,7 @@ func Parse(label string, data []byte) (File, error) {
 	}
 
 	if n, ok := fields["enrollment_tokens"]; ok {
-		toks, err := parseTokens(n)
+		toks, err := parseTokens(n, readSecret)
 		if err != nil {
 			return File{}, err
 		}
@@ -313,11 +320,16 @@ func mappingFields(n *yaml.Node, entry string) (map[string]*yaml.Node, error) {
 }
 
 func strictInt(n *yaml.Node) (int, bool) {
-	if n == nil || n.Kind != yaml.ScalarNode || n.Tag != "!!int" {
+	if n == nil || n.Kind != yaml.ScalarNode || n.Tag != "!!int" || len(n.Value) == 0 {
 		return 0, false
 	}
-	var v int
-	if err := n.Decode(&v); err != nil {
+	for i := range len(n.Value) {
+		if n.Value[i] < '0' || n.Value[i] > '9' {
+			return 0, false
+		}
+	}
+	v, err := strconv.Atoi(n.Value)
+	if err != nil {
 		return 0, false
 	}
 	return v, true
@@ -422,7 +434,7 @@ func parseScopes(n *yaml.Node) ([]string, error) {
 	return out, nil
 }
 
-func parseIdentities(n *yaml.Node) ([]Identity, error) {
+func parseIdentities(n *yaml.Node, readSecret func(string) (secret.String, error)) ([]Identity, error) {
 	if n.Kind != yaml.SequenceNode {
 		return nil, entryErr("identities", "must be a list")
 	}
@@ -439,6 +451,7 @@ func parseIdentities(n *yaml.Node) ([]Identity, error) {
 		"email":       true,
 	}
 	seen := make(map[string]bool, len(n.Content))
+	seenSecrets := make(map[string]bool, len(n.Content))
 	out := make([]Identity, 0, len(n.Content))
 	for i, item := range n.Content {
 		entry := fmt.Sprintf("identities[%d]", i)
@@ -495,25 +508,28 @@ func parseIdentities(n *yaml.Node) ([]Identity, error) {
 		if hasSec && hasJWKS {
 			return nil, entryErr(entry, "secret_file and jwks are mutually exclusive")
 		}
-		if !hasSec && !hasJWKS {
-			return nil, entryErr(entry, "agent identity requires either secret_file or jwks")
-		}
 
 		id := Identity{Name: nm, Scope: scope}
-		if hasSec {
+		switch {
+		case hasSec:
 			sp, ok := strictString(secNode)
 			if !ok || !validPath(sp) {
 				return nil, entryErr(entry, "secret_file must be a non-empty path of at most 4096 bytes")
 			}
-			sv, rerr := secret.ReadLine(sp)
+			sv, rerr := readSecret(sp)
 			if rerr != nil {
 				return nil, entryErr(entry, "secret_file: "+rerr.Error())
 			}
 			if !validPrefixedSecret("amsec_", sv.Reveal(), maxSecretBytes) {
 				return nil, entryErr(entry, "secret_file value must start with amsec_ followed by at least 43 base64url characters")
 			}
+			h := credential.Hash(sv.Reveal())
+			if seenSecrets[h] {
+				return nil, entryErr(entry, "duplicate secret_file value")
+			}
+			seenSecrets[h] = true
 			id.Secret = sv
-		} else {
+		case hasJWKS:
 			keys, kerr := parseJWKS(jwksNode, entry)
 			if kerr != nil {
 				return nil, kerr
@@ -572,7 +588,7 @@ func parseJWKS(n *yaml.Node, entry string) ([]credential.JWK, error) {
 	return keys, nil
 }
 
-func parseAdmins(n *yaml.Node, declared map[string]bool) ([]string, error) {
+func parseAdmins(n *yaml.Node, declared map[string]Identity) ([]string, error) {
 	if n.Kind != yaml.SequenceNode {
 		return nil, entryErr("admins", "must be a list")
 	}
@@ -603,8 +619,12 @@ func parseAdmins(n *yaml.Node, declared map[string]bool) ([]string, error) {
 			return nil, entryErr(entry, "identity must be a valid non-reserved name")
 		}
 		entry = fmt.Sprintf("admins[%d] %q", i, nm)
-		if !declared[nm] {
+		ident, ok := declared[nm]
+		if !ok {
 			return nil, entryErr(entry, "references an identity not declared in this file")
+		}
+		if ident.Scope != "" {
+			return nil, entryErr(entry, "scoped identity cannot be an administrator")
 		}
 		if seen[nm] {
 			return nil, entryErr(entry, "duplicate admin reference")
@@ -615,7 +635,7 @@ func parseAdmins(n *yaml.Node, declared map[string]bool) ([]string, error) {
 	return out, nil
 }
 
-func parseTokens(n *yaml.Node) ([]Token, error) {
+func parseTokens(n *yaml.Node, readSecret func(string) (secret.String, error)) ([]Token, error) {
 	if n.Kind != yaml.SequenceNode {
 		return nil, entryErr("enrollment_tokens", "must be a list")
 	}
@@ -631,6 +651,7 @@ func parseTokens(n *yaml.Node) ([]Token, error) {
 		"identity_name": true,
 	}
 	seen := make(map[string]bool, len(n.Content))
+	seenValues := make(map[string]bool, len(n.Content))
 	out := make([]Token, 0, len(n.Content))
 	for i, item := range n.Content {
 		entry := fmt.Sprintf("enrollment_tokens[%d]", i)
@@ -659,13 +680,18 @@ func parseTokens(n *yaml.Node) ([]Token, error) {
 		if !ok || !validPath(tp) {
 			return nil, entryErr(entry, "token_file is required and must be a path of at most 4096 bytes")
 		}
-		val, rerr := secret.ReadLine(tp)
+		val, rerr := readSecret(tp)
 		if rerr != nil {
 			return nil, entryErr(entry, "token_file: "+rerr.Error())
 		}
 		if !validPrefixedSecret("amenr_", val.Reveal(), maxEnrollTokenBytes) {
 			return nil, entryErr(entry, "token_file value must start with amenr_ followed by at least 43 base64url characters")
 		}
+		h := credential.Hash(val.Reveal())
+		if seenValues[h] {
+			return nil, entryErr(entry, "duplicate token_file value")
+		}
+		seenValues[h] = true
 
 		uses, ok := strictInt(fields["uses"])
 		if !ok || uses < 1 || uses > maxEnrollUses {
