@@ -4,6 +4,7 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"net"
 	"time"
 )
@@ -70,4 +71,33 @@ func SetConnectTimeoutForTest(d time.Duration) (restore func()) {
 	old := connectTimeout
 	connectTimeout = d
 	return func() { connectTimeout = old }
+}
+
+// SetGuardGraceForTest makes the Oracle call guard wait d, in place of
+// AbortGrace, before it closes a session's sockets, until the returned
+// restore runs. A test that must see the guard act later than some other
+// timer sets it. Tests only (the store and apitest tags).
+func SetGuardGraceForTest(d time.Duration) (restore func()) {
+	old := graceOverride.Swap(int64(d))
+	return func() { graceOverride.Store(old) }
+}
+
+// SessionAbort returns a function that closes conn's raw sockets, ending any
+// call blocked on them; it reports whether it closed anything (only the
+// first call does). Call it before
+// any statement runs on conn, and fire the function from another goroutine
+// (a timer or context.AfterFunc): database/sql serializes Raw and Close
+// behind a call in flight. A Postgres session gets a function that closes
+// nothing (false): pgx sets a socket deadline when a context ends, so its
+// reads end without it.
+func SessionAbort(conn *sql.Conn) (abort func() bool, err error) {
+	abort = func() bool { return false }
+	err = conn.Raw(func(dc any) error {
+		if s, ok := dc.(*oraSession); ok {
+			sockets := s.sockets
+			abort = sockets.closeAll
+		}
+		return nil
+	})
+	return abort, err
 }

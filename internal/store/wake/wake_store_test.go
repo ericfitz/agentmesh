@@ -18,6 +18,7 @@ import (
 
 	"github.com/ericfitz/agentmesh/internal/store"
 	"github.com/ericfitz/agentmesh/internal/store/counters"
+	"github.com/ericfitz/agentmesh/internal/store/dialect"
 	"github.com/ericfitz/agentmesh/internal/store/storetest"
 	"github.com/ericfitz/agentmesh/internal/store/wake"
 )
@@ -543,6 +544,51 @@ func TestWake_FrozenReadAborts(t *testing.T) {
 					time.Since(begun), err, store.AbortGrace+1500*time.Millisecond)
 			}
 		})
+	})
+}
+
+// TestWake_AbortedReadLogsOnceAndTimesOut: on a silent peer the Oracle
+// session's own guard ends the read, with its single log line, and the poll
+// failure is classed as a timeout. The guard's grace is made longer than
+// AbortGrace so that a second abort timer in the poller (which once existed,
+// at AbortGrace) would deterministically win: it would close the sockets
+// first, leaving no guard line and a raw transport error that is no timeout.
+func TestWake_AbortedReadLogsOnceAndTimesOut(t *testing.T) {
+	storetest.EachEngine(t, func(t *testing.T, env *storetest.Env) {
+		if env.Engine != dialect.Oracle {
+			t.Skip("only an Oracle session has the guard (pgx bounds a Postgres read itself)")
+		}
+		guardLogs := &lockedBuffer{}
+		old := slog.Default()
+		slog.SetDefault(slog.New(slog.NewJSONHandler(guardLogs, nil)))
+		t.Cleanup(func() { slog.SetDefault(old) })
+		grace := store.AbortGrace + time.Second
+		t.Cleanup(store.SetGuardGraceForTest(grace))
+		// Registered before the poller starts, so these run after its Stop.
+		_, logs, frozen := startFreezable(t, env)
+		frozen.Freeze()
+		bound := wake.DefaultInterval + wake.QueryTimeout + grace + time.Second
+		if !failedAt(t, logs, bound) {
+			t.Fatalf("no failed poll within %v of the freeze", bound)
+		}
+		var failed []map[string]any
+		for _, r := range logs.records(t) {
+			if r["msg"] == "wake: poll failed" {
+				failed = append(failed, r)
+			}
+		}
+		if got := failed[0]["timeout"]; got != true {
+			t.Errorf("the failed poll's timeout = %v, want true (class %v)", got, failed[0]["class"])
+		}
+		var aborts int
+		for _, r := range guardLogs.records(t) {
+			if r["msg"] == "store: aborted a call past its grace" {
+				aborts++
+			}
+		}
+		if aborts != 1 {
+			t.Errorf("the guard logged its abort %d times, want once", aborts)
+		}
 	})
 }
 
