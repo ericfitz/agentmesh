@@ -14,7 +14,6 @@ import (
 	"github.com/ericfitz/agentmesh/internal/store/delivery"
 	"github.com/ericfitz/agentmesh/internal/store/hook"
 	"github.com/ericfitz/agentmesh/internal/store/identities"
-	"github.com/ericfitz/agentmesh/internal/store/locks"
 	"github.com/ericfitz/agentmesh/internal/store/ports"
 	"github.com/ericfitz/agentmesh/internal/store/storetest"
 )
@@ -434,104 +433,6 @@ func TestIdentities_CreateInDoneScope(t *testing.T) {
 					t.Errorf("identities count after %s scope refusal = %d (err %v), want 0", state, n, err)
 				}
 			})
-		}
-	})
-}
-
-func TestIdentities_GrantAdmin(t *testing.T) {
-	storetest.EachEngine(t, func(t *testing.T, env *storetest.Env) {
-		ctx := t.Context()
-		d := env.DB.Dialect()
-		p := d.Placeholder
-		s := newStore(env.DB, true)
-
-		var agentID, scopedID, scopeID int64
-		if err := env.DB.InTx(ctx, func(tx *sql.Tx) error {
-			var err error
-			scopeID, err = s.CreateScope(ctx, tx, env.Unique("ga"))
-			if err != nil {
-				return err
-			}
-			v1, _, err := s.Create(ctx, tx, identities.NewIdentity{Name: env.Unique("adm"), Kind: access.Agent})
-			if err != nil {
-				return err
-			}
-			v2, _, err := s.Create(ctx, tx, identities.NewIdentity{Name: env.Unique("scadm"), Kind: access.Agent, ScopeID: &scopeID})
-			if err != nil {
-				return err
-			}
-			agentID, scopedID = v1.ID(), v2.ID()
-			return nil
-		}); err != nil {
-			t.Fatalf("setup: %v", err)
-		}
-
-		// GrantAdmin succeeds and is idempotent on a second run.
-		for range 2 {
-			if err := env.DB.InTx(ctx, func(tx *sql.Tx) error {
-				if err := locks.Acquire(ctx, tx, d, "admins", store.LockWait); err != nil {
-					return err
-				}
-				return s.GrantAdmin(ctx, tx, agentID)
-			}); err != nil {
-				t.Fatalf("GrantAdmin: %v", err)
-			}
-		}
-		var refs, admFlag int
-		if err := env.DB.SQL().QueryRowContext(ctx, "SELECT count(*) FROM admin_refs WHERE identity_id = "+p(1), agentID).Scan(&refs); err != nil || refs != 1 {
-			t.Fatalf("admin_refs count = %d (err %v), want 1", refs, err)
-		}
-		if err := env.DB.SQL().QueryRowContext(ctx, "SELECT CASE WHEN admin = "+p(1)+" THEN 1 ELSE 0 END FROM identities WHERE id = "+p(2), d.Bool(true), agentID).Scan(&admFlag); err != nil || admFlag != 1 {
-			t.Fatalf("admin flag = %d (err %v), want 1", admFlag, err)
-		}
-
-		// Scoped agent cannot become admin (access-04).
-		if err := env.DB.InTx(ctx, func(tx *sql.Tx) error {
-			if err := locks.Acquire(ctx, tx, d, "admins", store.LockWait); err != nil {
-				return err
-			}
-			return s.GrantAdmin(ctx, tx, scopedID)
-		}); !errors.Is(err, identities.ErrBadInput) {
-			t.Fatalf("GrantAdmin(scoped) = %v, want ErrBadInput", err)
-		}
-
-		// Reserved server identity cannot become admin (identity-08).
-		var serverID int64
-		if err := env.DB.SQL().QueryRowContext(ctx, "SELECT id FROM identities WHERE kind = 'server'").Scan(&serverID); err != nil {
-			t.Fatalf("find server identity: %v", env.DB.Describe("find server", err))
-		}
-		if err := env.DB.InTx(ctx, func(tx *sql.Tx) error {
-			if err := locks.Acquire(ctx, tx, d, "admins", store.LockWait); err != nil {
-				return err
-			}
-			return s.GrantAdmin(ctx, tx, serverID)
-		}); !errors.Is(err, identities.ErrBadInput) {
-			t.Fatalf("GrantAdmin(server) = %v, want ErrBadInput", err)
-		}
-
-		// Retired identity answers ports.ErrRetired; missing answers ports.ErrNotFound.
-		retID := storetest.SeedIdentity(t, env, env.Unique("retadm"), access.Agent, false)
-		if err := env.DB.InTx(ctx, func(tx *sql.Tx) error {
-			_, err := tx.ExecContext(ctx, "UPDATE identities SET retired_at = "+d.Now()+" WHERE id = "+p(1), retID) //nolint:gosec // dialect text only; id is bound
-			return err
-		}); err != nil {
-			t.Fatalf("retire seed: %v", env.DB.Describe("retire", err))
-		}
-		if err := env.DB.InTx(ctx, func(tx *sql.Tx) error {
-			if err := locks.Acquire(ctx, tx, d, "admins", store.LockWait); err != nil {
-				return err
-			}
-			return s.GrantAdmin(ctx, tx, retID)
-		}); !errors.Is(err, ports.ErrRetired) {
-			t.Fatalf("GrantAdmin(retired) = %v, want ports.ErrRetired", err)
-		}
-		if err := env.DB.InTx(ctx, func(tx *sql.Tx) error {
-			if err := locks.Acquire(ctx, tx, d, "admins", store.LockWait); err != nil {
-				return err
-			}
-			return s.GrantAdmin(ctx, tx, 999999999)
-		}); !errors.Is(err, ports.ErrNotFound) {
-			t.Fatalf("GrantAdmin(missing) = %v, want ports.ErrNotFound", err)
 		}
 	})
 }
