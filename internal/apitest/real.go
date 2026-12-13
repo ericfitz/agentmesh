@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"sync"
@@ -132,6 +133,11 @@ func startReal(t *testing.T, env *storetest.Env, mods []func(*config.Config)) *I
 	// instance really serves: no port is reserved and released.
 	srv := httptest.NewUnstartedServer(nil)
 	t.Cleanup(srv.Close)
+	// As in production, the listener is plain HTTP on a loopback address: every
+	// connection is of kind PlainLoopback, so the Host check (api-35) runs.
+	srv.Config.ConnContext = func(ctx context.Context, _ net.Conn) context.Context {
+		return middleware.WithListenerKind(ctx, middleware.PlainLoopback)
+	}
 	if cfg.Listen == realListen {
 		cfg.Listen = srv.Listener.Addr().String()
 	}
@@ -195,6 +201,7 @@ func startReal(t *testing.T, env *storetest.Env, mods []func(*config.Config)) *I
 		TrustedProxies:  cfg.TrustedProxies,
 		MaxRequestBytes: cfg.MaxRequestBytes,
 		Now:             time.Now,
+		IssuerHost:      middleware.IssuerHost(app.Settings.Issuer),
 	})
 	if err != nil {
 		t.Fatal(err)
