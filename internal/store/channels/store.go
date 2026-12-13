@@ -22,26 +22,27 @@ func NewStore(db *store.DB) *Store { return &Store{db: db} }
 // channel-19), with no stored ACL rows (channel-07). The caller holds the
 // owner identity's row lock.
 func (s *Store) InsertInbox(ctx context.Context, tx *sql.Tx, owner access.IdentityView) (id int64, err error) {
-	if owner.ID <= 0 || owner.Retired || (owner.Kind != access.Agent && owner.Kind != access.Human) {
+	if owner.ID() <= 0 || owner.Retired() || (owner.Kind() != access.Agent && owner.Kind() != access.Human) {
 		return 0, errors.New("channels: invalid inbox owner")
 	}
-	if owner.ScopeID != nil && (owner.Admin || owner.Kind == access.Human) {
+	ownerScope, hasScope := owner.ScopeID()
+	if hasScope && (owner.Admin() || owner.Kind() == access.Human) {
 		return 0, errors.New("channels: inbox owner violates access-04")
 	}
-	if !name.Valid(owner.Name) {
+	if !name.Valid(owner.Name()) {
 		return 0, errors.New("channels: invalid inbox owner name")
 	}
 	d := s.db.Dialect()
 	p := d.Placeholder
-	chName := "dm/" + owner.Name
+	chName := "dm/" + owner.Name()
 	var scope sql.NullInt64
-	if owner.ScopeID != nil {
-		scope = sql.NullInt64{Int64: *owner.ScopeID, Valid: true}
+	if hasScope {
+		scope = sql.NullInt64{Int64: ownerScope, Valid: true}
 	}
 	id, err = d.InsertReturningID(ctx, tx,
 		"INSERT INTO channels (name, live_name, kind, scope_id, creator_id, owner_id, created_at)"+
 			" VALUES ("+p(1)+", "+p(2)+", 'inbox', "+p(3)+", NULL, "+p(4)+", "+d.Now()+")",
-		chName, chName, scope, owner.ID)
+		chName, chName, scope, owner.ID())
 	if err != nil {
 		return 0, err // already described
 	}

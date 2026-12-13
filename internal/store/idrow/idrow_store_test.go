@@ -62,7 +62,7 @@ func TestIdrow_ViewAndViewByName(t *testing.T) {
 		if err != nil {
 			t.Fatalf("View(%d): %v", id, err)
 		}
-		if got.ID != id || got.Name != name || got.Kind != access.Agent || got.Admin || got.ScopeID != nil || got.Retired {
+		if _, scoped := got.ScopeID(); got.ID() != id || got.Name() != name || got.Kind() != access.Agent || got.Admin() || scoped || got.Retired() {
 			t.Fatalf("View(%d) = %+v, unexpected fields", id, got)
 		}
 
@@ -111,7 +111,7 @@ func TestIdrow_LockLive(t *testing.T) {
 			if err != nil {
 				return err
 			}
-			if v.ID != liveID || v.Name != liveName || v.Retired {
+			if v.ID() != liveID || v.Name() != liveName || v.Retired() {
 				t.Fatalf("LockLive = %+v, want live id %d", v, liveID)
 			}
 			return nil
@@ -128,7 +128,7 @@ func TestIdrow_LockLive(t *testing.T) {
 			if err != nil {
 				return err
 			}
-			if !v.Retired || v.ID != retID {
+			if !v.Retired() || v.ID() != retID {
 				t.Errorf("Lock(retired) = %+v, want Retired=true", v)
 			}
 			return nil

@@ -22,8 +22,8 @@ func (h Handlers) SendMessage(ctx context.Context, req api.SendMessageRequestObj
 	if err != nil {
 		return nil, kit.Problem(h.d, err)
 	}
-	if !dec.Allowed {
-		return nil, problem.New(dec.Code, "refused")
+	if !dec.Allowed() {
+		return nil, problem.New(dec.Code(), "refused")
 	}
 	err = h.d.DB.InTx(ctx, func(tx *sql.Tx) error {
 		_, _, lerr := kit.LockCaller(ctx, h.d, tx, p)

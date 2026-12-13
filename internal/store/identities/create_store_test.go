@@ -56,9 +56,9 @@ func TestRule_channel_05_InboxAtCreation(t *testing.T) {
 			Scan(&chName, &chKind, &ownerID, &scopeID); err != nil {
 			t.Fatalf("read inbox channel: %v", env.DB.Describe("read inbox", err))
 		}
-		if chName != "dm/"+name || chKind != "inbox" || ownerID != v.ID || scopeID.Valid {
+		if chName != "dm/"+name || chKind != "inbox" || ownerID != v.ID() || scopeID.Valid {
 			t.Fatalf("inbox row = (%q, %q, owner=%d, scope=%v), want (dm/%s, inbox, %d, NULL)",
-				chName, chKind, ownerID, scopeID, name, v.ID)
+				chName, chKind, ownerID, scopeID, name, v.ID())
 		}
 		// channel-07: an inbox has no stored ACL rows.
 		var aclIDs, aclGrps int
@@ -78,7 +78,7 @@ func TestRule_channel_05_InboxAtCreation(t *testing.T) {
 			if err != nil {
 				return err
 			}
-			rbID, rbInbox = rv.ID, ri
+			rbID, rbInbox = rv.ID(), ri
 			return sentinel
 		})
 		if !errors.Is(err, sentinel) {
@@ -122,7 +122,7 @@ func TestRule_delivery_14_SubscribedFromCreation(t *testing.T) {
 		var acked sql.NullInt64
 		if err := env.DB.SQL().QueryRowContext(ctx,
 			"SELECT start_seq, acked_seq FROM subscriptions WHERE identity_id = "+p(1)+" AND channel_id = "+p(2),
-			v.ID, inboxID).Scan(&startSeq, &acked); err != nil {
+			v.ID(), inboxID).Scan(&startSeq, &acked); err != nil {
 			t.Fatalf("read subscription: %v", env.DB.Describe("read sub", err))
 		}
 		if startSeq != 0 || acked.Valid {
@@ -190,10 +190,10 @@ func TestIdentities_CreateInboxesDisabled(t *testing.T) {
 			t.Fatalf("inboxID = %d, want 0", inboxID)
 		}
 		var chCount, subCount int
-		if err := env.DB.SQL().QueryRowContext(ctx, "SELECT count(*) FROM channels WHERE owner_id = "+p(1), v.ID).Scan(&chCount); err != nil || chCount != 0 {
+		if err := env.DB.SQL().QueryRowContext(ctx, "SELECT count(*) FROM channels WHERE owner_id = "+p(1), v.ID()).Scan(&chCount); err != nil || chCount != 0 {
 			t.Errorf("channels count = %d (err %v), want 0", chCount, err)
 		}
-		if err := env.DB.SQL().QueryRowContext(ctx, "SELECT count(*) FROM subscriptions WHERE identity_id = "+p(1), v.ID).Scan(&subCount); err != nil || subCount != 0 {
+		if err := env.DB.SQL().QueryRowContext(ctx, "SELECT count(*) FROM subscriptions WHERE identity_id = "+p(1), v.ID()).Scan(&subCount); err != nil || subCount != 0 {
 			t.Errorf("subscriptions count = %d (err %v), want 0", subCount, err)
 		}
 	})
@@ -460,7 +460,7 @@ func TestIdentities_GrantAdmin(t *testing.T) {
 			if err != nil {
 				return err
 			}
-			agentID, scopedID = v1.ID, v2.ID
+			agentID, scopedID = v1.ID(), v2.ID()
 			return nil
 		}); err != nil {
 			t.Fatalf("setup: %v", err)

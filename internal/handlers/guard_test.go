@@ -13,8 +13,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"reflect"
-	"runtime"
 	"slices"
 	"sort"
 	"strings"
@@ -26,16 +24,31 @@ import (
 )
 
 // The guard parses and type-checks every non-test file under internal/handlers
-// and fails closed: a name it cannot resolve is a violation, not a pass. It
-// proves the gate is there; Task C.9 proves each operation's refusal through
-// the API.
+// (the exempt packages aside) and fails closed: a name it cannot resolve is a
+// violation, not a pass.
+//
+// What it proves, and no more: in those files, every operation method decides
+// before it writes (a gate that is a top-level statement of the method body,
+// matched by object, that returns a non-nil error, with no success return
+// before it), no handler builds an access value (constructors are banned by
+// object), reads a principal's administrator flag or scope, or sees a
+// permission bit, and no handler imports reflect or unsafe. It does not prove
+// that a gate refuses the right requests (the API tests do), that code outside
+// these files is safe (TestModule_* scan the module), or that an operation
+// method declared elsewhere is reached: TestHandlers_Guard_ServerMethodOrigins
+// resolves, through go/types, the package that declares each method of Server.
+//
+// The compiler enforces the rest (ADR 0005 Decision 30): the access types have
+// unexported fields, so a handler cannot build a Principal, Decision, view or
+// Entry by literal, convert to or from one, or write one's fields. The
+// fixtures under testdata/sealed hold those probes; each must fail to compile.
 //
 // Rules (the names fixtures assert):
 //
-//	principal-field      a selector .Admin or .ScopeID that resolves to access.Principal's field (embedding included), or on a
+//	principal-field      a call or reference to the Admin or ScopeID method of an access type (embedding included), or on a
 //	                     receiver whose type does not resolve
-//	permission-bit       a name of access.Permissions: the type, a constant of it, a field of that type, a key of a composite
-//	                     literal that names such a field, or an unkeyed access.Entry literal
+//	permission-bit       a name of access.Permissions: the type, a constant of it, or a method that returns it (Entry.Permissions)
+//	access-constructor   a reference to an access constructor (NewPrincipal, NewIdentityView, ...) outside the trusted builders
 //	facts-literal        an access.Facts composite literal
 //	facts-constructor    access.ChannelFacts or access.SessionFacts (handlers call DecideChannel and DecideSession)
 //	forbidden-call       access.Effective or access.OutsideScope
@@ -47,10 +60,10 @@ import (
 //	decide-bare-row      access.Decide for a channel or session row (DecideChannel and DecideSession carry those)
 //	decide-row-kind      DecideChannel for a row that is not a channel row, or DecideSession for one that is not a session row
 //	decide-discarded     the first decision's result is not assigned to a variable
-//	decide-ungated       the first decision is not tested by an if that returns before the method's first write, or the
-//	                     test is not "!x.Allowed" (alone, or or-ed with error tests)
-//	view-literal         a composite literal of access.Principal, access.Decision or an access view type
-//	principal-convert    a conversion to or from access.Principal
+//	decide-ungated       the first decision is not tested by a top-level if statement of the method body whose condition is
+//	                     "!x.Allowed()" (x the decision's variable, by object; alone, or or-ed with error tests) and whose body ends
+//	                     in a return of a non-nil error, before the method's first write
+//	decide-early-return  a return that is not an error return (a nil or missing error) before the first gate
 //	forbidden-import     reflect or unsafe in a non-test handler file
 //	lock-unrevalidated   a kit.LockCaller call whose returned principal no later gated decision uses
 const (
@@ -72,12 +85,12 @@ var (
 	listOnlyFuncs      = []string{"CanSeeIdentity"}
 	permissionNames    = []string{"Read", "Write", "Admin", "Relay", "Permissions"}
 	decisionFuncs      = []string{"Decide", "DecideChannel", "DecideSession"}
-	// viewTypes are the access types a handler never builds: it receives them
-	// from the stores and from kit.
-	viewTypes = []string{"Principal", "Decision", "IdentityView", "ChannelView", "SessionView", "RegTokenView", "ServerTokenView"}
+	// sealedConstructors build the sealed access types from caller-supplied
+	// values. A handler never calls one: it receives the values from kit and the
+	// stores. TestModule_ConstructorsOnlyInAllowedPackages names who may.
+	sealedConstructors = []string{"NewPrincipal", "NewIdentityView", "NewChannelView", "NewSessionView", "NewSettings", "NewRegTokenView", "NewServerTokenView", "NewEntry"}
 	// trustedBuilders are the directories (relative to internal/handlers) that
-	// build Principals and views: kit makes the principal from the context and
-	// from a locked row.
+	// may call the access constructors: kit makes the principal from a locked row.
 	trustedBuilders = []string{"kit"}
 	// forbiddenImports are packages a non-test handler file never imports.
 	forbiddenImports = []string{"reflect", "unsafe"}
@@ -157,7 +170,7 @@ func checkDir(t *testing.T, dir string) (vs []violation, typeErrs []error, files
 	if len(parsed) == 0 {
 		return nil, nil, 0
 	}
-	info := &types.Info{Types: map[ast.Expr]types.TypeAndValue{}, Uses: map[*ast.Ident]types.Object{}, Selections: map[*ast.SelectorExpr]*types.Selection{}}
+	info := &types.Info{Types: map[ast.Expr]types.TypeAndValue{}, Defs: map[*ast.Ident]types.Object{}, Uses: map[*ast.Ident]types.Object{}, Selections: map[*ast.SelectorExpr]*types.Selection{}}
 	conf := types.Config{Importer: newImporter(t, fset), Error: func(err error) { typeErrs = append(typeErrs, err) }}
 	_, _ = conf.Check(parsed[0].Name.Name, fset, parsed, info)
 	g := &guard{fset: fset, info: info, ops: operationNames(t), builder: slices.Contains(trustedBuilders, filepath.ToSlash(dir))}
@@ -173,7 +186,7 @@ type guard struct {
 	vs   []violation
 	fn   *ast.FuncDecl // the function being walked
 	ops  map[string]bool
-	// builder: the directory may build views (trustedBuilders).
+	// builder: the directory may call the access constructors (trustedBuilders).
 	builder bool
 }
 
@@ -224,8 +237,6 @@ func (g *guard) file(f *ast.File) {
 			g.selector(n)
 		case *ast.CompositeLit:
 			g.literal(n)
-		case *ast.CallExpr:
-			g.conversion(n)
 		}
 		return true
 	})
@@ -236,79 +247,17 @@ func (g *guard) file(f *ast.File) {
 	}
 }
 
-// literal checks a composite literal: Facts and the view types are never built
-// in a handler, and an Entry's Permissions are never set there.
+// literal checks a composite literal: a handler never builds access.Facts.
+// The other access types cannot be built by literal outside internal/access
+// (their fields are unexported), and the compiler says so.
 func (g *guard) literal(n *ast.CompositeLit) {
-	var tn string
-	if tv, ok := g.info.Types[n]; ok {
-		t := tv.Type
-		if nt, ok := t.(*types.Named); ok && nt.Obj().Pkg() != nil && nt.Obj().Pkg().Path() == accessPath {
-			tn = nt.Obj().Name()
-		}
-	}
-	if tn == "" {
-		if se, ok := n.Type.(*ast.SelectorExpr); ok && g.isAccessPkg(se.X) {
-			tn = se.Sel.Name
-		}
-	}
-	switch {
-	case tn == "Facts":
+	if tv, ok := g.info.Types[n]; ok && isNamed(tv.Type, accessPath, "Facts") {
 		g.add(n, "facts-literal", "an access.Facts literal")
-	case slices.Contains(viewTypes, tn) && !g.builder:
-		g.add(n, "view-literal", "an access.%s literal: handlers take it from kit and the stores", tn)
-	}
-	for _, el := range n.Elts {
-		kv, ok := el.(*ast.KeyValueExpr)
-		if !ok {
-			if tn == "Entry" {
-				g.add(el, "permission-bit", "an unkeyed access.Entry literal sets its Permissions")
-			}
-			continue
-		}
-		if id, ok := kv.Key.(*ast.Ident); ok {
-			if v, ok := g.info.Uses[id].(*types.Var); ok && v.IsField() && isNamed(v.Type(), accessPath, "Permissions") {
-				g.add(kv, "permission-bit", "the literal key %s holds access.Permissions", id.Name)
-			}
-		}
-	}
-}
-
-// conversion flags T(x) where T or x is access.Principal: a copy under another
-// type would carry Admin and ScopeID past the field rule.
-func (g *guard) conversion(c *ast.CallExpr) {
-	tv, ok := g.info.Types[c.Fun]
-	if !ok || !tv.IsType() || len(c.Args) != 1 {
 		return
 	}
-	if isNamed(tv.Type, accessPath, "Principal") {
-		g.add(c, "principal-convert", "a conversion to access.Principal")
-		return
+	if se, ok := n.Type.(*ast.SelectorExpr); ok && g.isAccessPkg(se.X) && se.Sel.Name == "Facts" {
+		g.add(n, "facts-literal", "an access.Facts literal")
 	}
-	if at, ok := g.info.Types[c.Args[0]]; ok && isNamed(at.Type, accessPath, "Principal") {
-		g.add(c, "principal-convert", "a conversion from access.Principal")
-	}
-}
-
-// fieldOwner is the named type that declares the field sel selects, following
-// the embedded fields of the index path.
-func fieldOwner(sel *types.Selection) types.Type {
-	cur := sel.Recv()
-	idx := sel.Index()
-	for _, i := range idx[:len(idx)-1] {
-		for {
-			p, ok := cur.(*types.Pointer)
-			if !ok {
-				break
-			}
-			cur = p.Elem()
-		}
-		st, ok := cur.Underlying().(*types.Struct)
-		if !ok || i >= st.NumFields() {
-			return nil
-		}
-		cur = st.Field(i).Type()
-	}
-	return cur
 }
 
 var (
@@ -350,7 +299,7 @@ func (g *guard) checked(fd *ast.FuncDecl) bool {
 	if fd.Body == nil || fd.Recv == nil || !fd.Name.IsExported() {
 		return false
 	}
-	if isUnimplemented(g.fset.Position(fd.Pos()).Filename, fd) {
+	if g.isUnimplemented(fd) {
 		return false // answers not_implemented and touches nothing
 	}
 	if isHandlersRecv(fd) {
@@ -359,10 +308,16 @@ func (g *guard) checked(fd *ast.FuncDecl) bool {
 	return g.ops[fd.Name.Name] && !slices.Contains(noDecision, fd.Name.Name)
 }
 
-// isUnimplemented reports a method of Unimplemented in unimplemented.go, the
-// one place that answers not_implemented for every operation no stream has.
-func isUnimplemented(file string, fd *ast.FuncDecl) bool {
-	if filepath.Base(file) != "unimplemented.go" || len(fd.Recv.List) != 1 {
+// unimplementedFile is the one file, relative to internal/handlers (where the
+// guard runs), whose Unimplemented methods answer not_implemented for every
+// operation no stream has. The exemption is by exact path and by the resolved
+// package-level type: a file or type of the same name anywhere else is checked.
+const unimplementedFile = "unimplemented.go"
+
+// isUnimplemented reports a method of the package-level type Unimplemented in
+// unimplementedFile.
+func (g *guard) isUnimplemented(fd *ast.FuncDecl) bool {
+	if filepath.ToSlash(filepath.Clean(g.fset.Position(fd.Pos()).Filename)) != unimplementedFile || len(fd.Recv.List) != 1 {
 		return false
 	}
 	t := fd.Recv.List[0].Type
@@ -370,7 +325,11 @@ func isUnimplemented(file string, fd *ast.FuncDecl) bool {
 		t = s.X
 	}
 	id, ok := t.(*ast.Ident)
-	return ok && id.Name == "Unimplemented"
+	if !ok {
+		return false
+	}
+	tn, ok := g.info.Uses[id].(*types.TypeName)
+	return ok && tn.Pkg() != nil && tn.Parent() == tn.Pkg().Scope() && tn.Name() == "Unimplemented"
 }
 
 func isHandlersRecv(fd *ast.FuncDecl) bool {
@@ -387,6 +346,21 @@ func isHandlersRecv(fd *ast.FuncDecl) bool {
 
 func (g *guard) selector(se *ast.SelectorExpr) {
 	name := se.Sel.Name
+	obj := g.info.Uses[se.Sel]
+	if fn, ok := obj.(*types.Func); ok && fn.Pkg() != nil && fn.Pkg().Path() == accessPath {
+		if recv := fn.Type().(*types.Signature).Recv(); recv != nil {
+			// A method of an access type, however it was reached: by a variable,
+			// a method value or expression, or promoted through an embedded field.
+			g.accessMethod(se, fn)
+			return
+		}
+		if slices.Contains(sealedConstructors, fn.Name()) {
+			if !g.builder {
+				g.add(se, "access-constructor", "access.%s: handlers take these values from kit and the stores", fn.Name())
+			}
+			return
+		}
+	}
 	if g.isAccessPkg(se.X) {
 		switch {
 		case slices.Contains(factsConstructors, name):
@@ -400,24 +374,33 @@ func (g *guard) selector(se *ast.SelectorExpr) {
 		case slices.Contains(permissionNames, name):
 			g.add(se, "permission-bit", "access.%s", name)
 		default:
-			if _, isFunc := g.info.Uses[se.Sel].(*types.Func); isFunc && !slices.Contains(allowedAccessFuncs, name) {
+			if _, isFunc := obj.(*types.Func); isFunc && !slices.Contains(allowedAccessFuncs, name) {
 				g.add(se, "unclassified-access", "access.%s has no guard rule", name)
 			}
 		}
 		return
 	}
-	sel := g.info.Selections[se]
-	if name == "Admin" || name == "ScopeID" {
-		switch {
-		case sel != nil && sel.Kind() == types.FieldVal && fieldOwner(sel) != nil && isNamed(fieldOwner(sel), accessPath, "Principal"):
-			g.add(se, "principal-field", "%s of an access.Principal", name)
-		case sel == nil && !g.isPkgIdent(se.X):
-			g.add(se, "principal-field", "%s on a receiver whose type does not resolve", name)
-		}
-		return
+	if (name == "Admin" || name == "ScopeID") && obj == nil && g.info.Selections[se] == nil && !g.isPkgIdent(se.X) {
+		g.add(se, "principal-field", "%s on a receiver whose type does not resolve", name)
 	}
-	if sel != nil && sel.Kind() == types.FieldVal && isNamed(sel.Obj().Type(), accessPath, "Permissions") {
-		g.add(se, "permission-bit", "the field %s holds access.Permissions", name)
+}
+
+// accessMethod checks a reference to a method of an access type: a handler
+// never reads a principal's (or a view's) administrator flag or scope, and
+// never reads the permission bits of an entry.
+func (g *guard) accessMethod(se *ast.SelectorExpr, fn *types.Func) {
+	name := fn.Name()
+	switch name {
+	case "Admin", "ScopeID":
+		if g.builder {
+			return // kit reads the locked row to rebuild the principal
+		}
+		g.add(se, "principal-field", "%s of an access value: the decision reads it, not the handler", name)
+	default:
+		res := fn.Type().(*types.Signature).Results()
+		if res.Len() > 0 && isNamed(res.At(0).Type(), accessPath, "Permissions") {
+			g.add(se, "permission-bit", "the method %s returns access.Permissions", name)
+		}
 	}
 }
 
@@ -499,10 +482,18 @@ func (g *guard) method(fd *ast.FuncDecl) {
 		g.add(first, "decide-discarded", "the first decision's result is discarded")
 		return
 	}
-	gate := g.gateAfter(fd, as, id.Name)
-	if gate == nil {
-		g.add(first, "decide-ungated", "no if statement that returns on !%s.Allowed (alone or or-ed with error tests) follows the decision", id.Name)
+	obj := g.objOf(id)
+	if obj == nil {
+		g.add(first, "decide-ungated", "the first decision's variable %s does not resolve", id.Name)
 		return
+	}
+	gate := g.topGate(fd, as, obj)
+	if gate == nil {
+		g.add(first, "decide-ungated", "no top-level if statement of the method body, after the decision, returns a non-nil error on !%s.Allowed() (alone or or-ed with error tests)", id.Name)
+		return
+	}
+	for _, r := range g.successReturns(fd.Body, gate.Pos()) {
+		g.add(r, "decide-early-return", "a return without an error comes before the gate (%s)", g.fset.Position(gate.Pos()))
 	}
 	if len(writes) > 0 && gate.End() > slices.Min(writes) {
 		g.add(gate, "decide-ungated", "the decision is tested after the method's first write (%s)", g.fset.Position(slices.Min(writes)))
@@ -510,16 +501,77 @@ func (g *guard) method(fd *ast.FuncDecl) {
 	g.locks(fd, decisions, assigned)
 }
 
-// gateAfter finds the first if statement after as whose condition refuses on
-// !name.Allowed, alone or or-ed with error tests, and whose body returns.
-func (g *guard) gateAfter(fd *ast.FuncDecl, as *ast.AssignStmt, name string) ast.Node {
+// objOf is the object an assignment's left-hand identifier defines or assigns.
+func (g *guard) objOf(id *ast.Ident) types.Object {
+	if o := g.info.Defs[id]; o != nil {
+		return o
+	}
+	return g.info.Uses[id]
+}
+
+// topGate finds the gate of the first decision: an if statement that is a
+// top-level statement of the method body, after the decision, whose condition
+// refuses on !obj.Allowed() (alone, or or-ed with error tests) and whose body
+// ends in a return of a non-nil error. A gate nested in another statement does
+// not count: the statement around it may not run.
+func (g *guard) topGate(fd *ast.FuncDecl, as *ast.AssignStmt, obj types.Object) *ast.IfStmt {
+	for _, st := range fd.Body.List {
+		if is, ok := st.(*ast.IfStmt); ok && is.Pos() >= as.End() && g.refuses(is.Cond, obj) && g.returnsError(is.Body) {
+			return is
+		}
+	}
+	return nil
+}
+
+// isErrorReturn reports a return whose last result is a non-nil error value.
+// A naked return, and a return of the nil error, are not.
+func (g *guard) isErrorReturn(r *ast.ReturnStmt) bool {
+	if len(r.Results) == 0 {
+		return false
+	}
+	tv, ok := g.info.Types[r.Results[len(r.Results)-1]]
+	return ok && tv.Type != nil && !tv.IsNil() && types.Implements(tv.Type, errorType())
+}
+
+// returnsError reports a block whose last statement is an error return.
+func (g *guard) returnsError(b *ast.BlockStmt) bool {
+	if len(b.List) == 0 {
+		return false
+	}
+	r, ok := b.List[len(b.List)-1].(*ast.ReturnStmt)
+	return ok && g.isErrorReturn(r)
+}
+
+// successReturns lists the returns in body, outside function literals, that
+// come before pos and are not error returns.
+func (g *guard) successReturns(body *ast.BlockStmt, pos token.Pos) []*ast.ReturnStmt {
+	var out []*ast.ReturnStmt
+	ast.Inspect(body, func(n ast.Node) bool {
+		switch n := n.(type) {
+		case *ast.FuncLit:
+			return false
+		case *ast.ReturnStmt:
+			if n.Pos() < pos && !g.isErrorReturn(n) {
+				out = append(out, n)
+			}
+		}
+		return true
+	})
+	return out
+}
+
+// gateAfter finds the first if statement after as, at any depth, whose
+// condition refuses on !obj.Allowed(), alone or or-ed with error tests, and
+// whose body ends in a return of a non-nil error. The lock check uses it: the
+// revalidating decision sits in a transaction closure.
+func (g *guard) gateAfter(fd *ast.FuncDecl, as *ast.AssignStmt, obj types.Object) ast.Node {
 	var gate ast.Node
 	ast.Inspect(fd.Body, func(n ast.Node) bool {
 		is, ok := n.(*ast.IfStmt)
 		if !ok || gate != nil || is.Pos() < as.End() {
 			return gate == nil
 		}
-		if g.refuses(is.Cond, name) && returns(is.Body) {
+		if g.refuses(is.Cond, obj) && g.returnsError(is.Body) {
 			gate = is
 		}
 		return gate == nil
@@ -527,11 +579,12 @@ func (g *guard) gateAfter(fd *ast.FuncDecl, as *ast.AssignStmt, name string) ast
 	return gate
 }
 
-// refuses reports whether cond is "!name.Allowed" or a chain of || whose every
-// term is that or an error test (x != nil, x an error), with at least one
-// "!name.Allowed": nothing else (dec.Allowed || true, a conjunction, a call)
-// is a gate.
-func (g *guard) refuses(cond ast.Expr, name string) bool {
+// refuses reports whether cond is "!x.Allowed()" for the decision variable obj
+// (by object, so a shadowing variable of the same name is not it) or a chain of
+// || whose every term is that or an error test (x != nil, x an error), with at
+// least one "!x.Allowed()": nothing else (x.Allowed() || true, a conjunction, a
+// call) is a gate.
+func (g *guard) refuses(cond ast.Expr, obj types.Object) bool {
 	var terms []ast.Expr
 	var flat func(e ast.Expr)
 	flat = func(e ast.Expr) {
@@ -553,7 +606,7 @@ func (g *guard) refuses(cond ast.Expr, name string) bool {
 	denied := false
 	for _, t := range terms {
 		switch {
-		case isNotAllowed(t, name):
+		case g.isNotAllowed(t, obj):
 			denied = true
 		case g.isErrTest(t):
 		default:
@@ -563,32 +616,37 @@ func (g *guard) refuses(cond ast.Expr, name string) bool {
 	return denied
 }
 
-func isNotAllowed(e ast.Expr, name string) bool {
+func unparen(e ast.Expr) ast.Expr {
 	for {
 		pe, ok := e.(*ast.ParenExpr)
 		if !ok {
-			break
+			return e
 		}
 		e = pe.X
 	}
-	u, ok := e.(*ast.UnaryExpr)
+}
+
+// isNotAllowed reports "!x.Allowed()" where Allowed is access.Decision's
+// method and x is the variable obj.
+func (g *guard) isNotAllowed(e ast.Expr, obj types.Object) bool {
+	u, ok := unparen(e).(*ast.UnaryExpr)
 	if !ok || u.Op != token.NOT {
 		return false
 	}
-	x := u.X
-	for {
-		pe, ok := x.(*ast.ParenExpr)
-		if !ok {
-			break
-		}
-		x = pe.X
-	}
-	se, ok := x.(*ast.SelectorExpr)
-	if !ok || se.Sel.Name != "Allowed" {
+	c, ok := unparen(u.X).(*ast.CallExpr)
+	if !ok || len(c.Args) != 0 {
 		return false
 	}
-	id, ok := se.X.(*ast.Ident)
-	return ok && id.Name == name
+	se, ok := c.Fun.(*ast.SelectorExpr)
+	if !ok {
+		return false
+	}
+	fn, ok := g.info.Uses[se.Sel].(*types.Func)
+	if !ok || fn.Name() != "Allowed" || fn.Pkg() == nil || fn.Pkg().Path() != accessPath {
+		return false
+	}
+	id, ok := unparen(se.X).(*ast.Ident)
+	return ok && g.info.Uses[id] == obj
 }
 
 // isErrTest reports "x != nil" with x of an error type.
@@ -634,8 +692,9 @@ func (g *guard) locks(fd *ast.FuncDecl, decisions []*ast.CallExpr, assigned map[
 			g.add(c, "lock-unrevalidated", "kit.LockCaller's principal is discarded")
 			return true
 		}
+		lobj := g.objOf(id)
 		for _, d := range decisions {
-			if d.Pos() < c.End() || len(d.Args) == 0 || !mentions(d.Args[0], id.Name) {
+			if lobj == nil || d.Pos() < c.End() || len(d.Args) == 0 || !g.mentions(d.Args[0], lobj) {
 				continue
 			}
 			da := assigned[d]
@@ -646,7 +705,7 @@ func (g *guard) locks(fd *ast.FuncDecl, decisions []*ast.CallExpr, assigned map[
 			if !ok || did.Name == "_" {
 				continue
 			}
-			if g.gateAfter(fd, da, did.Name) != nil {
+			if dobj := g.objOf(did); dobj != nil && g.gateAfter(fd, da, dobj) != nil {
 				return true
 			}
 		}
@@ -686,24 +745,16 @@ func (g *guard) constString(args []ast.Expr, i int) (string, bool) {
 	return "", false
 }
 
-func mentions(e ast.Expr, name string) bool {
+// mentions reports whether e uses the variable obj (by object, not by name).
+func (g *guard) mentions(e ast.Expr, obj types.Object) bool {
 	found := false
 	ast.Inspect(e, func(n ast.Node) bool {
-		if id, ok := n.(*ast.Ident); ok && id.Name == name {
+		if id, ok := n.(*ast.Ident); ok && g.info.Uses[id] == obj {
 			found = true
 		}
 		return !found
 	})
 	return found
-}
-
-func returns(b *ast.BlockStmt) bool {
-	for _, s := range b.List {
-		if _, ok := s.(*ast.ReturnStmt); ok {
-			return true
-		}
-	}
-	return false
 }
 
 // isWrite reports a call that may write: kit.LockCaller, a call to Run on an
@@ -756,20 +807,7 @@ func rules(vs []violation) []string {
 // Every non-test file under internal/handlers obeys the rules, except the
 // exempt packages.
 func TestHandlers_Guard(t *testing.T) {
-	var dirs []string
-	err := filepath.WalkDir(".", func(path string, d os.DirEntry, err error) error {
-		if err != nil || !d.IsDir() {
-			return err
-		}
-		if d.Name() == "testdata" || slices.Contains(exemptPackages, filepath.ToSlash(path)) {
-			return filepath.SkipDir
-		}
-		dirs = append(dirs, path)
-		return nil
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	dirs := walkedDirs(t)
 	total := 0
 	for _, dir := range dirs {
 		vs, typeErrs, n := checkDir(t, dir)
@@ -799,6 +837,9 @@ func TestHandlers_Guard_Fixtures(t *testing.T) {
 	want := map[string]string{
 		"principal_admin":         "principal-field",
 		"principal_scope":         "principal-field",
+		"principal_embedded":      "principal-field",
+		"principal_method_value":  "principal-field",
+		"principal_method_expr":   "principal-field",
 		"decide_wrong_name":       "decide-name",
 		"decide_non_constant":     "decide-name",
 		"decide_missing":          "decide-missing",
@@ -816,18 +857,19 @@ func TestHandlers_Guard_Fixtures(t *testing.T) {
 		"permission_bit":          "permission-bit",
 		"permission_field":        "permission-bit",
 		"channel_op_on_session":   "decide-row-kind",
-		"view_literal_principal":  "view-literal",
-		"view_literal_decision":   "view-literal",
-		"view_literal_channel":    "view-literal",
-		"principal_embedded":      "principal-field",
-		"principal_convert":       "principal-convert",
-		"principal_convert_to":    "principal-convert",
+		"constructor_principal":   "access-constructor",
+		"constructor_value":       "access-constructor",
+		"constructor_entry":       "access-constructor",
+		"constructor_alias":       "access-constructor",
 		"gate_or_true":            "decide-ungated",
 		"gate_not_negated":        "decide-ungated",
 		"gate_and":                "decide-ungated",
-		"entry_permissions_key":   "permission-bit",
-		"entry_positional":        "permission-bit",
+		"gate_shadowed":           "decide-ungated",
+		"gate_nested":             "decide-ungated",
+		"gate_returns_nil":        "decide-ungated",
+		"early_success":           "decide-early-return",
 		"renamed_receiver":        "decide-missing",
+		"unimplemented_elsewhere": "decide-missing",
 		"import_reflect":          "forbidden-import",
 		"import_unsafe":           "forbidden-import",
 		"lock_discarded":          "lock-unrevalidated",
@@ -878,7 +920,7 @@ func TestHandlers_Guard_AccessFuncsClassified(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	classified := slices.Concat(allowedAccessFuncs, factsConstructors, forbiddenFuncs, listOnlyFuncs)
+	classified := slices.Concat(allowedAccessFuncs, factsConstructors, forbiddenFuncs, listOnlyFuncs, sealedConstructors)
 	for _, n := range pkg.Scope().Names() {
 		if _, ok := pkg.Scope().Lookup(n).(*types.Func); ok && token.IsExported(n) && !slices.Contains(classified, n) {
 			t.Errorf("access.%s is not classified by the guard", n)
@@ -891,33 +933,120 @@ func TestHandlers_Guard_AccessFuncsClassified(t *testing.T) {
 	}
 }
 
-// handlerOrigins: every operation method of Server is declared in a stream
-// package, in this package (GetLiveness) or in internal/api (Unimplemented),
-// whatever the stream calls its receiver: a method promoted from anywhere else
-// would carry no decision the guard has seen.
-func TestHandlers_Guard_ServerMethodOrigins(t *testing.T) {
-	ops := operationNames(t)
-	st := reflect.TypeOf(Server{})
-	n := 0
-	for m := range st.Methods() {
-		if !ops[m.Name] {
+// walkedDirs are the directories under internal/handlers the guard walks (all
+// but testdata and the exempt packages), relative to it, "." included.
+func walkedDirs(t *testing.T) []string {
+	t.Helper()
+	var dirs []string
+	err := filepath.WalkDir(".", func(path string, d os.DirEntry, err error) error {
+		if err != nil || !d.IsDir() {
+			return err
+		}
+		if d.Name() == "testdata" || slices.Contains(exemptPackages, filepath.ToSlash(path)) {
+			return filepath.SkipDir
+		}
+		dirs = append(dirs, filepath.ToSlash(path))
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return dirs
+}
+
+// importPathOf is the import path of a directory under internal/handlers.
+func importPathOf(dir string) string {
+	if dir == "." {
+		return modPath + "/internal/handlers"
+	}
+	return modPath + "/internal/handlers/" + dir
+}
+
+// serverMethodOrigins type-checks the package in dir and returns, for each
+// operation method of its type Server (the method set, promotion included),
+// the import path of the package that declares the method. A method whose
+// package is not one the guard walks would carry no decision the guard has seen.
+func serverMethodOrigins(t *testing.T, dir string) (map[string]string, []error) {
+	t.Helper()
+	fset := token.NewFileSet()
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var parsed []*ast.File
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".go") || strings.HasSuffix(e.Name(), "_test.go") {
 			continue
 		}
-		n++
-		name := runtime.FuncForPC(m.Func.Pointer()).Name()
-		ok := false
-		for _, prefix := range []string{
-			modPath + "/internal/handlers/identity.", modPath + "/internal/handlers/chat.", modPath + "/internal/handlers/delivery.",
-			modPath + "/internal/handlers.", modPath + "/internal/api.",
-		} {
-			ok = ok || strings.HasPrefix(name, prefix)
+		f, err := parser.ParseFile(fset, filepath.Join(dir, e.Name()), nil, 0)
+		if err != nil {
+			t.Fatalf("parse %s: %v", e.Name(), err)
 		}
-		if !ok {
-			t.Errorf("Server.%s is declared at %s, outside the packages the guard walks", m.Name, name)
+		parsed = append(parsed, f)
+	}
+	var typeErrs []error
+	conf := types.Config{Importer: newImporter(t, fset), Error: func(err error) { typeErrs = append(typeErrs, err) }}
+	pkg, _ := conf.Check(importPathOf(dir), fset, parsed, nil)
+	obj := pkg.Scope().Lookup("Server")
+	if obj == nil {
+		t.Fatalf("%s declares no Server", dir)
+	}
+	ops := operationNames(t)
+	out := map[string]string{}
+	ms := types.NewMethodSet(obj.Type())
+	for sel := range ms.Methods() {
+		fn, ok := sel.Obj().(*types.Func)
+		if !ok || !ops[fn.Name()] {
+			continue
+		}
+		out[fn.Name()] = fn.Pkg().Path()
+	}
+	return out, typeErrs
+}
+
+// Every operation method of Server is declared in a package the guard walks,
+// whatever the stream calls its receiver and however the method is promoted.
+// The origin is read from go/types, not from the runtime: a method promoted
+// through an embedded wrapper resolves to the wrapper at run time and so tells
+// nothing about where it was written.
+func TestHandlers_Guard_ServerMethodOrigins(t *testing.T) {
+	walked := map[string]bool{}
+	for _, d := range walkedDirs(t) {
+		walked[importPathOf(d)] = true
+	}
+	got, typeErrs := serverMethodOrigins(t, ".")
+	for _, te := range typeErrs {
+		t.Errorf("type error: %v", te)
+	}
+	if len(got) == 0 {
+		t.Fatal("Server has no operation methods: the origin check looked at nothing")
+	}
+	if len(got) != len(operationNames(t)) {
+		t.Errorf("Server has %d of the %d operation methods", len(got), len(operationNames(t)))
+	}
+	for name, pkg := range got {
+		if !walked[pkg] {
+			t.Errorf("Server.%s is declared in %s, which the guard does not walk", name, pkg)
 		}
 	}
-	if n == 0 {
-		t.Error("Server has no operation methods: the origin check looked at nothing")
+}
+
+// A Server that embeds a type from a package the guard does not walk is found:
+// the negative fixture embeds handlerstest's stub, whose methods are operations.
+func TestHandlers_Guard_ServerMethodOrigins_Negative(t *testing.T) {
+	walked := map[string]bool{}
+	for _, d := range walkedDirs(t) {
+		walked[importPathOf(d)] = true
+	}
+	got, typeErrs := serverMethodOrigins(t, filepath.Join("testdata", "origins", "unwalked"))
+	for _, te := range typeErrs {
+		t.Errorf("type error: %v", te)
+	}
+	if got["Whoami"] != modPath+"/internal/handlers/handlerstest" || walked[got["Whoami"]] {
+		t.Errorf("Whoami is declared in %q: want the unwalked handlerstest package, found by go/types", got["Whoami"])
+	}
+	if got["GetLiveness"] == "" || walked[got["GetLiveness"]] {
+		t.Errorf("GetLiveness origin %q is not the unwalked package", got["GetLiveness"])
 	}
 }
 
@@ -1002,6 +1131,184 @@ func TestModule_OnlyAccessUsesFactsAndEffective(t *testing.T) {
 	}
 	if !slices.Equal(got, want) {
 		t.Errorf("scanner found %v, want %v", got, want)
+	}
+}
+
+// constructorAllow names, by exact import path, the packages whose non-test
+// files may call the access constructors, and constructorAllowTests the
+// further packages whose _test.go files may. kit rebuilds a principal from a
+// locked row; the stores build views and principals from rows; wire builds
+// the settings from the configuration. Nothing else makes an access value from
+// values it was given, and a handler package never does.
+var (
+	constructorAllow = []string{
+		modPath + "/internal/handlers/kit",
+		modPath + "/internal/store/identities",
+		modPath + "/internal/store/idrow",
+		modPath + "/internal/store/tokens",
+		modPath + "/internal/wire",
+	}
+	constructorAllowTests = []string{
+		modPath + "/cmd/agentmesh-server",
+		modPath + "/internal/httpserver",
+	}
+)
+
+// constructorUses reports, for every .go file under root outside
+// internal/access, testdata and tool directories, each use of an access
+// constructor in a package that may not make one, and each dot-import of
+// internal/access. A package's import path is prefix plus its directory
+// relative to root. It also returns the packages that do use one, so the
+// caller can drop an allow-list entry nothing needs.
+func constructorUses(root, prefix string, allow, allowTests []string) (bad []string, used map[string]bool, err error) {
+	used = map[string]bool{}
+	err = filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, rerr := filepath.Rel(root, path)
+		if rerr != nil {
+			return rerr
+		}
+		if d.IsDir() {
+			switch d.Name() {
+			case "testdata", ".git", ".claude", ".local", "node_modules", "vendor":
+				if path != root {
+					return filepath.SkipDir
+				}
+			}
+			if filepath.ToSlash(rel) == "internal/access" {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if !strings.HasSuffix(path, ".go") {
+			return nil
+		}
+		f, err := parser.ParseFile(token.NewFileSet(), path, nil, 0)
+		if err != nil {
+			return fmt.Errorf("parse %s: %w", path, err)
+		}
+		pkg := prefix
+		if dir := filepath.ToSlash(filepath.Dir(rel)); dir != "." {
+			pkg = prefix + "/" + dir
+		}
+		isTest := strings.HasSuffix(path, "_test.go")
+		ok := slices.Contains(allow, pkg) || (isTest && slices.Contains(allowTests, pkg))
+		local := ""
+		for _, imp := range f.Imports {
+			if strings.Trim(imp.Path.Value, `"`) != accessPath {
+				continue
+			}
+			local = "access"
+			if imp.Name != nil {
+				local = imp.Name.Name
+			}
+			if local == "." {
+				bad = append(bad, filepath.ToSlash(rel)+": dot-import of internal/access")
+			}
+		}
+		if local == "" || local == "." || local == "_" {
+			return nil
+		}
+		ast.Inspect(f, func(n ast.Node) bool {
+			se, isSel := n.(*ast.SelectorExpr)
+			if !isSel {
+				return true
+			}
+			if id, isID := se.X.(*ast.Ident); isID && id.Name == local && slices.Contains(sealedConstructors, se.Sel.Name) {
+				if ok {
+					used[pkg] = true
+				} else {
+					bad = append(bad, filepath.ToSlash(rel)+": access."+se.Sel.Name+" in "+pkg)
+				}
+			}
+			return true
+		})
+		return nil
+	})
+	return bad, used, err
+}
+
+// Only the allow-listed packages call the access constructors, and each entry of
+// the list is needed. The scan covers the whole module, tests and tools included.
+func TestModule_ConstructorsOnlyInAllowedPackages(t *testing.T) {
+	bad, used, err := constructorUses(filepath.Join("..", ".."), modPath, constructorAllow, constructorAllowTests)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, b := range bad {
+		t.Errorf("%s: not an allow-listed package (constructorAllow in guard_test.go)", b)
+	}
+	for _, p := range slices.Concat(constructorAllow, constructorAllowTests) {
+		if !used[p] {
+			t.Errorf("allow-list entry %s calls no access constructor: remove it", p)
+		}
+	}
+	for _, p := range slices.Concat(constructorAllow, constructorAllowTests) {
+		dir := strings.TrimPrefix(p, modPath+"/")
+		if st, err := os.Stat(filepath.Join("..", "..", filepath.FromSlash(dir))); err != nil || !st.IsDir() {
+			t.Errorf("allow-list entry %s names no directory of the module: %v", p, err)
+		}
+	}
+	// The scanner finds a call, a function value, a renamed import and a dot-import, in a
+	// test file only where the test list allows it, and leaves the allowed package alone.
+	const fx = "example.test/m"
+	got, used, err := constructorUses(filepath.Join("testdata", "ctorscan"), fx,
+		[]string{fx + "/allowed"}, []string{fx + "/testonly"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	slices.Sort(got)
+	want := []string{
+		"alias/a.go: access.NewSettings in " + fx + "/alias",
+		"dot/a.go: dot-import of internal/access",
+		"testonly/b.go: access.NewEntry in " + fx + "/testonly",
+		"use/a.go: access.NewPrincipal in " + fx + "/use",
+		"value/a.go: access.NewIdentityView in " + fx + "/value",
+	}
+	if !slices.Equal(got, want) || !used[fx+"/allowed"] || !used[fx+"/testonly"] {
+		t.Errorf("scanner found %v (used %v), want %v", got, used, want)
+	}
+}
+
+// The probes of the security review that the compiler now refuses: each fixture
+// under testdata/sealed builds, converts or writes a sealed access value, and
+// must fail to type-check for that reason and no other.
+func TestHandlers_Sealed_NoLongerCompile(t *testing.T) {
+	want := map[string]string{
+		"view_literal_principal": "in struct literal of type access.Principal",
+		"view_literal_decision":  "unknown field Allowed in struct literal of type access.Decision",
+		"view_literal_channel":   "unknown field ID in struct literal of type access.ChannelView",
+		"entry_permissions_key":  "unknown field Permissions in struct literal of type access.Entry",
+		"entry_positional":       "implicit assignment to unexported field",
+		"principal_convert":      "has no field or method Name, but does have unexported field name",
+		"principal_convert_to":   "cannot convert look{} (value of struct type look) to type access.Principal",
+	}
+	entries, err := os.ReadDir(filepath.Join("testdata", "sealed"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		msg, ok := want[e.Name()]
+		if !ok {
+			t.Errorf("sealed fixture %s has no expected error", e.Name())
+			continue
+		}
+		_, typeErrs, n := checkDir(t, filepath.Join("testdata", "sealed", e.Name()))
+		if n == 0 || len(typeErrs) == 0 {
+			t.Errorf("%s: type-checks (%d files): the compiler no longer refuses it", e.Name(), n)
+		}
+		for _, te := range typeErrs {
+			if !strings.Contains(te.Error(), msg) {
+				t.Errorf("%s: type error %q is not the expected %q", e.Name(), te, msg)
+			}
+		}
+	}
+	for name := range want {
+		if _, err := os.Stat(filepath.Join("testdata", "sealed", name)); err != nil {
+			t.Errorf("sealed fixture %s is missing", name)
+		}
 	}
 }
 

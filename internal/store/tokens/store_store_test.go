@@ -122,14 +122,14 @@ func TestRule_identity_23(t *testing.T) {
 			"SELECT expires_at FROM server_tokens WHERE token_hash = "+env.DB.Dialect().Placeholder(1), tokens.Hash(raw)).Scan(&stored); err != nil {
 			t.Fatal(safe(env.DB, err))
 		}
-		if got.IdentityID != id || got.Name != name || got.Kind != access.Human || !got.Admin || got.ScopeID != nil ||
-			!got.TokenExpiresAt.Equal(stored) || got.TokenExpiresAt.Location() != time.UTC {
+		if _, scoped := got.ScopeID(); got.IdentityID() != id || got.Name() != name || got.Kind() != access.Human || !got.Admin() || scoped ||
+			!got.TokenExpiresAt().Equal(stored) || got.TokenExpiresAt().Location() != time.UTC {
 			t.Errorf("Lookup = %+v; want identity %d %q human admin, expiring %v UTC", got, id, name, stored)
 		}
 
 		// A non-admin agent's flag and kind come back too.
 		aid := storetest.SeedIdentity(t, env, env.Unique("tok23a"), access.Agent, false)
-		if a, err := s.Lookup(t.Context(), tokens.Hash(storetest.SeedToken(t, env, aid, time.Hour))); err != nil || a.Admin || a.Kind != access.Agent {
+		if a, err := s.Lookup(t.Context(), tokens.Hash(storetest.SeedToken(t, env, aid, time.Hour))); err != nil || a.Admin() || a.Kind() != access.Agent {
 			t.Errorf("Lookup of an agent's token = %+v, %s", a, safe(env.DB, err))
 		}
 
@@ -261,8 +261,8 @@ func TestTokens_ScopedAgent(t *testing.T) {
 		if err != nil {
 			t.Fatal(safe(env.DB, err))
 		}
-		if p.ScopeID == nil || *p.ScopeID != scope {
-			t.Errorf("ScopeID = %v, want %d", p.ScopeID, scope)
+		if got, ok := p.ScopeID(); !ok || got != scope {
+			t.Errorf("ScopeID = %v, %v, want %d", got, ok, scope)
 		}
 	})
 }

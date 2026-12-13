@@ -15,13 +15,14 @@ import (
 // principal, never the caller's own.
 func TestRebuild_FailsClosed(t *testing.T) {
 	exp := time.Now().Add(time.Hour)
-	p := access.Principal{IdentityID: 7, Name: "stale", Kind: access.Agent, Admin: true, TokenExpiresAt: exp}
+	p := access.NewPrincipal(7, "stale", access.Agent, true, nil, exp)
 	scope := int64(3)
-	live := access.IdentityView{ID: 7, Name: "a", Kind: access.Agent, ScopeID: &scope}
-	other := access.IdentityView{ID: 9, Name: "b", Kind: access.Human}
+	live := access.NewIdentityView(7, "a", access.Agent, false, &scope, false)
+	other := access.NewIdentityView(9, "b", access.Human, false, nil, false)
 
 	got, others, err := rebuild(p, map[int64]access.IdentityView{7: live, 9: other}, []int64{9})
-	if err != nil || got.Admin || got.Name != "a" || got.ScopeID == nil || *got.ScopeID != 3 || !got.TokenExpiresAt.Equal(exp) || others[9].Name != "b" {
+	gotScope, hasScope := got.ScopeID()
+	if err != nil || got.Admin() || got.Name() != "a" || !hasScope || gotScope != 3 || !got.TokenExpiresAt().Equal(exp) || others[9].Name() != "b" {
 		t.Errorf("a live caller: %+v %v %v (the admin flag and name come from the locked row)", got, others, err)
 	}
 
@@ -35,8 +36,8 @@ func TestRebuild_FailsClosed(t *testing.T) {
 		{"caller row missing", map[int64]access.IdentityView{9: other}, []int64{9}, ports.ErrNotFound, ""},
 		{"other row missing", map[int64]access.IdentityView{7: live}, []int64{9}, ports.ErrNotFound, ""},
 		{"non-positive other", map[int64]access.IdentityView{7: live}, []int64{0}, ports.ErrNotFound, ""},
-		{"retired caller", map[int64]access.IdentityView{7: {ID: 7, Name: "a", Kind: access.Agent, Retired: true}}, nil, nil, problem.Unauthenticated},
-		{"server identity", map[int64]access.IdentityView{7: {ID: 7, Name: "server", Kind: access.Server}}, nil, nil, problem.Unauthenticated},
+		{"retired caller", map[int64]access.IdentityView{7: access.NewIdentityView(7, "a", access.Agent, false, nil, true)}, nil, nil, problem.Unauthenticated},
+		{"server identity", map[int64]access.IdentityView{7: access.NewIdentityView(7, "server", access.Server, false, nil, false)}, nil, nil, problem.Unauthenticated},
 	}
 	for _, tc := range cases {
 		got, others, err := rebuild(p, tc.rows, tc.others)

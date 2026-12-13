@@ -99,6 +99,6 @@ func (s *Stub) Whoami(ctx context.Context, req api.WhoamiRequestObject) (api.Who
 		return nil, problem.New(problem.Unauthenticated, "No valid token was presented.")
 	}
 	return api.Whoami200JSONResponse{Body: api.WhoAmI{
-		Id: p.IdentityID, Name: p.Name, Kind: api.WhoAmIKind(p.Kind), Admin: p.Admin, ExpiresAt: p.TokenExpiresAt,
+		Id: p.IdentityID(), Name: p.Name(), Kind: api.WhoAmIKind(p.Kind()), Admin: p.Admin(), ExpiresAt: p.TokenExpiresAt(),
 	}}, nil
 }

@@ -25,7 +25,7 @@ func TestFixture_NewAgent(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Lookup plain agent token: %v", err)
 		}
-		if pr.IdentityID != a.ID || pr.Name != a.Name || pr.Kind != access.Agent || pr.Admin || pr.ScopeID != nil {
+		if _, scoped := pr.ScopeID(); pr.IdentityID() != a.ID || pr.Name() != a.Name || pr.Kind() != access.Agent || pr.Admin() || scoped {
 			t.Fatalf("plain principal = %+v, unexpected fields", pr)
 		}
 		if a.InboxID <= 0 {
@@ -48,7 +48,7 @@ func TestFixture_NewAgent(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Lookup admin token: %v", err)
 		}
-		if !prAdm.Admin || prAdm.Name != admName {
+		if !prAdm.Admin() || prAdm.Name() != admName {
 			t.Fatalf("admin principal = %+v, want Admin=true Name=%q", prAdm, admName)
 		}
 		var refs int
@@ -64,8 +64,8 @@ func TestFixture_NewAgent(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Lookup scoped token: %v", err)
 		}
-		if prSc.ScopeID == nil || *prSc.ScopeID != scopeID {
-			t.Fatalf("scoped principal ScopeID = %v, want %d", prSc.ScopeID, scopeID)
+		if got, ok := prSc.ScopeID(); !ok || got != scopeID {
+			t.Fatalf("scoped principal ScopeID = %v, %v, want %d", got, ok, scopeID)
 		}
 		var inboxScope int64
 		if err := env.DB.SQL().QueryRowContext(ctx,

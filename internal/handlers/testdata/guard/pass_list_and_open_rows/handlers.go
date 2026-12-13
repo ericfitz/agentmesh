@@ -18,8 +18,8 @@ func (h Handlers) GetInfo(ctx context.Context, req api.GetInfoRequestObject) (ap
 	if err != nil {
 		return nil, kit.Problem(h.d, err)
 	}
-	if !dec.Allowed {
-		return nil, problem.New(dec.Code, "refused")
+	if !dec.Allowed() {
+		return nil, problem.New(dec.Code(), "refused")
 	}
 	_, _ = ctx, req
 	return nil, nil
@@ -34,8 +34,8 @@ func (h Handlers) CreateEnrollmentToken(ctx context.Context, req api.CreateEnrol
 	if err != nil {
 		return nil, kit.Problem(h.d, err)
 	}
-	if !dec.Allowed {
-		return nil, problem.New(dec.Code, "refused")
+	if !dec.Allowed() {
+		return nil, problem.New(dec.Code(), "refused")
 	}
 	err = h.d.DB.InTx(ctx, func(tx *sql.Tx) error {
 		lp, _, lerr := kit.LockCaller(ctx, h.d, tx, p)
@@ -43,8 +43,8 @@ func (h Handlers) CreateEnrollmentToken(ctx context.Context, req api.CreateEnrol
 			return lerr
 		}
 		d2, derr := access.Decide(&lp, "create_enrollment_token", access.ServerFacts("create_enrollment_token"))
-		if derr != nil || !d2.Allowed {
-			return problem.New(d2.Code, "refused")
+		if derr != nil || !d2.Allowed() {
+			return problem.New(d2.Code(), "refused")
 		}
 		return nil
 	})
@@ -61,8 +61,8 @@ func (h Handlers) ListIdentities(ctx context.Context, req api.ListIdentitiesRequ
 	if err != nil {
 		return nil, kit.Problem(h.d, err)
 	}
-	if !dec.Allowed {
-		return nil, problem.New(dec.Code, "refused")
+	if !dec.Allowed() {
+		return nil, problem.New(dec.Code(), "refused")
 	}
 	if !access.CanSeeIdentity(p, access.Agent, false, nil) {
 		return nil, nil
@@ -80,11 +80,11 @@ func (h Handlers) ListChannels(ctx context.Context, req api.ListChannelsRequestO
 	if err != nil {
 		return nil, kit.Problem(h.d, err)
 	}
-	if !dec.Allowed {
-		return nil, problem.New(dec.Code, "refused")
+	if !dec.Allowed() {
+		return nil, problem.New(dec.Code(), "refused")
 	}
 	ch := cv
-	if d := access.FilterChannel(p, ch, nil, false, h.d.Settings.Access); !d.Allowed || !access.MayRead(p, ch, nil, h.d.Settings.Access) {
+	if d := access.FilterChannel(p, ch, nil, false, h.d.Settings.Access); !d.Allowed() || !access.MayRead(p, ch, nil, h.d.Settings.Access) {
 		return nil, nil
 	}
 	_ = req

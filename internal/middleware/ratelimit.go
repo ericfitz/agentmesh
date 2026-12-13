@@ -19,7 +19,7 @@ func rateLimited(retryAfter time.Duration) *problem.Error {
 }
 
 // identityKey is a principal's limiter key: its id, bounded.
-func identityKey(p access.Principal) string { return strconv.FormatInt(p.IdentityID, 10) }
+func identityKey(p access.Principal) string { return strconv.FormatInt(p.IdentityID(), 10) }
 
 // RequestLimit is api-30's limit on requests per identity, judged on headers
 // after authentication: an authenticated request to an operation that is

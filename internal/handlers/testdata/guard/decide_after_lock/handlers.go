@@ -30,8 +30,8 @@ func (h Handlers) SendMessage(ctx context.Context, req api.SendMessageRequestObj
 	if err != nil {
 		return nil, kit.Problem(h.d, err)
 	}
-	if !dec.Allowed {
-		return nil, problem.New(dec.Code, "refused")
+	if !dec.Allowed() {
+		return nil, problem.New(dec.Code(), "refused")
 	}
 	_ = req
 	return nil, nil

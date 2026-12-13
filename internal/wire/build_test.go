@@ -36,7 +36,7 @@ func TestBuild_NoStore(t *testing.T) {
 
 func TestSettingsOf(t *testing.T) {
 	s := wire.SettingsOf(config.Config{InboxesEnabled: true, Registration: "enrollment", CatchupMaxMessages: 7})
-	if !s.Access.Inboxes || s.Access.ChannelCreationOpen || s.Registration != "enrollment" || s.CatchupMaxMessages != 7 {
+	if !s.Access.Inboxes() || s.Access.ChannelCreationOpen() || s.Registration != "enrollment" || s.CatchupMaxMessages != 7 {
 		t.Errorf("%+v", s)
 	}
 }

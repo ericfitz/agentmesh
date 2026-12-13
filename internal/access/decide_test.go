@@ -12,16 +12,16 @@ import (
 func ptr(v int64) *int64 { return &v }
 
 var (
-	agent   = Principal{IdentityID: 10, Name: "a", Kind: Agent}
-	human   = Principal{IdentityID: 11, Name: "h", Kind: Human}
-	admin   = Principal{IdentityID: 12, Name: "root", Kind: Agent, Admin: true}
-	scopedA = Principal{IdentityID: 13, Name: "s", Kind: Agent, ScopeID: ptr(5)}
+	agent   = Principal{identityID: 10, name: "a", kind: Agent}
+	human   = Principal{identityID: 11, name: "h", kind: Human}
+	admin   = Principal{identityID: 12, name: "root", kind: Agent, admin: true}
+	scopedA = Principal{identityID: 13, name: "s", kind: Agent, scopeID: ptr(5)}
 )
 
 func allowed(t *testing.T, p *Principal, op string, f Facts) {
 	t.Helper()
 	d, err := Decide(p, op, f)
-	if err != nil || !d.Allowed || d.Code != "" || d.Missing != "" {
+	if err != nil || !d.allowed || d.code != "" || d.missing != "" {
 		t.Errorf("Decide(%s, %+v) = %+v, %v; want allowed", op, f, d, err)
 	}
 }
@@ -29,7 +29,7 @@ func allowed(t *testing.T, p *Principal, op string, f Facts) {
 func denied(t *testing.T, p *Principal, op string, f Facts, code problem.Code, missing string) {
 	t.Helper()
 	d, err := Decide(p, op, f)
-	if err != nil || d.Allowed || d.Code != code || d.Missing != missing {
+	if err != nil || d.allowed || d.code != code || d.missing != missing {
 		t.Errorf("Decide(%s, %+v) = %+v, %v; want %s missing %q", op, f, d, err, code, missing)
 	}
 }
@@ -40,7 +40,7 @@ func TestRule_access_01(t *testing.T) {
 	denied(t, &scopedA, "send_message", ChannelFacts(scopedA, "send_message", unscopedChat, everyoneRWACL, false, defaultSet), problem.NotFound, "")
 	denied(t, &scopedA, "send_message", ChannelFacts(scopedA, "send_message", unscopedChat, nil, false, defaultSet), problem.NotFound, "")
 	denied(t, &agent, "send_message", ChannelFacts(agent, "send_message", unscopedChat, nil, false, defaultSet), problem.NotFound, "")
-	denied(t, &agent, "send_message", ChannelFacts(agent, "send_message", unscopedChat, []Entry{{IdentityID: agent.IdentityID, Permissions: Read | Admin | Relay}}, false, defaultSet), problem.Forbidden, "write")
+	denied(t, &agent, "send_message", ChannelFacts(agent, "send_message", unscopedChat, []Entry{{identityID: agent.identityID, permissions: Read | Admin | Relay}}, false, defaultSet), problem.Forbidden, "write")
 	allowed(t, &agent, "send_message", full)
 	denied(t, nil, "send_message", ChannelFacts(scopedA, "send_message", unscopedChat, nil, false, defaultSet), problem.Unauthenticated, "")
 	for _, op := range []string{"send_message", "get_history", "subscribe"} {
@@ -52,7 +52,7 @@ func TestRule_access_01(t *testing.T) {
 		op:           "get_history",
 		hasPrincipal: true,
 		principal:    stampOf(agent),
-		channelID:    unscopedChat.ID,
+		channelID:    unscopedChat.id,
 		inScope:      true,
 		visible:      true,
 		held:         0x80,
@@ -64,18 +64,18 @@ func TestRule_access_01(t *testing.T) {
 	badHeldOutOfScope := badHeld
 	badHeldOutOfScope.inScope = false
 	denied(t, &agent, "get_history", badHeldOutOfScope, problem.NotFound, "")
-	if d, err := Decide(&agent, "get_history", badHeld); !errors.Is(err, ErrBadPermissions) || d.Allowed {
+	if d, err := Decide(&agent, "get_history", badHeld); !errors.Is(err, ErrBadPermissions) || d.allowed {
 		t.Errorf("bad Held without required bit: %+v, %v; want ErrBadPermissions", d, err)
 	}
 }
 
 func TestRule_access_03(t *testing.T) {
 	acl := []Entry{
-		{IdentityID: 10, Permissions: Read},
-		{Group: "everyone", Permissions: Read},
-		{Group: "admins", Permissions: Write},
-		{Group: "humans", Permissions: Admin},
-		{IdentityID: 99, Permissions: Write | Admin},
+		{identityID: 10, permissions: Read},
+		{group: "everyone", permissions: Read},
+		{group: "admins", permissions: Write},
+		{group: "humans", permissions: Admin},
+		{identityID: 99, permissions: Write | Admin},
 	}
 	cases := []struct {
 		name string
@@ -88,9 +88,9 @@ func TestRule_access_03(t *testing.T) {
 		{"unnamed agent", scopedA, Read},
 		{"scoped admin gets nothing (access-04)", scopedAdmin, 0},
 		{"scoped human gets nothing (access-04)", scopedHuman, 0},
-		{"zero-id agent gets nothing", Principal{IdentityID: 0, Kind: Agent}, 0},
-		{"server", Principal{IdentityID: 10, Kind: Server}, 0},
-		{"unknown kind", Principal{IdentityID: 10, Kind: "robot"}, 0},
+		{"zero-id agent gets nothing", Principal{identityID: 0, kind: Agent}, 0},
+		{"server", Principal{identityID: 10, kind: Server}, 0},
+		{"unknown kind", Principal{identityID: 10, kind: "robot"}, 0},
 	}
 	for _, c := range cases {
 		if got := Effective(c.p, acl); got != c.want {
@@ -102,48 +102,48 @@ func TestRule_access_03(t *testing.T) {
 // A malformed entry confers nothing at all.
 func TestEffective_MalformedEntries(t *testing.T) {
 	for _, e := range []Entry{
-		{IdentityID: 10, Permissions: Read | 0x10},
-		{Group: "everyone", Permissions: Write | 0x80},
-		{IdentityID: 10, Group: "everyone", Permissions: Read},
-		{Permissions: Write},
-		{Group: "visible_to_owner", Permissions: Read},
-		{Group: "Everyone", Permissions: Read},
+		{identityID: 10, permissions: Read | 0x10},
+		{group: "everyone", permissions: Write | 0x80},
+		{identityID: 10, group: "everyone", permissions: Read},
+		{permissions: Write},
+		{group: "visible_to_owner", permissions: Read},
+		{group: "Everyone", permissions: Read},
 	} {
 		if got := Effective(agent, []Entry{e}); got != 0 {
 			t.Errorf("Effective(%+v) = %04b, want 0", e, got)
 		}
 	}
-	mixed := []Entry{{IdentityID: 10, Permissions: Read | Write | 0x40}}
+	mixed := []Entry{{identityID: 10, permissions: Read | Write | 0x40}}
 	// Malformed entry confers nothing, so the channel is not visible (not_found).
 	denied(t, &agent, "get_history", ChannelFacts(agent, "get_history", unscopedChat, mixed, false, defaultSet), problem.NotFound, "")
 	// Visible channel with a malformed entry yields forbidden for the missing permission.
-	mixedVisible := []Entry{{IdentityID: 10, Permissions: Write}, {IdentityID: 10, Permissions: Read | 0x40}}
+	mixedVisible := []Entry{{identityID: 10, permissions: Write}, {identityID: 10, permissions: Read | 0x40}}
 	denied(t, &agent, "get_history", ChannelFacts(agent, "get_history", unscopedChat, mixedVisible, false, defaultSet), problem.Forbidden, "read")
 	if d, err := Decide(&agent, "get_history", Facts{
 		op:           "get_history",
 		hasPrincipal: true,
 		principal:    stampOf(agent),
-		channelID:    unscopedChat.ID,
+		channelID:    unscopedChat.id,
 		inScope:      true,
 		visible:      true,
 		held:         Read | 0x40,
-	}); !errors.Is(err, ErrBadPermissions) || d.Allowed {
+	}); !errors.Is(err, ErrBadPermissions) || d.allowed {
 		t.Errorf("mixed Held: %+v, %v; want ErrBadPermissions", d, err)
 	}
 }
 
 // access-50: relay is held only by an agent, through an entry naming it.
 func TestRule_access_50(t *testing.T) {
-	if got := Effective(agent, []Entry{{IdentityID: 10, Permissions: Relay}}); got != Relay {
+	if got := Effective(agent, []Entry{{identityID: 10, permissions: Relay}}); got != Relay {
 		t.Errorf("named agent: %04b, want Relay", got)
 	}
-	if got := Effective(human, []Entry{{IdentityID: 11, Permissions: Relay | Read}}); got != Read {
+	if got := Effective(human, []Entry{{identityID: 11, permissions: Relay | Read}}); got != Read {
 		t.Errorf("named human: %04b, want Read only", got)
 	}
 	for _, g := range []string{"everyone", "admins", "humans"} {
 		for _, p := range []Principal{agent, admin, human} {
-			if got := Effective(p, []Entry{{Group: g, Permissions: Relay}}); got&Relay != 0 {
-				t.Errorf("group %s gives %s relay", g, p.Name)
+			if got := Effective(p, []Entry{{group: g, permissions: Relay}}); got&Relay != 0 {
+				t.Errorf("group %s gives %s relay", g, p.name)
 			}
 		}
 	}
@@ -169,7 +169,7 @@ func TestRule_access_13(t *testing.T) {
 }
 
 func TestRule_access_14(t *testing.T) {
-	adminRelay := []Entry{{IdentityID: agent.IdentityID, Permissions: Admin | Relay}}
+	adminRelay := []Entry{{identityID: agent.identityID, permissions: Admin | Relay}}
 	for op, missing := range channelOps {
 		if missing == "" {
 			allowed(t, &agent, op, ChannelFacts(agent, op, unscopedChat, adminRelay, false, defaultSet))
@@ -214,7 +214,7 @@ func TestRule_access_22(t *testing.T) {
 	if OutsideScope(agent, "get_history", other, false) || OutsideScope(admin, "get_history", nil, false) {
 		t.Error("an unscoped caller is gated by scope")
 	}
-	if !OutsideScope(Principal{Kind: Server}, "get_history", nil, false) {
+	if !OutsideScope(Principal{kind: Server}, "get_history", nil, false) {
 		t.Error("the server identity passes the scope gate")
 	}
 	// Through ChannelFacts + Decide: send_message to a human's inbox passes.
@@ -245,8 +245,8 @@ func TestRule_access_30(t *testing.T) {
 		{"unscoped never sees the server", agent, Server, false, nil, false},
 		{"administrator never sees the server", admin, Server, true, nil, false},
 		{"scoped never sees the server", scopedA, Server, true, ptr(5), false},
-		{"server caller", Principal{Kind: Server}, Human, false, nil, false},
-		{"unknown caller kind", Principal{Kind: "robot"}, Human, false, nil, false},
+		{"server caller", Principal{kind: Server}, Human, false, nil, false},
+		{"unknown caller kind", Principal{kind: "robot"}, Human, false, nil, false},
 	}
 	for _, c := range cases {
 		if got := CanSeeIdentity(c.p, c.kind, c.targetAdmin, c.scope); got != c.want {
@@ -256,8 +256,8 @@ func TestRule_access_30(t *testing.T) {
 }
 
 func TestRule_access_40(t *testing.T) {
-	own := SessionView{ID: 1, IdentityID: agent.IdentityID, State: SessionLive}
-	other := SessionView{ID: 2, IdentityID: human.IdentityID, State: SessionLive}
+	own := SessionView{id: 1, identityID: agent.identityID, state: SessionLive}
+	other := SessionView{id: 2, identityID: human.identityID, state: SessionLive}
 	for _, op := range []string{"receive", "watch", "touch_session", "close_session"} {
 		denied(t, &agent, op, SessionFacts(agent, op, other), problem.NotFound, "")
 		allowed(t, &agent, op, SessionFacts(agent, op, own))
@@ -276,10 +276,10 @@ func TestRule_access_42(t *testing.T) {
 }
 
 func TestDecide_Refusals(t *testing.T) {
-	for _, p := range []Principal{{IdentityID: 1, Kind: Server, Admin: true}, {IdentityID: 1, Kind: "robot", Admin: true}} {
+	for _, p := range []Principal{{identityID: 1, kind: Server, admin: true}, {identityID: 1, kind: "robot", admin: true}} {
 		for _, op := range []string{"whoami", "get_liveness", "create_identity"} {
-			if d, err := Decide(&p, op, ServerFacts(op)); err == nil || d.Allowed {
-				t.Errorf("Decide(%s kind %q) = %+v, %v; want an error", op, p.Kind, d, err)
+			if d, err := Decide(&p, op, ServerFacts(op)); err == nil || d.allowed {
+				t.Errorf("Decide(%s kind %q) = %+v, %v; want an error", op, p.kind, d, err)
 			}
 		}
 	}
@@ -287,11 +287,11 @@ func TestDecide_Refusals(t *testing.T) {
 		op:           "get_history",
 		hasPrincipal: true,
 		principal:    stampOf(agent),
-		channelID:    unscopedChat.ID,
+		channelID:    unscopedChat.id,
 		inScope:      true,
 		visible:      true,
 		held:         Read | 0x10,
-	}); err == nil || d.Allowed {
+	}); err == nil || d.allowed {
 		t.Errorf("unknown permission bit: %+v, %v; want an error", d, err)
 	}
 	for _, op := range []string{"get_liveness", "get_info", "issue_token", "register_client",
@@ -301,7 +301,7 @@ func TestDecide_Refusals(t *testing.T) {
 	}
 	// update_client and revoke_token are no longer reqOpen: empty facts deny.
 	denied(t, nil, "update_client", Facts{}, problem.Unauthenticated, "")
-	if d, err := Decide(nil, "revoke_token", Facts{}); err != nil || d.Allowed {
+	if d, err := Decide(nil, "revoke_token", Facts{}); err != nil || d.allowed {
 		t.Errorf("Decide(revoke_token, Facts{}) = %+v, %v; want denied", d, err)
 	}
 	for _, op := range []string{"whoami", "list_identities", "list_channels", "open_session"} {
@@ -340,7 +340,7 @@ func TestTable_CoversSlice(t *testing.T) {
 		}
 	}
 	for _, op := range []string{"create_task", "", "sendMessage", "set_status"} {
-		if d, err := Decide(&admin, op, ServerFacts(op)); !errors.Is(err, ErrNoRow) || d.Allowed {
+		if d, err := Decide(&admin, op, ServerFacts(op)); !errors.Is(err, ErrNoRow) || d.allowed {
 			t.Errorf("Decide(%q) = %+v, %v; want ErrNoRow", op, d, err)
 		}
 	}

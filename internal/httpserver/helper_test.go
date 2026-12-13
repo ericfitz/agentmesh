@@ -30,7 +30,7 @@ import (
 const validToken = "amtok_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
 
 // alice is validToken's identity.
-var alice = access.Principal{IdentityID: 1, Name: "alice", Kind: access.Agent}
+var alice = access.NewPrincipal(1, "alice", access.Agent, false, nil, time.Time{})
 
 // tokenN is a well-formed server token numbered n, distinct from validToken.
 func tokenN(n int) string { return fmt.Sprintf("amtok_%043d", n) }

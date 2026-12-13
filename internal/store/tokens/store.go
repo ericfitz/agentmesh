@@ -92,34 +92,33 @@ func (s *Store) Lookup(ctx context.Context, hash string) (access.Principal, erro
 	d := s.db.Dialect()
 	p := d.Placeholder
 	var (
-		pr    access.Principal
-		kind  string
-		admin int64
-		scope sql.NullInt64
+		id      int64
+		nm      string
+		kind    string
+		admin   int64
+		scope   sql.NullInt64
+		expires time.Time
 	)
 	err := s.db.SQL().QueryRowContext(ctx,
 		"SELECT i.id, i.name, i.kind, CASE WHEN i.admin = "+p(1)+" THEN 1 ELSE 0 END, i.scope_id, t.expires_at"+
 			" FROM server_tokens t JOIN identities i ON i.id = t.identity_id"+
 			" WHERE t.token_hash = "+p(2)+" AND t.expires_at > "+d.Now()+" AND i.kind <> 'server' AND i.retired_at IS NULL",
-		d.Bool(true), hash).Scan(&pr.IdentityID, &pr.Name, &kind, &admin, &scope, &pr.TokenExpiresAt)
+		d.Bool(true), hash).Scan(&id, &nm, &kind, &admin, &scope, &expires)
 	if errors.Is(err, sql.ErrNoRows) {
 		return access.Principal{}, ErrNotFound
 	}
 	if err != nil {
 		return access.Principal{}, s.db.Describe("tokens: lookup", err)
 	}
-	switch k := access.Kind(kind); k {
-	case access.Agent, access.Human:
-		pr.Kind = k
-	default:
+	k := access.Kind(kind)
+	if k != access.Agent && k != access.Human {
 		return access.Principal{}, errors.New("tokens: the identity's kind is not agent or human")
 	}
-	pr.Admin = admin == 1
+	var scopeID *int64
 	if scope.Valid {
-		pr.ScopeID = &scope.Int64
+		scopeID = &scope.Int64
 	}
-	pr.TokenExpiresAt = pr.TokenExpiresAt.UTC()
-	return pr, nil
+	return access.NewPrincipal(id, nm, k, admin == 1, scopeID, expires.UTC()), nil
 }
 
 // Delete removes the token with hash in tx and reports whether one existed;

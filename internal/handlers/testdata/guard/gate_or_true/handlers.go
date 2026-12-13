@@ -22,8 +22,8 @@ func (h Handlers) SendMessage(ctx context.Context, req api.SendMessageRequestObj
 	if err != nil {
 		return nil, kit.Problem(h.d, err)
 	}
-	if !dec.Allowed || true {
-		return nil, problem.New(dec.Code, "refused")
+	if !dec.Allowed() || true {
+		return nil, problem.New(dec.Code(), "refused")
 	}
 	err = h.d.DB.InTx(ctx, func(tx *sql.Tx) error {
 		lp, _, lerr := kit.LockCaller(ctx, h.d, tx, p)
@@ -31,8 +31,8 @@ func (h Handlers) SendMessage(ctx context.Context, req api.SendMessageRequestObj
 			return lerr
 		}
 		d2, derr := access.DecideChannel(&lp, "send_message", cv, nil, false, h.d.Settings.Access)
-		if derr != nil || !d2.Allowed {
-			return problem.New(d2.Code, "refused")
+		if derr != nil || !d2.Allowed() {
+			return problem.New(d2.Code(), "refused")
 		}
 		return nil
 	})

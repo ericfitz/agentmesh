@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ericfitz/agentmesh/internal/access"
 	"github.com/ericfitz/agentmesh/internal/handlers/kit"
@@ -30,9 +31,9 @@ func wantProblem(t *testing.T, err error, code problem.Code) *problem.Error {
 func TestPrincipal(t *testing.T) {
 	_, err := kit.Principal(t.Context())
 	_ = wantProblem(t, err, problem.Unauthenticated)
-	want := access.Principal{IdentityID: 7, Name: "a", Kind: access.Agent}
+	want := access.NewPrincipal(7, "a", access.Agent, false, nil, time.Time{})
 	got, err := kit.Principal(access.WithPrincipal(t.Context(), want))
-	if err != nil || got.IdentityID != 7 {
+	if err != nil || got.IdentityID() != 7 {
 		t.Errorf("got %+v, %v", got, err)
 	}
 }
@@ -50,15 +51,15 @@ func (r *resolver) ResolveSession(_ context.Context, id int64, v string) (access
 }
 
 func TestSession(t *testing.T) {
-	p := access.Principal{IdentityID: 7, Kind: access.Agent}
-	r := &resolver{view: access.SessionView{ID: 3, IdentityID: 7, State: access.SessionLive}}
+	p := access.NewPrincipal(7, "", access.Agent, false, nil, time.Time{})
+	r := &resolver{view: access.NewSessionView(3, 7, "", access.SessionLive)}
 	d := kit.Deps{Sessions: r}
 	if v, err := kit.Session(t.Context(), d, p, nil); v != nil || err != nil || r.value != "" {
 		t.Errorf("no header: %v, %v, resolver called with %q", v, err, r.value)
 	}
 	h := "s1"
 	v, err := kit.Session(t.Context(), d, p, &h)
-	if err != nil || v == nil || v.ID != 3 || r.id != 7 || r.value != "s1" {
+	if err != nil || v == nil || v.ID() != 3 || r.id != 7 || r.value != "s1" {
 		t.Errorf("live: %+v, %v (resolver %d %q)", v, err, r.id, r.value)
 	}
 	for _, tc := range []struct {
@@ -127,7 +128,7 @@ func (driverBad) Temporary() bool { return false }
 func TestAudit(t *testing.T) {
 	var buf bytes.Buffer
 	log := slog.New(slog.NewJSONHandler(&buf, nil))
-	ctx := access.WithPrincipal(t.Context(), access.Principal{IdentityID: 9, Name: "root", Kind: access.Human, Admin: true})
+	ctx := access.WithPrincipal(t.Context(), access.NewPrincipal(9, "root", access.Human, true, nil, time.Time{}))
 	kit.Audit(ctx, log, "create_identity", "identity 12", "ok", slog.String("extra", "x"))
 	var rec map[string]any
 	if err := json.Unmarshal(buf.Bytes(), &rec); err != nil {

@@ -63,7 +63,7 @@ func Session(ctx context.Context, d Deps, p access.Principal, header *string) (*
 	if d.Sessions == nil {
 		return nil, problem.New(problem.Internal, problem.DetailInternal)
 	}
-	v, err := d.Sessions.ResolveSession(ctx, p.IdentityID, *header)
+	v, err := d.Sessions.ResolveSession(ctx, p.IdentityID(), *header)
 	if err != nil {
 		return nil, Problem(d, err)
 	}
@@ -129,7 +129,7 @@ func Audit(ctx context.Context, log *slog.Logger, operation, target, outcome str
 		slog.String("outcome", outcome),
 	}
 	if p, ok := access.PrincipalFrom(ctx); ok {
-		a = append(a, slog.Int64("identity_id", p.IdentityID), slog.String("actor", p.Name))
+		a = append(a, slog.Int64("identity_id", p.IdentityID()), slog.String("actor", p.Name()))
 	}
 	for _, at := range attrs {
 		switch at.Key {
@@ -154,7 +154,7 @@ func LockCaller(ctx context.Context, d Deps, tx *sql.Tx, p access.Principal, oth
 	if d.DB == nil {
 		return access.Principal{}, nil, errors.New("kit: LockCaller needs a store")
 	}
-	ids := append([]int64{p.IdentityID}, others...)
+	ids := append([]int64{p.IdentityID()}, others...)
 	rows, err := idrow.LockAll(ctx, tx, d.DB.Dialect(), ids...)
 	if err != nil {
 		return access.Principal{}, nil, err
@@ -166,21 +166,23 @@ func LockCaller(ctx context.Context, d Deps, tx *sql.Tx, p access.Principal, oth
 // and not the server identity. It is LockCaller's decision, apart from the
 // locking.
 func rebuild(p access.Principal, rows map[int64]access.IdentityView, others []int64) (access.Principal, map[int64]access.IdentityView, error) {
-	for _, id := range append([]int64{p.IdentityID}, others...) {
+	for _, id := range append([]int64{p.IdentityID()}, others...) {
 		if _, ok := rows[id]; id <= 0 || !ok {
 			return access.Principal{}, nil, ports.ErrNotFound
 		}
 	}
-	me := rows[p.IdentityID]
-	if me.Retired || me.Kind == access.Server {
+	me := rows[p.IdentityID()]
+	if me.Retired() || me.Kind() == access.Server {
 		return access.Principal{}, nil, problem.New(problem.Unauthenticated, "No valid token was presented.")
 	}
 	out := make(map[int64]access.IdentityView, len(others))
 	for _, id := range others {
 		out[id] = rows[id]
 	}
-	return access.Principal{
-		IdentityID: me.ID, Name: me.Name, Kind: me.Kind, Admin: me.Admin, ScopeID: me.ScopeID,
-		TokenExpiresAt: p.TokenExpiresAt,
-	}, out, nil
+	scope, hasScope := me.ScopeID()
+	var scopePtr *int64
+	if hasScope {
+		scopePtr = &scope
+	}
+	return access.NewPrincipal(me.ID(), me.Name(), me.Kind(), me.Admin(), scopePtr, p.TokenExpiresAt()), out, nil
 }

@@ -36,7 +36,7 @@ type Base struct {
 // SettingsOf is the handlers' view of cfg.
 func SettingsOf(cfg config.Config) kit.Settings {
 	return kit.Settings{
-		Access:               access.Settings{Inboxes: cfg.InboxesEnabled, ChannelCreationOpen: cfg.ChannelCreationOpen},
+		Access:               access.NewSettings(cfg.InboxesEnabled, cfg.ChannelCreationOpen),
 		Registration:         cfg.Registration,
 		AgentTokenLifetime:   cfg.AgentTokenLifetime,
 		SessionLease:         cfg.SessionLease,

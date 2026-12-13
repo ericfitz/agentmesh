@@ -17,11 +17,31 @@ const (
 	Relay
 )
 
+// NewEntry builds one ACL entry: a naming of an identity (identityID, group
+// empty) or of a group, and its permissions. A malformed entry (both or
+// neither, an undefined bit) is accepted here and confers nothing in Effective.
+// The stores call it; a handler never does.
+func NewEntry(identityID int64, group string, permissions Permissions) Entry {
+	return Entry{identityID: identityID, group: group, permissions: permissions}
+}
+
+// IdentityID is the identity the entry names, or 0 for a group entry.
+func (e Entry) IdentityID() int64 { return e.identityID }
+
+// Group is the group the entry names, or "" for an identity entry.
+func (e Entry) Group() string { return e.group }
+
+// Permissions is the entry's permission bits.
+func (e Entry) Permissions() Permissions { return e.permissions }
+
 // Entry is one ACL entry: an identity or a group, and its permissions.
+//
+// The fields are unexported (ADR 0005 Decision 30): NewEntry builds one, the
+// accessors read it, and a handler never sees a bit of it.
 type Entry struct {
-	IdentityID  int64
-	Group       string
-	Permissions Permissions
+	identityID  int64
+	group       string
+	permissions Permissions
 }
 
 type principalStamp struct {
@@ -33,10 +53,10 @@ type principalStamp struct {
 }
 
 func stampOf(p Principal) principalStamp {
-	k := principalStamp{id: p.IdentityID, kind: p.Kind, admin: p.Admin}
-	if p.ScopeID != nil {
+	k := principalStamp{id: p.identityID, kind: p.kind, admin: p.admin}
+	if p.scopeID != nil {
 		k.hasScope = true
-		k.scopeID = *p.ScopeID
+		k.scopeID = *p.scopeID
 	}
 	return k
 }
@@ -64,11 +84,25 @@ type Facts struct {
 }
 
 // Decision is the outcome of Decide.
+//
+// Only Decide and the helpers built on it produce a Decision: its fields are
+// unexported and nothing outside this package can set them. The zero value
+// does not allow.
 type Decision struct {
-	Allowed bool
-	Code    problem.Code
-	Missing string
+	allowed bool
+	code    problem.Code
+	missing string
 }
+
+// Allowed reports whether the operation may proceed.
+func (d Decision) Allowed() bool { return d.allowed }
+
+// Code is the problem code of a refusal; empty for an allowed decision and for
+// a refusal that must render no problem (identity-26).
+func (d Decision) Code() problem.Code { return d.code }
+
+// Missing names what a refusal lacked ("read", "write", "administrator"), or "".
+func (d Decision) Missing() string { return d.missing }
 
 // ErrNoRow is returned for an operation the access table has no row for.
 var ErrNoRow = errors.New("access: no access table row")
@@ -90,10 +124,10 @@ func ordinary(k Kind) bool { return k == Agent || k == Human }
 // validPrincipal reports whether p is an ordinary caller with a positive ID
 // obeying access-04 (administrators and humans are never scoped).
 func validPrincipal(p Principal) bool {
-	if !ordinary(p.Kind) || p.IdentityID <= 0 {
+	if !ordinary(p.kind) || p.identityID <= 0 {
 		return false
 	}
-	if p.ScopeID != nil && (p.Admin || p.Kind == Human) {
+	if p.scopeID != nil && (p.admin || p.kind == Human) {
 		return false
 	}
 	return true
@@ -111,32 +145,32 @@ func Effective(p Principal, acl []Entry) Permissions {
 	}
 	var held Permissions
 	for _, e := range acl {
-		if e.Permissions&^allPermissions != 0 || (e.IdentityID != 0) == (e.Group != "") {
+		if e.permissions&^allPermissions != 0 || (e.identityID != 0) == (e.group != "") {
 			continue
 		}
-		grant := e.Permissions
+		grant := e.permissions
 		var applies bool
-		switch e.Group {
+		switch e.group {
 		case "":
-			applies = e.IdentityID == p.IdentityID
-			if p.Kind != Agent {
+			applies = e.identityID == p.identityID
+			if p.kind != Agent {
 				grant &^= Relay
 			}
 		case "everyone":
 			applies = true
 		case "admins":
-			applies = p.Admin
+			applies = p.admin
 		case "humans":
-			applies = p.Kind == Human
+			applies = p.kind == Human
 		}
-		if e.Group != "" {
+		if e.group != "" {
 			grant &^= Relay
 		}
 		if applies {
 			held |= grant
 		}
 	}
-	if p.Admin {
+	if p.admin {
 		held |= Admin
 	}
 	return held
@@ -154,10 +188,10 @@ func CanSeeIdentity(p Principal, targetKind Kind, targetAdmin bool, targetScope 
 		return false
 	}
 	switch {
-	case p.ScopeID == nil, targetKind == Human, targetAdmin:
+	case p.scopeID == nil, targetKind == Human, targetAdmin:
 		return true
 	}
-	return targetScope != nil && *targetScope == *p.ScopeID
+	return targetScope != nil && *targetScope == *p.scopeID
 }
 
 // OutsideScope is access-01's scope gate for a channel of channelScope (nil:
@@ -168,7 +202,7 @@ func OutsideScope(p Principal, op string, channelScope *int64, inboxOfVisibleIde
 	if !validPrincipal(p) {
 		return true
 	}
-	if p.ScopeID == nil || (channelScope != nil && *channelScope == *p.ScopeID) {
+	if p.scopeID == nil || (channelScope != nil && *channelScope == *p.scopeID) {
 		return false
 	}
 	return op != "send_message" || !inboxOfVisibleIdentity
@@ -193,33 +227,33 @@ func Decide(p *Principal, op string, f Facts) (Decision, error) {
 	}
 	switch req {
 	case reqOpen:
-		return Decision{Allowed: true}, nil
+		return Decision{allowed: true}, nil
 	case reqRegistrationToken:
 		if !f.regTokenValid {
 			return deny(problem.Unauthenticated, ""), nil
 		}
-		return Decision{Allowed: true}, nil
+		return Decision{allowed: true}, nil
 	case reqTokenHolder:
 		if !f.tokenFound {
 			// identity-26: return no renderable problem.Code so a handler
 			// cannot accidentally turn a miss into a 403 or 404 oracle.
 			return Decision{}, nil
 		}
-		return Decision{Allowed: true}, nil
+		return Decision{allowed: true}, nil
 	}
 	if p == nil {
 		return deny(problem.Unauthenticated, ""), nil
 	}
 	switch req {
 	case reqAuthenticated:
-		return Decision{Allowed: true}, nil
+		return Decision{allowed: true}, nil
 	case reqAdministrator:
-		return requireAdmin(f.server && p.Admin), nil
+		return requireAdmin(f.server && p.admin), nil
 	case reqCreation:
 		if !f.creationChecked || !f.hasPrincipal || f.principal != stampOf(*p) {
 			return deny(problem.Forbidden, "administrator"), nil
 		}
-		return requireAdmin(f.creationOpen || p.Admin), nil
+		return requireAdmin(f.creationOpen || p.admin), nil
 	case reqOwnSession:
 		if !f.hasPrincipal || f.principal != stampOf(*p) || f.sessionID <= 0 {
 			return deny(problem.NotFound, ""), nil
@@ -242,20 +276,20 @@ func Decide(p *Principal, op string, f Facts) (Decision, error) {
 	return Decision{}, ErrNoRow
 }
 
-func deny(c problem.Code, missing string) Decision { return Decision{Code: c, Missing: missing} }
+func deny(c problem.Code, missing string) Decision { return Decision{code: c, missing: missing} }
 
 func requireAdmin(ok bool) Decision {
 	if !ok {
 		return deny(problem.Forbidden, "administrator")
 	}
-	return Decision{Allowed: true}
+	return Decision{allowed: true}
 }
 
 func visible(ok bool) Decision {
 	if !ok {
 		return deny(problem.NotFound, "")
 	}
-	return Decision{Allowed: true}
+	return Decision{allowed: true}
 }
 
 func permission(f Facts, need Permissions, name string) (Decision, error) {
@@ -268,5 +302,5 @@ func permission(f Facts, need Permissions, name string) (Decision, error) {
 	if f.held&need == 0 {
 		return deny(problem.Forbidden, name), nil
 	}
-	return Decision{Allowed: true}, nil
+	return Decision{allowed: true}, nil
 }

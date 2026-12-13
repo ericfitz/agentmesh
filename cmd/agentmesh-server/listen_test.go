@@ -68,7 +68,7 @@ type fakeAuth struct{ hash string }
 
 func (f fakeAuth) Lookup(_ context.Context, hash string) (access.Principal, error) {
 	if hash == f.hash {
-		return access.Principal{IdentityID: 1, Name: "agent-1", Kind: access.Agent, TokenExpiresAt: time.Now().Add(time.Hour)}, nil
+		return access.NewPrincipal(1, "agent-1", access.Agent, false, nil, time.Now().Add(time.Hour)), nil
 	}
 	return access.Principal{}, tokens.ErrNotFound
 }

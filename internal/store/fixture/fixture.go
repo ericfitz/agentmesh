@@ -111,23 +111,23 @@ func NewAgent(t *testing.T, env *storetest.Env, opts ...AgentOption) Agent {
 			return err
 		}
 		if cfg.admin {
-			if err := ids.GrantAdmin(ctx, tx, v.ID); err != nil {
+			if err := ids.GrantAdmin(ctx, tx, v.ID()); err != nil {
 				return err
 			}
 		} else {
-			if _, err := idrow.LockLive(ctx, tx, d, v.ID); err != nil {
+			if _, err := idrow.LockLive(ctx, tx, d, v.ID()); err != nil {
 				return err
 			}
 		}
-		_, _, err = tokStore.Insert(ctx, tx, v.ID, hash, time.Hour)
+		_, _, err = tokStore.Insert(ctx, tx, v.ID(), hash, time.Hour)
 		return err
 	}); err != nil {
 		t.Fatalf("fixture.NewAgent(%q): %v", name, env.DB.Describe("fixture: new agent", err))
 	}
 
 	return Agent{
-		ID:      v.ID,
-		Name:    v.Name,
+		ID:      v.ID(),
+		Name:    v.Name(),
 		Token:   raw,
 		InboxID: inboxID,
 	}
