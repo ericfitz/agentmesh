@@ -107,7 +107,7 @@ func Bearer(auth Authenticator, b LookupBound) func(http.Handler) http.Handler {
 				return
 			}
 			if info := infoFrom(r.Context()); info != nil {
-				info.identity = p.Name
+				info.identity = p.Name()
 			}
 			next.ServeHTTP(w, r.WithContext(access.WithPrincipal(r.Context(), p)))
 		})

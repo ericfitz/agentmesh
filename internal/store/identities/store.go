@@ -98,13 +98,7 @@ func (s *Store) Create(ctx context.Context, tx *sql.Tx, n NewIdentity) (v access
 
 	hook.Reach(ctx, "identities.create.after_insert")
 
-	v = access.IdentityView{
-		ID:      id,
-		Name:    n.Name,
-		Kind:    access.Agent,
-		Admin:   false,
-		ScopeID: scopeCopy,
-	}
+	v = access.NewIdentityView(id, n.Name, access.Agent, false, scopeCopy, false)
 	inboxID, err = s.seams.Inbox.ProvisionInbox(ctx, tx, v)
 	if err != nil {
 		return access.IdentityView{}, 0, err
@@ -199,7 +193,7 @@ func (s *Store) GrantAdmin(ctx context.Context, tx *sql.Tx, identityID int64) er
 	if err != nil {
 		return err
 	}
-	if v.Kind == access.Server || v.ScopeID != nil {
+	if _, scoped := v.ScopeID(); v.Kind() == access.Server || scoped {
 		return ErrBadInput
 	}
 	p := d.Placeholder

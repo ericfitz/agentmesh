@@ -28,7 +28,7 @@ func TestRule_api_30(t *testing.T) {
 		second := tokenN(2)
 		ts.Auth.Add(second, alice)
 		bob := tokenN(3)
-		ts.Auth.Add(bob, access.Principal{IdentityID: 2, Name: "bob", Kind: access.Agent})
+		ts.Auth.Add(bob, access.NewPrincipal(2, "bob", access.Agent, false, nil, time.Time{}))
 		for i, tok := range []string{validToken, second, validToken} {
 			if rec := ts.ServeDirect(ts.NewRequest("", "GET", pathChannels, nil, withHeader("Authorization", "Bearer "+tok))); rec.Code != 200 {
 				t.Fatalf("request %d: %d", i+1, rec.Code)
@@ -306,7 +306,7 @@ func TestNew_DefaultLimits(t *testing.T) {
 		t.Errorf("auth attempt 31: %d, want 429", rec.Code)
 	}
 	bob := tokenN(4)
-	ts.Auth.Add(bob, access.Principal{IdentityID: 2, Name: "bob", Kind: access.Agent})
+	ts.Auth.Add(bob, access.NewPrincipal(2, "bob", access.Agent, false, nil, time.Time{}))
 	as := withHeader("Authorization", "Bearer "+bob)
 	if rec := ts.ServeDirect(ts.NewRequest("", "POST", pathMessages, xs(8<<20), as)); rec.Code == 429 {
 		t.Error("8 MiB refused")

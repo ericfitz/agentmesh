@@ -7,7 +7,7 @@ func TestSessionView_ZeroIsGone(t *testing.T) {
 	if SessionGone != 0 {
 		t.Fatalf("SessionGone = %d, want 0", SessionGone)
 	}
-	if (SessionView{}).State != SessionGone {
+	if (SessionView{}).state != SessionGone {
 		t.Error("a zero SessionView is not gone")
 	}
 	if SessionLive == SessionGone || SessionLapsed == SessionGone || SessionLive == SessionLapsed {

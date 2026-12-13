@@ -41,6 +41,9 @@ func (o Options) validate() error {
 // runtimePoolCap is the runtime pool's cap per run.
 const runtimePoolCap = 4
 
+// ownerPoolCap is the run's owner pool.
+const ownerPoolCap = 2
+
 // Env is one engine's run: the runtime store, the owner's pool and the names.
 type Env struct {
 	Engine      dialect.Engine
@@ -219,7 +222,7 @@ func setupEngine(tg targets, e dialect.Engine, opts Options) (*Env, error) {
 func (env *Env) open(ctx context.Context, tg targets) error {
 	var err error
 	n := env.names
-	env.ownerDB, err = store.Open(ctx, storeConfig(tg, env.ora, env.Engine, n.Owner, n.Owner.Name, 2))
+	env.ownerDB, err = store.Open(ctx, storeConfig(tg, env.ora, env.Engine, n.Owner, n.Owner.Name, ownerPoolCap))
 	if err != nil {
 		return err
 	}

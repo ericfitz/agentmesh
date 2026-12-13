@@ -12,14 +12,22 @@ TOOLS := github.com/oapi-codegen/oapi-codegen/v2/cmd/oapi-codegen golang.org/x/v
 
 # Files changed on this branch, in the working tree, and untracked (renames are
 # not detected: a moved file selects by both its old and its new path); override with CHANGED=...
-# Without origin/main the branch's base is unknown: the targets that use CHANGED
-# fail naming it rather than silently narrowing the selection.
+# The paths are computed against CHECK_BASE (ADR 0005 Decision 22): origin/main
+# by default, origin/part-2 for a task PR into part-2. An unknown base never
+# means "nothing changed": a base that does not resolve, shares no history with
+# HEAD or is not a plain ref name stops the targets that use CHANGED, naming
+# it (scripts/check-base.sh, which also fetches origin/<branch> first).
+# CHECK_BASE is read unexpanded ($(value), as RUN is below) and handed to the
+# script quoted, as data: it is never run, expanded or put in a git command here.
+CHECK_BASE ?= origin/main
+sq = '$(subst ','\'',$(1))'
 ifeq ($(origin CHANGED),undefined)
 ifneq ($(filter check selected selected-print,$(or $(MAKECMDGOALS),check)),)
-MERGE_BASE := $(shell git merge-base HEAD origin/main 2>/dev/null)
-ifeq ($(MERGE_BASE),)
-$(error cannot compute CHANGED: no merge base with origin/main; run git fetch origin, or pass CHANGED=...)
+CHECK_BASE_OUT := $(shell scripts/check-base.sh $(call sq,$(value CHECK_BASE)))
+ifneq ($(firstword $(CHECK_BASE_OUT)),OK)
+$(error $(wordlist 2,$(words $(CHECK_BASE_OUT)),$(CHECK_BASE_OUT)))
 endif
+MERGE_BASE := $(word 2,$(CHECK_BASE_OUT))
 CHANGED_RAW := $(shell { git diff --no-renames --name-only $(MERGE_BASE) && git diff --no-renames --name-only HEAD && git ls-files --others --exclude-standard; } 2>/dev/null && echo CHANGED-OK)
 ifeq ($(filter CHANGED-OK,$(CHANGED_RAW)),)
 $(error cannot compute CHANGED: git diff or git ls-files failed; pass CHANGED=... or fix the repository)
@@ -37,17 +45,30 @@ endif
 DOCS_PATHS := docs/% %.md LICENSE .gitignore
 CODE_CHANGED := $(filter-out $(DOCS_PATHS),$(CHANGED))
 
-# Store row: a change only under internal/store/tokens/ runs that package
-# alone (store-test-tokens); any other store path runs the whole suite. The
-# API row below also selects every internal/store/ path (ADR 0004 Decision 5),
-# so a store change runs api-test too.
-STORE_PATHS := internal/store/% internal/access/% internal/secret/% tools/dbreset/% tools/adbsetup/% tools/pgscram/% deploy/compose.yaml scripts/dev-db.sh scripts/test-preflight.sh scripts/db-reset.sh scripts/with-keys.sh Makefile go.mod go.sum
+# Store rows (the part 2 inventory's section 6.5): one line per area, each
+# stream editing only its own. A change only under an area's paths runs that
+# area's target (store-test with the area's STORE_PKGS: the packages of the
+# area and the store packages that import them; the PR that adds an importer
+# adds the package to the importing area's directories below). Any other
+# internal/store/ path runs the whole suite: the shared pieces (store.go, the
+# seams, ports, hook, storetest, fixture, idrow) and, whatever the base, the
+# schema, dialect, ora, pg and applier directories. The API row below also
+# selects every internal/store/ path (ADR 0004 Decision 5), so a store change
+# runs api-test too.
+STORE_AREAS := identity chat delivery idempotency
+STORE_DIRS_identity := internal/store/identities internal/store/tokens internal/store/bootstrap internal/handlers/kit
+STORE_DIRS_chat := internal/store/channels internal/store/messages
+STORE_DIRS_delivery := internal/store/delivery
+STORE_DIRS_idempotency := internal/store/idempotency
+STORE_AREA_PATHS := $(foreach a,$(STORE_AREAS),$(addsuffix /%,$(STORE_DIRS_$(a))))
+STORE_PATHS := internal/store/% internal/handlers/kit/% internal/access/% internal/secret/% tools/dbreset/% tools/adbsetup/% tools/pgscram/% deploy/compose.yaml scripts/dev-db.sh scripts/test-preflight.sh scripts/db-reset.sh scripts/with-keys.sh Makefile go.mod go.sum
 STORE_CHANGED := $(filter $(STORE_PATHS),$(CODE_CHANGED))
-STORE_SUITE := $(if $(STORE_CHANGED),$(if $(filter-out internal/store/tokens/%,$(STORE_CHANGED)),store-test,store-test-tokens))
+STORE_AREA_SUITES := $(foreach a,$(STORE_AREAS),$(if $(filter $(addsuffix /%,$(STORE_DIRS_$(a))),$(STORE_CHANGED)),store-test-$(a)))
+STORE_SUITE := $(if $(STORE_CHANGED),$(if $(filter-out $(STORE_AREA_PATHS),$(STORE_CHANGED)),store-test,$(STORE_AREA_SUITES)))
 
 # API row: the HTTP chain and its packages run api-test (Postgres unless
 # AGENTMESH_API_ENGINE says otherwise); CATS joins this row in part 2.
-API_PATHS := api/% internal/store/% internal/api/% internal/middleware/% internal/httpserver/% internal/problem/% internal/opmeta/% internal/ratelimit/% internal/handlers/% internal/access/% internal/secret/% internal/config/% internal/apitest/% cmd/% go.mod go.sum
+API_PATHS := api/% internal/store/% internal/api/% internal/middleware/% internal/httpserver/% internal/problem/% internal/opmeta/% internal/ratelimit/% internal/handlers/% internal/wire/% internal/access/% internal/secret/% internal/config/% internal/apitest/% cmd/% go.mod go.sum
 API_CHANGED := $(filter $(API_PATHS),$(CODE_CHANGED))
 
 # Scripts row and image row.
@@ -64,10 +85,10 @@ SELECTED_ALL := $(sort \
 	$(if $(filter $(IMAGE_PATHS),$(CODE_CHANGED)),image) \
 	$(if $(UNNAMED_CHANGED),store-test api-test scripts-test) \
 )
-# store-test covers store-test-tokens: never both.
-SELECTED := $(if $(filter store-test,$(SELECTED_ALL)),$(filter-out store-test-tokens,$(SELECTED_ALL)),$(SELECTED_ALL))
+# store-test covers every area target: never both.
+SELECTED := $(if $(filter store-test,$(SELECTED_ALL)),$(filter-out $(addprefix store-test-,$(STORE_AREAS)),$(SELECTED_ALL)),$(SELECTED_ALL))
 
-.PHONY: check lint generate generate-check unit vuln scripts-test image dev-up dev-down dev-up-test preflight store-test store-test-tokens api-test api-test-postgres api-test-oracle cats db-reset selected selected-print unit-linux release-check
+.PHONY: check lint generate generate-check unit vuln scripts-test image dev-up dev-down dev-up-test preflight store-test $(addprefix store-test-,$(STORE_AREAS)) api-test api-test-postgres api-test-oracle cats db-reset selected selected-print unit-linux release-check
 
 check: lint generate-check unit vuln selected
 
@@ -139,7 +160,7 @@ dev-up-test:
 # The store suite on the engines AGENTMESH_TEST_ENGINES selects (default both).
 # Only the selected engines' keys are loaded. The run fails if any file under
 # $(TEST_OUT) holds a loaded key's value or the test sentinel password.
-STORE_PKGS ?= ./internal/store/... ./tools/...
+STORE_PKGS ?= ./internal/store/... ./internal/handlers/kit/... ./tools/...
 export AGENTMESH_TEST_ENGINES ?= postgres,oracle
 comma := ,
 STORE_ENGINES := $(subst $(comma), ,$(AGENTMESH_TEST_ENGINES))
@@ -184,10 +205,15 @@ store-test: preflight
 		-tags store -p 1 -timeout 30m $(STORE_PKGS)
 	@scripts/sentinel-scan.sh store-test $(TEST_OUT)
 
-# store-test with the tokens package alone: the same recipe, so its sweep,
-# preflight, --scan and sentinel check are not written twice.
-store-test-tokens:
-	$(MAKE) store-test STORE_PKGS=./internal/store/tokens/...
+# store-test with one area's packages alone: the same recipe, so its sweep,
+# preflight, --scan and sentinel check are not written twice. Only the area's
+# directories that exist are named (go test fails on a pattern with no
+# directory); an area with none yet fails here, naming itself.
+STORE_AREA_TARGETS := $(addprefix store-test-,$(STORE_AREAS))
+$(STORE_AREA_TARGETS): store-test-%:
+	@pkgs='$(patsubst %,./%/...,$(wildcard $(STORE_DIRS_$*)))'; \
+	if [ -z "$$pkgs" ]; then echo "store-test-$*: no package of the $* area exists yet" >&2; exit 1; fi; \
+	$(MAKE) --no-print-directory store-test STORE_PKGS="$$pkgs"
 
 # The API integration suite on one engine, AGENTMESH_API_ENGINE (default
 # postgres). The selector is taken unexpanded ($(value), as RUN is above),
@@ -205,8 +231,11 @@ export API_ENGINE_GIVEN API_ENGINE_SET
 api-test:
 	@MAKE='$(MAKE)' scripts/api-test-dispatch.sh
 
+# API_PKGS narrows the run, for a task's own package before its PR, for example
+# make api-test API_PKGS=./internal/apitest/chat/...
+API_PKGS ?= ./internal/apitest/... ./cmd/...
 API_GOTEST = go tool -modfile=tools.mod gotestsum --format pkgname-and-test-fails --jsonfile $(TEST_OUT)/api.json -- \
-	-tags apitest -p 1 -timeout 30m ./internal/apitest/... ./cmd/...
+	-tags apitest -p 1 -timeout 30m $(API_PKGS)
 
 api-test-postgres:
 	scripts/dev-db.sh up

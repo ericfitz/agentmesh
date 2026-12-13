@@ -46,6 +46,14 @@ type Config struct {
 	DBPassword                                                        secret.String
 	DBMaxOpenConns, DBMaxIdleConns                                    int
 	DBConnMaxLifetime, DBConnMaxIdle, WakePollInterval                time.Duration
+
+	// Part 2 settings (api-03: a duration carries its unit in its key).
+	AgentTokenLifetime, SessionLease, SessionRetention time.Duration
+	WatchMax, CatchupMaxAge, IdempotencyRetention      time.Duration
+	CatchupMaxMessages                                 int
+	InboxesEnabled, ChannelCreationOpen                bool   // inboxes enabled; channel_creation open
+	Registration                                       string // "open" or "enrollment" (identity-10)
+	BootstrapFile, PublicBaseURL                       string // "" when unset
 }
 
 // AuthLookups is the bound on server-token lookups at once (api-34): half
@@ -74,6 +82,11 @@ var keys = map[string]string{
 	"db_allow_plaintext": "false", "db_owner": "", "db_runtime_role": "", "db_max_open_conns": "10", "db_max_idle_conns": "2",
 	"db_conn_max_lifetime_seconds": "1800", "db_conn_max_idle_seconds": "300",
 	"wake_poll_interval_milliseconds": "250",
+	// Part 2. registration, bootstrap_file and public_base_url default to unset.
+	"agent_token_lifetime_minutes": "60", "inboxes": "enabled", "channel_creation": "open", "registration": "",
+	"session_lease_seconds": "60", "session_retention_hours": "24", "watch_max_seconds": "50",
+	"catchup_max_age_hours": "24", "catchup_max_messages": "100", "idempotency_retention_hours": "24",
+	"bootstrap_file": "", "public_base_url": "",
 }
 
 const listKey = "trusted_proxies"
@@ -306,8 +319,36 @@ func build(get func(string) string, list []string) (Config, error) {
 	c.DBConnMaxLifetime = time.Duration(num("db_conn_max_lifetime_seconds", 1, maxSeconds)) * time.Second
 	c.DBConnMaxIdle = time.Duration(num("db_conn_max_idle_seconds", 1, maxSeconds)) * time.Second
 	c.WakePollInterval = time.Duration(num("wake_poll_interval_milliseconds", 1, 500)) * time.Millisecond
+	c.AgentTokenLifetime = time.Duration(num("agent_token_lifetime_minutes", 1, 1440)) * time.Minute
+	c.SessionLease = time.Duration(num("session_lease_seconds", 5, 3600)) * time.Second
+	c.SessionRetention = time.Duration(num("session_retention_hours", 1, 720)) * time.Hour
+	c.WatchMax = time.Duration(num("watch_max_seconds", 1, 3600)) * time.Second
+	c.CatchupMaxAge = time.Duration(num("catchup_max_age_hours", 1, 8760)) * time.Hour
+	c.CatchupMaxMessages = int(num("catchup_max_messages", 1, 10000))
+	c.IdempotencyRetention = time.Duration(num("idempotency_retention_hours", 1, 720)) * time.Hour
 	if err != nil {
 		return Config{}, err
+	}
+	var e error
+	if c.InboxesEnabled, e = enumBool(get, "inboxes", "enabled", "disabled"); e != nil {
+		return Config{}, e
+	}
+	if c.ChannelCreationOpen, e = enumBool(get, "channel_creation", "open", "admins"); e != nil {
+		return Config{}, e
+	}
+	c.Registration = get("registration")
+	switch c.Registration {
+	case "", RegistrationOpen, RegistrationEnrollment:
+	default:
+		return Config{}, errors.New("config: registration must be open or enrollment")
+	}
+	c.BootstrapFile = get("bootstrap_file")
+	if c.PublicBaseURL = get("public_base_url"); c.PublicBaseURL != "" {
+		u, e := checkBaseURL(c.PublicBaseURL)
+		if e != nil {
+			return Config{}, e
+		}
+		c.PublicBaseURL = u
 	}
 	for _, s := range list {
 		p, perr := netip.ParsePrefix(s)
@@ -315,6 +356,9 @@ func build(get func(string) string, list []string) (Config, error) {
 			return Config{}, errors.New("config: trusted_proxies holds an item that is not a CIDR prefix")
 		}
 		c.TrustedProxies = append(c.TrustedProxies, p)
+	}
+	if c.Registration == "" {
+		c.Registration = defaultRegistration(c.Listen, len(c.TrustedProxies) > 0 || (c.PublicBaseURL != "" && !loopbackOrigin(c.PublicBaseURL)))
 	}
 
 	for _, k := range []string{"db_engine", "db_connect", "db_user", "db_password_file", "db_owner"} {
@@ -362,6 +406,70 @@ func build(get func(string) string, list []string) (Config, error) {
 	}
 	c.DBPassword = pw
 	return c, nil
+}
+
+// The registration modes (identity-10).
+const (
+	RegistrationOpen       = "open"
+	RegistrationEnrollment = "enrollment"
+)
+
+// enumBool reads an enum key of two values: the first is true.
+func enumBool(get func(string) string, key, yes, no string) (bool, error) {
+	switch get(key) {
+	case yes:
+		return true, nil
+	case no:
+		return false, nil
+	}
+	return false, fmt.Errorf("config: %s must be %s or %s", key, yes, no)
+}
+
+// loopbackOrigin reports a base URL whose host is localhost or a loopback IP
+// literal: such an origin does not by itself make the server public.
+func loopbackOrigin(s string) bool {
+	u, err := url.Parse(s)
+	if err != nil {
+		return false
+	}
+	h := u.Hostname()
+	if strings.EqualFold(h, "localhost") {
+		return true
+	}
+	a, err := netip.ParseAddr(h)
+	return err == nil && a.Unmap().IsLoopback()
+}
+
+// defaultRegistration is identity-10's default when registration is unset:
+// enrollment whenever trusted_proxies is set or public_base_url names a host
+// other than localhost or a loopback address (the server sits behind a proxy
+// or has a public name, ADR 0005 Decision 20), even on a loopback listener; otherwise open for a loopback address or a Unix socket and
+// enrollment for any other.
+func defaultRegistration(listen string, exposed bool) string {
+	if exposed {
+		return RegistrationEnrollment
+	}
+	if strings.HasPrefix(listen, "unix:") {
+		return RegistrationOpen
+	}
+	if ap, err := netip.ParseAddrPort(listen); err == nil && ap.Addr().IsLoopback() {
+		return RegistrationOpen
+	}
+	return RegistrationEnrollment
+}
+
+// checkBaseURL refuses a public_base_url that is not an absolute http or
+// https URL with a host, and one carrying credentials, a query or a fragment
+// (any '#' in the text, an empty fragment too). It returns the parsed form,
+// which is what is stored. Its text is never echoed: it could hold a
+// credential.
+func checkBaseURL(s string) (string, error) {
+	u, err := url.Parse(s)
+	if err != nil || strings.Contains(s, "#") || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" ||
+		u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
+		return "", errors.New("config: public_base_url must be an http or https URL with a host and no credentials, query or fragment")
+	}
+	return u.String(), nil
 }
 
 const (

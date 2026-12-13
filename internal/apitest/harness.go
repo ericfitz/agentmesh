@@ -36,8 +36,10 @@ type Instance struct {
 	Store  *store.DB // the instance's own runtime pool
 	Logs   *bytes.Buffer
 	Proxy  *Proxy
-	Stub   *handlerstest.Stub
+	Stub   *handlerstest.Stub // nil on a real instance
 	logMu  *sync.Mutex
+	// MaxConns is the instance pool's configured size (the pair budget counts it).
+	MaxConns int
 }
 
 // LogText returns the instance's log so far.
@@ -102,7 +104,7 @@ func start(t *testing.T, env *storetest.Env, mods []func(*httpserver.Deps)) *Ins
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = db.Close() })
-	in := &Instance{Env: env, Store: db, Logs: &bytes.Buffer{}, Proxy: proxy, Stub: handlerstest.New(), logMu: &sync.Mutex{}}
+	in := &Instance{Env: env, Store: db, Logs: &bytes.Buffer{}, Proxy: proxy, Stub: handlerstest.New(), logMu: &sync.Mutex{}, MaxConns: cfg.MaxOpenConns}
 	deps := httpserver.Deps{
 		Log:             middleware.NewLogger(lockedWriter{mu: in.logMu, buf: in.Logs}, slog.LevelInfo),
 		Impl:            in.Stub,

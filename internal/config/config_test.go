@@ -588,3 +588,204 @@ func TestLoad_PostgresMultiHostURL(t *testing.T) {
 		}
 	}
 }
+
+// part2Keys classifies each key part 2 adds (api-03): a duration carries its
+// unit in its name; the rest are enums, a count, a file or a URL.
+var part2Keys = map[string]string{
+	"agent_token_lifetime_minutes": "minutes",
+	"session_lease_seconds":        "seconds",
+	"session_retention_hours":      "hours",
+	"watch_max_seconds":            "seconds",
+	"catchup_max_age_hours":        "hours",
+	"idempotency_retention_hours":  "hours",
+	"inboxes":                      "enum",
+	"channel_creation":             "enum",
+	"registration":                 "enum",
+	"catchup_max_messages":         "count",
+	"bootstrap_file":               "file",
+	"public_base_url":              "url",
+}
+
+func TestConfig_Part2Settings(t *testing.T) {
+	t.Run("defaults", func(t *testing.T) {
+		c, err := Load(write(t, ""), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		checks := []struct {
+			name      string
+			got, want any
+		}{
+			{"agent_token_lifetime_minutes", c.AgentTokenLifetime, 60 * time.Minute},
+			{"session_lease_seconds", c.SessionLease, 60 * time.Second},
+			{"session_retention_hours", c.SessionRetention, 24 * time.Hour},
+			{"watch_max_seconds", c.WatchMax, 50 * time.Second},
+			{"catchup_max_age_hours", c.CatchupMaxAge, 24 * time.Hour},
+			{"idempotency_retention_hours", c.IdempotencyRetention, 24 * time.Hour},
+			{"catchup_max_messages", c.CatchupMaxMessages, 100},
+			{"inboxes", c.InboxesEnabled, true},
+			{"channel_creation", c.ChannelCreationOpen, true},
+			{"registration", c.Registration, "open"},
+			{"bootstrap_file", c.BootstrapFile, ""},
+			{"public_base_url", c.PublicBaseURL, ""},
+		}
+		for _, k := range checks {
+			if k.got != k.want {
+				t.Errorf("%s = %v, want %v", k.name, k.got, k.want)
+			}
+		}
+	})
+	t.Run("bounds", func(t *testing.T) {
+		edges := []struct {
+			key    string
+			lo, hi int
+		}{
+			{"agent_token_lifetime_minutes", 1, 1440},
+			{"session_lease_seconds", 5, 3600},
+			{"session_retention_hours", 1, 720},
+			{"watch_max_seconds", 1, 3600},
+			{"catchup_max_age_hours", 1, 8760},
+			{"catchup_max_messages", 1, 10000},
+			{"idempotency_retention_hours", 1, 720},
+		}
+		for _, e := range edges {
+			for _, ok := range []int{e.lo, e.hi} {
+				if _, err := Load(write(t, withKey(e.key, strconv.Itoa(ok))), nil); err != nil {
+					t.Errorf("%s: %d refused: %v", e.key, ok, err)
+				}
+			}
+			for _, bad := range []int{e.lo - 1, e.hi + 1} {
+				_, err := Load(write(t, withKey(e.key, strconv.Itoa(bad))), nil)
+				if err == nil || !strings.Contains(err.Error(), e.key) {
+					t.Errorf("%s: %d: err = %v, want one naming the key", e.key, bad, err)
+				}
+			}
+			if _, err := Load(write(t, withKey(e.key, "soon")), nil); err == nil || !strings.Contains(err.Error(), e.key) {
+				t.Errorf("%s: a non-integer: err = %v", e.key, err)
+			}
+		}
+	})
+	t.Run("enums", func(t *testing.T) {
+		for _, c := range []struct{ key, ok, bad string }{
+			{"inboxes", "disabled", "off"},
+			{"channel_creation", "admins", "closed"},
+			{"registration", "enrollment", "closed"},
+		} {
+			if _, err := Load(write(t, withKey(c.key, c.ok)), nil); err != nil {
+				t.Errorf("%s: %s refused: %v", c.key, c.ok, err)
+			}
+			if _, err := Load(write(t, withKey(c.key, c.bad)), nil); err == nil || !strings.Contains(err.Error(), c.key) {
+				t.Errorf("%s: %s: err = %v, want one naming the key", c.key, c.bad, err)
+			}
+		}
+		c, err := Load(write(t, withKey("inboxes", "disabled")+withKey("channel_creation", "admins")), nil)
+		if err != nil || c.InboxesEnabled || c.ChannelCreationOpen {
+			t.Errorf("inboxes disabled, channel_creation admins: %+v, %v", c, err)
+		}
+	})
+	t.Run("registration resolves from the listen address", func(t *testing.T) {
+		for listen, want := range map[string]string{
+			"127.0.0.1:8420":     "open",
+			"[::1]:8420":         "open",
+			"unix:/tmp/am.sock":  "open",
+			"0.0.0.0:8420":       "enrollment",
+			"10.1.2.3:8420":      "enrollment",
+			"[2001:db8::1]:8420": "enrollment",
+		} {
+			c, err := Load(write(t, withKey("listen", strconv.Quote(listen))), nil)
+			if err != nil || c.Registration != want {
+				t.Errorf("listen %s: registration %q, %v; want %s", listen, c.Registration, err, want)
+			}
+		}
+		c, err := Load(write(t, withKey("listen", "0.0.0.0:8420")+withKey("registration", "open")), nil)
+		if err != nil || c.Registration != "open" {
+			t.Errorf("a configured mode overrides the default: %q, %v", c.Registration, err)
+		}
+	})
+	t.Run("registration default with a proxy or a public name", func(t *testing.T) {
+		// Unset registration on loopback resolves to enrollment once either is set.
+		for name, extra := range map[string]string{
+			"trusted_proxies": withKey("trusted_proxies", "[10.0.0.0/8]"),
+			"public_base_url": withKey("public_base_url", "https://am.example.com"),
+		} {
+			c, err := Load(write(t, withKey("listen", "127.0.0.1:8420")+extra), nil)
+			if err != nil || c.Registration != "enrollment" {
+				t.Errorf("%s on loopback: %q, %v; want enrollment", name, c.Registration, err)
+			}
+			c, err = Load(write(t, withKey("listen", "127.0.0.1:8420")+withKey("registration", "open")+extra), nil)
+			if err != nil || c.Registration != "open" {
+				t.Errorf("%s with registration open: %q, %v; want open", name, c.Registration, err)
+			}
+		}
+	})
+	t.Run("a loopback public_base_url does not force enrollment", func(t *testing.T) {
+		for _, u := range []string{"http://localhost:8420", "https://LOCALHOST", "http://127.0.0.1:8420", "http://[::1]:8420/base"} {
+			c, err := Load(write(t, withKey("listen", "127.0.0.1:8420")+withKey("public_base_url", strconv.Quote(u))), nil)
+			if err != nil || c.Registration != "open" {
+				t.Errorf("%s: registration %q, %v; want open", u, c.Registration, err)
+			}
+		}
+		// A loopback origin does not soften a non-loopback listener, and a proxy list still forces enrollment.
+		c, err := Load(write(t, withKey("listen", "0.0.0.0:8420")+withKey("public_base_url", "http://localhost:8420")), nil)
+		if err != nil || c.Registration != "enrollment" {
+			t.Errorf("0.0.0.0 with a loopback origin: %q, %v", c.Registration, err)
+		}
+		c, err = Load(write(t, withKey("listen", "127.0.0.1:8420")+withKey("public_base_url", "http://localhost:8420")+withKey("trusted_proxies", "[10.0.0.0/8]")), nil)
+		if err != nil || c.Registration != "enrollment" {
+			t.Errorf("a loopback origin with trusted_proxies: %q, %v", c.Registration, err)
+		}
+	})
+	t.Run("environment overrides", func(t *testing.T) {
+		c, err := Load(write(t, ""), []string{"AGENTMESH_SERVER_SESSION_LEASE_SECONDS=90", "AGENTMESH_SERVER_REGISTRATION=enrollment"})
+		if err != nil || c.SessionLease != 90*time.Second || c.Registration != "enrollment" {
+			t.Errorf("%v, %+v", err, c)
+		}
+	})
+	t.Run("public_base_url", func(t *testing.T) {
+		c, err := Load(write(t, withKey("public_base_url", "https://am.example.com")), nil)
+		if err != nil || c.PublicBaseURL != "https://am.example.com" {
+			t.Errorf("%q, %v", c.PublicBaseURL, err)
+		}
+		// The parsed form is stored: the host's case is kept by net/url, a path escape is normalized.
+		c, err = Load(write(t, withKey("public_base_url", "https://am.example.com/a%2fb")), nil)
+		if err != nil || c.PublicBaseURL != "https://am.example.com/a%2fb" {
+			t.Errorf("stored form %q, %v", c.PublicBaseURL, err)
+		}
+		for _, bad := range []string{"am.example.com", "ftp://am.example.com", "https://user:pw@am.example.com", "https://am.example.com/?q=1", "https://", "https://am.example.com/#", "https://am.example.com/#frag", "https://am.example.com/a#b", "http://:8420", "https://:443/"} {
+			_, err := Load(write(t, withKey("public_base_url", strconv.Quote(bad))), nil)
+			if err == nil || !strings.Contains(err.Error(), "public_base_url") || strings.Contains(err.Error(), "pw@") {
+				t.Errorf("%q: err = %v, want one naming the key and echoing no credential", bad, err)
+			}
+		}
+	})
+	t.Run("api-03 units", func(t *testing.T) {
+		for k, class := range part2Keys {
+			if _, ok := keys[k]; !ok {
+				t.Errorf("%s is not a known key", k)
+			}
+			switch class {
+			case "minutes", "seconds", "hours":
+				if !strings.HasSuffix(k, "_"+class) {
+					t.Errorf("%s is a duration in %s and must end in _%s", k, class, class)
+				}
+			case "enum", "count", "file", "url":
+			default:
+				t.Errorf("%s has the unknown class %q", k, class)
+			}
+		}
+		// Every key part 2 added is classified: a new key needs a row above.
+		known := map[string]bool{
+			"listen": true, "tls_cert_file": true, "tls_key_file": true, "log_level": true, "max_request_bytes": true,
+			"rate_requests_per_minute": true, "rate_write_bytes_per_minute": true, "rate_auth_per_minute": true,
+			"trusted_proxies": true, "db_engine": true, "db_connect": true, "db_user": true, "db_password_file": true,
+			"db_wallet_dir": true, "db_allow_plaintext": true, "db_owner": true, "db_runtime_role": true,
+			"db_max_open_conns": true, "db_max_idle_conns": true, "db_conn_max_lifetime_seconds": true,
+			"db_conn_max_idle_seconds": true, "wake_poll_interval_milliseconds": true,
+		}
+		for k := range keys {
+			if _, ok := part2Keys[k]; !ok && !known[k] {
+				t.Errorf("key %s is neither a part 1 key nor classified in part2Keys", k)
+			}
+		}
+	})
+}

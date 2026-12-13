@@ -307,7 +307,7 @@ func TestRule_api_34_Timeout(t *testing.T) {
 	tok := tokenN(63)
 	ts.Auth.Hook(tok, func(ctx context.Context) (access.Principal, error) {
 		<-ctx.Done()
-		return access.Principal{IdentityID: 1, Name: "late", Kind: access.Agent}, nil
+		return access.NewPrincipal(1, "late", access.Agent, false, nil, time.Time{}), nil
 	})
 	before := len(ts.Stub.CallsOf("listChannels"))
 	wantBusy(t, "late success", ts.bearer(tok)(), "store unreachable")

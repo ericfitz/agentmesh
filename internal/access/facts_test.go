@@ -10,38 +10,38 @@ import (
 )
 
 var (
-	scopedAdmin   = Principal{IdentityID: 14, Name: "bad-admin", Kind: Agent, Admin: true, ScopeID: ptr(5)}
-	scopedHuman   = Principal{IdentityID: 17, Name: "bad-human", Kind: Human, ScopeID: ptr(5)}
-	zeroIDAgent   = Principal{IdentityID: 0, Name: "zero", Kind: Agent}
-	zeroIDAdmin   = Principal{IdentityID: 0, Name: "zero-admin", Kind: Agent, Admin: true}
-	scopedB       = Principal{IdentityID: 15, Name: "s2", Kind: Agent, ScopeID: ptr(6)}
-	defaultSet    = Settings{Inboxes: true, ChannelCreationOpen: true}
-	adminOnlySet  = Settings{Inboxes: true, ChannelCreationOpen: false}
-	noInboxesSet  = Settings{Inboxes: false, ChannelCreationOpen: true}
-	agentView     = IdentityView{ID: 10, Name: "a", Kind: Agent}
-	humanView     = IdentityView{ID: 11, Name: "h", Kind: Human}
-	adminView     = IdentityView{ID: 12, Name: "root", Kind: Agent, Admin: true}
-	scopedAView   = IdentityView{ID: 13, Name: "s", Kind: Agent, ScopeID: ptr(5)}
-	scopedBView   = IdentityView{ID: 15, Name: "s2", Kind: Agent, ScopeID: ptr(6)}
-	scopedPView   = IdentityView{ID: 16, Name: "s-peer", Kind: Agent, ScopeID: ptr(5)}
-	retiredView   = IdentityView{ID: 20, Name: "old", Kind: Agent, Retired: true}
-	serverView    = IdentityView{ID: 1, Name: "server", Kind: Server}
-	unscopedChat  = ChannelView{ID: 100, Name: "general", Kind: ChannelChat}
-	scoped5Chat   = ChannelView{ID: 101, Name: "s5/chat", Kind: ChannelChat, ScopeID: ptr(5)}
-	scoped6Chat   = ChannelView{ID: 102, Name: "s6/chat", Kind: ChannelChat, ScopeID: ptr(6)}
-	everyoneRWACL = []Entry{{Group: "everyone", Permissions: Read | Write}}
-	everyoneRACL  = []Entry{{Group: "everyone", Permissions: Read}}
-	everyoneWACL  = []Entry{{Group: "everyone", Permissions: Write}}
+	scopedAdmin   = Principal{identityID: 14, name: "bad-admin", kind: Agent, admin: true, scopeID: ptr(5)}
+	scopedHuman   = Principal{identityID: 17, name: "bad-human", kind: Human, scopeID: ptr(5)}
+	zeroIDAgent   = Principal{identityID: 0, name: "zero", kind: Agent}
+	zeroIDAdmin   = Principal{identityID: 0, name: "zero-admin", kind: Agent, admin: true}
+	scopedB       = Principal{identityID: 15, name: "s2", kind: Agent, scopeID: ptr(6)}
+	defaultSet    = Settings{inboxes: true, channelCreationOpen: true}
+	adminOnlySet  = Settings{inboxes: true, channelCreationOpen: false}
+	noInboxesSet  = Settings{inboxes: false, channelCreationOpen: true}
+	agentView     = IdentityView{id: 10, name: "a", kind: Agent}
+	humanView     = IdentityView{id: 11, name: "h", kind: Human}
+	adminView     = IdentityView{id: 12, name: "root", kind: Agent, admin: true}
+	scopedAView   = IdentityView{id: 13, name: "s", kind: Agent, scopeID: ptr(5)}
+	scopedBView   = IdentityView{id: 15, name: "s2", kind: Agent, scopeID: ptr(6)}
+	scopedPView   = IdentityView{id: 16, name: "s-peer", kind: Agent, scopeID: ptr(5)}
+	retiredView   = IdentityView{id: 20, name: "old", kind: Agent, retired: true}
+	serverView    = IdentityView{id: 1, name: "server", kind: Server}
+	unscopedChat  = ChannelView{id: 100, name: "general", kind: ChannelChat}
+	scoped5Chat   = ChannelView{id: 101, name: "s5/chat", kind: ChannelChat, scopeID: ptr(5)}
+	scoped6Chat   = ChannelView{id: 102, name: "s6/chat", kind: ChannelChat, scopeID: ptr(6)}
+	everyoneRWACL = []Entry{{group: "everyone", permissions: Read | Write}}
+	everyoneRACL  = []Entry{{group: "everyone", permissions: Read}}
+	everyoneWACL  = []Entry{{group: "everyone", permissions: Write}}
 )
 
 func inboxOf(id int64, owner IdentityView) ChannelView {
 	o := owner
 	return ChannelView{
-		ID:      id,
-		Name:    "dm/" + o.Name,
-		Kind:    ChannelInbox,
-		ScopeID: o.ScopeID,
-		Owner:   &o,
+		id:      id,
+		name:    "dm/" + o.name,
+		kind:    ChannelInbox,
+		scopeID: o.scopeID,
+		owner:   &o,
 	}
 }
 
@@ -70,10 +70,10 @@ func TestRule_access_01_ZeroFactsDeny(t *testing.T) {
 		op, req := op, req
 		t.Run(op, func(t *testing.T) {
 			for _, bp := range badPrincipals {
-				if d, err := Decide(bp.p, op, ServerFacts(op)); !errors.Is(err, ErrBadPrincipal) || d.Allowed {
+				if d, err := Decide(bp.p, op, ServerFacts(op)); !errors.Is(err, ErrBadPrincipal) || d.allowed {
 					t.Errorf("%s with ServerFacts: got (%+v, %v), want ErrBadPrincipal", bp.name, d, err)
 				}
-				if d, err := Decide(bp.p, op, Facts{}); !errors.Is(err, ErrBadPrincipal) || d.Allowed {
+				if d, err := Decide(bp.p, op, Facts{}); !errors.Is(err, ErrBadPrincipal) || d.allowed {
 					t.Errorf("%s with Facts{}: got (%+v, %v), want ErrBadPrincipal", bp.name, d, err)
 				}
 			}
@@ -94,7 +94,7 @@ func TestRule_access_01_ZeroFactsDeny(t *testing.T) {
 
 			for _, tc := range principals {
 				d, err := Decide(tc.p, op, Facts{})
-				if err != nil || d.Allowed {
+				if err != nil || d.allowed {
 					t.Errorf("Facts{} with %s: got (%+v, %v), want denied without error", tc.name, d, err)
 				}
 			}
@@ -107,7 +107,7 @@ func TestRule_access_01_ZeroFactsDeny(t *testing.T) {
 					continue
 				}
 				d, err := Decide(tc.p, op, ServerFacts(op))
-				if err != nil || d.Allowed {
+				if err != nil || d.allowed {
 					t.Errorf("ServerFacts(%s) with %s: got (%+v, %v), want denied without error", op, tc.name, d, err)
 				}
 			}
@@ -149,7 +149,7 @@ func TestRule_access_01_OperationBound(t *testing.T) {
 			p:       &agent,
 			op:      "watch",
 			builtAs: "receive",
-			facts:   SessionFacts(agent, "receive", SessionView{ID: 1, IdentityID: agent.IdentityID, State: SessionLive}),
+			facts:   SessionFacts(agent, "receive", SessionView{id: 1, identityID: agent.identityID, state: SessionLive}),
 		},
 		{
 			name:    "creation facts on get_channel",
@@ -163,14 +163,14 @@ func TestRule_access_01_OperationBound(t *testing.T) {
 			p:       nil,
 			op:      "revoke_token",
 			builtAs: "update_client",
-			facts:   ClientUpdateFacts("update_client", agentView, RegTokenView{IdentityID: agentView.ID, Valid: true}),
+			facts:   ClientUpdateFacts("update_client", agentView, RegTokenView{identityID: agentView.id, valid: true}),
 		},
 		{
 			name:    "revocation facts on update_client",
 			p:       nil,
 			op:      "update_client",
 			builtAs: "revoke_token",
-			facts:   RevocationFacts("revoke_token", ServerTokenView{IdentityID: agentView.ID, Found: true}),
+			facts:   RevocationFacts("revoke_token", ServerTokenView{identityID: agentView.id, found: true}),
 		},
 		{
 			name:    "empty op in constructor returns ErrFactsOperation",
@@ -191,7 +191,7 @@ func TestRule_access_01_OperationBound(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			d, err := Decide(tc.p, tc.op, tc.facts)
-			if !errors.Is(err, ErrFactsOperation) || d.Allowed {
+			if !errors.Is(err, ErrFactsOperation) || d.allowed {
 				t.Errorf("Decide(%s with %s facts) = (%+v, %v), want ErrFactsOperation", tc.op, tc.builtAs, d, err)
 			}
 		})
@@ -290,13 +290,13 @@ func TestRule_access_01_Order(t *testing.T) {
 func TestRule_access_42_ScopeGateOnAdminRows(t *testing.T) {
 	for _, op := range adminOps {
 		t.Run(op, func(t *testing.T) {
-			if d, err := Decide(&scopedAdmin, op, ServerFacts(op)); !errors.Is(err, ErrBadPrincipal) || d.Allowed {
+			if d, err := Decide(&scopedAdmin, op, ServerFacts(op)); !errors.Is(err, ErrBadPrincipal) || d.allowed {
 				t.Errorf("scoped admin on %s: got (%+v, %v), want ErrBadPrincipal", op, d, err)
 			}
-			if d, err := Decide(&scopedHuman, op, ServerFacts(op)); !errors.Is(err, ErrBadPrincipal) || d.Allowed {
+			if d, err := Decide(&scopedHuman, op, ServerFacts(op)); !errors.Is(err, ErrBadPrincipal) || d.allowed {
 				t.Errorf("scoped human on %s: got (%+v, %v), want ErrBadPrincipal", op, d, err)
 			}
-			if d, err := Decide(&zeroIDAdmin, op, ServerFacts(op)); !errors.Is(err, ErrBadPrincipal) || d.Allowed {
+			if d, err := Decide(&zeroIDAdmin, op, ServerFacts(op)); !errors.Is(err, ErrBadPrincipal) || d.allowed {
 				t.Errorf("zero-id admin on %s: got (%+v, %v), want ErrBadPrincipal", op, d, err)
 			}
 			allowed(t, &admin, op, ServerFacts(op))
@@ -535,7 +535,7 @@ func TestRule_access_15_FilterChannel(t *testing.T) {
 		{
 			name:       "deleted channel is not_found even when subscribed",
 			p:          agent,
-			ch:         ChannelView{ID: 100, Name: "gone", Kind: ChannelChat, Deleted: true},
+			ch:         ChannelView{id: 100, name: "gone", kind: ChannelChat, deleted: true},
 			acl:        everyoneRWACL,
 			subscribed: true,
 			s:          defaultSet,
@@ -551,7 +551,7 @@ func TestRule_access_15_FilterChannel(t *testing.T) {
 		},
 		{
 			name:       "server principal is refused",
-			p:          Principal{IdentityID: 1, Kind: Server},
+			p:          Principal{identityID: 1, kind: Server},
 			ch:         unscopedChat,
 			acl:        everyoneRWACL,
 			subscribed: true,
@@ -564,12 +564,12 @@ func TestRule_access_15_FilterChannel(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			d := FilterChannel(tc.p, tc.ch, tc.acl, tc.subscribed, tc.s)
 			if tc.wantOK {
-				if !d.Allowed || d.Code != "" || d.Missing != "" {
+				if !d.allowed || d.code != "" || d.missing != "" {
 					t.Errorf("FilterChannel = %+v, want Allowed", d)
 				}
 				return
 			}
-			if d.Allowed || d.Code != tc.wantCode {
+			if d.allowed || d.code != tc.wantCode {
 				t.Errorf("FilterChannel = %+v, want denied with %s", d, tc.wantCode)
 			}
 		})
@@ -605,7 +605,7 @@ func TestAccess_MayReadIncludesScopeGate(t *testing.T) {
 			name: "other scope channel does not read even with explicit entry",
 			p:    scopedA,
 			ch:   scoped6Chat,
-			acl:  []Entry{{IdentityID: scopedA.IdentityID, Permissions: Read}},
+			acl:  []Entry{{identityID: scopedA.identityID, permissions: Read}},
 			s:    defaultSet,
 			want: false,
 		},
@@ -626,7 +626,7 @@ func TestAccess_MayReadIncludesScopeGate(t *testing.T) {
 		{
 			name: "deleted channel does not read",
 			p:    agent,
-			ch:   ChannelView{ID: 100, Name: "gone", Kind: ChannelChat, Deleted: true},
+			ch:   ChannelView{id: 100, name: "gone", kind: ChannelChat, deleted: true},
 			acl:  everyoneRWACL,
 			s:    defaultSet,
 			want: false,
@@ -641,7 +641,7 @@ func TestAccess_MayReadIncludesScopeGate(t *testing.T) {
 		},
 		{
 			name: "server principal never reads",
-			p:    Principal{IdentityID: 1, Kind: Server, Admin: true},
+			p:    Principal{identityID: 1, kind: Server, admin: true},
 			ch:   unscopedChat,
 			acl:  everyoneRWACL,
 			s:    defaultSet,
@@ -672,39 +672,39 @@ func TestAccess_ClientUpdateFacts(t *testing.T) {
 		},
 		{
 			name:   "valid flag with zero identity id denies",
-			target: IdentityView{Kind: Agent},
-			tok:    RegTokenView{Valid: true},
+			target: IdentityView{kind: Agent},
+			tok:    RegTokenView{valid: true},
 		},
 		{
 			name:   "matching live agent with valid token allows",
 			target: agentView,
-			tok:    RegTokenView{IdentityID: agentView.ID, Valid: true},
+			tok:    RegTokenView{identityID: agentView.id, valid: true},
 			wantOK: true,
 		},
 		{
 			name:   "invalid token denies",
 			target: agentView,
-			tok:    RegTokenView{IdentityID: agentView.ID, Valid: false},
+			tok:    RegTokenView{identityID: agentView.id, valid: false},
 		},
 		{
 			name:   "token of another identity denies",
 			target: agentView,
-			tok:    RegTokenView{IdentityID: scopedAView.ID, Valid: true},
+			tok:    RegTokenView{identityID: scopedAView.id, valid: true},
 		},
 		{
 			name:   "retired target denies",
 			target: retiredView,
-			tok:    RegTokenView{IdentityID: retiredView.ID, Valid: true},
+			tok:    RegTokenView{identityID: retiredView.id, valid: true},
 		},
 		{
 			name:   "human target denies",
 			target: humanView,
-			tok:    RegTokenView{IdentityID: humanView.ID, Valid: true},
+			tok:    RegTokenView{identityID: humanView.id, valid: true},
 		},
 		{
 			name:   "server target denies",
 			target: serverView,
-			tok:    RegTokenView{IdentityID: serverView.ID, Valid: true},
+			tok:    RegTokenView{identityID: serverView.id, valid: true},
 		},
 	}
 
@@ -732,15 +732,15 @@ func TestAccess_RevocationFacts(t *testing.T) {
 		},
 		{
 			name: "not found with identity id denies",
-			tok:  ServerTokenView{IdentityID: agentView.ID, Found: false},
+			tok:  ServerTokenView{identityID: agentView.id, found: false},
 		},
 		{
 			name: "found with zero identity id denies",
-			tok:  ServerTokenView{IdentityID: 0, Found: true},
+			tok:  ServerTokenView{identityID: 0, found: true},
 		},
 		{
 			name:   "found token allows",
-			tok:    ServerTokenView{IdentityID: agentView.ID, Found: true},
+			tok:    ServerTokenView{identityID: agentView.id, found: true},
 			wantOK: true,
 		},
 	}
@@ -806,12 +806,12 @@ func TestAccess_TableRows(t *testing.T) {
 }
 
 func TestAccess_SessionFacts(t *testing.T) {
-	ownLive := SessionView{ID: 7, IdentityID: agent.IdentityID, State: SessionLive}
-	ownLapsed := SessionView{ID: 7, IdentityID: agent.IdentityID, State: SessionLapsed}
-	ownGone := SessionView{ID: 7, IdentityID: agent.IdentityID, State: SessionGone}
-	ownBadState := SessionView{ID: 7, IdentityID: agent.IdentityID, State: SessionState(99)}
-	otherLive := SessionView{ID: 8, IdentityID: human.IdentityID, State: SessionLive}
-	zeroID := SessionView{ID: 0, IdentityID: agent.IdentityID, State: SessionLive}
+	ownLive := SessionView{id: 7, identityID: agent.identityID, state: SessionLive}
+	ownLapsed := SessionView{id: 7, identityID: agent.identityID, state: SessionLapsed}
+	ownGone := SessionView{id: 7, identityID: agent.identityID, state: SessionGone}
+	ownBadState := SessionView{id: 7, identityID: agent.identityID, state: SessionState(99)}
+	otherLive := SessionView{id: 8, identityID: human.identityID, state: SessionLive}
+	zeroID := SessionView{id: 0, identityID: agent.identityID, state: SessionLive}
 
 	cases := []struct {
 		name   string
@@ -831,7 +831,7 @@ func TestAccess_SessionFacts(t *testing.T) {
 		{"other identity receive denied", agent, "receive", otherLive, false},
 		{"zero session view denied", agent, "close_session", SessionView{}, false},
 		{"zero session id denied", agent, "receive", zeroID, false},
-		{"scoped agent own live session allowed", scopedA, "receive", SessionView{ID: 9, IdentityID: scopedA.IdentityID, State: SessionLive}, true},
+		{"scoped agent own live session allowed", scopedA, "receive", SessionView{id: 9, identityID: scopedA.identityID, state: SessionLive}, true},
 	}
 
 	for _, tc := range cases {
@@ -848,15 +848,15 @@ func TestAccess_SessionFacts(t *testing.T) {
 
 func TestAccess_ChannelAndCreationEdgeCases(t *testing.T) {
 	t.Run("unrecognized channel kind fails closed", func(t *testing.T) {
-		ch := ChannelView{ID: 100, Name: "bad", Kind: ChannelKind("unknown")}
+		ch := ChannelView{id: 100, name: "bad", kind: ChannelKind("unknown")}
 		denied(t, &admin, "get_channel", ChannelFacts(admin, "get_channel", ch, everyoneRWACL, true, defaultSet), problem.NotFound, "")
 	})
 	t.Run("zero channel id fails closed", func(t *testing.T) {
-		ch := ChannelView{Name: "general", Kind: ChannelChat}
+		ch := ChannelView{name: "general", kind: ChannelChat}
 		denied(t, &admin, "get_channel", ChannelFacts(admin, "get_channel", ch, everyoneRWACL, true, defaultSet), problem.NotFound, "")
 	})
 	t.Run("inbox with nil owner fails closed", func(t *testing.T) {
-		ch := ChannelView{ID: 200, Name: "dm/x", Kind: ChannelInbox}
+		ch := ChannelView{id: 200, name: "dm/x", kind: ChannelInbox}
 		denied(t, &admin, "get_channel", ChannelFacts(admin, "get_channel", ch, everyoneRWACL, true, defaultSet), problem.NotFound, "")
 	})
 	t.Run("inbox with server owner fails closed", func(t *testing.T) {
@@ -865,30 +865,30 @@ func TestAccess_ChannelAndCreationEdgeCases(t *testing.T) {
 	})
 	t.Run("inbox with mismatched scope fails closed", func(t *testing.T) {
 		o := scopedAView
-		ch := ChannelView{ID: 200, Name: "dm/s", Kind: ChannelInbox, ScopeID: ptr(6), Owner: &o}
+		ch := ChannelView{id: 200, name: "dm/s", kind: ChannelInbox, scopeID: ptr(6), owner: &o}
 		denied(t, &scopedA, "get_history", ChannelFacts(scopedA, "get_history", ch, nil, false, defaultSet), problem.NotFound, "")
 	})
 	t.Run("inbox with omitted channel scope uses owner scope", func(t *testing.T) {
 		o := scopedAView
-		ch := ChannelView{ID: 200, Name: "dm/s", Kind: ChannelInbox, Owner: &o}
+		ch := ChannelView{id: 200, name: "dm/s", kind: ChannelInbox, owner: &o}
 		allowed(t, &scopedA, "get_history", ChannelFacts(scopedA, "get_history", ch, nil, false, defaultSet))
 		denied(t, &scopedB, "send_message", ChannelFacts(scopedB, "send_message", ch, nil, false, defaultSet), problem.NotFound, "")
 	})
 	t.Run("non-inbox with owner fails closed", func(t *testing.T) {
 		o := agentView
-		ch := ChannelView{ID: 100, Name: "general", Kind: ChannelChat, Owner: &o}
+		ch := ChannelView{id: 100, name: "general", kind: ChannelChat, owner: &o}
 		denied(t, &admin, "get_channel", ChannelFacts(admin, "get_channel", ch, everyoneRWACL, true, defaultSet), problem.NotFound, "")
 	})
 	t.Run("scoped admin rejected by Decide on creation", func(t *testing.T) {
-		if d, err := Decide(&scopedAdmin, "create_channel", CreationFacts(scopedAdmin, "create_channel", adminOnlySet)); !errors.Is(err, ErrBadPrincipal) || d.Allowed {
+		if d, err := Decide(&scopedAdmin, "create_channel", CreationFacts(scopedAdmin, "create_channel", adminOnlySet)); !errors.Is(err, ErrBadPrincipal) || d.allowed {
 			t.Errorf("scoped admin create_channel: got (%+v, %v), want ErrBadPrincipal", d, err)
 		}
 	})
 	t.Run("zero-id principal rejected on channel and creation facts", func(t *testing.T) {
-		if d, err := Decide(&zeroIDAgent, "get_channel", ChannelFacts(zeroIDAgent, "get_channel", unscopedChat, everyoneRWACL, true, defaultSet)); !errors.Is(err, ErrBadPrincipal) || d.Allowed {
+		if d, err := Decide(&zeroIDAgent, "get_channel", ChannelFacts(zeroIDAgent, "get_channel", unscopedChat, everyoneRWACL, true, defaultSet)); !errors.Is(err, ErrBadPrincipal) || d.allowed {
 			t.Errorf("zero-id agent get_channel: got (%+v, %v), want ErrBadPrincipal", d, err)
 		}
-		if d, err := Decide(&zeroIDAgent, "create_channel", CreationFacts(zeroIDAgent, "create_channel", defaultSet)); !errors.Is(err, ErrBadPrincipal) || d.Allowed {
+		if d, err := Decide(&zeroIDAgent, "create_channel", CreationFacts(zeroIDAgent, "create_channel", defaultSet)); !errors.Is(err, ErrBadPrincipal) || d.allowed {
 			t.Errorf("zero-id agent create_channel: got (%+v, %v), want ErrBadPrincipal", d, err)
 		}
 		if got := ChannelFacts(zeroIDAgent, "send_message", unscopedChat, everyoneRWACL, true, defaultSet); got.inScope || got.visible || got.held != 0 {
@@ -916,76 +916,76 @@ func TestAccess_ChannelAndCreationEdgeCases(t *testing.T) {
 		denied(t, &agent, "create_channel", f, problem.Forbidden, "administrator")
 	})
 	t.Run("stale principal with same id but changed scope fails closed", func(t *testing.T) {
-		unscopedCopy := Principal{IdentityID: scopedA.IdentityID, Name: scopedA.Name, Kind: Agent}
+		unscopedCopy := Principal{identityID: scopedA.identityID, name: scopedA.name, kind: Agent}
 		f := ChannelFacts(unscopedCopy, "send_message", unscopedChat, everyoneRWACL, false, defaultSet)
 		denied(t, &scopedA, "send_message", f, problem.NotFound, "")
 	})
 	t.Run("wrong constructor for matching op fails closed", func(t *testing.T) {
-		denied(t, &admin, "create_identity", ClientUpdateFacts("create_identity", agentView, RegTokenView{IdentityID: agentView.ID, Valid: true}), problem.Forbidden, "administrator")
+		denied(t, &admin, "create_identity", ClientUpdateFacts("create_identity", agentView, RegTokenView{identityID: agentView.id, valid: true}), problem.Forbidden, "administrator")
 		denied(t, &admin, "create_identity", ChannelFacts(admin, "create_identity", unscopedChat, everyoneRWACL, false, defaultSet), problem.Forbidden, "administrator")
-		denied(t, &admin, "send_message", SessionFacts(admin, "send_message", SessionView{ID: 1, IdentityID: admin.IdentityID, State: SessionLive}), problem.NotFound, "")
+		denied(t, &admin, "send_message", SessionFacts(admin, "send_message", SessionView{id: 1, identityID: admin.identityID, state: SessionLive}), problem.NotFound, "")
 	})
 }
 
 func TestAccess_OneCallHelpers(t *testing.T) {
-	chA := ChannelView{ID: 301, Name: "s5/a", Kind: ChannelChat, ScopeID: ptr(5)}
-	chB := ChannelView{ID: 302, Name: "s6/b", Kind: ChannelChat, ScopeID: ptr(6)}
-	own := SessionView{ID: 11, IdentityID: agent.IdentityID, State: SessionLive}
-	other := SessionView{ID: 12, IdentityID: human.IdentityID, State: SessionLive}
+	chA := ChannelView{id: 301, name: "s5/a", kind: ChannelChat, scopeID: ptr(5)}
+	chB := ChannelView{id: 302, name: "s6/b", kind: ChannelChat, scopeID: ptr(6)}
+	own := SessionView{id: 11, identityID: agent.identityID, state: SessionLive}
+	other := SessionView{id: 12, identityID: human.identityID, state: SessionLive}
 
 	t.Run("DecideChannel evaluates each channel independently", func(t *testing.T) {
 		dA, err := DecideChannel(&scopedA, "send_message", chA, everyoneRWACL, false, defaultSet)
-		if err != nil || !dA.Allowed {
+		if err != nil || !dA.allowed {
 			t.Fatalf("channel A: got (%+v, %v), want Allowed", dA, err)
 		}
 		dB, err := DecideChannel(&scopedA, "send_message", chB, everyoneRWACL, false, defaultSet)
-		if err != nil || dB.Allowed || dB.Code != problem.NotFound {
+		if err != nil || dB.allowed || dB.code != problem.NotFound {
 			t.Fatalf("channel B: got (%+v, %v), want NotFound", dB, err)
 		}
-		if fA := ChannelFacts(scopedA, "send_message", chA, everyoneRWACL, false, defaultSet); fA.channelID != chA.ID {
-			t.Errorf("ChannelFacts channelID = %d, want %d", fA.channelID, chA.ID)
+		if fA := ChannelFacts(scopedA, "send_message", chA, everyoneRWACL, false, defaultSet); fA.channelID != chA.id {
+			t.Errorf("ChannelFacts channelID = %d, want %d", fA.channelID, chA.id)
 		}
 	})
 	t.Run("DecideChannel nil principal returns unauthenticated", func(t *testing.T) {
 		d, err := DecideChannel(nil, "send_message", unscopedChat, everyoneRWACL, false, defaultSet)
-		if err != nil || d.Allowed || d.Code != problem.Unauthenticated {
+		if err != nil || d.allowed || d.code != problem.Unauthenticated {
 			t.Errorf("nil principal: got (%+v, %v), want Unauthenticated", d, err)
 		}
 	})
 	t.Run("DecideChannel refuses non-channel and unknown ops", func(t *testing.T) {
 		for _, op := range []string{"get_liveness", "whoami", "create_identity", "create_channel", "receive", "update_client", "revoke_token"} {
-			if d, err := DecideChannel(&admin, op, unscopedChat, everyoneRWACL, true, defaultSet); !errors.Is(err, ErrFactsOperation) || d.Allowed {
+			if d, err := DecideChannel(&admin, op, unscopedChat, everyoneRWACL, true, defaultSet); !errors.Is(err, ErrFactsOperation) || d.allowed {
 				t.Errorf("DecideChannel(%s) = (%+v, %v), want ErrFactsOperation", op, d, err)
 			}
 		}
-		if d, err := DecideChannel(&admin, "no_such_op", unscopedChat, everyoneRWACL, true, defaultSet); !errors.Is(err, ErrNoRow) || d.Allowed {
+		if d, err := DecideChannel(&admin, "no_such_op", unscopedChat, everyoneRWACL, true, defaultSet); !errors.Is(err, ErrNoRow) || d.allowed {
 			t.Errorf("DecideChannel(no_such_op) = (%+v, %v), want ErrNoRow", d, err)
 		}
 	})
 	t.Run("DecideSession evaluates each session independently", func(t *testing.T) {
 		dOwn, err := DecideSession(&agent, "receive", own)
-		if err != nil || !dOwn.Allowed {
+		if err != nil || !dOwn.allowed {
 			t.Fatalf("own session: got (%+v, %v), want Allowed", dOwn, err)
 		}
 		dOther, err := DecideSession(&agent, "receive", other)
-		if err != nil || dOther.Allowed || dOther.Code != problem.NotFound {
+		if err != nil || dOther.allowed || dOther.code != problem.NotFound {
 			t.Fatalf("other session: got (%+v, %v), want NotFound", dOther, err)
 		}
 		dNil, err := DecideSession(nil, "receive", own)
-		if err != nil || dNil.Allowed || dNil.Code != problem.Unauthenticated {
+		if err != nil || dNil.allowed || dNil.code != problem.Unauthenticated {
 			t.Fatalf("nil principal: got (%+v, %v), want Unauthenticated", dNil, err)
 		}
-		if fOwn := SessionFacts(agent, "receive", own); fOwn.sessionID != own.ID {
-			t.Errorf("SessionFacts sessionID = %d, want %d", fOwn.sessionID, own.ID)
+		if fOwn := SessionFacts(agent, "receive", own); fOwn.sessionID != own.id {
+			t.Errorf("SessionFacts sessionID = %d, want %d", fOwn.sessionID, own.id)
 		}
 	})
 	t.Run("DecideSession refuses non-session and unknown ops", func(t *testing.T) {
 		for _, op := range []string{"get_liveness", "whoami", "create_identity", "create_channel", "send_message", "update_client", "revoke_token"} {
-			if d, err := DecideSession(&admin, op, SessionView{ID: 1, IdentityID: admin.IdentityID, State: SessionLive}); !errors.Is(err, ErrFactsOperation) || d.Allowed {
+			if d, err := DecideSession(&admin, op, SessionView{id: 1, identityID: admin.identityID, state: SessionLive}); !errors.Is(err, ErrFactsOperation) || d.allowed {
 				t.Errorf("DecideSession(%s) = (%+v, %v), want ErrFactsOperation", op, d, err)
 			}
 		}
-		if d, err := DecideSession(&admin, "no_such_op", own); !errors.Is(err, ErrNoRow) || d.Allowed {
+		if d, err := DecideSession(&admin, "no_such_op", own); !errors.Is(err, ErrNoRow) || d.allowed {
 			t.Errorf("DecideSession(no_such_op) = (%+v, %v), want ErrNoRow", d, err)
 		}
 	})
@@ -995,7 +995,7 @@ func TestAccess_OneCallHelpers(t *testing.T) {
 // x 2 principals (nil and unscoped admin) = 324 cells using each constructor's
 // most permissive output, ensuring no wrong constructor can open any row.
 func TestAccess_ConstructorRowMatrix(t *testing.T) {
-	ownSess := SessionView{ID: 77, IdentityID: admin.IdentityID, State: SessionLive}
+	ownSess := SessionView{id: 77, identityID: admin.identityID, state: SessionLive}
 	constructors := []struct {
 		name  string
 		build func(op string) Facts
@@ -1044,7 +1044,7 @@ func TestAccess_ConstructorRowMatrix(t *testing.T) {
 		{
 			name: "ClientUpdateFacts",
 			build: func(op string) Facts {
-				return ClientUpdateFacts(op, agentView, RegTokenView{IdentityID: agentView.ID, Valid: true})
+				return ClientUpdateFacts(op, agentView, RegTokenView{identityID: agentView.id, valid: true})
 			},
 			allow: func(req requirement, hasPrincipal bool) bool {
 				return req == reqOpen || req == reqRegistrationToken || (hasPrincipal && req == reqAuthenticated)
@@ -1053,7 +1053,7 @@ func TestAccess_ConstructorRowMatrix(t *testing.T) {
 		{
 			name: "RevocationFacts",
 			build: func(op string) Facts {
-				return RevocationFacts(op, ServerTokenView{IdentityID: agentView.ID, Found: true})
+				return RevocationFacts(op, ServerTokenView{identityID: agentView.id, found: true})
 			},
 			allow: func(req requirement, hasPrincipal bool) bool {
 				return req == reqOpen || req == reqTokenHolder || (hasPrincipal && req == reqAuthenticated)
@@ -1080,8 +1080,8 @@ func TestAccess_ConstructorRowMatrix(t *testing.T) {
 					continue
 				}
 				want := ctor.allow(req, pr.p != nil)
-				if d.Allowed != want {
-					t.Errorf("%s / %s / %s: Allowed = %v, want %v (decision %+v)", ctor.name, op, pr.name, d.Allowed, want, d)
+				if d.allowed != want {
+					t.Errorf("%s / %s / %s: Allowed = %v, want %v (decision %+v)", ctor.name, op, pr.name, d.allowed, want, d)
 				}
 			}
 		}

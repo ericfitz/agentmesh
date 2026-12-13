@@ -62,7 +62,7 @@ func LockLive(ctx context.Context, tx *sql.Tx, d dialect.Dialect, id int64) (acc
 	if err != nil {
 		return access.IdentityView{}, err
 	}
-	if v.Retired {
+	if v.Retired() {
 		return access.IdentityView{}, ports.ErrRetired
 	}
 	return v, nil
@@ -97,7 +97,7 @@ func lockAll(ctx context.Context, q execQueryer, d dialect.Dialect, ids ...int64
 		if err != nil {
 			return nil, err
 		}
-		out[v.ID] = v
+		out[v.ID()] = v
 		if i == 0 {
 			hook.Reach(ctx, "idrow.lock_all.after_first")
 		}
@@ -161,23 +161,16 @@ func scanRaw(d dialect.Dialect, op string, row *sql.Row) (rawRow, error) {
 }
 
 func buildView(r rawRow) (access.IdentityView, error) {
-	v := access.IdentityView{
-		ID:      r.id,
-		Name:    r.name,
-		Admin:   r.admin == 1,
-		Retired: r.retiredAt.Valid,
-	}
-	switch k := access.Kind(r.kind); k {
-	case access.Agent, access.Human, access.Server:
-		v.Kind = k
-	default:
+	k := access.Kind(r.kind)
+	if k != access.Agent && k != access.Human && k != access.Server {
 		return access.IdentityView{}, errors.New("idrow: unknown identity kind")
 	}
+	var scope *int64
 	if r.scope.Valid {
 		s := r.scope.Int64
-		v.ScopeID = &s
+		scope = &s
 	}
-	return v, nil
+	return access.NewIdentityView(r.id, r.name, k, r.admin == 1, scope, r.retiredAt.Valid), nil
 }
 
 func scanView(d dialect.Dialect, op string, row *sql.Row) (access.IdentityView, error) {

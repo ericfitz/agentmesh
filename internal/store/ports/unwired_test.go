@@ -52,7 +52,7 @@ func TestNoSessions_NotFound(t *testing.T) {
 	if !errors.Is(err, ports.ErrSessionNotFound) {
 		t.Fatalf("err = %v, want ErrSessionNotFound", err)
 	}
-	if v.ID != 0 {
+	if v.ID() != 0 {
 		t.Errorf("view %+v, want the zero view", v)
 	}
 }

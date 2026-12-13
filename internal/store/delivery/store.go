@@ -52,7 +52,7 @@ func (s *Store) ProvisionInbox(ctx context.Context, tx *sql.Tx, owner access.Ide
 	if _, err := tx.ExecContext(ctx,
 		"INSERT INTO subscriptions (identity_id, channel_id, created_at, start_seq)"+ //nolint:gosec // dialect text only; values are bound
 			" VALUES ("+p(1)+", "+p(2)+", "+d.Now()+", 0)",
-		owner.ID, inboxID); err != nil {
+		owner.ID(), inboxID); err != nil {
 		return 0, s.db.Describe("delivery: provision inbox subscription", err)
 	}
 	return inboxID, nil

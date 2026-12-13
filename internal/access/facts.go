@@ -20,12 +20,12 @@ func ServerFacts(op string) Facts {
 // existence (not deleted; inboxes enabled for an inbox; recognized channel
 // kind), the scope gate with access-22's inbox exception, visibility
 // (access-13), and held permissions (Effective for stored ACLs; channel-07's
-// computed ACL for an inbox). ChannelFacts records ch.ID so Decide refuses a
+// computed ACL for an inbox). ChannelFacts records ch.id so Decide refuses a
 // zero object ID, but Decide takes no channel argument to compare against;
 // handlers should call DecideChannel instead.
 func ChannelFacts(p Principal, op string, ch ChannelView, acl []Entry, subscribed bool, s Settings) Facts {
-	denied := Facts{constructed: true, op: op, hasPrincipal: true, principal: stampOf(p), channelID: ch.ID}
-	if !validPrincipal(p) || ch.ID <= 0 || ch.Deleted {
+	denied := Facts{constructed: true, op: op, hasPrincipal: true, principal: stampOf(p), channelID: ch.id}
+	if !validPrincipal(p) || ch.id <= 0 || ch.deleted {
 		return denied
 	}
 
@@ -33,28 +33,28 @@ func ChannelFacts(p Principal, op string, ch ChannelView, acl []Entry, subscribe
 	var inboxOfVisible bool
 	var isInbox bool
 
-	switch ch.Kind {
+	switch ch.kind {
 	case ChannelChat, ChannelTasks, ChannelMemory:
-		if ch.Owner != nil {
+		if ch.owner != nil {
 			return denied
 		}
-		channelScope = ch.ScopeID
+		channelScope = ch.scopeID
 	case ChannelInbox:
-		if !s.Inboxes || ch.Owner == nil || ch.Owner.ID <= 0 || ch.Owner.Retired || !ordinary(ch.Owner.Kind) {
+		if !s.inboxes || ch.owner == nil || ch.owner.id <= 0 || ch.owner.retired || !ordinary(ch.owner.kind) {
 			return denied
 		}
 		// access-04: administrators and humans are never scoped.
-		if ch.Owner.ScopeID != nil && (ch.Owner.Admin || ch.Owner.Kind == Human) {
+		if ch.owner.scopeID != nil && (ch.owner.admin || ch.owner.kind == Human) {
 			return denied
 		}
 		// channel-19: an inbox belongs to its owner's scope. Refuse an
 		// inconsistent channel scope if one was supplied.
-		if ch.ScopeID != nil && (ch.Owner.ScopeID == nil || *ch.ScopeID != *ch.Owner.ScopeID) {
+		if ch.scopeID != nil && (ch.owner.scopeID == nil || *ch.scopeID != *ch.owner.scopeID) {
 			return denied
 		}
 		isInbox = true
-		channelScope = ch.Owner.ScopeID
-		inboxOfVisible = CanSeeIdentity(p, ch.Owner.Kind, ch.Owner.Admin, ch.Owner.ScopeID)
+		channelScope = ch.owner.scopeID
+		inboxOfVisible = CanSeeIdentity(p, ch.owner.kind, ch.owner.admin, ch.owner.scopeID)
 	default:
 		// Refuse unrecognized channel kinds by default.
 		return denied
@@ -68,7 +68,7 @@ func ChannelFacts(p Principal, op string, ch ChannelView, acl []Entry, subscribe
 	var vis bool
 	if isInbox {
 		// channel-07: computed inbox ACL (stored acl argument is ignored).
-		if p.IdentityID == ch.Owner.ID {
+		if p.identityID == ch.owner.id {
 			held |= Read
 			vis = true
 		}
@@ -76,7 +76,7 @@ func ChannelFacts(p Principal, op string, ch ChannelView, acl []Entry, subscribe
 			held |= Write
 			vis = true
 		}
-		if p.Admin {
+		if p.admin {
 			held |= Admin
 			vis = true
 		}
@@ -90,7 +90,7 @@ func ChannelFacts(p Principal, op string, ch ChannelView, acl []Entry, subscribe
 		op:              op,
 		hasPrincipal:    true,
 		principal:       stampOf(p),
-		channelID:       ch.ID,
+		channelID:       ch.id,
 		inScope:         true,
 		visible:         vis,
 		hasSubscription: subscribed,
@@ -107,15 +107,15 @@ func ChannelFacts(p Principal, op string, ch ChannelView, acl []Entry, subscribe
 // tombstone row (never a synthetic view fabricated from the request's session
 // ID); otherwise close_session would succeed for IDs that never existed while
 // answering not_found for another identity's session, leaking session
-// existence (access-40). SessionFacts records sess.ID so Decide refuses a
+// existence (access-40). SessionFacts records sess.id so Decide refuses a
 // zero object ID, but Decide takes no session argument to compare against;
 // handlers should call DecideSession instead.
 func SessionFacts(p Principal, op string, sess SessionView) Facts {
-	f := Facts{constructed: true, op: op, hasPrincipal: true, principal: stampOf(p), sessionID: sess.ID}
-	if !validPrincipal(p) || sess.ID <= 0 || sess.IdentityID != p.IdentityID {
+	f := Facts{constructed: true, op: op, hasPrincipal: true, principal: stampOf(p), sessionID: sess.id}
+	if !validPrincipal(p) || sess.id <= 0 || sess.identityID != p.identityID {
 		return f
 	}
-	switch sess.State {
+	switch sess.state {
 	case SessionLive, SessionLapsed:
 		f.ownSession = true
 	case SessionGone:
@@ -139,19 +139,19 @@ func CreationFacts(p Principal, op string, s Settings) Facts {
 		hasPrincipal:    true,
 		principal:       stampOf(p),
 		creationChecked: true,
-		creationOpen:    s.ChannelCreationOpen,
+		creationOpen:    s.channelCreationOpen,
 	}
 }
 
 // ClientUpdateFacts builds facts for update_client (RFC 7592): allows exactly
 // when tok is valid, names target, and target is a live agent.
 func ClientUpdateFacts(op string, target IdentityView, tok RegTokenView) Facts {
-	ok := tok.Valid &&
-		tok.IdentityID > 0 &&
-		target.ID > 0 &&
-		tok.IdentityID == target.ID &&
-		target.Kind == Agent &&
-		!target.Retired
+	ok := tok.valid &&
+		tok.identityID > 0 &&
+		target.id > 0 &&
+		tok.identityID == target.id &&
+		target.kind == Agent &&
+		!target.retired
 	return Facts{constructed: true, op: op, regTokenValid: ok}
 }
 
@@ -160,7 +160,7 @@ func ClientUpdateFacts(op string, target IdentityView, tok RegTokenView) Facts {
 // A denial carries no renderable problem.Code; the handler answers 200 and
 // changes nothing.
 func RevocationFacts(op string, tok ServerTokenView) Facts {
-	return Facts{constructed: true, op: op, tokenFound: tok.Found && tok.IdentityID > 0}
+	return Facts{constructed: true, op: op, tokenFound: tok.found && tok.identityID > 0}
 }
 
 // DecideChannel runs Decide for a channel operation (get_channel, get_history,
@@ -216,5 +216,5 @@ func FilterChannel(p Principal, ch ChannelView, acl []Entry, subscribed bool, s 
 // visible, and p holds read.
 func MayRead(p Principal, ch ChannelView, acl []Entry, s Settings) bool {
 	d, err := DecideChannel(&p, "get_history", ch, acl, false, s)
-	return err == nil && d.Allowed
+	return err == nil && d.allowed
 }

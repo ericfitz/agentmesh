@@ -1,0 +1,165 @@
+package kit_test
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/ericfitz/agentmesh/internal/access"
+	"github.com/ericfitz/agentmesh/internal/handlers/kit"
+	"github.com/ericfitz/agentmesh/internal/middleware"
+	"github.com/ericfitz/agentmesh/internal/problem"
+	"github.com/ericfitz/agentmesh/internal/store"
+	"github.com/ericfitz/agentmesh/internal/store/ports"
+)
+
+func wantProblem(t *testing.T, err error, code problem.Code) *problem.Error {
+	t.Helper()
+	pe, ok := errors.AsType[*problem.Error](err)
+	if !ok || pe.Code != code {
+		t.Fatalf("err = %v, want a %s problem", err, code)
+	}
+	return pe
+}
+
+func TestPrincipal(t *testing.T) {
+	_, err := kit.Principal(t.Context())
+	_ = wantProblem(t, err, problem.Unauthenticated)
+	want := access.NewPrincipal(7, "a", access.Agent, false, nil, time.Time{})
+	got, err := kit.Principal(access.WithPrincipal(t.Context(), want))
+	if err != nil || got.IdentityID() != 7 {
+		t.Errorf("got %+v, %v", got, err)
+	}
+}
+
+type resolver struct {
+	id    int64
+	value string
+	view  access.SessionView
+	err   error
+}
+
+func (r *resolver) ResolveSession(_ context.Context, id int64, v string) (access.SessionView, error) {
+	r.id, r.value = id, v
+	return r.view, r.err
+}
+
+func TestSession(t *testing.T) {
+	p := access.NewPrincipal(7, "", access.Agent, false, nil, time.Time{})
+	r := &resolver{view: access.NewSessionView(3, 7, "", access.SessionLive)}
+	d := kit.Deps{Sessions: r}
+	if v, err := kit.Session(t.Context(), d, p, nil); v != nil || err != nil || r.value != "" {
+		t.Errorf("no header: %v, %v, resolver called with %q", v, err, r.value)
+	}
+	h := "s1"
+	v, err := kit.Session(t.Context(), d, p, &h)
+	if err != nil || v == nil || v.ID() != 3 || r.id != 7 || r.value != "s1" {
+		t.Errorf("live: %+v, %v (resolver %d %q)", v, err, r.id, r.value)
+	}
+	for _, tc := range []struct {
+		err  error
+		code problem.Code
+	}{
+		{ports.ErrSessionNotFound, problem.NotFound},
+		{ports.ErrSessionLapsed, problem.SessionLapsed},
+		{fmt.Errorf("wrapped: %w", ports.ErrSessionLapsed), problem.SessionLapsed},
+		{ports.ErrRetired, problem.Unauthenticated},
+		{errors.New("driver text with a host db.internal"), problem.Internal},
+	} {
+		r.err = tc.err
+		v, err := kit.Session(t.Context(), d, p, &h)
+		if v != nil {
+			t.Errorf("%v: a session came with an error", tc.err)
+		}
+		pe := wantProblem(t, err, tc.code)
+		if tc.code == problem.Internal && pe.Detail != problem.DetailInternal {
+			t.Errorf("internal detail %q echoes the cause", pe.Detail)
+		}
+	}
+}
+
+func TestProblem(t *testing.T) {
+	d := kit.Deps{}
+	own := problem.New(problem.Forbidden, "no")
+	for _, tc := range []struct {
+		name string
+		err  error
+		code problem.Code
+	}{
+		{"problem", own, problem.Forbidden},
+		{"wrapped problem", fmt.Errorf("x: %w", own), problem.Forbidden},
+		{"not found", ports.ErrNotFound, problem.NotFound},
+		{"session not found", ports.ErrSessionNotFound, problem.NotFound},
+		{"lapsed", ports.ErrSessionLapsed, problem.SessionLapsed},
+		{"retired", ports.ErrRetired, problem.Unauthenticated},
+		{"key in use", ports.ErrKeyInUse, problem.Conflict},
+		{"key mismatch", ports.ErrKeyMismatch, problem.Conflict},
+		{"commit unknown", fmt.Errorf("a: %w", store.ErrCommitUnknown), problem.Unavailable},
+		{"lost connection", fmt.Errorf("a: %w", driverBad{}), problem.Unavailable},
+		{"nil is internal", nil, problem.Internal},
+		{"unknown", errors.New("password=hunter2 at db.internal"), problem.Internal},
+	} {
+		pe := wantProblem(t, kit.Problem(d, tc.err), tc.code)
+		if pe.Detail == "" || bytes.Contains([]byte(pe.Detail), []byte("hunter2")) {
+			t.Errorf("%s: detail %q", tc.name, pe.Detail)
+		}
+	}
+	if pe := wantProblem(t, kit.Problem(d, fmt.Errorf("a: %w", store.ErrCommitUnknown)), problem.Unavailable); pe.Retryable || pe.Detail != problem.DetailCommitUnknown {
+		t.Errorf("commit unknown: %+v", pe)
+	}
+	if pe := wantProblem(t, kit.Problem(d, fmt.Errorf("a: %w", driverBad{})), problem.Unavailable); !pe.Retryable {
+		t.Errorf("lost connection is retryable: %+v", pe)
+	}
+}
+
+// driverBad is a net.Error: the store classifies it as a lost connection.
+type driverBad struct{}
+
+func (driverBad) Error() string   { return "connection reset by peer db.internal:5432" }
+func (driverBad) Timeout() bool   { return false }
+func (driverBad) Temporary() bool { return false }
+
+func TestAudit(t *testing.T) {
+	var buf bytes.Buffer
+	log := slog.New(slog.NewJSONHandler(&buf, nil))
+	ctx := access.WithPrincipal(t.Context(), access.NewPrincipal(9, "root", access.Human, true, nil, time.Time{}))
+	kit.Audit(ctx, log, "create_identity", "identity 12", "ok", slog.String("extra", "x"))
+	var rec map[string]any
+	if err := json.Unmarshal(buf.Bytes(), &rec); err != nil {
+		t.Fatal(err)
+	}
+	if rec["level"] != "INFO" || rec["audit"] != true || rec["operation"] != "create_identity" ||
+		rec["target"] != "identity 12" || rec["outcome"] != "ok" || rec["extra"] != "x" || rec["identity_id"] != float64(9) || rec["actor"] != "root" {
+		t.Errorf("record %v", rec)
+	}
+	// A caller's attributes cannot repeat or override the fixed keys.
+	buf.Reset()
+	kit.Audit(ctx, log, "op", "t", "ok", slog.Bool("audit", false), slog.String("outcome", "forged"), slog.String("actor", "evil"), slog.String("operation", "x"), slog.String("kept", "y"))
+	if n := strings.Count(buf.String(), `"audit":`) + strings.Count(buf.String(), `"outcome":`) + strings.Count(buf.String(), `"actor":`) + strings.Count(buf.String(), `"operation":`); n != 4 {
+		t.Errorf("a fixed key repeats: %s", buf.String())
+	}
+	rec = nil
+	if err := json.Unmarshal(buf.Bytes(), &rec); err != nil || rec["outcome"] != "ok" || rec["audit"] != true || rec["actor"] != "root" || rec["kept"] != "y" {
+		t.Errorf("record %v %v", rec, err)
+	}
+	// The level is info at least: an error-level logger drops it, a nil logger is safe.
+	kit.Audit(ctx, nil, "x", "y", "z")
+}
+
+func TestIdem_ChainStep(t *testing.T) {
+	// Outside the chain no key is present.
+	if k, fp := kit.Idem(t.Context()); k != "" || fp != [32]byte{} {
+		t.Errorf("Idem outside the chain = %q, %x", k, fp)
+	}
+	// The chain's own step is proved in internal/middleware; here the context carries what it stores.
+	ctx := middleware.WithIdem(t.Context(), "k1", [32]byte{1})
+	if k, fp := kit.Idem(ctx); k != "k1" || fp != [32]byte{1} {
+		t.Errorf("Idem = %q, %x", k, fp)
+	}
+}
