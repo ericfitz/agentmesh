@@ -3,9 +3,13 @@ package secret_test
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
+	"os"
+	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/ericfitz/agentmesh/internal/secret"
@@ -93,5 +97,79 @@ func TestRedact_LongestFirstAndEscaped(t *testing.T) {
 	}
 	if strings.Contains(got, "p%40ss%2Fword") || strings.Contains(got, "p@ss%2Fword") {
 		t.Error("a URL-escaped form of the password is left")
+	}
+}
+
+func TestReadLine(t *testing.T) {
+	dir := t.TempDir()
+	write := func(name, content string) string {
+		t.Helper()
+		p := filepath.Join(dir, name)
+		if err := os.WriteFile(p, []byte(content), 0o600); err != nil {
+			t.Fatalf("write %s: %v", name, err)
+		}
+		return p
+	}
+
+	for name, content := range map[string]string{
+		"plain": sentinel,
+		"lf":    sentinel + "\n",
+		"crlf":  sentinel + "\r\n",
+	} {
+		t.Run("ok/"+name, func(t *testing.T) {
+			got, err := secret.ReadLine(write(name, content))
+			if err != nil {
+				t.Fatalf("ReadLine(%s): %v", name, err)
+			}
+			if got.Reveal() != sentinel {
+				t.Fatalf("ReadLine(%s) = %q, want sentinel", name, got.Reveal())
+			}
+		})
+	}
+
+	// Symlink to a regular file is accepted (mounted secrets are commonly symlinks).
+	target := write("sym_target", sentinel+"\n")
+	symPath := filepath.Join(dir, "sym_link")
+	if err := os.Symlink(target, symPath); err != nil {
+		t.Fatalf("symlink: %v", err)
+	}
+	if got, err := secret.ReadLine(symPath); err != nil || got.Reveal() != sentinel {
+		t.Fatalf("ReadLine(symlink) = (%q, %v), want sentinel", got.Reveal(), err)
+	}
+
+	// Non-regular files (directory and FIFO) are refused without blocking.
+	fifoPath := filepath.Join(dir, "secret.fifo")
+	if err := syscall.Mkfifo(fifoPath, 0o600); err != nil {
+		t.Fatalf("mkfifo: %v", err)
+	}
+
+	for name, tc := range map[string]struct {
+		path    string
+		wantErr error
+	}{
+		"missing":         {filepath.Join(dir, "nope"), secret.ErrReadFailed},
+		"directory":       {dir, secret.ErrReadFailed},
+		"fifo":            {fifoPath, secret.ErrReadFailed},
+		"empty":           {write("empty", ""), secret.ErrEmpty},
+		"only lf":         {write("onlylf", "\n"), secret.ErrEmpty},
+		"only crlf":       {write("onlycrlf", "\r\n"), secret.ErrEmpty},
+		"two newlines":    {write("twonl", sentinel+"\n\n"), secret.ErrMultiLine},
+		"two lines":       {write("twolines", sentinel+"\nsecond\n"), secret.ErrMultiLine},
+		"lone cr":         {write("lonecr", sentinel+"\r"), secret.ErrMultiLine},
+		"embedded cr":     {write("embcr", sentinel+"\rmore"), secret.ErrMultiLine},
+		"oversized 64KiB": {write("huge", strings.Repeat("a", 65*1024)), secret.ErrReadFailed},
+	} {
+		t.Run("err/"+name, func(t *testing.T) {
+			got, err := secret.ReadLine(tc.path)
+			if !errors.Is(err, tc.wantErr) {
+				t.Fatalf("ReadLine(%s) err = %v, want %v", name, err, tc.wantErr)
+			}
+			if !got.IsZero() {
+				t.Fatalf("ReadLine(%s) returned non-zero secret on error", name)
+			}
+			if strings.Contains(err.Error(), sentinel) {
+				t.Fatalf("ReadLine(%s) error leaked sentinel: %v", name, err)
+			}
+		})
 	}
 }
