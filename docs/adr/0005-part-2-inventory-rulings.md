@@ -84,6 +84,7 @@ The revised part 2 plan read four places where no decision covered the contract 
     - identity-62 and identity-68 gain an exception sentence for the `admins` re-add.
     - A file reference naming a retired identity is logged at `warn` with `audit` true, skipped, and the start continues.
     - The accepted-risks file records that a removal by hand never survives any replica's restart. To make it stick, retire the identity, reset its credential, or edit the file.
+29. **`visible_to_owner` is a reserved name** (Eric, 2026-12-12, from the Foundation 4 security review). glossary-11 reserves it with the other group names, so no identity or scope can take it, as access-02 requires. Foundation 4 adds it to the contract and to the shared name validator.
 
 ## Consequences
 

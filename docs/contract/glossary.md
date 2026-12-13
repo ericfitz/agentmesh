@@ -31,7 +31,7 @@ precision, `name` and `line` follow the text rules below.
 
 **glossary-10** An `id` is never reused, even after the entity is deleted.
 
-**glossary-11** The names `everyone`, `admins`, `humans`, `server`, `general` and `dm` are reserved: an identity or a scope with one of them is refused with `validation`. A human name derived from an email (identity-33) that is reserved gets the suffix rule of identity-33.
+**glossary-11** The names `everyone`, `admins`, `humans`, `visible_to_owner` (ADR 0005 Decision 29), `server`, `general` and `dm` are reserved: an identity or a scope with one of them is refused with `validation`. A human name derived from an email (identity-33) that is reserved gets the suffix rule of identity-33.
 
 **glossary-12** Every stored string compares and orders by its bytes (byte order), never by a locale or collation. This covers names, `rank`, tie-breaks (api-41) and every list order.
 
@@ -250,7 +250,7 @@ Data the server computes from messages and can always rebuild: the full-text ind
 
 ### Reserved names
 - Sources: access-02 (group names can never be identity names) with no rule that refused them; the `server` identity (identity-07); channels `general` and `dm/...` (channel-05, channel-15).
-- Choice: glossary-11 reserves `everyone`, `admins`, `humans`, `server`, `general` and `dm` for identities and scopes, refused with `validation`; a derived human name that hits one takes the suffix rule of identity-33.
+- Choice: glossary-11 reserves `everyone`, `admins`, `humans`, `visible_to_owner` (ADR 0005 Decision 29), `server`, `general` and `dm` for identities and scopes, refused with `validation`; a derived human name that hits one takes the suffix rule of identity-33.
 - Call: proposal
 
 ### seq is an integer, bounded
