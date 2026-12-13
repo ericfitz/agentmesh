@@ -9,8 +9,23 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/ericfitz/agentmesh/internal/opmeta"
 	"github.com/ericfitz/agentmesh/internal/problem"
 )
+
+// OAuthBodyBytes is the most the token, revocation, registration and
+// client-update endpoints read (api-20, ADR 0005 Decision 1).
+const OAuthBodyBytes = 64 << 10
+
+// BodyLimit is the bound of op's request body: the lower of OAuthBodyBytes
+// and maxRequestBytes for an OAuth endpoint that takes a body, and
+// maxRequestBytes for every other operation.
+func BodyLimit(op *opmeta.Op, maxRequestBytes int64) int64 {
+	if op != nil && op.AuthEndpoint {
+		return min(OAuthBodyBytes, maxRequestBytes)
+	}
+	return maxRequestBytes
+}
 
 // DefaultBodyReadTimeout bounds the time to read a request body.
 const DefaultBodyReadTimeout = 30 * time.Second
@@ -117,13 +132,13 @@ func BodyGuard(next http.Handler) http.Handler {
 	})
 }
 
-// DeclaredLength answers a declared Content-Length over max with
-// payload_too_large at once, the body unread, for an operation that takes a
-// request body (api-20).
+// DeclaredLength answers a declared Content-Length over the operation's
+// bound (BodyLimit of maxBytes) with payload_too_large at once, the body
+// unread, for an operation that takes a request body (api-20).
 func DeclaredLength(maxBytes int64) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if takesBody(r.Context()) && r.ContentLength > maxBytes {
+			if takesBody(r.Context()) && r.ContentLength > BodyLimit(OpFrom(r.Context()), maxBytes) {
 				problem.Write(w, r, tooLarge())
 				return
 			}
@@ -133,10 +148,11 @@ func DeclaredLength(maxBytes int64) func(http.Handler) http.Handler {
 }
 
 // BodyRead reads the body of an operation that takes one, once, through
-// http.MaxBytesReader at maxBytes (overflow: payload_too_large) and under a
-// read deadline of timeout, cleared afterwards so a response held open is
-// not cut. The bytes read become the request body. A request with no body,
-// and every operation that takes none, passes untouched with no deadline.
+// http.MaxBytesReader at the operation's bound (BodyLimit of maxBytes;
+// overflow: payload_too_large) and under a read deadline of timeout, cleared
+// afterwards so a response held open is not cut. The bytes read become the
+// request body. A request with no body, and every operation that takes none,
+// passes untouched with no deadline.
 func BodyRead(maxBytes int64, timeout time.Duration) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -145,7 +161,7 @@ func BodyRead(maxBytes int64, timeout time.Duration) func(http.Handler) http.Han
 				next.ServeHTTP(w, r)
 				return
 			}
-			buf, perr := readBounded(w, r, st, maxBytes, timeout)
+			buf, perr := readBounded(w, r, st, BodyLimit(OpFrom(r.Context()), maxBytes), timeout)
 			if perr != nil {
 				problem.Write(w, r, perr)
 				return
