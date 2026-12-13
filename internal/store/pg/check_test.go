@@ -351,6 +351,51 @@ func TestCheckConnect_BracketedHost(t *testing.T) {
 	}
 }
 
+func TestCheckConnect_EmptyHostMessage(t *testing.T) {
+	hermetic(t)
+	const want = "config: db_connect value must not contain an unquoted '=' (quote the value, or check for an empty key=)"
+	for _, s := range []string{
+		"host= sslmode=verify-full",
+		"host= dbname=x sslmode=verify-full",
+		"host= MARKER=1 sslmode=verify-full",
+		"host==x sslmode=verify-full",
+		"host=db.example.com,sslmode=verify-full",
+		"host=db.example.com sslmode=verify-full application_name= sslrootcert=/nonexistent/ca.pem",
+		"host=db.example.com sslmode=verify-full dbname= sslrootcert=/nonexistent/ca.pem",
+		"host=db.example.com sslmode=verify-full dbname= port=6432",
+		"host=db.example.com sslmode=verify-full application_name=a=b",
+	} {
+		for _, plain := range []bool{false, true} {
+			err := CheckConnect(s, plain)
+			if err == nil || err.Error() != want {
+				t.Errorf("CheckConnect(%q, %v) = %v; want %q", s, plain, err, want)
+			} else if strings.Contains(err.Error(), "MARKER") {
+				t.Errorf("CheckConnect(%q, %v) leaked value: %v", s, plain, err)
+			}
+		}
+		if c, err := NewConnector(s, "u", "p", time.Second, nil); err == nil || c != nil || err.Error() != want {
+			t.Errorf("NewConnector(%q) = %v, %v; want %q", s, c, err, want)
+		}
+	}
+	// Spaces around '=' with a real value remain valid libpq syntax, as do
+	// single-quoted and backslash-escaped '=' values.
+	for _, s := range []string{
+		"host = db.example.com sslmode = verify-full",
+		"host=db.example.com dbname='a=b' sslmode=verify-full",
+		`host=db.example.com application_name=a\=b sslmode=verify-full`,
+	} {
+		if err := CheckConnect(s, false); err != nil {
+			t.Errorf("CheckConnect(%q, false) = %v; want nil", s, err)
+		}
+	}
+	if err := CheckConnect("host='/tmp/pg=1' sslmode=disable", true); err != nil {
+		t.Errorf("quoted Unix socket with '=' (allowPlaintext=true) = %v; want nil", err)
+	}
+	if err := CheckConnect("host='/tmp/pg=1' sslmode=verify-full", false); err == nil || !strings.Contains(err.Error(), "Unix-socket") {
+		t.Errorf("quoted Unix socket with '=' (allowPlaintext=false) = %v; want Unix-socket refusal", err)
+	}
+}
+
 func TestCheckConnect_SSLRootCertUnreadable(t *testing.T) {
 	hermetic(t)
 	const want = "config: db_connect does not parse, or its sslrootcert file cannot be read"
