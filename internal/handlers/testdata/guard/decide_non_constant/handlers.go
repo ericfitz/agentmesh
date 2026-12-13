@@ -32,7 +32,10 @@ func (h Handlers) SendMessage(ctx context.Context, req api.SendMessageRequestObj
 			return lerr
 		}
 		d2, derr := access.DecideChannel(&lp, op, cv, nil, false, h.d.Settings.Access)
-		if derr != nil || !d2.Allowed() {
+		if derr != nil {
+			return derr
+		}
+		if !d2.Allowed() {
 			return problem.New(d2.Code(), "refused")
 		}
 		return nil

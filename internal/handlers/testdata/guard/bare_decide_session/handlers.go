@@ -31,7 +31,10 @@ func (h Handlers) Receive(ctx context.Context, req api.ReceiveRequestObject) (ap
 			return lerr
 		}
 		d2, derr := access.Decide(&lp, "receive", access.ServerFacts("receive"))
-		if derr != nil || !d2.Allowed() {
+		if derr != nil {
+			return derr
+		}
+		if !d2.Allowed() {
 			return problem.New(d2.Code(), "refused")
 		}
 		return nil

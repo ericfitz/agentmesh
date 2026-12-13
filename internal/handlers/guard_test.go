@@ -34,13 +34,13 @@ import (
 //   - it calls access.Decide, DecideChannel or DecideSession for its own
 //     operation, with a constant name;
 //   - the first decision's result is tested by a top-level if statement of the
-//     method body, matched by object, whose condition is "!x.Allowed()" (or-ed
-//     only with error tests) and whose body ends in a return of a problem value
-//     or call, not the decision's own err; that gate comes before the method's
+//     method body, matched by object, whose condition is "!x.Allowed()" alone
+//     (the decision's error is tested in an if of its own, in the LockCaller closure too) and whose body ends
+//     in a return of a problem value or call, not the decision's own err; that gate comes before the method's
 //     first write, and no return without an error comes before it;
-//   - before the decision call it has no defer or go statement and references
-//     no function declared in a handler package except kit.Principal,
-//     kit.Session and kit.LockCaller;
+//   - up to the end of that gate it has no defer, go statement or function
+//     literal and references no function declared in a handler package except
+//     kit.Principal, kit.Session, kit.LockCaller and kit.Problem;
 //   - it reads no Principal.Admin or ScopeID anywhere, and no IdentityView
 //     Admin or ScopeID, nor ChannelView.ScopeID, before the gate has passed
 //     (except as an argument of a call to an access function);
@@ -68,8 +68,8 @@ import (
 //	principal-field      a call or reference to Principal.Admin or Principal.ScopeID (embedding included); or, in an operation
 //	                     method, IdentityView.Admin/ScopeID or ChannelView.ScopeID before the first gate has passed; or on a
 //	                     receiver whose type does not resolve
-//	principal-interface  an interface type a Principal satisfies, written in a handler package
-//	pre-gate-code        before the first decision: a defer or go statement, or a reference to a function declared in a handler package
+//	principal-interface  an interface type with an Admin or ScopeID method that a Principal satisfies, written in a handler package
+//	pre-gate-code        up to the end of the first gate: a defer, go statement or function literal, or a reference to a function declared in a handler package
 //	permission-bit       a name of access.Permissions: the type, a constant of it, or a method that returns it (Entry.Permissions)
 //	access-constructor   a reference to an access constructor (NewPrincipal, NewIdentityView, ...) outside the trusted builders
 //	facts-literal        an access.Facts composite literal
@@ -84,7 +84,7 @@ import (
 //	decide-row-kind      DecideChannel for a row that is not a channel row, or DecideSession for one that is not a session row
 //	decide-discarded     the first decision's result is not assigned to a variable
 //	decide-ungated       the first decision is not tested by a top-level if statement of the method body whose condition is
-//	                     "!x.Allowed()" (x the decision's variable, by object; alone, or or-ed with error tests) and whose body ends
+//	                     "!x.Allowed()" (x the decision's variable, by object; alone) and whose body ends
 //	                     in a return of a non-nil error, before the method's first write
 //	decide-early-return  a return that is not an error return (a nil or missing error) before the first gate
 //	forbidden-import     reflect or unsafe in a non-test handler file
@@ -118,7 +118,7 @@ var (
 	// preDecisionKit are the only functions of a handler package an operation
 	// method may reference before its first decision: kit's, by object. Anything
 	// else declared in a handler package runs code the guard has not tied to the gate.
-	preDecisionKit = []string{"Principal", "Session", "LockCaller"}
+	preDecisionKit = []string{"Principal", "Session", "LockCaller", "Problem"}
 	// forbiddenImports are packages a non-test handler file never imports.
 	forbiddenImports = []string{"reflect", "unsafe"}
 	// noDecision are operations that touch nothing and decide nothing.
@@ -458,8 +458,8 @@ func (g *guard) accessMethod(se *ast.SelectorExpr, fn *types.Func) {
 	}
 }
 
-// iface flags an interface type, written in a handler package, that a
-// Principal satisfies: a Principal passed as that interface would be read
+// iface flags an interface type, written in a handler package, with an Admin
+// or ScopeID method that a Principal satisfies: a Principal passed as that interface would be read
 // through methods the guard cannot see. Only declarations are checked (an
 // interface of another package, as the type of a parameter, is not).
 func (g *guard) iface(n *ast.InterfaceType) {
@@ -471,8 +471,12 @@ func (g *guard) iface(n *ast.InterfaceType) {
 	if !ok || it.NumMethods() == 0 {
 		return
 	}
-	if types.Implements(g.principal, it) || types.Implements(types.NewPointer(g.principal), it) {
-		g.add(n, "principal-interface", "an interface a Principal satisfies: a handler never passes a Principal as one")
+	reads := false
+	for m := range it.Methods() {
+		reads = reads || m.Name() == "Admin" || m.Name() == "ScopeID"
+	}
+	if reads && (types.Implements(g.principal, it) || types.Implements(types.NewPointer(g.principal), it)) {
+		g.add(n, "principal-interface", "an interface with Admin or ScopeID that a Principal satisfies: a handler never passes a Principal as one")
 	}
 }
 
@@ -564,7 +568,7 @@ func (g *guard) method(fd *ast.FuncDecl) {
 		g.add(first, "decide-ungated", "no top-level if statement of the method body, after the decision, returns a non-nil error on !%s.Allowed() (alone or or-ed with error tests)", id.Name)
 		return
 	}
-	g.beforeDecision(fd, first.Pos())
+	g.beforeDecision(fd, gate.End())
 	g.viewReads(fd, gate.End())
 	for _, r := range g.successReturns(fd.Body, gate.Pos()) {
 		g.add(r, "decide-early-return", "a return without an error comes before the gate (%s)", g.fset.Position(gate.Pos()))
@@ -590,7 +594,7 @@ func (g *guard) objOf(id *ast.Ident) types.Object {
 // not count: the statement around it may not run.
 func (g *guard) topGate(fd *ast.FuncDecl, as *ast.AssignStmt, obj types.Object) *ast.IfStmt {
 	for _, st := range fd.Body.List {
-		if is, ok := st.(*ast.IfStmt); ok && is.Pos() >= as.End() && g.refuses(is.Cond, obj) && g.returnsError(is.Body) && g.refusal(is.Body) {
+		if is, ok := st.(*ast.IfStmt); ok && is.Pos() >= as.End() && g.isNotAllowed(is.Cond, obj) && g.returnsError(is.Body) && g.refusal(is.Body) {
 			return is
 		}
 	}
@@ -612,10 +616,10 @@ func (g *guard) refusal(b *ast.BlockStmt) bool {
 	return false
 }
 
-// beforeDecision flags code before the method's first decision call that the
-// guard cannot tie to the gate: a defer or go statement, and any reference to a
-// function or method declared in a handler package (kit's Principal, Session and
-// LockCaller excepted). The decision call is itself the gate's start.
+// beforeDecision flags code, up to the end of the first gate, that the guard
+// cannot tie to the gate: a defer or go statement, a function literal, and any
+// reference to a function or method declared in a handler package (kit's
+// Principal, Session, LockCaller and Problem excepted, by object).
 func (g *guard) beforeDecision(fd *ast.FuncDecl, cutoff token.Pos) {
 	ast.Inspect(fd.Body, func(n ast.Node) bool {
 		if n == nil || n.Pos() >= cutoff {
@@ -623,9 +627,12 @@ func (g *guard) beforeDecision(fd *ast.FuncDecl, cutoff token.Pos) {
 		}
 		switch n := n.(type) {
 		case *ast.DeferStmt:
-			g.add(n, "pre-gate-code", "a defer statement before the first decision")
+			g.add(n, "pre-gate-code", "a defer statement before the first gate has passed")
 		case *ast.GoStmt:
-			g.add(n, "pre-gate-code", "a go statement before the first decision")
+			g.add(n, "pre-gate-code", "a go statement before the first gate has passed")
+		case *ast.FuncLit:
+			g.add(n, "pre-gate-code", "a function literal before the first gate has passed")
+			return false
 		case *ast.Ident:
 			fn, ok := g.info.Uses[n].(*types.Func)
 			if !ok || fn.Pkg() == nil {
@@ -638,7 +645,7 @@ func (g *guard) beforeDecision(fd *ast.FuncDecl, cutoff token.Pos) {
 			if path == modPath+"/internal/handlers/kit" && fn.Type().(*types.Signature).Recv() == nil && slices.Contains(preDecisionKit, fn.Name()) {
 				return true
 			}
-			g.add(n, "pre-gate-code", "%s.%s, declared in a handler package, is referenced before the first decision", fn.Pkg().Name(), fn.Name())
+			g.add(n, "pre-gate-code", "%s.%s, declared in a handler package, is referenced before the first gate has passed", fn.Pkg().Name(), fn.Name())
 		}
 		return true
 	})
@@ -730,7 +737,7 @@ func (g *guard) successReturns(body *ast.BlockStmt, pos token.Pos) []*ast.Return
 }
 
 // gateAfter finds the first if statement after as, at any depth, whose
-// condition refuses on !obj.Allowed(), alone or or-ed with error tests, and
+// condition is !obj.Allowed() alone (by object), and
 // whose body ends in a return of a non-nil error. The lock check uses it: the
 // revalidating decision sits in a transaction closure.
 func (g *guard) gateAfter(fd *ast.FuncDecl, as *ast.AssignStmt, obj types.Object) ast.Node {
@@ -740,49 +747,12 @@ func (g *guard) gateAfter(fd *ast.FuncDecl, as *ast.AssignStmt, obj types.Object
 		if !ok || gate != nil || is.Pos() < as.End() {
 			return gate == nil
 		}
-		if g.refuses(is.Cond, obj) && g.returnsError(is.Body) {
+		if g.isNotAllowed(is.Cond, obj) && g.returnsError(is.Body) {
 			gate = is
 		}
 		return gate == nil
 	})
 	return gate
-}
-
-// refuses reports whether cond is "!x.Allowed()" for the decision variable obj
-// (by object, so a shadowing variable of the same name is not it) or a chain of
-// || whose every term is that or an error test (x != nil, x an error), with at
-// least one "!x.Allowed()": nothing else (x.Allowed() || true, a conjunction, a
-// call) is a gate.
-func (g *guard) refuses(cond ast.Expr, obj types.Object) bool {
-	var terms []ast.Expr
-	var flat func(e ast.Expr)
-	flat = func(e ast.Expr) {
-		switch e := e.(type) {
-		case *ast.ParenExpr:
-			flat(e.X)
-		case *ast.BinaryExpr:
-			if e.Op == token.LOR {
-				flat(e.X)
-				flat(e.Y)
-				return
-			}
-			terms = append(terms, e)
-		default:
-			terms = append(terms, e)
-		}
-	}
-	flat(cond)
-	denied := false
-	for _, t := range terms {
-		switch {
-		case g.isNotAllowed(t, obj):
-			denied = true
-		case g.isErrTest(t):
-		default:
-			return false
-		}
-	}
-	return denied
 }
 
 func unparen(e ast.Expr) ast.Expr {
@@ -816,26 +786,6 @@ func (g *guard) isNotAllowed(e ast.Expr, obj types.Object) bool {
 	}
 	id, ok := unparen(se.X).(*ast.Ident)
 	return ok && g.info.Uses[id] == obj
-}
-
-// isErrTest reports "x != nil" with x of an error type.
-func (g *guard) isErrTest(e ast.Expr) bool {
-	be, ok := e.(*ast.BinaryExpr)
-	if !ok || be.Op != token.NEQ {
-		return false
-	}
-	isNil := func(x ast.Expr) bool {
-		id, ok := x.(*ast.Ident)
-		return ok && id.Name == "nil"
-	}
-	x := be.X
-	if isNil(be.X) {
-		x = be.Y
-	} else if !isNil(be.Y) {
-		return false
-	}
-	tv, ok := g.info.Types[x]
-	return ok && tv.Type != nil && types.Implements(tv.Type, errorType())
 }
 
 func errorType() *types.Interface {
@@ -1048,7 +998,14 @@ func TestHandlers_Guard_Fixtures(t *testing.T) {
 		"pre_gate_go":               "pre-gate-code",
 		"pre_gate_helper":           "pre-gate-code",
 		"pre_gate_helper_value":     "pre-gate-code",
-		"pre_gate_kit_problem":      "pre-gate-code",
+		"pre_gate_between_helper":   "pre-gate-code",
+		"pre_gate_between_defer":    "pre-gate-code",
+		"pre_gate_between_go":       "pre-gate-code",
+		"pre_gate_funclit":          "pre-gate-code",
+		"pass_load_then_problem":    "",
+		"pass_interface_name":       "",
+		"gate_combined":             "decide-ungated",
+		"lock_gate_combined":        "lock-unrevalidated",
 		"gate_returns_err":          "decide-ungated",
 		"principal_interface":       "principal-interface",
 		"view_admin_before_gate":    "principal-field",

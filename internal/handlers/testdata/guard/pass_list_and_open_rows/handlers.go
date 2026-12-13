@@ -43,7 +43,10 @@ func (h Handlers) CreateEnrollmentToken(ctx context.Context, req api.CreateEnrol
 			return lerr
 		}
 		d2, derr := access.Decide(&lp, "create_enrollment_token", access.ServerFacts("create_enrollment_token"))
-		if derr != nil || !d2.Allowed() {
+		if derr != nil {
+			return derr
+		}
+		if !d2.Allowed() {
 			return problem.New(d2.Code(), "refused")
 		}
 		return nil

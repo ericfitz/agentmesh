@@ -10,7 +10,7 @@ import (
 	"github.com/ericfitz/agentmesh/internal/problem"
 )
 
-// Handlers is a fixture for the guard test: kit.Problem runs before the decision.
+// Handlers is a fixture for the guard test: the gate also tests the decision error, so a denial with a nil error is not refused.
 type Handlers struct{ d kit.Deps }
 
 func (h Handlers) SendMessage(ctx context.Context, req api.SendMessageRequestObject) (api.SendMessageResponseObject, error) {
@@ -18,12 +18,11 @@ func (h Handlers) SendMessage(ctx context.Context, req api.SendMessageRequestObj
 	if err != nil {
 		return nil, err
 	}
-	_ = kit.Problem(h.d, err)
 	dec, err := access.DecideChannel(&p, "send_message", cv, nil, false, h.d.Settings.Access)
 	if err != nil {
 		return nil, kit.Problem(h.d, err)
 	}
-	if !dec.Allowed() {
+	if err != nil || !dec.Allowed() {
 		return nil, problem.New(dec.Code(), "refused")
 	}
 	err = h.d.DB.InTx(ctx, func(tx *sql.Tx) error {
@@ -32,7 +31,10 @@ func (h Handlers) SendMessage(ctx context.Context, req api.SendMessageRequestObj
 			return lerr
 		}
 		d2, derr := access.DecideChannel(&lp, "send_message", cv, nil, false, h.d.Settings.Access)
-		if derr != nil || !d2.Allowed() {
+		if derr != nil {
+			return derr
+		}
+		if !d2.Allowed() {
 			return problem.New(d2.Code(), "refused")
 		}
 		return nil

@@ -18,11 +18,7 @@ func (h Handlers) SendMessage(ctx context.Context, req api.SendMessageRequestObj
 	if err != nil {
 		return nil, err
 	}
-	err = h.d.DB.InTx(ctx, func(tx *sql.Tx) error {
-		var lerr error
-		p, _, lerr = kit.LockCaller(ctx, h.d, tx, p)
-		return lerr
-	})
+	p, _, err = kit.LockCaller(ctx, h.d, nil, p)
 	if err != nil {
 		return nil, err
 	}
