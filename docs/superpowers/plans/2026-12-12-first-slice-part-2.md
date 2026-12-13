@@ -1039,7 +1039,7 @@ func (s *Store) Describe(ctx context.Context, q dialect.Queryer, caller access.P
 
 **Database-touching:** yes. **Locks:** `dev-stack`, `test-adb`. **Depends on:** Foundation 5.
 
-**Proves:** identity-54, identity-15, identity-13 (validity and the last-use race in the store), access-34 (a token for a scope that is not open), glossary-09 (the client-supplied `expires_at`), log-05 (`create_enrollment_token`, `revoke_enrollment_token`).
+**Proves:** identity-54, identity-15, identity-13 (validity and the last-use race in the store), access-34 (a token for a scope that is not open), ADR 0005 Decision 31 (`expires_in` 1s to 7d, default 5m, computed on the database clock), log-05 (`create_enrollment_token`, `revoke_enrollment_token`).
 
 **Files:**
 - Create: `internal/store/identities/enroll.go`, `internal/handlers/identity/enrollment.go`
@@ -1067,8 +1067,8 @@ type NewEnrollToken struct {
 	IdentityName string
 	IdentityID   *int64
 	ScopeID      *int64
-	Uses         int       // 1 to 1000
-	ExpiresAt    time.Time // truncated to milliseconds
+	Uses         int           // 1 to 1000
+	Lifetime     time.Duration // 1s to 7d (ADR 0005 Decision 31), computed on the database clock
 	Replaces     bool
 }
 var ErrTokenInvalid = errors.New("identities: enrollment token is not valid")
@@ -1093,7 +1093,7 @@ func (s *Store) RevokeBoundTokens(ctx context.Context, tx *sql.Tx, identityID in
 - `TestRule_identity_54_CreateListRevoke`: `uses` 0 and 1001 are `validation`; `uses` 1 and 1000 succeed; the list is ordered by id across pages of `limit=1`; a revoke is final; a second revoke answers the same body; a non-administrator gets `forbidden` on all three, for a token id that does not exist too.
 - `TestRule_access_34_TokenForClosedScope` (store, both engines): `IssueEnrollToken` for a scope set to `done` or `retired` is `ErrScopeNotOpen`.
 - `TestEnroll_UnknownScope` (store, both engines, and API): a scope id with no row is `ports.ErrNotFound`, never a `Constraint` class error, and `createEnrollmentToken` answers `not_found`; nothing is written.
-- `TestRule_glossary_09_ExpiresAtTruncated`: `2027-01-01T00:00:00.123456Z` is stored and returned as `2027-01-01T00:00:00.123Z`.
+- `TestRule_identity_54_ExpiresIn`: `0`, negative, `604801`, non-integer, and unknown `expires_at` answer `validation`; omitted defaults to 300 s; `1` and `604800` succeed with DB-clock millisecond precision (ADR 0005 Decision 31).
 - `TestRule_log_05_EnrollmentTokens`: one audit line per create and per revoke, naming the token's id and never its value.
 - `TestEnroll_RevokeBound` (store, both engines): revokes by id and by name; with `replacesOnly` leaves an ordinary bound token valid; spent tokens are untouched.
 
@@ -1416,7 +1416,7 @@ func (s *Store) ResetCredential(ctx context.Context, tx *sql.Tx, target access.I
 - Handler: `Decide("reset_credential", ServerFacts)` first; `kit.Session`; one transaction: `kit.LockCaller(p, targetID)`, `Decide` again, then: no row for the target is `not_found`; a retired target and the `server` identity are `conflict`, not retryable (ADR 0005 Decision 16); else `ResetCredential`. The body is `enrollment_token` and `expires_at`.
 
 **Tests**
-- `TestRule_identity_52_Reset` (`StartRealPair`): after a reset on replica A, the old secret, registration access token and server token fail on replica B; the returned token has the `amenr_` prefix, one use and an expiry 24 hours ahead by the database clock; registering with it under the agent's name answers 201, keeps the identity's id and replaces the credential; a second registration with it is `invalid_client`.
+- `TestRule_identity_52_Reset` (`StartRealPair`): after a reset on replica A, the old secret, registration access token and server token fail on replica B; the returned token has the `amenr_` prefix, one use and an expiry 5 minutes ahead by default by the database clock (ADR 0005 Decision 31); registering with it under the agent's name answers 201, keeps the identity's id and replaces the credential; a second registration with it is `invalid_client`.
 - `TestRule_identity_52_TwoResets`: after two resets only the second token registers.
 - `TestRule_identity_52_RetiredConflict`: `conflict`, not retryable, for a target retired by a direct UPDATE; the same for the `server` identity; `not_found` for an id with no row; `forbidden` for a non-administrator in all three cases.
 - `TestRule_identity_52_RedeemRacesReset` (store, both engines; `hook.Pause` forces each order): a redemption and a new reset of one agent never leave two valid credentials, and afterwards exactly the latest token is redeemable or the agent has the credential the redemption set, never both an old token and a new credential it did not set.
@@ -1614,7 +1614,7 @@ func (s *Store) Apply(ctx context.Context, f bootstrapfile.File) (Result, error)
 | `identity create --name N [--scope S] [--jwks-file F]` | `ScopeByName`, `CreateAgent` | the identity, and the secret and registration access token once |
 | `identity retire --name N` | `Retire` with `host` true | the identity |
 | `identity reset-credential --name N` | `ResetCredential` | the enrollment token once, and its expiry |
-| `enrollment-token create --uses U --expires-at T [--label L] [--identity-name N] [--scope S]` | `ScopeByName`, `IssueEnrollToken` | the token once, and its record |
+| `enrollment-token create --uses U [--expires-in S] [--label L] [--identity-name N] [--scope S]` | `ScopeByName`, `IssueEnrollToken` | the token once, and its record |
 | `enrollment-token list` | `ListEnrollTokens`, every page | all the records |
 | `enrollment-token revoke --id I` | `RevokeEnrollToken` | the record |
 | `admins add --name N` | `AddAdmin` | nothing |

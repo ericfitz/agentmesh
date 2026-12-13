@@ -6513,7 +6513,7 @@ components:
         expires_at:
           type: string
           format: date-time
-          description: 'For an agent: when that enrollment token expires (24 hours).'
+          description: 'For an agent: when that enrollment token expires (5 minutes by default, 1 second to 7 days; ADR 0005 Decision 31).'
           example: '2026-12-07T14:03:07.123Z'
       example:
         enrollment_token: amenr_Zm9vYmFyYmF6cXV4

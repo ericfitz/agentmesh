@@ -491,6 +491,12 @@ func (s *Store) SpendEnrollToken(ctx context.Context, tx *sql.Tx, raw string) (E
 // RevokeBoundTokens revokes all unspent, unrevoked enrollment tokens bound to
 // identityID or identityName inside tx. When replacesOnly is true, only reset
 // tokens (replaces = true) are revoked. Spent tokens are left untouched.
+//
+// Lock precondition: global lock order places enroll_tokens before identities;
+// callers that also hold identity row locks (such as reset_credential in Task
+// A.9 and retirement in Joint 2) must lock bound enroll_tokens rows in
+// ascending id before locking identities so concurrent SpendEnrollToken calls
+// cannot deadlock.
 func (s *Store) RevokeBoundTokens(ctx context.Context, tx *sql.Tx, identityID int64, identityName string, replacesOnly bool) (int64, error) {
 	if identityID <= 0 && identityName == "" {
 		return 0, nil

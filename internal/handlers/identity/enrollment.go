@@ -234,6 +234,9 @@ func (h Handlers) RevokeEnrollmentToken(ctx context.Context, req api.RevokeEnrol
 		Key:         key,
 		Fingerprint: fp,
 	}, func(context.Context) error {
+		// Current authorization (access.Decide on the fresh DB-loaded principal)
+		// and session validation (kit.Session) already ran above before Idem.Run,
+		// so both fresh runs and replays are authorized before touching receipts.
 		return nil
 	}, func(ctx context.Context, tx *sql.Tx) (ports.IdemResult, error) {
 		// Global lock order: lock enroll_tokens before identities (kit.LockCaller),
