@@ -202,3 +202,31 @@ func TestNewLogger_Levels(t *testing.T) {
 		}
 	}
 }
+
+// TestBodyLimit: an OAuth endpoint reads the lower of 64 KiB and
+// max_request_bytes; any other operation (and no operation) reads
+// max_request_bytes.
+func TestBodyLimit(t *testing.T) {
+	oauth := &opmeta.Op{ID: "issueToken", AuthEndpoint: true, OAuth: true}
+	other := &opmeta.Op{ID: "sendMessage"}
+	for _, tc := range []struct {
+		name string
+		op   *opmeta.Op
+		max  int64
+		want int64
+	}{
+		{"oauth above", oauth, 1 << 20, OAuthBodyBytes},
+		{"oauth below", oauth, 1024, 1024},
+		{"oauth equal", oauth, OAuthBodyBytes, OAuthBodyBytes},
+		{"other above", other, 1 << 20, 1 << 20},
+		{"other below", other, 1024, 1024},
+		{"no operation", nil, 1 << 20, 1 << 20},
+	} {
+		if got := BodyLimit(tc.op, tc.max); got != tc.want {
+			t.Errorf("%s: BodyLimit = %d, want %d", tc.name, got, tc.want)
+		}
+	}
+	if OAuthBodyBytes != 65536 {
+		t.Errorf("OAuthBodyBytes = %d, want 65536", OAuthBodyBytes)
+	}
+}
