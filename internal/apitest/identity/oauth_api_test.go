@@ -98,24 +98,33 @@ func TestRule_identity_29_IssuerNeverFromHost(t *testing.T) {
 	in := apitest.StartReal(t, func(c *config.Config) {
 		c.PublicBaseURL = configured
 	})
-	status, _, raw := rawReq(t, in, http.MethodGet, "/.well-known/oauth-authorization-server", "", "", "Host", "mesh.example")
-	if status != http.StatusOK {
-		t.Fatalf("metadata status = %d %s, want 200", status, raw)
-	}
-	var m map[string]any
-	if err := json.Unmarshal(raw, &m); err != nil {
-		t.Fatal(err)
-	}
-	if m["issuer"] != configured {
-		t.Errorf("issuer = %v, want %q", m["issuer"], configured)
-	}
-	for k, suffix := range map[string]string{ //nolint:gosec // OAuth 2.0 endpoint paths, not credentials
-		"token_endpoint":        "/oauth/token",
-		"registration_endpoint": "/oauth/register",
-		"revocation_endpoint":   "/oauth/revoke",
-	} {
-		if m[k] != configured+suffix {
-			t.Errorf("%s = %v, want %q", k, m[k], configured+suffix)
+	// Use Hosts allowed by HostCheck (api-35) that differ from configured's host
+	// ("mesh.example"): the listener's own loopback address and localhost:9999.
+	// Any Host-derived issuer would answer http://127.0.0.1:<port> or http://localhost:9999.
+	for _, host := range []string{"", "localhost:9999"} {
+		var hdrs []string
+		if host != "" {
+			hdrs = []string{"Host", host}
+		}
+		status, _, raw := rawReq(t, in, http.MethodGet, "/.well-known/oauth-authorization-server", "", "", hdrs...)
+		if status != http.StatusOK {
+			t.Fatalf("Host=%q metadata status = %d %s, want 200", host, status, raw)
+		}
+		var m map[string]any
+		if err := json.Unmarshal(raw, &m); err != nil {
+			t.Fatal(err)
+		}
+		if m["issuer"] != configured {
+			t.Errorf("Host=%q issuer = %v, want %q", host, m["issuer"], configured)
+		}
+		for k, suffix := range map[string]string{ //nolint:gosec // OAuth 2.0 endpoint paths, not credentials
+			"token_endpoint":        "/oauth/token",
+			"registration_endpoint": "/oauth/register",
+			"revocation_endpoint":   "/oauth/revoke",
+		} {
+			if m[k] != configured+suffix {
+				t.Errorf("Host=%q %s = %v, want %q", host, k, m[k], configured+suffix)
+			}
 		}
 	}
 }
