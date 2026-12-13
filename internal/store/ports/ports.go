@@ -58,7 +58,10 @@ type NewChannel struct {
 
 // ChannelCreator creates channels and answers the bootstrap apply's two reads.
 type ChannelCreator interface {
-	// CreateChannel requires the caller to hold the row locks of the identities c.ACL names (idrow.LockAll).
+	// CreateChannel requires namespace locks before identity locks. For scoped callers lock
+	// only their own scope. Otherwise hold bootstrap for unclaimed prefixes, then matching
+	// scopes in id order. Lock creator and ACL identities last (idrow.LockAll). A nil ScopeID
+	// infers the scope from the first component.
 	CreateChannel(ctx context.Context, tx *sql.Tx, c NewChannel) (id int64, err error)
 	// LiveName returns the channel's live name: ErrNotFound for a hidden or missing channel.
 	LiveName(ctx context.Context, q dialect.Queryer, id int64) (name string, err error)
