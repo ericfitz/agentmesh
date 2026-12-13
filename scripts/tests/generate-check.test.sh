@@ -3,6 +3,9 @@
 # committed generated output that is stale against the spec fails the check, and
 # regenerated, committed output passes it. Prints one line per case and a count.
 set -euo pipefail
+# make exports a command-line CHECK_BASE (make check CHECK_BASE=origin/part-2) to
+# this test; the cases below expect the Makefile's own default, so drop it.
+unset CHECK_BASE
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 for f in Makefile go.mod tools.mod api/openapi.yaml internal/api/api.gen.go; do
