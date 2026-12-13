@@ -136,8 +136,8 @@ func TestServe_Starts(t *testing.T) {
 	}
 	id := storetest.SeedIdentity(t, x, x.Unique("srv"), access.Agent, false)
 	tok := storetest.SeedToken(t, x, id, time.Hour)
-	if c := get("/v1/whoami", tok); c != http.StatusNotImplemented {
-		t.Errorf("whoami = %d, want 501", c)
+	if c := get("/v1/whoami", tok); c != http.StatusOK {
+		t.Errorf("whoami = %d, want 200", c)
 	}
 	cancel()
 	select {
