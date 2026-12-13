@@ -325,3 +325,65 @@ func TestRule_identity_08(t *testing.T) {
 		}
 	})
 }
+
+func TestRule_identity_24_LifetimeBound(t *testing.T) {
+	storetest.EachEngine(t, func(t *testing.T, env *storetest.Env) {
+		id := storetest.SeedIdentity(t, env, env.Unique("tok24"), access.Agent, false)
+		_, h1, _ := tokens.New()
+		if _, _, err := insert(t.Context(), env.DB, id, h1, tokens.MaxLifetime); err != nil {
+			t.Fatalf("Insert at MaxLifetime: %s", safe(env.DB, err))
+		}
+		_, h2, _ := tokens.New()
+		if _, _, err := insert(t.Context(), env.DB, id, h2, tokens.MaxLifetime+time.Millisecond); !errors.Is(err, tokens.ErrBadInput) {
+			t.Fatalf("Insert above MaxLifetime = %s, want ErrBadInput", safe(env.DB, err))
+		}
+		var n int
+		if err := env.DB.SQL().QueryRowContext(t.Context(), "SELECT count(*) FROM server_tokens WHERE token_hash = "+env.DB.Dialect().Placeholder(1), h2).Scan(&n); err != nil {
+			t.Fatal(safe(env.DB, err))
+		}
+		if n != 0 {
+			t.Errorf("the refused Insert stored %d rows", n)
+		}
+	})
+}
+
+func TestTokens_DeleteByIdentity(t *testing.T) {
+	storetest.EachEngine(t, func(t *testing.T, env *storetest.Env) {
+		a := storetest.SeedIdentity(t, env, env.Unique("dba"), access.Agent, false)
+		b := storetest.SeedIdentity(t, env, env.Unique("dbb"), access.Agent, false)
+		for _, id := range []int64{a, a, b} {
+			_, h, _ := tokens.New()
+			if _, _, err := insert(t.Context(), env.DB, id, h, time.Hour); err != nil {
+				t.Fatal(safe(env.DB, err))
+			}
+		}
+		del := func(id int64) int64 {
+			var n int64
+			err := env.DB.InTx(t.Context(), func(tx *sql.Tx) error {
+				var err error
+				n, err = tokens.NewStore(env.DB).DeleteByIdentity(t.Context(), tx, id)
+				return err
+			})
+			if err != nil {
+				t.Fatal(safe(env.DB, err))
+			}
+			return n
+		}
+		count := func(id int64) int {
+			var n int
+			if err := env.DB.SQL().QueryRowContext(t.Context(), "SELECT count(*) FROM server_tokens WHERE identity_id = "+env.DB.Dialect().Placeholder(1), id).Scan(&n); err != nil {
+				t.Fatal(safe(env.DB, err))
+			}
+			return n
+		}
+		if n := del(a); n != 2 {
+			t.Fatalf("first call deleted %d, want 2", n)
+		}
+		if count(a) != 0 || count(b) != 1 {
+			t.Fatalf("rows left: a %d, b %d; want 0 and 1", count(a), count(b))
+		}
+		if n := del(a); n != 0 {
+			t.Fatalf("second call deleted %d, want 0", n)
+		}
+	})
+}

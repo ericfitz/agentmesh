@@ -3,12 +3,9 @@
 package tokens
 
 import (
-	"crypto/rand"
 	"crypto/sha256"
-	"encoding/base64"
-	"encoding/hex"
-	"errors"
-	"io"
+
+	"github.com/ericfitz/agentmesh/internal/credential"
 )
 
 // Prefix starts every server token.
@@ -18,42 +15,23 @@ const Prefix = "amtok_"
 // in unpadded base64url (43 characters).
 const Length = 49
 
-const randomBytes = 32
-
-// New returns a new server token and its hash, from crypto/rand alone.
-func New() (raw, hash string, err error) { return newFrom(rand.Reader) }
-
-// newFrom takes the token's 32 bytes from r; a failed or short read is an
-// error with empty results (there is no fallback source).
-func newFrom(r io.Reader) (raw, hash string, err error) {
-	var b [randomBytes]byte
-	if _, err := io.ReadFull(r, b[:]); err != nil {
-		return "", "", errors.New("tokens: the random source failed")
+// New returns a new server token and its hash, from crypto/rand alone. It is
+// credential.New(credential.ServerToken) with the value revealed, kept so part
+// 1's callers compile unchanged.
+func New() (raw, hash string, err error) {
+	v, h, err := credential.New(credential.ServerToken)
+	if err != nil {
+		return "", "", err
 	}
-	raw = Prefix + base64.RawURLEncoding.EncodeToString(b[:])
-	return raw, Hash(raw), nil
+	return v.Reveal(), h, nil
 }
 
 // WellFormed reports whether raw has a server token's prefix, length and
 // alphabet.
-func WellFormed(raw string) bool {
-	if len(raw) != Length || raw[:len(Prefix)] != Prefix {
-		return false
-	}
-	for i := len(Prefix); i < len(raw); i++ {
-		c := raw[i]
-		if (c < 'A' || c > 'Z') && (c < 'a' || c > 'z') && (c < '0' || c > '9') && c != '-' && c != '_' {
-			return false
-		}
-	}
-	return true
-}
+func WellFormed(raw string) bool { return credential.WellFormed(credential.ServerToken, raw) }
 
 // Hash is the lowercase hex SHA-256 of the whole token: the only form stored.
-func Hash(raw string) string {
-	sum := sha256.Sum256([]byte(raw))
-	return hex.EncodeToString(sum[:])
-}
+func Hash(raw string) string { return credential.Hash(raw) }
 
 // validHash reports whether h has Hash's form.
 func validHash(h string) bool {

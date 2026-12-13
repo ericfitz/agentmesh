@@ -66,6 +66,14 @@ type Dialect interface {
 	// bound at placeholder. Every placeholder argument of a Dialect method
 	// must be the engine's form ($n or :n); any other text panics.
 	NowPlusMillis(placeholder string) string
+	// TimeParam is the bound time at placeholder, as a bare TIMESTAMP in UTC.
+	// Every time bound to a statement goes through it, after the caller has
+	// made the value UTC and truncated it to milliseconds: go-ora binds every
+	// time.Time as TIMESTAMP WITH TIME ZONE, which Oracle compares by
+	// converting the TIMESTAMP column (no index range scan) and which stores a
+	// non-UTC value's wall clock. On Oracle it is SYS_EXTRACT_UTC(:n); on
+	// Postgres the placeholder itself.
+	TimeParam(placeholder string) string
 	// ForUpdate locks the selected rows, waiting at most wait. setup, the
 	// SELECT ending in suffix, and reset run inside one transaction, in that
 	// order; reset always runs after the SELECT (either of setup and reset may
