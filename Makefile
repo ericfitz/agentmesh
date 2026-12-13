@@ -108,14 +108,14 @@ SELECTED_ALL := $(sort \
 # store-test covers every area target: never both.
 SELECTED := $(if $(filter store-test,$(SELECTED_ALL)),$(filter-out $(addprefix store-test-,$(STORE_AREAS)),$(SELECTED_ALL)),$(SELECTED_ALL))
 
-.PHONY: check check-postgres check-oracle check-parity check-postgres-facts check-oracle-facts check-parity-facts selected-oracle selected-print-oracle lint generate generate-check unit vuln scripts-test image dev-up dev-down dev-up-test preflight store-test $(addprefix store-test-,$(STORE_AREAS)) api-test api-test-postgres api-test-oracle cats db-reset selected selected-print unit-linux release-check
+.PHONY: check check-postgres check-oracle check-parity check-gate-guard check-postgres-facts check-oracle-facts check-parity-facts selected-oracle selected-print-oracle lint generate generate-check unit vuln scripts-test image dev-up dev-down dev-up-test preflight store-test $(addprefix store-test-,$(STORE_AREAS)) api-test api-test-postgres api-test-oracle cats db-reset selected selected-print unit-linux release-check
 
 # The Oracle half: only the store suites ever select Oracle for a gate (the
 # Oracle API run is the explicit make api-test AGENTMESH_API_ENGINE=oracle).
 ORACLE_SELECTED := $(filter store-test store-test-%,$(SELECTED))
 
 # make check: both halves at once, a log per half (scripts/check-both.sh).
-check:
+check: check-gate-guard
 	@MAKE='$(MAKE)' scripts/check-both.sh
 
 # The Postgres half; it needs the dev-stack lock only. Engines are pinned here,
@@ -123,8 +123,13 @@ check:
 # call is made and the API suite runs on Postgres. GENERATE_CHECK_STEP is empty
 # only when make check has run generate-check already, alone.
 GENERATE_CHECK_STEP ?= generate-check
-check-postgres: check-postgres-facts lint $(GENERATE_CHECK_STEP) unit vuln
+check-postgres: check-gate-guard check-postgres-facts lint $(GENERATE_CHECK_STEP) unit vuln
 	@$(MAKE) --no-print-directory selected AGENTMESH_TEST_ENGINES=postgres AGENTMESH_API_ENGINE=postgres
+
+# The gate runs every self-test: a SCRIPTS_TESTS given on the command line (or
+# anywhere but this file) would narrow it, so make check and check-postgres refuse.
+check-gate-guard:
+	@$(if $(filter file,$(origin SCRIPTS_TESTS)),:,echo "check: SCRIPTS_TESTS is set outside the Makefile (origin: $(origin SCRIPTS_TESTS)); the gate runs every self-test. Remove it; it is only for a direct make scripts-test." >&2; exit 1)
 
 check-postgres-facts:
 	@echo "check-postgres: head=$(or $(CHECK_HEAD),unknown) merge-base=$(or $(CHECK_MERGE_BASE),unknown) tree=$(or $(CHECK_TREE),unknown) state=$(or $(CHECK_STATE),unknown) selected=$(or $(SELECTED),nothing) engines=postgres"
@@ -189,8 +194,20 @@ unit-linux:
 release-check:
 	scripts/release-check.sh
 
+# Each self-test starts from a clean make environment: nothing a gate half
+# passed down (check-postgres pins AGENTMESH_TEST_ENGINES and AGENTMESH_API_ENGINE
+# as command-line variables, which MAKEFLAGS carries into every nested make and
+# which beat a test's own environment values) or exported for it (CHANGED,
+# CHECK_*) reaches the tests that start make themselves.
+# A plain assignment: the environment cannot narrow or empty the list; only a
+# make command-line SCRIPTS_TESTS=... can, for a direct run of one self-test.
+# A gate half and make check refuse such an override (check-gate-guard); an
+# empty list, or a name that is no file, fails the target.
+SCRIPTS_TESTS := $(wildcard scripts/tests/*.test.sh)
+SCRIPTS_TEST_CLEAN_ENV := -u MAKEFLAGS -u MAKEOVERRIDES -u MFLAGS -u MAKELEVEL -u CHANGED -u CHECK_HEAD -u CHECK_MERGE_BASE -u CHECK_TREE -u CHECK_STATE -u AGENTMESH_TEST_ENGINES -u AGENTMESH_API_ENGINE -u GENERATE_CHECK_STEP
 scripts-test:
-	@set -e; for t in scripts/tests/*.test.sh; do echo "== $$t"; bash "$$t"; done
+	@$(if $(strip $(SCRIPTS_TESTS)),:,echo "scripts-test: the list of self-tests is empty (SCRIPTS_TESTS); nothing would run" >&2; exit 1)
+	@set -e; for t in $(patsubst %,'%',$(SCRIPTS_TESTS)); do [ -f "$$t" ] || { echo "scripts-test: $$t is not a file" >&2; exit 1; }; echo "== $$t"; env $(SCRIPTS_TEST_CLEAN_ENV) bash "$$t"; done
 
 # The server image, agentmesh-server:dev (deploy/Dockerfile; the context
 # excludes .local/ and .git/ through .dockerignore).

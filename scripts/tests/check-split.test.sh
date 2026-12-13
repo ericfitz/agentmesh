@@ -50,6 +50,7 @@ if [[ $got == "store-test-chat store-test-delivery" ]]; then ok "check-oracle se
 # --- check-oracle runs no Postgres, Docker, lint or unit step, and only the Oracle key.
 out=$(dry check-oracle "$everything")
 expect "check-oracle runs the store suite" "$(has "$out" 'selected-oracle AGENTMESH_TEST_ENGINES=oracle' && echo 0 || echo 1)"
+expect "check-oracle prints the Oracle with-keys invocation" "$(has "$out" 'with-keys.sh --scan .local/test-out/oracle' && echo 0 || echo 1)"
 expect "check-oracle loads the Oracle key" "$(has "$out" 'AGENTMESH_TEST_ADB_PW' && echo 0 || echo 1)"
 for word in AGENTMESH_TEST_PG_PW dev-db docker 'agentmesh-server' golangci-lint 'gotestsum.*unit.json' govulncheck api-test scripts/tests 'image' 'generate-check' 'TEST_ENGINES=postgres'; do
 	expect "check-oracle output lacks '$word'" "$(lacks "$out" "$word" && echo 0 || echo 1)"
@@ -66,7 +67,7 @@ out=$(dry check-postgres "$everything")
 for word in golangci-lint 'generate-check.sh' 'govulncheck' 'scripts/tests' 'AGENTMESH_TEST_ENGINES=postgres AGENTMESH_API_ENGINE=postgres' AGENTMESH_TEST_PG_PW 'dev-db.sh up'; do
 	expect "check-postgres output has '$word'" "$(has "$out" "$word" && echo 0 || echo 1)"
 done
-for word in AGENTMESH_TEST_ADB_PW 'TEST_ENGINES=oracle' 'API_ENGINE=oracle' 'test-adb' 'test-preflight.sh.*oracle' 'oci '; do
+for word in AGENTMESH_TEST_ADB_PW 'TEST_ENGINES=oracle' 'API_ENGINE=oracle' 'with-keys.sh --scan .local/test-out/oracle' 'test-preflight.sh.*oracle' 'oci '; do
 	expect "check-postgres output lacks '$word'" "$(lacks "$out" "$word" && echo 0 || echo 1)"
 done
 # The caller cannot send it to Oracle, by either selector.
@@ -198,7 +199,7 @@ expect "check-parity has nothing to compare when no store suite is selected" "$(
 # The halves print the facts of their tree when they start, and each store run
 # gets its own output directory for dumps and snapshots.
 out=$(dry check-postgres "$everything")
-expect "check-postgres prints head, merge base, tree and selection first" "$([[ $(head -n1 <<<"$out") == 'echo "check-postgres: head='* ]] && has "$out" 'selected=api-test scripts-test store-test' && echo 0 || echo 1)"
+expect "check-postgres prints head, merge base, tree and selection first" "$([[ $(grep -v '^:$' <<<"$out" | head -n1) == 'echo "check-postgres: head='* ]] && has "$out" 'selected=api-test scripts-test store-test' && echo 0 || echo 1)"
 out=$(dry check-oracle CHANGED=scripts/dev-up.sh)
 expect "check-oracle's nothing-selected line carries the same facts" "$(has "$out" 'check-oracle: head=' && has "$out" 'selected=nothing' && echo 0 || echo 1)"
 out=$(dry store-test AGENTMESH_TEST_ENGINES=oracle)
@@ -299,6 +300,38 @@ out=$(dry check-parity CHANGED=scripts/dev-up.sh)
 expect "check-parity prints the facts line even when it has nothing to compare" "$([[ $(head -n1 <<<"$out") == 'echo "check-parity: head='* ]] && has "$out" 'state=' && echo 0 || echo 1)"
 out=$(dry store-test AGENTMESH_TEST_ENGINES=postgres)
 expect "store-test runs uncached, so the parity snapshot is always written" "$(has "$out" '-tags store -count=1 ' && echo 0 || echo 1)"
+
+# --- scripts-test runs its tests from a clean make environment: under the
+# variables a gate half pins, the engine-selector self-test still passes
+# (without the clean environment, the pinned AGENTMESH_API_ENGINE beat the
+# test's own and "something ran before the refusal"). Only that one test runs
+# (SCRIPTS_TESTS), so this case does not start scripts-test inside scripts-test.
+rc=0
+out=$(cd "$root" && make --no-print-directory scripts-test SCRIPTS_TESTS=scripts/tests/api-test-engine.test.sh AGENTMESH_TEST_ENGINES=postgres AGENTMESH_API_ENGINE=postgres GENERATE_CHECK_STEP= 2>&1) || rc=$?
+expect "scripts-test passes under the variables check-postgres pins" "$([[ $rc -eq 0 ]] && has "$out" '8 run, 8 passed' && echo 0 || echo 1)"
+rc=0
+out=$(cd "$root" && CHANGED=docs/x.md CHECK_HEAD=x AGENTMESH_TEST_ENGINES=oracle make --no-print-directory scripts-test SCRIPTS_TESTS=scripts/tests/api-test-engine.test.sh 2>&1) || rc=$?
+expect "scripts-test passes with the exported variables set too" "$([[ $rc -eq 0 ]] && has "$out" '8 run, 8 passed' && echo 0 || echo 1)"
+
+# --- SCRIPTS_TESTS narrows only a direct scripts-test, from the command line.
+out=$(cd "$root" && SCRIPTS_TESTS=bogus.test.sh make -n --no-print-directory scripts-test 2>&1) || true
+expect "an environment SCRIPTS_TESTS is ignored" "$(has "$out" "'scripts/tests/api-test-engine.test.sh'" && lacks "$out" bogus && echo 0 || echo 1)"
+out=$(cd "$root" && make -n --no-print-directory scripts-test SCRIPTS_TESTS=scripts/tests/api-test-engine.test.sh 2>&1) || true
+expect "a command-line SCRIPTS_TESTS narrows a direct scripts-test" "$(has "$out" "'scripts/tests/api-test-engine.test.sh'" && lacks "$out" "'scripts/tests/cats.test.sh'" && echo 0 || echo 1)"
+rc=0
+out=$(cd "$root" && make --no-print-directory scripts-test SCRIPTS_TESTS= 2>&1) || rc=$?
+expect "an empty list fails scripts-test with a message" "$([[ $rc -ne 0 ]] && has "$out" 'list of self-tests is empty' && echo 0 || echo 1)"
+rc=0
+out=$(cd "$root" && make --no-print-directory scripts-test SCRIPTS_TESTS=scripts/tests/no-such.test.sh 2>&1) || rc=$?
+expect "a name that is no file fails scripts-test naming it" "$([[ $rc -ne 0 ]] && has "$out" 'no-such.test.sh is not a file' && echo 0 || echo 1)"
+for g in check-postgres check; do
+	rc=0
+	# A real run: the guard is the first prerequisite, so nothing else starts.
+	out=$(cd "$root" && make --no-print-directory "$g" CHANGED=Makefile SCRIPTS_TESTS=scripts/tests/api-test-engine.test.sh 2>&1) || rc=$?
+	expect "$g refuses a command-line SCRIPTS_TESTS before running anything" "$([[ $rc -ne 0 ]] && has "$out" 'SCRIPTS_TESTS is set outside the Makefile' && lacks "$out" golangci-lint && lacks "$out" check-both && echo 0 || echo 1)"
+done
+out=$(cd "$root" && SCRIPTS_TESTS=x make -n --no-print-directory check-postgres CHANGED=Makefile 2>&1) || true
+expect "check-postgres accepts an environment SCRIPTS_TESTS (it is ignored)" "$(has "$out" golangci-lint && echo 0 || echo 1)"
 
 echo "check-split.test: $pass passed, $fail failed"
 [[ $fail -eq 0 ]]
