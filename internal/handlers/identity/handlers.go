@@ -26,6 +26,8 @@ type Stores struct {
 var Implemented = []string{
 	"createEnrollmentToken",
 	"createIdentity",
+	"getAuthorizationServerMetadata",
+	"getInfo",
 	"listEnrollmentTokens",
 	"listIdentities",
 	"revokeEnrollmentToken",

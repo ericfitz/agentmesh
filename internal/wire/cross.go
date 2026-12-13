@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/ericfitz/agentmesh/internal/config"
+	"github.com/ericfitz/agentmesh/internal/store/idempotency"
 	"github.com/ericfitz/agentmesh/internal/store/ports"
 	"github.com/ericfitz/agentmesh/internal/store/sharedsettings"
 )
@@ -17,7 +18,7 @@ import (
 // sessions line and Task C.5 the idempotency line.
 func crossSeams(b *Base) {
 	b.Deps.Sessions = ports.NoSessions{}
-	b.Deps.Idem = ports.NoIdempotency{DB: b.DB}
+	b.Deps.Idem = idempotency.NewStore(b.DB, b.Cfg.IdempotencyRetention)
 }
 
 // sharedSettings are the settings the replicas of one deployment share

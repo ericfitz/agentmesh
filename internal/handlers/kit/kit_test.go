@@ -163,3 +163,21 @@ func TestIdem_ChainStep(t *testing.T) {
 		t.Errorf("Idem = %q, %x", k, fp)
 	}
 }
+
+// TestRule_api_73_ConflictRetryable: a conflict is not retryable except
+// api-51's concurrent request with the same new key (ErrKeyInUse); another
+// operation or body (ErrKeyMismatch) never succeeds on a retry.
+func TestRule_api_73_ConflictRetryable(t *testing.T) {
+	d := kit.Deps{}
+	inUse := wantProblem(t, kit.Problem(d, fmt.Errorf("run: %w", ports.ErrKeyInUse)), problem.Conflict)
+	if !inUse.Retryable {
+		t.Errorf("key in use must be retryable: %+v", inUse)
+	}
+	mismatch := wantProblem(t, kit.Problem(d, fmt.Errorf("run: %w", ports.ErrKeyMismatch)), problem.Conflict)
+	if mismatch.Retryable {
+		t.Errorf("key mismatch must not be retryable: %+v", mismatch)
+	}
+	if inUse.Detail == mismatch.Detail || inUse.Detail == "" || mismatch.Detail == "" {
+		t.Errorf("the two details must differ and be set: %q, %q", inUse.Detail, mismatch.Detail)
+	}
+}

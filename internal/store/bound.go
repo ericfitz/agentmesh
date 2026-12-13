@@ -2,7 +2,6 @@ package store
 
 import (
 	"context"
-	"database/sql"
 	"net"
 	"sync"
 	"sync/atomic"
@@ -86,30 +85,9 @@ var dialWrap atomic.Pointer[func(net.Conn) net.Conn]
 // once AbortGrace has passed with the call still running, the session's
 // sockets are closed, the call fails with a lost-connection error and the pool
 // discards the session. That covers the runtime pool, the applier's pinned
-// session, the wake poller's session and store.Open's ping. SessionAbort hands
-// out the same close for a caller that wants to fire it itself.
+// session, the wake poller's session and store.Open's ping.
 
 // AbortGrace is how long a call may outlast its ended context before the
 // session's sockets are closed: go-ora's break reads the reply with no
 // deadline. A peer that answers is given this long to do so.
 const AbortGrace = 1500 * time.Millisecond
-
-// SessionAbort returns a function that closes conn's raw sockets, ending any
-// call blocked on them; it reports whether it closed anything (only the
-// first call does). Call it before
-// any statement runs on conn, and fire the function from another goroutine
-// (a timer or context.AfterFunc): database/sql serializes Raw and Close
-// behind a call in flight. A Postgres session gets a function that closes
-// nothing (false): pgx sets a socket deadline when a context ends, so its
-// reads end without it.
-func SessionAbort(conn *sql.Conn) (abort func() bool, err error) {
-	abort = func() bool { return false }
-	err = conn.Raw(func(dc any) error {
-		if s, ok := dc.(*oraSession); ok {
-			sockets := s.sockets
-			abort = sockets.closeAll
-		}
-		return nil
-	})
-	return abort, err
-}

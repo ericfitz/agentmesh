@@ -87,8 +87,15 @@ func Problem(d Deps, err error) error {
 		return problem.New(problem.SessionLapsed, "The session has lapsed.")
 	case errors.Is(err, ports.ErrRetired):
 		return problem.New(problem.Unauthenticated, "No valid token was presented.")
-	case errors.Is(err, ports.ErrKeyInUse), errors.Is(err, ports.ErrKeyMismatch):
+	case errors.Is(err, ports.ErrKeyMismatch):
+		// api-73: another operation or body never succeeds on a retry.
 		return problem.New(problem.Conflict, "The Idempotency-Key was used with another request.")
+	case errors.Is(err, ports.ErrKeyInUse):
+		// api-73: the one retryable conflict besides inspect-06: the first request with the key
+		// is still running, so a retry replays it or, if it failed, runs again.
+		e := problem.New(problem.Conflict, "A request with this Idempotency-Key is still in progress.")
+		e.Retryable = true
+		return e
 	}
 	if err == nil {
 		return problem.New(problem.Internal, problem.DetailInternal)
