@@ -148,6 +148,21 @@ the start, naming the item. Units are in the names.
 | `db_conn_max_lifetime_seconds` | 1800 | |
 | `db_conn_max_idle_seconds` | 300 | |
 | `wake_poll_interval_milliseconds` | 250 | 1 to 500. |
+| `agent_token_lifetime_minutes` | 60 | 1 to 1440. The lifetime of a server token issued to an agent (identity-24). |
+| `inboxes` | `enabled` | `enabled` or `disabled` (channel-06). |
+| `channel_creation` | `open` | `open` or `admins` (access-16). |
+| `registration` | by `listen` | `open` or `enrollment` (identity-10). Unset: `open` for a loopback address or a Unix socket, `enrollment` for any other. The conditions on `public_base_url` and `trusted_proxies` (ADR 0005 Decision 20) follow with the issuer setting. |
+| `session_lease_seconds` | 60 | 5 to 3600 (delivery-03). |
+| `session_retention_hours` | 24 | 1 to 720 (delivery-03). |
+| `watch_max_seconds` | 50 | 1 to 3600 (delivery-31). |
+| `catchup_max_age_hours` | 24 | 1 to 8760 (delivery-38). |
+| `catchup_max_messages` | 100 | 1 to 10000 (delivery-41). |
+| `idempotency_retention_hours` | 24 | 1 to 720 (api-51). |
+| `bootstrap_file` | none | The path of the bootstrap file (identity-61). |
+| `public_base_url` | none | An `http` or `https` URL with a host and no credentials, query or fragment: the server's public origin (identity-29). |
+
+The replicas of one deployment are expected to share `inboxes`,
+`channel_creation` and `registration` (identity-10).
 
 The default `listen` address, 127.0.0.1:8420, is the product's default. On a
 machine where another local service already holds that port, set `listen` to

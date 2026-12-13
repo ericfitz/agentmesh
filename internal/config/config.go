@@ -46,6 +46,14 @@ type Config struct {
 	DBPassword                                                        secret.String
 	DBMaxOpenConns, DBMaxIdleConns                                    int
 	DBConnMaxLifetime, DBConnMaxIdle, WakePollInterval                time.Duration
+
+	// Part 2 settings (api-03: a duration carries its unit in its key).
+	AgentTokenLifetime, SessionLease, SessionRetention time.Duration
+	WatchMax, CatchupMaxAge, IdempotencyRetention      time.Duration
+	CatchupMaxMessages                                 int
+	InboxesEnabled, ChannelCreationOpen                bool   // inboxes enabled; channel_creation open
+	Registration                                       string // "open" or "enrollment" (identity-10)
+	BootstrapFile, PublicBaseURL                       string // "" when unset
 }
 
 // AuthLookups is the bound on server-token lookups at once (api-34): half
@@ -74,6 +82,11 @@ var keys = map[string]string{
 	"db_allow_plaintext": "false", "db_owner": "", "db_runtime_role": "", "db_max_open_conns": "10", "db_max_idle_conns": "2",
 	"db_conn_max_lifetime_seconds": "1800", "db_conn_max_idle_seconds": "300",
 	"wake_poll_interval_milliseconds": "250",
+	// Part 2. registration, bootstrap_file and public_base_url default to unset.
+	"agent_token_lifetime_minutes": "60", "inboxes": "enabled", "channel_creation": "open", "registration": "",
+	"session_lease_seconds": "60", "session_retention_hours": "24", "watch_max_seconds": "50",
+	"catchup_max_age_hours": "24", "catchup_max_messages": "100", "idempotency_retention_hours": "24",
+	"bootstrap_file": "", "public_base_url": "",
 }
 
 const listKey = "trusted_proxies"
@@ -306,8 +319,35 @@ func build(get func(string) string, list []string) (Config, error) {
 	c.DBConnMaxLifetime = time.Duration(num("db_conn_max_lifetime_seconds", 1, maxSeconds)) * time.Second
 	c.DBConnMaxIdle = time.Duration(num("db_conn_max_idle_seconds", 1, maxSeconds)) * time.Second
 	c.WakePollInterval = time.Duration(num("wake_poll_interval_milliseconds", 1, 500)) * time.Millisecond
+	c.AgentTokenLifetime = time.Duration(num("agent_token_lifetime_minutes", 1, 1440)) * time.Minute
+	c.SessionLease = time.Duration(num("session_lease_seconds", 5, 3600)) * time.Second
+	c.SessionRetention = time.Duration(num("session_retention_hours", 1, 720)) * time.Hour
+	c.WatchMax = time.Duration(num("watch_max_seconds", 1, 3600)) * time.Second
+	c.CatchupMaxAge = time.Duration(num("catchup_max_age_hours", 1, 8760)) * time.Hour
+	c.CatchupMaxMessages = int(num("catchup_max_messages", 1, 10000))
+	c.IdempotencyRetention = time.Duration(num("idempotency_retention_hours", 1, 720)) * time.Hour
 	if err != nil {
 		return Config{}, err
+	}
+	var e error
+	if c.InboxesEnabled, e = enumBool(get, "inboxes", "enabled", "disabled"); e != nil {
+		return Config{}, e
+	}
+	if c.ChannelCreationOpen, e = enumBool(get, "channel_creation", "open", "admins"); e != nil {
+		return Config{}, e
+	}
+	switch c.Registration = get("registration"); c.Registration {
+	case "":
+		c.Registration = defaultRegistration(c.Listen)
+	case RegistrationOpen, RegistrationEnrollment:
+	default:
+		return Config{}, errors.New("config: registration must be open or enrollment")
+	}
+	c.BootstrapFile = get("bootstrap_file")
+	if c.PublicBaseURL = get("public_base_url"); c.PublicBaseURL != "" {
+		if e := checkBaseURL(c.PublicBaseURL); e != nil {
+			return Config{}, e
+		}
 	}
 	for _, s := range list {
 		p, perr := netip.ParsePrefix(s)
@@ -362,6 +402,49 @@ func build(get func(string) string, list []string) (Config, error) {
 	}
 	c.DBPassword = pw
 	return c, nil
+}
+
+// The registration modes (identity-10).
+const (
+	RegistrationOpen       = "open"
+	RegistrationEnrollment = "enrollment"
+)
+
+// enumBool reads an enum key of two values: the first is true.
+func enumBool(get func(string) string, key, yes, no string) (bool, error) {
+	switch get(key) {
+	case yes:
+		return true, nil
+	case no:
+		return false, nil
+	}
+	return false, fmt.Errorf("config: %s must be %s or %s", key, yes, no)
+}
+
+// defaultRegistration is identity-10's default from the listen address: open
+// for a loopback address or a Unix socket, enrollment for any other. The
+// conditions on public_base_url and trusted_proxies (ADR 0005 Decision 20)
+// are added by Task C.2.
+func defaultRegistration(listen string) string {
+	if strings.HasPrefix(listen, "unix:") {
+		return RegistrationOpen
+	}
+	if ap, err := netip.ParseAddrPort(listen); err == nil && ap.Addr().IsLoopback() {
+		return RegistrationOpen
+	}
+	return RegistrationEnrollment
+}
+
+// checkBaseURL refuses a public_base_url that is not an absolute http or
+// https URL with a host, and one carrying credentials, a query or a
+// fragment. Its text is never echoed: it could hold a credential.
+func checkBaseURL(s string) error {
+	u, err := url.Parse(s)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil ||
+		u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
+		return errors.New("config: public_base_url must be an http or https URL with a host and no credentials, query or fragment")
+	}
+	return nil
 }
 
 const (
