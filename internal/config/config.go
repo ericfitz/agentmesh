@@ -653,17 +653,16 @@ func asciiEqualFold(a, b string) bool {
 
 // readPassword reads the one-line password file; no error holds its content.
 func readPassword(path string) (secret.String, error) {
-	b, err := os.ReadFile(path) //nolint:gosec // the operator names the file
+	pw, err := secret.ReadLine(path)
 	if err != nil {
-		return secret.String{}, errors.New("config: db_password_file cannot be read")
+		switch {
+		case errors.Is(err, secret.ErrEmpty):
+			return secret.String{}, errors.New("config: db_password_file is empty")
+		case errors.Is(err, secret.ErrMultiLine):
+			return secret.String{}, errors.New("config: db_password_file must hold one line")
+		default:
+			return secret.String{}, errors.New("config: db_password_file cannot be read")
+		}
 	}
-	s := strings.TrimSuffix(string(b), "\n")
-	s = strings.TrimSuffix(s, "\r")
-	switch {
-	case s == "":
-		return secret.String{}, errors.New("config: db_password_file is empty")
-	case strings.ContainsAny(s, "\r\n"):
-		return secret.String{}, errors.New("config: db_password_file must hold one line")
-	}
-	return secret.New(s), nil
+	return pw, nil
 }

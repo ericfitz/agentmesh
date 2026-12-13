@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"regexp"
+	"strings"
 	"testing"
 	"time"
 
@@ -55,6 +56,9 @@ func measureCase(t *testing.T, env *storetest.Env, which string) {
 	if which == "c-client-expire" {
 		if env.Engine != dialect.Oracle {
 			t.Skip("measure: case=c-client-expire needs an Oracle connect descriptor")
+		}
+		if strings.Contains(strings.ToUpper(cfg.Connect), "EXPIRE_TIME") {
+			t.Skip("measure: case=c-client-expire skipped: the connect string already sets EXPIRE_TIME, so the case would not measure what it names")
 		}
 		loc := descriptionStart.FindStringIndex(cfg.Connect)
 		if loc == nil {

@@ -337,3 +337,56 @@ func TestRule_log_05_EnrollmentTokens(t *testing.T) {
 		t.Fatalf("audit lines for token %s: create=%d revoke=%d, want 1 each\nlogs:\n%s", wantID, sawCreate, sawRevoke, logs)
 	}
 }
+
+// TestRule_api_51_ReplayRevokeEnrollmentToken: a revoke with an Idempotency-Key
+// answers a repeat of the same request with the first status and an equal
+// body, and the revocation happens once (one audit line); the same key on
+// another token's path is a conflict that is not retryable (api-51, api-73).
+func TestRule_api_51_ReplayRevokeEnrollmentToken(t *testing.T) {
+	in := apitest.StartReal(t)
+	adm := fixture.NewAgent(t, in.Env, fixture.WithAdmin())
+	create := func() createdEnrollBody {
+		var c createdEnrollBody
+		if status := in.JSON(t, "POST", "/v1/enrollment-tokens", &adm, map[string]any{"uses": 1}, &c); status != 201 {
+			t.Fatalf("create: status %d", status)
+		}
+		return c
+	}
+	first, second := create(), create()
+	path := func(c createdEnrollBody) string {
+		return fmt.Sprintf("/v1/enrollment-tokens/%d/revoke", c.EnrollmentToken.ID)
+	}
+	const key = "revoke-replay-1"
+
+	status1, raw1 := in.Do(t, "POST", path(first), &adm, nil, "Idempotency-Key", key)
+	if status1 != 200 {
+		t.Fatalf("first revoke: status %d %s", status1, raw1)
+	}
+	status2, raw2 := in.Do(t, "POST", path(first), &adm, nil, "Idempotency-Key", key)
+	if status2 != status1 || string(raw2) != string(raw1) {
+		t.Fatalf("replay: status %d body %s, want %d and %s", status2, raw2, status1, raw1)
+	}
+
+	// Another path with the same key is a mismatch: conflict, not retryable.
+	status3, raw3 := in.Do(t, "POST", path(second), &adm, nil, "Idempotency-Key", key)
+	if status3 != 409 {
+		t.Fatalf("another token with the key: status %d %s, want 409", status3, raw3)
+	}
+	if code, retryable, _ := in.Problem(t, raw3); code != "conflict" || retryable {
+		t.Fatalf("another token with the key: code %q retryable %v, want conflict and false", code, retryable)
+	}
+
+	// The revocation happened once.
+	wantID := strconv.FormatInt(first.EnrollmentToken.ID, 10)
+	n := 0
+	for _, line := range strings.Split(strings.TrimSpace(in.LogText()), "\n") {
+		var rec map[string]any
+		if json.Unmarshal([]byte(line), &rec) == nil && rec["audit"] == true &&
+			rec["operation"] == "revoke_enrollment_token" && rec["target"] == wantID {
+			n++
+		}
+	}
+	if n != 1 {
+		t.Fatalf("%d audit lines for the revoked token, want 1", n)
+	}
+}

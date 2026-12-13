@@ -2,13 +2,66 @@
 package secret
 
 import (
+	"errors"
+	"io"
 	"log/slog"
 	"net/url"
+	"os"
 	"sort"
 	"strings"
 )
 
-const redacted = "[redacted]"
+const (
+	redacted      = "[redacted]"
+	maxSecretFile = 64 << 10 // 64 KiB cap for a one-line secret file
+)
+
+// Errors returned by ReadLine; none carries the file's content.
+var (
+	ErrReadFailed = errors.New("secret: file cannot be read")
+	ErrEmpty      = errors.New("secret: file is empty")
+	ErrMultiLine  = errors.New("secret: file must hold one line")
+)
+
+// ReadLine reads a one-line regular secret file: one trailing LF or CRLF is
+// removed; a missing, non-regular (e.g. FIFO or directory), unreadable, or
+// oversized file, an empty value, or a second line (any remaining CR or LF) is
+// an error whose text never contains the file's bytes. Symlinks to regular
+// files are followed (mounted secrets are commonly symlinks).
+func ReadLine(path string) (String, error) {
+	// Stat before Open so naming a FIFO never blocks startup waiting for a writer.
+	fi, err := os.Stat(path)
+	if err != nil || !fi.Mode().IsRegular() {
+		return String{}, ErrReadFailed
+	}
+	f, err := os.Open(path) //nolint:gosec // the operator names the secret file
+	if err != nil {
+		return String{}, ErrReadFailed
+	}
+	defer func() { _ = f.Close() }()
+	fi2, err := f.Stat()
+	if err != nil || !fi2.Mode().IsRegular() {
+		return String{}, ErrReadFailed
+	}
+	b, err := io.ReadAll(io.LimitReader(f, maxSecretFile+1))
+	if err != nil || len(b) > maxSecretFile {
+		return String{}, ErrReadFailed
+	}
+	s := string(b)
+	switch {
+	case strings.HasSuffix(s, "\r\n"):
+		s = s[:len(s)-2]
+	case strings.HasSuffix(s, "\n"):
+		s = s[:len(s)-1]
+	}
+	switch {
+	case s == "":
+		return String{}, ErrEmpty
+	case strings.ContainsAny(s, "\r\n"):
+		return String{}, ErrMultiLine
+	}
+	return New(s), nil
+}
 
 // String holds a secret value. Every way of printing, logging or marshaling it
 // gives "[redacted]"; only Reveal returns the value. The value sits behind a

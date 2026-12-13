@@ -67,7 +67,7 @@ func (c *sessionConnector) Connect(ctx context.Context) (driver.Conn, error) {
 	// The sockets Dial makes for this attempt are closed when ctx ends, which
 	// unblocks a driver that ignores ctx; disarmed once setup has succeeded.
 	// An Oracle session keeps the set after that, for its socket-first Close
-	// and for SessionAbort (bound.go).
+	// and for the test-only SessionAbort (dialhook_store.go).
 	sockets := &socketSet{}
 	ctx = context.WithValue(ctx, socketSetKey{}, sockets)
 	stop := context.AfterFunc(ctx, func() { sockets.closeAll() })
@@ -168,6 +168,12 @@ var connectedHook atomic.Pointer[func()]
 // inner is: for Oracle every connection must be go-ora's and is handed out
 // as an oraSession (any other type is refused). An unknown or empty engine
 // is refused with an error naming it.
+//
+// The test-database admin pools built on it are inside the abort: an Oracle
+// connection is an oraSession, so every call under a context that can end is
+// armed by oraSession.guard like a runtime pool's (a call under a context
+// that never ends is armed by nothing, as anywhere); a Postgres connection
+// is bounded by pgx's own deadline watcher.
 func NewBoundedConnector(inner driver.Connector, engine dialect.Engine) (driver.Connector, error) {
 	if !engine.Valid() {
 		return nil, fmt.Errorf("store: bounded connector: unknown engine %q", engine)
@@ -246,8 +252,16 @@ type callGuard struct {
 // guard arms the abort for a call under ctx; nil (nothing to arm) when ctx can
 // never end. Call end when the call has returned.
 func (s *oraSession) guard(ctx context.Context, kind string) *callGuard {
-	return s.guardGrace(ctx, kind, AbortGrace)
+	grace := AbortGrace
+	if d := graceOverride.Load(); d > 0 {
+		grace = time.Duration(d)
+	}
+	return s.guardGrace(ctx, kind, grace)
 }
+
+// graceOverride, when positive, replaces AbortGrace in guard; only
+// SetGuardGraceForTest sets it.
+var graceOverride atomic.Int64
 
 // guardGrace is guard with the grace given (tests shorten it).
 func (s *oraSession) guardGrace(ctx context.Context, kind string, grace time.Duration) *callGuard {
