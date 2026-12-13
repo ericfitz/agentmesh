@@ -32,6 +32,11 @@ func InvalidRequest() *Error {
 	return &Error{Status: http.StatusBadRequest, Code: "invalid_request"}
 }
 
+// UnsupportedGrantType returns a 400 unsupported_grant_type OAuth error.
+func UnsupportedGrantType() *Error {
+	return &Error{Status: http.StatusBadRequest, Code: "unsupported_grant_type"}
+}
+
 // InvalidClient returns a 401 invalid_client OAuth error.
 func InvalidClient() *Error {
 	return &Error{Status: http.StatusUnauthorized, Code: "invalid_client"}
