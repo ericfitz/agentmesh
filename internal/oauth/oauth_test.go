@@ -182,7 +182,8 @@ func TestOAuth_BasicDecoding(t *testing.T) {
 }
 
 func TestRule_api_01_OAuthForms(t *testing.T) {
-	// Write produces {"error": "..."} with application/json and Cache-Control: no-store.
+	// Write produces {"error": "..."} with application/json (Cache-Control: no-store
+	// comes from middleware.NoStore in the HTTP chain per api-74).
 	rec := httptest.NewRecorder()
 	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/oauth/token", bytes.NewReader([]byte(`{"grant_type":"client_credentials"}`)))
 	req.Header.Set("Content-Type", "application/json")
@@ -192,9 +193,6 @@ func TestRule_api_01_OAuthForms(t *testing.T) {
 	}
 	if ct := rec.Header().Get("Content-Type"); ct != "application/json" {
 		t.Errorf("Content-Type = %q, want application/json", ct)
-	}
-	if cc := rec.Header().Get("Cache-Control"); cc != "no-store" {
-		t.Errorf("Cache-Control = %q, want no-store", cc)
 	}
 	var body map[string]any
 	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {

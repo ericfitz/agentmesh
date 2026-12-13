@@ -48,6 +48,7 @@ var oauthEndpoints = []oauthEndpoint{
 func (ts *testServer) serveOAuth(e oauthEndpoint, body io.Reader, length int64) *httptest.ResponseRecorder {
 	ts.t.Helper()
 	r := httptest.NewRequestWithContext(ts.t.Context(), e.method, e.path, body)
+	r.Host = "127.0.0.1:8420" // api-35: a loopback Host passes HostCheck
 	r.Header.Set("Content-Type", e.contentType)
 	r.ContentLength = length
 	return ts.ServeDirect(r)

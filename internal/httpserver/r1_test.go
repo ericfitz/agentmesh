@@ -49,14 +49,14 @@ func TestBounds_EarlyAnswersClose(t *testing.T) {
 		head   string
 		status int
 	}{
-		{"POST /nope HTTP/1.1\r\nHost: x\r\nContent-Length: 10", 404},
-		{"POST /nope HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked", 404},
-		{"GET /livez/ HTTP/1.1\r\nHost: x\r\nContent-Length: 10", 404},
-		{"HEAD /livez HTTP/1.1\r\nHost: x\r\nContent-Length: 10", 404},
+		{"POST /nope HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 10", 404},
+		{"POST /nope HTTP/1.1\r\nHost: 127.0.0.1\r\nTransfer-Encoding: chunked", 404},
+		{"GET /livez/ HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 10", 404},
+		{"HEAD /livez HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 10", 404},
 		// An unimplemented operation, refused before its body is read
 		// (issue #21): 501 with the token, 401 without.
-		{"POST /v1/channels/1/memories HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer " + validToken + "\r\nContent-Length: 10", 501},
-		{"POST /v1/channels/1/memories HTTP/1.1\r\nHost: x\r\nContent-Length: 10", 401},
+		{"POST /v1/channels/1/memories HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer " + validToken + "\r\nContent-Length: 10", 501},
+		{"POST /v1/channels/1/memories HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 10", 401},
 	} {
 		start := time.Now()
 		a, _, conn := rawH1(t, srv, tc.head, nil)
@@ -85,7 +85,7 @@ func TestRecover_UnreadBodyCloses(t *testing.T) {
 	srv := httptest.NewServer(h)
 	t.Cleanup(srv.Close)
 	start := time.Now()
-	a, b, conn := rawH1(t, srv, "POST /x HTTP/1.1\r\nHost: x\r\nContent-Length: 10", nil)
+	a, b, conn := rawH1(t, srv, "POST /x HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 10", nil)
 	checkProblem(t, a, b, 500, "internal")
 	expectClosedFast(t, "panic", a, start, conn)
 }
