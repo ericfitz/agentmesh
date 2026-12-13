@@ -15,6 +15,8 @@ func TestConfig_Issuer(t *testing.T) {
 	}{
 		{"loopback v4", Config{Listen: "127.0.0.1:8420"}, "http://127.0.0.1:8420"},
 		{"loopback v6", Config{Listen: "[::1]:8420"}, "http://[::1]:8420"},
+		{"a leading-zero port is written as its number", Config{Listen: "127.0.0.1:08420"}, "http://127.0.0.1:8420"},
+		{"an IPv4-mapped loopback is written as given", Config{Listen: "[::ffff:127.0.0.1]:8420"}, "http://[::ffff:127.0.0.1]:8420"},
 		{"a set value wins", Config{Listen: "0.0.0.0:8420", PublicBaseURL: "https://mesh.example"}, "https://mesh.example"},
 		{"a set value wins over TLS and a socket", Config{Listen: "unix:/tmp/am.sock", TLSCertFile: "c", PublicBaseURL: "https://mesh.example"}, "https://mesh.example"},
 	} {
@@ -29,6 +31,7 @@ func TestConfig_Issuer(t *testing.T) {
 		"0.0.0.0":                 {Listen: "0.0.0.0:8420"},
 		"a host name":             {Listen: "localhost:8420"},
 		"port 0":                  {Listen: "127.0.0.1:0"},
+		"port 00":                 {Listen: "127.0.0.1:00"},
 		"a routable address":      {Listen: "10.1.2.3:8420"},
 		"no listener":             {},
 	} {

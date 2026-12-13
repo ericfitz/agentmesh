@@ -11,7 +11,6 @@ import (
 	"io"
 	"io/fs"
 	"log/slog"
-	"net"
 	"net/netip"
 	"net/url"
 	"os"
@@ -509,16 +508,13 @@ func (c Config) Issuer() (string, error) {
 	if c.PublicBaseURL != "" {
 		return c.PublicBaseURL, nil
 	}
-	host, port, err := net.SplitHostPort(c.Listen)
-	if err == nil && port != "0" && !c.TLS() && isLoopbackIP(host) {
-		return "http://" + c.Listen, nil
+	// The port is judged and written as the number the listener binds, so
+	// 127.0.0.1:00 is refused like :0 and 127.0.0.1:08420 gives :8420.
+	ap, err := netip.ParseAddrPort(c.Listen)
+	if err == nil && ap.Port() != 0 && ap.Addr().Zone() == "" && !c.TLS() && ap.Addr().Unmap().IsLoopback() {
+		return "http://" + netip.AddrPortFrom(ap.Addr(), ap.Port()).String(), nil
 	}
 	return "", errors.New("config: public_base_url is required unless the server listens on one loopback TCP address without TLS")
-}
-
-func isLoopbackIP(h string) bool {
-	a, err := netip.ParseAddr(h)
-	return err == nil && a.Unmap().IsLoopback()
 }
 
 // NotLocal names the respects in which the server is not purely local
