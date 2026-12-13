@@ -41,7 +41,12 @@ type frozenConn struct {
 }
 
 func (c *frozenConn) Read(b []byte) (int, error) {
+	var tick *time.Ticker
 	for c.frozen.Load() {
+		if tick == nil {
+			tick = time.NewTicker(10 * time.Millisecond)
+			defer tick.Stop()
+		}
 		c.mu.Lock()
 		dl := c.deadline
 		c.mu.Unlock()
@@ -51,7 +56,7 @@ func (c *frozenConn) Read(b []byte) (int, error) {
 		select {
 		case <-c.closed:
 			return 0, net.ErrClosed
-		case <-time.After(10 * time.Millisecond):
+		case <-tick.C:
 		}
 	}
 	return c.Conn.Read(b)
