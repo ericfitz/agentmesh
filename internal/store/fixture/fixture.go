@@ -17,6 +17,7 @@ import (
 	"github.com/ericfitz/agentmesh/internal/store/identities"
 	"github.com/ericfitz/agentmesh/internal/store/idrow"
 	"github.com/ericfitz/agentmesh/internal/store/locks"
+	"github.com/ericfitz/agentmesh/internal/store/ports"
 	"github.com/ericfitz/agentmesh/internal/store/storetest"
 	"github.com/ericfitz/agentmesh/internal/store/tokens"
 )
@@ -143,7 +144,16 @@ func NewScope(t *testing.T, env *storetest.Env, name string) int64 {
 	ids := newIdentitiesStore(env.DB)
 	var id int64
 	if err := env.DB.InTx(ctx, func(tx *sql.Tx) error {
-		var err error
+		if err := locks.Acquire(ctx, tx, env.DB.Dialect(), "bootstrap", store.LockWait); err != nil {
+			return err
+		}
+		used, err := channels.NewStore(env.DB).HasFirstComponent(ctx, tx, name)
+		if err != nil {
+			return err
+		}
+		if used {
+			return channels.ErrScopeName
+		}
 		id, err = ids.CreateScope(ctx, tx, name)
 		return err
 	}); err != nil {
@@ -152,11 +162,49 @@ func NewScope(t *testing.T, env *storetest.Env, name string) int64 {
 	return id
 }
 
-// NewChannel creates a channel; body lands in Task B.1.
-func NewChannel(t *testing.T, _ *storetest.Env, _ Agent, _ ...access.Entry) int64 {
+// NewChannel creates a chat in the creator's namespace. No ACL argument
+// selects the default; a non-nil empty slice selects an empty ACL.
+func NewChannel(t *testing.T, env *storetest.Env, creator Agent, acl ...access.Entry) int64 {
 	t.Helper()
-	t.Fatal("fixture.NewChannel is not wired until Task B.1")
-	return 0
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	db := env.DB
+	v, err := tokens.NewStore(db).Lookup(ctx, tokens.Hash(creator.Token))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v.IdentityID() != creator.ID {
+		t.Fatal("fixture: token does not name creator")
+	}
+	n := "general/" + env.Unique("chat")
+	if sid, ok := v.ScopeID(); ok {
+		var prefix string
+		if err := db.SQL().QueryRowContext(ctx, "SELECT name FROM scopes WHERE id = "+db.Dialect().Placeholder(1), sid).Scan(&prefix); err != nil {
+			t.Fatal(db.Describe("fixture: channel scope", err))
+		}
+		n = prefix + "/" + env.Unique("chat")
+	}
+	ids := []int64{creator.ID}
+	for _, e := range acl {
+		if e.IdentityID() > 0 {
+			ids = append(ids, e.IdentityID())
+		}
+	}
+	var id int64
+	if err := db.InTx(ctx, func(tx *sql.Tx) error {
+		if err := channels.LockScopes(ctx, tx, db, &v, n); err != nil {
+			return err
+		}
+		if _, err := idrow.LockAll(ctx, tx, db.Dialect(), ids...); err != nil {
+			return err
+		}
+		var err error
+		id, err = channels.NewStore(db).CreateChannel(ctx, tx, ports.NewChannel{Name: n, CreatorID: &creator.ID, DefaultACL: acl == nil, ACL: acl})
+		return err
+	}); err != nil {
+		t.Fatalf("fixture.NewChannel: %v", err)
+	}
+	return id
 }
 
 // OpenSession opens a delivery session; body lands in Task B.6.

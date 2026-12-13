@@ -139,7 +139,9 @@ func (s *Store) lockScopeState(ctx context.Context, tx *sql.Tx, scopeID int64) (
 	}
 }
 
-// CreateScope inserts an open scope named scopeName inside tx. It validates
+// CreateScope requires the bootstrap lock row and a negative HasFirstComponent
+// check under it before claiming a prefix (access-33). It inserts an open
+// scope named scopeName inside tx. It validates
 // the name (glossary-03, glossary-11) before inserting and maps a duplicate
 // name to ErrNameTaken.
 func (s *Store) CreateScope(ctx context.Context, tx *sql.Tx, scopeName string) (id int64, err error) {

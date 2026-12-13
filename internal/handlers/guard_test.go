@@ -1279,6 +1279,7 @@ func TestModule_OnlyAccessUsesFactsAndEffective(t *testing.T) {
 var (
 	constructorAllow = []string{
 		modPath + "/internal/handlers/kit",
+		modPath + "/internal/store/channels",
 		modPath + "/internal/store/identities",
 		modPath + "/internal/store/idrow",
 		modPath + "/internal/store/tokens",

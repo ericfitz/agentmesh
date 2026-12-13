@@ -2,9 +2,14 @@ package wire
 
 import (
 	"github.com/ericfitz/agentmesh/internal/handlers/chat"
+	"github.com/ericfitz/agentmesh/internal/store/channels"
+	"github.com/ericfitz/agentmesh/internal/store/ports"
 )
 
 // Stream B's wiring for channels and messages. Only this file changes for it.
+
+// The shared store on Base also supplies the bootstrap seam.
+var _ ports.ChannelCreator = (*channels.Store)(nil)
 
 func chatStores(b *Base) chat.Stores { return chat.Stores{Channels: b.Channels} }
 
