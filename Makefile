@@ -1,10 +1,17 @@
-# Done gate: make check.
+# Done gate: make check, which is both halves: check-postgres (lint, generate-check,
+# unit, vuln, then every selected target on Postgres only; the dev-stack lock) and
+# check-oracle (the selected store suites on Oracle only; the test-adb lock).
+# Either half runs alone, in any order, or at the same time as the other.
 #
-# Concurrent runs: two `make check` runs in one tree are not supported. They share
-# bin/govulncheck, .local/test-out/unit.json, .local/generate-check/ and
-# internal/api/api.gen.go (which generate-check regenerates and puts back), so
-# one run can read the other's half-written files and fail or report the other's
-# results. Run one at a time, or use a separate worktree per run.
+# Concurrent runs: check-postgres and check-oracle may run at once in one tree
+# (make check does): each engine writes under its own $(TEST_OUT)/<engine>/, and
+# .local/test-db.json is merged per engine under its lock. generate-check
+# regenerates internal/api/api.gen.go and puts it back, so make check runs it
+# alone first (scripts/check-both.sh) and nothing compiles while it does. Two runs
+# of the same half in one tree are not supported: they share bin/govulncheck,
+# .local/test-out/unit.json, .local/generate-check/ and that file, so one run can
+# read the other's half-written files and fail or report the other's results.
+# Use a separate worktree per run.
 SHELL := /bin/bash
 TAGS := store,apitest
 TEST_OUT := .local/test-out
@@ -22,17 +29,30 @@ TOOLS := github.com/oapi-codegen/oapi-codegen/v2/cmd/oapi-codegen golang.org/x/v
 CHECK_BASE ?= origin/main
 sq = '$(subst ','\'',$(1))'
 ifeq ($(origin CHANGED),undefined)
-ifneq ($(filter check selected selected-print,$(or $(MAKECMDGOALS),check)),)
+ifneq ($(filter check check-postgres check-oracle check-parity selected selected-print selected-oracle selected-print-oracle,$(or $(MAKECMDGOALS),check)),)
 CHECK_BASE_OUT := $(shell scripts/check-base.sh $(call sq,$(value CHECK_BASE)))
 ifneq ($(firstword $(CHECK_BASE_OUT)),OK)
 $(error $(wordlist 2,$(words $(CHECK_BASE_OUT)),$(CHECK_BASE_OUT)))
 endif
 MERGE_BASE := $(word 2,$(CHECK_BASE_OUT))
+# The facts that say which tree a run gated: each half prints them, and the
+# store suite writes them into its catalog snapshot, which make check-parity
+# compares. A change is gated when both halves and check-parity ran on the same
+# head, merge base, tree state and working-state digest, the tree clean.
+export CHECK_HEAD := $(shell git rev-parse HEAD 2>/dev/null)
+export CHECK_MERGE_BASE := $(MERGE_BASE)
+export CHECK_TREE := $(if $(shell git status --porcelain 2>/dev/null),dirty,clean)
+# The digest of the uncommitted changes (scripts/check-state.sh), so two different
+# dirty states of one commit never pass together.
+export CHECK_STATE := $(shell scripts/check-state.sh 2>/dev/null)
 CHANGED_RAW := $(shell { git diff --no-renames --name-only $(MERGE_BASE) && git diff --no-renames --name-only HEAD && git ls-files --others --exclude-standard; } 2>/dev/null && echo CHANGED-OK)
 ifeq ($(filter CHANGED-OK,$(CHANGED_RAW)),)
 $(error cannot compute CHANGED: git diff or git ls-files failed; pass CHANGED=... or fix the repository)
 endif
 CHANGED := $(sort $(filter-out CHANGED-OK,$(CHANGED_RAW)))
+# Handed to the sub-makes and scripts of this run (make check starts both halves),
+# so they do not compute it again, fetching the base twice at once.
+export CHANGED
 endif
 endif
 
@@ -61,7 +81,7 @@ STORE_DIRS_chat := internal/store/channels internal/store/messages
 STORE_DIRS_delivery := internal/store/delivery
 STORE_DIRS_idempotency := internal/store/idempotency
 STORE_AREA_PATHS := $(foreach a,$(STORE_AREAS),$(addsuffix /%,$(STORE_DIRS_$(a))))
-STORE_PATHS := internal/store/% internal/handlers/kit/% internal/access/% internal/secret/% tools/dbreset/% tools/adbsetup/% tools/pgscram/% deploy/compose.yaml scripts/dev-db.sh scripts/test-preflight.sh scripts/db-reset.sh scripts/with-keys.sh Makefile go.mod go.sum
+STORE_PATHS := internal/store/% internal/handlers/kit/% internal/access/% internal/secret/% tools/dbreset/% tools/adbsetup/% tools/pgscram/% tools/catalogparity/% deploy/compose.yaml scripts/dev-db.sh scripts/test-preflight.sh scripts/db-reset.sh scripts/with-keys.sh Makefile go.mod go.sum
 STORE_CHANGED := $(filter $(STORE_PATHS),$(CODE_CHANGED))
 STORE_AREA_SUITES := $(foreach a,$(STORE_AREAS),$(if $(filter $(addsuffix /%,$(STORE_DIRS_$(a))),$(STORE_CHANGED)),store-test-$(a)))
 STORE_SUITE := $(if $(STORE_CHANGED),$(if $(filter-out $(STORE_AREA_PATHS),$(STORE_CHANGED)),store-test,$(STORE_AREA_SUITES)))
@@ -88,9 +108,46 @@ SELECTED_ALL := $(sort \
 # store-test covers every area target: never both.
 SELECTED := $(if $(filter store-test,$(SELECTED_ALL)),$(filter-out $(addprefix store-test-,$(STORE_AREAS)),$(SELECTED_ALL)),$(SELECTED_ALL))
 
-.PHONY: check lint generate generate-check unit vuln scripts-test image dev-up dev-down dev-up-test preflight store-test $(addprefix store-test-,$(STORE_AREAS)) api-test api-test-postgres api-test-oracle cats db-reset selected selected-print unit-linux release-check
+.PHONY: check check-postgres check-oracle check-parity check-postgres-facts check-oracle-facts check-parity-facts selected-oracle selected-print-oracle lint generate generate-check unit vuln scripts-test image dev-up dev-down dev-up-test preflight store-test $(addprefix store-test-,$(STORE_AREAS)) api-test api-test-postgres api-test-oracle cats db-reset selected selected-print unit-linux release-check
 
-check: lint generate-check unit vuln selected
+# The Oracle half: only the store suites ever select Oracle for a gate (the
+# Oracle API run is the explicit make api-test AGENTMESH_API_ENGINE=oracle).
+ORACLE_SELECTED := $(filter store-test store-test-%,$(SELECTED))
+
+# make check: both halves at once, a log per half (scripts/check-both.sh).
+check:
+	@MAKE='$(MAKE)' scripts/check-both.sh
+
+# The Postgres half; it needs the dev-stack lock only. Engines are pinned here,
+# whatever the caller's environment says, so no Oracle key is loaded, no oci
+# call is made and the API suite runs on Postgres. GENERATE_CHECK_STEP is empty
+# only when make check has run generate-check already, alone.
+GENERATE_CHECK_STEP ?= generate-check
+check-postgres: check-postgres-facts lint $(GENERATE_CHECK_STEP) unit vuln
+	@$(MAKE) --no-print-directory selected AGENTMESH_TEST_ENGINES=postgres AGENTMESH_API_ENGINE=postgres
+
+check-postgres-facts:
+	@echo "check-postgres: head=$(or $(CHECK_HEAD),unknown) merge-base=$(or $(CHECK_MERGE_BASE),unknown) tree=$(or $(CHECK_TREE),unknown) state=$(or $(CHECK_STATE),unknown) selected=$(or $(SELECTED),nothing) engines=postgres"
+
+check-parity-facts:
+	@echo "check-parity: head=$(or $(CHECK_HEAD),unknown) merge-base=$(or $(CHECK_MERGE_BASE),unknown) tree=$(or $(CHECK_TREE),unknown) state=$(or $(CHECK_STATE),unknown) selected=$(or $(SELECTED),nothing)"
+
+check-oracle-facts:
+	@echo "check-oracle: head=$(or $(CHECK_HEAD),unknown) merge-base=$(or $(CHECK_MERGE_BASE),unknown) tree=$(or $(CHECK_TREE),unknown) state=$(or $(CHECK_STATE),unknown) selected=$(or $(ORACLE_SELECTED),nothing) engines=oracle"
+
+# The two engines' applied catalogs are equal. The full store suite compares
+# them itself when one process selects both engines; in the split gate each half
+# writes its catalog under its engine's directory, and this step (no database)
+# compares the files. It fails when a file is missing or was taken on another
+# head, merge base or tree state than this one. It runs when the full store
+# suite is selected, and is required for every split run (docs/team/working-agreement.md).
+check-parity: check-parity-facts
+	@$(if $(filter store-test,$(SELECTED)),go run ./tools/catalogparity $(TEST_OUT)/postgres $(TEST_OUT)/oracle,echo "check-parity: the full store suite is not selected; no catalogs to compare")
+
+# The Oracle half; it needs the test-adb lock only: no lint, unit, Docker or
+# local Postgres (check-postgres covers those).
+check-oracle: check-oracle-facts
+	@$(if $(ORACLE_SELECTED),$(MAKE) --no-print-directory selected-oracle AGENTMESH_TEST_ENGINES=oracle,echo "check-oracle: nothing selected needs Oracle (run make api-test AGENTMESH_API_ENGINE=oracle for the Oracle API suite)")
 
 lint:
 	scripts/check-tools.sh make golangci-lint vacuum shellcheck
@@ -163,7 +220,14 @@ dev-up-test:
 STORE_PKGS ?= ./internal/store/... ./internal/handlers/kit/... ./tools/...
 export AGENTMESH_TEST_ENGINES ?= postgres,oracle
 comma := ,
+empty :=
+space := $(empty) $(empty)
 STORE_ENGINES := $(subst $(comma), ,$(AGENTMESH_TEST_ENGINES))
+# Each engine selection writes under its own directory (postgres, oracle or
+# postgres-oracle), so a Postgres run and an Oracle run in one tree share no
+# output file and each key scan reads only its own. Only the known names reach
+# the path.
+STORE_OUT = $(TEST_OUT)/$(subst $(space),-,$(strip $(if $(filter postgres,$(STORE_ENGINES)),postgres) $(if $(filter oracle,$(STORE_ENGINES)),oracle)))
 STORE_KEYS = $(if $(filter postgres,$(STORE_ENGINES)),AGENTMESH_TEST_PG_PW) $(if $(filter oracle,$(STORE_ENGINES)),AGENTMESH_TEST_ADB_PW)
 # The test databases are reachable: the bound ADB is checked and started when
 # oracle is selected, and the local database is brought up when postgres is.
@@ -199,11 +263,12 @@ db-reset:
 store-test: preflight
 	@$(if $(strip $(STORE_KEYS)),:,echo "store-test: AGENTMESH_TEST_ENGINES selects no known engine" >&2; exit 1)
 	env -u DB_RESET_RUN -u DB_RESET_RUN_GIVEN scripts/db-reset.sh --no-preflight
-	@mkdir -p $(TEST_OUT)
-	TZ=Asia/Kolkata scripts/with-keys.sh --scan $(TEST_OUT) $(strip $(STORE_KEYS)) -- \
-		go tool -modfile=tools.mod gotestsum --format pkgname-and-test-fails --jsonfile $(TEST_OUT)/store.json -- \
-		-tags store -p 1 -timeout 30m $(STORE_PKGS)
-	@scripts/sentinel-scan.sh store-test $(TEST_OUT)
+	@mkdir -p $(STORE_OUT)
+	@rm -f $(STORE_OUT)/catalog-*.json
+	TZ=Asia/Kolkata AGENTMESH_TEST_OUT='$(CURDIR)/$(STORE_OUT)' scripts/with-keys.sh --scan $(STORE_OUT) $(strip $(STORE_KEYS)) -- \
+		go tool -modfile=tools.mod gotestsum --format pkgname-and-test-fails --jsonfile $(STORE_OUT)/store.json -- \
+		-tags store -count=1 -p 1 -timeout 30m $(STORE_PKGS)
+	@scripts/sentinel-scan.sh store-test $(STORE_OUT)
 
 # store-test with one area's packages alone: the same recipe, so its sweep,
 # preflight, --scan and sentinel check are not written twice. Only the area's
@@ -234,24 +299,26 @@ api-test:
 # API_PKGS narrows the run, for a task's own package before its PR, for example
 # make api-test API_PKGS=./internal/apitest/chat/...
 API_PKGS ?= ./internal/apitest/... ./cmd/...
-API_GOTEST = go tool -modfile=tools.mod gotestsum --format pkgname-and-test-fails --jsonfile $(TEST_OUT)/api.json -- \
+API_GOTEST = go tool -modfile=tools.mod gotestsum --format pkgname-and-test-fails --jsonfile $(API_OUT)/api.json -- \
 	-tags apitest -p 1 -timeout 30m $(API_PKGS)
 
+api-test-postgres: API_OUT := $(TEST_OUT)/postgres
 api-test-postgres:
 	scripts/dev-db.sh up
 	AGENTMESH_TEST_ENGINES=postgres env -u DB_RESET_RUN -u DB_RESET_RUN_GIVEN scripts/db-reset.sh --no-preflight
-	@mkdir -p $(TEST_OUT)
-	TZ=Asia/Kolkata AGENTMESH_TEST_ENGINES=postgres AGENTMESH_API_ENGINE=postgres \
-		scripts/with-keys.sh --scan $(TEST_OUT) AGENTMESH_TEST_PG_PW -- $(API_GOTEST)
-	@scripts/sentinel-scan.sh api-test $(TEST_OUT)
+	@mkdir -p $(API_OUT)
+	TZ=Asia/Kolkata AGENTMESH_TEST_OUT='$(CURDIR)/$(API_OUT)' AGENTMESH_TEST_ENGINES=postgres AGENTMESH_API_ENGINE=postgres \
+		scripts/with-keys.sh --scan $(API_OUT) AGENTMESH_TEST_PG_PW -- $(API_GOTEST)
+	@scripts/sentinel-scan.sh api-test $(API_OUT)
 
+api-test-oracle: API_OUT := $(TEST_OUT)/oracle
 api-test-oracle:
 	$(MAKE) --no-print-directory preflight AGENTMESH_TEST_ENGINES=oracle
 	AGENTMESH_TEST_ENGINES=oracle env -u DB_RESET_RUN -u DB_RESET_RUN_GIVEN scripts/db-reset.sh --no-preflight
-	@mkdir -p $(TEST_OUT)
-	TZ=Asia/Kolkata AGENTMESH_TEST_ENGINES=oracle AGENTMESH_API_ENGINE=oracle \
-		scripts/with-keys.sh --scan $(TEST_OUT) AGENTMESH_TEST_ADB_PW -- $(API_GOTEST)
-	@scripts/sentinel-scan.sh api-test $(TEST_OUT)
+	@mkdir -p $(API_OUT)
+	TZ=Asia/Kolkata AGENTMESH_TEST_OUT='$(CURDIR)/$(API_OUT)' AGENTMESH_TEST_ENGINES=oracle AGENTMESH_API_ENGINE=oracle \
+		scripts/with-keys.sh --scan $(API_OUT) AGENTMESH_TEST_ADB_PW -- $(API_GOTEST)
+	@scripts/sentinel-scan.sh api-test $(API_OUT)
 
 # CATS OpenAPI fuzzing against a local loopback server (scaffolded for part 2;
 # joins the API selection row once part 2 operations exist). Pass CATS_SERVER
@@ -262,5 +329,10 @@ cats:
 
 selected: $(SELECTED)
 
+selected-oracle: $(ORACLE_SELECTED)
+
 selected-print:
 	@$(if $(SELECTED),echo $(SELECTED),:)
+
+selected-print-oracle:
+	@$(if $(ORACLE_SELECTED),echo $(ORACLE_SELECTED),:)

@@ -65,10 +65,19 @@ Each claim carries a lease: 2 hours for `release-check`, 1 hour otherwise, renew
 | Lock | Covers |
 | --- | --- |
 | `merge-main` | Rebase on the target, gate, record the tested head and base, confirm both unchanged, merge. |
-| `dev-stack` | Every run that uses the local Postgres (store or API suites with postgres selected, `make check` when it selects them), plus `make preflight` with postgres selected (it runs `scripts/dev-db.sh up`, which rewrites the shared logins' password verifiers), any direct `scripts/dev-db.sh` run, `make image`, `dev-up`, `dev-down`, `dev-up-test`, `db-reset` on postgres, and `release-check`. |
-| `test-adb` | Every run that touches the shared test ADB: store or API suites with oracle selected, `db-reset` on oracle, preflight with oracle, `scripts/provision-test-adb.sh`, and `release-check`. Each worktree's copy of `.local/test-db.json` is its own, so this lock, not that file's lock, serializes ADB work across trees. |
+| `dev-stack` | Every run that uses the local Postgres (store or API suites with postgres selected, `make check-postgres`, `make check` when it selects them), plus `make preflight` with postgres selected (it runs `scripts/dev-db.sh up`, which rewrites the shared logins' password verifiers), any direct `scripts/dev-db.sh` run, `make image`, `dev-up`, `dev-down`, `dev-up-test`, `db-reset` on postgres, and `release-check`. |
+| `test-adb` | Every run that touches the shared test ADB: `make check-oracle`, store or API suites with oracle selected, `db-reset` on oracle, preflight with oracle, `scripts/provision-test-adb.sh`, and `release-check`. Each worktree's copy of `.local/test-db.json` is its own, so this lock, not that file's lock, serializes ADB work across trees. |
 
 - `make unit`, `lint`, `generate-check` and `vuln` need no lock.
+- The gate has two halves and a parity step, so an agent waits only for the engine it uses:
+  - `make check-postgres` (lint, generate-check, unit, vuln, then the selected targets on Postgres only: the store and API suites, scripts-test, image) needs `dev-stack`.
+  - `make check-oracle` (the selected store suites on Oracle only; it says so and passes when none is selected) needs `test-adb`.
+  - `make check-parity` needs no lock and no database. When the full store suite is selected, each half writes its engine's applied catalog under `.local/test-out/<engine>/`, and this step fails when either file is missing, was taken on another tree, or the two differ. A split run must run it after both halves; `make check` does.
+  - Each half prints, first, the head commit, the merge base, the tree state and its selection. A change is gated when both halves and `check-parity` passed with the same head, merge base and working-state digest and a clean tree (the facts line each prints; a dirty-tree pass proves only that working state). A half that selected nothing proves nothing, so compare the printed selections.
+  - A `store-test-<area>` run in the same worktree deletes a full half's catalog snapshot, so rerun that half before `check-parity`.
+  - Run the halves in either order or at the same time, by one agent or two.
+  - A worktree that holds both locks may run `make check`: generate-check alone, then both halves at once, one log each under `.local/test-out/check/`, then check-parity. Two runs of the same half in one worktree are not supported; use a worktree each.
+  - The Oracle API suite runs only by an explicit `make api-test AGENTMESH_API_ENGINE=oracle`, as each task's plan requires; no gate runs it.
 - A lock whose owner's session ended, or whose lease ran out, is free. Before using the resource, the new holder posts on the channel and confirms no earlier process is alive, using process checks only.
 - Nobody inspects or edits the keys directory by hand. When process checks are not enough, escalate to Eric.
 - Go's test cache is shared across worktrees. A standalone run meant to prove an engine sets `GOFLAGS=-count=1`; `release-check` already does.
