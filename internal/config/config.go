@@ -465,7 +465,7 @@ func defaultRegistration(listen string, exposed bool) string {
 // credential.
 func checkBaseURL(s string) (string, error) {
 	u, err := url.Parse(s)
-	if err != nil || strings.Contains(s, "#") || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" ||
+	if err != nil || strings.Contains(s, "#") || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" ||
 		u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
 		return "", errors.New("config: public_base_url must be an http or https URL with a host and no credentials, query or fragment")
 	}

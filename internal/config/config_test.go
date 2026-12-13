@@ -751,7 +751,7 @@ func TestConfig_Part2Settings(t *testing.T) {
 		if err != nil || c.PublicBaseURL != "https://am.example.com/a%2fb" {
 			t.Errorf("stored form %q, %v", c.PublicBaseURL, err)
 		}
-		for _, bad := range []string{"am.example.com", "ftp://am.example.com", "https://user:pw@am.example.com", "https://am.example.com/?q=1", "https://", "https://am.example.com/#", "https://am.example.com/#frag", "https://am.example.com/a#b"} {
+		for _, bad := range []string{"am.example.com", "ftp://am.example.com", "https://user:pw@am.example.com", "https://am.example.com/?q=1", "https://", "https://am.example.com/#", "https://am.example.com/#frag", "https://am.example.com/a#b", "http://:8420", "https://:443/"} {
 			_, err := Load(write(t, withKey("public_base_url", strconv.Quote(bad))), nil)
 			if err == nil || !strings.Contains(err.Error(), "public_base_url") || strings.Contains(err.Error(), "pw@") {
 				t.Errorf("%q: err = %v, want one naming the key and echoing no credential", bad, err)
