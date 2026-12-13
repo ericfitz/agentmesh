@@ -564,7 +564,7 @@ func TestRule_identity_14_BoundNameAndScope(t *testing.T) {
 		doneTokID = t2.ID
 		doneTok = raw2.Reveal()
 		p := in.Store.Dialect().Placeholder
-		_, err = tx.ExecContext(t.Context(), "UPDATE scopes SET status = 'done' WHERE id = "+p(1), doneScopeID) //nolint:gosec // dialect placeholder only; id is bound
+		_, err = tx.ExecContext(t.Context(), "UPDATE scopes SET state = 'done' WHERE id = "+p(1), doneScopeID) //nolint:gosec // dialect placeholder only; id is bound
 		return err
 	}); err != nil {
 		t.Fatal(err)

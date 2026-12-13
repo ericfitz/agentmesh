@@ -37,7 +37,7 @@ func makeTestEd25519JWK(t *testing.T, kid string) credential.JWK {
 
 func TestRule_identity_52_RedeemReset(t *testing.T) {
 	storetest.EachEngine(t, func(t *testing.T, env *storetest.Env) {
-		s := identities.NewStore(env.DB, identities.Seams{})
+		s := identities.NewStore(env.DB, identities.Seams{Inbox: &portstest.Inbox{}})
 		agentName := env.Unique("rst")
 
 		var (
@@ -138,7 +138,7 @@ func TestRule_identity_52_RedeemReset(t *testing.T) {
 
 func TestRule_identity_52_ResetTokenName(t *testing.T) {
 	storetest.EachEngine(t, func(t *testing.T, env *storetest.Env) {
-		s := identities.NewStore(env.DB, identities.Seams{})
+		s := identities.NewStore(env.DB, identities.Seams{Inbox: &portstest.Inbox{}})
 		agentName := env.Unique("rname")
 
 		var (
@@ -275,7 +275,7 @@ func TestRegister_Atomic(t *testing.T) {
 
 func TestRegister_ReplaceRollbackRestoresTokenAndCred(t *testing.T) {
 	storetest.EachEngine(t, func(t *testing.T, env *storetest.Env) {
-		s := identities.NewStore(env.DB, identities.Seams{})
+		s := identities.NewStore(env.DB, identities.Seams{Inbox: &portstest.Inbox{}})
 		agentName := env.Unique("rrlb")
 
 		var (
@@ -381,7 +381,7 @@ func TestRegister_ReplaceRollbackRestoresTokenAndCred(t *testing.T) {
 
 func TestRegister_ReplaceRetiredAndNonAgentTargets(t *testing.T) {
 	storetest.EachEngine(t, func(t *testing.T, env *storetest.Env) {
-		s := identities.NewStore(env.DB, identities.Seams{})
+		s := identities.NewStore(env.DB, identities.Seams{Inbox: &portstest.Inbox{}})
 		agentName := env.Unique("rret")
 
 		var (
@@ -425,14 +425,28 @@ func TestRegister_ReplaceRetiredAndNonAgentTargets(t *testing.T) {
 				"SELECT id FROM identities WHERE name = "+p(1), "server").Scan(&serverID); err != nil { //nolint:gosec // dialect placeholder only
 				return err
 			}
+			// IssueEnrollToken enforces agent-only targets; retarget the token row to
+			// the server identity via SQL to test registerReplace's defense-in-depth check.
+			liveAgent, err := s.CreateAgent(t.Context(), tx, identities.NewAgent{
+				Name:   env.Unique("rnon"),
+				Method: "client_secret_basic",
+			})
+			if err != nil {
+				return err
+			}
+			liveID := liveAgent.View.ID()
 			t2, raw2, err := s.IssueEnrollToken(t.Context(), tx, identities.NewEnrollToken{
-				IdentityName: "server",
-				IdentityID:   &serverID,
+				IdentityName: liveAgent.View.Name(),
+				IdentityID:   &liveID,
 				Uses:         1,
 				Lifetime:     5 * time.Minute,
 				Replaces:     true,
 			})
 			if err != nil {
+				return err
+			}
+			if _, err := tx.ExecContext(t.Context(),
+				"UPDATE enroll_tokens SET identity_id = "+p(1)+", identity_name = "+p(2)+" WHERE id = "+p(3), serverID, "server", t2.ID); err != nil { //nolint:gosec // dialect placeholders only; values are bound
 				return err
 			}
 			serverTokID = t2.ID
@@ -476,7 +490,7 @@ func TestRegister_ReplaceRetiredAndNonAgentTargets(t *testing.T) {
 
 func TestRegister_ReplaceConcurrentRace(t *testing.T) {
 	storetest.EachEngine(t, func(t *testing.T, env *storetest.Env) {
-		s := identities.NewStore(env.DB, identities.Seams{})
+		s := identities.NewStore(env.DB, identities.Seams{Inbox: &portstest.Inbox{}})
 		agentName := env.Unique("rrace")
 
 		var (
@@ -554,9 +568,20 @@ func TestRegister_ReplaceConcurrentRace(t *testing.T) {
 
 		// Run goroutine B to completion while A is paused after PeekEnrollToken.
 		wg.Go(func() { run(outB) })
-		resB := <-outB
+		var resB outcome
+		select {
+		case resB = <-outB:
+		case <-time.After(15 * time.Second):
+			release()
+			t.Fatal("timed out waiting for goroutine B to finish replace")
+		}
 		release()
-		resA := <-outA
+		var resA outcome
+		select {
+		case resA = <-outA:
+		case <-time.After(15 * time.Second):
+			t.Fatal("timed out waiting for goroutine A to finish replace")
+		}
 		wg.Wait()
 
 		if resB.err != nil || !resB.reg.Replaced {
