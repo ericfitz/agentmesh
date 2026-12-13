@@ -19,6 +19,7 @@ func withOAuth(d *Deps) { d.Implemented = handlerstest.WithOAuth() }
 // request body builder of an exact size.
 type oauthEndpoint struct {
 	id, method, path, contentType string
+	isForm                        bool
 	body                          func(n int) []byte
 }
 
@@ -27,17 +28,18 @@ func jsonObject(n int) []byte {
 	return append([]byte("{"), append(bytes.Repeat([]byte(" "), n-2), '}')...)
 }
 
-// formBody is `client_id=aaa...` of n bytes.
+// formBody is `client_assertion=aaa...` of n bytes (valid up to 8192+17 bytes;
+// at 65536 bytes it passes BodyRead and reaches oauth.Decode's per-field bound).
 func formBody(n int) []byte {
-	const key = "client_id="
+	const key = "client_assertion="
 	return append([]byte(key), bytes.Repeat([]byte("a"), n-len(key))...)
 }
 
 var oauthEndpoints = []oauthEndpoint{
-	{"registerClient", "POST", "/oauth/register", "application/json", jsonObject},
-	{"updateClient", "PUT", "/oauth/register/pai", "application/json", jsonObject},
-	{"revokeToken", "POST", "/oauth/revoke", "application/x-www-form-urlencoded", formBody},
-	{"issueToken", "POST", "/oauth/token", "application/x-www-form-urlencoded", formBody},
+	{"registerClient", "POST", "/oauth/register", "application/json", false, jsonObject},
+	{"updateClient", "PUT", "/oauth/register/pai", "application/json", false, jsonObject},
+	{"revokeToken", "POST", "/oauth/revoke", "application/x-www-form-urlencoded", true, formBody},
+	{"issueToken", "POST", "/oauth/token", "application/x-www-form-urlencoded", true, formBody},
 }
 
 // serveOAuth serves a request of the endpoint through the whole chain. The
@@ -57,16 +59,35 @@ func TestRule_api_20_OAuthBodyBound(t *testing.T) {
 	for _, e := range oauthEndpoints {
 		t.Run(e.id, func(t *testing.T) {
 			// Under the default max_request_bytes (1 MiB) the bound is 65536.
+			// JSON endpoints accept 65536 bytes all the way to the stub; form
+			// endpoints accept 65536 bytes past BodyRead into oauth.Decode
+			// (which then enforces per-field api-08 bounds with 400 invalid_request,
+			// never 413 payload_too_large).
 			ts := newTestServer(t, withOAuth)
 			ok := e.body(oauthBound)
-			if rec := ts.serveOAuth(e, bytes.NewReader(ok), int64(len(ok))); rec.Code >= 400 {
-				t.Fatalf("65536 bytes declared: %d %s", rec.Code, rec.Body)
+			wantStubCalls := 2
+			if e.isForm {
+				wantStubCalls = 0
+				for _, length := range []int64{int64(len(ok)), -1} {
+					var rdr io.Reader = bytes.NewReader(ok)
+					if length < 0 {
+						rdr = io.MultiReader(rdr)
+					}
+					rec := ts.serveOAuth(e, rdr, length)
+					if rec.Code != 400 || !strings.Contains(rec.Body.String(), `"invalid_request"`) {
+						t.Fatalf("65536 form bytes (declared %d): %d %s, want 400 invalid_request (past BodyRead)", length, rec.Code, rec.Body)
+					}
+				}
+			} else {
+				if rec := ts.serveOAuth(e, bytes.NewReader(ok), int64(len(ok))); rec.Code >= 400 {
+					t.Fatalf("65536 bytes declared: %d %s", rec.Code, rec.Body)
+				}
+				if rec := ts.serveOAuth(e, io.MultiReader(bytes.NewReader(ok)), -1); rec.Code >= 400 {
+					t.Fatalf("65536 bytes undeclared: %d %s", rec.Code, rec.Body)
+				}
 			}
-			if rec := ts.serveOAuth(e, io.MultiReader(bytes.NewReader(ok)), -1); rec.Code >= 400 {
-				t.Fatalf("65536 bytes undeclared: %d %s", rec.Code, rec.Body)
-			}
-			if n := len(ts.Stub.CallsOf(e.id)); n != 2 {
-				t.Fatalf("65536-byte bodies reached the stub %d times, want 2", n)
+			if n := len(ts.Stub.CallsOf(e.id)); n != wantStubCalls {
+				t.Fatalf("65536-byte bodies reached the stub %d times, want %d", n, wantStubCalls)
 			}
 
 			// A declared 65537 is refused before any byte is read.
@@ -83,22 +104,26 @@ func TestRule_api_20_OAuthBodyBound(t *testing.T) {
 					t.Errorf("undeclared %d read %d bytes, want at most %d", n, undeclared.Count(), oauthBound+1)
 				}
 			}
-			if n := len(ts.Stub.CallsOf(e.id)); n != 2 {
-				t.Errorf("an oversized body reached the stub: %d calls, want 2", n)
+			if n := len(ts.Stub.CallsOf(e.id)); n != wantStubCalls {
+				t.Errorf("an oversized body reached the stub: %d calls, want %d", n, wantStubCalls)
 			}
 		})
 
 		t.Run(e.id+"/chunked_on_the_wire", func(t *testing.T) {
 			ts := newTestServer(t, withOAuth)
 			srv, _ := ts.Serve(h1)
-			head := e.method + " " + e.path + " HTTP/1.1\r\nHost: x\r\nContent-Type: " + e.contentType + "\r\nTransfer-Encoding: chunked"
+			head := e.method + " " + e.path + " HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: " + e.contentType + "\r\nTransfer-Encoding: chunked"
 			resp, b, _ := rawH1(t, srv, head, chunked(bytes.NewReader(e.body(oauthBound+1))))
 			checkProblem(t, resp, b, 413, "payload_too_large")
 			resp, b, _ = rawH1(t, srv, head, chunked(bytes.NewReader(e.body(oauthBound))))
-			if resp.StatusCode >= 400 {
+			if e.isForm {
+				if resp.StatusCode != 400 || !strings.Contains(string(b), `"invalid_request"`) {
+					t.Errorf("chunked 65536 form: %d %s, want 400 invalid_request", resp.StatusCode, b)
+				}
+			} else if resp.StatusCode >= 400 {
 				t.Errorf("chunked 65536: %d %s", resp.StatusCode, b)
 			}
-			resp, b, _ = rawH1(t, srv, e.method+" "+e.path+" HTTP/1.1\r\nHost: x\r\nContent-Type: "+e.contentType+"\r\nContent-Length: "+strconv.Itoa(oauthBound+1), nil)
+			resp, b, _ = rawH1(t, srv, e.method+" "+e.path+" HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: "+e.contentType+"\r\nContent-Length: "+strconv.Itoa(oauthBound+1), nil)
 			checkProblem(t, resp, b, 413, "payload_too_large")
 		})
 
