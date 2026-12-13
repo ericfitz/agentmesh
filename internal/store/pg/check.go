@@ -22,6 +22,8 @@ var plainKey = regexp.MustCompile(`^[a-z_]{1,32}$`)
 
 const errNoParse = "config: db_connect does not parse"
 
+var errUnquotedEquals = errors.New("unquoted '=' in value")
+
 // kv is one key and its decoded value, in the order written.
 type kv struct{ key, val string }
 
@@ -56,6 +58,9 @@ func checkKeys(connect string) (map[string]string, error) {
 		pairs, err = keyValuePairs(connect)
 	}
 	if err != nil {
+		if errors.Is(err, errUnquotedEquals) {
+			return nil, errors.New("config: db_connect value must not contain an unquoted '=' (quote the value, or check for an empty key=)")
+		}
 		return nil, errors.New(errNoParse)
 	}
 
@@ -203,6 +208,10 @@ func keyValuePairs(s string) ([]kv, error) {
 					if end == len(s) {
 						break
 					}
+					continue
+				}
+				if s[end] == '=' {
+					return nil, errUnquotedEquals
 				}
 			}
 			val = unescape(s[:end])
