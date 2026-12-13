@@ -24,8 +24,9 @@ import (
 // session surfaces as a network error, which classes LostConnection and is
 // retried by InTx. Bound waits with contexts and ForUpdate instead.
 // go-ora's break after an ended context then reads the reply with no
-// deadline; a caller that must bound that read closes the session's sockets
-// (store.SessionAbort, armed by the wake poller only).
+// deadline; the store bounds that read by closing the session's sockets
+// store.AbortGrace after the context ended (every call on a session, in
+// internal/store's connector).
 func DSN(connect, user, password, walletDir string, connectTimeoutSeconds int) string {
 	q := url.Values{}
 	q.Set("connStr", connect)

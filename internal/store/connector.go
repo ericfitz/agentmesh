@@ -6,7 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -68,7 +70,7 @@ func (c *sessionConnector) Connect(ctx context.Context) (driver.Conn, error) {
 	// and for SessionAbort (bound.go).
 	sockets := &socketSet{}
 	ctx = context.WithValue(ctx, socketSetKey{}, sockets)
-	stop := context.AfterFunc(ctx, sockets.closeAll)
+	stop := context.AfterFunc(ctx, func() { sockets.closeAll() })
 	disarmed := false
 	defer func() {
 		if !disarmed {
@@ -146,11 +148,19 @@ func (c *sessionConnector) Connect(ctx context.Context) (driver.Conn, error) {
 		return nil, fmt.Errorf("connect: %w", ctx.Err())
 	}
 	disarmed = true
+	if h := connectedHook.Load(); h != nil {
+		(*h)()
+	}
 	if isOra {
 		return &oraSession{Connection: oc, sockets: sockets}, nil
 	}
 	return r.conn, nil
 }
+
+// connectedHook, when set, runs just before Connect hands out a session, after
+// the handshake's guard is disarmed. Only the store-tagged test hook
+// (SetConnectedHookForTest) sets it.
+var connectedHook atomic.Pointer[func()]
 
 // NewBoundedConnector wraps inner (whose sockets come from Dial) so every
 // connection's handshake is bounded the same way as a store's, with no
@@ -217,6 +227,110 @@ type oraSession struct {
 	lost     atomic.Bool // a call failed with a lost connection
 }
 
+// callGuard is the abort armed for one call on an Oracle session. It does
+// nothing while the call's context lives. When the context ends and the call
+// is still running AbortGrace later, it closes the session's sockets, which
+// fails the call; the session then goes to no pool again (ResetSession).
+type callGuard struct {
+	s        *oraSession
+	kind     string // the call's kind, for the abort's log line
+	finished chan struct{}
+	waited   chan struct{} // closed when wait has returned
+	grace    time.Duration
+	onGrace  func() // test seam: runs when the grace has passed, before the abort
+	stop     func() bool
+	once     sync.Once
+	fired    atomic.Bool
+}
+
+// guard arms the abort for a call under ctx; nil (nothing to arm) when ctx can
+// never end. Call end when the call has returned.
+func (s *oraSession) guard(ctx context.Context, kind string) *callGuard {
+	return s.guardGrace(ctx, kind, AbortGrace)
+}
+
+// guardGrace is guard with the grace given (tests shorten it).
+func (s *oraSession) guardGrace(ctx context.Context, kind string, grace time.Duration) *callGuard {
+	if ctx.Done() == nil {
+		return nil
+	}
+	g := &callGuard{s: s, kind: kind, grace: grace, finished: make(chan struct{}), waited: make(chan struct{})}
+	g.stop = context.AfterFunc(ctx, g.wait)
+	return g
+}
+
+// wait runs once the context has ended.
+func (g *callGuard) wait() {
+	defer close(g.waited)
+	t := time.NewTimer(g.grace)
+	defer t.Stop()
+	select {
+	case <-g.finished:
+	case <-t.C:
+		if g.onGrace != nil {
+			g.onGrace()
+		}
+		g.fired.Store(true)
+		// The sockets are closed, so the session is dead whatever the call
+		// returns next (a fetch can still end with end-of-results and a nil
+		// Close): it never goes back to the pool.
+		g.s.lost.Store(true)
+		if g.s.sockets.closeAll() {
+			// One line per abort, so operators can see the churn: the call's
+			// kind only, never SQL or error text.
+			slog.Warn("store: aborted a call past its grace", "engine", string(dialect.Oracle), "call", g.kind)
+		}
+	}
+}
+
+// end disarms the guard and returns err, or errAborted when the abort fired
+// and err is a failure (anything but the end of results). It is safe on a nil
+// guard and to call again.
+//
+// When the call returns just as the grace passes, wait may already have chosen
+// the timer (finished and the timer are both ready, and select picks either).
+// end then waits for that wait to finish, so the abort's effects (fired, lost,
+// the closed sockets) are in place before end returns and before the caller
+// checks ResetSession: a session whose close is in flight is never reused.
+// stop reports false exactly when wait has been started, and wait takes no
+// lock end holds (it waits on a timer and finished, which end has closed, and
+// takes the socket set's own mutex), so the wait cannot deadlock.
+func (g *callGuard) end(err error) error {
+	if g == nil {
+		return err
+	}
+	g.once.Do(func() {
+		close(g.finished)
+		if !g.stop() {
+			<-g.waited
+		}
+	})
+	return g.translate(err)
+}
+
+// translate is end's error rule alone: after an abort the driver's error
+// (a closed socket, or the context's end) becomes errAborted, so the class is
+// a lost connection whatever the driver reported.
+func (g *callGuard) translate(err error) error {
+	if g != nil && err != nil && !errors.Is(err, io.EOF) && g.fired.Load() {
+		return errAborted
+	}
+	return err
+}
+
+// errAborted is the error of a call ended by the abort. It is a net.Error, so
+// the dialect classifies it as a lost connection; it wraps no context error,
+// which would class as Other.
+var errAborted error = abortedError{}
+
+type abortedError struct{}
+
+func (abortedError) Error() string {
+	return "store: the session was closed: the database did not answer after the context ended"
+}
+func (abortedError) Timeout() bool   { return true }
+func (abortedError) Temporary() bool { return false }
+
 // oraClose is go-ora's Close; tests replace it.
 var oraClose = (*goora.Connection).Close
 
@@ -271,28 +385,38 @@ func closedTransport(err error) bool {
 }
 
 func (s *oraSession) ExecContext(ctx context.Context, q string, args []driver.NamedValue) (driver.Result, error) {
+	g := s.guard(ctx, "exec")
 	r, err := s.Connection.ExecContext(ctx, q, args)
+	err = g.end(err)
 	s.noteErr(ctx, err)
 	return r, err
 }
 
+// QueryContext keeps the guard armed while its rows are open (oraRows.Close
+// disarms it): a fetch that outlasts the ended context is aborted too.
 func (s *oraSession) QueryContext(ctx context.Context, q string, args []driver.NamedValue) (driver.Rows, error) {
+	g := s.guard(ctx, "query")
 	r, err := s.Connection.QueryContext(ctx, q, args)
-	s.noteErr(ctx, err)
 	if err != nil {
+		err = g.end(err)
+		s.noteErr(ctx, err)
 		return r, err
 	}
-	return s.wrapRows(r), nil
+	s.note(ctx)
+	return s.wrapRows(r, g), nil
 }
 
 func (s *oraSession) Ping(ctx context.Context) error {
-	err := s.Connection.Ping(ctx)
+	g := s.guard(ctx, "ping")
+	err := g.end(s.Connection.Ping(ctx))
 	s.noteErr(ctx, err)
 	return err
 }
 
 func (s *oraSession) PrepareContext(ctx context.Context, q string) (driver.Stmt, error) {
+	g := s.guard(ctx, "prepare")
 	st, err := s.Connection.PrepareContext(ctx, q)
+	err = g.end(err)
 	s.noteErr(ctx, err)
 	if err != nil {
 		return nil, err
@@ -306,7 +430,9 @@ func (s *oraSession) PrepareContext(ctx context.Context, q string) (driver.Stmt,
 }
 
 func (s *oraSession) BeginTx(ctx context.Context, opts driver.TxOptions) (driver.Tx, error) {
+	g := s.guard(ctx, "begin")
 	tx, err := s.Connection.BeginTx(ctx, opts)
+	err = g.end(err)
 	s.noteErr(ctx, err)
 	if err != nil {
 		return nil, err
@@ -330,13 +456,15 @@ type oraTx struct {
 }
 
 func (t *oraTx) Commit() error {
-	err := t.Tx.Commit()
+	g := t.s.guard(t.ctx, "commit")
+	err := g.end(t.Tx.Commit())
 	t.s.noteErr(t.ctx, err)
 	return err
 }
 
 func (t *oraTx) Rollback() error {
-	err := t.Tx.Rollback()
+	g := t.s.guard(t.ctx, "rollback")
+	err := g.end(t.Tx.Rollback())
 	t.s.noteErr(t.ctx, err)
 	return err
 }
@@ -348,18 +476,23 @@ type oraStmt struct {
 }
 
 func (st *oraStmt) ExecContext(ctx context.Context, args []driver.NamedValue) (driver.Result, error) {
+	g := st.s.guard(ctx, "stmt_exec")
 	r, err := st.Stmt.ExecContext(ctx, args)
+	err = g.end(err)
 	st.s.noteErr(ctx, err)
 	return r, err
 }
 
 func (st *oraStmt) QueryContext(ctx context.Context, args []driver.NamedValue) (driver.Rows, error) {
+	g := st.s.guard(ctx, "stmt_query")
 	r, err := st.Stmt.QueryContext(ctx, args)
-	st.s.noteErr(ctx, err)
 	if err != nil {
+		err = g.end(err)
+		st.s.noteErr(ctx, err)
 		return r, err
 	}
-	return st.s.wrapRows(r), nil
+	st.s.note(ctx)
+	return st.s.wrapRows(r, g), nil
 }
 
 var (
@@ -391,25 +524,28 @@ type oraRows struct {
 	*goora.DataSet
 	core rowsCore
 	s    *oraSession
+	g    *callGuard // the query's abort, armed until Close; nil when its context cannot end
 }
 
 func (r *oraRows) Next(dest []driver.Value) error {
-	err := r.core.Next(dest)
+	err := r.g.translate(r.core.Next(dest))
 	r.s.noteLost(err)
 	return err
 }
 
 func (r *oraRows) Close() error {
-	err := r.core.Close()
+	err := r.g.end(r.core.Close())
 	r.s.noteLost(err)
 	return err
 }
 
 // wrapRows wraps go-ora's *DataSet; any other rows type (a ref cursor
 // passed back as an argument) is returned unchanged.
-func (s *oraSession) wrapRows(rows driver.Rows) driver.Rows {
+func (s *oraSession) wrapRows(rows driver.Rows, g *callGuard) driver.Rows {
 	if ds, ok := rows.(*goora.DataSet); ok {
-		return &oraRows{DataSet: ds, core: ds, s: s}
+		return &oraRows{DataSet: ds, core: ds, s: s, g: g}
 	}
+	// Not wrapped, so nothing would disarm the guard: end it now.
+	_ = g.end(nil)
 	return rows
 }
