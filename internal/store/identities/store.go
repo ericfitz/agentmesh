@@ -1,6 +1,4 @@
 // Package identities stores identities, scopes and administrator grants.
-// Foundation 4 provides the create path, scope helpers and GrantAdmin; Stream
-// A adds the remaining identity operations.
 package identities
 
 import (
@@ -13,7 +11,6 @@ import (
 	"github.com/ericfitz/agentmesh/internal/store"
 	"github.com/ericfitz/agentmesh/internal/store/dialect"
 	"github.com/ericfitz/agentmesh/internal/store/hook"
-	"github.com/ericfitz/agentmesh/internal/store/idrow"
 	"github.com/ericfitz/agentmesh/internal/store/ports"
 )
 
@@ -181,42 +178,4 @@ func (s *Store) ScopeByName(ctx context.Context, q dialect.Queryer, scopeName st
 	default:
 		return 0, "", errors.New("identities: unknown scope state")
 	}
-}
-
-// GrantAdmin inserts the admin_refs row (if not already present) and sets the
-// identity's administrator flag. The caller must hold the admins lock row in
-// tx. Refuses retired, server, or scoped identities (access-04, identity-08).
-func (s *Store) GrantAdmin(ctx context.Context, tx *sql.Tx, identityID int64) error {
-	if identityID <= 0 {
-		return ErrBadInput
-	}
-	d := s.db.Dialect()
-	v, err := idrow.LockLive(ctx, tx, d, identityID)
-	if err != nil {
-		return err
-	}
-	if _, scoped := v.ScopeID(); v.Kind() == access.Server || scoped {
-		return ErrBadInput
-	}
-	p := d.Placeholder
-	// Count-then-insert is race-free even without the admins lock because
-	// idrow.LockLive above serializes callers on the identity row first, and
-	// a second call is idempotent; do not replace this with a MERGE.
-	var n int64
-	if err := tx.QueryRowContext(ctx, "SELECT count(*) FROM admin_refs WHERE identity_id = "+p(1), identityID).Scan(&n); err != nil {
-		return s.db.Describe("identities: check admin ref", err)
-	}
-	if n == 0 {
-		if _, err := tx.ExecContext(ctx,
-			"INSERT INTO admin_refs (identity_id, created_at) VALUES ("+p(1)+", "+d.Now()+")", //nolint:gosec // dialect text only; id is bound
-			identityID); err != nil {
-			return s.db.Describe("identities: insert admin ref", err)
-		}
-	}
-	if _, err := tx.ExecContext(ctx,
-		"UPDATE identities SET admin = "+p(1)+" WHERE id = "+p(2), //nolint:gosec // dialect placeholders only; values are bound
-		d.Bool(true), identityID); err != nil {
-		return s.db.Describe("identities: set admin flag", err)
-	}
-	return nil
 }

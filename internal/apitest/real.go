@@ -37,12 +37,16 @@ func (i *Instance) Sessions() int { return i.MaxConns + 1 }
 // pollers, and the run's owner pool and runtime pool.
 func PairWorstCase(a, b *Instance) int { return a.Sessions() + b.Sessions() + a.Env.FixedSessions() }
 
+// realListen is realConfig's listen address; startReal replaces it with the
+// address of the instance's own listener.
+const realListen = "127.0.0.1:0"
+
 // realConfig is the production configuration of one test instance: the
 // defaults of the settings table, the run's store settings.
 func realConfig(env *storetest.Env) config.Config {
 	sc := env.Config
 	return config.Config{
-		Listen:                  "127.0.0.1:0",
+		Listen:                  realListen,
 		LogLevel:                slog.LevelInfo,
 		MaxRequestBytes:         1 << 20,
 		RateRequestsPerMinute:   600,
@@ -124,6 +128,18 @@ func startReal(t *testing.T, env *storetest.Env, mods []func(*config.Config)) *I
 	sc := env.Config
 	sc.MaxOpenConns, sc.MaxIdleConns = cfg.DBMaxOpenConns, min(cfg.DBMaxIdleConns, cfg.DBMaxOpenConns)
 
+	// The listener is bound first, so the issuer (identity-29) is the origin the
+	// instance really serves: no port is reserved and released.
+	srv := httptest.NewUnstartedServer(nil)
+	t.Cleanup(srv.Close)
+	if cfg.Listen == realListen {
+		cfg.Listen = srv.Listener.Addr().String()
+	}
+
+	if cfg.Registration == "" { // a mod asked for the default
+		cfg.Registration = cfg.DefaultRegistration()
+	}
+
 	proxy := newGate()
 	db, err := store.OpenForTest(t.Context(), sc, proxy.wrap)
 	if err != nil {
@@ -183,9 +199,9 @@ func startReal(t *testing.T, env *storetest.Env, mods []func(*config.Config)) *I
 	if err != nil {
 		t.Fatal(err)
 	}
-	srv := httptest.NewServer(h)
-	t.Cleanup(srv.Close)
-	in.URL, in.Client = srv.URL, srv.Client()
+	srv.Config.Handler = h
+	srv.Start()
+	in.URL, in.Client, in.Issuer = srv.URL, srv.Client(), app.Settings.Issuer
 	return in
 }
 

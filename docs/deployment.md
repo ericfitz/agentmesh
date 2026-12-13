@@ -159,10 +159,28 @@ the start, naming the item. Units are in the names.
 | `catchup_max_messages` | 100 | 1 to 10000 (delivery-41). |
 | `idempotency_retention_hours` | 24 | 1 to 720 (api-51). |
 | `bootstrap_file` | none | The path of the bootstrap file (identity-61). |
-| `public_base_url` | none | An `http` or `https` URL with a host and no credentials, query or fragment: the server's public origin (identity-29). |
+| `public_base_url` | none | The server's public origin and its issuer identifier (identity-29): an `https` URL, or an `http` URL with a loopback host, with a host and no credentials, query or fragment, and an empty path or `/` (stored without the trailing slash). Unset, the issuer is the listener's origin only when `listen` is one loopback TCP address and TLS is off; otherwise the server does not start. It is never taken from a request. |
 
 The replicas of one deployment are expected to share `inboxes`,
-`channel_creation` and `registration` (identity-10).
+`channel_creation` and `registration` (identity-10). Each replica records its
+values in the database at start. A replica whose value differs from the
+recorded one logs one line per setting at error level with `audit` true,
+naming the setting, the recorded value (`recorded`) and its own (`mine`); it
+keeps running, and its value becomes the recorded one, so a rolling change
+logs once. Alert on that line (error level, `audit` true, a `setting` and
+`recorded` and `mine` attributes): a replica whose `registration` differs
+serves its own mode until its configuration is fixed, so the replicas of one
+deployment accept registrations under different rules meanwhile.
+
+A configured `registration: open` is honored on any server, but a server that
+is not purely local (a `listen` address that is not loopback or a Unix socket,
+a `public_base_url` that is not a loopback origin, or `trusted_proxies` set)
+logs one `warn` line at start naming `registration` and the respects
+(`not_local`) that are not local. The default cannot see one case: a proxy on
+the same host that rewrites `Host` to a loopback name, with neither
+`public_base_url` nor `trusted_proxies` set, looks purely local, so the default
+stays `open`. Such a deployment sets `registration: enrollment`, or one of
+those two settings, itself.
 
 The default `listen` address, 127.0.0.1:8420, is the product's default. On a
 machine where another local service already holds that port, set `listen` to

@@ -24,7 +24,7 @@ import (
 type Settings struct {
 	Access               access.Settings
 	Registration         string // "open" or "enrollment"
-	Issuer               string // set by Task C.2; "" until then
+	Issuer               string // the issuer identifier (identity-29): public_base_url, or the loopback listener's origin
 	AgentTokenLifetime   time.Duration
 	SessionLease         time.Duration
 	SessionRetention     time.Duration

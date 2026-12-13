@@ -50,3 +50,15 @@ func TestStartRealPair_SessionBudget(t *testing.T) {
 		t.Errorf("the second instance authenticates a token minted through the store: %d", status)
 	}
 }
+
+// The issuer (identity-29) of a real instance is the origin it serves.
+func TestStartReal_IssuerIsItsOrigin(t *testing.T) {
+	in := apitest.StartReal(t)
+	if in.Issuer == "" || in.Issuer != in.URL {
+		t.Errorf("issuer %q, base URL %q", in.Issuer, in.URL)
+	}
+	a, b := apitest.StartRealPair(t)
+	if a.Issuer != a.URL || b.Issuer != b.URL || a.Issuer == b.Issuer {
+		t.Errorf("pair issuers %q %q, URLs %q %q", a.Issuer, b.Issuer, a.URL, b.URL)
+	}
+}

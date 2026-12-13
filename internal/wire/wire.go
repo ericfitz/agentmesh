@@ -33,7 +33,8 @@ type Base struct {
 	Deps kit.Deps
 }
 
-// SettingsOf is the handlers' view of cfg.
+// SettingsOf is the handlers' view of cfg. Issuer is left empty: Build sets
+// it, because config.Config.Issuer can fail.
 func SettingsOf(cfg config.Config) kit.Settings {
 	return kit.Settings{
 		Access:               access.NewSettings(cfg.InboxesEnabled, cfg.ChannelCreationOpen),
@@ -59,12 +60,18 @@ func Build(cfg config.Config, db *store.DB, log *slog.Logger, poller *wake.Polle
 	if err != nil {
 		return App{}, err
 	}
+	issuer, err := cfg.Issuer()
+	if err != nil {
+		return App{}, err
+	}
 	b := &Base{Cfg: cfg, DB: db, Log: log, Poller: poller}
 	b.Tokens = tokens.NewStore(db)
 	b.Channels = channels.NewStore(db)
 	b.Delivery = storedelivery.NewStore(db, b.Channels, storedelivery.Options{Inboxes: cfg.InboxesEnabled})
 	b.Identities = identities.NewStore(db, identities.Seams{Inbox: b.Delivery})
-	b.Deps = kit.Deps{DB: db, Log: log, Settings: SettingsOf(cfg)}
+	settings := SettingsOf(cfg)
+	settings.Issuer = issuer
+	b.Deps = kit.Deps{DB: db, Log: log, Settings: settings}
 
 	is, cs, ds := identityStores(b), chatStores(b), deliveryStores(b)
 	crossSeams(b)
@@ -77,5 +84,5 @@ func Build(cfg config.Config, db *store.DB, log *slog.Logger, poller *wake.Polle
 	if err := checkSteps(steps); err != nil {
 		return App{}, err
 	}
-	return App{Server: srv, Implemented: impl, Unsupported: handlers.Unsupported(), Auth: b.Tokens, Steps: steps}, nil
+	return App{Server: srv, Implemented: impl, Unsupported: handlers.Unsupported(), Auth: b.Tokens, Steps: steps, Settings: settings}, nil
 }
