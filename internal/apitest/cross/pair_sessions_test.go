@@ -69,10 +69,18 @@ func TestStartRealPair_OracleSessionCount(t *testing.T) {
 		}
 	}()
 
+	// The load matches each instance's token-lookup slots (api-34): more
+	// concurrent requests than slots are refused with 503 by design, which
+	// would prove nothing about the pool. Every request must reach the 501
+	// handler, so every one took a token lookup on its instance's pool.
+	slots := config.Config{DBMaxOpenConns: a.MaxConns}.AuthLookups()
+	workers := 2 * slots
+	const perWorker = 60
+	requests := workers * perWorker
 	var load sync.WaitGroup
 	var bad atomic.Int64
 	var firstBad atomic.Value
-	for w := range 32 {
+	for w := range workers {
 		load.Add(1)
 		go func() {
 			defer load.Done()
@@ -80,7 +88,7 @@ func TestStartRealPair_OracleSessionCount(t *testing.T) {
 			if w%2 == 1 {
 				in = b
 			}
-			for range 15 {
+			for range perWorker {
 				// Authenticated: every request takes a token lookup on the pool.
 				status, _, err := in.TryDo(t.Context(), "PATCH", taskPath, &agent, map[string]any{}, "Content-Type", "application/merge-patch+json")
 				if err != nil || status != http.StatusNotImplemented {
@@ -95,14 +103,14 @@ func TestStartRealPair_OracleSessionCount(t *testing.T) {
 	sampler.Wait()
 	sample()
 	if n := bad.Load(); n > 0 {
-		t.Errorf("%d of 480 requests did not answer 501 (the first: %v): the load did not reach the token lookup", n, firstBad.Load())
+		t.Errorf("%d of %d requests did not answer 501 (the first: %v): the load did not reach the token lookup", n, requests, firstBad.Load())
 	}
 
 	// Idle sessions stay pooled after the load: both instances' lookups and
 	// pollers must be visible in the last count.
 	if n, err := env.CountSessions(t.Context(), env.RunUsers()...); err != nil {
 		t.Errorf("the session count could not be read: %v", err)
-	} else if want := 2 * (config.Config{DBMaxOpenConns: a.MaxConns}.AuthLookups() + 1); n < want {
+	} else if want := 2 * (slots + 1); n < want {
 		t.Errorf("%d run-user sessions after the load, want at least %d: the load did not use both instances' pools", n, want)
 	}
 
