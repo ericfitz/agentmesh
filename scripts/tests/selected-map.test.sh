@@ -3,6 +3,10 @@
 # nothing) prints the suites a CHANGED list selects. One case per row of the
 # reset design's test-selection table. Prints one line per case and a count.
 set -euo pipefail
+# make hands a command-line CHECK_BASE (make check CHECK_BASE=origin/part-2) to
+# this test, in the environment and in MAKEFLAGS, which the make runs below would
+# read again; each case sets the base it means, so drop all of them.
+unset CHECK_BASE MAKEFLAGS MFLAGS MAKEOVERRIDES MAKELEVEL
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 [[ -f $root/Makefile ]] || { echo "selected-map.test: $root/Makefile not found" >&2; exit 1; }

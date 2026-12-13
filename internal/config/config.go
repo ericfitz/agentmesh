@@ -358,7 +358,7 @@ func build(get func(string) string, list []string) (Config, error) {
 		c.TrustedProxies = append(c.TrustedProxies, p)
 	}
 	if c.Registration == "" {
-		c.Registration = defaultRegistration(c.Listen, len(c.TrustedProxies) > 0 || (c.PublicBaseURL != "" && !loopbackOrigin(c.PublicBaseURL)))
+		c.Registration = c.DefaultRegistration()
 	}
 
 	for _, k := range []string{"db_engine", "db_connect", "db_user", "db_password_file", "db_owner"} {
@@ -440,6 +440,13 @@ func loopbackOrigin(s string) bool {
 	return err == nil && a.Unmap().IsLoopback()
 }
 
+// DefaultRegistration is the registration mode c gets when none is configured
+// (identity-10): see defaultRegistration. Load applies it; a test that builds a
+// Config by hand calls it to get the same resolution.
+func (c Config) DefaultRegistration() string {
+	return defaultRegistration(c.Listen, len(c.TrustedProxies) > 0 || (c.PublicBaseURL != "" && !loopbackOrigin(c.PublicBaseURL)))
+}
+
 // defaultRegistration is identity-10's default when registration is unset:
 // enrollment whenever trusted_proxies is set or public_base_url names a host
 // other than localhost or a loopback address (the server sits behind a proxy
@@ -458,18 +465,76 @@ func defaultRegistration(listen string, exposed bool) string {
 	return RegistrationEnrollment
 }
 
-// checkBaseURL refuses a public_base_url that is not an absolute http or
-// https URL with a host, and one carrying credentials, a query or a fragment
-// (any '#' in the text, an empty fragment too). It returns the parsed form,
-// which is what is stored. Its text is never echoed: it could hold a
-// credential.
+// checkBaseURL refuses a public_base_url that is not an origin: https, or
+// http with a loopback host; a host, no credentials, query or fragment (any
+// '#' in the text, an empty fragment too); the path empty or "/". It returns
+// the origin without a trailing slash, which is what is stored. Its text is
+// never echoed: it could hold a credential.
 func checkBaseURL(s string) (string, error) {
+	bad := errors.New("config: public_base_url must be an https URL, or an http URL with a loopback host, " +
+		"with a host and no credentials, query, fragment or path")
 	u, err := url.Parse(s)
-	if err != nil || strings.Contains(s, "#") || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" ||
-		u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
-		return "", errors.New("config: public_base_url must be an http or https URL with a host and no credentials, query or fragment")
+	if err != nil || strings.Contains(s, "#") || u.Hostname() == "" || u.Opaque != "" ||
+		u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || (u.Path != "" && u.Path != "/") {
+		return "", bad
 	}
-	return u.String(), nil
+	if u.Scheme != "https" && (u.Scheme != "http" || !loopbackOrigin(s)) {
+		return "", bad
+	}
+	// Normalized: lower-case host, no empty or out-of-range port, no IPv6 zone.
+	host := strings.ToLower(u.Hostname())
+	if strings.Contains(host, "%") || strings.HasSuffix(u.Host, ":") {
+		return "", bad
+	}
+	if strings.Contains(host, ":") {
+		host = "[" + host + "]"
+	}
+	if port := u.Port(); port != "" {
+		n, perr := strconv.Atoi(port)
+		if perr != nil || n < 1 || n > 65535 {
+			return "", bad
+		}
+		host += ":" + strconv.Itoa(n)
+	}
+	return u.Scheme + "://" + host, nil
+}
+
+// Issuer is the authorization server's issuer identifier (identity-29): the
+// public_base_url when set; otherwise the origin of the listener when it is
+// plain TCP HTTP on a loopback IP address (listen takes IP literals only, so
+// a host name such as localhost is never a listener; NotLocal agrees). It is never taken from a request.
+// Load reads one listen key, so "exactly one listener" always holds.
+func (c Config) Issuer() (string, error) {
+	if c.PublicBaseURL != "" {
+		return c.PublicBaseURL, nil
+	}
+	// The port is judged and written as the number the listener binds, so
+	// 127.0.0.1:00 is refused like :0 and 127.0.0.1:08420 gives :8420.
+	ap, err := netip.ParseAddrPort(c.Listen)
+	if err == nil && ap.Port() != 0 && ap.Addr().Zone() == "" && !c.TLS() && ap.Addr().Unmap().IsLoopback() {
+		return "http://" + netip.AddrPortFrom(ap.Addr(), ap.Port()).String(), nil
+	}
+	return "", errors.New("config: public_base_url is required unless the server listens on one loopback TCP address without TLS")
+}
+
+// NotLocal names the respects in which the server is not purely local
+// (identity-10, ADR 0005 Decision 20), in the order listen, public_base_url,
+// trusted_proxies: a listen address that is not loopback or a Unix socket, a
+// public_base_url that is not a loopback origin, trusted proxies set.
+func (c Config) NotLocal() []string {
+	var out []string
+	if !strings.HasPrefix(c.Listen, "unix:") {
+		if ap, err := netip.ParseAddrPort(c.Listen); err != nil || !ap.Addr().IsLoopback() {
+			out = append(out, "listen")
+		}
+	}
+	if c.PublicBaseURL != "" && !loopbackOrigin(c.PublicBaseURL) {
+		out = append(out, "public_base_url")
+	}
+	if len(c.TrustedProxies) > 0 {
+		out = append(out, "trusted_proxies")
+	}
+	return out
 }
 
 const (

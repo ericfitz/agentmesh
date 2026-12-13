@@ -55,7 +55,7 @@ func writeStoreConfig(t *testing.T, sc store.Config, extra map[string]any) strin
 		t.Fatal(err)
 	}
 	m := map[string]any{
-		"listen": "127.0.0.1:0", "db_engine": string(sc.Engine), "db_connect": sc.Connect, "db_user": sc.User,
+		"listen": freeAddr(t), "db_engine": string(sc.Engine), "db_connect": sc.Connect, "db_user": sc.User,
 		"db_password_file": pw, "db_owner": sc.Owner, "db_max_open_conns": 2, "db_max_idle_conns": 1,
 	}
 	if sc.WalletDir != "" {
