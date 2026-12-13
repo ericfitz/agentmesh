@@ -16,7 +16,6 @@ import (
 	"github.com/ericfitz/agentmesh/internal/secret"
 	"github.com/ericfitz/agentmesh/internal/store/hook"
 	"github.com/ericfitz/agentmesh/internal/store/identities"
-	"github.com/ericfitz/agentmesh/internal/store/ports"
 	"github.com/ericfitz/agentmesh/internal/store/ports/portstest"
 	"github.com/ericfitz/agentmesh/internal/store/storetest"
 	"github.com/ericfitz/agentmesh/internal/store/tokens"
@@ -141,8 +140,8 @@ func TestRule_identity_52_RedeemReset(t *testing.T) {
 		if rv, err := s.LookupRegToken(t.Context(), env.DB.SQL(), reg.Agent.RegToken.Reveal()); err != nil || !rv.Valid() || rv.IdentityID() != origID {
 			t.Fatalf("new reg token after reset = (%+v, %v), want valid for %d", rv, err, origID)
 		}
-		if _, err := tokStore.Lookup(t.Context(), origServerHash); !errors.Is(err, ports.ErrNotFound) {
-			t.Fatalf("old server token lookup after reset = %v, want ports.ErrNotFound", err)
+		if _, err := tokStore.Lookup(t.Context(), origServerHash); !errors.Is(err, tokens.ErrNotFound) {
+			t.Fatalf("old server token lookup after reset = %v, want tokens.ErrNotFound", err)
 		}
 
 		// Token is now spent (uses_left == 0).
