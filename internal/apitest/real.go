@@ -25,7 +25,7 @@ import (
 )
 
 // PairSessionBudget is storetest.PairSessionBudget: see it for what it counts and
-// for TestPair_OracleSessionLimit, which checks it against the database.
+// for TestStartRealPair_OracleSessionCount, which counts the sessions of a pair under load.
 const PairSessionBudget = storetest.PairSessionBudget
 
 // Sessions is the database sessions the instance holds at most: its pool and

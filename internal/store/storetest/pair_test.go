@@ -16,8 +16,11 @@ func TestPair_Sizing(t *testing.T) {
 	if got := env.PairSessions(pool + 1); got <= PairSessionBudget {
 		t.Errorf("a larger pool (%d sessions) would still fit: the size is not the largest", got)
 	}
-	// 3+3 pools, 2 pollers, owner 2, runtime 4.
-	if got := env.PairSessions(pool); got != 2*(pool+1)+ownerPoolCap+runtimePoolCap {
-		t.Errorf("worst case %d does not count both pollers, the owner pool and the runtime pool", got)
+	if got := env.PairSessions(pool); got != 2*(pool+1)+ownerPoolCap+runtimePoolCap+AdminSessions {
+		t.Errorf("worst case %d does not count both pollers, the owner pool, the runtime pool and the admin", got)
+	}
+	// A second suite at once still fits under the documented cap.
+	if got := env.PairSessions(pool) + ConcurrentSuiteSessions; got > OracleSessionCap {
+		t.Errorf("a pair and one more suite hold %d, over the cap %d", got, OracleSessionCap)
 	}
 }

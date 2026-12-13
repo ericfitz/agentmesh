@@ -63,6 +63,8 @@ func TestLockCaller_Store(t *testing.T) {
 		}
 		if got, _, err := run(access.Principal{IdentityID: peer.ID, Kind: access.Agent}); got != (access.Principal{}) || err == nil {
 			t.Errorf("retired caller: %+v %v", got, err)
+		} else if pe, ok := errors.AsType[*problem.Error](err); !ok || pe.Code != problem.Unauthenticated {
+			t.Errorf("retired caller: err = %v, want unauthenticated", err)
 		}
 	})
 }

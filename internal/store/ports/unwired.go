@@ -55,7 +55,10 @@ func (n NoIdempotency) Run(ctx context.Context, r IdemRequest, authorize func(ct
 		}
 		return nil
 	})
-	if errors.Is(err, errRolledBack) {
+	if errors.Is(err, errRolledBack) && !errors.Is(err, store.ErrNotRetried) {
+		// The Problem's transaction rolled back. If the rollback failed or the
+		// transaction had already ended, the error also wraps ErrNotRetried:
+		// that outcome is returned, not the Problem.
 		return res, false, nil
 	}
 	if err != nil {

@@ -9,24 +9,36 @@ import (
 	"strings"
 )
 
-// PairSessionBudget is the most database sessions a pair of real server
-// instances may hold with the run's own pools: two instance pools, two wake
-// pollers (one session each), the run's owner pool and the run's runtime pool
-// (Env.DB, the same database user as the instances).
-//
-// It is half of 30, the figure the first-slice design gives for the Always
-// Free ADB's session limit, and that figure is UNVERIFIED until it is
-// measured: TestPair_OracleSessionLimit (store tag, Oracle only) reads the
-// limits the test admin can see and fails when the pair's worst case exceeds
-// the smaller one.
-const PairSessionBudget = 15
+// OracleSessionCap is the Always Free ADB's session limit: "Maximum of 30
+// simultaneous database sessions" (Oracle's Always Free documentation, read
+// 2026-12-09; docs/test-databases.md, "Store suite on the ADB"). The database
+// does not report it to the test admin (ORA-00942 on V$PARAMETER;
+// SESSIONS_PER_USER is UNLIMITED), so it is a documented figure, and the pair
+// test checks the worst case against the sessions it counts, not against this.
+const OracleSessionCap = 30
+
+// ConcurrentSuiteSessions is what one other store suite holds at once, the
+// headroom a pair leaves: per suite 2 admin sessions, the owner, 6 for the
+// runtime user, and up to 2 more while the admin tests run (docs/test-databases.md,
+// "about 11").
+const ConcurrentSuiteSessions = 11
+
+// AdminSessions is the test admin's pinned sessions in one suite.
+const AdminSessions = 2
+
+// PairSessionBudget is the most sessions one suite's pair of real server
+// instances may hold, with the run's own pools, so that a second suite at once
+// still fits under OracleSessionCap. It counts both instance pools, both wake
+// pollers (one session each), the owner pool, the runtime pool (Env.DB) and
+// the admin's pinned sessions.
+const PairSessionBudget = OracleSessionCap - ConcurrentSuiteSessions
 
 // pollerSessions is a wake poller's pool: one connection.
 const pollerSessions = 1
 
 // FixedSessions is what the run itself holds at most besides the instances:
-// the owner pool and the runtime pool (Env.DB).
-func (env *Env) FixedSessions() int { return ownerPoolCap + env.Config.MaxOpenConns }
+// the owner pool, the runtime pool (Env.DB) and the admin's pinned sessions.
+func (env *Env) FixedSessions() int { return ownerPoolCap + env.Config.MaxOpenConns + AdminSessions }
 
 // PairPoolSize is each instance's db_max_open_conns in a pair, so that
 // PairSessions stays within PairSessionBudget.
@@ -40,64 +52,42 @@ func (env *Env) PairSessions(pool int) int {
 	return 2*(pool+pollerSessions) + env.FixedSessions()
 }
 
-// SessionLimits are the Oracle session limits the test admin could read. A
-// field is -1 for "unlimited" and -2 for "not read" (Notes says why).
-type SessionLimits struct {
-	Profile  int64    // SESSIONS_PER_USER of the runtime user's profile
-	Instance int64    // v$parameter sessions
-	Notes    []string // each statement tried, its source or its refusal
-}
-
-// OracleSessionLimits reads the limits as the harness's admin (am_test_admin),
-// not through the run's owner connection. Only Oracle has them.
-func (env *Env) OracleSessionLimits(ctx context.Context) (SessionLimits, error) {
+// CountSessions counts the sessions of the named database users in GV$SESSION,
+// as the harness's admin (am_test_admin, which the ADB grants GV_$SESSION to;
+// it cannot read DBA_USERS, DBA_PROFILES or V$PARAMETER). A session the server
+// has killed but not yet released still holds its slot and is counted. It
+// fails when the count cannot be read: a number never silently stands for one.
+func (env *Env) CountSessions(ctx context.Context, users ...string) (int, error) {
 	a, ok := env.Admin().(*oraAdmin)
 	if !ok {
-		return SessionLimits{}, errors.New("storetest: session limits are read on Oracle only")
+		return 0, errors.New("storetest: sessions are counted on Oracle only")
+	}
+	if len(users) == 0 {
+		return 0, errors.New("storetest: CountSessions needs at least one user")
 	}
 	a.p.mu.Lock()
 	defer a.p.mu.Unlock()
 	if !a.p.checked {
-		return SessionLimits{}, ErrNotChecked
+		return 0, ErrNotChecked
 	}
-	out := SessionLimits{Profile: -2, Instance: -2}
-	one := func(q string, args ...any) (string, error) {
-		var v string
-		err := a.p.query(ctx, q, func(r *sql.Rows) error { return r.Scan(&v) }, args...)
-		return v, err
+	marks := make([]string, len(users))
+	args := make([]any, len(users))
+	for i, u := range users {
+		marks[i] = ":" + strconv.Itoa(i+1)
+		args[i] = strings.ToUpper(u)
 	}
-	parse := func(v string) (int64, bool) {
-		if strings.EqualFold(v, "UNLIMITED") {
-			return -1, true
-		}
-		n, err := strconv.ParseInt(v, 10, 64)
-		return n, err == nil
-	}
-	v, err := one("SELECT p.limit FROM dba_users u JOIN dba_profiles p ON p.profile = u.profile AND p.resource_name = 'SESSIONS_PER_USER' WHERE u.username = :1",
-		strings.ToUpper(env.RuntimeUser))
-	if err == nil && strings.EqualFold(v, "DEFAULT") {
-		v, err = one("SELECT limit FROM dba_profiles WHERE profile = 'DEFAULT' AND resource_name = 'SESSIONS_PER_USER'")
-	}
-	src := "dba_users and dba_profiles, the runtime user's profile"
+	n, rows := 0, 0
+	err := a.p.query(ctx, "SELECT count(*) FROM gv$session WHERE username IN ("+strings.Join(marks, ", ")+")", //nolint:gosec // placeholders only; the names are bound
+		func(r *sql.Rows) error { rows++; return r.Scan(&n) }, args...)
 	if err != nil {
-		out.Notes = append(out.Notes, fmt.Sprintf("the runtime user's profile was not readable (%v); falling back to the admin's own", err))
-		v, err = one("SELECT limit FROM user_resource_limits WHERE resource_name = 'SESSIONS_PER_USER'")
-		src = "user_resource_limits, the admin's own profile"
+		return 0, fmt.Errorf("storetest: count sessions: %w", err)
 	}
-	if err != nil {
-		out.Notes = append(out.Notes, fmt.Sprintf("the profile limit was not readable (%v)", err))
-	} else if n, ok := parse(v); ok {
-		out.Profile = n
-		out.Notes = append(out.Notes, "profile limit "+v+" from "+src)
-	} else {
-		out.Notes = append(out.Notes, fmt.Sprintf("the profile limit %q is not a number or UNLIMITED", v))
+	if rows != 1 {
+		return 0, fmt.Errorf("storetest: count sessions: %d rows, want 1", rows)
 	}
-	v, err = one("SELECT value FROM v$parameter WHERE name = 'sessions'")
-	if err != nil {
-		out.Notes = append(out.Notes, fmt.Sprintf("v$parameter sessions was not readable (%v)", err))
-	} else if n, ok := parse(v); ok {
-		out.Instance = n
-		out.Notes = append(out.Notes, "instance sessions "+v+" from v$parameter")
-	}
-	return out, nil
+	return n, nil
 }
+
+// RunUsers are the run's database users whose sessions the pair test counts:
+// the owner and the runtime user.
+func (env *Env) RunUsers() []string { return []string{env.OwnerName, env.RuntimeUser} }
