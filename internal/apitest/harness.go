@@ -31,6 +31,7 @@ const EnvEngine = "AGENTMESH_API_ENGINE"
 // sockets. Logs is written while the server runs: read it through LogText.
 type Instance struct {
 	URL    string
+	Issuer string // the settings' issuer (real instances; "" on a stub)
 	Client *http.Client
 	Env    *storetest.Env
 	Store  *store.DB // the instance's own runtime pool

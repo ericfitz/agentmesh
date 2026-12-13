@@ -10,6 +10,7 @@ import (
 	"slices"
 
 	"github.com/ericfitz/agentmesh/internal/handlers"
+	"github.com/ericfitz/agentmesh/internal/handlers/kit"
 	"github.com/ericfitz/agentmesh/internal/middleware"
 	"github.com/ericfitz/agentmesh/internal/opmeta"
 )
@@ -29,6 +30,7 @@ type App struct {
 	Auth        middleware.Authenticator
 	Steps       []StartStep               // run in order after store.CheckStartup and before the listener opens
 	Stop        func(ctx context.Context) // ends held watches; called when the drain begins
+	Settings    kit.Settings              // what the handlers read, the issuer included
 }
 
 // The start steps' names, in their frozen order.
