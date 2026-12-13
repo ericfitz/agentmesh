@@ -1,0 +1,316 @@
+package identity
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+
+	"github.com/ericfitz/agentmesh/internal/access"
+	"github.com/ericfitz/agentmesh/internal/api"
+	"github.com/ericfitz/agentmesh/internal/credential"
+	"github.com/ericfitz/agentmesh/internal/cursor"
+	"github.com/ericfitz/agentmesh/internal/handlers/kit"
+	"github.com/ericfitz/agentmesh/internal/name"
+	"github.com/ericfitz/agentmesh/internal/problem"
+	"github.com/ericfitz/agentmesh/internal/store/hook"
+	"github.com/ericfitz/agentmesh/internal/store/identities"
+	"github.com/ericfitz/agentmesh/internal/store/ports"
+)
+
+func apiJWKsToCredential(jwks *api.Jwks) []credential.JWK {
+	if jwks == nil {
+		return nil
+	}
+	out := make([]credential.JWK, len(jwks.Keys))
+	for i, k := range jwks.Keys {
+		j := credential.JWK{
+			Kty: string(k.Kty),
+			Crv: string(k.Crv),
+			X:   k.X,
+		}
+		if k.Alg != nil {
+			j.Alg = string(*k.Alg)
+		} else {
+			switch {
+			case j.Kty == "OKP" && j.Crv == "Ed25519":
+				j.Alg = "EdDSA"
+			case j.Kty == "EC" && j.Crv == "P-256":
+				j.Alg = "ES256"
+			}
+		}
+		if k.Kid != nil {
+			j.Kid = *k.Kid
+		}
+		if k.Y != nil {
+			j.Y = *k.Y
+		}
+		out[i] = j
+	}
+	return out
+}
+
+func toAPIIdentitySummary(it identities.Listed) api.IdentitySummary {
+	out := api.IdentitySummary{
+		Id:    it.View.ID(),
+		Name:  it.View.Name(),
+		Kind:  api.IdentitySummaryKind(it.View.Kind()),
+		Admin: it.View.Admin(),
+		Live:  it.Live,
+	}
+	if sc, ok := it.View.ScopeID(); ok {
+		out.Scope = &sc
+	}
+	if it.InboxID > 0 {
+		id := it.InboxID
+		out.Inbox = &id
+	}
+	if it.RetiredAt != nil {
+		rt := *it.RetiredAt
+		out.RetiredAt = &rt
+	}
+	return out
+}
+
+// CreateIdentity creates an agent identity (identity-50, identity-67, access-34, access-42, log-05).
+func (h Handlers) CreateIdentity(ctx context.Context, req api.CreateIdentityRequestObject) (api.CreateIdentityResponseObject, error) {
+	p, err := kit.Principal(ctx)
+	if err != nil {
+		return nil, err
+	}
+	dec, err := access.Decide(&p, "create_identity", access.ServerFacts("create_identity"))
+	if err != nil {
+		return nil, kit.Problem(h.d, err)
+	}
+	if !dec.Allowed() {
+		return nil, problem.New(dec.Code(), "Administrator access is required.")
+	}
+	if _, err := kit.Session(ctx, h.d, p, req.Params.AgentmeshSession); err != nil {
+		return nil, err
+	}
+	if req.Body == nil {
+		return nil, problem.Validation(problem.MemberError{Member: "body", Reason: "required"})
+	}
+
+	var errs []problem.MemberError
+	if req.Body.Kind != api.CreateIdentityRequestKindAgent {
+		errs = append(errs, problem.MemberError{Member: "kind", Reason: "must be agent"})
+	}
+	if req.Body.Issuer != nil {
+		errs = append(errs, problem.MemberError{Member: "issuer", Reason: "not allowed for an agent"})
+	}
+	if req.Body.Email != nil {
+		errs = append(errs, problem.MemberError{Member: "email", Reason: "not allowed for an agent"})
+	}
+	if !name.Valid(req.Body.Name) {
+		errs = append(errs, problem.MemberError{Member: "name", Reason: "invalid or reserved name"})
+	}
+
+	method := string(api.CreateIdentityRequestTokenEndpointAuthMethodClientSecretBasic)
+	if req.Body.TokenEndpointAuthMethod != nil {
+		method = string(*req.Body.TokenEndpointAuthMethod)
+	}
+	var keys []credential.JWK
+	switch method {
+	case string(api.CreateIdentityRequestTokenEndpointAuthMethodClientSecretBasic):
+		if req.Body.Jwks != nil {
+			errs = append(errs, problem.MemberError{Member: "jwks", Reason: "must be omitted for client_secret_basic"})
+		}
+	case string(api.CreateIdentityRequestTokenEndpointAuthMethodPrivateKeyJwt):
+		if req.Body.Jwks == nil {
+			errs = append(errs, problem.MemberError{Member: "jwks", Reason: "required for private_key_jwt"})
+		} else {
+			keys = apiJWKsToCredential(req.Body.Jwks)
+			if cerr := credential.CheckJWKS(keys); cerr != nil {
+				errs = append(errs, problem.MemberError{Member: "jwks", Reason: "invalid key set"})
+			}
+		}
+	default:
+		errs = append(errs, problem.MemberError{Member: "token_endpoint_auth_method", Reason: "must be client_secret_basic or private_key_jwt"})
+	}
+	if len(errs) > 0 {
+		return nil, problem.Validation(errs...)
+	}
+
+	hook.Reach(ctx, "identity.create.before_lock")
+
+	var created identities.CreatedAgent
+	err = h.d.DB.InTx(ctx, func(tx *sql.Tx) error {
+		// Global lock order: lock scopes before identities (kit.LockCaller),
+		// without returning scope existence before caller revalidation.
+		if req.Body.Scope != nil {
+			if serr := h.s.Identities.LockScope(ctx, tx, *req.Body.Scope); serr != nil {
+				return serr
+			}
+		}
+		lp, _, lerr := kit.LockCaller(ctx, h.d, tx, p)
+		if lerr != nil {
+			return lerr
+		}
+		d2, derr := access.Decide(&lp, "create_identity", access.ServerFacts("create_identity"))
+		if derr != nil {
+			return derr
+		}
+		if !d2.Allowed() {
+			return problem.New(d2.Code(), "Administrator access is required.")
+		}
+		var cerr error
+		created, cerr = h.s.Identities.CreateAgent(ctx, tx, identities.NewAgent{
+			Name:     req.Body.Name,
+			ScopeID:  req.Body.Scope,
+			Method:   method,
+			Keys:     keys,
+			RegToken: true,
+		})
+		switch {
+		case errors.Is(cerr, identities.ErrNameTaken):
+			return problem.New(problem.Conflict, "The identity name is already taken.")
+		case errors.Is(cerr, identities.ErrScopeNotOpen):
+			return problem.New(problem.Conflict, "The scope is not open.")
+		case errors.Is(cerr, ports.ErrNotFound):
+			return problem.New(problem.NotFound, "The scope was not found.")
+		case errors.Is(cerr, credential.ErrBadKeys):
+			return problem.Validation(problem.MemberError{Member: "jwks", Reason: "invalid key set"})
+		case errors.Is(cerr, identities.ErrBadInput):
+			return problem.Validation(problem.MemberError{Member: "name", Reason: "invalid or reserved name"})
+		}
+		return cerr
+	})
+	if err != nil {
+		return nil, kit.Problem(h.d, err)
+	}
+
+	kit.Audit(ctx, h.d.Log, "create_identity", created.View.Name(), "ok")
+
+	idObj := api.Identity{
+		Id:        created.View.ID(),
+		Name:      created.View.Name(),
+		Kind:      api.IdentityKind(created.View.Kind()),
+		Admin:     created.View.Admin(),
+		CreatedAt: created.CreatedAt,
+	}
+	if sc, ok := created.View.ScopeID(); ok {
+		idObj.Scope = &sc
+	}
+	body := api.CreatedIdentity{Identity: idObj}
+	if sec := created.Secret.Reveal(); sec != "" {
+		body.ClientSecret = &sec
+	}
+	if reg := created.RegToken.Reveal(); reg != "" {
+		body.RegistrationAccessToken = &reg
+	}
+	return api.CreateIdentity201JSONResponse{Body: body}, nil
+}
+
+// Whoami returns the caller's identity and token expiry (identity-27).
+func (h Handlers) Whoami(ctx context.Context, _ api.WhoamiRequestObject) (api.WhoamiResponseObject, error) {
+	p, err := kit.Principal(ctx)
+	if err != nil {
+		return nil, err
+	}
+	dec, err := access.Decide(&p, "whoami", access.ServerFacts("whoami"))
+	if err != nil {
+		return nil, kit.Problem(h.d, err)
+	}
+	if !dec.Allowed() {
+		return nil, problem.New(dec.Code(), "No valid token was presented.")
+	}
+	it, err := h.s.Identities.Describe(ctx, h.d.DB.SQL(), p, h.d.Settings.Access.Inboxes(), p.IdentityID())
+	if errors.Is(err, ports.ErrNotFound) || (err == nil && it.View.Retired()) {
+		return nil, problem.New(problem.Unauthenticated, "No valid token was presented.")
+	}
+	if err != nil {
+		return nil, kit.Problem(h.d, err)
+	}
+	body := api.WhoAmI{
+		Id:        it.View.ID(),
+		Name:      it.View.Name(),
+		Kind:      api.WhoAmIKind(it.View.Kind()),
+		Admin:     it.View.Admin(),
+		ExpiresAt: p.TokenExpiresAt().UTC(),
+	}
+	if sc, ok := it.View.ScopeID(); ok {
+		body.Scope = &sc
+	}
+	if it.InboxID > 0 {
+		id := it.InboxID
+		body.Inbox = &id
+	}
+	return api.Whoami200JSONResponse{Body: body}, nil
+}
+
+// ListIdentities lists identities ordered by name bytes then id (identity-53, access-30, api-40).
+func (h Handlers) ListIdentities(ctx context.Context, req api.ListIdentitiesRequestObject) (api.ListIdentitiesResponseObject, error) {
+	p, err := kit.Principal(ctx)
+	if err != nil {
+		return nil, err
+	}
+	dec, err := access.Decide(&p, "list_identities", access.ServerFacts("list_identities"))
+	if err != nil {
+		return nil, kit.Problem(h.d, err)
+	}
+	if !dec.Allowed() {
+		return nil, problem.New(dec.Code(), "No valid token was presented.")
+	}
+
+	limit := defaultListLimit
+	if req.Params.Limit != nil {
+		limit = *req.Params.Limit
+	}
+	if limit < 1 || limit > maxListLimit {
+		return nil, problem.Validation(problem.MemberError{Member: "limit", Reason: "must be between 1 and 200"})
+	}
+	var kindFilter *access.Kind
+	if req.Params.Kind != nil {
+		switch *req.Params.Kind {
+		case api.ListIdentitiesParamsKindAgent:
+			k := access.Agent
+			kindFilter = &k
+		case api.ListIdentitiesParamsKindHuman:
+			k := access.Human
+			kindFilter = &k
+		default:
+			return nil, problem.Validation(problem.MemberError{Member: "kind", Reason: "must be agent or human"})
+		}
+	}
+	includeRetired := req.Params.IncludeRetired != nil && *req.Params.IncludeRetired
+
+	now, err := h.d.DB.Now(ctx)
+	if err != nil {
+		return nil, kit.Problem(h.d, err)
+	}
+	var after *cursor.Position
+	if req.Params.Cursor != nil && *req.Params.Cursor != "" {
+		pos, cerr := cursor.Decode(*req.Params.Cursor, now)
+		switch {
+		case errors.Is(cerr, cursor.ErrExpired):
+			return nil, problem.Validation(problem.MemberError{Member: "cursor", Reason: "cursor_expired"})
+		case cerr != nil || pos.Name == "":
+			return nil, problem.Validation(problem.MemberError{Member: "cursor", Reason: "invalid"})
+		}
+		after = &pos
+	}
+
+	items, more, err := h.s.Identities.List(ctx, h.d.DB.SQL(), identities.ListFilter{
+		Caller:         p,
+		Inboxes:        h.d.Settings.Access.Inboxes(),
+		Kind:           kindFilter,
+		IncludeRetired: includeRetired,
+		After:          after,
+		Limit:          limit,
+	})
+	if err != nil {
+		return nil, kit.Problem(h.d, err)
+	}
+
+	out := make([]api.IdentitySummary, len(items))
+	for i, it := range items {
+		out[i] = toAPIIdentitySummary(it)
+	}
+	page := api.IdentityPage{Items: out}
+	if more && len(items) > 0 {
+		last := items[len(items)-1]
+		next := cursor.Encode(cursor.Position{Name: last.View.Name(), ID: last.View.ID()}, now)
+		page.NextCursor = &next
+	}
+	return api.ListIdentities200JSONResponse{Body: page}, nil
+}
