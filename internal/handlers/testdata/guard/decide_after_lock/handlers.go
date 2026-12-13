@@ -24,7 +24,7 @@ func (h Handlers) SendMessage(ctx context.Context, req api.SendMessageRequestObj
 		return lerr
 	})
 	if err != nil {
-		return nil, kit.Problem(h.d, err)
+		return nil, err
 	}
 	dec, err := access.DecideChannel(&p, "send_message", cv, nil, false, h.d.Settings.Access)
 	if err != nil {

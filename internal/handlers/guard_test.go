@@ -27,16 +27,36 @@ import (
 // (the exempt packages aside) and fails closed: a name it cannot resolve is a
 // violation, not a pass.
 //
-// What it proves, and no more: in those files, every operation method decides
-// before it writes (a gate that is a top-level statement of the method body,
-// matched by object, that returns a non-nil error, with no success return
-// before it), no handler builds an access value (constructors are banned by
-// object), reads a principal's administrator flag or scope, or sees a
-// permission bit, and no handler imports reflect or unsafe. It does not prove
-// that a gate refuses the right requests (the API tests do), that code outside
-// these files is safe (TestModule_* scan the module), or that an operation
-// method declared elsewhere is reached: TestHandlers_Guard_ServerMethodOrigins
-// resolves, through go/types, the package that declares each method of Server.
+// What it proves, and no more. In those files, for every operation method
+// (an exported method named as an operation of api.StrictServerInterface, or any
+// exported method of a type named Handlers):
+//
+//   - it calls access.Decide, DecideChannel or DecideSession for its own
+//     operation, with a constant name;
+//   - the first decision's result is tested by a top-level if statement of the
+//     method body, matched by object, whose condition is "!x.Allowed()" (or-ed
+//     only with error tests) and whose body ends in a return of a problem value
+//     or call, not the decision's own err; that gate comes before the method's
+//     first write, and no return without an error comes before it;
+//   - before the decision call it has no defer or go statement and references
+//     no function declared in a handler package except kit.Principal,
+//     kit.Session and kit.LockCaller;
+//   - it reads no Principal.Admin or ScopeID anywhere, and no IdentityView
+//     Admin or ScopeID, nor ChannelView.ScopeID, before the gate has passed
+//     (except as an argument of a call to an access function);
+//   - a kit.LockCaller principal is used by a later gated decision.
+//
+// In all walked files: no call to or value of an access constructor outside kit,
+// no Permissions bit, no access.Facts literal, no reflect or unsafe import, and
+// no interface type that a Principal satisfies.
+//
+// It does not prove that a gate refuses the right requests (the API tests do),
+// that a helper function called after the gate is safe, that code outside these
+// files is safe (TestModule_* scan the module), that a Principal is not handed
+// to an interface type declared in another package (only declarations here are
+// checked), or that an operation method declared elsewhere is reached
+// (TestHandlers_Guard_ServerMethodOrigins resolves, through go/types, the
+// package that declares each method of Server).
 //
 // The compiler enforces the rest (ADR 0005 Decision 30): the access types have
 // unexported fields, so a handler cannot build a Principal, Decision, view or
@@ -45,8 +65,11 @@ import (
 //
 // Rules (the names fixtures assert):
 //
-//	principal-field      a call or reference to the Admin or ScopeID method of an access type (embedding included), or on a
+//	principal-field      a call or reference to Principal.Admin or Principal.ScopeID (embedding included); or, in an operation
+//	                     method, IdentityView.Admin/ScopeID or ChannelView.ScopeID before the first gate has passed; or on a
 //	                     receiver whose type does not resolve
+//	principal-interface  an interface type a Principal satisfies, written in a handler package
+//	pre-gate-code        before the first decision: a defer or go statement, or a reference to a function declared in a handler package
 //	permission-bit       a name of access.Permissions: the type, a constant of it, or a method that returns it (Entry.Permissions)
 //	access-constructor   a reference to an access constructor (NewPrincipal, NewIdentityView, ...) outside the trusted builders
 //	facts-literal        an access.Facts composite literal
@@ -92,6 +115,10 @@ var (
 	// trustedBuilders are the directories (relative to internal/handlers) that
 	// may call the access constructors: kit makes the principal from a locked row.
 	trustedBuilders = []string{"kit"}
+	// preDecisionKit are the only functions of a handler package an operation
+	// method may reference before its first decision: kit's, by object. Anything
+	// else declared in a handler package runs code the guard has not tied to the gate.
+	preDecisionKit = []string{"Principal", "Session", "LockCaller"}
 	// forbiddenImports are packages a non-test handler file never imports.
 	forbiddenImports = []string{"reflect", "unsafe"}
 	// noDecision are operations that touch nothing and decide nothing.
@@ -171,9 +198,16 @@ func checkDir(t *testing.T, dir string) (vs []violation, typeErrs []error, files
 		return nil, nil, 0
 	}
 	info := &types.Info{Types: map[ast.Expr]types.TypeAndValue{}, Defs: map[*ast.Ident]types.Object{}, Uses: map[*ast.Ident]types.Object{}, Selections: map[*ast.SelectorExpr]*types.Selection{}}
-	conf := types.Config{Importer: newImporter(t, fset), Error: func(err error) { typeErrs = append(typeErrs, err) }}
-	_, _ = conf.Check(parsed[0].Name.Name, fset, parsed, info)
-	g := &guard{fset: fset, info: info, ops: operationNames(t), builder: slices.Contains(trustedBuilders, filepath.ToSlash(dir))}
+	imp := newImporter(t, fset)
+	conf := types.Config{Importer: imp, Error: func(err error) { typeErrs = append(typeErrs, err) }}
+	pkg, _ := conf.Check(parsed[0].Name.Name, fset, parsed, info)
+	var principal types.Type
+	if ap, err := imp.Import(accessPath); err == nil {
+		if o := ap.Scope().Lookup("Principal"); o != nil {
+			principal = o.Type()
+		}
+	}
+	g := &guard{fset: fset, info: info, pkg: pkg, principal: principal, ops: operationNames(t), builder: slices.Contains(trustedBuilders, filepath.ToSlash(dir))}
 	for _, f := range parsed {
 		g.file(f)
 	}
@@ -186,6 +220,10 @@ type guard struct {
 	vs   []violation
 	fn   *ast.FuncDecl // the function being walked
 	ops  map[string]bool
+	// pkg is the package being checked: a handler package by definition.
+	pkg *types.Package
+	// principal is access.Principal, for the interface check.
+	principal types.Type
 	// builder: the directory may call the access constructors (trustedBuilders).
 	builder bool
 }
@@ -237,6 +275,8 @@ func (g *guard) file(f *ast.File) {
 			g.selector(n)
 		case *ast.CompositeLit:
 			g.literal(n)
+		case *ast.InterfaceType:
+			g.iface(n)
 		}
 		return true
 	})
@@ -385,22 +425,54 @@ func (g *guard) selector(se *ast.SelectorExpr) {
 	}
 }
 
+// recvName is the name of the access type a method belongs to.
+func recvName(fn *types.Func) string {
+	t := fn.Type().(*types.Signature).Recv().Type()
+	if p, ok := t.(*types.Pointer); ok {
+		t = p.Elem()
+	}
+	if n, ok := t.(*types.Named); ok {
+		return n.Obj().Name()
+	}
+	return ""
+}
+
 // accessMethod checks a reference to a method of an access type: a handler
-// never reads a principal's (or a view's) administrator flag or scope, and
-// never reads the permission bits of an entry.
+// never reads a principal's administrator flag or scope, and never reads the
+// permission bits of an entry. The same reads of a view (IdentityView,
+// ChannelView) are data to return in a response: operation methods may make
+// them only after the first gate (viewReads).
 func (g *guard) accessMethod(se *ast.SelectorExpr, fn *types.Func) {
 	name := fn.Name()
 	switch name {
 	case "Admin", "ScopeID":
-		if g.builder {
+		if g.builder || recvName(fn) != "Principal" {
 			return // kit reads the locked row to rebuild the principal
 		}
-		g.add(se, "principal-field", "%s of an access value: the decision reads it, not the handler", name)
+		g.add(se, "principal-field", "%s of an access.Principal: the decision reads it, not the handler", name)
 	default:
 		res := fn.Type().(*types.Signature).Results()
 		if res.Len() > 0 && isNamed(res.At(0).Type(), accessPath, "Permissions") {
 			g.add(se, "permission-bit", "the method %s returns access.Permissions", name)
 		}
+	}
+}
+
+// iface flags an interface type, written in a handler package, that a
+// Principal satisfies: a Principal passed as that interface would be read
+// through methods the guard cannot see. Only declarations are checked (an
+// interface of another package, as the type of a parameter, is not).
+func (g *guard) iface(n *ast.InterfaceType) {
+	tv, ok := g.info.Types[n]
+	if !ok || g.principal == nil {
+		return
+	}
+	it, ok := tv.Type.Underlying().(*types.Interface)
+	if !ok || it.NumMethods() == 0 {
+		return
+	}
+	if types.Implements(g.principal, it) || types.Implements(types.NewPointer(g.principal), it) {
+		g.add(n, "principal-interface", "an interface a Principal satisfies: a handler never passes a Principal as one")
 	}
 }
 
@@ -492,6 +564,8 @@ func (g *guard) method(fd *ast.FuncDecl) {
 		g.add(first, "decide-ungated", "no top-level if statement of the method body, after the decision, returns a non-nil error on !%s.Allowed() (alone or or-ed with error tests)", id.Name)
 		return
 	}
+	g.beforeDecision(fd, first.Pos())
+	g.viewReads(fd, gate.End())
 	for _, r := range g.successReturns(fd.Body, gate.Pos()) {
 		g.add(r, "decide-early-return", "a return without an error comes before the gate (%s)", g.fset.Position(gate.Pos()))
 	}
@@ -516,11 +590,106 @@ func (g *guard) objOf(id *ast.Ident) types.Object {
 // not count: the statement around it may not run.
 func (g *guard) topGate(fd *ast.FuncDecl, as *ast.AssignStmt, obj types.Object) *ast.IfStmt {
 	for _, st := range fd.Body.List {
-		if is, ok := st.(*ast.IfStmt); ok && is.Pos() >= as.End() && g.refuses(is.Cond, obj) && g.returnsError(is.Body) {
+		if is, ok := st.(*ast.IfStmt); ok && is.Pos() >= as.End() && g.refuses(is.Cond, obj) && g.returnsError(is.Body) && g.refusal(is.Body) {
 			return is
 		}
 	}
 	return nil
+}
+
+// refusal reports a gate body whose final return gives a problem value or a
+// call (kit.Refuse(dec), problem.New(...)): not a bare variable, and above all
+// not the err of the decision call, which is nil when the decision merely denied.
+func (g *guard) refusal(b *ast.BlockStmt) bool {
+	r := b.List[len(b.List)-1].(*ast.ReturnStmt) // returnsError held
+	switch e := unparen(r.Results[len(r.Results)-1]).(type) {
+	case *ast.CallExpr:
+		return true
+	case *ast.UnaryExpr:
+		_, lit := unparen(e.X).(*ast.CompositeLit)
+		return e.Op == token.AND && lit
+	}
+	return false
+}
+
+// beforeDecision flags code before the method's first decision call that the
+// guard cannot tie to the gate: a defer or go statement, and any reference to a
+// function or method declared in a handler package (kit's Principal, Session and
+// LockCaller excepted). The decision call is itself the gate's start.
+func (g *guard) beforeDecision(fd *ast.FuncDecl, cutoff token.Pos) {
+	ast.Inspect(fd.Body, func(n ast.Node) bool {
+		if n == nil || n.Pos() >= cutoff {
+			return false
+		}
+		switch n := n.(type) {
+		case *ast.DeferStmt:
+			g.add(n, "pre-gate-code", "a defer statement before the first decision")
+		case *ast.GoStmt:
+			g.add(n, "pre-gate-code", "a go statement before the first decision")
+		case *ast.Ident:
+			fn, ok := g.info.Uses[n].(*types.Func)
+			if !ok || fn.Pkg() == nil {
+				return true
+			}
+			path := fn.Pkg().Path()
+			if fn.Pkg() != g.pkg && path != modPath+"/internal/handlers" && !strings.HasPrefix(path, modPath+"/internal/handlers/") {
+				return true
+			}
+			if path == modPath+"/internal/handlers/kit" && fn.Type().(*types.Signature).Recv() == nil && slices.Contains(preDecisionKit, fn.Name()) {
+				return true
+			}
+			g.add(n, "pre-gate-code", "%s.%s, declared in a handler package, is referenced before the first decision", fn.Pkg().Name(), fn.Name())
+		}
+		return true
+	})
+}
+
+// viewReads flags, before the end of the first gate, a read of a view's
+// administrator flag or scope (IdentityView.Admin, IdentityView.ScopeID,
+// ChannelView.ScopeID): the decision must come first, and the method may then
+// return the data. A read that is an argument of a call to an access function
+// (CanSeeIdentity, say) is the decision's own input and is fine anywhere.
+func (g *guard) viewReads(fd *ast.FuncDecl, until token.Pos) {
+	exempt := map[*ast.SelectorExpr]bool{}
+	ast.Inspect(fd.Body, func(n ast.Node) bool {
+		c, ok := n.(*ast.CallExpr)
+		if !ok {
+			return true
+		}
+		var id *ast.Ident
+		switch f := c.Fun.(type) {
+		case *ast.SelectorExpr:
+			id = f.Sel
+		case *ast.Ident:
+			id = f
+		}
+		if fn, ok := g.info.Uses[id].(*types.Func); !ok || fn.Pkg() == nil || fn.Pkg().Path() != accessPath || fn.Type().(*types.Signature).Recv() != nil {
+			return true
+		}
+		for _, a := range c.Args {
+			if ac, ok := unparen(a).(*ast.CallExpr); ok {
+				if se, ok := ac.Fun.(*ast.SelectorExpr); ok {
+					exempt[se] = true
+				}
+			}
+		}
+		return true
+	})
+	ast.Inspect(fd.Body, func(n ast.Node) bool {
+		se, ok := n.(*ast.SelectorExpr)
+		if !ok || se.Pos() >= until || exempt[se] {
+			return true
+		}
+		fn, ok := g.info.Uses[se.Sel].(*types.Func)
+		if !ok || fn.Pkg() == nil || fn.Pkg().Path() != accessPath || fn.Type().(*types.Signature).Recv() == nil {
+			return true
+		}
+		switch r, name := recvName(fn), fn.Name(); {
+		case r == "IdentityView" && (name == "Admin" || name == "ScopeID"), r == "ChannelView" && name == "ScopeID":
+			g.add(se, "principal-field", "%s.%s read before the first gate has passed", r, name)
+		}
+		return true
+	})
 }
 
 // isErrorReturn reports a return whose last result is a non-nil error value.
@@ -835,48 +1004,58 @@ func TestHandlers_Guard(t *testing.T) {
 // for its rule and not for a typo.
 func TestHandlers_Guard_Fixtures(t *testing.T) {
 	want := map[string]string{
-		"principal_admin":         "principal-field",
-		"principal_scope":         "principal-field",
-		"principal_embedded":      "principal-field",
-		"principal_method_value":  "principal-field",
-		"principal_method_expr":   "principal-field",
-		"decide_wrong_name":       "decide-name",
-		"decide_non_constant":     "decide-name",
-		"decide_missing":          "decide-missing",
-		"decide_discarded":        "decide-discarded",
-		"decide_untested":         "decide-ungated",
-		"decide_after_lock":       "decide-ungated",
-		"facts_channel":           "facts-constructor",
-		"facts_session":           "facts-constructor",
-		"facts_literal":           "facts-literal",
-		"bare_decide_channel":     "decide-bare-row",
-		"bare_decide_session":     "decide-bare-row",
-		"effective":               "forbidden-call",
-		"outside_scope":           "forbidden-call",
-		"can_see_outside_list":    "can-see-identity",
-		"permission_bit":          "permission-bit",
-		"permission_field":        "permission-bit",
-		"channel_op_on_session":   "decide-row-kind",
-		"constructor_principal":   "access-constructor",
-		"constructor_value":       "access-constructor",
-		"constructor_entry":       "access-constructor",
-		"constructor_alias":       "access-constructor",
-		"gate_or_true":            "decide-ungated",
-		"gate_not_negated":        "decide-ungated",
-		"gate_and":                "decide-ungated",
-		"gate_shadowed":           "decide-ungated",
-		"gate_nested":             "decide-ungated",
-		"gate_returns_nil":        "decide-ungated",
-		"early_success":           "decide-early-return",
-		"renamed_receiver":        "decide-missing",
-		"unimplemented_elsewhere": "decide-missing",
-		"import_reflect":          "forbidden-import",
-		"import_unsafe":           "forbidden-import",
-		"lock_discarded":          "lock-unrevalidated",
-		"lock_other_principal":    "lock-unrevalidated",
-		"lock_ungated":            "lock-unrevalidated",
-		"pass":                    "",
-		"pass_list_and_open_rows": "",
+		"principal_admin":           "principal-field",
+		"principal_scope":           "principal-field",
+		"principal_embedded":        "principal-field",
+		"principal_method_value":    "principal-field",
+		"principal_method_expr":     "principal-field",
+		"decide_wrong_name":         "decide-name",
+		"decide_non_constant":       "decide-name",
+		"decide_missing":            "decide-missing",
+		"decide_discarded":          "decide-discarded",
+		"decide_untested":           "decide-ungated",
+		"decide_after_lock":         "decide-ungated",
+		"facts_channel":             "facts-constructor",
+		"facts_session":             "facts-constructor",
+		"facts_literal":             "facts-literal",
+		"bare_decide_channel":       "decide-bare-row",
+		"bare_decide_session":       "decide-bare-row",
+		"effective":                 "forbidden-call",
+		"outside_scope":             "forbidden-call",
+		"can_see_outside_list":      "can-see-identity",
+		"permission_bit":            "permission-bit",
+		"permission_field":          "permission-bit",
+		"channel_op_on_session":     "decide-row-kind",
+		"constructor_principal":     "access-constructor",
+		"constructor_value":         "access-constructor",
+		"constructor_entry":         "access-constructor",
+		"constructor_alias":         "access-constructor",
+		"gate_or_true":              "decide-ungated",
+		"gate_not_negated":          "decide-ungated",
+		"gate_and":                  "decide-ungated",
+		"gate_shadowed":             "decide-ungated",
+		"gate_nested":               "decide-ungated",
+		"gate_returns_nil":          "decide-ungated",
+		"early_success":             "decide-early-return",
+		"renamed_receiver":          "decide-missing",
+		"unimplemented_elsewhere":   "decide-missing",
+		"import_reflect":            "forbidden-import",
+		"import_unsafe":             "forbidden-import",
+		"lock_discarded":            "lock-unrevalidated",
+		"lock_other_principal":      "lock-unrevalidated",
+		"lock_ungated":              "lock-unrevalidated",
+		"pre_gate_defer":            "pre-gate-code",
+		"pre_gate_go":               "pre-gate-code",
+		"pre_gate_helper":           "pre-gate-code",
+		"pre_gate_helper_value":     "pre-gate-code",
+		"pre_gate_kit_problem":      "pre-gate-code",
+		"gate_returns_err":          "decide-ungated",
+		"principal_interface":       "principal-interface",
+		"view_admin_before_gate":    "principal-field",
+		"pass_view_after_gate":      "",
+		"pass_view_arg_before_gate": "",
+		"pass":                      "",
+		"pass_list_and_open_rows":   "",
 	}
 	entries, err := os.ReadDir(filepath.Join("testdata", "guard"))
 	if err != nil {

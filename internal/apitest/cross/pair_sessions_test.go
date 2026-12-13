@@ -3,12 +3,15 @@
 package cross
 
 import (
+	"fmt"
+	"net/http"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/ericfitz/agentmesh/internal/apitest"
+	"github.com/ericfitz/agentmesh/internal/config"
 	"github.com/ericfitz/agentmesh/internal/store/fixture"
 	"github.com/ericfitz/agentmesh/internal/store/storetest"
 )
@@ -17,6 +20,12 @@ import (
 // the run users' sessions, counted in GV$SESSION as the test admin, plus the
 // admin's own pinned sessions. The count must be readable: the test fails when
 // it is not, and never passes having checked nothing.
+//
+// What it proves: no unaccounted session (an extra pool, a leak). The request
+// handler used here answers 501 without taking a connection, so each pool
+// reaches only AuthLookups of its connections (half the pool) plus its poller;
+// the pool caps themselves are database/sql limits. Each request takes a token
+// lookup, so a 501 shows authentication ran on the pool.
 func TestStartRealPair_OracleSessionCount(t *testing.T) {
 	e, err := apitest.Engine()
 	if err != nil {
@@ -61,6 +70,8 @@ func TestStartRealPair_OracleSessionCount(t *testing.T) {
 	}()
 
 	var load sync.WaitGroup
+	var bad atomic.Int64
+	var firstBad atomic.Value
 	for w := range 32 {
 		load.Add(1)
 		go func() {
@@ -71,7 +82,11 @@ func TestStartRealPair_OracleSessionCount(t *testing.T) {
 			}
 			for range 15 {
 				// Authenticated: every request takes a token lookup on the pool.
-				in.Do(t, "PATCH", taskPath, &agent, map[string]any{}, "Content-Type", "application/merge-patch+json")
+				status, _, err := in.TryDo(t.Context(), "PATCH", taskPath, &agent, map[string]any{}, "Content-Type", "application/merge-patch+json")
+				if err != nil || status != http.StatusNotImplemented {
+					bad.Add(1)
+					firstBad.CompareAndSwap(nil, fmt.Sprintf("status %d, error %v", status, err))
+				}
 			}
 		}()
 	}
@@ -79,13 +94,21 @@ func TestStartRealPair_OracleSessionCount(t *testing.T) {
 	close(stop)
 	sampler.Wait()
 	sample()
+	if n := bad.Load(); n > 0 {
+		t.Errorf("%d of 480 requests did not answer 501 (the first: %v): the load did not reach the token lookup", n, firstBad.Load())
+	}
+
+	// Idle sessions stay pooled after the load: both instances' lookups and
+	// pollers must be visible in the last count.
+	if n, err := env.CountSessions(t.Context(), env.RunUsers()...); err != nil {
+		t.Errorf("the session count could not be read: %v", err)
+	} else if want := 2 * (config.Config{DBMaxOpenConns: a.MaxConns}.AuthLookups() + 1); n < want {
+		t.Errorf("%d run-user sessions after the load, want at least %d: the load did not use both instances' pools", n, want)
+	}
 
 	total := int(peak.Load()) + storetest.AdminSessions
 	t.Logf("peak %d run-user sessions + %d admin = %d; budget %d, worst case %d, documented cap %d",
 		peak.Load(), storetest.AdminSessions, total, apitest.PairSessionBudget, apitest.PairWorstCase(a, b), storetest.OracleSessionCap)
-	if peak.Load() == 0 {
-		t.Fatal("the count saw no run-user session: it checked nothing")
-	}
 	if total > apitest.PairSessionBudget {
 		t.Errorf("the pair held %d sessions under load, over PairSessionBudget %d", total, apitest.PairSessionBudget)
 	}

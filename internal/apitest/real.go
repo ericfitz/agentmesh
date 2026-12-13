@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -194,8 +195,18 @@ func startReal(t *testing.T, env *storetest.Env, mods []func(*config.Config)) *I
 // the status and the raw body.
 func (i *Instance) Do(t *testing.T, method, target string, a *fixture.Agent, body any, hdr ...string) (status int, raw []byte) {
 	t.Helper()
+	status, raw, err := i.TryDo(t.Context(), method, target, a, body, hdr...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return status, raw
+}
+
+// TryDo is Do returning its failures as an error instead of failing the test,
+// so goroutines other than the test's own can use it.
+func (i *Instance) TryDo(ctx context.Context, method, target string, a *fixture.Agent, body any, hdr ...string) (status int, raw []byte, err error) {
 	if len(hdr)%2 != 0 {
-		t.Fatalf("apitest: Do takes header name and value pairs, got %d strings", len(hdr))
+		return 0, nil, fmt.Errorf("apitest: Do takes header name and value pairs, got %d strings", len(hdr))
 	}
 	var rd io.Reader
 	switch b := body.(type) {
@@ -207,13 +218,13 @@ func (i *Instance) Do(t *testing.T, method, target string, a *fixture.Agent, bod
 	default:
 		enc, err := json.Marshal(body)
 		if err != nil {
-			t.Fatalf("apitest: encode the body: %v", err)
+			return 0, nil, fmt.Errorf("apitest: encode the body: %w", err)
 		}
 		rd = bytes.NewReader(enc)
 	}
-	req, err := http.NewRequestWithContext(t.Context(), method, i.URL+target, rd)
+	req, err := http.NewRequestWithContext(ctx, method, i.URL+target, rd)
 	if err != nil {
-		t.Fatal(err)
+		return 0, nil, err
 	}
 	if a != nil {
 		req.Header.Set("Authorization", "Bearer "+a.Token)
@@ -226,14 +237,14 @@ func (i *Instance) Do(t *testing.T, method, target string, a *fixture.Agent, bod
 	}
 	resp, err := i.Client.Do(req)
 	if err != nil {
-		t.Fatal(err)
+		return 0, nil, err
 	}
 	defer func() { _ = resp.Body.Close() }()
 	raw, err = io.ReadAll(resp.Body)
 	if err != nil {
-		t.Fatal(err)
+		return 0, nil, err
 	}
-	return resp.StatusCode, raw
+	return resp.StatusCode, raw, nil
 }
 
 // JSON is Do, decoding a non-empty body into out when out is not nil, and

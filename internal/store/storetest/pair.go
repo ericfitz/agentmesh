@@ -27,11 +27,18 @@ const ConcurrentSuiteSessions = 11
 const AdminSessions = 2
 
 // PairSessionBudget is the most sessions one suite's pair of real server
-// instances may hold, with the run's own pools, so that a second suite at once
-// still fits under OracleSessionCap. It counts both instance pools, both wake
-// pollers (one session each), the owner pool, the runtime pool (Env.DB) and
-// the admin's pinned sessions.
-const PairSessionBudget = OracleSessionCap - ConcurrentSuiteSessions
+// instances may hold, with the run's own pools. It counts both instance pools,
+// both wake pollers (one session each), the owner pool, the runtime pool
+// (Env.DB) and the admin's pinned sessions. With the runtime pool at 4 it gives
+// each instance a pool of 2 (the least that serves requests: AuthLookups is half
+// the pool) and a pair worst case of 14, which leaves 16 of OracleSessionCap for
+// whatever else runs on the ADB at once: a store suite measured at about
+// ConcurrentSuiteSessions, and 14 to 17 for the storetest tests that open
+// extra owner pools of 2 each (ExtraOwners in admin_store_test.go,
+// store_store_test.go and applier_store_test.go); it also fits two pairs
+// at once (28). A larger budget would flake with ORA-12516 or ORA-00018 when
+// suites overlap.
+const PairSessionBudget = 15
 
 // pollerSessions is a wake poller's pool: one connection.
 const pollerSessions = 1

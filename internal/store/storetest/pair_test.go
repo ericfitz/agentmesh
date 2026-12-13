@@ -23,4 +23,11 @@ func TestPair_Sizing(t *testing.T) {
 	if got := env.PairSessions(pool) + ConcurrentSuiteSessions; got > OracleSessionCap {
 		t.Errorf("a pair and one more suite hold %d, over the cap %d", got, OracleSessionCap)
 	}
+	// Two pairs at once fit under the cap, and a pair leaves 16 for a store suite.
+	if got := 2 * env.PairSessions(pool); got > OracleSessionCap {
+		t.Errorf("two pairs hold %d, over the cap %d", got, OracleSessionCap)
+	}
+	if left := OracleSessionCap - env.PairSessions(pool); left < 16 {
+		t.Errorf("a pair leaves %d sessions for a store suite, want at least 16", left)
+	}
 }
