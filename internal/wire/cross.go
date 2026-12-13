@@ -1,6 +1,7 @@
 package wire
 
 import (
+	"github.com/ericfitz/agentmesh/internal/store/idempotency"
 	"github.com/ericfitz/agentmesh/internal/store/ports"
 )
 
@@ -10,7 +11,7 @@ import (
 // sessions line and Task C.5 the idempotency line.
 func crossSeams(b *Base) {
 	b.Deps.Sessions = ports.NoSessions{}
-	b.Deps.Idem = ports.NoIdempotency{DB: b.DB}
+	b.Deps.Idem = idempotency.NewStore(b.DB, b.Cfg.IdempotencyRetention)
 }
 
 // sharedSettingsSteps is Task C.2's.
