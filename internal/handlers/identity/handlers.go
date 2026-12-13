@@ -23,7 +23,11 @@ type Stores struct {
 }
 
 // Implemented names, by exact operationId, the operations Handlers implements.
-var Implemented []string
+var Implemented = []string{
+	"createEnrollmentToken",
+	"listEnrollmentTokens",
+	"revokeEnrollmentToken",
+}
 
 // Unsupported lists the inputs of those operations that the server does not
 // implement (api-13).

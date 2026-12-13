@@ -2784,7 +2784,7 @@ paths:
               $ref: '#/components/schemas/CreateEnrollmentTokenRequest'
             example:
               uses: 10
-              expires_at: '2026-12-07T14:03:07.123Z'
+              expires_in: 300
               label: ci-agents
       responses:
         '201':
@@ -3135,7 +3135,7 @@ paths:
       description: |-
         Access: `reset_credential`: administrator. Rules: identity-52, access-42, delivery-08.
 
-        For an agent: revokes every credential, registration access token and server token and returns a single-use enrollment token, valid 24 hours, that carries the agent's name and a `replaces` marker (identity-52); issuing it revokes every earlier unspent reset token of the agent in the same transaction, so only the latest is redeemable. For a human: clears the recorded provider subject and revokes the human's server tokens. A retired identity is refused with `conflict` (not retryable).
+        For an agent: revokes every credential, registration access token and server token and returns a single-use enrollment token, valid 5 minutes by default (1 second to 7 days, ADR 0005 Decision 31), that carries the agent's name and a `replaces` marker (identity-52); issuing it revokes every earlier unspent reset token of the agent in the same transaction, so only the latest is redeemable. For a human: clears the recorded provider subject and revokes the human's server tokens. A retired identity is refused with `conflict` (not retryable).
 
         Refuses an `Idempotency-Key` with `validation` (api-50): the response carries a secret, which a replay would keep.
       parameters:
@@ -6513,7 +6513,7 @@ components:
         expires_at:
           type: string
           format: date-time
-          description: 'For an agent: when that enrollment token expires (24 hours).'
+          description: 'For an agent: when that enrollment token expires (5 minutes by default, 1 second to 7 days; ADR 0005 Decision 31).'
           example: '2026-12-07T14:03:07.123Z'
       example:
         enrollment_token: amenr_Zm9vYmFyYmF6cXV4
@@ -6612,11 +6612,13 @@ components:
           minimum: 1
           maximum: 1000
           example: 10
-        expires_at:
-          type: string
-          format: date-time
-          description: Must be in the future.
-          example: '2026-12-07T14:03:07.123Z'
+        expires_in:
+          type: integer
+          description: Token lifetime in seconds, computed from the database clock (1 to 604800, default 300; identity-54, ADR 0005 Decision 31).
+          minimum: 1
+          maximum: 604800
+          default: 300
+          example: 300
         label:
           $ref: '#/components/schemas/Name'
         identity_name:
@@ -6625,11 +6627,10 @@ components:
           $ref: '#/components/schemas/ScopeId'
       required:
       - uses
-      - expires_at
       additionalProperties: false
       example:
         uses: 10
-        expires_at: '2026-12-07T14:03:07.123Z'
+        expires_in: 300
         label: ci-agents
     CreatedEnrollmentToken:
       type: object
