@@ -26,6 +26,7 @@ func within(t *testing.T, limit time.Duration, what string, fn func()) {
 	select {
 	case <-done:
 	case <-time.After(limit):
+		storetest.DumpGoroutines(t)
 		t.Fatalf("%s did not return within %v", what, limit)
 	}
 }

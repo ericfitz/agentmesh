@@ -18,15 +18,35 @@ func SetDialWrapForTest(wrap func(net.Conn) net.Conn) (restore func()) {
 
 // OpenForTest is Open with every raw socket of this pool alone passed
 // through wrap, beneath TLS: the target and the server-name match are
-// untouched. Tests only (the store and apitest tags).
+// untouched. The wrapped socket is the one the connect attempt's set holds. Tests only (the store and apitest tags).
 func OpenForTest(ctx context.Context, cfg Config, wrap func(net.Conn) net.Conn) (*DB, error) {
 	return open(ctx, cfg, func(ctx context.Context, network, addr string) (net.Conn, error) {
-		c, err := Dial(ctx, network, addr)
-		if err != nil {
+		return dialWrapped(ctx, network, addr, wrap)
+	}, sessionProtocolQuery)
+}
+
+// dialWrapped is Dial with wrap applied before the socket is registered with
+// the connect attempt's socket set, as SetDialWrapForTest does: the set must
+// hold the socket the driver reads through, or closing the set (the abort, a
+// bound) would close the inner socket and never reach the wrapper (a
+// Freezer's read would then wait on its own close signal forever).
+func dialWrapped(ctx context.Context, network, addr string, wrap func(net.Conn) net.Conn) (net.Conn, error) {
+	var d net.Dialer
+	c, err := d.DialContext(ctx, network, addr)
+	if err != nil {
+		return nil, err
+	}
+	if w := dialWrap.Load(); w != nil {
+		c = (*w)(c)
+	}
+	c = wrap(c)
+	if s, ok := ctx.Value(socketSetKey{}).(*socketSet); ok && !s.add(c) {
+		if err := context.Cause(ctx); err != nil {
 			return nil, err
 		}
-		return wrap(c), nil
-	}, sessionProtocolQuery)
+		return nil, net.ErrClosed
+	}
+	return c, nil
 }
 
 // OpenWithSessionProtocolQueryForTest is Open with the Oracle session

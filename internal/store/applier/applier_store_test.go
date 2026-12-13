@@ -1527,6 +1527,7 @@ func TestApplier_SilentPeer(t *testing.T) {
 		select {
 		case <-applied:
 		case <-time.After(2 * time.Minute):
+			storetest.DumpGoroutines(t)
 			t.Fatal("Apply over a frozen session did not return within 2 minutes")
 		}
 		elapsed := time.Since(begun)
