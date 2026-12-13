@@ -27,7 +27,6 @@ import (
 	"net"
 	"strconv"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/ericfitz/agentmesh/internal/store"
@@ -85,8 +84,7 @@ type Poller struct {
 
 	// Used by the poller's goroutine only (and by Start before it runs).
 	conn     *sql.Conn
-	abort    func() bool // closes conn's sockets; see read
-	fresh    bool        // no read has run on conn yet
+	fresh    bool // no read has run on conn yet
 	last     Event
 	outage   bool
 	fails    int       // consecutive failed polls
@@ -273,8 +271,7 @@ func (p *Poller) poll(ctx context.Context) {
 
 // connect takes the pool's one connection under ConnectTimeout
 // (database/sql dials under the context of whatever asks for the connection,
-// so a query's bound would cut the dial too), and captures its abort before
-// any statement runs on it.
+// so a query's bound would cut the dial too).
 func (p *Poller) connect(ctx context.Context) error {
 	// Not cut by Stop: go-ora v2.9.0 races with itself (a data race in its
 	// own Session) when a connect's context ends mid-connect. A Stop that
@@ -291,25 +288,22 @@ func (p *Poller) connect(ctx context.Context) error {
 	if err != nil {
 		return p.db.Describe("wake: connect", err)
 	}
-	abort, err := store.SessionAbort(conn)
-	if err != nil {
-		p.conn = conn
-		p.closeConn(true)
-		return p.db.Describe("wake: connect", err)
-	}
-	p.conn, p.abort, p.fresh = conn, abort, true
+	p.conn, p.fresh = conn, true
 	return nil
 }
 
 // read runs counters.Read on the connection under QueryTimeout, or under
 // ConnectTimeout for the first read on a new session (it can be slower: a
 // hard parse on the ADB), so a slow first read is not discarded and redialed
-// in a loop. If the read outlasts its ended context (the timeout or Stop) by
-// store.AbortGrace, a timer closes the session's sockets, so the read fails
-// rather than waiting on a silent peer. The session is discarded whenever
-// the read's context ended or the abort fired, whatever the read returned,
-// and after a lost connection or a closed conn: an interrupted session is
-// never reused (a pinned conn skips ResetSession).
+// in a loop. A read that outlasts its ended context (the timeout or Stop) by
+// store.AbortGrace is ended by the session's own guard (oraSession.guard in
+// the store package), which closes the sockets and fails the read with a
+// timeout-class lost-connection error; the poller sets no timer of its own,
+// because a second timer could close the sockets first and hide the guard's
+// log line and error. The session is discarded whenever the read's context
+// ended, whatever the read returned, and after a lost connection or a closed
+// conn: an interrupted session is never reused (a pinned conn skips
+// ResetSession).
 func (p *Poller) read(ctx context.Context) (Event, error) {
 	bound := QueryTimeout
 	if p.fresh {
@@ -317,19 +311,6 @@ func (p *Poller) read(ctx context.Context) (Event, error) {
 	}
 	qctx, cancel := context.WithTimeout(ctx, bound)
 	defer cancel()
-	done := make(chan struct{})
-	var aborted atomic.Bool
-	abort := p.abort
-	stop := context.AfterFunc(qctx, func() {
-		t := time.NewTimer(store.AbortGrace)
-		defer t.Stop()
-		select {
-		case <-done:
-		case <-t.C:
-			aborted.Store(true)
-			abort()
-		}
-	})
 	var c, w int64
 	var err error
 	if readHook != nil {
@@ -338,9 +319,7 @@ func (p *Poller) read(ctx context.Context) (Event, error) {
 	if err == nil {
 		c, w, err = counters.Read(qctx, p.conn, p.db.Dialect())
 	}
-	close(done)
-	stop()
-	interrupted := qctx.Err() != nil || aborted.Load()
+	interrupted := qctx.Err() != nil
 	if interrupted || (err != nil && (errors.Is(err, sql.ErrConnDone) || p.db.Class(err) == dialect.LostConnection)) {
 		p.closeConn(true)
 	}
@@ -366,7 +345,7 @@ func (p *Poller) closeConn(discard bool) {
 		}()
 	}
 	_ = p.conn.Close()
-	p.conn, p.abort = nil, nil
+	p.conn = nil
 }
 
 // fail counts a failed poll and sets the backoff, and logs the first failure
