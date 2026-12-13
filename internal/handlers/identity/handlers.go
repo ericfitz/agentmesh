@@ -25,13 +25,21 @@ type Stores struct {
 // Implemented names, by exact operationId, the operations Handlers implements.
 var Implemented = []string{
 	"createEnrollmentToken",
+	"createIdentity",
 	"listEnrollmentTokens",
+	"listIdentities",
 	"revokeEnrollmentToken",
+	"whoami",
 }
 
 // Unsupported lists the inputs of those operations that the server does not
 // implement (api-13).
-var Unsupported []opmeta.Input
+var Unsupported = []opmeta.Input{
+	{Operation: "createIdentity", In: "body", Name: "kind", Values: []string{"human"}},
+	{Operation: "createIdentity", In: "body", Name: "issuer"},
+	{Operation: "createIdentity", In: "body", Name: "email"},
+	{Operation: "listIdentities", In: "query", Name: "kind", Values: []string{"human"}},
+}
 
 // New builds the stream's handlers.
 func New(d kit.Deps, s Stores) Handlers { return Handlers{d: d, s: s} }
