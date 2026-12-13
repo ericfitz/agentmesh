@@ -46,6 +46,7 @@ var oauthEndpoints = []oauthEndpoint{
 func (ts *testServer) serveOAuth(e oauthEndpoint, body io.Reader, length int64) *httptest.ResponseRecorder {
 	ts.t.Helper()
 	r := httptest.NewRequestWithContext(ts.t.Context(), e.method, e.path, body)
+	r.Host = "127.0.0.1:8420" // api-35: a loopback Host passes HostCheck
 	r.Header.Set("Content-Type", e.contentType)
 	r.ContentLength = length
 	return ts.ServeDirect(r)
@@ -91,14 +92,14 @@ func TestRule_api_20_OAuthBodyBound(t *testing.T) {
 		t.Run(e.id+"/chunked_on_the_wire", func(t *testing.T) {
 			ts := newTestServer(t, withOAuth)
 			srv, _ := ts.Serve(h1)
-			head := e.method + " " + e.path + " HTTP/1.1\r\nHost: x\r\nContent-Type: " + e.contentType + "\r\nTransfer-Encoding: chunked"
+			head := e.method + " " + e.path + " HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: " + e.contentType + "\r\nTransfer-Encoding: chunked"
 			resp, b, _ := rawH1(t, srv, head, chunked(bytes.NewReader(e.body(oauthBound+1))))
 			checkProblem(t, resp, b, 413, "payload_too_large")
 			resp, b, _ = rawH1(t, srv, head, chunked(bytes.NewReader(e.body(oauthBound))))
 			if resp.StatusCode >= 400 {
 				t.Errorf("chunked 65536: %d %s", resp.StatusCode, b)
 			}
-			resp, b, _ = rawH1(t, srv, e.method+" "+e.path+" HTTP/1.1\r\nHost: x\r\nContent-Type: "+e.contentType+"\r\nContent-Length: "+strconv.Itoa(oauthBound+1), nil)
+			resp, b, _ = rawH1(t, srv, e.method+" "+e.path+" HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: "+e.contentType+"\r\nContent-Length: "+strconv.Itoa(oauthBound+1), nil)
 			checkProblem(t, resp, b, 413, "payload_too_large")
 		})
 
