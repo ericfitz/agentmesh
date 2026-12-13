@@ -16,8 +16,10 @@ import (
 	"github.com/ericfitz/agentmesh/internal/secret"
 	"github.com/ericfitz/agentmesh/internal/store/hook"
 	"github.com/ericfitz/agentmesh/internal/store/identities"
+	"github.com/ericfitz/agentmesh/internal/store/ports"
 	"github.com/ericfitz/agentmesh/internal/store/ports/portstest"
 	"github.com/ericfitz/agentmesh/internal/store/storetest"
+	"github.com/ericfitz/agentmesh/internal/store/tokens"
 )
 
 func makeTestEd25519JWK(t *testing.T, kid string) credential.JWK {
@@ -41,11 +43,14 @@ func TestRule_identity_52_RedeemReset(t *testing.T) {
 		agentName := env.Unique("rst")
 
 		var (
-			origID       int64
-			origCredID   int64
-			resetRaw     secret.String
-			resetTokenID int64
+			origID         int64
+			origCredID     int64
+			origRegToken   secret.String
+			origServerHash string
+			resetRaw       secret.String
+			resetTokenID   int64
 		)
+		tokStore := tokens.NewStore(env.DB)
 		if err := env.DB.InTx(t.Context(), func(tx *sql.Tx) error {
 			created, err := s.CreateAgent(t.Context(), tx, identities.NewAgent{
 				Name:     agentName,
@@ -56,11 +61,21 @@ func TestRule_identity_52_RedeemReset(t *testing.T) {
 				return err
 			}
 			origID = created.View.ID()
+			origRegToken = created.RegToken
 			cred, err := s.ValidCredential(t.Context(), tx, origID)
 			if err != nil {
 				return err
 			}
 			origCredID = cred.ID
+
+			_, tokHash, err := credential.New(credential.ServerToken)
+			if err != nil {
+				return err
+			}
+			if _, _, err := tokStore.Insert(t.Context(), tx, origID, tokHash, time.Hour); err != nil {
+				return err
+			}
+			origServerHash = tokHash
 
 			tok, raw, err := s.IssueEnrollToken(t.Context(), tx, identities.NewEnrollToken{
 				IdentityName: agentName,
@@ -77,6 +92,11 @@ func TestRule_identity_52_RedeemReset(t *testing.T) {
 			return nil
 		}); err != nil {
 			t.Fatalf("seed reset token: %v", storetest.DescribeError("seed reset", err))
+		}
+
+		// Confirm the pre-reset server token is live before redemption.
+		if _, err := tokStore.Lookup(t.Context(), origServerHash); err != nil {
+			t.Fatalf("server token lookup before reset: %v", err)
 		}
 
 		// Redeem the reset token, switching credential to private_key_jwt.
@@ -107,13 +127,22 @@ func TestRule_identity_52_RedeemReset(t *testing.T) {
 			t.Fatal("reset did not return a new registration access token")
 		}
 
-		// Old credential must be revoked and replaced by a new valid credential.
+		// Old credential, old registration access token, and prior server tokens must all be revoked (identity-52).
 		newCred, err := s.ValidCredential(t.Context(), env.DB.SQL(), origID)
 		if err != nil {
 			t.Fatalf("ValidCredential after reset: %v", err)
 		}
 		if newCred.ID == origCredID || newCred.Kind != "private_key_jwt" {
 			t.Fatalf("newCred = %+v, want new private_key_jwt credential != %d", newCred, origCredID)
+		}
+		if rv, err := s.LookupRegToken(t.Context(), env.DB.SQL(), origRegToken.Reveal()); err != nil || rv.Valid() {
+			t.Fatalf("old reg token after reset = (%+v, %v), want invalid", rv, err)
+		}
+		if rv, err := s.LookupRegToken(t.Context(), env.DB.SQL(), reg.Agent.RegToken.Reveal()); err != nil || !rv.Valid() || rv.IdentityID() != origID {
+			t.Fatalf("new reg token after reset = (%+v, %v), want valid for %d", rv, err, origID)
+		}
+		if _, err := tokStore.Lookup(t.Context(), origServerHash); !errors.Is(err, ports.ErrNotFound) {
+			t.Fatalf("old server token lookup after reset = %v, want ports.ErrNotFound", err)
 		}
 
 		// Token is now spent (uses_left == 0).

@@ -758,14 +758,85 @@ func TestRule_api_05_RegistrationUnknownMember(t *testing.T) {
 	if n := countIdentitiesNamed(t, in, "a"); n != 0 {
 		t.Fatalf("identity created on unknown member (count=%d)", n)
 	}
+}
 
+func TestRegister_BasicAuthRefused(t *testing.T) {
+	in := apitest.StartReal(t, func(c *config.Config) {
+		c.Registration = "open"
+	})
 	// Basic auth on registerClient is refused as 401 invalid_client (even in open mode).
 	basic := "Basic " + base64.StdEncoding.EncodeToString([]byte("some-agent:amsec_dummy"))
-	st, hdr, raw = rawReq(t, in, http.MethodPost, "/oauth/register", "application/json",
+	st, hdr, raw := rawReq(t, in, http.MethodPost, "/oauth/register", "application/json",
 		`{"client_name":"basic-refused"}`, "Authorization", basic)
 	assertOAuthJSONErr(t, st, hdr, raw, http.StatusUnauthorized, "invalid_client")
 	if n := countIdentitiesNamed(t, in, "basic-refused"); n != 0 {
 		t.Fatalf("identity created with Basic auth (count=%d)", n)
+	}
+}
+
+func TestRule_glossary_03_RegistrationNames(t *testing.T) {
+	in := apitest.StartReal(t, func(c *config.Config) {
+		c.Registration = "enrollment"
+		c.RateAuthPerMinute = 100
+	})
+	ids := newIdentitiesStore(in)
+
+	var tokID int64
+	var rawTok string
+	if err := in.Store.InTx(t.Context(), func(tx *sql.Tx) error {
+		issued, raw, err := ids.IssueEnrollToken(t.Context(), tx, identities.NewEnrollToken{
+			Label:    "name-check-tok",
+			Uses:     1,
+			Lifetime: 10 * time.Minute,
+		})
+		if err != nil {
+			return err
+		}
+		tokID = issued.ID
+		rawTok = raw.Reveal()
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	var before int
+	if err := in.Store.SQL().QueryRowContext(t.Context(), "SELECT count(*) FROM identities").Scan(&before); err != nil {
+		t.Fatal(err)
+	}
+
+	cases := []struct {
+		name     string
+		body     string
+		wantCode string
+	}{
+		{"uppercase", `{"client_name":"Bad"}`, "invalid_client_metadata"},
+		{"over 63 bytes", `{"client_name":"` + strings.Repeat("a", 64) + `"}`, "invalid_client_metadata"},
+		{"leading hyphen", `{"client_name":"-x"}`, "invalid_client_metadata"},
+		{"slash", `{"client_name":"a/b"}`, "invalid_client_metadata"},
+		{"empty", `{"client_name":""}`, "invalid_client_metadata"},
+		{"absent", `{}`, "invalid_client_metadata"},
+		{"reserved everyone", `{"client_name":"everyone"}`, "invalid_client_metadata"},
+		{"reserved dm", `{"client_name":"dm"}`, "invalid_client_metadata"},
+		{"wrong type integer", `{"client_name":5}`, "invalid_request"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			st, hdr, raw := rawReq(t, in, http.MethodPost, "/oauth/register", "application/json",
+				tc.body, "Authorization", "Bearer "+rawTok)
+			assertOAuthJSONErr(t, st, hdr, raw, http.StatusBadRequest, tc.wantCode)
+			if left := enrollUsesLeft(t, in, tokID); left != 1 {
+				t.Fatalf("token uses_left = %d, want 1", left)
+			}
+		})
+	}
+
+	var after int
+	if err := in.Store.SQL().QueryRowContext(t.Context(), "SELECT count(*) FROM identities").Scan(&after); err != nil {
+		t.Fatal(err)
+	}
+	if after != before {
+		t.Fatalf("invalid registration names created %d identities", after-before)
 	}
 }
 
