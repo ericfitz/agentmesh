@@ -151,7 +151,7 @@ the start, naming the item. Units are in the names.
 | `agent_token_lifetime_minutes` | 60 | 1 to 1440. The lifetime of a server token issued to an agent (identity-24). |
 | `inboxes` | `enabled` | `enabled` or `disabled` (channel-06). |
 | `channel_creation` | `open` | `open` or `admins` (access-16). |
-| `registration` | by `listen` | `open` or `enrollment` (identity-10). Unset: `open` for a loopback address or a Unix socket, `enrollment` for any other. The conditions on `public_base_url` and `trusted_proxies` (ADR 0005 Decision 20) follow with the issuer setting. |
+| `registration` | by `listen` | `open` or `enrollment` (identity-10). Unset: `enrollment` whenever `trusted_proxies` is set or `public_base_url` names a host other than `localhost` or a loopback address, even on a loopback listener (ADR 0005 Decision 20; a loopback origin does not force it); otherwise `open` for a loopback address or a Unix socket, `enrollment` for any other. |
 | `session_lease_seconds` | 60 | 5 to 3600 (delivery-03). |
 | `session_retention_hours` | 24 | 1 to 720 (delivery-03). |
 | `watch_max_seconds` | 50 | 1 to 3600 (delivery-31). |

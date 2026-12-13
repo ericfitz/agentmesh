@@ -5,14 +5,20 @@ package chat
 import (
 	"github.com/ericfitz/agentmesh/internal/handlers/kit"
 	"github.com/ericfitz/agentmesh/internal/opmeta"
+	"github.com/ericfitz/agentmesh/internal/store/channels"
 )
 
 // Handlers implements the stream's operations. Every exported method is one
 // operation, named by its operationId with the first letter in upper case.
-type Handlers struct{}
+type Handlers struct {
+	d kit.Deps
+	s Stores
+}
 
 // Stores are the stream's store pointers and seams.
-type Stores struct{}
+type Stores struct {
+	Channels *channels.Store
+}
 
 // Implemented names, by exact operationId, the operations Handlers implements.
 var Implemented []string
@@ -22,4 +28,4 @@ var Implemented []string
 var Unsupported []opmeta.Input
 
 // New builds the stream's handlers.
-func New(kit.Deps, Stores) Handlers { return Handlers{} }
+func New(d kit.Deps, s Stores) Handlers { return Handlers{d: d, s: s} }

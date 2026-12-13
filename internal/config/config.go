@@ -336,18 +336,19 @@ func build(get func(string) string, list []string) (Config, error) {
 	if c.ChannelCreationOpen, e = enumBool(get, "channel_creation", "open", "admins"); e != nil {
 		return Config{}, e
 	}
-	switch c.Registration = get("registration"); c.Registration {
-	case "":
-		c.Registration = defaultRegistration(c.Listen)
-	case RegistrationOpen, RegistrationEnrollment:
+	c.Registration = get("registration")
+	switch c.Registration {
+	case "", RegistrationOpen, RegistrationEnrollment:
 	default:
 		return Config{}, errors.New("config: registration must be open or enrollment")
 	}
 	c.BootstrapFile = get("bootstrap_file")
 	if c.PublicBaseURL = get("public_base_url"); c.PublicBaseURL != "" {
-		if e := checkBaseURL(c.PublicBaseURL); e != nil {
+		u, e := checkBaseURL(c.PublicBaseURL)
+		if e != nil {
 			return Config{}, e
 		}
+		c.PublicBaseURL = u
 	}
 	for _, s := range list {
 		p, perr := netip.ParsePrefix(s)
@@ -355,6 +356,9 @@ func build(get func(string) string, list []string) (Config, error) {
 			return Config{}, errors.New("config: trusted_proxies holds an item that is not a CIDR prefix")
 		}
 		c.TrustedProxies = append(c.TrustedProxies, p)
+	}
+	if c.Registration == "" {
+		c.Registration = defaultRegistration(c.Listen, len(c.TrustedProxies) > 0 || (c.PublicBaseURL != "" && !loopbackOrigin(c.PublicBaseURL)))
 	}
 
 	for _, k := range []string{"db_engine", "db_connect", "db_user", "db_password_file", "db_owner"} {
@@ -421,11 +425,30 @@ func enumBool(get func(string) string, key, yes, no string) (bool, error) {
 	return false, fmt.Errorf("config: %s must be %s or %s", key, yes, no)
 }
 
-// defaultRegistration is identity-10's default from the listen address: open
-// for a loopback address or a Unix socket, enrollment for any other. The
-// conditions on public_base_url and trusted_proxies (ADR 0005 Decision 20)
-// are added by Task C.2.
-func defaultRegistration(listen string) string {
+// loopbackOrigin reports a base URL whose host is localhost or a loopback IP
+// literal: such an origin does not by itself make the server public.
+func loopbackOrigin(s string) bool {
+	u, err := url.Parse(s)
+	if err != nil {
+		return false
+	}
+	h := u.Hostname()
+	if strings.EqualFold(h, "localhost") {
+		return true
+	}
+	a, err := netip.ParseAddr(h)
+	return err == nil && a.Unmap().IsLoopback()
+}
+
+// defaultRegistration is identity-10's default when registration is unset:
+// enrollment whenever trusted_proxies is set or public_base_url names a host
+// other than localhost or a loopback address (the server sits behind a proxy
+// or has a public name, ADR 0005 Decision 20), even on a loopback listener; otherwise open for a loopback address or a Unix socket and
+// enrollment for any other.
+func defaultRegistration(listen string, exposed bool) string {
+	if exposed {
+		return RegistrationEnrollment
+	}
 	if strings.HasPrefix(listen, "unix:") {
 		return RegistrationOpen
 	}
@@ -436,15 +459,17 @@ func defaultRegistration(listen string) string {
 }
 
 // checkBaseURL refuses a public_base_url that is not an absolute http or
-// https URL with a host, and one carrying credentials, a query or a
-// fragment. Its text is never echoed: it could hold a credential.
-func checkBaseURL(s string) error {
+// https URL with a host, and one carrying credentials, a query or a fragment
+// (any '#' in the text, an empty fragment too). It returns the parsed form,
+// which is what is stored. Its text is never echoed: it could hold a
+// credential.
+func checkBaseURL(s string) (string, error) {
 	u, err := url.Parse(s)
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil ||
-		u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
-		return errors.New("config: public_base_url must be an http or https URL with a host and no credentials, query or fragment")
+	if err != nil || strings.Contains(s, "#") || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" ||
+		u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
+		return "", errors.New("config: public_base_url must be an http or https URL with a host and no credentials, query or fragment")
 	}
-	return nil
+	return u.String(), nil
 }
 
 const (

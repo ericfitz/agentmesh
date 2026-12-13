@@ -59,12 +59,12 @@ type Deps struct {
 }
 
 // New builds the handler: the body guard (the unread-body rule for every
-// answer), recover, request id, access log, the operation
-// lookup, the declared-length check, bearer authentication, the request
-// limit per identity, the limit per address on the authentication
-// endpoints, the 501 check, the body read, the byte charge, the
-// Idempotency-Key check (api-50), request validation and normalization
-// (with the 501 check for inputs), then the generated router. Every error answer is a problem, except the OAuth
+// answer), recover, request id, access log, the operation lookup, the
+// declared-length check, bearer authentication, the request limit per
+// identity, the limit per address on the authentication endpoints, the 501
+// check, the body read, the byte charge, the Idempotency-Key check (api-50),
+// request validation and normalization (with the 501 check for inputs), then
+// the generated router. Every error answer is a problem, except the OAuth
 // endpoints' 429.
 func New(d Deps) (http.Handler, error) {
 	var missing []string

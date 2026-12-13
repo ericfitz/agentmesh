@@ -15,6 +15,7 @@ import (
 	"github.com/ericfitz/agentmesh/internal/problem"
 	"github.com/ericfitz/agentmesh/internal/store"
 	"github.com/ericfitz/agentmesh/internal/store/dialect"
+	"github.com/ericfitz/agentmesh/internal/store/idrow"
 	"github.com/ericfitz/agentmesh/internal/store/ports"
 )
 
@@ -128,23 +129,58 @@ func Audit(ctx context.Context, log *slog.Logger, operation, target, outcome str
 		slog.String("outcome", outcome),
 	}
 	if p, ok := access.PrincipalFrom(ctx); ok {
-		a = append(a, slog.Int64("identity_id", p.IdentityID))
+		a = append(a, slog.Int64("identity_id", p.IdentityID), slog.String("actor", p.Name))
 	}
-	log.LogAttrs(ctx, slog.LevelInfo, "audit", append(a, attrs...)...)
+	for _, at := range attrs {
+		switch at.Key {
+		case "audit", "outcome", "operation", "target", "request_id", "identity_id", "actor":
+			continue // the fixed keys are the caller's to read, never to repeat
+		}
+		a = append(a, at)
+	}
+	log.LogAttrs(ctx, slog.LevelInfo, "audit", a...)
 }
 
-// ErrLockCallerUnwired is LockCaller's answer until the identity store it
-// needs (Foundation 4) is wired in.
-var ErrLockCallerUnwired = errors.New("kit: LockCaller needs the identity store")
-
 // LockCaller locks the caller's identities row and the others' in ascending id
-// (idrow.LockAll), answers unauthenticated when the caller is retired, and
-// returns the caller rebuilt from the locked row (current admin flag and
-// scope) with the others' views. A handler decides again with the returned
-// principal before it writes.
+// (idrow.LockAll), answers unauthenticated when the caller is retired or is the
+// server identity, and returns the caller rebuilt from the locked row (current
+// admin flag and scope) with the others' views. A handler decides again with
+// the returned principal before it writes.
 //
-// Foundation 5 defines the signature only. Until Foundation 4's idrow package
-// lands it fails closed: it returns an error and the zero principal, never p.
-func LockCaller(_ context.Context, _ Deps, _ *sql.Tx, _ access.Principal, _ ...int64) (access.Principal, map[int64]access.IdentityView, error) {
-	return access.Principal{}, nil, ErrLockCallerUnwired
+// idrow.LockAll leaves an id with no row out of its result: every requested
+// id must be in it, or LockCaller answers ports.ErrNotFound (an id that is not
+// positive too). On any error the returned principal is the zero value, never p.
+func LockCaller(ctx context.Context, d Deps, tx *sql.Tx, p access.Principal, others ...int64) (access.Principal, map[int64]access.IdentityView, error) {
+	if d.DB == nil {
+		return access.Principal{}, nil, errors.New("kit: LockCaller needs a store")
+	}
+	ids := append([]int64{p.IdentityID}, others...)
+	rows, err := idrow.LockAll(ctx, tx, d.DB.Dialect(), ids...)
+	if err != nil {
+		return access.Principal{}, nil, err
+	}
+	return rebuild(p, rows, others)
+}
+
+// rebuild judges the locked rows: every requested id present, the caller live
+// and not the server identity. It is LockCaller's decision, apart from the
+// locking.
+func rebuild(p access.Principal, rows map[int64]access.IdentityView, others []int64) (access.Principal, map[int64]access.IdentityView, error) {
+	for _, id := range append([]int64{p.IdentityID}, others...) {
+		if _, ok := rows[id]; id <= 0 || !ok {
+			return access.Principal{}, nil, ports.ErrNotFound
+		}
+	}
+	me := rows[p.IdentityID]
+	if me.Retired || me.Kind == access.Server {
+		return access.Principal{}, nil, problem.New(problem.Unauthenticated, "No valid token was presented.")
+	}
+	out := make(map[int64]access.IdentityView, len(others))
+	for _, id := range others {
+		out[id] = rows[id]
+	}
+	return access.Principal{
+		IdentityID: me.ID, Name: me.Name, Kind: me.Kind, Admin: me.Admin, ScopeID: me.ScopeID,
+		TokenExpiresAt: p.TokenExpiresAt,
+	}, out, nil
 }

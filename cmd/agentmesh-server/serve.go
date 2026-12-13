@@ -40,10 +40,12 @@ func checkImplemented(m map[string]bool) error {
 // packages; tests replace it.
 var implemented = handlers.Implemented
 
-// buildApp composes the app from the open store. Until Foundation 4's stores
-// land it is composeApp (empty stream handlers, no start steps); the stores'
-// wire.Build replaces it then.
-var buildApp = composeApp
+// buildApp composes the app from the open store and the wake poller; tests
+// replace it. The poller is nil when a test's startWake returns a fake.
+var buildApp = func(cfg config.Config, db *store.DB, log *slog.Logger, poller wakePoller) (wire.App, error) {
+	p, _ := poller.(*wake.Poller)
+	return wire.Build(cfg, db, log, p)
+}
 
 // deps builds the chain's dependencies from cfg and the app.
 func deps(cfg config.Config, log *slog.Logger, app wire.App, class func(error) dialect.Class) httpserver.Deps {

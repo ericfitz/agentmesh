@@ -56,12 +56,12 @@ CODE_CHANGED := $(filter-out $(DOCS_PATHS),$(CHANGED))
 # selects every internal/store/ path (ADR 0004 Decision 5), so a store change
 # runs api-test too.
 STORE_AREAS := identity chat delivery idempotency
-STORE_DIRS_identity := internal/store/identities internal/store/tokens internal/store/bootstrap
+STORE_DIRS_identity := internal/store/identities internal/store/tokens internal/store/bootstrap internal/handlers/kit
 STORE_DIRS_chat := internal/store/channels internal/store/messages
 STORE_DIRS_delivery := internal/store/delivery
 STORE_DIRS_idempotency := internal/store/idempotency
 STORE_AREA_PATHS := $(foreach a,$(STORE_AREAS),$(addsuffix /%,$(STORE_DIRS_$(a))))
-STORE_PATHS := internal/store/% internal/access/% internal/secret/% tools/dbreset/% tools/adbsetup/% tools/pgscram/% deploy/compose.yaml scripts/dev-db.sh scripts/test-preflight.sh scripts/db-reset.sh scripts/with-keys.sh Makefile go.mod go.sum
+STORE_PATHS := internal/store/% internal/handlers/kit/% internal/access/% internal/secret/% tools/dbreset/% tools/adbsetup/% tools/pgscram/% deploy/compose.yaml scripts/dev-db.sh scripts/test-preflight.sh scripts/db-reset.sh scripts/with-keys.sh Makefile go.mod go.sum
 STORE_CHANGED := $(filter $(STORE_PATHS),$(CODE_CHANGED))
 STORE_AREA_SUITES := $(foreach a,$(STORE_AREAS),$(if $(filter $(addsuffix /%,$(STORE_DIRS_$(a))),$(STORE_CHANGED)),store-test-$(a)))
 STORE_SUITE := $(if $(STORE_CHANGED),$(if $(filter-out $(STORE_AREA_PATHS),$(STORE_CHANGED)),store-test,$(STORE_AREA_SUITES)))
@@ -160,7 +160,7 @@ dev-up-test:
 # The store suite on the engines AGENTMESH_TEST_ENGINES selects (default both).
 # Only the selected engines' keys are loaded. The run fails if any file under
 # $(TEST_OUT) holds a loaded key's value or the test sentinel password.
-STORE_PKGS ?= ./internal/store/... ./tools/...
+STORE_PKGS ?= ./internal/store/... ./internal/handlers/kit/... ./tools/...
 export AGENTMESH_TEST_ENGINES ?= postgres,oracle
 comma := ,
 STORE_ENGINES := $(subst $(comma), ,$(AGENTMESH_TEST_ENGINES))

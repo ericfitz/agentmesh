@@ -51,7 +51,7 @@ check "applier runs the whole suite" "api-test store-test" internal/store/applie
 check "ports runs the whole suite" "api-test store-test" internal/store/ports/ports.go
 check "tokens and another store path" "api-test store-test" internal/store/tokens/store.go internal/store/dialect/dialect.go
 check "handlers area selects api-test only" "api-test" internal/handlers/chat/handlers.go
-check "handlers kit selects api-test only" "api-test" internal/handlers/kit/kit.go
+check "handlers kit selects api-test and the identity area (it locks rows through idrow)" "api-test store-test-identity" internal/handlers/kit/kit.go
 check "apitest area selects api-test only" "api-test" internal/apitest/delivery/main_test.go
 check "wire selects api-test only" "api-test" internal/wire/app.go
 check "dbreset" "store-test" tools/dbreset/main.go
@@ -152,6 +152,14 @@ base_case() {
 base_case "CHECK_BASE=origin/part-2: only the chat handlers changed" "api-test" CHECK_BASE=origin/part-2
 base_case "the default base is origin/main: the part-2 store change shows" "api-test store-test-chat"
 base_case "CHECK_BASE=origin/main names the same base" "api-test store-test-chat" CHECK_BASE=origin/main
+
+# The dialect seam selects the whole store suite and the API suite against any base.
+mkdir -p "$tmp/internal/store/pg"
+printf 'package pg\n\nvar D = 1\n' >"$tmp/internal/store/pg/dialect.go"
+git -C "$tmp" add -A
+git -C "$tmp" commit -qm "the dialect changes"
+base_case "internal/store/pg/dialect.go selects the whole store suite and api-test under origin/part-2" "api-test store-test" CHECK_BASE=origin/part-2
+base_case "internal/store/pg/dialect.go selects the whole store suite and api-test under origin/main" "api-test store-test" CHECK_BASE=origin/main
 
 # An unknown base is an error naming it, with no suite list (never "nothing changed").
 rc=0

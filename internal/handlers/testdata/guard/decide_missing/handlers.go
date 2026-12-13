@@ -23,7 +23,11 @@ func (h Handlers) SendMessage(ctx context.Context, req api.SendMessageRequestObj
 
 // Keep every import used in the fixtures that do not need it.
 var (
-	_ = access.Principal{}
-	_ = sql.ErrNoRows
-	_ = problem.New
+	_  access.Principal
+	cv access.ChannelView
+	sv access.SessionView
+	_  = sql.ErrNoRows
+	_  = problem.New
+	_  = cv
+	_  = sv
 )

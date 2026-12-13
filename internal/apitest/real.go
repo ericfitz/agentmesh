@@ -1,0 +1,268 @@
+//go:build apitest
+
+package apitest
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/ericfitz/agentmesh/internal/config"
+	"github.com/ericfitz/agentmesh/internal/httpserver"
+	"github.com/ericfitz/agentmesh/internal/middleware"
+	"github.com/ericfitz/agentmesh/internal/store"
+	"github.com/ericfitz/agentmesh/internal/store/fixture"
+	"github.com/ericfitz/agentmesh/internal/store/storetest"
+	"github.com/ericfitz/agentmesh/internal/store/wake"
+	"github.com/ericfitz/agentmesh/internal/wire"
+)
+
+// PairSessionBudget is storetest.PairSessionBudget: see it for what it counts and
+// for TestPair_OracleSessionLimit, which checks it against the database.
+const PairSessionBudget = storetest.PairSessionBudget
+
+// Sessions is the database sessions the instance holds at most: its pool and
+// its wake poller.
+func (i *Instance) Sessions() int { return i.MaxConns + 1 }
+
+// PairWorstCase is the sessions a pair can hold at most: both pools, both
+// pollers, and the run's owner pool and runtime pool.
+func PairWorstCase(a, b *Instance) int { return a.Sessions() + b.Sessions() + a.Env.FixedSessions() }
+
+// realConfig is the production configuration of one test instance: the
+// defaults of the settings table, the run's store settings.
+func realConfig(env *storetest.Env) config.Config {
+	sc := env.Config
+	return config.Config{
+		Listen:                  "127.0.0.1:0",
+		LogLevel:                slog.LevelInfo,
+		MaxRequestBytes:         1 << 20,
+		RateRequestsPerMinute:   600,
+		RateWriteBytesPerMinute: 8 << 20,
+		RateAuthPerMinute:       30,
+		DBEngine:                sc.Engine,
+		DBMaxOpenConns:          sc.MaxOpenConns,
+		DBMaxIdleConns:          sc.MaxIdleConns,
+		WakePollInterval:        wake.DefaultInterval,
+
+		AgentTokenLifetime:   60 * time.Minute,
+		SessionLease:         60 * time.Second,
+		SessionRetention:     24 * time.Hour,
+		WatchMax:             50 * time.Second,
+		CatchupMaxAge:        24 * time.Hour,
+		CatchupMaxMessages:   100,
+		IdempotencyRetention: 24 * time.Hour,
+		InboxesEnabled:       true,
+		ChannelCreationOpen:  true,
+		Registration:         config.RegistrationOpen,
+	}
+}
+
+// StartReal starts one instance of the production server over the run's
+// schema: wire.Build's handlers, start steps and wake poller, behind the whole
+// chain. mods change the configuration before the stores open.
+func StartReal(t *testing.T, mods ...func(*config.Config)) *Instance {
+	t.Helper()
+	env := realEnv(t)
+	return startReal(t, env, mods)
+}
+
+// StartRealPair starts two real instances on one schema: two replicas. Each
+// pool is sized so that the pair, with both pollers and the owner connection,
+// stays within PairSessionBudget (a mod that raises db_max_open_conns past
+// that fails the test).
+func StartRealPair(t *testing.T, mods ...func(*config.Config)) (a, b *Instance) {
+	t.Helper()
+	env := realEnv(t)
+	pool := env.PairPoolSize()
+	if pool < 2 {
+		t.Fatalf("apitest: PairSessionBudget %d leaves a pool of %d per instance", PairSessionBudget, pool)
+	}
+	size := func(c *config.Config) {
+		c.DBMaxOpenConns = pool
+		c.DBMaxIdleConns = min(c.DBMaxIdleConns, pool)
+	}
+	all := append([]func(*config.Config){size}, mods...)
+	a = startReal(t, env, all)
+	b = startReal(t, env, all)
+	if n := PairWorstCase(a, b); n > PairSessionBudget {
+		t.Fatalf("apitest: a pair holds up to %d sessions, over PairSessionBudget %d", n, PairSessionBudget)
+	}
+	return a, b
+}
+
+func realEnv(t *testing.T) *storetest.Env {
+	t.Helper()
+	e, err := Engine()
+	if err != nil {
+		t.Fatal(err)
+	}
+	env, ok := storetest.EnvOf(e)
+	if !ok {
+		t.Fatalf("apitest: no %s run: AGENTMESH_TEST_ENGINES must select %s", e, e)
+	}
+	return env
+}
+
+func startReal(t *testing.T, env *storetest.Env, mods []func(*config.Config)) *Instance {
+	t.Helper()
+	cfg := realConfig(env)
+	for _, m := range mods {
+		m(&cfg)
+	}
+	if cfg.DBMaxOpenConns < 2 {
+		t.Fatalf("apitest: db_max_open_conns is %d, at least 2", cfg.DBMaxOpenConns)
+	}
+	sc := env.Config
+	sc.MaxOpenConns, sc.MaxIdleConns = cfg.DBMaxOpenConns, min(cfg.DBMaxIdleConns, cfg.DBMaxOpenConns)
+
+	proxy := newGate()
+	db, err := store.OpenForTest(t.Context(), sc, proxy.wrap)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+
+	in := &Instance{Env: env, Store: db, Logs: &bytes.Buffer{}, Proxy: proxy, logMu: &sync.Mutex{}, MaxConns: cfg.DBMaxOpenConns}
+	log := middleware.NewLogger(lockedWriter{mu: in.logMu, buf: in.Logs}, slog.LevelInfo)
+
+	// The poller lives until cleanup, past the test body's own context use.
+	pctx, cancel := context.WithCancel(context.WithoutCancel(t.Context()))
+	poller, err := wake.Start(pctx, sc, cfg.WakePollInterval, log)
+	if err != nil {
+		cancel()
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		cancel()
+		sctx, scancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer scancel()
+		_ = poller.StopContext(sctx)
+	})
+
+	app, err := wire.Build(cfg, db, log, poller)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := wire.RunSteps(t.Context(), app.Steps); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if app.Stop != nil {
+			sctx, scancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer scancel()
+			app.Stop(sctx)
+		}
+	})
+
+	h, err := httpserver.New(httpserver.Deps{
+		Log:         log,
+		Impl:        app.Server,
+		Implemented: app.Implemented,
+		Unsupported: app.Unsupported,
+		Auth:        app.Auth,
+		StoreClass:  db.Dialect().Classify,
+		AuthLookups: cfg.AuthLookups(),
+		Limits: httpserver.Limits{
+			RequestsPerMinute:   cfg.RateRequestsPerMinute,
+			WriteBytesPerMinute: cfg.RateWriteBytesPerMinute,
+			AuthPerMinute:       cfg.RateAuthPerMinute,
+		},
+		TrustedProxies:  cfg.TrustedProxies,
+		MaxRequestBytes: cfg.MaxRequestBytes,
+		Now:             time.Now,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(h)
+	t.Cleanup(srv.Close)
+	in.URL, in.Client = srv.URL, srv.Client()
+	return in
+}
+
+// Do sends method target with a's token as the bearer (nil sends none). A
+// non-nil body is sent as JSON (a string or []byte is sent as it is); hdr
+// holds header name and value pairs and may replace the defaults. It returns
+// the status and the raw body.
+func (i *Instance) Do(t *testing.T, method, target string, a *fixture.Agent, body any, hdr ...string) (status int, raw []byte) {
+	t.Helper()
+	if len(hdr)%2 != 0 {
+		t.Fatalf("apitest: Do takes header name and value pairs, got %d strings", len(hdr))
+	}
+	var rd io.Reader
+	switch b := body.(type) {
+	case nil:
+	case string:
+		rd = bytes.NewReader([]byte(b))
+	case []byte:
+		rd = bytes.NewReader(b)
+	default:
+		enc, err := json.Marshal(body)
+		if err != nil {
+			t.Fatalf("apitest: encode the body: %v", err)
+		}
+		rd = bytes.NewReader(enc)
+	}
+	req, err := http.NewRequestWithContext(t.Context(), method, i.URL+target, rd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a != nil {
+		req.Header.Set("Authorization", "Bearer "+a.Token)
+	}
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	for k := 0; k < len(hdr); k += 2 {
+		req.Header.Set(hdr[k], hdr[k+1])
+	}
+	resp, err := i.Client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	raw, err = io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return resp.StatusCode, raw
+}
+
+// JSON is Do, decoding a non-empty body into out when out is not nil, and
+// returns the status.
+func (i *Instance) JSON(t *testing.T, method, target string, a *fixture.Agent, body any, out any, hdr ...string) int {
+	t.Helper()
+	status, raw := i.Do(t, method, target, a, body, hdr...)
+	if out != nil && len(raw) > 0 {
+		if err := json.Unmarshal(raw, out); err != nil {
+			t.Fatalf("apitest: %s %s answered %d with a body that is not the expected JSON: %v (%q)", method, target, status, err, raw)
+		}
+	}
+	return status
+}
+
+// Problem decodes an error answer: its code, whether it is retryable and its
+// member errors.
+func (i *Instance) Problem(t *testing.T, raw []byte) (code string, retryable bool, errs []map[string]any) {
+	t.Helper()
+	var p struct {
+		Code      string           `json:"code"`
+		Retryable bool             `json:"retryable"`
+		Errors    []map[string]any `json:"errors"`
+	}
+	if err := json.Unmarshal(raw, &p); err != nil {
+		t.Fatalf("apitest: not a problem answer: %v (%q)", err, raw)
+	}
+	if p.Code == "" {
+		t.Fatalf("apitest: a problem answer with no code: %q", raw)
+	}
+	return p.Code, p.Retryable, p.Errors
+}

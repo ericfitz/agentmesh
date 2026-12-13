@@ -86,8 +86,20 @@ func TestHandlers_DuplicateOperation(t *testing.T) {
 	}
 }
 
+// The unsupported list holds for any stream state: it is the three streams'
+// lists in order, and every entry names an operation Implemented reports.
 func TestHandlers_Unsupported(t *testing.T) {
-	if got := Unsupported(); len(got) != 0 {
-		t.Errorf("Unsupported() = %v, want none", got)
+	want := slices.Concat(identity.Unsupported, chat.Unsupported, delivery.Unsupported)
+	if got := Unsupported(); len(got)+len(want) != 0 && !reflect.DeepEqual(got, want) {
+		t.Errorf("Unsupported() = %v, want %v", got, want)
+	}
+	impl, err := Implemented()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, in := range Unsupported() {
+		if !impl[in.Operation] {
+			t.Errorf("unsupported entry %v names an operation that is not implemented", in)
+		}
 	}
 }

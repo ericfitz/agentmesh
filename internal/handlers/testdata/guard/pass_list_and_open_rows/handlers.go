@@ -38,8 +38,15 @@ func (h Handlers) CreateEnrollmentToken(ctx context.Context, req api.CreateEnrol
 		return nil, problem.New(dec.Code, "refused")
 	}
 	err = h.d.DB.InTx(ctx, func(tx *sql.Tx) error {
-		_, _, lerr := kit.LockCaller(ctx, h.d, tx, p)
-		return lerr
+		lp, _, lerr := kit.LockCaller(ctx, h.d, tx, p)
+		if lerr != nil {
+			return lerr
+		}
+		d2, derr := access.Decide(&lp, "create_enrollment_token", access.ServerFacts("create_enrollment_token"))
+		if derr != nil || !d2.Allowed {
+			return problem.New(d2.Code, "refused")
+		}
+		return nil
 	})
 	_ = req
 	return nil, err
@@ -76,7 +83,7 @@ func (h Handlers) ListChannels(ctx context.Context, req api.ListChannelsRequestO
 	if !dec.Allowed {
 		return nil, problem.New(dec.Code, "refused")
 	}
-	ch := access.ChannelView{ID: 1}
+	ch := cv
 	if d := access.FilterChannel(p, ch, nil, false, h.d.Settings.Access); !d.Allowed || !access.MayRead(p, ch, nil, h.d.Settings.Access) {
 		return nil, nil
 	}
@@ -86,7 +93,11 @@ func (h Handlers) ListChannels(ctx context.Context, req api.ListChannelsRequestO
 
 // Keep every import used in the fixtures that do not need it.
 var (
-	_ = access.Principal{}
-	_ = sql.ErrNoRows
-	_ = problem.New
+	_  access.Principal
+	cv access.ChannelView
+	sv access.SessionView
+	_  = sql.ErrNoRows
+	_  = problem.New
+	_  = cv
+	_  = sv
 )

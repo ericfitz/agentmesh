@@ -340,17 +340,37 @@ func TestUnsupported_BadEntry(t *testing.T) {
 	}
 }
 
-func TestUnsupported_PartOneEmpty(t *testing.T) {
-	if len(handlers.Unsupported()) != 0 {
-		t.Errorf("handlers.Unsupported() = %v", handlers.Unsupported())
-	}
+// The handlers' implemented set and unsupported list agree for any stream
+// state: getLiveness is implemented, the list builds against the contract and
+// every entry names an implemented operation.
+func TestUnsupported_HandlersConsistent(t *testing.T) {
 	impl, err := handlers.Implemented()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !reflect.DeepEqual(impl, map[string]bool{"getLiveness": true}) {
-		t.Errorf("handlers.Implemented() = %v", impl)
+	if !impl["getLiveness"] {
+		t.Errorf("getLiveness is not implemented: %v", impl)
 	}
+	doc, err := api.GetSpec()
+	if err != nil {
+		t.Fatal(err)
+	}
+	tab, err := opmeta.Load(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	list := handlers.Unsupported()
+	if _, err := middleware.NewUnsupported(list, impl, tab); err != nil {
+		t.Errorf("NewUnsupported(handlers.Unsupported(), Implemented()) = %v", err)
+	}
+	for _, in := range list {
+		if !impl[in.Operation] {
+			t.Errorf("unsupported entry %v names an operation that is not implemented", in)
+		}
+	}
+}
+
+func TestUnsupported_GetLivenessTakesNoInput(t *testing.T) {
 	for _, op := range operations(t) {
 		if op.ID != "getLiveness" {
 			continue

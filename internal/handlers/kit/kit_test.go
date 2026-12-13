@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 	"testing"
 
 	"github.com/ericfitz/agentmesh/internal/access"
@@ -133,8 +134,18 @@ func TestAudit(t *testing.T) {
 		t.Fatal(err)
 	}
 	if rec["level"] != "INFO" || rec["audit"] != true || rec["operation"] != "create_identity" ||
-		rec["target"] != "identity 12" || rec["outcome"] != "ok" || rec["extra"] != "x" || rec["identity_id"] != float64(9) {
+		rec["target"] != "identity 12" || rec["outcome"] != "ok" || rec["extra"] != "x" || rec["identity_id"] != float64(9) || rec["actor"] != "root" {
 		t.Errorf("record %v", rec)
+	}
+	// A caller's attributes cannot repeat or override the fixed keys.
+	buf.Reset()
+	kit.Audit(ctx, log, "op", "t", "ok", slog.Bool("audit", false), slog.String("outcome", "forged"), slog.String("actor", "evil"), slog.String("operation", "x"), slog.String("kept", "y"))
+	if n := strings.Count(buf.String(), `"audit":`) + strings.Count(buf.String(), `"outcome":`) + strings.Count(buf.String(), `"actor":`) + strings.Count(buf.String(), `"operation":`); n != 4 {
+		t.Errorf("a fixed key repeats: %s", buf.String())
+	}
+	rec = nil
+	if err := json.Unmarshal(buf.Bytes(), &rec); err != nil || rec["outcome"] != "ok" || rec["audit"] != true || rec["actor"] != "root" || rec["kept"] != "y" {
+		t.Errorf("record %v %v", rec, err)
 	}
 	// The level is info at least: an error-level logger drops it, a nil logger is safe.
 	kit.Audit(ctx, nil, "x", "y", "z")

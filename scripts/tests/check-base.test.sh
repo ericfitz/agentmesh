@@ -57,6 +57,18 @@ gitc commit -qm two
 run origin/main
 check "the merge base is the common commit" '[[ $rc -eq 0 && $out == "OK $head" ]]'
 
+# A tag named like the base must not shadow it: the merge base still comes from the branch.
+gitc tag origin/main HEAD
+run origin/main
+check "a tag named like a remote base does not shadow it" '[[ $rc -eq 0 && $out == "OK $head" ]]'
+gitc tag -d origin/main >/dev/null
+gitc branch shadowed HEAD
+gitc tag shadowed "$head"
+run shadowed
+check "a tag named like a local base does not shadow it" '[[ $rc -eq 0 && $out == "OK $(gitc rev-parse HEAD)" ]]'
+gitc tag -d shadowed >/dev/null
+gitc branch -D shadowed >/dev/null
+
 run origin/no-such-branch
 check "an unknown base is an ERR naming it" '[[ $rc -eq 1 && $out == ERR*origin/no-such-branch* ]]'
 

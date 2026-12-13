@@ -40,11 +40,18 @@ if [[ $base == origin/* ]] && git remote get-url origin >/dev/null 2>&1; then
 	GIT_TERMINAL_PROMPT=0 perl -e 'alarm 60; exec @ARGV' git fetch --quiet origin "refs/heads/$branch:refs/remotes/origin/$branch" >/dev/null 2>&1 || true
 fi
 
-if ! git rev-parse --verify --quiet "refs/remotes/$base^{commit}" >/dev/null 2>&1 && ! git rev-parse --verify --quiet "refs/heads/$base^{commit}" >/dev/null 2>&1; then
+# The ref that was verified, fully qualified: a tag or branch of the same name
+# must not shadow it when git resolves the bare name.
+ref=
+if git rev-parse --verify --quiet "refs/remotes/$base^{commit}" >/dev/null 2>&1; then
+	ref=refs/remotes/$base
+elif git rev-parse --verify --quiet "refs/heads/$base^{commit}" >/dev/null 2>&1; then
+	ref=refs/heads/$base
+else
 	err "cannot compute CHANGED: the base $base does not resolve to a branch; run git fetch origin, or pass CHECK_BASE=<ref> or CHANGED=..."
 fi
 
-if ! sha=$(git merge-base HEAD "$base" 2>/dev/null) || [[ -z $sha ]]; then
+if ! sha=$(git merge-base HEAD "$ref" 2>/dev/null) || [[ -z $sha ]]; then
 	err "cannot compute CHANGED: no merge base with $base; run git fetch origin, or pass CHECK_BASE=<ref> or CHANGED=..."
 fi
 say "OK $sha"

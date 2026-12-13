@@ -13,6 +13,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
+	"runtime"
 	"slices"
 	"sort"
 	"strings"
@@ -30,26 +32,34 @@ import (
 //
 // Rules (the names fixtures assert):
 //
-//	principal-field      a selector .Admin or .ScopeID on an access.Principal, or on a receiver whose type does not resolve
-//	permission-bit       a name of access.Permissions: the type, a constant of it, or a field of that type
+//	principal-field      a selector .Admin or .ScopeID that resolves to access.Principal's field (embedding included), or on a
+//	                     receiver whose type does not resolve
+//	permission-bit       a name of access.Permissions: the type, a constant of it, a field of that type, a key of a composite
+//	                     literal that names such a field, or an unkeyed access.Entry literal
 //	facts-literal        an access.Facts composite literal
 //	facts-constructor    access.ChannelFacts or access.SessionFacts (handlers call DecideChannel and DecideSession)
 //	forbidden-call       access.Effective or access.OutsideScope
 //	can-see-identity     access.CanSeeIdentity outside the method of a list operation
 //	unclassified-access  an access function the guard has no rule for
-//	decide-missing       an exported Handlers method that never calls Decide, DecideChannel or DecideSession
+//	decide-missing       an exported method that is an operation of api.StrictServerInterface (by name, on any receiver type)
+//	                     or any exported method of a type named Handlers, that never calls Decide, DecideChannel or DecideSession
 //	decide-name          a decision call whose operation is not the method's own snake_case name, or is not a constant
 //	decide-bare-row      access.Decide for a channel or session row (DecideChannel and DecideSession carry those)
 //	decide-row-kind      DecideChannel for a row that is not a channel row, or DecideSession for one that is not a session row
 //	decide-discarded     the first decision's result is not assigned to a variable
-//	decide-ungated       the first decision is not tested by an if that returns before the method's first write
+//	decide-ungated       the first decision is not tested by an if that returns before the method's first write, or the
+//	                     test is not "!x.Allowed" (alone, or or-ed with error tests)
+//	view-literal         a composite literal of access.Principal, access.Decision or an access view type
+//	principal-convert    a conversion to or from access.Principal
+//	forbidden-import     reflect or unsafe in a non-test handler file
+//	lock-unrevalidated   a kit.LockCaller call whose returned principal no later gated decision uses
 const (
 	modPath    = "github.com/ericfitz/agentmesh"
 	accessPath = modPath + "/internal/access"
 )
 
 // exemptPackages are directories under internal/handlers the guard skips, by
-// exact name. handlerstest is the HTTP tests' stub: it reads Principal.Admin
+// exact path relative to internal/handlers. handlerstest is the HTTP tests' stub: it reads Principal.Admin
 // to answer whoami and is linked only into tests.
 var exemptPackages = []string{"handlerstest"}
 
@@ -62,6 +72,17 @@ var (
 	listOnlyFuncs      = []string{"CanSeeIdentity"}
 	permissionNames    = []string{"Read", "Write", "Admin", "Relay", "Permissions"}
 	decisionFuncs      = []string{"Decide", "DecideChannel", "DecideSession"}
+	// viewTypes are the access types a handler never builds: it receives them
+	// from the stores and from kit.
+	viewTypes = []string{"Principal", "Decision", "IdentityView", "ChannelView", "SessionView", "RegTokenView", "ServerTokenView"}
+	// trustedBuilders are the directories (relative to internal/handlers) that
+	// build Principals and views: kit makes the principal from the context and
+	// from a locked row.
+	trustedBuilders = []string{"kit"}
+	// forbiddenImports are packages a non-test handler file never imports.
+	forbiddenImports = []string{"reflect", "unsafe"}
+	// noDecision are operations that touch nothing and decide nothing.
+	noDecision = []string{"GetLiveness"}
 )
 
 type violation struct{ rule, where, msg string }
@@ -139,7 +160,7 @@ func checkDir(t *testing.T, dir string) (vs []violation, typeErrs []error, files
 	info := &types.Info{Types: map[ast.Expr]types.TypeAndValue{}, Uses: map[*ast.Ident]types.Object{}, Selections: map[*ast.SelectorExpr]*types.Selection{}}
 	conf := types.Config{Importer: newImporter(t, fset), Error: func(err error) { typeErrs = append(typeErrs, err) }}
 	_, _ = conf.Check(parsed[0].Name.Name, fset, parsed, info)
-	g := &guard{fset: fset, info: info}
+	g := &guard{fset: fset, info: info, ops: operationNames(t), builder: slices.Contains(trustedBuilders, filepath.ToSlash(dir))}
 	for _, f := range parsed {
 		g.file(f)
 	}
@@ -151,6 +172,9 @@ type guard struct {
 	info *types.Info
 	vs   []violation
 	fn   *ast.FuncDecl // the function being walked
+	ops  map[string]bool
+	// builder: the directory may build views (trustedBuilders).
+	builder bool
 }
 
 func (g *guard) add(n ast.Node, rule, format string, args ...any) {
@@ -181,6 +205,9 @@ func isNamed(t types.Type, pkg, name string) bool {
 
 func (g *guard) file(f *ast.File) {
 	for _, imp := range f.Imports {
+		if path := strings.Trim(imp.Path.Value, `"`); slices.Contains(forbiddenImports, path) {
+			g.add(imp, "forbidden-import", "import of %s", path)
+		}
 		if imp.Name != nil && imp.Name.Name == "." && strings.Trim(imp.Path.Value, `"`) == accessPath {
 			g.add(imp, "unclassified-access", "dot-import of internal/access hides its names from the guard")
 		}
@@ -196,19 +223,154 @@ func (g *guard) file(f *ast.File) {
 		case *ast.SelectorExpr:
 			g.selector(n)
 		case *ast.CompositeLit:
-			if tv, ok := g.info.Types[n]; ok && isNamed(tv.Type, accessPath, "Facts") {
-				g.add(n, "facts-literal", "an access.Facts literal")
-			} else if se, ok := n.Type.(*ast.SelectorExpr); ok && g.isAccessPkg(se.X) && se.Sel.Name == "Facts" {
-				g.add(n, "facts-literal", "an access.Facts literal")
-			}
+			g.literal(n)
+		case *ast.CallExpr:
+			g.conversion(n)
 		}
 		return true
 	})
 	for _, d := range f.Decls {
-		if fd, ok := d.(*ast.FuncDecl); ok && fd.Body != nil && fd.Recv != nil && fd.Name.IsExported() && isHandlersRecv(fd) {
+		if fd, ok := d.(*ast.FuncDecl); ok && g.checked(fd) {
 			g.method(fd)
 		}
 	}
+}
+
+// literal checks a composite literal: Facts and the view types are never built
+// in a handler, and an Entry's Permissions are never set there.
+func (g *guard) literal(n *ast.CompositeLit) {
+	var tn string
+	if tv, ok := g.info.Types[n]; ok {
+		t := tv.Type
+		if nt, ok := t.(*types.Named); ok && nt.Obj().Pkg() != nil && nt.Obj().Pkg().Path() == accessPath {
+			tn = nt.Obj().Name()
+		}
+	}
+	if tn == "" {
+		if se, ok := n.Type.(*ast.SelectorExpr); ok && g.isAccessPkg(se.X) {
+			tn = se.Sel.Name
+		}
+	}
+	switch {
+	case tn == "Facts":
+		g.add(n, "facts-literal", "an access.Facts literal")
+	case slices.Contains(viewTypes, tn) && !g.builder:
+		g.add(n, "view-literal", "an access.%s literal: handlers take it from kit and the stores", tn)
+	}
+	for _, el := range n.Elts {
+		kv, ok := el.(*ast.KeyValueExpr)
+		if !ok {
+			if tn == "Entry" {
+				g.add(el, "permission-bit", "an unkeyed access.Entry literal sets its Permissions")
+			}
+			continue
+		}
+		if id, ok := kv.Key.(*ast.Ident); ok {
+			if v, ok := g.info.Uses[id].(*types.Var); ok && v.IsField() && isNamed(v.Type(), accessPath, "Permissions") {
+				g.add(kv, "permission-bit", "the literal key %s holds access.Permissions", id.Name)
+			}
+		}
+	}
+}
+
+// conversion flags T(x) where T or x is access.Principal: a copy under another
+// type would carry Admin and ScopeID past the field rule.
+func (g *guard) conversion(c *ast.CallExpr) {
+	tv, ok := g.info.Types[c.Fun]
+	if !ok || !tv.IsType() || len(c.Args) != 1 {
+		return
+	}
+	if isNamed(tv.Type, accessPath, "Principal") {
+		g.add(c, "principal-convert", "a conversion to access.Principal")
+		return
+	}
+	if at, ok := g.info.Types[c.Args[0]]; ok && isNamed(at.Type, accessPath, "Principal") {
+		g.add(c, "principal-convert", "a conversion from access.Principal")
+	}
+}
+
+// fieldOwner is the named type that declares the field sel selects, following
+// the embedded fields of the index path.
+func fieldOwner(sel *types.Selection) types.Type {
+	cur := sel.Recv()
+	idx := sel.Index()
+	for _, i := range idx[:len(idx)-1] {
+		for {
+			p, ok := cur.(*types.Pointer)
+			if !ok {
+				break
+			}
+			cur = p.Elem()
+		}
+		st, ok := cur.Underlying().(*types.Struct)
+		if !ok || i >= st.NumFields() {
+			return nil
+		}
+		cur = st.Field(i).Type()
+	}
+	return cur
+}
+
+var (
+	opOnce  sync.Once
+	opNames map[string]bool
+)
+
+// operationNames are the methods of api.StrictServerInterface.
+func operationNames(t *testing.T) map[string]bool {
+	t.Helper()
+	opOnce.Do(func() {
+		pkg, err := newImporter(t, token.NewFileSet()).Import(modPath + "/internal/api")
+		if err != nil {
+			return
+		}
+		obj := pkg.Scope().Lookup("StrictServerInterface")
+		if obj == nil {
+			return
+		}
+		it, ok := obj.Type().Underlying().(*types.Interface)
+		if !ok {
+			return
+		}
+		opNames = map[string]bool{}
+		for m := range it.Methods() {
+			opNames[m.Name()] = true
+		}
+	})
+	if len(opNames) == 0 {
+		t.Fatal("guard: no operations found in api.StrictServerInterface")
+	}
+	return opNames
+}
+
+// checked reports whether the guard holds fd to the decision rules: an
+// exported method that is an operation, whatever its receiver's name, or any
+// exported method of a type named Handlers.
+func (g *guard) checked(fd *ast.FuncDecl) bool {
+	if fd.Body == nil || fd.Recv == nil || !fd.Name.IsExported() {
+		return false
+	}
+	if isUnimplemented(g.fset.Position(fd.Pos()).Filename, fd) {
+		return false // answers not_implemented and touches nothing
+	}
+	if isHandlersRecv(fd) {
+		return true
+	}
+	return g.ops[fd.Name.Name] && !slices.Contains(noDecision, fd.Name.Name)
+}
+
+// isUnimplemented reports a method of Unimplemented in unimplemented.go, the
+// one place that answers not_implemented for every operation no stream has.
+func isUnimplemented(file string, fd *ast.FuncDecl) bool {
+	if filepath.Base(file) != "unimplemented.go" || len(fd.Recv.List) != 1 {
+		return false
+	}
+	t := fd.Recv.List[0].Type
+	if s, ok := t.(*ast.StarExpr); ok {
+		t = s.X
+	}
+	id, ok := t.(*ast.Ident)
+	return ok && id.Name == "Unimplemented"
 }
 
 func isHandlersRecv(fd *ast.FuncDecl) bool {
@@ -247,7 +409,7 @@ func (g *guard) selector(se *ast.SelectorExpr) {
 	sel := g.info.Selections[se]
 	if name == "Admin" || name == "ScopeID" {
 		switch {
-		case sel != nil && isNamed(sel.Recv(), accessPath, "Principal"):
+		case sel != nil && sel.Kind() == types.FieldVal && fieldOwner(sel) != nil && isNamed(fieldOwner(sel), accessPath, "Principal"):
 			g.add(se, "principal-field", "%s of an access.Principal", name)
 		case sel == nil && !g.isPkgIdent(se.X):
 			g.add(se, "principal-field", "%s on a receiver whose type does not resolve", name)
@@ -337,24 +499,181 @@ func (g *guard) method(fd *ast.FuncDecl) {
 		g.add(first, "decide-discarded", "the first decision's result is discarded")
 		return
 	}
+	gate := g.gateAfter(fd, as, id.Name)
+	if gate == nil {
+		g.add(first, "decide-ungated", "no if statement that returns on !%s.Allowed (alone or or-ed with error tests) follows the decision", id.Name)
+		return
+	}
+	if len(writes) > 0 && gate.End() > slices.Min(writes) {
+		g.add(gate, "decide-ungated", "the decision is tested after the method's first write (%s)", g.fset.Position(slices.Min(writes)))
+	}
+	g.locks(fd, decisions, assigned)
+}
+
+// gateAfter finds the first if statement after as whose condition refuses on
+// !name.Allowed, alone or or-ed with error tests, and whose body returns.
+func (g *guard) gateAfter(fd *ast.FuncDecl, as *ast.AssignStmt, name string) ast.Node {
 	var gate ast.Node
 	ast.Inspect(fd.Body, func(n ast.Node) bool {
 		is, ok := n.(*ast.IfStmt)
 		if !ok || gate != nil || is.Pos() < as.End() {
 			return gate == nil
 		}
-		if mentions(is.Cond, id.Name) && returns(is.Body) {
+		if g.refuses(is.Cond, name) && returns(is.Body) {
 			gate = is
 		}
 		return gate == nil
 	})
-	if gate == nil {
-		g.add(first, "decide-ungated", "no if statement that returns tests the result %s", id.Name)
-		return
+	return gate
+}
+
+// refuses reports whether cond is "!name.Allowed" or a chain of || whose every
+// term is that or an error test (x != nil, x an error), with at least one
+// "!name.Allowed": nothing else (dec.Allowed || true, a conjunction, a call)
+// is a gate.
+func (g *guard) refuses(cond ast.Expr, name string) bool {
+	var terms []ast.Expr
+	var flat func(e ast.Expr)
+	flat = func(e ast.Expr) {
+		switch e := e.(type) {
+		case *ast.ParenExpr:
+			flat(e.X)
+		case *ast.BinaryExpr:
+			if e.Op == token.LOR {
+				flat(e.X)
+				flat(e.Y)
+				return
+			}
+			terms = append(terms, e)
+		default:
+			terms = append(terms, e)
+		}
 	}
-	if len(writes) > 0 && gate.End() > slices.Min(writes) {
-		g.add(gate, "decide-ungated", "the decision is tested after the method's first write (%s)", g.fset.Position(slices.Min(writes)))
+	flat(cond)
+	denied := false
+	for _, t := range terms {
+		switch {
+		case isNotAllowed(t, name):
+			denied = true
+		case g.isErrTest(t):
+		default:
+			return false
+		}
 	}
+	return denied
+}
+
+func isNotAllowed(e ast.Expr, name string) bool {
+	for {
+		pe, ok := e.(*ast.ParenExpr)
+		if !ok {
+			break
+		}
+		e = pe.X
+	}
+	u, ok := e.(*ast.UnaryExpr)
+	if !ok || u.Op != token.NOT {
+		return false
+	}
+	x := u.X
+	for {
+		pe, ok := x.(*ast.ParenExpr)
+		if !ok {
+			break
+		}
+		x = pe.X
+	}
+	se, ok := x.(*ast.SelectorExpr)
+	if !ok || se.Sel.Name != "Allowed" {
+		return false
+	}
+	id, ok := se.X.(*ast.Ident)
+	return ok && id.Name == name
+}
+
+// isErrTest reports "x != nil" with x of an error type.
+func (g *guard) isErrTest(e ast.Expr) bool {
+	be, ok := e.(*ast.BinaryExpr)
+	if !ok || be.Op != token.NEQ {
+		return false
+	}
+	isNil := func(x ast.Expr) bool {
+		id, ok := x.(*ast.Ident)
+		return ok && id.Name == "nil"
+	}
+	x := be.X
+	if isNil(be.X) {
+		x = be.Y
+	} else if !isNil(be.Y) {
+		return false
+	}
+	tv, ok := g.info.Types[x]
+	return ok && tv.Type != nil && types.Implements(tv.Type, errorType())
+}
+
+func errorType() *types.Interface {
+	return types.Universe.Lookup("error").Type().Underlying().(*types.Interface)
+}
+
+// locks checks that each kit.LockCaller call's returned principal is used by a
+// later decision that is itself gated: the locked row's flags decide, not the
+// token's.
+func (g *guard) locks(fd *ast.FuncDecl, decisions []*ast.CallExpr, assigned map[*ast.CallExpr]*ast.AssignStmt) {
+	ast.Inspect(fd.Body, func(n ast.Node) bool {
+		c, ok := n.(*ast.CallExpr)
+		if !ok || !g.isLockCaller(c) {
+			return true
+		}
+		as := lockAssign(fd, c)
+		if as == nil || len(as.Lhs) == 0 {
+			g.add(c, "lock-unrevalidated", "kit.LockCaller's principal is not assigned")
+			return true
+		}
+		id, ok := as.Lhs[0].(*ast.Ident)
+		if !ok || id.Name == "_" {
+			g.add(c, "lock-unrevalidated", "kit.LockCaller's principal is discarded")
+			return true
+		}
+		for _, d := range decisions {
+			if d.Pos() < c.End() || len(d.Args) == 0 || !mentions(d.Args[0], id.Name) {
+				continue
+			}
+			da := assigned[d]
+			if da == nil || len(da.Lhs) == 0 {
+				continue
+			}
+			did, ok := da.Lhs[0].(*ast.Ident)
+			if !ok || did.Name == "_" {
+				continue
+			}
+			if g.gateAfter(fd, da, did.Name) != nil {
+				return true
+			}
+		}
+		g.add(c, "lock-unrevalidated", "no gated decision after kit.LockCaller uses the principal %s it returns", id.Name)
+		return true
+	})
+}
+
+// lockAssign finds the assignment whose single right-hand side is c.
+func lockAssign(fd *ast.FuncDecl, c *ast.CallExpr) *ast.AssignStmt {
+	var out *ast.AssignStmt
+	ast.Inspect(fd.Body, func(n ast.Node) bool {
+		if as, ok := n.(*ast.AssignStmt); ok && len(as.Rhs) == 1 && as.Rhs[0] == c {
+			out = as
+		}
+		return out == nil
+	})
+	return out
+}
+
+func (g *guard) isLockCaller(c *ast.CallExpr) bool {
+	se, ok := c.Fun.(*ast.SelectorExpr)
+	if !ok || se.Sel.Name != "LockCaller" {
+		return false
+	}
+	obj, ok := g.info.Uses[se.Sel].(*types.Func)
+	return ok && obj.Pkg() != nil && obj.Pkg().Path() == modPath+"/internal/handlers/kit"
 }
 
 func (g *guard) constString(args []ast.Expr, i int) (string, bool) {
@@ -442,7 +761,7 @@ func TestHandlers_Guard(t *testing.T) {
 		if err != nil || !d.IsDir() {
 			return err
 		}
-		if d.Name() == "testdata" || (path != "." && slices.Contains(exemptPackages, d.Name())) {
+		if d.Name() == "testdata" || slices.Contains(exemptPackages, filepath.ToSlash(path)) {
 			return filepath.SkipDir
 		}
 		dirs = append(dirs, path)
@@ -453,8 +772,12 @@ func TestHandlers_Guard(t *testing.T) {
 	}
 	total := 0
 	for _, dir := range dirs {
-		vs, _, n := checkDir(t, dir)
+		vs, typeErrs, n := checkDir(t, dir)
 		total += n
+		for _, te := range typeErrs {
+			// A package that does not type-check is not proved: fail closed.
+			t.Errorf("%s: type error: %v", dir, te)
+		}
 		for _, v := range vs {
 			t.Errorf("%s", v)
 		}
@@ -463,7 +786,7 @@ func TestHandlers_Guard(t *testing.T) {
 		t.Errorf("the guard looked at %d files: the walk is broken", total)
 	}
 	for _, name := range exemptPackages {
-		if _, err := os.Stat(name); err != nil {
+		if st, err := os.Stat(name); err != nil || !st.IsDir() {
 			t.Errorf("exempt package %s: %v", name, err)
 		}
 	}
@@ -493,6 +816,23 @@ func TestHandlers_Guard_Fixtures(t *testing.T) {
 		"permission_bit":          "permission-bit",
 		"permission_field":        "permission-bit",
 		"channel_op_on_session":   "decide-row-kind",
+		"view_literal_principal":  "view-literal",
+		"view_literal_decision":   "view-literal",
+		"view_literal_channel":    "view-literal",
+		"principal_embedded":      "principal-field",
+		"principal_convert":       "principal-convert",
+		"principal_convert_to":    "principal-convert",
+		"gate_or_true":            "decide-ungated",
+		"gate_not_negated":        "decide-ungated",
+		"gate_and":                "decide-ungated",
+		"entry_permissions_key":   "permission-bit",
+		"entry_positional":        "permission-bit",
+		"renamed_receiver":        "decide-missing",
+		"import_reflect":          "forbidden-import",
+		"import_unsafe":           "forbidden-import",
+		"lock_discarded":          "lock-unrevalidated",
+		"lock_other_principal":    "lock-unrevalidated",
+		"lock_ungated":            "lock-unrevalidated",
 		"pass":                    "",
 		"pass_list_and_open_rows": "",
 	}
@@ -548,5 +888,133 @@ func TestHandlers_Guard_AccessFuncsClassified(t *testing.T) {
 		if pkg.Scope().Lookup(n) == nil {
 			t.Errorf("the guard classifies access.%s, which does not exist", n)
 		}
+	}
+}
+
+// handlerOrigins: every operation method of Server is declared in a stream
+// package, in this package (GetLiveness) or in internal/api (Unimplemented),
+// whatever the stream calls its receiver: a method promoted from anywhere else
+// would carry no decision the guard has seen.
+func TestHandlers_Guard_ServerMethodOrigins(t *testing.T) {
+	ops := operationNames(t)
+	st := reflect.TypeOf(Server{})
+	n := 0
+	for m := range st.Methods() {
+		if !ops[m.Name] {
+			continue
+		}
+		n++
+		name := runtime.FuncForPC(m.Func.Pointer()).Name()
+		ok := false
+		for _, prefix := range []string{
+			modPath + "/internal/handlers/identity.", modPath + "/internal/handlers/chat.", modPath + "/internal/handlers/delivery.",
+			modPath + "/internal/handlers.", modPath + "/internal/api.",
+		} {
+			ok = ok || strings.HasPrefix(name, prefix)
+		}
+		if !ok {
+			t.Errorf("Server.%s is declared at %s, outside the packages the guard walks", m.Name, name)
+		}
+	}
+	if n == 0 {
+		t.Error("Server has no operation methods: the origin check looked at nothing")
+	}
+}
+
+// forbiddenAccessRefs lists the files under root that name one of names in
+// internal/access (by selector on the package's import name), skipping
+// internal/access itself and testdata directories.
+func forbiddenAccessRefs(root string, names []string) ([]string, error) {
+	var out []string
+	err := filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			switch d.Name() {
+			case "testdata", ".git", ".claude", ".local", "node_modules", "vendor":
+				if path != root {
+					return filepath.SkipDir
+				}
+			}
+			if filepath.ToSlash(path) == filepath.ToSlash(filepath.Join(root, "internal", "access")) {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if !strings.HasSuffix(path, ".go") {
+			return nil
+		}
+		f, err := parser.ParseFile(token.NewFileSet(), path, nil, 0)
+		if err != nil {
+			return fmt.Errorf("parse %s: %w", path, err)
+		}
+		local := ""
+		for _, imp := range f.Imports {
+			if strings.Trim(imp.Path.Value, `"`) != accessPath {
+				continue
+			}
+			local = "access"
+			if imp.Name != nil {
+				local = imp.Name.Name
+			}
+			if local == "." {
+				out = append(out, path+": dot-import of internal/access")
+			}
+		}
+		if local == "" || local == "." || local == "_" {
+			return nil
+		}
+		ast.Inspect(f, func(n ast.Node) bool {
+			if se, ok := n.(*ast.SelectorExpr); ok {
+				if id, ok := se.X.(*ast.Ident); ok && id.Name == local && slices.Contains(names, se.Sel.Name) {
+					out = append(out, path+": access."+se.Sel.Name)
+				}
+			}
+			return true
+		})
+		return nil
+	})
+	return out, err
+}
+
+// Only internal/access builds the facts and takes the effective permissions:
+// no other package of the module, a test or a tool included, names them.
+func TestModule_OnlyAccessUsesFactsAndEffective(t *testing.T) {
+	names := []string{"ChannelFacts", "SessionFacts", "Effective", "OutsideScope"}
+	got, err := forbiddenAccessRefs(filepath.Join("..", ".."), names)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, g := range got {
+		t.Errorf("%s: only internal/access may use it", g)
+	}
+	// The scanner sees a use, an aliased import and a dot-import, and skips testdata.
+	got, err = forbiddenAccessRefs(filepath.Join("testdata", "modscan"), names)
+	if err != nil {
+		t.Fatal(err)
+	}
+	slices.Sort(got)
+	want := []string{
+		filepath.Join("testdata", "modscan", "alias", "a.go") + ": access.Effective",
+		filepath.Join("testdata", "modscan", "dot", "a.go") + ": dot-import of internal/access",
+		filepath.Join("testdata", "modscan", "use", "a.go") + ": access.ChannelFacts",
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("scanner found %v, want %v", got, want)
+	}
+}
+
+// A directory that does not type-check reports its errors, so TestHandlers_Guard
+// cannot pass over a package it could not resolve.
+func TestHandlers_Guard_TypeErrorsSurface(t *testing.T) {
+	dir := t.TempDir()
+	src := "package bad\n\nvar x int = \"not an int\"\n"
+	if err := os.WriteFile(filepath.Join(dir, "bad.go"), []byte(src), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, typeErrs, n := checkDir(t, dir)
+	if n != 1 || len(typeErrs) == 0 {
+		t.Errorf("files %d, type errors %v: want the error reported", n, typeErrs)
 	}
 }

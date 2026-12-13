@@ -21,7 +21,7 @@ func (h Handlers) SendMessage(ctx context.Context, req api.SendMessageRequestObj
 	if p.Admin {
 		_ = req
 	}
-	dec, err := access.DecideChannel(&p, "send_message", access.ChannelView{}, nil, false, h.d.Settings.Access)
+	dec, err := access.DecideChannel(&p, "send_message", cv, nil, false, h.d.Settings.Access)
 	if err != nil {
 		return nil, kit.Problem(h.d, err)
 	}
@@ -29,8 +29,15 @@ func (h Handlers) SendMessage(ctx context.Context, req api.SendMessageRequestObj
 		return nil, problem.New(dec.Code, "refused")
 	}
 	err = h.d.DB.InTx(ctx, func(tx *sql.Tx) error {
-		_, _, lerr := kit.LockCaller(ctx, h.d, tx, p)
-		return lerr
+		lp, _, lerr := kit.LockCaller(ctx, h.d, tx, p)
+		if lerr != nil {
+			return lerr
+		}
+		d2, derr := access.DecideChannel(&lp, "send_message", cv, nil, false, h.d.Settings.Access)
+		if derr != nil || !d2.Allowed {
+			return problem.New(d2.Code, "refused")
+		}
+		return nil
 	})
 	if err != nil {
 		return nil, kit.Problem(h.d, err)
@@ -41,7 +48,11 @@ func (h Handlers) SendMessage(ctx context.Context, req api.SendMessageRequestObj
 
 // Keep every import used in the fixtures that do not need it.
 var (
-	_ = access.Principal{}
-	_ = sql.ErrNoRows
-	_ = problem.New
+	_  access.Principal
+	cv access.ChannelView
+	sv access.SessionView
+	_  = sql.ErrNoRows
+	_  = problem.New
+	_  = cv
+	_  = sv
 )

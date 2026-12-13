@@ -702,6 +702,39 @@ func TestConfig_Part2Settings(t *testing.T) {
 			t.Errorf("a configured mode overrides the default: %q, %v", c.Registration, err)
 		}
 	})
+	t.Run("registration default with a proxy or a public name", func(t *testing.T) {
+		// Unset registration on loopback resolves to enrollment once either is set.
+		for name, extra := range map[string]string{
+			"trusted_proxies": withKey("trusted_proxies", "[10.0.0.0/8]"),
+			"public_base_url": withKey("public_base_url", "https://am.example.com"),
+		} {
+			c, err := Load(write(t, withKey("listen", "127.0.0.1:8420")+extra), nil)
+			if err != nil || c.Registration != "enrollment" {
+				t.Errorf("%s on loopback: %q, %v; want enrollment", name, c.Registration, err)
+			}
+			c, err = Load(write(t, withKey("listen", "127.0.0.1:8420")+withKey("registration", "open")+extra), nil)
+			if err != nil || c.Registration != "open" {
+				t.Errorf("%s with registration open: %q, %v; want open", name, c.Registration, err)
+			}
+		}
+	})
+	t.Run("a loopback public_base_url does not force enrollment", func(t *testing.T) {
+		for _, u := range []string{"http://localhost:8420", "https://LOCALHOST", "http://127.0.0.1:8420", "http://[::1]:8420/base"} {
+			c, err := Load(write(t, withKey("listen", "127.0.0.1:8420")+withKey("public_base_url", strconv.Quote(u))), nil)
+			if err != nil || c.Registration != "open" {
+				t.Errorf("%s: registration %q, %v; want open", u, c.Registration, err)
+			}
+		}
+		// A loopback origin does not soften a non-loopback listener, and a proxy list still forces enrollment.
+		c, err := Load(write(t, withKey("listen", "0.0.0.0:8420")+withKey("public_base_url", "http://localhost:8420")), nil)
+		if err != nil || c.Registration != "enrollment" {
+			t.Errorf("0.0.0.0 with a loopback origin: %q, %v", c.Registration, err)
+		}
+		c, err = Load(write(t, withKey("listen", "127.0.0.1:8420")+withKey("public_base_url", "http://localhost:8420")+withKey("trusted_proxies", "[10.0.0.0/8]")), nil)
+		if err != nil || c.Registration != "enrollment" {
+			t.Errorf("a loopback origin with trusted_proxies: %q, %v", c.Registration, err)
+		}
+	})
 	t.Run("environment overrides", func(t *testing.T) {
 		c, err := Load(write(t, ""), []string{"AGENTMESH_SERVER_SESSION_LEASE_SECONDS=90", "AGENTMESH_SERVER_REGISTRATION=enrollment"})
 		if err != nil || c.SessionLease != 90*time.Second || c.Registration != "enrollment" {
@@ -713,7 +746,12 @@ func TestConfig_Part2Settings(t *testing.T) {
 		if err != nil || c.PublicBaseURL != "https://am.example.com" {
 			t.Errorf("%q, %v", c.PublicBaseURL, err)
 		}
-		for _, bad := range []string{"am.example.com", "ftp://am.example.com", "https://user:pw@am.example.com", "https://am.example.com/?q=1", "https://"} {
+		// The parsed form is stored: the host's case is kept by net/url, a path escape is normalized.
+		c, err = Load(write(t, withKey("public_base_url", "https://am.example.com/a%2fb")), nil)
+		if err != nil || c.PublicBaseURL != "https://am.example.com/a%2fb" {
+			t.Errorf("stored form %q, %v", c.PublicBaseURL, err)
+		}
+		for _, bad := range []string{"am.example.com", "ftp://am.example.com", "https://user:pw@am.example.com", "https://am.example.com/?q=1", "https://", "https://am.example.com/#", "https://am.example.com/#frag", "https://am.example.com/a#b"} {
 			_, err := Load(write(t, withKey("public_base_url", strconv.Quote(bad))), nil)
 			if err == nil || !strings.Contains(err.Error(), "public_base_url") || strings.Contains(err.Error(), "pw@") {
 				t.Errorf("%q: err = %v, want one naming the key and echoing no credential", bad, err)
