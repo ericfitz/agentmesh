@@ -223,7 +223,116 @@ func TestRule_identity_50_CreateAgent(t *testing.T) {
 		}
 	}
 
-	// 7. Scope set to done by direct UPDATE is conflict; unknown scope is not_found.
+	// 6b. Validation rejection table (Definition of Done B: one case per rejection branch).
+	// Mismatched alg/crv passes OpenAPI enum checks and reaches handler credential.CheckJWKS.
+	badKeyJWK := makeEd25519JWKMap(t, "kbad", true)
+	badKeyJWK["alg"] = "ES256"
+	validationCases := []struct {
+		name        string
+		body        map[string]any
+		wantMembers []string
+	}{
+		{
+			name: "jwks with client_secret_basic",
+			body: map[string]any{
+				"name":                       in.Env.Unique("vb1"),
+				"kind":                       "agent",
+				"token_endpoint_auth_method": "client_secret_basic",
+				"jwks":                       map[string]any{"keys": []any{makeEd25519JWKMap(t, "k3", true)}},
+			},
+			wantMembers: []string{"jwks"},
+		},
+		{
+			name: "private_key_jwt without jwks",
+			body: map[string]any{
+				"name":                       in.Env.Unique("vb2"),
+				"kind":                       "agent",
+				"token_endpoint_auth_method": authMethodPrivateKeyJWT,
+			},
+			wantMembers: []string{"jwks"},
+		},
+		{
+			name: "bad key set (mismatched alg for Ed25519)",
+			body: map[string]any{
+				"name":                       in.Env.Unique("vb3"),
+				"kind":                       "agent",
+				"token_endpoint_auth_method": authMethodPrivateKeyJWT,
+				"jwks":                       map[string]any{"keys": []any{badKeyJWK}},
+			},
+			wantMembers: []string{"jwks"},
+		},
+		{
+			name: "invalid character in name",
+			body: map[string]any{
+				"name": "Bad_Name",
+				"kind": "agent",
+			},
+			wantMembers: []string{"name"},
+		},
+		{
+			name: "over-long name (64 bytes)",
+			body: map[string]any{
+				"name": strings.Repeat("a", 64),
+				"kind": "agent",
+			},
+			wantMembers: []string{"name"},
+		},
+		{
+			name: "unrecognized token_endpoint_auth_method",
+			body: map[string]any{
+				"name":                       in.Env.Unique("vb6"),
+				"kind":                       "agent",
+				"token_endpoint_auth_method": "none",
+			},
+			wantMembers: []string{"token_endpoint_auth_method"},
+		},
+		{
+			name: "multiple errors at once (bad name + private_key_jwt without jwks)",
+			body: map[string]any{
+				"name":                       "server",
+				"kind":                       "agent",
+				"token_endpoint_auth_method": authMethodPrivateKeyJWT,
+			},
+			wantMembers: []string{"name", "jwks"},
+		},
+	}
+	for _, tc := range validationCases {
+		status, raw = in.Do(t, "POST", "/v1/identities", &adm, tc.body)
+		if status != 400 {
+			t.Fatalf("%s: status %d %s, want 400", tc.name, status, raw)
+		}
+		code, _, errs := in.Problem(t, raw)
+		if code != "validation" {
+			t.Errorf("%s: code %q, want validation", tc.name, code)
+		}
+		gotMembers := map[string]bool{}
+		for _, e := range errs {
+			if m, ok := e["member"].(string); ok {
+				gotMembers[m] = true
+			}
+		}
+		for _, wantM := range tc.wantMembers {
+			if !gotMembers[wantM] {
+				t.Errorf("%s: validation errors %v did not name %q", tc.name, errs, wantM)
+			}
+		}
+	}
+
+	// 7. Open scope succeeds with scope echoed in response; done scope is conflict; unknown scope is not_found.
+	openScope := fixture.NewScope(t, in.Env, in.Env.Unique("opensc"))
+	scopedName := in.Env.Unique("agopen")
+	var cScoped createdIdentityBody
+	if status := in.JSON(t, "POST", "/v1/identities", &adm, map[string]any{
+		"name":  scopedName,
+		"kind":  "agent",
+		"scope": openScope,
+	}, &cScoped); status != 201 {
+		t.Fatalf("create in open scope: status %d, want 201", status)
+	}
+	if cScoped.Identity.Scope == nil || *cScoped.Identity.Scope != openScope {
+		t.Fatalf("create in open scope: response scope = %v, want %d", cScoped.Identity.Scope, openScope)
+	}
+
 	doneScope := fixture.NewScope(t, in.Env, in.Env.Unique("donesc"))
 	if _, err := in.Env.DB.SQL().ExecContext(t.Context(),
 		"UPDATE scopes SET state = 'done' WHERE id = "+p(1), doneScope); err != nil {

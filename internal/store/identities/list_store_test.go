@@ -9,6 +9,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -257,7 +258,7 @@ func TestIdentities_CreateAgent_Store(t *testing.T) {
 			{"jwt no keys", identities.NewAgent{Name: env.Unique("bm4"), Method: "private_key_jwt"}, credential.ErrBadKeys},
 			{"supplied secret missing prefix", identities.NewAgent{Name: env.Unique("bm5"), Method: "client_secret_basic", Secret: secret.New("not-prefixed-0123456789abcdefghijklmnopqrstuvwxyz")}, identities.ErrBadInput},
 			{"supplied secret too short", identities.NewAgent{Name: env.Unique("bm6"), Method: "client_secret_basic", Secret: secret.New("amsec_short")}, identities.ErrBadInput},
-			{"supplied secret oversized", identities.NewAgent{Name: env.Unique("bm7"), Method: "client_secret_basic", Secret: secret.New("amsec_" + string(make([]byte, 251)))}, identities.ErrBadInput},
+			{"supplied secret oversized", identities.NewAgent{Name: env.Unique("bm7"), Method: "client_secret_basic", Secret: secret.New("amsec_" + strings.Repeat("a", 251))}, identities.ErrBadInput},
 			{"duplicate name", identities.NewAgent{Name: c1.View.Name(), Method: "client_secret_basic"}, identities.ErrNameTaken},
 		}
 		for _, tc := range badCases {
@@ -267,6 +268,15 @@ func TestIdentities_CreateAgent_Store(t *testing.T) {
 			})
 			if !errors.Is(err, tc.want) {
 				t.Errorf("%s: err = %v, want %v", tc.name, err, tc.want)
+			}
+			if tc.name != "duplicate name" {
+				var cnt int64
+				if qerr := env.DB.SQL().QueryRowContext(ctx, "SELECT count(*) FROM identities WHERE name = "+p(1), tc.in.Name).Scan(&cnt); qerr != nil {
+					t.Fatalf("%s: count check: %v", tc.name, qerr)
+				}
+				if cnt != 0 {
+					t.Errorf("%s: inserted %d rows on error, want 0", tc.name, cnt)
+				}
 			}
 		}
 
@@ -345,6 +355,19 @@ func TestIdentities_ListAndDescribe_Store(t *testing.T) {
 			return nil
 		}); err != nil {
 			t.Fatalf("seed identities: %v", err)
+		}
+
+		// Insert a human row directly to exercise the SQL kind filter (list.go) on both engines.
+		var humanID int64
+		humanName := env.Unique("lhum")
+		if err := env.DB.InTx(ctx, func(tx *sql.Tx) error {
+			var err error
+			humanID, err = d.InsertReturningID(ctx, tx,
+				"INSERT INTO identities (name, kind, admin, scope_id, created_at) VALUES ("+p(1)+", 'human', "+p(2)+", NULL, "+d.Now()+")",
+				humanName, d.Bool(false))
+			return err
+		}); err != nil {
+			t.Fatalf("insert human row: %v", env.DB.Describe("insert human row", err))
 		}
 
 		// Mark retiredV retired and its inbox deleted (simulating identity-59).
@@ -450,6 +473,48 @@ func TestIdentities_ListAndDescribe_Store(t *testing.T) {
 		// Scoped caller cannot Describe another scope's agent.
 		if _, err := s.Describe(ctx, env.DB.SQL(), scopedCaller, true, scopedBV.ID()); !errors.Is(err, ports.ErrNotFound) {
 			t.Fatalf("Describe(other scope) err = %v, want ports.ErrNotFound", err)
+		}
+
+		// Unscoped admin kind filter: nil includes human, agent excludes human, human returns only human.
+		allAdmin := walkAllIdentities(t, s, env, identities.ListFilter{Caller: adminCaller, Limit: 50})
+		sawHumanAll := false
+		for _, it := range allAdmin {
+			if it.View.ID() == humanID {
+				sawHumanAll = true
+			}
+		}
+		if !sawHumanAll {
+			t.Errorf("admin unfiltered list missed human row %d", humanID)
+		}
+
+		agentKind := access.Agent
+		onlyAgents := walkAllIdentities(t, s, env, identities.ListFilter{Caller: adminCaller, Kind: &agentKind, Limit: 50})
+		sawAdmInAgents := false
+		for _, it := range onlyAgents {
+			if it.View.ID() == humanID || it.View.Kind() != access.Agent {
+				t.Errorf("kind=agent list returned non-agent %+v", it.View)
+			}
+			if it.View.ID() == admV.ID() {
+				sawAdmInAgents = true
+			}
+		}
+		if !sawAdmInAgents {
+			t.Error("kind=agent list missed admin agent")
+		}
+
+		humanKind := access.Human
+		onlyHumans := walkAllIdentities(t, s, env, identities.ListFilter{Caller: adminCaller, Kind: &humanKind, Limit: 50})
+		sawHumanOnly := false
+		for _, it := range onlyHumans {
+			if it.View.Kind() != access.Human {
+				t.Errorf("kind=human list returned non-human %+v", it.View)
+			}
+			if it.View.ID() == humanID {
+				sawHumanOnly = true
+			}
+		}
+		if !sawHumanOnly {
+			t.Errorf("kind=human list missed human row %d", humanID)
 		}
 
 		// Invalid inputs rejected with ErrBadInput.
