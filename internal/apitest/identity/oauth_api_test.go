@@ -1,0 +1,261 @@
+//go:build apitest
+
+package identity_test
+
+import (
+	"encoding/base64"
+	"encoding/json"
+	"io"
+	"log/slog"
+	"net/http"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/ericfitz/agentmesh/internal/api"
+	"github.com/ericfitz/agentmesh/internal/apitest"
+	"github.com/ericfitz/agentmesh/internal/config"
+	"github.com/ericfitz/agentmesh/internal/handlers"
+	"github.com/ericfitz/agentmesh/internal/opmeta"
+)
+
+func rawReq(t *testing.T, in *apitest.Instance, method, path, contentType, body string, headers ...string) (int, http.Header, []byte) {
+	t.Helper()
+	var rdr io.Reader
+	if body != "" {
+		rdr = strings.NewReader(body)
+	}
+	req, err := http.NewRequestWithContext(t.Context(), method, in.URL+path, rdr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if contentType != "" {
+		req.Header.Set("Content-Type", contentType)
+	}
+	for i := 0; i+1 < len(headers); i += 2 {
+		if strings.EqualFold(headers[i], "Host") {
+			req.Host = headers[i+1]
+			continue
+		}
+		req.Header.Add(headers[i], headers[i+1])
+	}
+	resp, err := in.Client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	raw, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return resp.StatusCode, resp.Header, raw
+}
+
+func TestRule_identity_29_Metadata(t *testing.T) {
+	in := apitest.StartReal(t)
+	status, _, raw := rawReq(t, in, http.MethodGet, "/.well-known/oauth-authorization-server", "", "")
+	if status != http.StatusOK {
+		t.Fatalf("metadata status = %d %s, want 200", status, raw)
+	}
+	var doc struct {
+		Issuer             string   `json:"issuer"`
+		TokenEndpoint      string   `json:"token_endpoint"`
+		RegistrationEP     string   `json:"registration_endpoint"`
+		RevocationEndpoint string   `json:"revocation_endpoint"`
+		GrantTypes         []string `json:"grant_types_supported"`
+		AuthMethods        []string `json:"token_endpoint_auth_methods_supported"`
+		AuthSigningAlgVals []string `json:"token_endpoint_auth_signing_alg_values_supported"`
+	}
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatalf("unmarshal metadata: %v (%s)", err, raw)
+	}
+	wantIssuer := strings.TrimRight(in.Issuer, "/")
+	if doc.Issuer != wantIssuer {
+		t.Errorf("issuer = %q, want %q", doc.Issuer, wantIssuer)
+	}
+	if doc.TokenEndpoint != wantIssuer+"/oauth/token" {
+		t.Errorf("token_endpoint = %q, want %q", doc.TokenEndpoint, wantIssuer+"/oauth/token")
+	}
+	if doc.RegistrationEP != wantIssuer+"/oauth/register" {
+		t.Errorf("registration_endpoint = %q, want %q", doc.RegistrationEP, wantIssuer+"/oauth/register")
+	}
+	if doc.RevocationEndpoint != wantIssuer+"/oauth/revoke" {
+		t.Errorf("revocation_endpoint = %q, want %q", doc.RevocationEndpoint, wantIssuer+"/oauth/revoke")
+	}
+	if !slices.Equal(doc.GrantTypes, []string{"client_credentials"}) {
+		t.Errorf("grant_types_supported = %v, want [client_credentials]", doc.GrantTypes)
+	}
+	if !slices.Equal(doc.AuthMethods, []string{"client_secret_basic", "private_key_jwt"}) {
+		t.Errorf("token_endpoint_auth_methods_supported = %v", doc.AuthMethods)
+	}
+	if !slices.Equal(doc.AuthSigningAlgVals, []string{"EdDSA", "ES256"}) {
+		t.Errorf("token_endpoint_auth_signing_alg_values_supported = %v", doc.AuthSigningAlgVals)
+	}
+}
+
+func TestRule_identity_29_IssuerNeverFromHost(t *testing.T) {
+	const configured = "https://mesh.example"
+	in := apitest.StartReal(t, func(c *config.Config) {
+		c.PublicBaseURL = configured
+	})
+	// Use Hosts allowed by HostCheck (api-35) that differ from configured's host
+	// ("mesh.example"): the listener's own loopback address and localhost:9999.
+	// Any Host-derived issuer would answer http://127.0.0.1:<port> or http://localhost:9999.
+	for _, host := range []string{"", "localhost:9999"} {
+		var hdrs []string
+		if host != "" {
+			hdrs = []string{"Host", host}
+		}
+		status, _, raw := rawReq(t, in, http.MethodGet, "/.well-known/oauth-authorization-server", "", "", hdrs...)
+		if status != http.StatusOK {
+			t.Fatalf("Host=%q metadata status = %d %s, want 200", host, status, raw)
+		}
+		var m map[string]any
+		if err := json.Unmarshal(raw, &m); err != nil {
+			t.Fatal(err)
+		}
+		if m["issuer"] != configured {
+			t.Errorf("Host=%q issuer = %v, want %q", host, m["issuer"], configured)
+		}
+		for k, suffix := range map[string]string{ //nolint:gosec // OAuth 2.0 endpoint paths, not credentials
+			"token_endpoint":        "/oauth/token",
+			"registration_endpoint": "/oauth/register",
+			"revocation_endpoint":   "/oauth/revoke",
+		} {
+			if m[k] != configured+suffix {
+				t.Errorf("Host=%q %s = %v, want %q", host, k, m[k], configured+suffix)
+			}
+		}
+	}
+}
+
+func TestRule_api_71_Info(t *testing.T) {
+	in := apitest.StartReal(t, func(c *config.Config) {
+		c.InboxesEnabled = false
+		c.Registration = config.RegistrationEnrollment
+	})
+	status, _, raw := rawReq(t, in, http.MethodGet, "/v1/info", "", "")
+	if status != http.StatusOK {
+		t.Fatalf("getInfo status = %d %s, want 200", status, raw)
+	}
+	var top map[string]any
+	if err := json.Unmarshal(raw, &top); err != nil {
+		t.Fatal(err)
+	}
+	if top["api_version"] != "v1" {
+		t.Errorf("api_version = %v, want v1", top["api_version"])
+	}
+	if _, hasSignIn := top["sign_in_issuers"]; hasSignIn {
+		t.Errorf("sign_in_issuers must be absent in part 2, got %v", top["sign_in_issuers"])
+	}
+	feats, _ := top["features"].(map[string]any)
+	if feats["inboxes"] != false || feats["semantic_search"] != false || feats["registration"] != config.RegistrationEnrollment {
+		t.Errorf("features = %+v, want inboxes=false semantic_search=false registration=enrollment", feats)
+	}
+}
+
+func TestRule_api_70_VersionInPath(t *testing.T) {
+	doc, err := api.GetSpec()
+	if err != nil {
+		t.Fatal(err)
+	}
+	table, err := opmeta.Load(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	impl, err := handlers.Implemented()
+	if err != nil {
+		t.Fatal(err)
+	}
+	exempt := map[string]bool{
+		"getLiveness":                    true,
+		"getAuthorizationServerMetadata": true,
+		"registerClient":                 true,
+		"updateClient":                   true,
+		"issueToken":                     true,
+		"revokeToken":                    true,
+	}
+	for id := range impl {
+		op, ok := table.ByID(id)
+		if !ok {
+			t.Fatalf("implemented op %q missing from spec", id)
+		}
+		if exempt[id] {
+			continue
+		}
+		if !strings.HasPrefix(op.Path, "/v1/") {
+			t.Errorf("implemented op %s has path %q, want /v1/ prefix", id, op.Path)
+		}
+	}
+}
+
+func TestOAuth_BasicClientIDBound_API(t *testing.T) {
+	in := apitest.StartReal(t, func(c *config.Config) {
+		c.LogLevel = slog.LevelDebug
+	})
+	longID := strings.Repeat("a", 64)
+	ctrlID := "bad\x01id"
+	for name, cid := range map[string]string{
+		"64_byte_client_id": longID,
+		"ctrl_char_id":      ctrlID,
+	} {
+		t.Run(name, func(t *testing.T) {
+			hdr := "Basic " + base64.StdEncoding.EncodeToString([]byte(cid+":amsec_secret"))
+			status, _, raw := rawReq(t, in, http.MethodPost, "/oauth/token", "application/x-www-form-urlencoded", "grant_type=client_credentials", "Authorization", hdr)
+			if status != http.StatusUnauthorized || !strings.Contains(string(raw), `"invalid_client"`) {
+				t.Fatalf("%s: status %d %s, want 401 invalid_client", name, status, raw)
+			}
+			if strings.Contains(in.LogText(), cid) {
+				t.Errorf("%s: bad client_id leaked into logs", name)
+			}
+		})
+	}
+}
+
+func TestRule_api_50_OAuth_API(t *testing.T) {
+	in := apitest.StartReal(t)
+	for _, tc := range []struct {
+		method, path, ct, body string
+	}{
+		{http.MethodPost, "/oauth/register", "application/json", `{"client_name":"a"}`},
+		{http.MethodPut, "/oauth/register/pai", "application/json", `{"client_name":"pai"}`},
+		{http.MethodPost, "/oauth/token", "application/x-www-form-urlencoded", "grant_type=client_credentials"},
+		{http.MethodPost, "/oauth/revoke", "application/x-www-form-urlencoded", "token=amtok_abc"},
+	} {
+		status, _, raw := rawReq(t, in, tc.method, tc.path, tc.ct, tc.body, "Idempotency-Key", "7d2c1f8e-0b1a-4f6c-9a64-2f5e9c1d3b77")
+		if status != http.StatusBadRequest || !strings.Contains(string(raw), `"invalid_request"`) {
+			t.Errorf("%s %s: status %d %s, want 400 invalid_request", tc.method, tc.path, status, raw)
+		}
+	}
+}
+
+func TestOAuth_CredentialsNeverLogged_API(t *testing.T) {
+	in := apitest.StartReal(t, func(c *config.Config) {
+		c.LogLevel = slog.LevelDebug
+	})
+	const basicSentinel = "SENTINEL_BASIC_SECRET_NEVER_LOG_987654321"
+	const bearerSentinel = "SENTINEL_BEARER_TOKEN_NEVER_LOG_123456789"
+	basicHdr := "Basic " + base64.StdEncoding.EncodeToString([]byte("agent1:"+basicSentinel))
+	bearerHdr := "Bearer " + bearerSentinel
+
+	paths := []struct {
+		method, path, ct, body string
+	}{
+		{http.MethodPost, "/oauth/register", "application/json", `{"client_name":"a"}`},
+		{http.MethodPut, "/oauth/register/agent1", "application/json", `{"client_name":"agent1"}`},
+		{http.MethodPost, "/oauth/token", "application/x-www-form-urlencoded", "grant_type=client_credentials"},
+		{http.MethodPost, "/oauth/revoke", "application/x-www-form-urlencoded", "token=amtok_x"},
+	}
+	for _, p := range paths {
+		for _, hdr := range []string{basicHdr, bearerHdr} {
+			_, _, raw := rawReq(t, in, p.method, p.path, p.ct, p.body, "Authorization", hdr)
+			if strings.Contains(string(raw), basicSentinel) || strings.Contains(string(raw), bearerSentinel) {
+				t.Fatalf("%s %s: response leaked credential sentinel", p.method, p.path)
+			}
+		}
+	}
+	logs := in.LogText()
+	if strings.Contains(logs, basicSentinel) || strings.Contains(logs, bearerSentinel) {
+		t.Fatal("debug server logs leaked credential sentinel")
+	}
+}
