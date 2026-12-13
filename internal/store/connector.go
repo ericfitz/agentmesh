@@ -235,6 +235,9 @@ type callGuard struct {
 	s        *oraSession
 	kind     string // the call's kind, for the abort's log line
 	finished chan struct{}
+	waited   chan struct{} // closed when wait has returned
+	grace    time.Duration
+	onGrace  func() // test seam: runs when the grace has passed, before the abort
 	stop     func() bool
 	once     sync.Once
 	fired    atomic.Bool
@@ -243,21 +246,30 @@ type callGuard struct {
 // guard arms the abort for a call under ctx; nil (nothing to arm) when ctx can
 // never end. Call end when the call has returned.
 func (s *oraSession) guard(ctx context.Context, kind string) *callGuard {
+	return s.guardGrace(ctx, kind, AbortGrace)
+}
+
+// guardGrace is guard with the grace given (tests shorten it).
+func (s *oraSession) guardGrace(ctx context.Context, kind string, grace time.Duration) *callGuard {
 	if ctx.Done() == nil {
 		return nil
 	}
-	g := &callGuard{s: s, kind: kind, finished: make(chan struct{})}
+	g := &callGuard{s: s, kind: kind, grace: grace, finished: make(chan struct{}), waited: make(chan struct{})}
 	g.stop = context.AfterFunc(ctx, g.wait)
 	return g
 }
 
 // wait runs once the context has ended.
 func (g *callGuard) wait() {
-	t := time.NewTimer(AbortGrace)
+	defer close(g.waited)
+	t := time.NewTimer(g.grace)
 	defer t.Stop()
 	select {
 	case <-g.finished:
 	case <-t.C:
+		if g.onGrace != nil {
+			g.onGrace()
+		}
 		g.fired.Store(true)
 		// The sockets are closed, so the session is dead whatever the call
 		// returns next (a fetch can still end with end-of-results and a nil
@@ -274,13 +286,24 @@ func (g *callGuard) wait() {
 // end disarms the guard and returns err, or errAborted when the abort fired
 // and err is a failure (anything but the end of results). It is safe on a nil
 // guard and to call again.
+//
+// When the call returns just as the grace passes, wait may already have chosen
+// the timer (finished and the timer are both ready, and select picks either).
+// end then waits for that wait to finish, so the abort's effects (fired, lost,
+// the closed sockets) are in place before end returns and before the caller
+// checks ResetSession: a session whose close is in flight is never reused.
+// stop reports false exactly when wait has been started, and wait takes no
+// lock end holds (it waits on a timer and finished, which end has closed, and
+// takes the socket set's own mutex), so the wait cannot deadlock.
 func (g *callGuard) end(err error) error {
 	if g == nil {
 		return err
 	}
 	g.once.Do(func() {
 		close(g.finished)
-		g.stop()
+		if !g.stop() {
+			<-g.waited
+		}
 	})
 	return g.translate(err)
 }

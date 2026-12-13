@@ -138,3 +138,40 @@ func TestGuard_AbortedErrorIsALostTimeout(t *testing.T) {
 		t.Fatalf("class %s, want LostConnection", c)
 	}
 }
+
+// TestGuard_EndWaitsForAnAbortInFlight: when the call returns just as the
+// grace passes and wait has already taken the timer, end does not return
+// before the abort's effects are in place, so the session is never reused
+// while its close is in flight. The hook holds wait between the timer and the
+// abort, which is the interleaving select can pick.
+func TestGuard_EndWaitsForAnAbortInFlight(t *testing.T) {
+	var closes atomic.Int32
+	s := guardedSession(&closes)
+	s.Connection = &goora.Connection{}
+	ctx, cancel := context.WithCancel(t.Context())
+	g := s.guardGrace(ctx, "test", time.Millisecond)
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	g.onGrace = func() {
+		close(entered)
+		<-release
+	}
+	cancel()
+	<-entered // wait chose the timer; the abort has not run yet
+	ended := make(chan error, 1)
+	go func() { ended <- g.end(nil) }()
+	time.Sleep(20 * time.Millisecond) // end is now past close(finished)
+	close(release)
+	if err := <-ended; err != nil {
+		t.Fatalf("end(nil) = %v", err)
+	}
+	if !s.lost.Load() {
+		t.Fatal("end returned before the abort marked the session lost")
+	}
+	if err := s.ResetSession(t.Context()); !errors.Is(err, driver.ErrBadConn) {
+		t.Fatalf("ResetSession = %v, want driver.ErrBadConn", err)
+	}
+	if closes.Load() != 1 {
+		t.Fatalf("closes = %d, want 1", closes.Load())
+	}
+}
