@@ -86,6 +86,12 @@ type IdemResult struct {
 }
 
 // Idempotency runs a mutation once per key.
+//
+// authorize repeats the object decision (the scope gate and visibility), not
+// only authentication, so a stored result is never replayed to a caller who can
+// no longer see the object (api-51). Run never stores a not_found, forbidden or
+// unauthenticated Problem (api-52, ADR 0005 Decision 32): such a result is rolled
+// back and returned as an error, and the next request with the key runs again.
 type Idempotency interface {
 	// Run calls authorize first, on a fresh run and on a replay alike. A fresh run calls do in one
 	// transaction; a result without a Problem commits with its receipt; a result with a Problem is rolled
