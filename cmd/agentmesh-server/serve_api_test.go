@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"os"
@@ -22,6 +23,7 @@ import (
 	"github.com/ericfitz/agentmesh/internal/apitest"
 	"github.com/ericfitz/agentmesh/internal/store"
 	"github.com/ericfitz/agentmesh/internal/store/dialect"
+	"github.com/ericfitz/agentmesh/internal/store/schema"
 	"github.com/ericfitz/agentmesh/internal/store/storetest"
 	"github.com/ericfitz/agentmesh/internal/store/wake"
 )
@@ -167,8 +169,8 @@ func TestServe_VersionMismatch(t *testing.T) {
 		t.Fatal(storetest.DescribeError("lower the version", err))
 	}
 	code, out := runOut(t, "serve", "--config", writeStoreConfig(t, x.ExtraOwner(t, 1).Config, nil))
-	if code != 1 || !strings.Contains(out, "schema version 0") || !strings.Contains(out, "needs 1") {
-		t.Errorf("exit %d: %s; want 1 naming versions 0 and 1", code, out)
+	if code != 1 || !strings.Contains(out, fmt.Sprintf("schema version %d", schema.Version()-1)) || !strings.Contains(out, fmt.Sprintf("needs %d", schema.Version())) {
+		t.Errorf("exit %d: %s; want 1 naming versions %d and %d", code, out, schema.Version()-1, schema.Version())
 	}
 }
 
@@ -234,7 +236,7 @@ func TestAdminSchemaApply(t *testing.T) {
 	holderLine := regexp.MustCompile(`(?m)^holder apply-[0-9a-f]{16}$`)
 
 	code, out := apply()
-	if code != 0 || !holderLine.MatchString(out) || !strings.Contains(out, "applied 0 -> 1") {
+	if code != 0 || !holderLine.MatchString(out) || !strings.Contains(out, fmt.Sprintf("applied 0 -> %d", schema.Version())) {
 		t.Fatalf("first: exit %d: %s", code, out)
 	}
 	if strings.Contains(out, `"level":"info"`) {
@@ -243,7 +245,7 @@ func TestAdminSchemaApply(t *testing.T) {
 	if strings.Index(out, "holder ") > strings.Index(out, "applied") {
 		t.Errorf("the holder is printed after the run: %s", out)
 	}
-	if code, out := apply(); code != 0 || !strings.Contains(out, "applied 1 -> 1, 0 statements") {
+	if code, out := apply(); code != 0 || !strings.Contains(out, fmt.Sprintf("applied %d -> %d, 0 statements", schema.Version(), schema.Version())) {
 		t.Fatalf("second: exit %d: %s", code, out)
 	}
 	setLease("other-holder", 600000)
@@ -266,7 +268,7 @@ func TestAdminSchemaApply(t *testing.T) {
 		t.Errorf("take-over of a live lease: exit %d: %s", code, out)
 	}
 	setLease("other-holder", -1000)
-	if code, out := apply("--take-over", "other-holder"); code != 0 || !strings.Contains(out, "applied 1 -> 1") {
+	if code, out := apply("--take-over", "other-holder"); code != 0 || !strings.Contains(out, fmt.Sprintf("applied %d -> %d", schema.Version(), schema.Version())) {
 		t.Errorf("take-over of the expired lease: exit %d: %s", code, out)
 	}
 	if h := leaseHolder(); h != "" {

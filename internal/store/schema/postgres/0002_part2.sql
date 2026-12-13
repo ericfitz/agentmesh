@@ -1,0 +1,400 @@
+-- +stmt table scopes(id,name,state,created_at,done_at,retired_at)
+CREATE TABLE scopes (
+    id bigint GENERATED ALWAYS AS IDENTITY (MAXVALUE 9007199254740991),
+    name text COLLATE "C" NOT NULL CONSTRAINT sco_name_len CHECK (octet_length(name) <= 63),
+    state text COLLATE "C" NOT NULL CONSTRAINT sco_state_len CHECK (octet_length(state) <= 8)
+        CONSTRAINT sco_state_ck CHECK (state IN ('open', 'done', 'retired')),
+    created_at timestamptz(3) NOT NULL,
+    done_at timestamptz(3),
+    retired_at timestamptz(3),
+    CONSTRAINT sco_pk PRIMARY KEY (id),
+    CONSTRAINT sco_name_uq UNIQUE (name)
+)
+
+-- +stmt constraint identities.identities_scope_fk foreign-key(scope_id) scopes(id)
+ALTER TABLE identities ADD CONSTRAINT identities_scope_fk FOREIGN KEY (scope_id) REFERENCES scopes (id)
+
+-- +stmt index identities_scope_ix identities(scope_id)
+CREATE INDEX identities_scope_ix ON identities (scope_id)
+
+-- +stmt table credentials(id,identity_id,kind,secret_hash,created_at,revoked_at,live_identity_id)
+CREATE TABLE credentials (
+    id bigint GENERATED ALWAYS AS IDENTITY (MAXVALUE 9007199254740991),
+    identity_id bigint NOT NULL CONSTRAINT cred_identity_id_fk REFERENCES identities (id),
+    kind text COLLATE "C" NOT NULL CONSTRAINT cred_kind_len CHECK (octet_length(kind) <= 20)
+        CONSTRAINT cred_kind_ck CHECK (kind IN ('client_secret_basic', 'private_key_jwt')),
+    secret_hash text COLLATE "C" CONSTRAINT cred_secret_hash_len CHECK (octet_length(secret_hash) <= 64),
+    created_at timestamptz(3) NOT NULL,
+    revoked_at timestamptz(3),
+    live_identity_id bigint,
+    CONSTRAINT cred_pk PRIMARY KEY (id),
+    CONSTRAINT cred_live_identity_id_uq UNIQUE (live_identity_id),
+    CONSTRAINT cred_hash_ck CHECK ((kind = 'client_secret_basic' AND secret_hash IS NOT NULL) OR (kind <> 'client_secret_basic' AND secret_hash IS NULL)),
+    CONSTRAINT cred_live_ck CHECK ((live_identity_id IS NULL AND revoked_at IS NOT NULL) OR (live_identity_id IS NOT NULL AND live_identity_id = identity_id AND revoked_at IS NULL))
+)
+
+-- +stmt index cred_identity_id_ix credentials(identity_id)
+CREATE INDEX cred_identity_id_ix ON credentials (identity_id)
+
+-- +stmt table credential_keys(id,credential_id,ordinal,kty,crv,alg,kid,x,y)
+CREATE TABLE credential_keys (
+    id bigint GENERATED ALWAYS AS IDENTITY (MAXVALUE 9007199254740991),
+    credential_id bigint NOT NULL CONSTRAINT ckey_credential_id_fk REFERENCES credentials (id),
+    ordinal bigint NOT NULL CONSTRAINT ckey_ordinal_ck CHECK (ordinal BETWEEN 1 AND 10),
+    kty text COLLATE "C" NOT NULL CONSTRAINT ckey_kty_len CHECK (octet_length(kty) <= 8),
+    crv text COLLATE "C" NOT NULL CONSTRAINT ckey_crv_len CHECK (octet_length(crv) <= 16),
+    alg text COLLATE "C" NOT NULL CONSTRAINT ckey_alg_len CHECK (octet_length(alg) <= 8),
+    kid text COLLATE "C" CONSTRAINT ckey_kid_len CHECK (octet_length(kid) <= 128),
+    x text COLLATE "C" NOT NULL CONSTRAINT ckey_x_len CHECK (octet_length(x) <= 128),
+    y text COLLATE "C" CONSTRAINT ckey_y_len CHECK (octet_length(y) <= 128),
+    CONSTRAINT ckey_pk PRIMARY KEY (id),
+    CONSTRAINT ckey_credential_id_ordinal_uq UNIQUE (credential_id, ordinal)
+)
+
+-- +stmt table reg_tokens(id,identity_id,token_hash,created_at,revoked_at,live_identity_id)
+CREATE TABLE reg_tokens (
+    id bigint GENERATED ALWAYS AS IDENTITY (MAXVALUE 9007199254740991),
+    identity_id bigint NOT NULL CONSTRAINT regt_identity_id_fk REFERENCES identities (id),
+    token_hash text COLLATE "C" NOT NULL CONSTRAINT regt_token_hash_len CHECK (octet_length(token_hash) <= 64),
+    created_at timestamptz(3) NOT NULL,
+    revoked_at timestamptz(3),
+    live_identity_id bigint,
+    CONSTRAINT regt_pk PRIMARY KEY (id),
+    CONSTRAINT regt_token_hash_uq UNIQUE (token_hash),
+    CONSTRAINT regt_live_identity_id_uq UNIQUE (live_identity_id),
+    CONSTRAINT regt_live_ck CHECK ((live_identity_id IS NULL AND revoked_at IS NOT NULL) OR (live_identity_id IS NOT NULL AND live_identity_id = identity_id AND revoked_at IS NULL))
+)
+
+-- +stmt index regt_identity_id_ix reg_tokens(identity_id)
+CREATE INDEX regt_identity_id_ix ON reg_tokens (identity_id)
+
+-- +stmt table enroll_tokens(id,token_hash,label,identity_name,identity_id,scope_id,uses_left,expires_at,created_at,replaces,revoked_at)
+CREATE TABLE enroll_tokens (
+    id bigint GENERATED ALWAYS AS IDENTITY (MAXVALUE 9007199254740991),
+    token_hash text COLLATE "C" NOT NULL CONSTRAINT enrt_token_hash_len CHECK (octet_length(token_hash) <= 64),
+    label text COLLATE "C" CONSTRAINT enrt_label_len CHECK (octet_length(label) <= 63),
+    identity_name text COLLATE "C" CONSTRAINT enrt_identity_name_len CHECK (octet_length(identity_name) <= 63),
+    identity_id bigint CONSTRAINT enrt_identity_id_fk REFERENCES identities (id),
+    scope_id bigint CONSTRAINT enrt_scope_id_fk REFERENCES scopes (id),
+    uses_left bigint NOT NULL CONSTRAINT enrt_uses_left_ck CHECK (uses_left BETWEEN 0 AND 1000),
+    expires_at timestamptz(3) NOT NULL,
+    created_at timestamptz(3) NOT NULL,
+    replaces boolean NOT NULL,
+    revoked_at timestamptz(3),
+    CONSTRAINT enrt_pk PRIMARY KEY (id),
+    CONSTRAINT enrt_token_hash_uq UNIQUE (token_hash)
+)
+
+-- +stmt index enrt_identity_name_ix enroll_tokens(identity_name)
+CREATE INDEX enrt_identity_name_ix ON enroll_tokens (identity_name)
+
+-- +stmt index enrt_identity_id_ix enroll_tokens(identity_id)
+CREATE INDEX enrt_identity_id_ix ON enroll_tokens (identity_id)
+
+-- +stmt index enrt_scope_id_ix enroll_tokens(scope_id)
+CREATE INDEX enrt_scope_id_ix ON enroll_tokens (scope_id)
+
+-- +stmt table assertion_jtis(identity_id,jti,expires_at)
+CREATE TABLE assertion_jtis (
+    identity_id bigint NOT NULL CONSTRAINT ajti_identity_id_fk REFERENCES identities (id),
+    jti text COLLATE "C" NOT NULL CONSTRAINT ajti_jti_len CHECK (octet_length(jti) <= 256),
+    expires_at timestamptz(3) NOT NULL,
+    CONSTRAINT ajti_pk PRIMARY KEY (identity_id, jti)
+)
+
+-- +stmt index ajti_expires_at_ix assertion_jtis(expires_at)
+CREATE INDEX ajti_expires_at_ix ON assertion_jtis (expires_at)
+
+-- +stmt table admin_refs(id,identity_id,created_at)
+CREATE TABLE admin_refs (
+    id bigint GENERATED ALWAYS AS IDENTITY (MAXVALUE 9007199254740991),
+    identity_id bigint NOT NULL CONSTRAINT admr_identity_id_fk REFERENCES identities (id),
+    created_at timestamptz(3) NOT NULL,
+    CONSTRAINT admr_pk PRIMARY KEY (id),
+    CONSTRAINT admr_identity_id_uq UNIQUE (identity_id)
+)
+
+-- +stmt table bootstrap_bindings(id,entry_kind,entry_name,object_id,created_at)
+CREATE TABLE bootstrap_bindings (
+    id bigint GENERATED ALWAYS AS IDENTITY (MAXVALUE 9007199254740991),
+    entry_kind text COLLATE "C" NOT NULL CONSTRAINT bind_entry_kind_len CHECK (octet_length(entry_kind) <= 20)
+        CONSTRAINT bind_entry_kind_ck CHECK (entry_kind IN ('identity', 'scope', 'channel', 'enroll_token')),
+    entry_name text COLLATE "C" NOT NULL CONSTRAINT bind_entry_name_len CHECK (octet_length(entry_name) <= 256),
+    object_id bigint NOT NULL,
+    created_at timestamptz(3) NOT NULL,
+    CONSTRAINT bind_pk PRIMARY KEY (id),
+    CONSTRAINT bind_entry_kind_object_id_uq UNIQUE (entry_kind, object_id)
+)
+
+-- +stmt index bind_entry_kind_name_ix bootstrap_bindings(entry_kind,entry_name)
+CREATE INDEX bind_entry_kind_name_ix ON bootstrap_bindings (entry_kind, entry_name)
+
+-- +stmt table markers(name,created_at)
+CREATE TABLE markers (
+    name text COLLATE "C" NOT NULL CONSTRAINT mark_name_len CHECK (octet_length(name) <= 63),
+    created_at timestamptz(3) NOT NULL,
+    CONSTRAINT mark_pk PRIMARY KEY (name)
+)
+
+-- +stmt table shared_settings(name,value,updated_at)
+CREATE TABLE shared_settings (
+    name text COLLATE "C" NOT NULL CONSTRAINT sset_name_len CHECK (octet_length(name) <= 63),
+    value text COLLATE "C" NOT NULL CONSTRAINT sset_value_len CHECK (octet_length(value) <= 256),
+    updated_at timestamptz(3) NOT NULL,
+    CONSTRAINT sset_pk PRIMARY KEY (name)
+)
+
+-- +stmt table channels(id,name,live_name,kind,scope_id,creator_id,owner_id,created_at,deleted_at)
+CREATE TABLE channels (
+    id bigint GENERATED ALWAYS AS IDENTITY (MAXVALUE 9007199254740991),
+    name text COLLATE "C" NOT NULL CONSTRAINT chan_name_len CHECK (octet_length(name) <= 256),
+    live_name text COLLATE "C" CONSTRAINT chan_live_name_len CHECK (octet_length(live_name) <= 256),
+    kind text COLLATE "C" NOT NULL CONSTRAINT chan_kind_len CHECK (octet_length(kind) <= 8)
+        CONSTRAINT chan_kind_ck CHECK (kind IN ('chat', 'tasks', 'memory', 'inbox')),
+    scope_id bigint CONSTRAINT chan_scope_id_fk REFERENCES scopes (id),
+    creator_id bigint CONSTRAINT chan_creator_id_fk REFERENCES identities (id),
+    owner_id bigint CONSTRAINT chan_owner_id_fk REFERENCES identities (id),
+    created_at timestamptz(3) NOT NULL,
+    deleted_at timestamptz(3),
+    CONSTRAINT chan_pk PRIMARY KEY (id),
+    CONSTRAINT chan_live_name_uq UNIQUE (live_name),
+    CONSTRAINT chan_owner_id_uq UNIQUE (owner_id),
+    CONSTRAINT chan_owner_ck CHECK ((kind = 'inbox' AND owner_id IS NOT NULL) OR (kind <> 'inbox' AND owner_id IS NULL)),
+    CONSTRAINT chan_live_ck CHECK ((live_name IS NULL AND deleted_at IS NOT NULL) OR (live_name IS NOT NULL AND live_name = name AND deleted_at IS NULL))
+)
+
+-- +stmt index chan_scope_id_ix channels(scope_id)
+CREATE INDEX chan_scope_id_ix ON channels (scope_id)
+
+-- +stmt index chan_creator_id_ix channels(creator_id)
+CREATE INDEX chan_creator_id_ix ON channels (creator_id)
+
+-- +stmt table acl_identities(channel_id,identity_id,permissions)
+CREATE TABLE acl_identities (
+    channel_id bigint NOT NULL CONSTRAINT acli_channel_id_fk REFERENCES channels (id),
+    identity_id bigint NOT NULL CONSTRAINT acli_identity_id_fk REFERENCES identities (id),
+    permissions bigint NOT NULL CONSTRAINT acli_permissions_ck CHECK (permissions BETWEEN 1 AND 15),
+    CONSTRAINT acli_pk PRIMARY KEY (channel_id, identity_id)
+)
+
+-- +stmt index acli_identity_id_ix acl_identities(identity_id)
+CREATE INDEX acli_identity_id_ix ON acl_identities (identity_id)
+
+-- +stmt table acl_groups(channel_id,group_name,permissions)
+CREATE TABLE acl_groups (
+    channel_id bigint NOT NULL CONSTRAINT aclg_channel_id_fk REFERENCES channels (id),
+    group_name text COLLATE "C" NOT NULL CONSTRAINT aclg_group_name_len CHECK (octet_length(group_name) <= 16)
+        CONSTRAINT aclg_group_name_ck CHECK (group_name IN ('everyone', 'admins', 'humans')),
+    permissions bigint NOT NULL CONSTRAINT aclg_permissions_ck CHECK (permissions BETWEEN 1 AND 15),
+    CONSTRAINT aclg_pk PRIMARY KEY (channel_id, group_name)
+)
+
+-- +stmt table messages(seq,channel_id,sender_id,sender_kind,session_id,display_name,created_at,msg_type,subject,content,reply_to,thread_root,redacted,size_bytes)
+CREATE TABLE messages (
+    seq bigint NOT NULL,
+    channel_id bigint NOT NULL CONSTRAINT msg_channel_id_fk REFERENCES channels (id),
+    sender_id bigint NOT NULL CONSTRAINT msg_sender_id_fk REFERENCES identities (id),
+    sender_kind text COLLATE "C" NOT NULL CONSTRAINT msg_sender_kind_len CHECK (octet_length(sender_kind) <= 8)
+        CONSTRAINT msg_sender_kind_ck CHECK (sender_kind IN ('agent', 'human', 'server')),
+    session_id bigint,
+    display_name text COLLATE "C" CONSTRAINT msg_display_name_len CHECK (octet_length(display_name) <= 200),
+    created_at timestamptz(3) NOT NULL,
+    msg_type text COLLATE "C" NOT NULL CONSTRAINT msg_msg_type_len CHECK (octet_length(msg_type) <= 12)
+        CONSTRAINT msg_msg_type_ck CHECK (msg_type IN ('chat', 'task', 'memory', 'acl_change', 'notice')),
+    subject text COLLATE "C" CONSTRAINT msg_subject_len CHECK (octet_length(subject) <= 200),
+    content text COLLATE "C" NOT NULL CONSTRAINT msg_content_len CHECK (octet_length(content) <= 65536),
+    reply_to bigint,
+    thread_root bigint NOT NULL,
+    redacted boolean NOT NULL,
+    size_bytes bigint NOT NULL CONSTRAINT msg_size_bytes_ck CHECK (size_bytes >= 1),
+    CONSTRAINT msg_pk PRIMARY KEY (seq)
+)
+
+-- +stmt index msg_channel_seq_ix messages(channel_id,seq)
+CREATE INDEX msg_channel_seq_ix ON messages (channel_id, seq)
+
+-- +stmt index msg_channel_thread_seq_ix messages(channel_id,thread_root,seq)
+CREATE INDEX msg_channel_thread_seq_ix ON messages (channel_id, thread_root, seq)
+
+-- +stmt index msg_sender_id_ix messages(sender_id)
+CREATE INDEX msg_sender_id_ix ON messages (sender_id)
+
+-- +stmt table message_metadata(seq,meta_key,meta_value)
+CREATE TABLE message_metadata (
+    seq bigint NOT NULL CONSTRAINT mmeta_seq_fk REFERENCES messages (seq),
+    meta_key text COLLATE "C" NOT NULL CONSTRAINT mmeta_meta_key_len CHECK (octet_length(meta_key) <= 64),
+    meta_value text COLLATE "C" NOT NULL CONSTRAINT mmeta_meta_value_len CHECK (octet_length(meta_value) <= 1024),
+    CONSTRAINT mmeta_pk PRIMARY KEY (seq, meta_key)
+)
+
+-- +stmt table sessions(id,identity_id,display_name,hint,resume_hash,opened_at,lease_expires_at,closed_at,next_batch_no,last_acked_batch,pending_batch_no,watch_generation)
+CREATE TABLE sessions (
+    id bigint GENERATED ALWAYS AS IDENTITY (MAXVALUE 9007199254740991),
+    identity_id bigint NOT NULL CONSTRAINT sess_identity_id_fk REFERENCES identities (id),
+    display_name text COLLATE "C" NOT NULL CONSTRAINT sess_display_name_len CHECK (octet_length(display_name) <= 200),
+    hint text COLLATE "C" CONSTRAINT sess_hint_len CHECK (octet_length(hint) <= 63),
+    resume_hash text COLLATE "C" NOT NULL CONSTRAINT sess_resume_hash_len CHECK (octet_length(resume_hash) <= 64),
+    opened_at timestamptz(3) NOT NULL,
+    lease_expires_at timestamptz(3) NOT NULL,
+    closed_at timestamptz(3),
+    next_batch_no bigint NOT NULL,
+    last_acked_batch bigint NOT NULL,
+    pending_batch_no bigint,
+    watch_generation bigint NOT NULL,
+    CONSTRAINT sess_pk PRIMARY KEY (id),
+    CONSTRAINT sess_resume_hash_uq UNIQUE (resume_hash)
+)
+
+-- +stmt index sess_identity_id_ix sessions(identity_id)
+CREATE INDEX sess_identity_id_ix ON sessions (identity_id)
+
+-- +stmt table subscriptions(id,identity_id,channel_id,created_at,start_seq,acked_seq)
+CREATE TABLE subscriptions (
+    id bigint GENERATED ALWAYS AS IDENTITY (MAXVALUE 9007199254740991),
+    identity_id bigint NOT NULL CONSTRAINT subs_identity_id_fk REFERENCES identities (id),
+    channel_id bigint NOT NULL CONSTRAINT subs_channel_id_fk REFERENCES channels (id),
+    created_at timestamptz(3) NOT NULL,
+    start_seq bigint NOT NULL,
+    acked_seq bigint,
+    CONSTRAINT subs_pk PRIMARY KEY (id),
+    CONSTRAINT subs_identity_id_channel_id_uq UNIQUE (identity_id, channel_id)
+)
+
+-- +stmt index subs_channel_id_ix subscriptions(channel_id)
+CREATE INDEX subs_channel_id_ix ON subscriptions (channel_id)
+
+-- +stmt table cursors(session_id,subscription_id,seq,gap_from_seq)
+CREATE TABLE cursors (
+    session_id bigint NOT NULL CONSTRAINT curs_session_id_fk REFERENCES sessions (id),
+    subscription_id bigint NOT NULL CONSTRAINT curs_subscription_id_fk REFERENCES subscriptions (id),
+    seq bigint NOT NULL,
+    gap_from_seq bigint,
+    CONSTRAINT curs_pk PRIMARY KEY (session_id, subscription_id)
+)
+
+-- +stmt index curs_subscription_id_ix cursors(subscription_id)
+CREATE INDEX curs_subscription_id_ix ON cursors (subscription_id)
+
+-- +stmt table batch_items(session_id,seq,channel_id)
+CREATE TABLE batch_items (
+    session_id bigint NOT NULL CONSTRAINT bitm_session_id_fk REFERENCES sessions (id),
+    seq bigint NOT NULL,
+    channel_id bigint NOT NULL,
+    CONSTRAINT bitm_pk PRIMARY KEY (session_id, seq)
+)
+
+-- +stmt table batch_channels(session_id,subscription_id,channel_id,end_seq,held_below_seq,gap_from_seq,gap_to_seq,gap_reason)
+CREATE TABLE batch_channels (
+    session_id bigint NOT NULL CONSTRAINT bchn_session_id_fk REFERENCES sessions (id),
+    subscription_id bigint NOT NULL,
+    channel_id bigint NOT NULL,
+    end_seq bigint NOT NULL,
+    held_below_seq bigint,
+    gap_from_seq bigint,
+    gap_to_seq bigint,
+    gap_reason text COLLATE "C" CONSTRAINT bchn_gap_reason_len CHECK (octet_length(gap_reason) <= 12)
+        CONSTRAINT bchn_gap_reason_ck CHECK (gap_reason IN ('retention', 'catch_up')),
+    CONSTRAINT bchn_pk PRIMARY KEY (session_id, subscription_id)
+)
+
+-- +stmt table idem_receipts(id,identity_id,idem_key,operation,request_hash,attempt,started_at,completed_at,http_status,result_id,result_seq,result_ref,result_time,problem_code,errors)
+CREATE TABLE idem_receipts (
+    id bigint GENERATED ALWAYS AS IDENTITY (MAXVALUE 9007199254740991),
+    identity_id bigint NOT NULL CONSTRAINT idem_identity_id_fk REFERENCES identities (id),
+    idem_key text COLLATE "C" NOT NULL CONSTRAINT idem_idem_key_len CHECK (octet_length(idem_key) <= 128),
+    operation text COLLATE "C" NOT NULL CONSTRAINT idem_operation_len CHECK (octet_length(operation) <= 40),
+    request_hash text COLLATE "C" NOT NULL CONSTRAINT idem_request_hash_len CHECK (octet_length(request_hash) <= 64),
+    attempt text COLLATE "C" NOT NULL CONSTRAINT idem_attempt_len CHECK (octet_length(attempt) <= 32),
+    started_at timestamptz(3) NOT NULL,
+    completed_at timestamptz(3),
+    http_status bigint,
+    result_id bigint,
+    result_seq bigint,
+    result_ref bigint,
+    result_time timestamptz(3),
+    problem_code text COLLATE "C" CONSTRAINT idem_problem_code_len CHECK (octet_length(problem_code) <= 32),
+    errors text COLLATE "C" CONSTRAINT idem_errors_len CHECK (octet_length(errors) <= 65536),
+    CONSTRAINT idem_pk PRIMARY KEY (id),
+    CONSTRAINT idem_identity_id_idem_key_uq UNIQUE (identity_id, idem_key)
+)
+
+-- +stmt index idem_completed_at_ix idem_receipts(completed_at)
+CREATE INDEX idem_completed_at_ix ON idem_receipts (completed_at)
+
+-- +stmt column counters.last_created_at time
+ALTER TABLE counters ADD COLUMN last_created_at timestamptz(3)
+
+-- +stmt seed
+UPDATE counters SET last_created_at = (SELECT clock_timestamp())
+
+-- +stmt not-null counters.last_created_at
+ALTER TABLE counters ALTER COLUMN last_created_at SET NOT NULL
+
+-- +stmt seed
+INSERT INTO identities (name, kind, admin, created_at) VALUES ('server', 'server', false, (SELECT clock_timestamp()))
+
+-- +stmt seed
+INSERT INTO lock_rows (name) VALUES ('bootstrap'), ('admins')
+
+-- +stmt grant
+GRANT SELECT, INSERT, UPDATE, DELETE ON scopes TO ${RUNTIME_ROLE}
+
+-- +stmt grant
+GRANT SELECT, INSERT, UPDATE, DELETE ON credentials TO ${RUNTIME_ROLE}
+
+-- +stmt grant
+GRANT SELECT, INSERT, UPDATE, DELETE ON credential_keys TO ${RUNTIME_ROLE}
+
+-- +stmt grant
+GRANT SELECT, INSERT, UPDATE, DELETE ON reg_tokens TO ${RUNTIME_ROLE}
+
+-- +stmt grant
+GRANT SELECT, INSERT, UPDATE, DELETE ON enroll_tokens TO ${RUNTIME_ROLE}
+
+-- +stmt grant
+GRANT SELECT, INSERT, UPDATE, DELETE ON assertion_jtis TO ${RUNTIME_ROLE}
+
+-- +stmt grant
+GRANT SELECT, INSERT, UPDATE, DELETE ON admin_refs TO ${RUNTIME_ROLE}
+
+-- +stmt grant
+GRANT SELECT, INSERT, UPDATE, DELETE ON bootstrap_bindings TO ${RUNTIME_ROLE}
+
+-- +stmt grant
+GRANT SELECT, INSERT, UPDATE, DELETE ON markers TO ${RUNTIME_ROLE}
+
+-- +stmt grant
+GRANT SELECT, INSERT, UPDATE, DELETE ON shared_settings TO ${RUNTIME_ROLE}
+
+-- +stmt grant
+GRANT SELECT, INSERT, UPDATE, DELETE ON channels TO ${RUNTIME_ROLE}
+
+-- +stmt grant
+GRANT SELECT, INSERT, UPDATE, DELETE ON acl_identities TO ${RUNTIME_ROLE}
+
+-- +stmt grant
+GRANT SELECT, INSERT, UPDATE, DELETE ON acl_groups TO ${RUNTIME_ROLE}
+
+-- +stmt grant
+GRANT SELECT, INSERT, UPDATE, DELETE ON messages TO ${RUNTIME_ROLE}
+
+-- +stmt grant
+GRANT SELECT, INSERT, UPDATE, DELETE ON message_metadata TO ${RUNTIME_ROLE}
+
+-- +stmt grant
+GRANT SELECT, INSERT, UPDATE, DELETE ON sessions TO ${RUNTIME_ROLE}
+
+-- +stmt grant
+GRANT SELECT, INSERT, UPDATE, DELETE ON subscriptions TO ${RUNTIME_ROLE}
+
+-- +stmt grant
+GRANT SELECT, INSERT, UPDATE, DELETE ON cursors TO ${RUNTIME_ROLE}
+
+-- +stmt grant
+GRANT SELECT, INSERT, UPDATE, DELETE ON batch_items TO ${RUNTIME_ROLE}
+
+-- +stmt grant
+GRANT SELECT, INSERT, UPDATE, DELETE ON batch_channels TO ${RUNTIME_ROLE}
+
+-- +stmt grant
+GRANT SELECT, INSERT, UPDATE, DELETE ON idem_receipts TO ${RUNTIME_ROLE}

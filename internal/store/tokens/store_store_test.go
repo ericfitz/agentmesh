@@ -228,17 +228,41 @@ func setScope(t *testing.T, env *storetest.Env, id, scope int64) {
 	}
 }
 
+// insertScope inserts a scope (identities.scope_id references scopes).
+func insertScope(t *testing.T, env *storetest.Env) int64 {
+	t.Helper()
+	d := env.DB.Dialect()
+	id, err := d.InsertReturningID(t.Context(), env.DB.SQL(),
+		"INSERT INTO scopes (name, state, created_at) VALUES ("+d.Placeholder(1)+", 'open', "+d.Now()+")", env.Unique("tokscope")) //nolint:gosec // dialect text only; the name is bound
+	if err != nil {
+		t.Fatal(safe(env.DB, err))
+	}
+	t.Cleanup(func() {
+		ctx := context.WithoutCancel(t.Context()) // t.Context() is canceled before cleanups run
+		p := d.Placeholder(1)
+		for _, q := range []string{
+			"DELETE FROM server_tokens WHERE identity_id IN (SELECT id FROM identities WHERE scope_id = " + p + ")",
+			"DELETE FROM identities WHERE scope_id = " + p,
+			"DELETE FROM scopes WHERE id = " + p,
+		} {
+			_, _ = env.DB.SQL().ExecContext(ctx, q, id) //nolint:gosec // fixed text and a dialect placeholder; the id is bound
+		}
+	})
+	return id
+}
+
 // TestTokens_ScopedAgent: Lookup returns the identity's exact scope.
 func TestTokens_ScopedAgent(t *testing.T) {
 	storetest.EachEngine(t, func(t *testing.T, env *storetest.Env) {
 		id := storetest.SeedIdentity(t, env, env.Unique("tokscope"), access.Agent, false)
-		setScope(t, env, id, 4242)
+		scope := insertScope(t, env)
+		setScope(t, env, id, scope)
 		p, err := tokens.NewStore(env.DB).Lookup(t.Context(), tokens.Hash(storetest.SeedToken(t, env, id, time.Hour)))
 		if err != nil {
 			t.Fatal(safe(env.DB, err))
 		}
-		if p.ScopeID == nil || *p.ScopeID != 4242 {
-			t.Errorf("ScopeID = %v, want 4242", p.ScopeID)
+		if p.ScopeID == nil || *p.ScopeID != scope {
+			t.Errorf("ScopeID = %v, want %d", p.ScopeID, scope)
 		}
 	})
 }

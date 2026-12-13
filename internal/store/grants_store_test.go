@@ -47,7 +47,7 @@ func TestRuntimeGrants(t *testing.T) {
 			{"UPDATE lock_rows SET name = 'x' WHERE name = 'grants'", nil},
 			{"DELETE FROM lock_rows WHERE name = 'grants'", nil},
 			{"SELECT count(*) FROM counters", nil},
-			{"INSERT INTO counters (name, value) VALUES ('grants', 0)", nil},
+			{"INSERT INTO counters (name, value, last_created_at) VALUES ('grants', 0, " + d.Now() + ")", nil},
 			{"UPDATE counters SET value = value + 1 WHERE name = 'watch'", nil},
 			{"DELETE FROM counters WHERE name = 'watch'", nil},
 			{"SELECT count(*) FROM identities", nil},

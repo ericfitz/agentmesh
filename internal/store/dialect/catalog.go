@@ -43,7 +43,7 @@ const (
 
 // Object is the expected object a schema statement's header names. Which
 // fields are set depends on the kind; Type is a logical type (id, integer,
-// boolean, string(n), time).
+// boolean, string(n), time, text).
 type Object struct {
 	Table, Column, Index, Constraint, ConstraintKind, RefTable, Type string
 	Columns, RefColumns                                              []string

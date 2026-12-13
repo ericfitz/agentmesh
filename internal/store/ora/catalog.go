@@ -218,6 +218,8 @@ func logicalType(typ string, prec, scale int, charUsed string, length int, ident
 		return "time"
 	case typ == "VARCHAR2" && charUsed == "B" && !identity:
 		return "string(" + strconv.Itoa(length) + ")"
+	case typ == "CLOB" && !identity:
+		return "text"
 	}
 	return "other:" + typ
 }

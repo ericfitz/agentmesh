@@ -8,6 +8,8 @@ import (
 	"strings"
 	"time"
 
+	goora "github.com/sijms/go-ora/v2"
+
 	"github.com/ericfitz/agentmesh/internal/store/dialect"
 )
 
@@ -41,6 +43,16 @@ func (Dialect) Bool(b bool) any {
 		return 1
 	}
 	return 0
+}
+
+// Text returns go-ora's Clob holding s: the column is a CLOB, and go-ora does
+// not bind a plain string over 32767 bytes to one. "" is nil (NULL), as Oracle
+// stores it.
+func (Dialect) Text(s string) any {
+	if s == "" {
+		return nil
+	}
+	return goora.Clob{String: s, Valid: true}
 }
 
 // NowPlusMillis is Now plus the bound number of milliseconds.

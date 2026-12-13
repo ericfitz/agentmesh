@@ -34,6 +34,14 @@ func (Dialect) SessionSetup(owner string) string { return `SET search_path TO "`
 // Bool returns b: the column is boolean.
 func (Dialect) Bool(b bool) any { return b }
 
+// Text returns s: the column is text. "" is nil (NULL).
+func (Dialect) Text(s string) any {
+	if s == "" {
+		return nil
+	}
+	return s
+}
+
 // NowPlusMillis is Now plus the bound number of milliseconds.
 func (d Dialect) NowPlusMillis(placeholder string) string {
 	dialect.MustPlaceholder(placeholderPattern, placeholder)

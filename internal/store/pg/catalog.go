@@ -243,8 +243,16 @@ func logicalType(typ string, identity bool, coll string, lengths map[string]int,
 	case typ == "timestamp(3) with time zone":
 		return "time"
 	case typ == "text" && coll == "C":
+		// The byte bound is what makes a text column a logical type: at most
+		// 4000 is string(n), exactly 65536 is text, any other bound or none
+		// is not in the mapping.
 		if n, ok := lengths[col]; ok && n > 0 {
-			return "string(" + strconv.Itoa(n) + ")"
+			switch {
+			case n <= 4000:
+				return "string(" + strconv.Itoa(n) + ")"
+			case n == 65536:
+				return "text"
+			}
 		}
 	}
 	return "other:" + typ

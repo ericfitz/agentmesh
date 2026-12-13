@@ -466,7 +466,7 @@ func parseList(s string) ([]string, error) {
 
 func parseType(s string) (string, error) {
 	switch s {
-	case "id", "integer", "boolean", "time":
+	case "id", "integer", "boolean", "time", "text":
 		return s, nil
 	}
 	if m := stringT.FindStringSubmatch(s); m != nil {
@@ -474,5 +474,5 @@ func parseType(s string) (string, error) {
 			return s, nil
 		}
 	}
-	return "", fmt.Errorf("%q is not a logical type (id, integer, boolean, string(1..4000), time)", s)
+	return "", fmt.Errorf("%q is not a logical type (id, integer, boolean, string(1..4000), time, text)", s)
 }
