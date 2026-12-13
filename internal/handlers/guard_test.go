@@ -275,6 +275,16 @@ func (g *guard) file(f *ast.File) {
 			g.selector(n)
 		case *ast.CompositeLit:
 			g.literal(n)
+		case *ast.KeyValueExpr:
+			if id, ok := n.Key.(*ast.Ident); ok && id.Name == "CacheControl" {
+				g.add(n, "cache-control", "a handler sets CacheControl; middleware.NoStore owns it (api-74)")
+			}
+		case *ast.AssignStmt:
+			for _, l := range n.Lhs {
+				if se, ok := l.(*ast.SelectorExpr); ok && se.Sel.Name == "CacheControl" {
+					g.add(n, "cache-control", "a handler sets CacheControl; middleware.NoStore owns it (api-74)")
+				}
+			}
 		case *ast.InterfaceType:
 			g.iface(n)
 		}
@@ -1011,6 +1021,8 @@ func TestHandlers_Guard_Fixtures(t *testing.T) {
 		"view_admin_before_gate":    "principal-field",
 		"pass_view_after_gate":      "",
 		"pass_view_arg_before_gate": "",
+		"cache_control_assign":      "cache-control",
+		"cache_control_literal":     "cache-control",
 		"pass":                      "",
 		"pass_list_and_open_rows":   "",
 	}
