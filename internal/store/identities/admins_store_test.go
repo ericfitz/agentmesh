@@ -3,6 +3,7 @@
 package identities_test
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -17,6 +18,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/ericfitz/agentmesh/internal/access"
 	"github.com/ericfitz/agentmesh/internal/store/hook"
@@ -47,7 +49,8 @@ func createAdminTestAgent(t *testing.T, env *storetest.Env, s *identities.Store,
 // RemoveAdmin for referenced identities and resetting any direct-seeded flag.
 func clearAllAdmins(t *testing.T, env *storetest.Env, s *identities.Store) {
 	t.Helper()
-	ctx := t.Context()
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(t.Context()), 30*time.Second)
+	defer cancel()
 	d := env.DB.Dialect()
 	ids := func() []int64 {
 		rows, err := env.DB.SQL().QueryContext(ctx, "SELECT identity_id FROM admin_refs")
