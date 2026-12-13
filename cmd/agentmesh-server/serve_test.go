@@ -183,7 +183,7 @@ func TestBinary_NoTestCode(t *testing.T) {
 		f := strings.Fields(sc.Text())
 		pkg := f[0]
 		const mod = "github.com/ericfitz/agentmesh/"
-		for _, bad := range []string{"/storetest", "/apitest", "/handlerstest"} {
+		for _, bad := range []string{"/storetest", "/fixture", "/portstest", "/apitest", "/handlerstest"} {
 			if strings.Contains(pkg, bad) {
 				t.Errorf("the binary links %s", pkg)
 			}
