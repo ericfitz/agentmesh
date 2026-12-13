@@ -372,6 +372,8 @@ func (d *DB) attempt(ctx context.Context, setup string, fn func(tx *sql.Tx) erro
 		return retryable(c), ferr
 	}
 	if cerr := tx.Commit(); cerr != nil {
+		// The discard stays unconditional: go-ora does not mark a session bad
+		// after a read reset, so a reused session would hide an unknown commit.
 		discard(conn)
 		// A server error that says the transaction was rolled back (a
 		// serialization failure at COMMIT, a deferred constraint) is a
