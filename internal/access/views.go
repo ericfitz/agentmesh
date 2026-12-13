@@ -39,3 +39,33 @@ type SessionView struct {
 	DisplayName string
 	State       SessionState
 }
+
+// ChannelView is a channel as the access layer sees it.
+type ChannelView struct {
+	ID      int64
+	Name    string
+	Kind    ChannelKind
+	ScopeID *int64
+	Owner   *IdentityView // set exactly for an inbox
+	Deleted bool
+}
+
+// Settings holds the server settings that affect access decisions.
+type Settings struct {
+	Inboxes             bool
+	ChannelCreationOpen bool
+}
+
+// RegTokenView is a registration access token as looked up; the zero value
+// matches nothing.
+type RegTokenView struct {
+	IdentityID int64
+	Valid      bool
+}
+
+// ServerTokenView is a server token as looked up; the zero value matches
+// nothing.
+type ServerTokenView struct {
+	IdentityID int64
+	Found      bool
+}
