@@ -183,7 +183,10 @@ func TestRule_message_01_CommitOrder(t *testing.T) {
 		for i := range senders {
 			senders[i] = view(t, env, fixture.NewAgent(t, env))
 		}
-		ctx, cancel := context.WithTimeout(t.Context(), 120*time.Second)
+		// The appends are serialized by the counter whatever the pools: 200 of
+		// them took 110 s on the ADB (about 0.55 s each) before the channel lock
+		// added its round trips. Allow 1.5 s each, 300 s.
+		ctx, cancel := context.WithTimeout(t.Context(), 300*time.Second)
 		defer cancel()
 
 		var reads [][]int64
@@ -848,7 +851,9 @@ func TestMessages_RedactedReadsEmpty(t *testing.T) {
 func TestMessages_CounterTakenLast(t *testing.T) {
 	storetest.EachEngine(t, func(t *testing.T, env *storetest.Env) {
 		a, b := fixture.NewAgent(t, env), fixture.NewAgent(t, env)
-		ch := fixture.NewChannel(t, env, a)
+		// Another channel for the second append: Append locks its channel before
+		// the counter, so one on the paused append's channel would wait for that.
+		ch, ch2 := fixture.NewChannel(t, env, a), fixture.NewChannel(t, env, b)
 		other := env.SecondPool(t)
 		check(t, other.SQL().PingContext(t.Context())) // warm the connection: a slow wait below is then a real lock wait
 		ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
@@ -871,7 +876,7 @@ func TestMessages_CounterTakenLast(t *testing.T) {
 		case <-ctx.Done():
 			t.Fatal(ctx.Err())
 		}
-		second, err := appendOn(ctx, other, messages.NewMessage{ChannelID: ch, Sender: view(t, env, b), Content: "second", SenderMayRead: true}, nil)
+		second, err := appendOn(ctx, other, messages.NewMessage{ChannelID: ch2, Sender: view(t, env, b), Content: "second", SenderMayRead: true}, nil)
 		check(t, err)
 		release()
 		r := <-first
@@ -1101,11 +1106,13 @@ func TestMessages_MeasureLarge(t *testing.T) {
 		a := fixture.NewAgent(t, env)
 		ch := fixture.NewChannel(t, env, a)
 		sender := view(t, env, a)
-		body := strings.Repeat("é", 32768)
+		// Exactly 65536 bytes of whole runes: 3 ASCII digits, 21844 three-byte
+		// runes and one ASCII byte.
+		body := strings.Repeat("€", 21844) + "x"
 		var ids []int64
 		start := time.Now()
 		for i := range 200 {
-			out, err := appendOn(ctx, env.DB, messages.NewMessage{ChannelID: ch, Sender: sender, Content: fmt.Sprintf("%03d", i) + body[3:], SenderMayRead: true}, nil)
+			out, err := appendOn(ctx, env.DB, messages.NewMessage{ChannelID: ch, Sender: sender, Content: fmt.Sprintf("%03d", i) + body, SenderMayRead: true}, nil)
 			check(t, err)
 			ids = append(ids, out.Seq)
 		}
