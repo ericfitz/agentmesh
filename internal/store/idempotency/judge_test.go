@@ -56,20 +56,44 @@ func TestAnswer(t *testing.T) {
 	}
 }
 
+// TestStorable classifies every code of internal/problem as stored or never
+// stored; a code in neither list fails, so a new code is decided here.
 func TestStorable(t *testing.T) {
-	for code, want := range map[problem.Code]bool{
-		problem.Conflict: true, problem.ValidationFailed: true,
-		problem.Forbidden: false, problem.Unauthenticated: false, problem.NotFound: false, problem.Unavailable: false,
-		problem.RateLimited: false, problem.Internal: false,
-	} {
-		if got := storable(problem.New(code, "x")); got != want {
-			t.Errorf("storable(%s) = %v, want %v", code, got, want)
+	stored := []problem.Code{problem.ValidationFailed, problem.Conflict, problem.Replaced,
+		problem.PayloadTooLarge, problem.InspectionRejected}
+	never := []problem.Code{problem.Unauthenticated, problem.Forbidden, problem.NotFound, problem.SessionLapsed,
+		problem.RateLimited, problem.Internal, problem.NotImplemented, problem.Unavailable}
+	want := map[problem.Code]bool{}
+	for _, c := range stored {
+		want[c] = true
+	}
+	for _, c := range never {
+		if want[c] {
+			t.Fatalf("%s is in both lists", c)
+		}
+		want[c] = false
+	}
+	for _, c := range problem.Codes() {
+		w, ok := want[c]
+		if !ok {
+			t.Errorf("code %s is in neither list: decide whether api-52 stores it", c)
+			continue
+		}
+		if got := storable(&problem.Error{Code: c, Detail: "x"}); got != w {
+			t.Errorf("storable(%s) = %v, want %v", c, got, w)
+		}
+		if storable(&problem.Error{Code: c, Detail: "x", Retryable: true}) {
+			t.Errorf("a retryable %s must not be stored", c)
 		}
 	}
-	retry := problem.New(problem.Conflict, "x")
-	retry.Retryable = true
-	if storable(retry) {
-		t.Error("a retryable problem must not be stored")
+	if len(want) != len(problem.Codes()) {
+		t.Errorf("the lists name %d codes, problem declares %d", len(want), len(problem.Codes()))
+	}
+	if storable(&problem.Error{Code: problem.Code("bogus")}) {
+		t.Error("an unknown code must not be stored")
+	}
+	if len(storedCodes) != len(stored) {
+		t.Errorf("storedCodes has %d codes, the test lists %d", len(storedCodes), len(stored))
 	}
 }
 
@@ -121,5 +145,16 @@ func TestNewStore_NonPositiveRetentionPanics(t *testing.T) {
 			}()
 			NewStore(new(store.DB), d)
 		}()
+	}
+}
+
+func TestStoredTime(t *testing.T) {
+	in := time.Date(2026, 1, 2, 3, 4, 5, 678_901_234, time.FixedZone("x", 3600))
+	want := time.Date(2026, 1, 2, 2, 4, 5, 678_000_000, time.UTC)
+	if got := storedTime(in); !got.Equal(want) || got.Location() != time.UTC {
+		t.Errorf("storedTime = %v, want %v", got, want)
+	}
+	if got := storedTime(time.Time{}); !got.IsZero() {
+		t.Errorf("storedTime(zero) = %v", got)
 	}
 }

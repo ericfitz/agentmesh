@@ -17,6 +17,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/ericfitz/agentmesh/internal/problem"
@@ -459,6 +460,9 @@ func (s *Store) mutate(ctx context.Context, c claimed,
 		if derr != nil {
 			return derr
 		}
+		// The answer carries the time the database keeps, so the first
+		// answer and a replay agree to the last digit.
+		out.Time = storedTime(out.Time)
 		res = out
 		if out.Problem != nil {
 			return errProblem
@@ -470,6 +474,7 @@ func (s *Store) mutate(ctx context.Context, c claimed,
 		if n != 1 {
 			return errTaken
 		}
+		hook.Reach(ctx, "idempotency.before_commit") // the next statement is the COMMIT
 		return nil
 	})
 	switch {
@@ -483,7 +488,7 @@ func (s *Store) mutate(ctx context.Context, c claimed,
 	case errors.Is(err, errProblem) && !errors.Is(err, store.ErrNotRetried):
 		return s.storeProblem(ctx, c, res)
 	}
-	s.drop(ctx, c, true)
+	s.drop(ctx, c)
 	return ports.IdemResult{}, err
 }
 
@@ -533,7 +538,7 @@ func (s *Store) complete(ctx context.Context, q dialect.Execer, c claimed, r por
 	if r.Time.IsZero() {
 		set += ", result_time = NULL"
 	} else {
-		set += ", result_time = " + d.TimeParam(b.bind(r.Time.UTC().Truncate(time.Millisecond)))
+		set += ", result_time = " + d.TimeParam(b.bind(storedTime(r.Time)))
 	}
 	if r.Problem == nil {
 		set += ", problem_code = NULL, errors = NULL"
@@ -564,6 +569,15 @@ func (s *Store) complete(ctx context.Context, q dialect.Execer, c claimed, r por
 	return n, nil
 }
 
+// storedTime is a result time as the database keeps it: UTC, to the
+// millisecond. The zero time stays zero.
+func storedTime(t time.Time) time.Time {
+	if t.IsZero() {
+		return t
+	}
+	return t.UTC().Truncate(time.Millisecond)
+}
+
 // closing returns the context of a statement that ends the request's receipt.
 func closing(ctx context.Context) (context.Context, context.CancelFunc) {
 	return context.WithTimeout(context.WithoutCancel(ctx), closingTimeout)
@@ -573,14 +587,16 @@ func closing(ctx context.Context) (context.Context, context.CancelFunc) {
 // completed in a transaction of its own, by id and attempt with a row-count
 // check (this statement and drop take no ForUpdate first: the mutation
 // transaction has ended, and only a reclaim's short reset can hold the row).
-// If that fails the receipt is deleted, so no client holds a final answer
-// that was not stored. A request whose session is lost may leave its mutation
+// If that fails for certain, the in-progress receipt is deleted, so no client
+// holds a final answer that was not stored; if its commit's outcome is unknown
+// the receipt is left as the database has it. A request whose session is lost may leave its mutation
 // transaction holding the receipt's row lock until the server notices; until
 // then a retry answers ports.ErrKeyInUse and nothing runs twice.
 func (s *Store) storeProblem(ctx context.Context, c claimed, res ports.IdemResult) (ports.IdemResult, error) {
 	if !storable(res.Problem) {
-		// A denial, a not_found or a retryable failure is never stored (api-52).
-		s.drop(ctx, c, true)
+		// Only the codes of storedCodes are kept (api-52); any other is returned
+		// as an error and the receipt deleted, so the next call runs again.
+		s.drop(ctx, c)
 		return ports.IdemResult{}, res.Problem
 	}
 	cctx, cancel := closing(ctx)
@@ -589,10 +605,24 @@ func (s *Store) storeProblem(ctx context.Context, c claimed, res ports.IdemResul
 	err := s.db.InTx(cctx, func(tx *sql.Tx) error {
 		var cerr error
 		n, cerr = s.complete(cctx, tx, c, res)
-		return cerr
+		if cerr != nil {
+			return cerr
+		}
+		hook.Reach(cctx, "idempotency.before_problem_commit") // the next statement is the COMMIT
+		return nil
 	})
 	if err != nil {
-		s.drop(ctx, c, false)
+		if errors.Is(err, store.ErrCommitUnknown) {
+			// As in mutate's step 8: the commit may have landed, and then the
+			// receipt holds a final answer that a retry must replay. Deleting
+			// it could discard that answer and run the mutation twice. A
+			// commit that did not land leaves the receipt in progress, which
+			// step 3 releases after TakeoverAfter.
+			return ports.IdemResult{}, err
+		}
+		// A definite failure: the completing statement did not commit, so the
+		// receipt is still in progress. Delete only a receipt that is.
+		s.drop(ctx, c)
 		return ports.IdemResult{}, err
 	}
 	if n != 1 {
@@ -601,37 +631,37 @@ func (s *Store) storeProblem(ctx context.Context, c claimed, res ports.IdemResul
 	return res, nil
 }
 
-// storable reports whether a Problem may be kept for a replay: not a denial
-// (unauthenticated, forbidden), whose stored answer would outlive the access
-// change that caused it; not not_found, which also answers for a hidden object
-// (access-01), so a retry must see what a fresh request sees (ADR 0005
-// Decision 32); and not a failure a retry can cure.
-func storable(p *problem.Error) bool {
-	if p.Retryable {
-		return false
-	}
-	switch p.Code {
-	case problem.Unauthenticated, problem.Forbidden, problem.NotFound,
-		problem.Unavailable, problem.RateLimited, problem.Internal:
-		return false
-	}
-	return true
+// storedCodes are the codes of a Problem that api-52 keeps for a replay. Every
+// other code stores nothing: a stored answer outlives its cause, and these five
+// describe the request itself, which a retry with the same body answers the same
+// way. unauthenticated and forbidden would outlive the access change that caused
+// them; not_found also answers for a hidden object (access-01), so a retry must
+// see what a fresh request sees (ADR 0005 Decision 32); session_lapsed,
+// rate_limited, internal and unavailable describe a moment, and not_implemented
+// a build. A new code is not stored until it is added here.
+var storedCodes = []problem.Code{
+	problem.ValidationFailed, problem.Conflict, problem.Replaced,
+	problem.PayloadTooLarge, problem.InspectionRejected,
 }
 
-// drop is step 7: delete the receipt by id and attempt in a transaction of its
-// own so a retry runs again. With inProgress the delete takes only a receipt
-// not yet completed. A delete that fails leaves an in-progress receipt, which
-// step 3 releases after TakeoverAfter.
-func (s *Store) drop(ctx context.Context, c claimed, inProgress bool) {
+// storable reports whether a Problem may be kept for a replay: one of
+// storedCodes, and not a failure a retry can cure.
+func storable(p *problem.Error) bool {
+	return !p.Retryable && slices.Contains(storedCodes, p.Code)
+}
+
+// drop is step 7: delete the receipt by id and attempt, only while it is
+// still in progress, in a transaction of its own so a retry runs again. A
+// completed receipt is never deleted here: it holds an answer a retry replays.
+// A delete that fails leaves an in-progress receipt, which step 3 releases
+// after TakeoverAfter.
+func (s *Store) drop(ctx context.Context, c claimed) {
 	cctx, cancel := closing(ctx)
 	defer cancel()
 	_ = s.db.InTx(cctx, func(tx *sql.Tx) error {
 		b := &binder{d: s.d()}
-		q := "DELETE FROM idem_receipts WHERE id = " + b.bind(c.id) + " AND attempt = " + b.bind(c.attempt) //nolint:gosec // dialect placeholders only; values are bound
-		if inProgress {
-			q += " AND completed_at IS NULL"
-		}
-		_, err := tx.ExecContext(cctx, q, b.args...) //nolint:gosec // dialect text and placeholders only; values are bound
+		q := "DELETE FROM idem_receipts WHERE id = " + b.bind(c.id) + " AND attempt = " + b.bind(c.attempt) + " AND completed_at IS NULL" //nolint:gosec // dialect placeholders only; values are bound
+		_, err := tx.ExecContext(cctx, q, b.args...)                                                                                      //nolint:gosec // dialect text and placeholders only; values are bound
 		return err
 	})
 }

@@ -4,8 +4,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"net/http"
 	"net/http/httptest"
+	"sort"
 	"testing"
 	"time"
 )
@@ -38,6 +42,52 @@ func TestRule_api_11(t *testing.T) {
 			t.Errorf("New(%s).Retryable = %v, want %v", c, got, wantRetry)
 		}
 	}
+}
+
+// TestCodes_ListsEveryDeclaredCode: Codes() holds exactly the constants of type
+// Code declared in problem.go, so a code added there cannot be left out.
+func TestCodes_ListsEveryDeclaredCode(t *testing.T) {
+	f, err := parser.ParseFile(token.NewFileSet(), "problem.go", nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var declared []string
+	for _, d := range f.Decls {
+		gd, ok := d.(*ast.GenDecl)
+		if !ok || gd.Tok != token.CONST {
+			continue
+		}
+		for _, sp := range gd.Specs {
+			vs := sp.(*ast.ValueSpec)
+			if id, ok := vs.Type.(*ast.Ident); !ok || id.Name != "Code" {
+				continue
+			}
+			for _, v := range vs.Values {
+				declared = append(declared, mustUnquote(t, v))
+			}
+		}
+	}
+	var listed []string
+	for _, c := range Codes() {
+		listed = append(listed, string(c))
+	}
+	sort.Strings(declared)
+	sort.Strings(listed)
+	if fmt.Sprint(declared) != fmt.Sprint(listed) {
+		t.Errorf("declared codes %v, Codes() lists %v", declared, listed)
+	}
+	if len(declared) == 0 {
+		t.Error("no declared codes found")
+	}
+}
+
+func mustUnquote(t *testing.T, e ast.Expr) string {
+	t.Helper()
+	lit, ok := e.(*ast.BasicLit)
+	if !ok || lit.Kind != token.STRING {
+		t.Fatalf("a Code constant is not a string literal: %T", e)
+	}
+	return lit.Value[1 : len(lit.Value)-1]
 }
 
 func TestFrom(t *testing.T) {
