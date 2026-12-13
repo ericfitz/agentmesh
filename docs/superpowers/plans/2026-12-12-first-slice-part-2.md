@@ -2416,7 +2416,7 @@ func Record(ctx context.Context, db *store.DB, values map[string]string) ([]Mism
 **Interfaces (Produces):**
 
 ```go
-type ListenerKind int // PlainLoopback, Other
+type ListenerKind int // Unknown (the zero value, checked like PlainLoopback: fails closed), PlainLoopback, Other (never checked: TLS, Unix socket, non-loopback)
 func WithListenerKind(ctx context.Context, k ListenerKind) context.Context
 // HostCheck refuses, on a PlainLoopback connection, a request whose Host is not allowed.
 func HostCheck(issuerHost string) func(http.Handler) http.Handler

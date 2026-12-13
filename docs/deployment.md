@@ -258,6 +258,11 @@ The server terminates TLS (1.2 or newer) from `tls_cert_file` and
 IP (`127.0.0.0/8`, `::1`, judged on the parsed address) or on a Unix socket;
 any other plain listener fails the start. The rule has no exception.
 
+The Host check (api-35, ADR 0005 Decision 8) covers plain-HTTP loopback
+listeners only. A listener with TLS, including one on a wildcard address such
+as `0.0.0.0` (a plain listener there does not start), does not check `Host`, so
+a connection that reaches `127.0.0.1` through it is not covered.
+
 A Unix socket is created with mode 0600 and guarded by a lock file next to it
 (`<path>.lock`), so two servers cannot take the same path. A socket nothing
 listens on is replaced. The check and the replacement are not atomic, so the

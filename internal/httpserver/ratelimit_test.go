@@ -155,7 +155,7 @@ func TestRule_api_30(t *testing.T) {
 			d.Now = fixedNow
 		})
 		srv, _ := ts.Serve(h1)
-		head := "POST " + pathMessages + " HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer " + validToken + "\r\nContent-Type: application/json\r\nContent-Length: 2000"
+		head := "POST " + pathMessages + " HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer " + validToken + "\r\nContent-Type: application/json\r\nContent-Length: 2000"
 		a, b, _ := rawH1(t, srv, head, xs(600))
 		checkProblem(t, a, b, 400, "validation")
 		// 2048 - 600 = 1448 left.
