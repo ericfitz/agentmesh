@@ -168,8 +168,8 @@ func TestValidate_BodylessOperation(t *testing.T) {
 	ts := newTestServer(t)
 	srv, _ := ts.Serve(h1)
 	for name, head := range map[string]string{
-		"declared": "GET /livez HTTP/1.1\r\nHost: x\r\nContent-Length: 5",
-		"chunked":  "GET /livez HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked",
+		"declared": "GET /livez HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 5",
+		"chunked":  "GET /livez HTTP/1.1\r\nHost: 127.0.0.1\r\nTransfer-Encoding: chunked",
 	} {
 		a, b, _ := rawH1(t, srv, head, strings.NewReader("5\r\nhello\r\n0\r\n\r\n"))
 		if a.StatusCode != 400 || !a.Close {

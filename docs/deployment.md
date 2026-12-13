@@ -258,6 +258,11 @@ The server terminates TLS (1.2 or newer) from `tls_cert_file` and
 IP (`127.0.0.0/8`, `::1`, judged on the parsed address) or on a Unix socket;
 any other plain listener fails the start. The rule has no exception.
 
+The Host check (api-35, ADR 0005 Decision 8) covers plain-HTTP loopback
+listeners only. A listener with TLS, including one on a wildcard address such
+as `0.0.0.0` (a plain listener there does not start), does not check `Host`, so
+a connection that reaches `127.0.0.1` through it is not covered.
+
 A Unix socket is created with mode 0600 and guarded by a lock file next to it
 (`<path>.lock`), so two servers cannot take the same path. A socket nothing
 listens on is replaced. The check and the replacement are not atomic, so the
@@ -326,6 +331,42 @@ lookup then waits for one.
 A wrong password under a restart loop can lock the runtime user (ORA-28000 on
 Oracle). The local compose stack never restarts the server by itself
 (`restart: "no"`). Under any supervisor, set a restart backoff.
+
+## When the database stops answering
+
+On Oracle the server bounds every database call by its context. go-ora
+answers an ended context with a break and then reads the reply with no
+deadline, so on a database that has gone silent a call would outlive its
+deadline by minutes. The server therefore ends a call that is still running
+`store.AbortGrace` (1.5 s) after its context ended: it closes that session's
+sockets, the call fails as a lost connection, and the pool discards the
+session. Each abort logs one `warn` line, `store: aborted a call past its
+grace`, with the engine and the kind of call (never SQL or error text); the
+poller's outage line repeats every minute while the outage lasts, with the
+number of failed polls and the outage's age. The cost: a database that is
+only slow turns each canceled call that outlasts the grace into a discarded
+session and a fresh login. A burst of these lines means the database is
+answering too slowly, not that the server is misbehaving. On Postgres nothing
+is added: pgx sets a socket deadline when a context ends.
+
+Closing the client's sockets does not end the Oracle server session by
+itself. Measured on the Oracle test database (one sample per case): once the
+client had closed its sockets, another session could lock a row the orphaned
+session held within about 0.1 to 0.6 seconds, whether the client had first
+been frozen and then aborted or had closed its sockets cleanly. A client-side
+`EXPIRE_TIME` in the connect descriptor made no difference (133 ms against
+135 ms).
+
+Not measured: a peer that sends nothing at all, with no FIN or reset reaching
+the server. There the orphaned server session keeps its locks, and counts
+against the database's session limit, until the server's own dead-connection
+detection finds it. On a self-managed Oracle Database the
+server's `sqlnet.ora` parameter `SQLNET.EXPIRE_TIME` (minutes; 0, off, is the
+default; Oracle's documentation recommends 10 and describes it as intended
+primarily for the database server) sets how often the server probes its
+connections. A client-side setting does not shorten the server's wait. What
+Autonomous Database does with this setting was not checked; see its
+documentation.
 
 ## Kubernetes
 

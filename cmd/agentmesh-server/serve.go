@@ -49,7 +49,11 @@ var buildApp = func(cfg config.Config, db *store.DB, log *slog.Logger, poller wa
 
 // deps builds the chain's dependencies from cfg and the app.
 func deps(cfg config.Config, log *slog.Logger, app wire.App, class func(error) dialect.Class) httpserver.Deps {
+	// Load has checked the issuer; one that fails here leaves the host empty,
+	// which allows loopback literals and localhost only.
+	issuer, _ := cfg.Issuer()
 	return httpserver.Deps{
+		IssuerHost:        middleware.IssuerHost(issuer),
 		Log:               log,
 		Impl:              app.Server,
 		Implemented:       app.Implemented,

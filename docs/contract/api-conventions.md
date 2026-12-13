@@ -1,8 +1,8 @@
 # API conventions
 
 Rules every operation follows, whatever its area: the wire format,
-errors, bounds, rate limits, pagination, idempotency, request ids and
-versioning. The OpenAPI document (`api/openapi.yaml`) states them per
+errors, bounds, rate limits, pagination, idempotency, request ids, caching
+and versioning. The OpenAPI document (`api/openapi.yaml`) states them per
 operation; these rules are what it must say.
 
 ## Wire format
@@ -102,6 +102,10 @@ The OAuth endpoints answer their RFCs' error bodies (`invalid_client`, `invalid_
 
 **api-60** A request may carry `X-Request-Id`: a UUID in the RFC 9562 canonical form (36 characters, lowercase hexadecimal with hyphens, any version); otherwise, or when it is malformed (uppercase included), the server assigns a version 4 UUID. Every response carries the id in `X-Request-Id`, every problem in `request_id`, and every log line about the request in `request_id` (log-02).
 
+## Caching
+
+**api-74** Every response of the handler chain carries `Cache-Control: no-store`: successes, problem documents, the OAuth endpoints' bodies and errors, the health endpoints (`/livez`, `/v1/health`), and the answer for a path that matches no operation. The header is set before the operation runs, so no answer of the chain lacks it. The few answers `net/http` writes before the chain (a malformed request line, oversized headers) carry none and carry no secret. Responses that carry a secret once (`create_enrollment_token`, `create_identity`, `reset_credential`, the OAuth registration and token responses) are therefore never kept by a cache.
+
 ## Versioning
 
 **api-70** The API's major version is in the path (`/v1/`). Within a version, changes only add: new operations, new optional request members, new response members, new enum values in responses. Clients ignore response members and enum values they do not know. A change that removes or changes the meaning of anything is a new major version.
@@ -109,6 +113,13 @@ The OAuth endpoints answer their RFCs' error bodies (`invalid_client`, `invalid_
 **api-71** `GET /v1/info` (no authentication) returns the API version and the enabled features that change what a client may call: `inboxes` (channel-06), `semantic_search` (search-30), `registration` mode (identity-10), and the human sign-in providers' issuers (identity-30); `sign_in_issuers` is optional and absent when no provider is configured (ADR 0005 Ambiguity 10).
 
 ## Decisions
+
+### One Cache-Control header on every response
+- Sources: RFC 6749 section 5.1 (`no-store` on token responses); the secrets that several responses carry once (identity-15 and the OAuth credentials).
+- Options: `no-store` only on the responses that carry a secret; `no-store` on every response.
+- Choice: api-74: every response, set by one step of the chain before the handler runs.
+- Reason: a list of secret-bearing operations is a list to forget an entry of; one rule for all answers has no exception to test. The health endpoints are API operations, so they are included.
+- Call: proposal (Task C.14)
 
 ### X-Request-Id is a lowercase UUID
 - Sources: ADR 0004 Decision 2 (issue #20): a client's `X-Request-Id` could carry a secret (`amtok_`, `amsec_`, `amreg_`, `amenr_`) into the access log as a correlation id.

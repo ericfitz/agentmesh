@@ -56,11 +56,16 @@ type Deps struct {
 	MaxRequestBytes   int64
 	BodyReadTimeout   time.Duration // zero: middleware.DefaultBodyReadTimeout
 	Now               func() time.Time
+	// IssuerHost is the host of the issuer (identity-29), without a port: the
+	// one name besides loopback literals and localhost that a plain-HTTP
+	// loopback listener accepts in Host (api-35). Empty allows none.
+	IssuerHost string
 }
 
 // New builds the handler: the body guard (the unread-body rule for every
-// answer), recover, request id, access log, the operation lookup, the
-// declared-length check, bearer authentication, the request limit per
+// answer), Cache-Control: no-store (api-74), recover, request id, access log,
+// the operation lookup, the Host check (api-35), the declared-length check,
+// bearer authentication, the request limit per
 // identity, the limit per address on the authentication endpoints, the 501
 // check, the body read, the byte charge, the Idempotency-Key check (api-50),
 // request validation and normalization (with the 501 check for inputs), then
@@ -184,10 +189,12 @@ func New(d Deps) (http.Handler, error) {
 		Log:     log,
 	})(h)
 	h = middleware.DeclaredLength(d.MaxRequestBytes)(h)
+	h = middleware.HostCheck(d.IssuerHost)(h)
 	h = middleware.Operation(mux, routes)(h)
 	h = middleware.AccessLog(log)(h)
 	h = middleware.RequestID(h)
 	h = middleware.Recover(log)(h)
+	h = middleware.NoStore(h)
 	h = middleware.BodyGuard(h)
 	return h, nil
 }

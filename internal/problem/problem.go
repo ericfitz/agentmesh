@@ -196,13 +196,13 @@ func Write(w http.ResponseWriter, r *http.Request, e *Error) {
 	}
 	h := w.Header()
 	h.Set("Content-Type", "application/problem+json")
-	h.Set("Cache-Control", "no-store")
 	setRetryAfter(h, e.RetryAfter)
 	w.WriteHeader(info.status)
 	_, _ = w.Write(b)
 }
 
-// WriteOAuth answers an OAuth endpoint's RFC 6749 error body. The OAuth
+// WriteOAuth answers an OAuth endpoint's RFC 6749 error body. Cache-Control:
+// no-store comes from middleware.NoStore, which wraps every caller (api-74). The OAuth
 // error code becomes the access log's code.
 func WriteOAuth(w http.ResponseWriter, r *http.Request, status int, code string, retryAfter time.Duration) {
 	record(r.Context(), Code(code))
@@ -211,7 +211,6 @@ func WriteOAuth(w http.ResponseWriter, r *http.Request, status int, code string,
 	}{code})
 	h := w.Header()
 	h.Set("Content-Type", "application/json")
-	h.Set("Cache-Control", "no-store")
 	setRetryAfter(h, retryAfter)
 	w.WriteHeader(status)
 	_, _ = w.Write(b)

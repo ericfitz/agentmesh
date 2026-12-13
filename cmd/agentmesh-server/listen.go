@@ -35,7 +35,7 @@ const (
 	h2MaxStreams = 32
 	// Shutdown budget: httpDrainTimeout (6.5 s, clear of net/http's 5 s + 500 ms
 	// idle-new-connection close edge) + pollerStopTimeout (2.5 s, 1 s above
-	// wake.AbortGrace = 1.5 s) = 9 s, leaving 1 s margin for db.Close and exit
+	// store.AbortGrace = 1.5 s) = 9 s, leaving 1 s margin for db.Close and exit
 	// inside shutdownTimeout (10 s).
 	shutdownTimeout   = 10 * time.Second
 	httpDrainTimeout  = 6500 * time.Millisecond
@@ -112,6 +112,7 @@ func newServer(cfg config.Config, h http.Handler, log *slog.Logger, header time.
 	if log == nil {
 		log = slog.New(slog.DiscardHandler)
 	}
+	kind := listenerKind(ln.Addr(), tlsCfg != nil)
 	draining := make(chan struct{})
 	s := &server{
 		ln:           ln,
@@ -131,6 +132,10 @@ func newServer(cfg config.Config, h http.Handler, log *slog.Logger, header time.
 		HTTP2:             &http.HTTP2Config{MaxConcurrentStreams: h2MaxStreams},
 		ErrorLog:          stdlog.New(transportLog{log: log}, "", 0),
 		TLSConfig:         tlsCfg,
+		// Each connection carries its listener's kind for the Host check (api-35).
+		ConnContext: func(ctx context.Context, _ net.Conn) context.Context {
+			return middleware.WithListenerKind(ctx, kind)
+		},
 		BaseContext: func(net.Listener) context.Context {
 			return middleware.WithDraining(context.Background(), draining)
 		},
@@ -331,4 +336,19 @@ func (s *server) Run(ctx context.Context) error {
 		return fmt.Errorf("shutdown: %w", err)
 	}
 	return nil
+}
+
+// listenerKind is the kind of the listener bound at addr (api-35): a TCP
+// listener without TLS on a loopback IP address is PlainLoopback; a wildcard
+// address, any other address, TLS and a Unix socket are Other.
+func listenerKind(addr net.Addr, useTLS bool) middleware.ListenerKind {
+	tcp, ok := addr.(*net.TCPAddr)
+	if !ok || useTLS {
+		return middleware.Other
+	}
+	ip, ok := netip.AddrFromSlice(tcp.IP)
+	if !ok || ip.Zone() != "" || !ip.IsLoopback() {
+		return middleware.Other
+	}
+	return middleware.PlainLoopback
 }

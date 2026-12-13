@@ -32,9 +32,9 @@ import (
 	"github.com/ericfitz/agentmesh/internal/httpserver"
 	"github.com/ericfitz/agentmesh/internal/middleware"
 	"github.com/ericfitz/agentmesh/internal/ratelimit"
+	"github.com/ericfitz/agentmesh/internal/store"
 	"github.com/ericfitz/agentmesh/internal/store/pg"
 	"github.com/ericfitz/agentmesh/internal/store/tokens"
-	"github.com/ericfitz/agentmesh/internal/store/wake"
 )
 
 func TestListenRule(t *testing.T) {
@@ -424,7 +424,7 @@ func TestServe_SlowBodyClosed(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer func() { _ = c.Close() }()
-		if _, err := io.WriteString(c, "POST "+createChannel+" HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer "+tok+
+		if _, err := io.WriteString(c, "POST "+createChannel+" HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer "+tok+
 			"\r\nContent-Type: application/json\r\nContent-Length: 100\r\n\r\n{\"n"); err != nil {
 			t.Fatal(err)
 		}
@@ -502,7 +502,7 @@ func TestServe_UnreadBodyClosed(t *testing.T) {
 		}
 		defer func() { _ = c.Close() }()
 		start := time.Now()
-		if _, err := io.WriteString(c, head+"Host: x\r\nTransfer-Encoding: chunked\r\n\r\n"); err != nil {
+		if _, err := io.WriteString(c, head+"Host: 127.0.0.1\r\nTransfer-Encoding: chunked\r\n\r\n"); err != nil {
 			t.Fatal(err)
 		}
 		stop := make(chan struct{})
@@ -529,7 +529,7 @@ func TestServe_UnreadBodyClosed(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		_, _ = io.WriteString(c, head+"Host: x\r\nContent-Length: 0\r\n\r\n")
+		_, _ = io.WriteString(c, head+"Host: 127.0.0.1\r\nContent-Length: 0\r\n\r\n")
 		first := readResponse(t, c, 2*time.Second)
 		_ = first.Body.Close()
 		_ = c.Close()
@@ -826,8 +826,8 @@ func TestServe_ShutdownBudget(t *testing.T) {
 		t.Fatalf("httpDrainTimeout (%v) + pollerStopTimeout (%v) must leave at least 1 s inside shutdownTimeout (%v, want 10s)",
 			httpDrainTimeout, pollerStopTimeout, shutdownTimeout)
 	}
-	if pollerStopTimeout < wake.AbortGrace+time.Second {
-		t.Fatalf("pollerStopTimeout (%v) must exceed wake.AbortGrace (%v) by at least 1 s",
-			pollerStopTimeout, wake.AbortGrace)
+	if pollerStopTimeout < store.AbortGrace+time.Second {
+		t.Fatalf("pollerStopTimeout (%v) must exceed store.AbortGrace (%v) by at least 1 s",
+			pollerStopTimeout, store.AbortGrace)
 	}
 }

@@ -142,3 +142,28 @@ func TestOpmeta_MissingSecurity(t *testing.T) {
 		t.Fatalf("Load = %v, want an error naming a missing security declaration", err)
 	}
 }
+
+// TestOpmeta_OAuthBodyOperationsAreAuthEndpoints: every operation under
+// /oauth/ that takes a request body has AuthEndpoint set, so it gets the
+// 64 KiB body bound (api-20) and the auth rate limit (api-32), and the four
+// known endpoints are among them.
+func TestOpmeta_OAuthBodyOperationsAreAuthEndpoints(t *testing.T) {
+	tab, err := Load(loadSpec(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var withBody []string
+	for _, op := range tab.All() {
+		if !strings.HasPrefix(op.Path, "/oauth/") || op.Spec.RequestBody == nil {
+			continue
+		}
+		withBody = append(withBody, op.ID)
+		if !op.AuthEndpoint {
+			t.Errorf("%s %s takes a body and lacks AuthEndpoint", op.Method, op.Path)
+		}
+	}
+	slices.Sort(withBody)
+	if want := []string{"issueToken", "registerClient", "revokeToken", "updateClient"}; !slices.Equal(withBody, want) {
+		t.Errorf("OAuth operations with a body = %v, want %v", withBody, want)
+	}
+}

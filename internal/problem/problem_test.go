@@ -172,7 +172,7 @@ func TestWriteOAuth(t *testing.T) {
 	r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/oauth/token", nil)
 	WriteOAuth(rec, r, 503, "temporarily_unavailable", 2*time.Second)
 	if rec.Code != 503 || rec.Header().Get("Retry-After") != "2" ||
-		rec.Header().Get("Content-Type") != "application/json" || rec.Header().Get("Cache-Control") != "no-store" {
+		rec.Header().Get("Content-Type") != "application/json" {
 		t.Errorf("WriteOAuth headers %v status %d", rec.Header(), rec.Code)
 	}
 	var body map[string]any
