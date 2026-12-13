@@ -13,6 +13,7 @@ owning area's Decisions section.
 - archive/docs/superpowers/specs/2026-10-19-agentbus2-design.md
 - archive/docs/journeys.md
 - archive/internal/conformance/bus (the Bus suite and its ACL matrix)
+- docs/adr/0005-part-2-inventory-rulings.md (Eric's rulings on the part 2 inventory; each rule it changed cites it)
 
 ## glossary
 

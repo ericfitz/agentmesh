@@ -436,6 +436,20 @@ Operations in scope (operationIds): `getAuthorizationServerMetadata`,
 - The API integration suite on Postgres covers the in-scope operations;
   CATS runs against them (reset design's table) and joins the Done gate
   here.
+- Rulings of `docs/adr/0005-part-2-inventory-rulings.md` (Eric), which
+  override the text above where they differ:
+  - `origin`, `exclude_origin_system` and `relay` in a create ACL answer
+    501 naming the input; message-40, message-41, message-42 and access-50
+    land with relaying (ADR 0005 Decision 3). This changes the design
+    above, which by its letter had them in.
+  - `openSession` `context` answers 501 naming `context` (Decision 4).
+  - access-34's `done` and `retired` branches are proved by store tests
+    that set the state (Ambiguity 5).
+  - The human columns of `identities` wait for human sign-in (Ambiguity 6).
+  - Message tags are out of the slice; `getHistory` `tags` answers 501
+    (Ambiguity 8).
+  - Metrics wait for human sign-in (Ambiguity 9).
+  - identity-12 holds as written (Ambiguity 13).
 
 ### Part 3: agentmesh-client
 
