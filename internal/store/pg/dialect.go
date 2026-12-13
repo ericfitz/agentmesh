@@ -42,6 +42,12 @@ func (Dialect) Text(s string) any {
 	return s
 }
 
+// TimeParam is the placeholder itself: pgx binds a time.Time as timestamptz.
+func (Dialect) TimeParam(placeholder string) string {
+	dialect.MustPlaceholder(placeholderPattern, placeholder)
+	return placeholder
+}
+
 // NowPlusMillis is Now plus the bound number of milliseconds.
 func (d Dialect) NowPlusMillis(placeholder string) string {
 	dialect.MustPlaceholder(placeholderPattern, placeholder)
@@ -52,7 +58,12 @@ func (d Dialect) NowPlusMillis(placeholder string) string {
 // keeps, transaction-locally, the lock_timeout it replaces.
 const savedLockTimeout = "agentmesh.saved_lock_timeout"
 
-// ForUpdate sets a transaction-local lock timeout of wait (rounded up to a
+// ForUpdate is FOR NO KEY UPDATE: no key column ever changes, and the weaker
+// lock lets a foreign-key child be inserted while the row is held, as on
+// Oracle. A DELETE of the row, or an UPDATE of a uniquely indexed column,
+// under the lock upgrades it to a full lock on Postgres (Oracle does not),
+// and that upgraded wait has no lock_timeout: the reset has already restored
+// the earlier one, so only the context bounds it, and it can deadlock. It sets a transaction-local lock timeout of wait (rounded up to a
 // whole millisecond: '0ms' would wait forever) before the SELECT, and its
 // reset puts back the lock_timeout in effect before the setup (whether the
 // session, the transaction or the server set it), so later row waits in the
@@ -71,7 +82,7 @@ func (Dialect) ForUpdate(wait time.Duration) (setup, suffix, reset string, err e
 	return "SELECT set_config('lock_timeout', '" + strconv.FormatInt(int64(ms), 10) + "ms', true)" +
 			" FROM (SELECT set_config('" + savedLockTimeout + "', current_setting('lock_timeout'), true) AS saved) s" +
 			" WHERE s.saved IS NOT NULL",
-		" FOR UPDATE",
+		" FOR NO KEY UPDATE",
 		"SELECT set_config('lock_timeout', current_setting('" + savedLockTimeout + "'), true)",
 		nil
 }

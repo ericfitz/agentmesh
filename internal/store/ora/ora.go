@@ -15,7 +15,8 @@ import (
 // DSN builds go-ora's URL for a full connect descriptor (passed through its
 // connStr option; no alias is resolved), an optional wallet directory and a
 // dial bound in seconds. Times are read and written as UTC (server location);
-// a time.Time bound to a statement must still be passed as .UTC(). The result
+// a time.Time bound to a statement is passed as .UTC() and through
+// Dialect.TimeParam. The result
 // holds the password: it is passed to the driver only, and is one of the
 // values an error is redacted of.
 //

@@ -12,13 +12,13 @@ import (
 )
 
 func TestNoIdempotency_RefusesKey(t *testing.T) {
-	called := false
+	authorized, did := false, false
 	n := ports.NoIdempotency{} // no database: a key is refused before any use of it
 	_, replayed, err := n.Run(context.Background(),
 		ports.IdemRequest{IdentityID: 1, Operation: "send_message", Key: "k"},
-		func(context.Context) error { called = true; return nil },
+		func(context.Context) error { authorized = true; return nil },
 		func(context.Context, *sql.Tx) (ports.IdemResult, error) {
-			called = true
+			did = true
 			return ports.IdemResult{}, nil
 		})
 	var pe *problem.Error
@@ -28,8 +28,8 @@ func TestNoIdempotency_RefusesKey(t *testing.T) {
 	if want := "Idempotency-Key"; !strings.Contains(pe.Detail, want) {
 		t.Errorf("detail %q does not name %s", pe.Detail, want)
 	}
-	if replayed || called {
-		t.Errorf("replayed %v, callbacks called %v: want neither", replayed, called)
+	if replayed || did || !authorized {
+		t.Errorf("replayed %v, do ran %v, authorized %v: want false, false, true", replayed, did, authorized)
 	}
 }
 
@@ -54,5 +54,30 @@ func TestNoSessions_NotFound(t *testing.T) {
 	}
 	if v.ID != 0 {
 		t.Errorf("view %+v, want the zero view", v)
+	}
+}
+
+func TestNoIdempotency_AuthorizeBeforeKeyRefusal(t *testing.T) {
+	boom := errors.New("denied")
+	_, _, err := ports.NoIdempotency{}.Run(context.Background(), ports.IdemRequest{Operation: "x", Key: "k"},
+		func(context.Context) error { return boom },
+		func(context.Context, *sql.Tx) (ports.IdemResult, error) {
+			t.Error("do ran")
+			return ports.IdemResult{}, nil
+		})
+	if !errors.Is(err, boom) {
+		t.Fatalf("err = %v, want the authorize error before the key refusal", err)
+	}
+}
+
+func TestNoIdempotency_NilDB(t *testing.T) {
+	_, _, err := ports.NoIdempotency{}.Run(context.Background(), ports.IdemRequest{Operation: "x"},
+		func(context.Context) error { return nil },
+		func(context.Context, *sql.Tx) (ports.IdemResult, error) {
+			t.Error("do ran")
+			return ports.IdemResult{}, nil
+		})
+	if !errors.Is(err, ports.ErrNoStore) {
+		t.Fatalf("err = %v, want ErrNoStore", err)
 	}
 }

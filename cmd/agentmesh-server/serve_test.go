@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"go/build/constraint"
 	"io"
 	"log/slog"
 	"os"
@@ -202,7 +203,49 @@ func TestBinary_NoTestCode(t *testing.T) {
 	}
 }
 
-// tagOnlyFiles lists the non-test Go files whose build line names store or apitest.
+// requiresTestTag reports whether a //go:build line holds only when the store
+// or apitest tag is set: it is false without them and true with either. A
+// line that only negates the tags (hook.go's !store && !apitest) is not one.
+func requiresTestTag(line string) bool {
+	if !strings.HasPrefix(line, "//go:build ") {
+		return false
+	}
+	expr, err := constraint.Parse(strings.TrimSpace(line))
+	if err != nil {
+		return false
+	}
+	eval := func(tags ...string) bool {
+		return expr.Eval(func(tag string) bool {
+			for _, x := range tags {
+				if tag == x {
+					return true
+				}
+			}
+			return tag == "linux" || tag == "unix"
+		})
+	}
+	return !eval() && (eval("store") || eval("apitest"))
+}
+
+func TestRequiresTestTag(t *testing.T) {
+	for line, want := range map[string]bool{
+		"//go:build store":                     true,
+		"//go:build apitest":                   true,
+		"//go:build store || apitest":          true,
+		"//go:build !store && !apitest":        false,
+		"//go:build !store":                    false,
+		"//go:build linux":                     false,
+		"//go:build linux && !apitest":         false,
+		"//go:build store && linux":            true,
+		"// not a build line mentioning store": false,
+	} {
+		if got := requiresTestTag(line); got != want {
+			t.Errorf("requiresTestTag(%q) = %v, want %v", line, got, want)
+		}
+	}
+}
+
+// tagOnlyFiles lists the non-test Go files built only under the store or apitest tag.
 func tagOnlyFiles(t *testing.T, root string) map[string]bool {
 	t.Helper()
 	out := map[string]bool{}
@@ -217,7 +260,7 @@ func tagOnlyFiles(t *testing.T, root string) map[string]bool {
 		defer func() { _ = f.Close() }()
 		head, _ := io.ReadAll(io.LimitReader(f, 512))
 		for _, l := range strings.Split(string(head), "\n") {
-			if strings.HasPrefix(l, "//go:build ") && (strings.Contains(l, "store") || strings.Contains(l, "apitest")) {
+			if requiresTestTag(l) {
 				rel, _ := filepath.Rel(root, p)
 				out[rel] = true
 			}

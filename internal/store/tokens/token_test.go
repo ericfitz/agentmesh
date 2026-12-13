@@ -3,8 +3,6 @@ package tokens
 import (
 	"crypto/sha256"
 	"encoding/hex"
-	"errors"
-	"io"
 	"regexp"
 	"strings"
 	"testing"
@@ -63,21 +61,5 @@ func TestHash(t *testing.T) {
 	}
 	if !regexp.MustCompile(`^[0-9a-f]{64}$`).MatchString(got) {
 		t.Fatal("Hash is not 64 lowercase hex characters")
-	}
-}
-
-type failing struct{}
-
-func (failing) Read([]byte) (int, error) { return 0, errors.New("no entropy") }
-
-func TestTokenNew_ReaderFailure(t *testing.T) {
-	for name, r := range map[string]io.Reader{
-		"failing":      failing{},
-		"short by one": strings.NewReader(strings.Repeat("a", 31)),
-	} {
-		raw, hash, err := newFrom(r)
-		if err == nil || raw != "" || hash != "" {
-			t.Errorf("%s reader: err %v, raw empty %v, hash empty %v; want an error and both empty", name, err, raw == "", hash == "")
-		}
 	}
 }

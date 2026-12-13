@@ -7,13 +7,14 @@ import (
 	"time"
 
 	"github.com/ericfitz/agentmesh/internal/access"
+	"github.com/ericfitz/agentmesh/internal/credential"
 	"github.com/ericfitz/agentmesh/internal/store"
 )
 
 // ErrNotFound is Lookup's answer for a hash that names no valid token: one
 // that is unknown, expired by the database clock, or whose identity is
 // retired. It is never a driver error.
-var ErrNotFound = errors.New("tokens: no valid token has this hash")
+var ErrNotFound = credential.ErrNotFound
 
 // ErrBadHash is Insert's and Delete's answer for a hash not in Hash's form;
 // no statement runs.
@@ -23,8 +24,11 @@ var ErrBadHash = errors.New("tokens: the hash is not 64 lowercase hex characters
 // server identity (identity-08) or is retired; no row is written.
 var ErrNotIssuable = errors.New("tokens: no token can be issued for this identity")
 
+// MaxLifetime is the longest lifetime Insert accepts (identity-24).
+const MaxLifetime = 24 * time.Hour
+
 // ErrBadInput is Insert's answer for an identity id below 1 or a lifetime
-// under one millisecond; no statement runs.
+// under one millisecond or over MaxLifetime; no statement runs.
 var ErrBadInput = errors.New("tokens: the identity id or lifetime is out of range")
 
 // Store reads and writes server_tokens. Nothing is cached: every Lookup asks
@@ -36,7 +40,9 @@ func NewStore(db *store.DB) *Store { return &Store{db: db} }
 
 // Insert stores hash for identityID in tx, expiring lifetime (whole
 // milliseconds) after the database clock's now, and returns the row's id and
-// expires_at (UTC). An identity that does not exist, is of kind server
+// expires_at (UTC). The caller holds the identity row's lock
+// (idrow.LockLive or kit.LockCaller) in tx; Insert does not take it. An
+// identity that does not exist, is of kind server
 // (identity-08) or is retired is ErrNotIssuable and no row is written. The
 // check and the INSERT run in tx; an identity retired concurrently after the
 // check can get a row, which Lookup never accepts (it tests retirement too).
@@ -48,7 +54,7 @@ func (s *Store) Insert(ctx context.Context, tx *sql.Tx, identityID int64, hash s
 	if !validHash(hash) {
 		return 0, time.Time{}, ErrBadHash
 	}
-	if identityID < 1 || lifetime < time.Millisecond {
+	if identityID < 1 || lifetime < time.Millisecond || lifetime > MaxLifetime {
 		return 0, time.Time{}, ErrBadInput
 	}
 	d := s.db.Dialect()
@@ -133,4 +139,20 @@ func (s *Store) Delete(ctx context.Context, tx *sql.Tx, hash string) (deleted bo
 		return false, s.db.Describe("tokens: delete", err)
 	}
 	return n > 0, nil
+}
+
+// DeleteByIdentity removes every token of identityID in tx and returns how
+// many there were; none is not an error. The caller holds the identity row's
+// lock (idrow.LockLive or kit.LockCaller) in tx, and takes it first: the
+// DELETE's wait on a locked token row is bounded only by the context.
+func (s *Store) DeleteByIdentity(ctx context.Context, tx *sql.Tx, identityID int64) (deleted int64, err error) {
+	res, err := tx.ExecContext(ctx, "DELETE FROM server_tokens WHERE identity_id = "+s.db.Dialect().Placeholder(1), identityID) //nolint:gosec // a dialect placeholder only; the id is bound
+	if err != nil {
+		return 0, s.db.Describe("tokens: delete by identity", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return 0, s.db.Describe("tokens: delete by identity", err)
+	}
+	return n, nil
 }

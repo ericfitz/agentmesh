@@ -157,6 +157,27 @@ var ErrCommitUnknown = errors.New("store: the commit's outcome is unknown")
 // already ended, whatever the classes of fn's error and the rollback's.
 var ErrNotRetried = errors.New("store: the attempt was not retried")
 
+// LockWait is the wait of every row lock (Dialect.ForUpdate) in the server.
+const LockWait = 5 * time.Second
+
+// SessionGrace is how long past its lease a session still counts as live
+// (delivery-03). Tasks A.2 and B.6 share it.
+const SessionGrace = 5 * time.Second
+
+// Now is the database clock in UTC, truncated to milliseconds so it can be
+// bound as it is.
+func (d *DB) Now(ctx context.Context) (time.Time, error) {
+	q := "SELECT " + d.d.Now()
+	if d.d.Engine() == dialect.Oracle {
+		q += " FROM dual"
+	}
+	var t time.Time
+	if err := d.db.QueryRowContext(ctx, q).Scan(&t); err != nil {
+		return time.Time{}, d.Describe("store: now", err)
+	}
+	return t.UTC().Truncate(time.Millisecond), nil
+}
+
 // maxAttempts bounds InTx.
 const maxAttempts = 3
 
@@ -195,6 +216,17 @@ func retryable(c dialect.Class) bool {
 	return c == dialect.Serialization || c == dialect.Deadlock || c == dialect.LostConnection
 }
 
+// definiteAtCommit reports whether a COMMIT that fails with class c has
+// certainly rolled the transaction back: the server refused it for a reason
+// of its own. A lost connection or any other error leaves the outcome unknown.
+func definiteAtCommit(c dialect.Class) bool {
+	switch c {
+	case dialect.Serialization, dialect.Deadlock, dialect.Constraint, dialect.UniqueViolation:
+		return true
+	}
+	return false
+}
+
 // InTx runs fn in a transaction and commits it.
 //
 // fn must do database work only through tx, be safe to run again, never call
@@ -226,8 +258,11 @@ func retryable(c dialect.Class) bool {
 // the retries this way wraps ErrNotRetried, whatever the classes of fn's
 // error and the rollback's. A panic in fn rolls back (by the same rule) and goes on.
 //
-// A failed commit is never retried: it returns ErrCommitUnknown wrapping the
-// described cause.
+// A failed commit whose class says the server rolled the transaction back
+// (Serialization, Deadlock, Constraint, UniqueViolation) keeps that class and
+// is retried like a statement error of the same class. Any other failed
+// commit is never retried: it returns ErrCommitUnknown wrapping the described
+// cause.
 func (d *DB) InTx(ctx context.Context, fn func(tx *sql.Tx) error) error {
 	return d.run(ctx, "", fn)
 }
@@ -245,8 +280,8 @@ const serializable = "SET TRANSACTION ISOLATION LEVEL SERIALIZABLE"
 // transaction".
 //
 // Postgres's serializable isolation (SSI) often reports a serialization
-// failure at COMMIT: that is ErrCommitUnknown and is not retried. Oracle
-// reports ORA-08177 at the statement, inside fn: that is retried.
+// failure at COMMIT: it keeps its Serialization class and is retried like
+// Oracle's ORA-08177, which arrives at the statement, inside fn.
 func (d *DB) InSerializableTx(ctx context.Context, fn func(tx *sql.Tx) error) error {
 	return d.run(ctx, serializable, fn)
 }
@@ -338,6 +373,13 @@ func (d *DB) attempt(ctx context.Context, setup string, fn func(tx *sql.Tx) erro
 	}
 	if cerr := tx.Commit(); cerr != nil {
 		discard(conn)
+		// A server error that says the transaction was rolled back (a
+		// serialization failure at COMMIT, a deferred constraint) is a
+		// definite outcome, not an unknown one: the error keeps its class
+		// and is retried when the class is retryable.
+		if c := d.Class(cerr); definiteAtCommit(c) {
+			return retryable(c), describe(d.d, "store: commit", cerr)
+		}
 		return false, fmt.Errorf("%w: %w", ErrCommitUnknown, describe(d.d, "store: commit", cerr))
 	}
 	return false, nil

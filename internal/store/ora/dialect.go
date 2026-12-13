@@ -55,6 +55,14 @@ func (Dialect) Text(s string) any {
 	return goora.Clob{String: s, Valid: true}
 }
 
+// TimeParam is SYS_EXTRACT_UTC(placeholder): go-ora binds a time.Time as
+// TIMESTAMP WITH TIME ZONE, and this makes it a bare UTC TIMESTAMP, so the
+// TIMESTAMP(3) column it meets stays bare and indexable.
+func (Dialect) TimeParam(placeholder string) string {
+	dialect.MustPlaceholder(placeholderPattern, placeholder)
+	return "SYS_EXTRACT_UTC(" + placeholder + ")"
+}
+
 // NowPlusMillis is Now plus the bound number of milliseconds.
 func (d Dialect) NowPlusMillis(placeholder string) string {
 	dialect.MustPlaceholder(placeholderPattern, placeholder)
