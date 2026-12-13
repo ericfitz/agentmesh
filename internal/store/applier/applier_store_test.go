@@ -1465,3 +1465,118 @@ func TestApplier_TakeCommitUnknown(t *testing.T) {
 		}
 	})
 }
+
+// TestApplier_SilentPeer: the owner's sockets freeze during an index
+// statement; the run ends within its context plus AbortGrace (and then the
+// release's own bounds, which a silent peer also fails), and the lease it
+// held is left to expire. After the thaw and the lease's expiry the apply
+// runs again and ends with the catalog of a fresh apply. On Oracle the
+// orphaned statement may still hold its lock (ORA-00054, the applier's own
+// lock-wait error, which a further run gets past) or may have created its
+// object (ORA-00955, counted as done at the resume point once the catalog
+// confirms it).
+//
+// Not covered, as part 1's refusals stay as they are: an orphaned
+// check-constraint statement that completed is left to the operator
+// (UnverifiedCheckError), as is an object that differs from its statement
+// (CatalogMismatchError).
+func TestApplier_SilentPeer(t *testing.T) {
+	storetest.EachEngine(t, func(t *testing.T, env *storetest.Env) {
+		f := newFx(t, env)
+		files := f.load("")
+		target := 0
+		for _, s := range files[0].Statements {
+			if s.Kind == dialect.KindIndex {
+				target = s.Index
+				break
+			}
+		}
+		if target == 0 {
+			t.Fatalf("%s has no index statement to freeze during", files[0].Name)
+		}
+		var fz storetest.Freezer
+		cfg := f.x.Login
+		cfg.MaxOpenConns, cfg.MaxIdleConns = 2, 2
+		db, err := store.OpenForTest(t.Context(), cfg, fz.Wrap)
+		if err != nil {
+			t.Fatal(f.safe(err))
+		}
+		defer func() { _ = db.Close() }()
+
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		const runBound = time.Second
+		var once sync.Once
+		o := applier.WithHook(f.opts("silent-run", files),
+			func(_ context.Context, p applier.HookPoint, _ dialect.Execer, file string, i int) error {
+				if p == applier.HookBefore && file == files[0].Name && i == target {
+					once.Do(func() {
+						fz.Freeze()
+						time.AfterFunc(runBound, cancel)
+					})
+				}
+				return nil
+			})
+		o.LockWait, o.Lease = time.Second, 20*time.Second
+		begun := time.Now()
+		applied := make(chan struct{})
+		go func() {
+			defer close(applied)
+			_, err = applier.Apply(ctx, db.SQL(), f.d, f.c, o)
+		}()
+		select {
+		case <-applied:
+		case <-time.After(2 * time.Minute):
+			t.Fatal("Apply over a frozen session did not return within 2 minutes")
+		}
+		elapsed := time.Since(begun)
+		if err == nil {
+			t.Fatal("Apply succeeded over a frozen session")
+		}
+		// The statement ends within runBound plus AbortGrace. The release
+		// then runs on a bound of its own (5 s, lease.go) on the pinned
+		// session and again on a fresh one, and a silent peer fails both.
+		const releaseBound = 5 * time.Second
+		limit := runBound + store.AbortGrace + (releaseBound + store.AbortGrace) + releaseBound + 2*time.Second
+		if elapsed > limit {
+			t.Errorf("Apply returned after %v, want within %v", elapsed, limit)
+		}
+		t.Logf("Apply over a frozen session returned after %v: %s", elapsed, f.safe(err))
+		fz.Thaw()
+		if l := f.lease(); l.Holder.String != "silent-run" {
+			t.Fatalf("lease holder = %q after the silent run, want silent-run (left to expire)", l.Holder.String)
+		}
+		f.exec("UPDATE schema_lease SET expires_at = "+f.d.NowPlusMillis(f.d.Placeholder(1))+" WHERE id = 1", -1000)
+
+		o2 := f.opts("rescue-run", files)
+		o2.TakeOver = "silent-run"
+		var res applier.Result
+		for attempt := 1; ; attempt++ {
+			res, err = f.apply(o2)
+			if err == nil {
+				break
+			}
+			// The orphaned statement may still hold its lock: that ends as
+			// the applier's own lock-wait error, and a further run (the
+			// failed one released its lease, so no take-over) gets past it.
+			if env.Engine != dialect.Oracle || f.d.Classify(err) != dialect.LockTimeout || attempt >= 6 {
+				t.Fatalf("the apply after the thaw (attempt %d): %s", attempt, f.safe(err))
+			}
+			t.Logf("attempt %d ended as a lock-wait error: %s", attempt, f.safe(err))
+			time.Sleep(5 * time.Second)
+			o2 = f.opts("rescue-run", files)
+		}
+		if res.ToVersion != schema.Version() {
+			t.Errorf("Result = %+v, want version %d", res, schema.Version())
+		}
+		if l := f.lease(); l.Holder.Valid {
+			t.Errorf("lease holder = %q after the rerun, want NULL", l.Holder.String)
+		}
+		got := f.snapshot()
+		f.wipe()
+		f.mustApply(f.opts("fresh", files))
+		if want := f.snapshot(); !reflect.DeepEqual(got, want) {
+			t.Error("the catalog after the resumed apply differs from a fresh apply's")
+		}
+	})
+}

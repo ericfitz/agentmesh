@@ -3,6 +3,7 @@ package wake
 import (
 	"context"
 	"testing"
+	"time"
 )
 
 // Hooks are the poller's test hooks; a nil field is no hook.
@@ -19,3 +20,14 @@ func SetHooks(t *testing.T, h Hooks) {
 	connectHook, pollHook, readHook = h.Connect, h.Poll, h.Read
 	t.Cleanup(func() { connectHook, pollHook, readHook = nil, nil, nil })
 }
+
+// SetOutageRepeat shortens OutageRepeat to d until the test ends. Call it
+// before Start.
+func SetOutageRepeat(t *testing.T, d time.Duration) {
+	t.Helper()
+	outageRepeat = d
+	t.Cleanup(func() { outageRepeat = OutageRepeat })
+}
+
+// TimedOut is timedOut.
+var TimedOut = timedOut

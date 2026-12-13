@@ -5,6 +5,7 @@ package store
 import (
 	"context"
 	"net"
+	"time"
 )
 
 // SetDialWrapForTest makes Dial pass every new socket through wrap until the
@@ -33,4 +34,20 @@ func OpenForTest(ctx context.Context, cfg Config, wrap func(net.Conn) net.Conn) 
 // real session refused. Tests only (the store and apitest tags).
 func OpenWithSessionProtocolQueryForTest(ctx context.Context, cfg Config, query string) (*DB, error) {
 	return open(ctx, cfg, Dial, query)
+}
+
+// SetConnectedHookForTest runs fn just before every new session is handed out,
+// after its handshake: a test freezes the sockets there, so the first call on
+// the session meets a silent peer. Tests only (the store and apitest tags).
+func SetConnectedHookForTest(fn func()) (restore func()) {
+	connectedHook.Store(&fn)
+	return func() { connectedHook.Store(nil) }
+}
+
+// SetConnectTimeoutForTest sets the bound of every handshake and of Open's
+// ping until the returned restore runs. Tests only (the store and apitest tags).
+func SetConnectTimeoutForTest(d time.Duration) (restore func()) {
+	old := connectTimeout
+	connectTimeout = d
+	return func() { connectTimeout = old }
 }

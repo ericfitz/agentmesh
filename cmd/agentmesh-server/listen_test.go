@@ -32,9 +32,9 @@ import (
 	"github.com/ericfitz/agentmesh/internal/httpserver"
 	"github.com/ericfitz/agentmesh/internal/middleware"
 	"github.com/ericfitz/agentmesh/internal/ratelimit"
+	"github.com/ericfitz/agentmesh/internal/store"
 	"github.com/ericfitz/agentmesh/internal/store/pg"
 	"github.com/ericfitz/agentmesh/internal/store/tokens"
-	"github.com/ericfitz/agentmesh/internal/store/wake"
 )
 
 func TestListenRule(t *testing.T) {
@@ -826,8 +826,8 @@ func TestServe_ShutdownBudget(t *testing.T) {
 		t.Fatalf("httpDrainTimeout (%v) + pollerStopTimeout (%v) must leave at least 1 s inside shutdownTimeout (%v, want 10s)",
 			httpDrainTimeout, pollerStopTimeout, shutdownTimeout)
 	}
-	if pollerStopTimeout < wake.AbortGrace+time.Second {
-		t.Fatalf("pollerStopTimeout (%v) must exceed wake.AbortGrace (%v) by at least 1 s",
-			pollerStopTimeout, wake.AbortGrace)
+	if pollerStopTimeout < store.AbortGrace+time.Second {
+		t.Fatalf("pollerStopTimeout (%v) must exceed store.AbortGrace (%v) by at least 1 s",
+			pollerStopTimeout, store.AbortGrace)
 	}
 }

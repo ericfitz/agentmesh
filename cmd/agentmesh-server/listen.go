@@ -35,7 +35,7 @@ const (
 	h2MaxStreams = 32
 	// Shutdown budget: httpDrainTimeout (6.5 s, clear of net/http's 5 s + 500 ms
 	// idle-new-connection close edge) + pollerStopTimeout (2.5 s, 1 s above
-	// wake.AbortGrace = 1.5 s) = 9 s, leaving 1 s margin for db.Close and exit
+	// store.AbortGrace = 1.5 s) = 9 s, leaving 1 s margin for db.Close and exit
 	// inside shutdownTimeout (10 s).
 	shutdownTimeout   = 10 * time.Second
 	httpDrainTimeout  = 6500 * time.Millisecond
