@@ -5,6 +5,10 @@
 # shellcheck disable=SC2016 # the conditions are single-quoted on purpose: check evaluates them after run
 # shellcheck disable=SC2034 # head is read by the evaluated conditions
 set -euo pipefail
+# make hands a command-line CHECK_BASE (make check CHECK_BASE=origin/part-2) to
+# this test, in the environment and in MAKEFLAGS, which the make runs below would
+# read again; each case sets the base it means, so drop all of them.
+unset CHECK_BASE MAKEFLAGS MFLAGS MAKEOVERRIDES MAKELEVEL
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 script=$root/scripts/check-base.sh

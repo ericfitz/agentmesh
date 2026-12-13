@@ -39,7 +39,7 @@ type agentConfig struct {
 // AgentOption configures NewAgent.
 type AgentOption func(*agentConfig)
 
-// WithAdmin grants the agent administrator privileges through GrantAdmin.
+// WithAdmin grants the agent administrator privileges through AddAdmin.
 func WithAdmin() AgentOption {
 	return func(c *agentConfig) { c.admin = true }
 }
@@ -112,7 +112,7 @@ func NewAgent(t *testing.T, env *storetest.Env, opts ...AgentOption) Agent {
 			return err
 		}
 		if cfg.admin {
-			if err := ids.GrantAdmin(ctx, tx, v.ID()); err != nil {
+			if err := ids.AddAdmin(ctx, tx, v.ID()); err != nil {
 				return err
 			}
 		} else {

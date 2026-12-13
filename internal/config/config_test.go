@@ -719,7 +719,7 @@ func TestConfig_Part2Settings(t *testing.T) {
 		}
 	})
 	t.Run("a loopback public_base_url does not force enrollment", func(t *testing.T) {
-		for _, u := range []string{"http://localhost:8420", "https://LOCALHOST", "http://127.0.0.1:8420", "http://[::1]:8420/base"} {
+		for _, u := range []string{"http://localhost:8420", "https://LOCALHOST", "http://127.0.0.1:8420", "http://[::1]:8420/"} {
 			c, err := Load(write(t, withKey("listen", "127.0.0.1:8420")+withKey("public_base_url", strconv.Quote(u))), nil)
 			if err != nil || c.Registration != "open" {
 				t.Errorf("%s: registration %q, %v; want open", u, c.Registration, err)
@@ -746,9 +746,9 @@ func TestConfig_Part2Settings(t *testing.T) {
 		if err != nil || c.PublicBaseURL != "https://am.example.com" {
 			t.Errorf("%q, %v", c.PublicBaseURL, err)
 		}
-		// The parsed form is stored: the host's case is kept by net/url, a path escape is normalized.
-		c, err = Load(write(t, withKey("public_base_url", "https://am.example.com/a%2fb")), nil)
-		if err != nil || c.PublicBaseURL != "https://am.example.com/a%2fb" {
+		// A path is refused (the issuer is an origin); a trailing slash is dropped.
+		c, err = Load(write(t, withKey("public_base_url", "https://am.example.com/")), nil)
+		if err != nil || c.PublicBaseURL != "https://am.example.com" {
 			t.Errorf("stored form %q, %v", c.PublicBaseURL, err)
 		}
 		for _, bad := range []string{"am.example.com", "ftp://am.example.com", "https://user:pw@am.example.com", "https://am.example.com/?q=1", "https://", "https://am.example.com/#", "https://am.example.com/#frag", "https://am.example.com/a#b", "http://:8420", "https://:443/"} {

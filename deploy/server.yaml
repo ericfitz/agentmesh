@@ -5,6 +5,10 @@
 listen: 0.0.0.0:8421
 tls_cert_file: /etc/agentmesh/tls/server.crt
 tls_key_file: /etc/agentmesh/tls/server.key
+# The issuer (identity-29) is required because the listener is not loopback:
+# the origin clients use through the published port 127.0.0.1:8421, a name the
+# development certificate carries (localhost).
+public_base_url: https://localhost:8421
 log_level: info
 db_engine: postgres
 # Development only: the compose stack's private network, whose Postgres image
