@@ -616,6 +616,11 @@ func TestRule_message_22_Metadata(t *testing.T) {
 			"invalid UTF-8 value":   {"k": "a\xffb"},
 			"multi-byte key, 66 B":  {strings.Repeat("é", 33): "v"},
 			"multi-byte value 1026": {"k": strings.Repeat("é", 513)},
+			// A key is checked even when its value is empty (api-04: map keys
+			// are not normalized, the schema governs them).
+			"empty key, empty value":   {"": ""},
+			"NUL key, empty value":     {"a\x00b": ""},
+			"65-byte key, empty value": {strings.Repeat("k", 65): ""},
 		} {
 			_, err := appendOn(t.Context(), env.DB, messages.NewMessage{ChannelID: ch, Sender: view(t, env, a), Content: "x", Metadata: md, SenderMayRead: true}, nil)
 			if !errors.Is(err, messages.ErrBadMessage) {

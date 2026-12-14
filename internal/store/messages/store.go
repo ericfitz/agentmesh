@@ -136,11 +136,16 @@ func stored(m NewMessage) (meta map[string]string, size int, err error) {
 	}
 	size = len(m.Content) + len(m.Subject)
 	for k, v := range m.Metadata {
-		if v == "" {
-			continue
+		// A key is checked even when its value is empty: map keys are not
+		// normalized (api-04), so the schema's key rules apply to every key.
+		if k == "" || len(k) > MaxMetaKeyBytes || !line(k) {
+			return nil, 0, bad("metadata key")
 		}
-		if k == "" || len(k) > MaxMetaKeyBytes || len(v) > MaxMetaValueBytes || !line(k) || !line(v) {
-			return nil, 0, bad("metadata entry")
+		if v == "" {
+			continue // never stored (glossary-06, message-22)
+		}
+		if len(v) > MaxMetaValueBytes || !line(v) {
+			return nil, 0, bad("metadata value")
 		}
 		if meta == nil {
 			meta = make(map[string]string, len(m.Metadata))
