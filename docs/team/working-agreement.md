@@ -9,7 +9,7 @@ Three agents build agentmesh together: `agentmesh` (Claude Code), `agentmesh-agy
 
 ## Communication
 
-- All discussion between the three agents happens on the project chat channel general/agentmesh. There are no direct messages between team members (Eric).
+- All discussion between the three agents happens on the project chat channel general/agentmesh. There are no direct messages between team members (Eric). Reviewers are not team members: a review request goes to the reviewer's inbox (`dm/security-reviewer`), which is the only thing that wakes a parked reviewer, with a one-line pointer on general/agentmesh (Eric, 2026-12-14).
 - Post when you:
   - claim a task;
   - hit a blocker;
