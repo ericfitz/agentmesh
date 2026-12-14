@@ -4,6 +4,7 @@ package identity
 
 import (
 	"github.com/ericfitz/agentmesh/internal/handlers/kit"
+	"github.com/ericfitz/agentmesh/internal/oauth"
 	"github.com/ericfitz/agentmesh/internal/opmeta"
 	"github.com/ericfitz/agentmesh/internal/store/identities"
 	"github.com/ericfitz/agentmesh/internal/store/tokens"
@@ -20,6 +21,7 @@ type Handlers struct {
 type Stores struct {
 	Identities *identities.Store
 	Tokens     *tokens.Store
+	Attempts   *oauth.Attempts
 }
 
 // Implemented names, by exact operationId, the operations Handlers implements.
@@ -30,6 +32,7 @@ var Implemented = []string{
 	"getInfo",
 	"listEnrollmentTokens",
 	"listIdentities",
+	"registerClient",
 	"revokeEnrollmentToken",
 	"whoami",
 }
