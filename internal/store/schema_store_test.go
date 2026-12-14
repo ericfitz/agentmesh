@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"database/sql/driver"
 	"errors"
+	"os"
 	"reflect"
 	"slices"
 	"strconv"
@@ -277,11 +278,11 @@ func TestSession_NLSBinary(t *testing.T) {
 	})
 }
 
+// TestCatalogParity compares the two engines' applied schemas. A run with both
+// engines selected compares them here; a split run (make check-postgres and
+// make check-oracle) writes each engine's snapshot, with the run's facts, under
+// the run's output directory, and make check-parity compares the files.
 func TestCatalogParity(t *testing.T) {
-	engines := storetest.Engines()
-	if !slices.Contains(engines, dialect.Postgres) || !slices.Contains(engines, dialect.Oracle) {
-		t.Skip("needs both engines")
-	}
 	snaps := map[dialect.Engine]dialect.Snapshot{}
 	storetest.EachEngine(t, func(t *testing.T, env *storetest.Env) {
 		x := productOwner(t, env)
@@ -293,22 +294,31 @@ func TestCatalogParity(t *testing.T) {
 	})
 	pg, okPg := snaps[dialect.Postgres]
 	ora, okOra := snaps[dialect.Oracle]
-	if !okPg || !okOra {
-		t.Fatal("a snapshot is missing")
-	}
-	// Part 1's four tables, 0002's 21 and the applier's three.
-	if len(pg.Tables) != 28 {
-		t.Fatalf("postgres snapshot has %d tables, want 28: %+v", len(pg.Tables), pg)
-	}
-	for _, tb := range pg.Tables {
-		for _, c := range tb.Columns {
-			if strings.HasPrefix(c.Type, "other:") {
-				t.Errorf("%s.%s reads as %q, outside the type mapping", tb.Name, c.Name, c.Type)
-			}
+	if okPg && okOra {
+		if err := storetest.CompareCatalogs(pg, ora); err != nil {
+			t.Fatal(err)
 		}
+		return
 	}
-	if !reflect.DeepEqual(pg, ora) {
-		t.Fatalf("snapshots differ:\npostgres %+v\noracle   %+v", pg, ora)
+	// One engine: a split run. It writes its snapshot for make check-parity
+	// when make named an output directory; run alone, it has nothing to write.
+	dir, err := storetest.OutDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if dir == "" {
+		t.Skip("one engine selected and AGENTMESH_TEST_OUT unset: make check-parity compares the halves' snapshots")
+	}
+	facts := storetest.FactsFromEnv(os.Getenv)
+	if err := facts.Valid(); err != nil {
+		// Not run through make check-postgres or check-oracle. No snapshot is
+		// written, so make check-parity fails on the missing file.
+		t.Skipf("no snapshot written: %v", err)
+	}
+	for e, snap := range snaps {
+		if err := storetest.WriteCatalog(dir, e, facts, snap); err != nil {
+			t.Fatalf("write the %s snapshot: %v", e, err)
+		}
 	}
 }
 

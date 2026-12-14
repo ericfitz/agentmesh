@@ -1,13 +1,24 @@
 package wire
 
 import (
+	"time"
+
 	"github.com/ericfitz/agentmesh/internal/handlers/identity"
+	"github.com/ericfitz/agentmesh/internal/oauth"
 )
 
 // Stream A's wiring. Only this file changes for it.
 
 func identityStores(b *Base) identity.Stores {
-	return identity.Stores{Identities: b.Identities, Tokens: b.Tokens}
+	perMin := b.Cfg.RateAuthPerMinute
+	if perMin <= 0 {
+		perMin = 30
+	}
+	return identity.Stores{
+		Identities: b.Identities,
+		Tokens:     b.Tokens,
+		Attempts:   oauth.NewAttempts(perMin, time.Now),
+	}
 }
 
 func identityHandlers(b *Base, s identity.Stores) identity.Handlers { return identity.New(b.Deps, s) }
