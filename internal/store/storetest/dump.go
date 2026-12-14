@@ -11,13 +11,20 @@ import (
 var unsafeName = regexp.MustCompile(`[^A-Za-z0-9._-]+`)
 
 // DumpGoroutines writes every goroutine's stack to
-// .local/test-out/<test name>.goroutines.txt (under the repository root, found
-// from the working directory) and logs the path: a watchdog calls it when a
+// <test name>.goroutines.txt in the run's output directory (AGENTMESH_TEST_OUT,
+// which make sets to .local/test-out/<engine>, so the key scan covers the file
+// and the halves of the gate never share it), or, with that unset, in
+// .local/test-out under the repository root (found from the working
+// directory), and logs the path: a watchdog calls it when a
 // call that should have ended has not, so the stuck frame is on record.
 func DumpGoroutines(t *testing.T) {
 	t.Helper()
-	dir := ""
-	if wd, err := os.Getwd(); err == nil {
+	dir, err := OutDir()
+	if err != nil {
+		t.Logf("DumpGoroutines: %v", err)
+		return
+	}
+	if wd, err := os.Getwd(); dir == "" && err == nil {
 		for d := wd; ; d = filepath.Dir(d) {
 			if _, err := os.Stat(filepath.Join(d, "go.mod")); err == nil {
 				dir = filepath.Join(d, ".local", "test-out")

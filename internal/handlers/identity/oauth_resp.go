@@ -10,6 +10,9 @@ import (
 	"github.com/ericfitz/agentmesh/internal/store/dialect"
 )
 
+// oauthErrorResponse writes an RFC 6749 JSON error body (with Cache-Control:
+// no-store, Retry-After, and access-log error code tracking via oauth.Write)
+// while implementing the generated OAuth ResponseObject interfaces.
 type oauthErrorResponse struct {
 	ctx context.Context
 	err *oauth.Error
@@ -40,6 +43,9 @@ func (r oauthErrorResponse) VisitRevokeTokenResponse(w http.ResponseWriter) erro
 	return r.write(w)
 }
 
+// oauthStoreError maps a retryable store error on an OAuth endpoint to 503
+// temporarily_unavailable (api-01). Non-retryable errors return nil so the
+// caller answers 500 application/problem+json as OpenAPI declares.
 func oauthStoreError(d kit.Deps, err error) *oauth.Error {
 	if err == nil {
 		return nil

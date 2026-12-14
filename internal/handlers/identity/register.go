@@ -1,0 +1,175 @@
+package identity
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"log/slog"
+	"strings"
+
+	"github.com/ericfitz/agentmesh/internal/access"
+	"github.com/ericfitz/agentmesh/internal/api"
+	"github.com/ericfitz/agentmesh/internal/credential"
+	"github.com/ericfitz/agentmesh/internal/handlers/kit"
+	"github.com/ericfitz/agentmesh/internal/middleware"
+	"github.com/ericfitz/agentmesh/internal/oauth"
+	"github.com/ericfitz/agentmesh/internal/problem"
+	"github.com/ericfitz/agentmesh/internal/store/identities"
+)
+
+const (
+	authMethodSecret = "client_secret_basic" //nolint:gosec // OAuth 2.0 auth method name, not a secret
+	authMethodJWT    = "private_key_jwt"     //nolint:gosec // OAuth 2.0 auth method name, not a secret
+)
+
+func credentialJWKsToAPI(keys []credential.JWK) *api.Jwks {
+	out := make([]api.Jwk, len(keys))
+	for i, k := range keys {
+		j := api.Jwk{
+			Kty: api.JwkKty(k.Kty),
+			Crv: api.JwkCrv(k.Crv),
+			X:   k.X,
+		}
+		if k.Alg != "" {
+			alg := api.JwkAlg(k.Alg)
+			j.Alg = &alg
+		}
+		if k.Kid != "" {
+			kid := k.Kid
+			j.Kid = &kid
+		}
+		if k.Y != "" {
+			y := k.Y
+			j.Y = &y
+		}
+		out[i] = j
+	}
+	return &api.Jwks{Keys: out}
+}
+
+func (h Handlers) failAttempt(clientID, addr string) {
+	if h.s.Attempts != nil && addr != "" {
+		h.s.Attempts.Fail(clientID, addr)
+	}
+}
+
+// RegisterClient implements RFC 7591 dynamic client registration
+// (identity-10 to identity-14, identity-52, identity-67, access-34, log-05).
+func (h Handlers) RegisterClient(ctx context.Context, _ api.RegisterClientRequestObject) (api.RegisterClientResponseObject, error) {
+	dec, err := access.Decide(nil, "register_client", access.ServerFacts("register_client"))
+	if err != nil {
+		return nil, kit.Problem(h.d, err)
+	}
+	if !dec.Allowed() {
+		return nil, problem.New(dec.Code(), "Access denied.")
+	}
+
+	addr := middleware.SourceAddressFrom(ctx)
+	if h.s.Attempts != nil && addr != "" {
+		if ra, blocked := h.s.Attempts.Blocked("", addr); blocked {
+			return oauthErr(ctx, oauth.TooManyRequests(ra)), nil
+		}
+	}
+
+	// Read Authorization only from oauth.From(ctx), never the generated header param.
+	presented := oauth.From(ctx)
+	if presented.Basic {
+		h.failAttempt("", addr)
+		return oauthErr(ctx, oauth.InvalidClient()), nil
+	}
+
+	// Decode JSON strictly from oauth.Body(ctx), never the generated request body.
+	var body api.RegistrationRequest
+	if oerr := oauth.DecodeJSON(oauth.Body(ctx), &body); oerr != nil {
+		return oauthErr(ctx, oerr), nil
+	}
+
+	method := authMethodSecret
+	if body.TokenEndpointAuthMethod != nil {
+		switch string(*body.TokenEndpointAuthMethod) {
+		case authMethodSecret, authMethodJWT:
+			method = string(*body.TokenEndpointAuthMethod)
+		default:
+			return oauthErr(ctx, oauth.InvalidClientMetadata()), nil
+		}
+	}
+
+	var keys []credential.JWK
+	switch method {
+	case authMethodSecret:
+		if body.Jwks != nil {
+			return oauthErr(ctx, oauth.InvalidClientMetadata()), nil
+		}
+	case authMethodJWT:
+		if body.Jwks == nil {
+			return oauthErr(ctx, oauth.InvalidClientMetadata()), nil
+		}
+		for _, k := range body.Jwks.Keys {
+			if (k.Kid != nil && *k.Kid == "") || (k.Y != nil && *k.Y == "") {
+				return oauthErr(ctx, oauth.InvalidClientMetadata()), nil
+			}
+		}
+		keys = apiJWKsToCredential(body.Jwks)
+	}
+
+	if h.d.DB == nil || h.s.Identities == nil {
+		return nil, problem.New(problem.Internal, problem.DetailInternal)
+	}
+
+	reg := identities.Registration{
+		Name:   body.ClientName,
+		Method: method,
+		Keys:   keys,
+		Token:  presented.Bearer,
+	}
+
+	var out identities.Registered
+	txErr := h.d.DB.InTx(ctx, func(tx *sql.Tx) error {
+		var rerr error
+		out, rerr = h.s.Identities.Register(ctx, tx, reg, h.d.Settings.Registration)
+		return rerr
+	})
+	if txErr != nil {
+		switch {
+		case errors.Is(txErr, identities.ErrTokenInvalid), errors.Is(txErr, identities.ErrTokenRequired):
+			h.failAttempt("", addr)
+			return oauthErr(ctx, oauth.InvalidClient()), nil
+		case errors.Is(txErr, identities.ErrNameTaken):
+			return oauthErr(ctx, oauth.ConflictMetadata()), nil
+		case errors.Is(txErr, identities.ErrNameReserved),
+			errors.Is(txErr, identities.ErrTokenName),
+			errors.Is(txErr, identities.ErrBadInput),
+			errors.Is(txErr, identities.ErrScopeNotOpen),
+			errors.Is(txErr, credential.ErrBadKeys):
+			return oauthErr(ctx, oauth.InvalidClientMetadata()), nil
+		}
+		if oerr := oauthStoreError(h.d, txErr); oerr != nil {
+			return oauthErr(ctx, oerr), nil
+		}
+		return nil, problem.New(problem.Internal, problem.DetailInternal)
+	}
+
+	kit.Audit(ctx, h.d.Log, "register_client", out.Agent.View.Name(), "ok",
+		slog.Int64("target_identity_id", out.Agent.View.ID()),
+		slog.String("auth_method", method),
+		slog.Bool("replaced", out.Replaced))
+
+	issuer := strings.TrimRight(h.d.Settings.Issuer, "/")
+	resp := api.ClientRegistration{
+		ClientId:                out.Agent.View.Name(),
+		ClientName:              out.Agent.View.Name(),
+		TokenEndpointAuthMethod: api.ClientRegistrationTokenEndpointAuthMethod(method),
+		GrantTypes:              []api.ClientRegistrationGrantTypes{api.ClientRegistrationGrantTypesClientCredentials},
+		RegistrationAccessToken: out.Agent.RegToken.Reveal(),
+		RegistrationClientUri:   issuer + "/oauth/register/" + out.Agent.View.Name(),
+	}
+	if method == authMethodSecret {
+		sec := out.Agent.Secret.Reveal()
+		exp := 0
+		resp.ClientSecret = &sec
+		resp.ClientSecretExpiresAt = &exp
+	} else {
+		resp.Jwks = credentialJWKsToAPI(keys)
+	}
+	return api.RegisterClient201JSONResponse{Body: resp}, nil
+}
