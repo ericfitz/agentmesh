@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/ericfitz/agentmesh/internal/access"
 	"github.com/ericfitz/agentmesh/internal/bootstrapfile"
@@ -32,6 +33,12 @@ const (
 
 	credKindSecret = "client_secret_basic" //nolint:gosec // OAuth 2.0 auth method name, not a credential
 	credKindKeys   = "private_key_jwt"     //nolint:gosec // OAuth 2.0 auth method name, not a credential
+
+	// bootstrapLockWait bounds how long a starting replica waits on the
+	// database-wide bootstrap lock row while another replica applies the
+	// bootstrap file (a first apply over a remote database can exceed
+	// store.LockWait's 5s request-handler bound).
+	bootstrapLockWait = 60 * time.Second
 )
 
 // Store applies bootstrap files through the identities store and the
@@ -185,7 +192,7 @@ func (s *Store) applyTx(ctx context.Context, tx *sql.Tx, f bootstrapfile.File, r
 	d := s.db.Dialect()
 
 	// 1. Acquire database-wide lock rows first (global lock order: lock_rows -> scopes -> identities).
-	if err := locks.Acquire(ctx, tx, d, "bootstrap", store.LockWait); err != nil {
+	if err := locks.Acquire(ctx, tx, d, "bootstrap", bootstrapLockWait); err != nil {
 		return err
 	}
 	if len(f.Admins) > 0 {
