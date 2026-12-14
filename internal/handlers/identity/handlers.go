@@ -22,6 +22,7 @@ type Stores struct {
 	Identities *identities.Store
 	Tokens     *tokens.Store
 	Attempts   *oauth.Attempts
+	Auth       *oauth.Authenticator
 }
 
 // Implemented names, by exact operationId, the operations Handlers implements.
@@ -30,6 +31,7 @@ var Implemented = []string{
 	"createIdentity",
 	"getAuthorizationServerMetadata",
 	"getInfo",
+	"issueToken",
 	"listEnrollmentTokens",
 	"listIdentities",
 	"registerClient",

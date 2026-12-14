@@ -77,7 +77,18 @@ func realConfig(env *storetest.Env) config.Config {
 func StartReal(t *testing.T, mods ...func(*config.Config)) *Instance {
 	t.Helper()
 	env := realEnv(t)
-	return startReal(t, env, mods)
+	return startReal(t, env, 0, mods)
+}
+
+// StartRealWithAddressLimit starts one real instance with httpserver's
+// per-source-address limit (AddressLimit) overridden to addrPerMin while
+// wire.Build keeps cfg.RateAuthPerMinute for oauth.Attempts, allowing API tests
+// to prove the per-(client_id, addr) failed-attempt limiter through production
+// wiring without AddressLimit firing first.
+func StartRealWithAddressLimit(t *testing.T, addrPerMin int, mods ...func(*config.Config)) *Instance {
+	t.Helper()
+	env := realEnv(t)
+	return startReal(t, env, addrPerMin, mods)
 }
 
 // StartRealPair starts two real instances on one schema: two replicas. Each
@@ -96,8 +107,8 @@ func StartRealPair(t *testing.T, mods ...func(*config.Config)) (a, b *Instance) 
 		c.DBMaxIdleConns = min(c.DBMaxIdleConns, pool)
 	}
 	all := append([]func(*config.Config){size}, mods...)
-	a = startReal(t, env, all)
-	b = startReal(t, env, all)
+	a = startReal(t, env, 0, all)
+	b = startReal(t, env, 0, all)
 	if n := PairWorstCase(a, b); n > PairSessionBudget {
 		t.Fatalf("apitest: a pair holds up to %d sessions, over PairSessionBudget %d", n, PairSessionBudget)
 	}
@@ -117,7 +128,7 @@ func realEnv(t *testing.T) *storetest.Env {
 	return env
 }
 
-func startReal(t *testing.T, env *storetest.Env, mods []func(*config.Config)) *Instance {
+func startReal(t *testing.T, env *storetest.Env, addrLimitOverride int, mods []func(*config.Config)) *Instance {
 	t.Helper()
 	cfg := realConfig(env)
 	for _, m := range mods {
@@ -185,6 +196,10 @@ func startReal(t *testing.T, env *storetest.Env, mods []func(*config.Config)) *I
 		}
 	})
 
+	authLimit := cfg.RateAuthPerMinute
+	if addrLimitOverride > 0 {
+		authLimit = addrLimitOverride
+	}
 	h, err := httpserver.New(httpserver.Deps{
 		Log:         log,
 		Impl:        app.Server,
@@ -196,7 +211,7 @@ func startReal(t *testing.T, env *storetest.Env, mods []func(*config.Config)) *I
 		Limits: httpserver.Limits{
 			RequestsPerMinute:   cfg.RateRequestsPerMinute,
 			WriteBytesPerMinute: cfg.RateWriteBytesPerMinute,
-			AuthPerMinute:       cfg.RateAuthPerMinute,
+			AuthPerMinute:       authLimit,
 		},
 		TrustedProxies:  cfg.TrustedProxies,
 		MaxRequestBytes: cfg.MaxRequestBytes,

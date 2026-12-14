@@ -1300,6 +1300,7 @@ var (
 	constructorAllowTests = []string{
 		modPath + "/cmd/agentmesh-server",
 		modPath + "/internal/httpserver",
+		modPath + "/internal/oauth",
 	}
 )
 

@@ -4,6 +4,7 @@ import (
 	"time"
 
 	"github.com/ericfitz/agentmesh/internal/handlers/identity"
+	"github.com/ericfitz/agentmesh/internal/httpserver"
 	"github.com/ericfitz/agentmesh/internal/oauth"
 )
 
@@ -12,12 +13,14 @@ import (
 func identityStores(b *Base) identity.Stores {
 	perMin := b.Cfg.RateAuthPerMinute
 	if perMin <= 0 {
-		perMin = 30
+		perMin = httpserver.DefaultAuthPerMinute
 	}
+	attempts := oauth.NewAttempts(perMin, time.Now)
 	return identity.Stores{
 		Identities: b.Identities,
 		Tokens:     b.Tokens,
-		Attempts:   oauth.NewAttempts(perMin, time.Now),
+		Attempts:   attempts,
+		Auth:       oauth.NewAuthenticator(b.DB, b.Identities, attempts, b.Deps.Settings.Issuer),
 	}
 }
 
