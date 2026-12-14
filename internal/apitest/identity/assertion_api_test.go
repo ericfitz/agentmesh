@@ -16,6 +16,8 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -810,4 +812,98 @@ func TestAssertion_FailedAttemptsRateLimited(t *testing.T) {
 			t.Fatalf("6th request after 5 replays = %d hdr=%v %s, want 429 temporarily_unavailable with Retry-After", st, hdr, raw)
 		}
 	})
+}
+
+// TestBootstrap_PrivateKeyJWTAssertion verifies the A.12 + A.7 interaction:
+// an agent created by the bootstrap file with jwks obtains a token via a
+// private_key_jwt assertion, while a bootstrap-created client_secret_basic
+// agent is refused with 401 invalid_client when presenting an assertion.
+func TestBootstrap_PrivateKeyJWTAssertion(t *testing.T) {
+	seed := apitest.StartReal(t)
+	jwtName := seed.Env.Unique("boot-jwt")
+	secName := seed.Env.Unique("boot-sec")
+
+	edK := genAPIEdKey(t, "boot-k1")
+	dir := t.TempDir()
+	const rawSecret = "amsec_bootstrap_secret_for_assertion_refusal_0001" //nolint:gosec // test fixture secret
+	secFile := filepath.Join(dir, "agent.secret")
+	if err := os.WriteFile(secFile, []byte(rawSecret+"\n"), 0o600); err != nil {
+		t.Fatalf("write secret file: %v", err)
+	}
+	bootPath := filepath.Join(dir, "bootstrap.yaml")
+	yamlBody := fmt.Sprintf(`version: 1
+identities:
+  - name: %s
+    kind: agent
+    jwks:
+      keys:
+        - kty: OKP
+          crv: Ed25519
+          alg: EdDSA
+          kid: %s
+          x: %s
+  - name: %s
+    kind: agent
+    secret_file: %s
+`, jwtName, edK.jwk.Kid, edK.jwk.X, secName, secFile)
+	if err := os.WriteFile(bootPath, []byte(yamlBody), 0o600); err != nil {
+		t.Fatalf("write bootstrap file: %v", err)
+	}
+
+	in := apitest.StartReal(t, func(c *config.Config) {
+		c.BootstrapFile = bootPath
+		c.RateAuthPerMinute = 100
+	})
+
+	dbNow, err := in.Store.Now(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Bootstrap-created private_key_jwt identity obtains a working server token.
+	jwtTok := signAPIEd(`{"alg":"EdDSA","kid":"boot-k1"}`, mustMarshalAPI(t, map[string]any{
+		"iss": jwtName,
+		"sub": jwtName,
+		"aud": in.URL,
+		"iat": dbNow.Unix(),
+		"exp": dbNow.Add(2 * time.Minute).Unix(),
+		"jti": seed.Env.Unique("boot-jwt-jti"),
+	}), edK.priv)
+	st, hdr, raw := rawReq(t, in, http.MethodPost, "/oauth/token", "application/x-www-form-urlencoded",
+		assertionForm(jwtName, oauth.AssertionTypeJWTBearer, jwtTok))
+	if st != http.StatusOK || hdr.Get("Cache-Control") != "no-store" {
+		t.Fatalf("bootstrap private_key_jwt token = %d cc=%q %s, want 200 no-store", st, hdr.Get("Cache-Control"), raw)
+	}
+	var tokResp struct {
+		AccessToken string `json:"access_token"`
+	}
+	if err := json.Unmarshal(raw, &tokResp); err != nil || !strings.HasPrefix(tokResp.AccessToken, "amtok_") {
+		t.Fatalf("unexpected token response: %s (err=%v)", raw, err)
+	}
+	st, _, raw = rawReq(t, in, http.MethodGet, "/v1/whoami", "", "", "Authorization", "Bearer "+tokResp.AccessToken)
+	if st != http.StatusOK || !strings.Contains(string(raw), fmt.Sprintf(`"name":%q`, jwtName)) {
+		t.Fatalf("whoami with bootstrap jwt token = %d %s, want 200 for %s", st, raw, jwtName)
+	}
+
+	// 2. Control: the bootstrap-created client_secret_basic identity works with
+	// Basic auth, proving it exists before asserting that an assertion is refused.
+	st, _, raw = rawReq(t, in, http.MethodPost, "/oauth/token", "application/x-www-form-urlencoded",
+		"grant_type=client_credentials", "Authorization", basicHeader(secName, rawSecret))
+	if st != http.StatusOK {
+		t.Fatalf("bootstrap client_secret_basic control = %d %s, want 200", st, raw)
+	}
+	// Presenting a private_key_jwt assertion for that secret-based identity is refused.
+	secTok := signAPIEd(`{"alg":"EdDSA","kid":"boot-k1"}`, mustMarshalAPI(t, map[string]any{
+		"iss": secName,
+		"sub": secName,
+		"aud": in.URL,
+		"iat": dbNow.Unix(),
+		"exp": dbNow.Add(2 * time.Minute).Unix(),
+		"jti": seed.Env.Unique("boot-sec-jti"),
+	}), edK.priv)
+	st, _, raw = rawReq(t, in, http.MethodPost, "/oauth/token", "application/x-www-form-urlencoded",
+		assertionForm(secName, oauth.AssertionTypeJWTBearer, secTok))
+	if st != http.StatusUnauthorized || !strings.Contains(string(raw), `"invalid_client"`) {
+		t.Fatalf("bootstrap client_secret_basic assertion = %d %s, want 401 invalid_client", st, raw)
+	}
 }
