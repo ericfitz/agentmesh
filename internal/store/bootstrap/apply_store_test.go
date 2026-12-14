@@ -25,6 +25,7 @@ import (
 	storedelivery "github.com/ericfitz/agentmesh/internal/store/delivery"
 	"github.com/ericfitz/agentmesh/internal/store/dialect"
 	"github.com/ericfitz/agentmesh/internal/store/identities"
+	"github.com/ericfitz/agentmesh/internal/store/locks"
 	"github.com/ericfitz/agentmesh/internal/store/ports"
 	"github.com/ericfitz/agentmesh/internal/store/storetest"
 )
@@ -439,6 +440,26 @@ func TestRule_identity_68_NeverAdopts(t *testing.T) {
 			t.Fatalf("admins ref to external identity err = %v, want *EntryError", err)
 		}
 
+		// 5b. Declared identity colliding with an existing identity plus an admins
+		// reference to it reaches the DB path, fails with EntryError, and does not
+		// grant administrator privileges to the existing identity.
+		_, err = bs.Apply(t.Context(), bootstrapfile.File{
+			Identities: []bootstrapfile.Identity{{Name: liveAg, Secret: makeSecret(t, "amsec_")}},
+			Admins:     []string{liveAg},
+		})
+		if !errors.As(err, &ee) || ee.Entry != "identities["+liveAg+"]" {
+			t.Fatalf("declared colliding identity + admin ref err = %v, want *EntryError for identities[%s]", err, liveAg)
+		}
+		var extAdmin int
+		if err := env.DB.SQL().QueryRowContext(t.Context(),
+			"SELECT CASE WHEN admin = "+p(1)+" THEN 1 ELSE 0 END FROM identities WHERE name = "+p(2),
+			d.Bool(true), liveAg).Scan(&extAdmin); err != nil {
+			t.Fatal(err)
+		}
+		if extAdmin != 0 {
+			t.Fatalf("existing identity %s unexpectedly became admin after rejected apply", liveAg)
+		}
+
 		// 6. Hide bound channel + remove its binding -> next apply recreates it with a new binding.
 		var oldChID int64
 		if err := env.DB.SQL().QueryRowContext(t.Context(),
@@ -675,6 +696,56 @@ func TestBootstrap_LockOrder(t *testing.T) {
 					t.Fatalf("round %d: unexpected error: %v", round, storetest.DescribeError("lock order", err))
 				}
 			}
+		}
+	})
+}
+
+// TestBootstrap_WaitsPastRequestLockWait is the regression test for the 7af00f5
+// startup lock-wait fix: holding the "bootstrap" lock row for longer than
+// store.LockWait (5s) in another transaction must cause Apply to wait and then
+// succeed cleanly on both Postgres and Oracle (never timing out at 5s).
+func TestBootstrap_WaitsPastRequestLockWait(t *testing.T) {
+	storetest.EachEngine(t, func(t *testing.T, env *storetest.Env) {
+		ctx := t.Context()
+		pool2 := env.SecondPool(t)
+		bs, _, _ := newStores(env.DB)
+
+		holdTx, err := pool2.SQL().BeginTx(ctx, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = holdTx.Rollback() }()
+		if err := locks.Acquire(ctx, holdTx, pool2.Dialect(), "bootstrap", store.LockWait); err != nil {
+			t.Fatalf("hold bootstrap lock: %v", err)
+		}
+
+		agentName := env.Unique("wait6s")
+		f := bootstrapfile.File{
+			Identities: []bootstrapfile.Identity{{Name: agentName, Secret: makeSecret(t, "amsec_")}},
+		}
+
+		applyErr := make(chan error, 1)
+		start := time.Now()
+		go func() {
+			_, err := bs.Apply(ctx, f)
+			applyErr <- err
+		}()
+
+		env.WaitForLockWaiter(t, applyErr)
+		// Hold past store.LockWait (5s) to prove bootstrapLockWait (>5s) is in effect.
+		holdDur := store.LockWait + time.Second
+		if rem := holdDur - time.Since(start); rem > 0 {
+			time.Sleep(rem)
+		}
+		if err := holdTx.Commit(); err != nil {
+			t.Fatalf("release bootstrap lock: %v", err)
+		}
+
+		if err := <-applyErr; err != nil {
+			t.Fatalf("Apply failed after waiting %v for bootstrap lock: %v", time.Since(start), err)
+		}
+		if elapsed := time.Since(start); elapsed < store.LockWait {
+			t.Fatalf("Apply returned in %v, expected wait >= %v", elapsed, store.LockWait)
 		}
 	})
 }

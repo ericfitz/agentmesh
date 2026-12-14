@@ -238,6 +238,10 @@ func (s *Store) applyTx(ctx context.Context, tx *sql.Tx, f bootstrapfile.File, r
 	return s.applyChannels(ctx, tx, f.Channels, boundIDByName, res)
 }
 
+// prelockScopes locks every existing scope that any section of f may touch, in
+// ascending id order. Because CreateScope requires the "bootstrap" lock row
+// (already held by applyTx), no concurrent transaction can create a new scope
+// between prelockScopes and the later sections of applyTx.
 func (s *Store) prelockScopes(ctx context.Context, tx *sql.Tx, f bootstrapfile.File) error {
 	cand := make(map[string]struct{})
 	for _, sc := range f.Scopes {
@@ -780,7 +784,7 @@ func sameScope(v access.IdentityView, want *int64) bool {
 }
 
 func isStoreError(db *store.DB, err error) bool {
-	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, locks.ErrNoLockRow) {
 		return true
 	}
 	var de *dialect.DescribedError
