@@ -23,11 +23,15 @@ type Stores struct {
 }
 
 // Implemented names, by exact operationId, the operations Handlers implements.
-var Implemented []string
+var Implemented = []string{"createChannel", "getChannel", "listChannels"}
 
 // Unsupported lists the inputs of those operations that the server does not
 // implement (api-13).
-var Unsupported []opmeta.Input
+var Unsupported = []opmeta.Input{
+	{Operation: "createChannel", In: "body", Name: "kind", Values: []string{"tasks", "memory"}},
+	{Operation: "listChannels", In: "query", Name: "kind", Values: []string{"tasks", "memory"}},
+	{Operation: "createChannel", In: "body", Name: "acl[].permissions", Values: []string{"relay"}},
+}
 
 // New builds the stream's handlers.
 func New(d kit.Deps, s Stores) Handlers { return Handlers{d: d, s: s} }
