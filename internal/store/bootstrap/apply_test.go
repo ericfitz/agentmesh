@@ -1,7 +1,9 @@
 package bootstrap
 
 import (
+	"context"
 	"errors"
+	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -16,6 +18,7 @@ import (
 	"github.com/ericfitz/agentmesh/internal/access"
 	"github.com/ericfitz/agentmesh/internal/bootstrapfile"
 	"github.com/ericfitz/agentmesh/internal/secret"
+	"github.com/ericfitz/agentmesh/internal/store/locks"
 	"github.com/ericfitz/agentmesh/internal/store/ports"
 	"github.com/ericfitz/agentmesh/internal/store/ports/portstest"
 )
@@ -212,6 +215,27 @@ func TestValidateFile_SecurityAndConflicts(t *testing.T) {
 			// Never leak any secret or token value in the error string.
 			if strings.Contains(ee.Error(), "amsec_") || strings.Contains(ee.Error(), "amenr_") {
 				t.Fatalf("error leaked secret material: %s", ee.Error())
+			}
+		})
+	}
+}
+
+func TestIsStoreError(t *testing.T) {
+	cases := []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{name: "locks.ErrNoLockRow", err: locks.ErrNoLockRow, want: true},
+		{name: "wrapped locks.ErrNoLockRow", err: fmt.Errorf("apply: %w", locks.ErrNoLockRow), want: true},
+		{name: "context.Canceled", err: context.Canceled, want: true},
+		{name: "context.DeadlineExceeded", err: context.DeadlineExceeded, want: true},
+		{name: "non-store error", err: errors.New("conflict"), want: false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := isStoreError(nil, tc.err); got != tc.want {
+				t.Fatalf("isStoreError(nil, %v) = %v, want %v", tc.err, got, tc.want)
 			}
 		})
 	}

@@ -81,10 +81,10 @@ func StartReal(t *testing.T, mods ...func(*config.Config)) *Instance {
 }
 
 // TryStartReal runs the same startup path as StartReal, returning any start-step
-// failure as an error along with the listener address without opening the
-// listener (closing the unstarted socket first so callers can verify nothing
-// accepts connections).
-func TryStartReal(t *testing.T, mods ...func(*config.Config)) (in *Instance, addr string, err error) {
+// failure as an error before calling srv.Start (production's guarantee that
+// StartSteps finish before Serve accepts is tested in cmd/agentmesh-server
+// TestServe_StartSteps).
+func TryStartReal(t *testing.T, mods ...func(*config.Config)) (*Instance, error) {
 	t.Helper()
 	env := realEnv(t)
 	return tryStartReal(t, env, 0, mods)
@@ -140,14 +140,14 @@ func realEnv(t *testing.T) *storetest.Env {
 
 func startReal(t *testing.T, env *storetest.Env, addrLimitOverride int, mods []func(*config.Config)) *Instance {
 	t.Helper()
-	in, _, err := tryStartReal(t, env, addrLimitOverride, mods)
+	in, err := tryStartReal(t, env, addrLimitOverride, mods)
 	if err != nil {
 		t.Fatal(err)
 	}
 	return in
 }
 
-func tryStartReal(t *testing.T, env *storetest.Env, addrLimitOverride int, mods []func(*config.Config)) (*Instance, string, error) {
+func tryStartReal(t *testing.T, env *storetest.Env, addrLimitOverride int, mods []func(*config.Config)) (*Instance, error) {
 	t.Helper()
 	cfg := realConfig(env)
 	for _, m := range mods {
@@ -204,11 +204,11 @@ func tryStartReal(t *testing.T, env *storetest.Env, addrLimitOverride int, mods 
 	app, err := wire.Build(cfg, db, log, poller)
 	if err != nil {
 		srv.Close()
-		return nil, addr, err
+		return nil, err
 	}
 	if err := wire.RunSteps(t.Context(), app.Steps); err != nil {
 		srv.Close()
-		return nil, addr, err
+		return nil, err
 	}
 	t.Cleanup(func() {
 		if app.Stop != nil {
@@ -242,12 +242,12 @@ func tryStartReal(t *testing.T, env *storetest.Env, addrLimitOverride int, mods 
 	})
 	if err != nil {
 		srv.Close()
-		return nil, addr, err
+		return nil, err
 	}
 	srv.Config.Handler = h
 	srv.Start()
 	in.URL, in.Client, in.Issuer = srv.URL, srv.Client(), app.Settings.Issuer
-	return in, addr, nil
+	return in, nil
 }
 
 // Do sends method target with a's token as the bearer (nil sends none). A

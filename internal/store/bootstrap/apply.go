@@ -239,9 +239,11 @@ func (s *Store) applyTx(ctx context.Context, tx *sql.Tx, f bootstrapfile.File, r
 }
 
 // prelockScopes locks every existing scope that any section of f may touch, in
-// ascending id order. Because CreateScope requires the "bootstrap" lock row
-// (already held by applyTx), no concurrent transaction can create a new scope
-// between prelockScopes and the later sections of applyTx.
+// ascending id order. Caller contract: CreateScope does not check or acquire
+// the "bootstrap" lock row itself; all callers creating scopes must hold the
+// "bootstrap" lock row (acquired by applyTx before calling prelockScopes) so no
+// concurrent transaction following that contract can create a new scope between
+// prelockScopes and the later sections of applyTx.
 func (s *Store) prelockScopes(ctx context.Context, tx *sql.Tx, f bootstrapfile.File) error {
 	cand := make(map[string]struct{})
 	for _, sc := range f.Scopes {

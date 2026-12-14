@@ -11,7 +11,6 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -270,8 +269,10 @@ identities:
 `, takenName), nil)
 
 	// Start through the real apitest startup path; it must fail naming the
-	// conflicting entry and file label, and the listener must never accept.
-	gotIn, addr, err := apitest.TryStartReal(t, func(c *config.Config) {
+	// conflicting entry and file label. Production's guarantee that StartSteps
+	// run before Serve accepts connections is covered by cmd/agentmesh-server
+	// TestServe_StartSteps.
+	gotIn, err := apitest.TryStartReal(t, func(c *config.Config) {
 		c.BootstrapFile = boot
 	})
 	if err == nil || gotIn != nil {
@@ -279,12 +280,6 @@ identities:
 	}
 	if !strings.Contains(err.Error(), "identities["+takenName+"]") || !strings.Contains(err.Error(), boot) {
 		t.Fatalf("conflict error = %q, want entry name identities[%s] and file label %q", err.Error(), takenName, boot)
-	}
-	d := net.Dialer{Timeout: 200 * time.Millisecond}
-	conn, dialErr := d.DialContext(t.Context(), "tcp", addr)
-	if dialErr == nil {
-		_ = conn.Close()
-		t.Fatalf("listener at %s accepted a connection despite bootstrap conflict", addr)
 	}
 }
 
