@@ -3,6 +3,7 @@ package wire
 import (
 	"github.com/ericfitz/agentmesh/internal/handlers/chat"
 	"github.com/ericfitz/agentmesh/internal/store/channels"
+	"github.com/ericfitz/agentmesh/internal/store/messages"
 	"github.com/ericfitz/agentmesh/internal/store/ports"
 )
 
@@ -11,7 +12,9 @@ import (
 // The shared store on Base also supplies the bootstrap seam.
 var _ ports.ChannelCreator = (*channels.Store)(nil)
 
-func chatStores(b *Base) chat.Stores { return chat.Stores{Channels: b.Channels} }
+func chatStores(b *Base) chat.Stores {
+	return chat.Stores{Channels: b.Channels, Messages: messages.NewStore(b.DB)}
+}
 
 func chatHandlers(b *Base, s chat.Stores) chat.Handlers { return chat.New(b.Deps, s) }
 
