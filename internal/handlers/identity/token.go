@@ -90,7 +90,7 @@ func (h Handlers) IssueToken(ctx context.Context, _ api.IssueTokenRequestObject)
 
 	lifetime := h.d.Settings.AgentTokenLifetime
 	if lifetime <= 0 {
-		lifetime = time.Hour
+		return nil, errors.New("identity: agent token lifetime is not configured")
 	}
 
 	txErr := h.d.DB.InTx(ctx, func(tx *sql.Tx) error {

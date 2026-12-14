@@ -9,9 +9,12 @@ import (
 	"database/sql"
 	"encoding/base64"
 	"encoding/json"
+	"maps"
 	"net/http"
 	"net/netip"
 	"net/url"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -160,7 +163,14 @@ func TestRule_identity_21_FailuresAreAlike(t *testing.T) {
 		{"private_key_jwt with basic", "jwt-agent", validSec},
 	}
 
-	var firstCT, firstCC string
+	stripVolatile := func(h http.Header) http.Header {
+		out := h.Clone()
+		out.Del("X-Request-Id")
+		out.Del("Date")
+		return out
+	}
+
+	var firstHdr http.Header
 	var firstBody []byte
 	for i, tc := range cases {
 		st, hdr, raw := rawReq(t, in, http.MethodPost, "/oauth/token", "application/x-www-form-urlencoded",
@@ -168,18 +178,18 @@ func TestRule_identity_21_FailuresAreAlike(t *testing.T) {
 		if st != http.StatusUnauthorized {
 			t.Fatalf("%s: status = %d %s, want 401", tc.name, st, raw)
 		}
+		clean := stripVolatile(hdr)
 		if i == 0 {
-			firstCT = hdr.Get("Content-Type")
-			firstCC = hdr.Get("Cache-Control")
+			firstHdr = clean
 			firstBody = raw
-			if firstCT != "application/json" || firstCC != "no-store" || !strings.Contains(string(raw), `"invalid_client"`) {
-				t.Fatalf("%s: ct=%q cc=%q body=%s", tc.name, firstCT, firstCC, raw)
+			if clean.Get("Content-Type") != "application/json" || clean.Get("Cache-Control") != "no-store" || !strings.Contains(string(raw), `"invalid_client"`) {
+				t.Fatalf("%s: hdr=%v body=%s", tc.name, clean, raw)
 			}
 			continue
 		}
-		if hdr.Get("Content-Type") != firstCT || hdr.Get("Cache-Control") != firstCC || !bytes.Equal(raw, firstBody) {
-			t.Fatalf("%s differs from first failure: ct=%q/%q cc=%q/%q body=%s/%s",
-				tc.name, hdr.Get("Content-Type"), firstCT, hdr.Get("Cache-Control"), firstCC, raw, firstBody)
+		if !maps.EqualFunc(clean, firstHdr, slices.Equal) || !bytes.Equal(raw, firstBody) {
+			t.Fatalf("%s differs from first failure: hdr=%v/%v body=%s/%s",
+				tc.name, clean, firstHdr, raw, firstBody)
 		}
 	}
 }
@@ -237,7 +247,10 @@ func TestRule_identity_24_AgentLifetime(t *testing.T) {
 			agentName := "life-" + strings.ReplaceAll(tc.name, "_", "-")
 			_, sec := seedSecretAgent(t, in, agentName)
 
-			before := time.Now().UTC()
+			before, err := in.Store.Now(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
 			st, _, raw := rawReq(t, in, http.MethodPost, "/oauth/token", "application/x-www-form-urlencoded",
 				"grant_type=client_credentials", "Authorization", basicHeader(agentName, sec))
 			if st != http.StatusOK {
@@ -262,8 +275,8 @@ func TestRule_identity_24_AgentLifetime(t *testing.T) {
 				t.Fatal(err)
 			}
 			wantExp := before.Add(time.Duration(tc.wantSec) * time.Second)
-			if diff := me.ExpiresAt.Sub(wantExp).Abs(); diff > 2*time.Second {
-				t.Fatalf("whoami expires_at = %v, want within 2s of %v (diff=%v)", me.ExpiresAt, wantExp, diff)
+			if diff := me.ExpiresAt.Sub(wantExp).Abs(); diff > time.Second {
+				t.Fatalf("whoami expires_at = %v, want within 1s of %v (diff=%v)", me.ExpiresAt, wantExp, diff)
 			}
 		})
 	}
@@ -348,8 +361,18 @@ func TestRule_api_13_TokenExchange(t *testing.T) {
 					t.Fatalf("status = %d %s, want 501", st, raw)
 				}
 				code, _, _ := in.Problem(t, raw)
-				if code != "not_implemented" || !strings.Contains(string(raw), tc.wantMember) {
-					t.Fatalf("problem = (%q, %s), want not_implemented naming %q", code, raw, tc.wantMember)
+				if code != "not_implemented" {
+					t.Fatalf("problem = (%q, %s), want not_implemented", code, raw)
+				}
+				var pd struct {
+					Detail string `json:"detail"`
+				}
+				if err := json.Unmarshal(raw, &pd); err != nil {
+					t.Fatalf("unmarshal problem detail: %v", err)
+				}
+				if !strings.Contains(pd.Detail, tc.wantMember) ||
+					(tc.wantMember == "subject_token" && strings.Contains(pd.Detail, "subject_token_type")) {
+					t.Fatalf("detail = %q, want exact member %q", pd.Detail, tc.wantMember)
 				}
 			})
 		}
@@ -364,12 +387,15 @@ func TestRule_api_13_TokenExchange(t *testing.T) {
 }
 
 func TestRule_api_32_FailedAttemptsPerClient(t *testing.T) {
-	in := apitest.StartReal(t, func(c *config.Config) {
+	// Override AddressLimit to 100/min while keeping cfg.RateAuthPerMinute = 5
+	// for oauth.Attempts, proving the wired per-(client_id, addr) limiter
+	// independently of AddressLimit.
+	in := apitest.StartRealWithAddressLimit(t, 100, func(c *config.Config) {
 		c.RateAuthPerMinute = 5
 		c.TrustedProxies = []netip.Prefix{netip.MustParsePrefix("127.0.0.1/32"), netip.MustParsePrefix("::1/128")}
 	})
 	_, secA := seedSecretAgent(t, in, "lim-a")
-	_, _ = seedSecretAgent(t, in, "lim-b")
+	_, secB := seedSecretAgent(t, in, "lim-b")
 
 	// 5 failures for (lim-a, 203.0.113.10) answer 401 invalid_client.
 	for i := range 5 {
@@ -382,16 +408,41 @@ func TestRule_api_32_FailedAttemptsPerClient(t *testing.T) {
 		}
 	}
 
-	// 6th attempt for (lim-a, 203.0.113.10) is 429 temporarily_unavailable with Retry-After.
+	// 6th attempt for (lim-a, 203.0.113.10) — even with its valid secret — is
+	// 429 temporarily_unavailable with positive integer Retry-After.
 	st, hdr, raw := rawReq(t, in, http.MethodPost, "/oauth/token", "application/x-www-form-urlencoded",
 		"grant_type=client_credentials",
-		"Authorization", basicHeader("lim-a", "amsec_wrong"),
+		"Authorization", basicHeader("lim-a", secA),
 		"X-Forwarded-For", "203.0.113.10")
-	if st != http.StatusTooManyRequests || !strings.Contains(string(raw), `"temporarily_unavailable"`) || hdr.Get("Retry-After") == "" {
-		t.Fatalf("6th failure: status=%d retry-after=%q body=%s, want 429 with Retry-After", st, hdr.Get("Retry-After"), raw)
+	ra, raErr := strconv.Atoi(hdr.Get("Retry-After"))
+	if st != http.StatusTooManyRequests || !strings.Contains(string(raw), `"temporarily_unavailable"`) ||
+		hdr.Get("Cache-Control") != "no-store" || raErr != nil || ra < 1 {
+		t.Fatalf("6th attempt: status=%d cc=%q retry-after=%q body=%s, want 429 with positive Retry-After",
+			st, hdr.Get("Cache-Control"), hdr.Get("Retry-After"), raw)
 	}
 
-	// Same client_id from another source address is NOT locked out (no bucket per client_id alone).
+	// Another client_id (lim-b) from the EXACT SAME blocked source address still
+	// gets 401 invalid_client on a wrong secret (proving (client_id, addr) key).
+	st, _, raw = rawReq(t, in, http.MethodPost, "/oauth/token", "application/x-www-form-urlencoded",
+		"grant_type=client_credentials",
+		"Authorization", basicHeader("lim-b", "amsec_wrong"),
+		"X-Forwarded-For", "203.0.113.10")
+	if st != http.StatusUnauthorized || !strings.Contains(string(raw), `"invalid_client"`) {
+		t.Fatalf("other client on same blocked address: %d %s, want 401 invalid_client", st, raw)
+	}
+
+	// Successes never count against the per-(client_id, addr) failure limit.
+	for i := range 6 {
+		st, _, raw = rawReq(t, in, http.MethodPost, "/oauth/token", "application/x-www-form-urlencoded",
+			"grant_type=client_credentials",
+			"Authorization", basicHeader("lim-b", secB),
+			"X-Forwarded-For", "203.0.113.10")
+		if st != http.StatusOK {
+			t.Fatalf("success %d for lim-b on same address: %d %s, want 200", i+1, st, raw)
+		}
+	}
+
+	// Same client_id (lim-a) from another source address is NOT locked out (no bucket per client_id alone).
 	st, _, raw = rawReq(t, in, http.MethodPost, "/oauth/token", "application/x-www-form-urlencoded",
 		"grant_type=client_credentials",
 		"Authorization", basicHeader("lim-a", secA),
@@ -399,13 +450,47 @@ func TestRule_api_32_FailedAttemptsPerClient(t *testing.T) {
 	if st != http.StatusOK {
 		t.Fatalf("same client from other address: %d %s, want 200", st, raw)
 	}
-	// Another client_id from another source address gets 401 invalid_client on bad secret.
-	st, _, raw = rawReq(t, in, http.MethodPost, "/oauth/token", "application/x-www-form-urlencoded",
-		"grant_type=client_credentials",
-		"Authorization", basicHeader("lim-b", "amsec_wrong"),
-		"X-Forwarded-For", "203.0.113.12")
-	if st != http.StatusUnauthorized || !strings.Contains(string(raw), `"invalid_client"`) {
-		t.Fatalf("other client bad secret: %d %s, want 401 invalid_client", st, raw)
+}
+
+func TestIssueToken_GrantTypeAndMultiAuth(t *testing.T) {
+	in := apitest.StartReal(t, func(c *config.Config) {
+		c.RateAuthPerMinute = 100
+	})
+	_, sec := seedSecretAgent(t, in, "gt-agent")
+
+	var before int
+	if err := in.Store.SQL().QueryRowContext(t.Context(), "SELECT count(*) FROM server_tokens").Scan(&before); err != nil {
+		t.Fatal(err)
+	}
+
+	cases := []struct {
+		name     string
+		body     string
+		wantCode string
+	}{
+		{"unsupported grant_type", "grant_type=foo", "unsupported_grant_type"},
+		{"missing grant_type", "", "invalid_request"},
+		{"empty grant_type", "grant_type=", "invalid_request"},
+		{"basic plus matching body client_id", "grant_type=client_credentials&client_id=gt-agent", "invalid_request"},
+		{"basic plus differing body client_id", "grant_type=client_credentials&client_id=other-agent", "invalid_request"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			st, hdr, raw := rawReq(t, in, http.MethodPost, "/oauth/token", "application/x-www-form-urlencoded",
+				tc.body, "Authorization", basicHeader("gt-agent", sec))
+			if st != http.StatusBadRequest || hdr.Get("Cache-Control") != "no-store" || !strings.Contains(string(raw), `"`+tc.wantCode+`"`) {
+				t.Fatalf("%s: status=%d cc=%q body=%s, want 400 %s", tc.name, st, hdr.Get("Cache-Control"), raw, tc.wantCode)
+			}
+		})
+	}
+
+	var after int
+	if err := in.Store.SQL().QueryRowContext(t.Context(), "SELECT count(*) FROM server_tokens").Scan(&after); err != nil {
+		t.Fatal(err)
+	}
+	if after != before {
+		t.Fatalf("refused grant_type/multi-auth requests created %d tokens", after-before)
 	}
 }
 

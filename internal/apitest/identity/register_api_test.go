@@ -841,7 +841,10 @@ func TestRule_glossary_03_RegistrationNames(t *testing.T) {
 }
 
 func TestRegister_BadTokenRateLimited(t *testing.T) {
-	in := apitest.StartReal(t, func(c *config.Config) {
+	// Override AddressLimit to 100/min while keeping cfg.RateAuthPerMinute = 3
+	// for oauth.Attempts so the 429 proves the enrollment-token store-error
+	// charge and Attempts.Blocked path through production wiring.
+	in := apitest.StartRealWithAddressLimit(t, 100, func(c *config.Config) {
 		c.Registration = "enrollment"
 		c.RateAuthPerMinute = 3
 		c.TrustedProxies = []netip.Prefix{netip.MustParsePrefix("127.0.0.1/32")}

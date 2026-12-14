@@ -59,10 +59,12 @@ func TestAuthenticator_ClientBasic(t *testing.T) {
 			"jwt-only": access.NewIdentityView(15, "jwt-only", access.Agent, false, nil, false),
 		},
 		creds: map[int64]identities.Credential{
+			1:  {ID: 1, Kind: authMethodSecret, SecretHash: hash},
 			10: {ID: 100, Kind: authMethodSecret, SecretHash: hash},
 			11: {ID: 101, Kind: authMethodSecret, SecretHash: longHash},
 			12: {ID: 102, Kind: authMethodSecret, SecretHash: hash},
-			15: {ID: 105, Kind: "private_key_jwt"},
+			13: {ID: 103, Kind: authMethodSecret, SecretHash: hash},
+			15: {ID: 105, Kind: "private_key_jwt", SecretHash: hash},
 		},
 	}
 

@@ -5150,8 +5150,8 @@ components:
             retryable: true
             request_id: 3f2a9c1e-7b4d-4e8a-9c2f-5d6e7f8a9b0c
     OAuthBadRequest:
-      description: The request is malformed or refused (invalid_request, invalid_grant or invalid_client_metadata;
-        HTTP 400).
+      description: The request is malformed or refused (invalid_request, invalid_grant,
+        invalid_client_metadata or unsupported_grant_type; HTTP 400).
       headers:
         X-Request-Id:
           $ref: '#/components/headers/XRequestId'
@@ -5513,6 +5513,7 @@ components:
           - invalid_grant
           - invalid_request
           - invalid_client_metadata
+          - unsupported_grant_type
           - temporarily_unavailable
           example: invalid_client
         error_description:

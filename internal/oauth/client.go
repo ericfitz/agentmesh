@@ -82,11 +82,16 @@ func (a *Authenticator) checkBlocked(clientID, addr string) *Error {
 
 // Client authenticates the request's client by its credential's method.
 //
-// Every authentication failure performs one single-statement joined lookup and
-// one constant-time hash comparison, returns ErrClient, and records a failed
-// attempt against (client_id, addr). A rate limit refusal returns *Error (429
-// temporarily_unavailable with Retry-After). Store errors pass through without
-// counting as a failed attempt.
+// Every HTTP Basic authentication failure performs one single-statement joined
+// lookup and one constant-time hash comparison, returns ErrClient, and records
+// a failed attempt against (client_id, addr). Bearer credentials and missing
+// credentials fail with ErrClient before any store lookup and record a failed
+// attempt. Combining HTTP Basic with any body client credential parameter
+// (client_id — even when equal to the Basic username — client_assertion, or
+// client_assertion_type) is refused strictly as 400 invalid_request per
+// RFC 6749 sections 2.3 and 5.2 before any store lookup. A rate limit refusal
+// returns *Error (429 temporarily_unavailable with Retry-After). Store errors
+// pass through without counting as a failed attempt.
 func (a *Authenticator) Client(ctx context.Context, form map[string]string, addr string) (Client, error) {
 	presented := From(ctx)
 
@@ -114,9 +119,9 @@ func (a *Authenticator) Client(ctx context.Context, form map[string]string, addr
 		return Client{}, oerr
 	}
 
-	// RFC 6749 section 2.3 / section 5.2: a client MUST NOT use more than one
-	// authentication mechanism or repeat client credentials in the body alongside
-	// HTTP Basic authentication.
+	// RFC 6749 sections 2.3 and 5.2: strictly refuse combining HTTP Basic with
+	// any body credential parameter (client_id, even if matching the Basic
+	// username, client_assertion, or client_assertion_type).
 	_, hasFormClientID := form["client_id"]
 	_, hasAssertion := form["client_assertion"]
 	_, hasAssertionType := form["client_assertion_type"]
