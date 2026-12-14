@@ -6,6 +6,7 @@ import (
 	"github.com/ericfitz/agentmesh/internal/handlers/kit"
 	"github.com/ericfitz/agentmesh/internal/opmeta"
 	"github.com/ericfitz/agentmesh/internal/store/channels"
+	"github.com/ericfitz/agentmesh/internal/store/messages"
 )
 
 // Handlers implements the stream's operations. Every exported method is one
@@ -18,6 +19,7 @@ type Handlers struct {
 // Stores are the stream's store pointers and seams.
 type Stores struct {
 	Channels *channels.Store
+	Messages *messages.Store
 }
 
 // Implemented names, by exact operationId, the operations Handlers implements.

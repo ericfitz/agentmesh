@@ -1807,9 +1807,10 @@ type Appended struct {
 	CreatedAt  time.Time
 	ThreadRoot int64
 }
-var ErrReplyTarget, ErrBadMessage error
-// Append writes one chat message. The caller holds the sender's identity row lock. Append takes the
-// commit-order counter last (counters.NextSeq) and does nothing after the insert but return.
+var ErrReplyTarget, ErrBadMessage, ErrChannelGone error
+// Append writes one chat message. The caller holds the sender's identity row lock. Append then locks the
+// channel's live row (channels.LockLive; hidden or missing is ErrChannelGone) and takes the commit-order
+// counter last (counters.NextSeq); after it come the message insert and its metadata statement, nothing else.
 func (s *Store) Append(ctx context.Context, tx *sql.Tx, m NewMessage) (Appended, error)
 type Message struct {
 	Seq, ChannelID, SenderID int64
@@ -1839,11 +1840,14 @@ type HistoryPage struct {
 	LowestRetained     *int64
 }
 func (s *Store) History(ctx context.Context, q dialect.Queryer, h HistoryQuery) (HistoryPage, error)
-// BySeqs returns the listed messages that still exist on live channels, in seq order.
-func (s *Store) BySeqs(ctx context.Context, q dialect.Queryer, seqs []int64) ([]Message, error)
+// BySeqs returns the listed messages that still exist on live channels, in seq order. keep is required (nil is
+// ErrBadQuery) and is applied to each row's channel before the row is returned.
+func (s *Store) BySeqs(ctx context.Context, q dialect.Queryer, seqs []int64, keep func(channelID int64) bool) ([]Message, error)
 ```
 
-- `Append` checks before it takes the counter: `store.CheckText` on the content (`ErrBadMessage`); the subject and metadata bounds; a `ReplyTo` target that exists, is on the same channel and is readable by the sender (`SenderMayRead`) or was sent by it (`ErrReplyTarget` otherwise). `thread_root` is the target's, or the new seq. An entry with an empty value is not stored. The type is always `chat`. It computes `size_bytes` from the content, the subject and the stored metadata keys and values, and binds the content through `Dialect.Text`.
+- `Append` checks before it takes the counter: `store.CheckText` on the content (`ErrBadMessage`); the subject, the session display name and the metadata keys and values are lines (glossary-02: control and bidi characters are `ErrBadMessage`) within their bounds; a `ReplyTo` target that exists, is on the same channel and is readable by the sender (`SenderMayRead`) or was sent by it (`ErrReplyTarget` otherwise). `thread_root` is the target's, or the new seq. An entry with an empty value is not stored. The type is always `chat`. It computes `size_bytes` from the content, the subject and the stored metadata keys and values, and binds the content through `Dialect.Text`.
+- **The channel lock** (database review): on Postgres the insert's foreign-key check takes a key-share lock on the channel row, which waits behind a hide or rename that holds it; taken after the counter that would stall every send, and against a rename it deadlocks. So `Append` locks the channel before the counter on every send, for every channel kind, and the global lock order gains "channels, then counters" for messages as it already has it elsewhere.
+- Reads: a redacted row's subject and content are not selected (`CASE WHEN redacted`); `LowestRetained` is one row ordered by seq, not `MIN`; the `IN` lists of `BySeqs` and of the metadata read are padded to 8, 16, 32 and so on up to 512 by repeating the last value, so Oracle sees few statement texts.
 - Every read joins `channels` with `deleted_at IS NULL`, so a hidden channel's messages leave every API at once.
 
 **Tests** (store tag, both engines)
@@ -1857,6 +1861,8 @@ func (s *Store) BySeqs(ctx context.Context, q dialect.Queryer, seqs []int64) ([]
 - `TestRule_glossary_05_TextContent`: line breaks, tabs and the characters glossary-02 lists are stored unchanged; a NUL is `ErrBadMessage`.
 - `TestMessages_SizeBytes`: content of 10 bytes, a 3-byte subject and metadata `a`=`bc` store 16; a 3-byte character counts 3; an entry with an empty value counts nothing.
 - `TestMessages_64KiBBoundary`: 65536 bytes of multi-byte content round-trip; 65537 bytes are `ErrBadMessage` and the `commit_order` value is unchanged.
+- `TestAppend_ChannelLockedBeforeCounter` (both engines): with an uncommitted `Hide` of the channel, an `Append` on it waits before the counter (an `Append` on another channel commits meanwhile) and is `ErrChannelGone` once the hide commits; `TestAppend_HiddenChannel`.
+- `TestMessages_BySeqsKeep` (a nil `keep` is `ErrBadQuery`; `keep` is applied to every row), `TestMessages_PaddedLists` (no row repeats), `TestRule_glossary_02_LinesRefused` and the unit test `TestRule_glossary_02_Line`.
 - `TestMessages_CounterTakenLast`: with one `Append` paused at `messages.append.before_counter`, a second `Append` on another pool commits.
 
 - [ ] **Step 1:** Write the tests; `make store-test-chat`. Expected: failures.
