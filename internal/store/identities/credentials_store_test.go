@@ -698,3 +698,76 @@ func TestRule_identity_01_KindFixed(t *testing.T) {
 		}
 	})
 }
+
+func TestLookupClient(t *testing.T) {
+	storetest.EachEngine(t, func(t *testing.T, env *storetest.Env) {
+		ctx := t.Context()
+		s := newStore(env.DB, true)
+
+		// Unknown client -> ports.ErrNotFound.
+		if _, _, _, err := s.LookupClient(ctx, env.DB.SQL(), env.Unique("nosuch")); !errors.Is(err, ports.ErrNotFound) {
+			t.Fatalf("unknown LookupClient err = %v, want ports.ErrNotFound", err)
+		}
+
+		// Empty name -> ports.ErrNotFound.
+		if _, _, _, err := s.LookupClient(ctx, env.DB.SQL(), ""); !errors.Is(err, ports.ErrNotFound) {
+			t.Fatalf("empty LookupClient err = %v, want ports.ErrNotFound", err)
+		}
+
+		// Live secret agent -> returns view + secret credential.
+		secAgent := createTestAgent(t, env, s, "lcsec")
+		_, secHash, err := credential.New(credential.Secret)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := env.DB.InTx(ctx, func(tx *sql.Tx) error {
+			return s.SetSecret(ctx, tx, secAgent.ID(), secHash)
+		}); err != nil {
+			t.Fatal(err)
+		}
+		v, cred, hasCred, err := s.LookupClient(ctx, env.DB.SQL(), secAgent.Name())
+		if err != nil || !hasCred || v.ID() != secAgent.ID() || v.Retired() || cred.Kind != "client_secret_basic" || cred.SecretHash != secHash {
+			t.Fatalf("secret LookupClient = (%+v, %+v, %v, %v)", v, cred, hasCred, err)
+		}
+
+		// Revoked credential -> returns view with hasCred == false.
+		if err := env.DB.InTx(ctx, func(tx *sql.Tx) error {
+			return s.RevokeCredentials(ctx, tx, secAgent.ID())
+		}); err != nil {
+			t.Fatal(err)
+		}
+		v, _, hasCred, err = s.LookupClient(ctx, env.DB.SQL(), secAgent.Name())
+		if err != nil || hasCred || v.ID() != secAgent.ID() {
+			t.Fatalf("revoked LookupClient = (%+v, hasCred=%v, err=%v), want hasCred=false", v, hasCred, err)
+		}
+
+		// Retired agent -> returns view with Retired() == true.
+		p := env.DB.Dialect().Placeholder
+		if _, err := env.DB.SQL().ExecContext(ctx,
+			"UPDATE identities SET retired_at = "+env.DB.Dialect().Now()+" WHERE id = "+p(1), secAgent.ID()); err != nil { //nolint:gosec // dialect SQL fragments only; id is bound
+			t.Fatal(err)
+		}
+		v, _, _, err = s.LookupClient(ctx, env.DB.SQL(), secAgent.Name())
+		if err != nil || !v.Retired() {
+			t.Fatalf("retired LookupClient = (%+v, %v), want Retired=true", v, err)
+		}
+
+		// private_key_jwt agent -> returns view + kind private_key_jwt, empty SecretHash.
+		jwtAgent := createTestAgent(t, env, s, "lcjwt")
+		if err := env.DB.InTx(ctx, func(tx *sql.Tx) error {
+			return s.SetKeys(ctx, tx, jwtAgent.ID(), []credential.JWK{genEd25519Key(t, "k1")})
+		}); err != nil {
+			t.Fatal(err)
+		}
+		v, cred, hasCred, err = s.LookupClient(ctx, env.DB.SQL(), jwtAgent.Name())
+		if err != nil || !hasCred || v.ID() != jwtAgent.ID() || cred.Kind != "private_key_jwt" || cred.SecretHash != "" {
+			t.Fatalf("jwt LookupClient = (%+v, %+v, %v, %v)", v, cred, hasCred, err)
+		}
+
+		// Reserved server identity -> Kind == Server, hasCred == false.
+		v, _, hasCred, err = s.LookupClient(ctx, env.DB.SQL(), "server")
+		if err != nil || hasCred || v.Kind() != access.Server {
+			t.Fatalf("server LookupClient = (%+v, hasCred=%v, err=%v)", v, hasCred, err)
+		}
+	})
+}

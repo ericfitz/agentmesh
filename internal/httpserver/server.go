@@ -14,6 +14,7 @@ import (
 
 	"github.com/ericfitz/agentmesh/internal/api"
 	"github.com/ericfitz/agentmesh/internal/middleware"
+	"github.com/ericfitz/agentmesh/internal/oauth"
 	"github.com/ericfitz/agentmesh/internal/opmeta"
 	"github.com/ericfitz/agentmesh/internal/problem"
 	"github.com/ericfitz/agentmesh/internal/ratelimit"
@@ -176,9 +177,11 @@ func New(d Deps) (http.Handler, error) {
 	h = middleware.Validate(doc, table, unsupported)(h)
 	h = middleware.Idempotency(table)(h)
 	h = chargeCheck(h)
+	h = oauth.Decode(h)
 	h = middleware.BodyRead(d.MaxRequestBytes, timeout)(h)
 	h = chargeAround(h)
 	h = middleware.NotImplemented(d.Implemented)(h)
+	h = oauth.Credentials(h)
 	h = middleware.AddressLimit(addresses, trusted)(h)
 	h = middleware.RequestLimit(requests)(h)
 	h = middleware.Bearer(d.Auth, middleware.LookupBound{
@@ -236,6 +239,10 @@ func newMux(impl api.StrictServerInterface, log *slog.Logger) *http.ServeMux {
 	mux := http.NewServeMux()
 	strict := api.NewStrictHandlerWithOptions(impl, nil, api.StrictHTTPServerOptions{
 		RequestErrorHandlerFunc: func(w http.ResponseWriter, r *http.Request, _ error) {
+			if op := middleware.OpFrom(r.Context()); op != nil && op.AuthEndpoint {
+				oauth.Write(w, r, oauth.InvalidRequest())
+				return
+			}
 			problem.Write(w, r, problem.New(problem.ValidationFailed, "The request body is not valid JSON for the operation."))
 		},
 		ResponseErrorHandlerFunc: func(w http.ResponseWriter, r *http.Request, err error) {
@@ -255,6 +262,10 @@ func newMux(impl api.StrictServerInterface, log *slog.Logger) *http.ServeMux {
 // paramError answers the generated code's parameter errors with validation,
 // naming the parameter and echoing no value.
 func paramError(w http.ResponseWriter, r *http.Request, err error) {
+	if op := middleware.OpFrom(r.Context()); op != nil && op.AuthEndpoint {
+		oauth.Write(w, r, oauth.InvalidRequest())
+		return
+	}
 	name := ""
 	if e, ok := errors.AsType[*api.InvalidParamFormatError](err); ok {
 		name = e.ParamName

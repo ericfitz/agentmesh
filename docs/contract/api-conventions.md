@@ -52,7 +52,7 @@ An input that steers such a field is a separate, named input and stays allowed: 
 | `not_implemented` | 501 | no | The server does not implement the operation, or a feature the request uses (api-13) |
 | `unavailable` | 503 | per case | A dependency is unavailable (database, inspector, embedding provider) |
 
-The OAuth endpoints answer their RFCs' error bodies (`invalid_client`, `invalid_grant`, `invalid_request`, `invalid_client_metadata`, `temporarily_unavailable`; identity-21, identity-28) instead of problems, registration and client update included. `not_implemented` and `payload_too_large` are the exceptions: they are problems on every endpoint (api-13, api-20), since the RFCs define no error for either.
+The OAuth endpoints answer their RFCs' error bodies (`invalid_client`, `invalid_grant`, `invalid_request`, `invalid_client_metadata`, `unsupported_grant_type`, `temporarily_unavailable`; identity-21, identity-28) instead of problems, registration and client update included. `not_implemented` and `payload_too_large` are the exceptions: they are problems on every endpoint (api-13, api-20), since the RFCs define no error for either.
 
 **api-12** `detail` never contains another identity's private data, content the caller may not read, a host name, a connection string or a secret. `internal` and `unavailable` details are fixed texts.
 

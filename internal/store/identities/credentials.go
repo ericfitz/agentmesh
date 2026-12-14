@@ -303,3 +303,63 @@ func (s *Store) RevokeCredentials(ctx context.Context, tx *sql.Tx, identityID in
 	}
 	return nil
 }
+
+// LookupClient reads an identity by name together with its currently valid
+// credential (if any) in one LEFT JOIN statement so client authentication does
+// the same database work whether the client is unknown, retired, revoked, uses
+// another auth method, or presents a wrong secret (identity-21).
+//
+// Public keys for private_key_jwt credentials are not loaded here; the
+// assertion branch loads them separately. Returns ports.ErrNotFound when no
+// identity row matches name.
+func (s *Store) LookupClient(ctx context.Context, q dialect.Queryer, name string) (access.IdentityView, Credential, bool, error) {
+	if name == "" {
+		return access.IdentityView{}, Credential{}, false, ports.ErrNotFound
+	}
+	d := s.db.Dialect()
+	p := d.Placeholder
+	var (
+		id         int64
+		gotName    string
+		kind       string
+		admin      int64
+		scope      sql.NullInt64
+		retiredAt  sql.NullTime
+		credID     sql.NullInt64
+		credKind   sql.NullString
+		secretHash sql.NullString
+	)
+	err := q.QueryRowContext(ctx,
+		"SELECT i.id, i.name, i.kind, CASE WHEN i.admin = "+p(1)+" THEN 1 ELSE 0 END, i.scope_id, i.retired_at,"+
+			" c.id, c.kind, c.secret_hash"+
+			" FROM identities i LEFT JOIN credentials c ON c.live_identity_id = i.id AND c.revoked_at IS NULL"+
+			" WHERE i.name = "+p(2),
+		d.Bool(true), name).Scan(
+		&id, &gotName, &kind, &admin, &scope, &retiredAt,
+		&credID, &credKind, &secretHash,
+	)
+	if errors.Is(err, sql.ErrNoRows) {
+		return access.IdentityView{}, Credential{}, false, ports.ErrNotFound
+	}
+	if err != nil {
+		return access.IdentityView{}, Credential{}, false, s.db.Describe("identities: lookup client", err)
+	}
+	k := access.Kind(kind)
+	if k != access.Agent && k != access.Human && k != access.Server {
+		return access.IdentityView{}, Credential{}, false, errors.New("identities: unknown identity kind")
+	}
+	var scopePtr *int64
+	if scope.Valid {
+		v := scope.Int64
+		scopePtr = &v
+	}
+	view := access.NewIdentityView(id, gotName, k, admin == 1, scopePtr, retiredAt.Valid)
+	if !credID.Valid {
+		return view, Credential{}, false, nil
+	}
+	return view, Credential{
+		ID:         credID.Int64,
+		Kind:       credKind.String,
+		SecretHash: secretHash.String,
+	}, true, nil
+}
