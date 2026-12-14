@@ -5,6 +5,7 @@ package delivery
 import (
 	"github.com/ericfitz/agentmesh/internal/handlers/kit"
 	"github.com/ericfitz/agentmesh/internal/opmeta"
+	"github.com/ericfitz/agentmesh/internal/store/channels"
 	"github.com/ericfitz/agentmesh/internal/store/delivery"
 )
 
@@ -18,10 +19,11 @@ type Handlers struct {
 // Stores are the stream's store pointers and seams.
 type Stores struct {
 	Delivery *delivery.Store
+	Channels *channels.Store
 }
 
 // Implemented names, by exact operationId, the operations Handlers implements.
-var Implemented []string
+var Implemented = []string{"subscribe", "unsubscribe"}
 
 // Unsupported lists the inputs of those operations that the server does not
 // implement (api-13).
