@@ -58,6 +58,8 @@ type Result struct {
 type channelBinding struct {
 	EntryName string
 	ObjectID  int64
+	LiveName  string
+	Found     bool
 }
 
 // Apply runs the whole file in one transaction under the bootstrap lock row.
@@ -579,8 +581,12 @@ func (s *Store) applyChannels(
 	if err != nil {
 		return err
 	}
+	resolved, err := resolveChannelBindings(ctx, s.ch, tx, bindings)
+	if err != nil {
+		return err
+	}
 	for _, ch := range chans {
-		matched, err := matchChannelBinding(ctx, s.ch, tx, ch.Name, bindings)
+		matched, err := matchChannelBinding(ch.Name, resolved)
 		if err != nil {
 			return err
 		}
@@ -613,51 +619,68 @@ func (s *Store) applyChannels(
 		if err := s.insertBinding(ctx, tx, kindChannel, ch.Name, id); err != nil {
 			return err
 		}
-		bindings = append(bindings, channelBinding{EntryName: ch.Name, ObjectID: id})
+		resolved = append(resolved, channelBinding{
+			EntryName: ch.Name,
+			ObjectID:  id,
+			LiveName:  ch.Name,
+			Found:     true,
+		})
 		res.Created = append(res.Created, "channel "+ch.Name)
 	}
 	return nil
 }
 
-// matchChannelBinding checks whether a channel entry matches an existing
-// bootstrap channel binding through ports.ChannelCreator.LiveName (identity-68):
-//   - A binding recorded under entryName whose live name differs is a conflict
-//     (the channel was renamed since it was created).
-//   - A binding recorded under another name whose live name equals entryName
-//     matches by channel id (the operator updated the file after a rename).
-func matchChannelBinding(
+// resolveChannelBindings reads LiveName once per existing bootstrap channel
+// binding through ports.ChannelCreator so applyChannels does not re-query the
+// same bindings for every channel entry while holding the bootstrap lock.
+func resolveChannelBindings(
 	ctx context.Context,
 	ch ports.ChannelCreator,
 	q dialect.Queryer,
-	entryName string,
 	bindings []channelBinding,
-) (bool, error) {
+) ([]channelBinding, error) {
+	out := make([]channelBinding, len(bindings))
+	for i, b := range bindings {
+		liveName, err := ch.LiveName(ctx, q, b.ObjectID)
+		if errors.Is(err, ports.ErrNotFound) {
+			out[i] = channelBinding{EntryName: b.EntryName, ObjectID: b.ObjectID, Found: false}
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		out[i] = channelBinding{
+			EntryName: b.EntryName,
+			ObjectID:  b.ObjectID,
+			LiveName:  liveName,
+			Found:     true,
+		}
+	}
+	return out, nil
+}
+
+// matchChannelBinding checks whether a channel entry matches a pre-resolved
+// bootstrap channel binding (identity-68):
+//   - A binding recorded under entryName whose live name differs (or is gone)
+//     is a conflict.
+//   - A binding recorded under another name whose live name equals entryName
+//     matches by channel id (the operator updated the file after a rename).
+func matchChannelBinding(entryName string, bindings []channelBinding) (bool, error) {
 	entry := "channels[" + entryName + "]"
 	for _, b := range bindings {
 		if b.EntryName != entryName {
 			continue
 		}
-		liveName, err := ch.LiveName(ctx, q, b.ObjectID)
-		if errors.Is(err, ports.ErrNotFound) {
+		if !b.Found {
 			return false, entryErr(entry, "bound channel no longer exists")
 		}
-		if err != nil {
-			return false, err
-		}
-		if liveName != entryName {
-			return false, entryErr(entry, fmt.Sprintf("bound channel was renamed to %q", liveName))
+		if b.LiveName != entryName {
+			return false, entryErr(entry, fmt.Sprintf("bound channel was renamed to %q", b.LiveName))
 		}
 		return true, nil
 	}
 	for _, b := range bindings {
-		liveName, err := ch.LiveName(ctx, q, b.ObjectID)
-		if errors.Is(err, ports.ErrNotFound) {
-			continue
-		}
-		if err != nil {
-			return false, err
-		}
-		if liveName == entryName {
+		if b.Found && b.LiveName == entryName {
 			return true, nil
 		}
 	}

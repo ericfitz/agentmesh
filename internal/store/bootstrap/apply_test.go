@@ -23,9 +23,13 @@ import (
 func TestBootstrap_ChannelReadsThroughPort(t *testing.T) {
 	t.Run("renamed bound channel is a conflict via LiveName", func(t *testing.T) {
 		fake := &portstest.Channels{Name: "ops-renamed"}
-		matched, err := matchChannelBinding(t.Context(), fake, nil, "ops", []channelBinding{
+		resolved, err := resolveChannelBindings(t.Context(), fake, nil, []channelBinding{
 			{EntryName: "ops", ObjectID: 42},
 		})
+		if err != nil {
+			t.Fatalf("resolveChannelBindings: %v", err)
+		}
+		matched, err := matchChannelBinding("ops", resolved)
 		if matched {
 			t.Fatal("matched = true, want false on renamed channel")
 		}
@@ -40,9 +44,13 @@ func TestBootstrap_ChannelReadsThroughPort(t *testing.T) {
 
 	t.Run("updated file entry matches renamed bound channel by id", func(t *testing.T) {
 		fake := &portstest.Channels{Name: "ops-renamed"}
-		matched, err := matchChannelBinding(t.Context(), fake, nil, "ops-renamed", []channelBinding{
+		resolved, err := resolveChannelBindings(t.Context(), fake, nil, []channelBinding{
 			{EntryName: "ops", ObjectID: 42},
 		})
+		if err != nil {
+			t.Fatalf("resolveChannelBindings: %v", err)
+		}
+		matched, err := matchChannelBinding("ops-renamed", resolved)
 		if err != nil {
 			t.Fatalf("err = %v, want nil", err)
 		}
@@ -53,9 +61,13 @@ func TestBootstrap_ChannelReadsThroughPort(t *testing.T) {
 
 	t.Run("deleted bound channel with stale binding is a conflict", func(t *testing.T) {
 		fake := &portstest.Channels{Err: ports.ErrNotFound}
-		matched, err := matchChannelBinding(t.Context(), fake, nil, "ops", []channelBinding{
+		resolved, err := resolveChannelBindings(t.Context(), fake, nil, []channelBinding{
 			{EntryName: "ops", ObjectID: 42},
 		})
+		if err != nil {
+			t.Fatalf("resolveChannelBindings: %v", err)
+		}
+		matched, err := matchChannelBinding("ops", resolved)
 		if matched {
 			t.Fatal("matched = true, want false")
 		}

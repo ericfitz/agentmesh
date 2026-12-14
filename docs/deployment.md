@@ -263,7 +263,9 @@ and stops the start, naming the failing entry.
   recorded in `bootstrap_bindings` and left untouched on later starts, even if
   their values in the file change. The file never adopts an existing scope,
   identity (live or retired), or channel that it did not create: any such name
-  collision fails the start.
+  collision fails the start. A later start also stops if a bound channel was
+  renamed without updating the file, or if a bound identity's scope or
+  credential kind no longer matches the file.
 - **Administrator references:** `admins` entries may name only unscoped
   identities declared in the file. If an administrator reference is removed
   later, the next start re-adds it and writes an audit warning; if the
