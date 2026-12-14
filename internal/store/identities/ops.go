@@ -3,13 +3,26 @@ package identities
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"strings"
 	"time"
 
 	"github.com/ericfitz/agentmesh/internal/access"
 	"github.com/ericfitz/agentmesh/internal/credential"
 	"github.com/ericfitz/agentmesh/internal/secret"
+	"github.com/ericfitz/agentmesh/internal/store"
+	"github.com/ericfitz/agentmesh/internal/store/hook"
+	"github.com/ericfitz/agentmesh/internal/store/locks"
+	"github.com/ericfitz/agentmesh/internal/store/ports"
 )
+
+// ErrReserved is returned when an operation targets the reserved server
+// identity (ADR 0005 Decision 16, identity-08, identity-52).
+var ErrReserved = errors.New("identities: the server identity")
+
+// ResetTokenLifetime is the default lifetime of a credential-reset enrollment
+// token (5 minutes by the database clock; ADR 0005 Decision 31, identity-52).
+const ResetTokenLifetime = DefaultEnrollLifetime
 
 const (
 	agentSecretPrefix = "amsec_"
@@ -139,4 +152,105 @@ func (s *Store) CreateAgent(ctx context.Context, tx *sql.Tx, n NewAgent) (Create
 		Secret:    rawSecret,
 		RegToken:  regToken,
 	}, nil
+}
+
+// LockForReset acquires the locks required before locking identity rows for
+// ResetCredential, preserving global lock order:
+// lock_rows("admins") -> bound reset enroll_tokens -> identities ->
+// credentials/tokens.
+//
+// Holding the "admins" lock row serializes multi-row lockers (concurrent
+// resets and retirements) so Oracle's access-path lock order on FOR UPDATE
+// cannot cycle and no new replaces=true row can be inserted between locking
+// existing reset tokens and calling RevokeBoundTokens, preventing any deadlock
+// with concurrent RegisterClient (LockEnrollToken -> idrow.LockLive)
+// redemptions.
+//
+// If targetID <= 0 or no unspent reset tokens exist, LockForReset returns nil
+// without leaking target existence before caller revalidation.
+func (s *Store) LockForReset(ctx context.Context, tx *sql.Tx, targetID int64) error {
+	if targetID <= 0 {
+		return nil
+	}
+	d := s.db.Dialect()
+	p := d.Placeholder
+	if err := locks.Acquire(ctx, tx, d, "admins", store.LockWait); err != nil {
+		return err
+	}
+	setup, suffix, reset, err := d.ForUpdate(store.LockWait)
+	if err != nil {
+		return err
+	}
+	if setup != "" {
+		if _, err := tx.ExecContext(ctx, setup); err != nil {
+			return s.db.Describe("identities: reset enroll lock setup", err)
+		}
+	}
+	qerr := func() error {
+		rows, err := tx.QueryContext(ctx,
+			"SELECT id FROM enroll_tokens"+ //nolint:gosec // dialect text and placeholders only; values are bound
+				" WHERE identity_id = "+p(1)+" AND uses_left > 0 AND revoked_at IS NULL AND replaces = "+p(2)+
+				" ORDER BY id ASC"+suffix,
+			targetID, d.Bool(true))
+		if err != nil {
+			return s.db.Describe("identities: lock bound reset tokens", err)
+		}
+		defer func() { _ = rows.Close() }()
+		for rows.Next() {
+			var id int64
+			if err := rows.Scan(&id); err != nil {
+				return s.db.Describe("identities: scan bound reset tokens", err)
+			}
+		}
+		if err := rows.Err(); err != nil {
+			return s.db.Describe("identities: scan bound reset tokens", err)
+		}
+		return nil
+	}()
+	if qerr != nil {
+		return qerr
+	}
+	if reset != "" {
+		if _, rerr := tx.ExecContext(ctx, reset); rerr != nil {
+			return s.db.Describe("identities: reset enroll lock reset", rerr)
+		}
+	}
+	return nil
+}
+
+// ResetCredential requires LockForReset followed by the target's identity row
+// lock in tx. It revokes the target's credentials, registration access token,
+// server tokens, and earlier unspent reset tokens, and issues a single-use
+// reset enrollment token bound to the target (identity-52, identity-23).
+func (s *Store) ResetCredential(ctx context.Context, tx *sql.Tx, target access.IdentityView) (EnrollToken, secret.String, error) {
+	if target.ID() <= 0 {
+		return EnrollToken{}, secret.String{}, ports.ErrNotFound
+	}
+	if target.Kind() == access.Server {
+		return EnrollToken{}, secret.String{}, ErrReserved
+	}
+	if target.Retired() {
+		return EnrollToken{}, secret.String{}, ports.ErrRetired
+	}
+	if target.Kind() != access.Agent {
+		return EnrollToken{}, secret.String{}, ErrBadInput
+	}
+
+	hook.Reach(ctx, "identities.reset.after_lock")
+
+	if err := s.RevokeCredentials(ctx, tx, target.ID()); err != nil {
+		return EnrollToken{}, secret.String{}, err
+	}
+	if _, err := s.RevokeBoundTokens(ctx, tx, target.ID(), "", true); err != nil {
+		return EnrollToken{}, secret.String{}, err
+	}
+
+	tid := target.ID()
+	return s.IssueEnrollToken(ctx, tx, NewEnrollToken{
+		IdentityName: target.Name(),
+		IdentityID:   &tid,
+		Uses:         1,
+		Lifetime:     ResetTokenLifetime,
+		Replaces:     true,
+	})
 }

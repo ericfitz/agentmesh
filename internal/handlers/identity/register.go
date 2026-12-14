@@ -138,6 +138,7 @@ func (h Handlers) RegisterClient(ctx context.Context, _ api.RegisterClientReques
 			return oauthErr(ctx, oauth.ConflictMetadata()), nil
 		case errors.Is(txErr, identities.ErrNameReserved),
 			errors.Is(txErr, identities.ErrTokenName),
+			errors.Is(txErr, identities.ErrMethodFixed),
 			errors.Is(txErr, identities.ErrBadInput),
 			errors.Is(txErr, identities.ErrScopeNotOpen),
 			errors.Is(txErr, credential.ErrBadKeys):
