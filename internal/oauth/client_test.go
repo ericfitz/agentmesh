@@ -2,6 +2,7 @@ package oauth
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"strings"
 	"testing"
@@ -33,6 +34,21 @@ func (f *fakeClientStore) LookupClient(_ context.Context, _ dialect.Queryer, nam
 	}
 	c, hasCred := f.creds[v.ID()]
 	return v, c, hasCred, nil
+}
+
+func (f *fakeClientStore) ValidCredential(_ context.Context, _ dialect.Queryer, identityID int64) (identities.Credential, error) {
+	if f.err != nil {
+		return identities.Credential{}, f.err
+	}
+	c, ok := f.creds[identityID]
+	if !ok {
+		return identities.Credential{}, ports.ErrNotFound
+	}
+	return c, nil
+}
+
+func (f *fakeClientStore) RecordJTI(_ context.Context, _ *sql.Tx, _ int64, _ string, _ time.Time) error {
+	return f.err
 }
 
 func ctxWithPresented(p Presented) context.Context {
