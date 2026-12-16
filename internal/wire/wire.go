@@ -67,7 +67,7 @@ func Build(cfg config.Config, db *store.DB, log *slog.Logger, poller *wake.Polle
 	b := &Base{Cfg: cfg, DB: db, Log: log, Poller: poller}
 	b.Tokens = tokens.NewStore(db)
 	b.Channels = channels.NewStore(db)
-	b.Delivery = storedelivery.NewStore(db, b.Channels, storedelivery.Options{Inboxes: cfg.InboxesEnabled})
+	b.Delivery = storedelivery.NewStore(db, b.Channels, storedelivery.Options{Inboxes: cfg.InboxesEnabled, SessionRetention: cfg.SessionRetention})
 	b.Identities = identities.NewStore(db, identities.Seams{Inbox: b.Delivery})
 	settings := SettingsOf(cfg)
 	settings.Issuer = issuer
