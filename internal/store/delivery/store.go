@@ -7,6 +7,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"time"
 
 	"github.com/ericfitz/agentmesh/internal/access"
 	"github.com/ericfitz/agentmesh/internal/store"
@@ -16,21 +17,23 @@ import (
 
 // Options configures the delivery store. Stream B adds its settings here.
 type Options struct {
-	Inboxes bool
+	Inboxes          bool
+	SessionRetention time.Duration
 }
 
 // Store reads and writes delivery tables.
 type Store struct {
-	db       *store.DB
-	channels *channels.Store
-	inboxes  bool
+	db               *store.DB
+	channels         *channels.Store
+	inboxes          bool
+	sessionRetention time.Duration
 }
 
 var _ ports.InboxProvisioner = (*Store)(nil)
 
 // NewStore returns the delivery store over db and ch.
 func NewStore(db *store.DB, ch *channels.Store, o Options) *Store {
-	return &Store{db: db, channels: ch, inboxes: o.Inboxes}
+	return &Store{db: db, channels: ch, inboxes: o.Inboxes, sessionRetention: o.SessionRetention}
 }
 
 // ProvisionInbox creates owner's dm/<name> inbox and its owner subscription
