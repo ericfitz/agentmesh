@@ -26,6 +26,7 @@ var (
 	ErrNameReserved  = errors.New("identities: name is reserved")
 	ErrTokenName     = errors.New("identities: name does not match enrollment token binding")
 	ErrTokenRequired = errors.New("identities: enrollment token required")
+	ErrMethodFixed   = errors.New("identities: credential method cannot be changed")
 )
 
 // Registration describes a dynamic client registration request (RFC 7591,
@@ -120,6 +121,9 @@ func (s *Store) registerReplace(ctx context.Context, tx *sql.Tx, r Registration,
 	if r.Name != v.Name() {
 		return Registered{}, ErrTokenName
 	}
+	if err := s.checkBootstrapBoundKind(ctx, tx, v.ID(), method); err != nil {
+		return Registered{}, err
+	}
 
 	if _, err := s.SpendEnrollToken(ctx, tx, r.Token.Reveal()); err != nil {
 		return Registered{}, err
@@ -166,6 +170,40 @@ func (s *Store) registerReplace(ctx context.Context, tx *sql.Tx, r Registration,
 		},
 		Replaced: true,
 	}, nil
+}
+
+// checkBootstrapBoundKind enforces Decision 33: an identity bound by a
+// bootstrap_bindings row keeps its existing credential kind across
+// reset_credential (including admin-initiated resets). Caller holds the
+// target identity's row lock in tx.
+func (s *Store) checkBootstrapBoundKind(ctx context.Context, tx *sql.Tx, identityID int64, method string) error {
+	d := s.db.Dialect()
+	p := d.Placeholder
+	var bound int
+	err := tx.QueryRowContext(ctx,
+		"SELECT 1 FROM bootstrap_bindings WHERE entry_kind = 'identity' AND object_id = "+p(1), //nolint:gosec // dialect placeholder only; values are bound
+		identityID).Scan(&bound)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return s.db.Describe("identities: check bootstrap binding", err)
+	}
+	var currentKind string
+	err = tx.QueryRowContext(ctx,
+		"SELECT kind FROM credentials WHERE identity_id = "+p(1)+" ORDER BY created_at DESC, id DESC"+d.Limit(p(2)), //nolint:gosec // dialect text and placeholders only; values are bound
+		identityID, 1).Scan(&currentKind)
+	if errors.Is(err, sql.ErrNoRows) {
+		// Deny by default if a bootstrap-bound identity has no prior credential row.
+		return ErrMethodFixed
+	}
+	if err != nil {
+		return s.db.Describe("identities: read prior credential kind", err)
+	}
+	if currentKind != method {
+		return ErrMethodFixed
+	}
+	return nil
 }
 
 func (s *Store) registerNew(ctx context.Context, tx *sql.Tx, r Registration, method string, hasToken bool, peeked EnrollToken) (Registered, error) {
