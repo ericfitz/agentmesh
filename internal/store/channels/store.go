@@ -20,19 +20,23 @@ type Store struct{ db *store.DB }
 // NewStore returns the channel store over db.
 func NewStore(db *store.DB) *Store { return &Store{db: db} }
 
+// ErrInvalidInboxOwner indicates invalid identity data found before any
+// inbox SQL. Startup may skip that owner without hiding database failures.
+var ErrInvalidInboxOwner = errors.New("channels: invalid inbox owner")
+
 // InsertInbox inserts owner's dm/<name> inbox channel inside tx (channel-05,
 // channel-19), with no stored ACL rows (channel-07). The caller holds the
 // owner identity's row lock.
 func (s *Store) InsertInbox(ctx context.Context, tx *sql.Tx, owner access.IdentityView) (id int64, err error) {
 	if owner.ID() <= 0 || owner.Retired() || (owner.Kind() != access.Agent && owner.Kind() != access.Human) {
-		return 0, errors.New("channels: invalid inbox owner")
+		return 0, ErrInvalidInboxOwner
 	}
 	ownerScope, hasScope := owner.ScopeID()
 	if hasScope && (owner.Admin() || owner.Kind() == access.Human) {
-		return 0, errors.New("channels: inbox owner violates access-04")
+		return 0, ErrInvalidInboxOwner
 	}
 	if !name.Valid(owner.Name()) {
-		return 0, errors.New("channels: invalid inbox owner name")
+		return 0, ErrInvalidInboxOwner
 	}
 	d := s.db.Dialect()
 	p := d.Placeholder
