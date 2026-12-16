@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -324,32 +325,24 @@ func TestRule_log_05_ResetCredential(t *testing.T) {
 	if strings.Contains(logs, rr.EnrollmentToken) {
 		t.Fatal("resetCredential audit log leaked enrollment_token secret")
 	}
-	var found bool
-	for line := range strings.SplitSeq(logs, "\n") {
-		if strings.Contains(line, `"audit":true`) &&
-			strings.Contains(line, `"reset_credential"`) &&
-			strings.Contains(line, target.Name) {
-			found = true
-			break
-		}
+	lines := auditLines(t, in, "reset_credential")
+	if len(lines) != 1 {
+		t.Fatalf("reset_credential audit lines = %d, want 1:\n%s", len(lines), logs)
 	}
-	if !found {
-		t.Fatalf("missing reset_credential audit line in logs:\n%s", logs)
+	if got := lines[0]; got["outcome"] != "ok" || got["actor"] != adm.Name || got["target"] != strconv.FormatInt(target.ID, 10) || got["target_name"] != target.Name {
+		t.Fatalf("reset_credential audit line = %v, want outcome ok, actor %q, target %q and target_name %q", got, adm.Name, strconv.FormatInt(target.ID, 10), target.Name)
 	}
 
-	// Silence unused sql import if refactored later; verify row exists in DB.
-	var txErr error
-	if err := in.Store.InTx(t.Context(), func(tx *sql.Tx) error {
-		var n int
-		p := in.Store.Dialect().Placeholder
-		return tx.QueryRowContext(t.Context(),
-			"SELECT count(*) FROM enroll_tokens WHERE identity_id = "+p(1)+" AND replaces = "+p(2),
-			target.ID, in.Store.Dialect().Bool(true)).Scan(&n)
-	}); err != nil {
-		txErr = err
+	// The reset token row exists, bound to the target.
+	var n int
+	p := in.Store.Dialect().Placeholder
+	if err := in.Store.SQL().QueryRowContext(t.Context(),
+		"SELECT count(*) FROM enroll_tokens WHERE identity_id = "+p(1)+" AND replaces = "+p(2),
+		target.ID, in.Store.Dialect().Bool(true)).Scan(&n); err != nil {
+		t.Fatal(err)
 	}
-	if txErr != nil {
-		t.Fatal(txErr)
+	if n != 1 {
+		t.Fatalf("reset enroll_tokens rows for the target = %d, want 1", n)
 	}
 }
 
