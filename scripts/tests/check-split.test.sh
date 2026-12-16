@@ -199,7 +199,7 @@ expect "check-parity has nothing to compare when no store suite is selected" "$(
 # The halves print the facts of their tree when they start, and each store run
 # gets its own output directory for dumps and snapshots.
 out=$(dry check-postgres "$everything")
-expect "check-postgres prints head, merge base, tree and selection first" "$([[ $(grep -v '^:$' <<<"$out" | head -n1) == 'echo "check-postgres: head='* ]] && has "$out" 'selected=api-test scripts-test store-test' && echo 0 || echo 1)"
+expect "check-postgres prints head, merge base, tree and selection first" "$([[ $(grep -v '^:$' <<<"$out" | head -n1) == 'echo "check-postgres: head='* ]] && has "$out" 'selected=api-test cats scripts-test store-test' && echo 0 || echo 1)"
 out=$(dry check-oracle CHANGED=scripts/dev-up.sh)
 expect "check-oracle's nothing-selected line carries the same facts" "$(has "$out" 'check-oracle: head=' && has "$out" 'selected=nothing' && echo 0 || echo 1)"
 out=$(dry store-test AGENTMESH_TEST_ENGINES=oracle)

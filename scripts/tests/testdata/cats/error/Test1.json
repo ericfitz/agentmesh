@@ -1,0 +1,85 @@
+{
+  "testId": "Test 1",
+  "traceId": "f8326c77-5511-4d99-b61d-c7fcbef35ce1",
+  "scenario": "Send a 'happy' flow request with all fields and all headers",
+  "expectedResult": "Should return 2XX",
+  "result": "error",
+  "resultReason": "Unexpected response code: 500",
+  "resultDetails": "Response does NOT match expected result. Response code is NOT from a list of expected codes for this FUZZER: expected [200, 201, 202, 204], actual [500] (response code is documented in the contract, but unexpected for this scenario)",
+  "resultIgnoreDetails": null,
+  "request": {
+    "headers": [
+      {
+        "key": "Accept",
+        "value": "application/json"
+      },
+      {
+        "key": "User-Agent",
+        "value": "cats/15.6.0 (Test 1 - HappyPath)"
+      },
+      {
+        "key": "X-Cats-Trace-Id",
+        "value": "f8326c77-5511-4d99-b61d-c7fcbef35ce1"
+      },
+      {
+        "key": "Authorization",
+        "value": "REDACTED"
+      },
+      {
+        "key": "Content-Type",
+        "value": "application/json"
+      }
+    ],
+    "payload": "{\"name\":\"general/agentmesh\",\"kind\":\"chat\",\"acl\":[{\"group\":\"everyone\",\"permissions\":[\"read\",\"write\"]}]}",
+    "httpMethod": "POST",
+    "url": "http://127.0.0.1:18998/v1/channels",
+    "sendBody": false,
+    "preserveContentType": false,
+    "timestamp": "Wed, 16 Dec 2026 04:25:22 GMT"
+  },
+  "response": {
+    "responseCode": 500,
+    "httpMethod": "POST",
+    "responseTimeInMs": "2",
+    "numberOfWordsInResponse": "6",
+    "numberOfLinesInResponse": "1",
+    "contentLengthInBytes": "55",
+    "capturedBodyBytes": "55",
+    "declaredContentLength": "55",
+    "responseBodyLimit": "10485760",
+    "bodyTruncated": false,
+    "jsonBody": {
+      "type": "about:blank",
+      "title": "stub",
+      "status": 500
+    },
+    "headers": [
+      {
+        "key": "content-length",
+        "value": "55"
+      },
+      {
+        "key": "content-type",
+        "value": "application/problem+json"
+      },
+      {
+        "key": "date",
+        "value": "Wed, 16 Dec 2026 04:25:22 GMT"
+      },
+      {
+        "key": "server",
+        "value": "BaseHTTP/0.6 Python/3.13.15"
+      }
+    ],
+    "responseContentType": "application/problem+json"
+  },
+  "path": "/v1/channels",
+  "fuzzer": "HappyPath",
+  "fullRequestPath": "http://127.0.0.1:18998/v1/channels",
+  "contractPath": "/v1/channels",
+  "server": "http://127.0.0.1:18998",
+  "requestProvenance": {
+    "mutationTargets": [],
+    "runtimeCorrelations": []
+  }
+}

@@ -57,7 +57,7 @@ func toAPIEnrollToken(t identities.EnrollToken) api.EnrollmentToken {
 }
 
 // CreateEnrollmentToken creates an enrollment token (identity-54, identity-15, ADR 0005 Decision 31).
-func (h Handlers) CreateEnrollmentToken(ctx context.Context, req api.CreateEnrollmentTokenRequestObject) (api.CreateEnrollmentTokenResponseObject, error) {
+func (h Handlers) CreateEnrollmentToken(ctx context.Context, req api.CreateEnrollmentTokenRequestObject) (_ api.CreateEnrollmentTokenResponseObject, err error) {
 	p, err := kit.Principal(ctx)
 	if err != nil {
 		return nil, err
@@ -69,6 +69,10 @@ func (h Handlers) CreateEnrollmentToken(ctx context.Context, req api.CreateEnrol
 	if !dec.Allowed() {
 		return nil, problem.New(dec.Code(), "Administrator access is required.")
 	}
+	// From here the caller is an administrator: every result is audited (Decision 34).
+	// The target is the new token's id, so a failed attempt has none.
+	attempt := kit.BeginAttempt(ctx, h.d.Log, "create_enrollment_token")
+	defer attempt.Finish(&err)
 	if _, err := kit.Session(ctx, h.d, p, req.Params.AgentmeshSession); err != nil {
 		return nil, err
 	}
@@ -150,7 +154,7 @@ func (h Handlers) CreateEnrollmentToken(ctx context.Context, req api.CreateEnrol
 	if err != nil {
 		return nil, kit.Problem(h.d, err)
 	}
-	kit.Audit(ctx, h.d.Log, "create_enrollment_token", strconv.FormatInt(tok.ID, 10), "ok")
+	attempt.Target(strconv.FormatInt(tok.ID, 10))
 	return api.CreateEnrollmentToken201JSONResponse{
 		Body: api.CreatedEnrollmentToken{
 			EnrollmentToken: toAPIEnrollToken(tok),
@@ -211,7 +215,7 @@ func (h Handlers) ListEnrollmentTokens(ctx context.Context, req api.ListEnrollme
 }
 
 // RevokeEnrollmentToken revokes an enrollment token by id (identity-54).
-func (h Handlers) RevokeEnrollmentToken(ctx context.Context, req api.RevokeEnrollmentTokenRequestObject) (api.RevokeEnrollmentTokenResponseObject, error) {
+func (h Handlers) RevokeEnrollmentToken(ctx context.Context, req api.RevokeEnrollmentTokenRequestObject) (_ api.RevokeEnrollmentTokenResponseObject, err error) {
 	p, err := kit.Principal(ctx)
 	if err != nil {
 		return nil, err
@@ -223,6 +227,11 @@ func (h Handlers) RevokeEnrollmentToken(ctx context.Context, req api.RevokeEnrol
 	if !dec.Allowed() {
 		return nil, problem.New(dec.Code(), "Administrator access is required.")
 	}
+	// From here the caller is an administrator: every result is audited (Decision 34).
+	// The target is the path id (an integer).
+	attempt := kit.BeginAttempt(ctx, h.d.Log, "revoke_enrollment_token")
+	attempt.Target(strconv.FormatInt(req.TokenId, 10))
+	defer attempt.Finish(&err)
 	if _, err := kit.Session(ctx, h.d, p, req.Params.AgentmeshSession); err != nil {
 		return nil, err
 	}
@@ -268,6 +277,10 @@ func (h Handlers) RevokeEnrollmentToken(ctx context.Context, req api.RevokeEnrol
 	if err != nil {
 		return nil, kit.Problem(h.d, err)
 	}
+	if replayed {
+		// A replay (of a result or a stored problem) repeats an attempt already audited: no second line.
+		attempt.Skip()
+	}
 	if res.Problem != nil {
 		return nil, res.Problem
 	}
@@ -276,8 +289,6 @@ func (h Handlers) RevokeEnrollmentToken(ctx context.Context, req api.RevokeEnrol
 		if err != nil {
 			return nil, kit.Problem(h.d, err)
 		}
-	} else {
-		kit.Audit(ctx, h.d.Log, "revoke_enrollment_token", strconv.FormatInt(tok.ID, 10), "ok")
 	}
 	return api.RevokeEnrollmentToken200JSONResponse{Body: toAPIEnrollToken(tok)}, nil
 }

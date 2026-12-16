@@ -4,6 +4,8 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"log/slog"
+	"strconv"
 
 	"github.com/ericfitz/agentmesh/internal/access"
 	"github.com/ericfitz/agentmesh/internal/api"
@@ -12,6 +14,7 @@ import (
 	"github.com/ericfitz/agentmesh/internal/handlers/kit"
 	"github.com/ericfitz/agentmesh/internal/name"
 	"github.com/ericfitz/agentmesh/internal/problem"
+	"github.com/ericfitz/agentmesh/internal/secret"
 	"github.com/ericfitz/agentmesh/internal/store/hook"
 	"github.com/ericfitz/agentmesh/internal/store/identities"
 	"github.com/ericfitz/agentmesh/internal/store/ports"
@@ -72,7 +75,7 @@ func toAPIIdentitySummary(it identities.Listed) api.IdentitySummary {
 }
 
 // CreateIdentity creates an agent identity (identity-50, identity-67, access-34, access-42, log-05).
-func (h Handlers) CreateIdentity(ctx context.Context, req api.CreateIdentityRequestObject) (api.CreateIdentityResponseObject, error) {
+func (h Handlers) CreateIdentity(ctx context.Context, req api.CreateIdentityRequestObject) (_ api.CreateIdentityResponseObject, err error) {
 	p, err := kit.Principal(ctx)
 	if err != nil {
 		return nil, err
@@ -84,6 +87,10 @@ func (h Handlers) CreateIdentity(ctx context.Context, req api.CreateIdentityRequ
 	if !dec.Allowed() {
 		return nil, problem.New(dec.Code(), "Administrator access is required.")
 	}
+	// From here the caller is an administrator: every result is audited (Decision 34).
+	// The target is the name once it validates, never the raw request text.
+	attempt := kit.BeginAttempt(ctx, h.d.Log, "create_identity")
+	defer attempt.Finish(&err)
 	if _, err := kit.Session(ctx, h.d, p, req.Params.AgentmeshSession); err != nil {
 		return nil, err
 	}
@@ -101,7 +108,9 @@ func (h Handlers) CreateIdentity(ctx context.Context, req api.CreateIdentityRequ
 	if req.Body.Email != nil {
 		errs = append(errs, problem.MemberError{Member: "email", Reason: "not allowed for an agent"})
 	}
-	if !name.Valid(req.Body.Name) {
+	if name.Valid(req.Body.Name) {
+		attempt.Target(req.Body.Name)
+	} else {
 		errs = append(errs, problem.MemberError{Member: "name", Reason: "invalid or reserved name"})
 	}
 
@@ -179,7 +188,7 @@ func (h Handlers) CreateIdentity(ctx context.Context, req api.CreateIdentityRequ
 		return nil, kit.Problem(h.d, err)
 	}
 
-	kit.Audit(ctx, h.d.Log, "create_identity", created.View.Name(), "ok")
+	attempt.Target(created.View.Name())
 
 	idObj := api.Identity{
 		Id:        created.View.ID(),
@@ -313,4 +322,93 @@ func (h Handlers) ListIdentities(ctx context.Context, req api.ListIdentitiesRequ
 		page.NextCursor = &next
 	}
 	return api.ListIdentities200JSONResponse{Body: page}, nil
+}
+
+// ResetCredential revokes an agent's credentials, registration access token,
+// server tokens, and earlier unspent reset tokens, and returns a single-use
+// reset enrollment token bound to the agent (identity-52, identity-23, log-05).
+func (h Handlers) ResetCredential(ctx context.Context, req api.ResetCredentialRequestObject) (_ api.ResetCredentialResponseObject, err error) {
+	p, err := kit.Principal(ctx)
+	if err != nil {
+		return nil, err
+	}
+	dec, err := access.Decide(&p, "reset_credential", access.ServerFacts("reset_credential"))
+	if err != nil {
+		return nil, kit.Problem(h.d, err)
+	}
+	if !dec.Allowed() {
+		return nil, problem.New(dec.Code(), "Administrator access is required.")
+	}
+	// From here the caller is an administrator: every result is audited (Decision 34).
+	// The target is always the path id (an integer); the name goes in target_name on success.
+	attempt := kit.BeginAttempt(ctx, h.d.Log, "reset_credential")
+	defer attempt.Finish(&err)
+	if _, err := kit.Session(ctx, h.d, p, req.Params.AgentmeshSession); err != nil {
+		return nil, err
+	}
+	if req.IdentityId <= 0 {
+		return nil, problem.New(problem.NotFound, "The identity was not found.")
+	}
+
+	attempt.Target(strconv.FormatInt(req.IdentityId, 10))
+	hook.Reach(ctx, "identity.reset.before_lock")
+
+	var (
+		tok        identities.EnrollToken
+		rawTok     secret.String
+		targetName string
+	)
+	err = h.d.DB.InTx(ctx, func(tx *sql.Tx) error {
+		// Global lock order: lock_rows("admins") -> bound reset enroll_tokens
+		// before kit.LockCaller locks identities.
+		if lerr := h.s.Identities.LockForReset(ctx, tx, req.IdentityId); lerr != nil {
+			return lerr
+		}
+		lp, locked, lerr := kit.LockCaller(ctx, h.d, tx, p, req.IdentityId)
+		if lerr != nil {
+			return lerr
+		}
+		d2, derr := access.Decide(&lp, "reset_credential", access.ServerFacts("reset_credential"))
+		if derr != nil {
+			return derr
+		}
+		if !d2.Allowed() {
+			return problem.New(d2.Code(), "Administrator access is required.")
+		}
+		target, ok := locked[req.IdentityId]
+		if !ok {
+			return problem.New(problem.NotFound, "The identity was not found.")
+		}
+		issued, raw, rerr := h.s.Identities.ResetCredential(ctx, tx, target)
+		switch {
+		case errors.Is(rerr, ports.ErrNotFound):
+			return problem.New(problem.NotFound, "The identity was not found.")
+		case errors.Is(rerr, ports.ErrRetired):
+			return problem.New(problem.Conflict, "Cannot reset credential of a retired identity.")
+		case errors.Is(rerr, identities.ErrReserved):
+			return problem.New(problem.Conflict, "Cannot reset credential of the server identity.")
+		case errors.Is(rerr, identities.ErrBadInput):
+			return problem.New(problem.Conflict, "Cannot reset credential of this identity.")
+		case rerr != nil:
+			return rerr
+		}
+		tok = issued
+		rawTok = raw
+		targetName = target.Name()
+		return nil
+	})
+	if err != nil {
+		return nil, kit.Problem(h.d, err)
+	}
+
+	attempt.Attr(slog.String("target_name", targetName))
+
+	rawStr := rawTok.Reveal()
+	exp := tok.ExpiresAt
+	return api.ResetCredential200JSONResponse{
+		Body: api.ResetCredentialResult{
+			EnrollmentToken: &rawStr,
+			ExpiresAt:       &exp,
+		},
+	}, nil
 }

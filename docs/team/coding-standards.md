@@ -72,4 +72,6 @@ generation verification, unit checks (including the Linux build) and
 vulnerability scanning (`Makefile:58–99`). For a standalone run
 that must exercise a live engine, set `GOFLAGS=-count=1` so a cached
 pass cannot stand in for a database connection. The release script
-already sets it (`scripts/release-check.sh:106,132`).
+already sets it (`scripts/release-check.sh:106,132`), and so do the
+`store-test` and `api-test-*` recipes (`-count=1` in their `gotestsum`
+arguments), so a gate log never shows a cached package.
