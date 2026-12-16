@@ -7,6 +7,7 @@ import (
 	"github.com/ericfitz/agentmesh/internal/access"
 	"github.com/ericfitz/agentmesh/internal/api"
 	"github.com/ericfitz/agentmesh/internal/store/channels"
+	"github.com/ericfitz/agentmesh/internal/store/dialect"
 	"github.com/ericfitz/agentmesh/internal/store/ports"
 )
 
@@ -22,11 +23,12 @@ func toChannel(c channels.Channel) api.Channel {
 	return api.Channel{Id: v.ID(), Name: v.Name(), Kind: api.ChannelKind(v.Kind()), Scope: channelScope(v), Creator: c.CreatorID, CreatedAt: c.CreatedAt}
 }
 
-// channelBody rechecks current visibility after a fresh create or replay.
+// channelBody projects a fresh create in its transaction or a replay
+// with current permissions. Only a replay needs a post-commit read.
 // The receipt never discloses the name or metadata of a hidden channel.
-func (h Handlers) channelBody(ctx context.Context, p access.Principal, id int64) (any, error) {
+func (h Handlers) channelBody(ctx context.Context, q dialect.Queryer, p access.Principal, id int64) (any, error) {
 	receipt := api.ChannelReceipt{Id: id}
-	ch, acl, sub, err := h.s.Channels.Load(ctx, h.d.DB.SQL(), p.IdentityID(), id)
+	ch, acl, sub, err := h.s.Channels.Load(ctx, q, p.IdentityID(), id)
 	if errors.Is(err, ports.ErrNotFound) {
 		return receipt, nil
 	}
