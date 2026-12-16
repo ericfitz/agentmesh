@@ -181,3 +181,87 @@ func TestRule_api_73_ConflictRetryable(t *testing.T) {
 		t.Errorf("the two details must differ and be set: %q, %q", inUse.Detail, mismatch.Detail)
 	}
 }
+
+// attemptLines runs finish against a fresh attempt and returns the audit
+// records it wrote.
+func attemptLines(t *testing.T, finish func(a *kit.Attempt, errp *error)) []map[string]any {
+	t.Helper()
+	var buf bytes.Buffer
+	log := slog.New(slog.NewJSONHandler(&buf, nil))
+	ctx := access.WithPrincipal(t.Context(), access.NewPrincipal(9, "root", access.Human, true, nil, time.Time{}))
+	a := kit.BeginAttempt(ctx, log, "reset_credential")
+	var err error
+	finish(a, &err)
+	var out []map[string]any
+	for line := range strings.SplitSeq(strings.TrimSpace(buf.String()), "\n") {
+		if line == "" {
+			continue
+		}
+		var rec map[string]any
+		if err := json.Unmarshal([]byte(line), &rec); err != nil {
+			t.Fatal(err)
+		}
+		out = append(out, rec)
+	}
+	return out
+}
+
+func TestAttempt_Outcomes(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  error
+		want string // "" means no line
+	}{
+		{"ok", nil, "ok"},
+		{"conflict", problem.New(problem.Conflict, "x"), "conflict"},
+		{"validation", problem.Validation(problem.MemberError{Member: "m", Reason: "r"}), "validation"},
+		{"not_found", fmt.Errorf("w: %w", problem.New(problem.NotFound, "x")), "not_found"},
+		{"unavailable", problem.New(problem.Unavailable, problem.DetailStoreUnreachable), "unavailable"},
+		{"a non-problem error is internal", errors.New("password=hunter2"), "internal"},
+		{"forbidden is not audited", problem.New(problem.Forbidden, "x"), ""},
+		{"unauthenticated is not audited", problem.New(problem.Unauthenticated, "x"), ""},
+	} {
+		got := attemptLines(t, func(a *kit.Attempt, errp *error) {
+			a.Target("t1")
+			*errp = tc.err
+			a.Finish(errp)
+		})
+		if tc.want == "" {
+			if len(got) != 0 {
+				t.Errorf("%s: wrote %v, want no line", tc.name, got)
+			}
+			continue
+		}
+		if len(got) != 1 || got[0]["outcome"] != tc.want || got[0]["audit"] != true || got[0]["operation"] != "reset_credential" ||
+			got[0]["target"] != "t1" || got[0]["actor"] != "root" || got[0]["level"] != "INFO" {
+			t.Errorf("%s: lines %v, want one with outcome %q", tc.name, got, tc.want)
+		}
+	}
+}
+
+func TestAttempt_SkipAndPanic(t *testing.T) {
+	if got := attemptLines(t, func(a *kit.Attempt, errp *error) { a.Skip(); a.Finish(errp) }); len(got) != 0 {
+		t.Errorf("a skipped attempt wrote %v", got)
+	}
+	// A panic still writes the line (outcome internal) and the panic continues.
+	var buf bytes.Buffer
+	log := slog.New(slog.NewJSONHandler(&buf, nil))
+	func() {
+		defer func() {
+			if r := recover(); r != "boom" {
+				t.Errorf("recovered %v, want the original panic", r)
+			}
+		}()
+		a := kit.BeginAttempt(t.Context(), log, "x")
+		var err error
+		defer a.Finish(&err)
+		panic("boom")
+	}()
+	if n := strings.Count(buf.String(), `"outcome":"internal"`); n != 1 {
+		t.Errorf("panic lines: %s", buf.String())
+	}
+	// A nil logger is safe.
+	a := kit.BeginAttempt(t.Context(), nil, "x")
+	var err error
+	a.Finish(&err)
+}

@@ -150,6 +150,67 @@ func Audit(ctx context.Context, log *slog.Logger, operation, target, outcome str
 	log.LogAttrs(ctx, slog.LevelInfo, "audit", a...)
 }
 
+// Attempt records one administrative attempt by a caller who passed the
+// administrator check (log-05, ADR 0005 Decision 34). A handler begins it
+// right after that gate and finishes it with defer, so every later return
+// writes exactly one audit line: the outcome is "ok" or the problem code
+// answered. A refusal of the caller itself (forbidden, unauthenticated) is an
+// ordinary refused request and writes none.
+type Attempt struct {
+	ctx    context.Context
+	log    *slog.Logger
+	op     string
+	target string
+	attrs  []slog.Attr
+	skip   bool
+}
+
+// BeginAttempt starts the attempt of an operation. Call it after the
+// administrator decision allowed the caller and before any later return.
+func BeginAttempt(ctx context.Context, log *slog.Logger, operation string) *Attempt {
+	return &Attempt{ctx: ctx, log: log, op: operation}
+}
+
+// Target sets the audit target. Pass only a name that passed validation, an
+// integer id or a fixed value, never request text that was not validated.
+func (a *Attempt) Target(target string) { a.target = target }
+
+// Attr adds an attribute to the line (the fixed keys stay the caller's to read).
+func (a *Attempt) Attr(at slog.Attr) { a.attrs = append(a.attrs, at) }
+
+// Skip drops the line: the attempt repeats one already audited (an
+// idempotent replay).
+func (a *Attempt) Skip() { a.skip = true }
+
+// Finish writes the line. Use it as `defer a.Finish(&err)` with err the
+// handler's named error result. A panic is recorded as internal and goes on.
+func (a *Attempt) Finish(errp *error) {
+	if r := recover(); r != nil {
+		a.write(string(problem.Internal))
+		panic(r)
+	}
+	var err error
+	if errp != nil {
+		err = *errp
+	}
+	outcome := "ok"
+	if err != nil {
+		code := problem.From(err).Code
+		if code == problem.Forbidden || code == problem.Unauthenticated {
+			return
+		}
+		outcome = string(code)
+	}
+	a.write(outcome)
+}
+
+func (a *Attempt) write(outcome string) {
+	if a.skip {
+		return
+	}
+	Audit(a.ctx, a.log, a.op, a.target, outcome, a.attrs...)
+}
+
 // LockCaller locks the caller's identities row and the others' in ascending id
 // (idrow.LockAll), answers unauthenticated when the caller is retired or is the
 // server identity, and returns the caller rebuilt from the locked row (current
