@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"log/slog"
 	"time"
 
 	"github.com/ericfitz/agentmesh/internal/access"
@@ -13,6 +14,7 @@ import (
 	"github.com/ericfitz/agentmesh/internal/middleware"
 	"github.com/ericfitz/agentmesh/internal/oauth"
 	"github.com/ericfitz/agentmesh/internal/problem"
+	"github.com/ericfitz/agentmesh/internal/store/dialect"
 	"github.com/ericfitz/agentmesh/internal/store/hook"
 	"github.com/ericfitz/agentmesh/internal/store/idrow"
 	"github.com/ericfitz/agentmesh/internal/store/ports"
@@ -79,6 +81,20 @@ func (h Handlers) IssueToken(ctx context.Context, _ api.IssueTokenRequestObject)
 
 	if h.d.DB == nil || h.s.Identities == nil || h.s.Tokens == nil {
 		return nil, problem.New(problem.Internal, problem.DetailInternal)
+	}
+
+	// Best-effort bounded purge of expired assertion JTIs in its own transaction
+	// (only after a private_key_jwt assertion was verified and recorded).
+	if client.Method == authMethodJWT {
+		if _, perr := h.s.Identities.PurgeJTIs(ctx); perr != nil && h.d.Log != nil {
+			class := dialect.Other
+			if h.d.DB != nil {
+				class = h.d.DB.Class(perr)
+			}
+			h.d.Log.LogAttrs(ctx, slog.LevelWarn, "jti purge failed",
+				slog.String("request_id", middleware.RequestIDFrom(ctx)),
+				slog.String("error_class", class.String()))
+		}
 	}
 
 	hook.Reach(ctx, "identity.token.before_lock")
