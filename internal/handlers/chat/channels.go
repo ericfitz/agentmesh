@@ -217,6 +217,7 @@ func (h Handlers) CreateChannel(ctx context.Context, req api.CreateChannelReques
 	c := ports.NewChannel{Name: req.Body.Name, CreatorID: &creator, DefaultACL: req.Body.Acl == nil, ACL: acl}
 	key, fp := kit.Idem(ctx)
 	r := ports.IdemRequest{IdentityID: creator, Operation: "create_channel", Key: key, Fingerprint: fp}
+	var value any
 	res, replayed, err := h.d.Idem.Run(ctx, r, func(ctx context.Context) error {
 		if err := h.allowCreate(p); err != nil {
 			return err
@@ -256,6 +257,12 @@ func (h Handlers) CreateChannel(ctx context.Context, req api.CreateChannelReques
 		if err != nil {
 			return createFailure(err)
 		}
+		// A read failure must roll back the creation. A keyless caller
+		// otherwise retries a write that already committed.
+		value, err = h.channelBody(ctx, tx, lp, id)
+		if err != nil {
+			return ports.IdemResult{}, err
+		}
 		return ports.IdemResult{Status: http.StatusCreated, ID: id}, nil
 	})
 	if err != nil {
@@ -264,12 +271,13 @@ func (h Handlers) CreateChannel(ctx context.Context, req api.CreateChannelReques
 	if res.Problem != nil {
 		return nil, res.Problem
 	}
-	if !replayed {
+	if replayed {
+		value, err = h.channelBody(ctx, h.d.DB.SQL(), p, res.ID)
+		if err != nil {
+			return nil, kit.Problem(h.d, err)
+		}
+	} else {
 		kit.Audit(ctx, h.d.Log, "create_channel", strconv.FormatInt(res.ID, 10), "ok")
-	}
-	value, err := h.channelBody(ctx, p, res.ID)
-	if err != nil {
-		return nil, kit.Problem(h.d, err)
 	}
 	var body api.CreateChannel201JSONResponseBody
 	switch v := value.(type) {
