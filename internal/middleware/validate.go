@@ -164,9 +164,9 @@ func Validate(doc *openapi3.T, table *opmeta.Table, unsupported *Unsupported) fu
 						return
 					}
 				} else {
-					mt, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+					mt, params, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
 					content := rb.Value.Content[mt]
-					if err != nil || content == nil || content.Schema == nil || content.Schema.Value == nil {
+					if err != nil || !utf8Params(params) || content == nil || content.Schema == nil || content.Schema.Value == nil {
 						problem.Write(w, r, problem.New(problem.ValidationFailed, detailBodyMediaType))
 						return
 					}
@@ -515,4 +515,16 @@ func reason(keyword string) string {
 		return r
 	}
 	return "invalid"
+}
+
+// utf8Params reports whether a media type's parameters are at most
+// charset=utf-8 (any case): api-01 bodies are UTF-8, so another charset, or
+// any other parameter, is refused like a wrong media type.
+func utf8Params(params map[string]string) bool {
+	for k, v := range params {
+		if !strings.EqualFold(k, "charset") || !strings.EqualFold(v, "utf-8") {
+			return false
+		}
+	}
+	return true
 }

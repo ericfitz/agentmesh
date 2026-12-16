@@ -70,7 +70,7 @@ Each claim carries a lease: 2 hours for `release-check`, 1 hour otherwise, renew
 
 - `make unit`, `lint`, `generate-check` and `vuln` need no lock.
 - The gate has two halves and a parity step, so an agent waits only for the engine it uses:
-  - `make check-postgres` (lint, generate-check, unit, vuln, then the selected targets on Postgres only: the store and API suites, scripts-test, image) needs `dev-stack`.
+  - `make check-postgres` (lint, generate-check, unit, vuln, then the selected targets on Postgres only: the store and API suites, `cats`, scripts-test, image) needs `dev-stack`.
   - `make check-oracle` (the selected store suites on Oracle only; it says so and passes when none is selected) needs `test-adb`.
   - `make check-parity` needs no lock and no database. When the full store suite is selected, each half writes its engine's applied catalog under `.local/test-out/<engine>/`, and this step fails when either file is missing, was taken on another tree, or the two differ. A split run must run it after both halves; `make check` does.
   - Each half prints, first, the head commit, the merge base, the tree state and its selection. A change is gated when both halves and `check-parity` passed with the same head, merge base and working-state digest and a clean tree (the facts line each prints; a dirty-tree pass proves only that working state). A half that selected nothing proves nothing, so compare the printed selections.
@@ -80,7 +80,8 @@ Each claim carries a lease: 2 hours for `release-check`, 1 hour otherwise, renew
   - The Oracle API suite runs only by an explicit `make api-test AGENTMESH_API_ENGINE=oracle`, as each task's plan requires; no gate runs it.
 - A lock whose owner's session ended, or whose lease ran out, is free. Before using the resource, the new holder posts on the channel and confirms no earlier process is alive, using process checks only.
 - Nobody inspects or edits the keys directory by hand. When process checks are not enough, escalate to Eric.
-- Go's test cache is shared across worktrees. A standalone run meant to prove an engine sets `GOFLAGS=-count=1`; `release-check` already does.
+- The store and API suite recipes (`store-test`, `api-test-postgres`, `api-test-oracle`) pass `-count=1`, so a gate log never shows a cached package. A standalone `go test` meant to prove an engine sets `GOFLAGS=-count=1`; `release-check` already does.
+- `make cats` (also run by `make check` when the API row is selected) starts the server on the local Postgres with a run-scoped schema and a generated bootstrap file, fuzzes the operations of `api/cats-operations.txt` with CATS 15.6.0 or newer (every other operation for its 501), and prints run, passed and failed counts with the failing test names. It needs `dev-stack`. Its full report holds request headers, so it is written mode 600 under `.local/test-out/cats/` and never under a tracked path. A recorded report staged as test data goes through `scripts/cats-scrub.sh scrub` first (see the header of that script), and `scripts/cats-scrub.sh check` must pass on `scripts/tests/testdata/cats/`.
 
 ## Reviews (Eric)
 

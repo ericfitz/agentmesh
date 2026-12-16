@@ -87,7 +87,9 @@ STORE_AREA_SUITES := $(foreach a,$(STORE_AREAS),$(if $(filter $(addsuffix /%,$(S
 STORE_SUITE := $(if $(STORE_CHANGED),$(if $(filter-out $(STORE_AREA_PATHS),$(STORE_CHANGED)),store-test,$(STORE_AREA_SUITES)))
 
 # API row: the HTTP chain and its packages run api-test (Postgres unless
-# AGENTMESH_API_ENGINE says otherwise); CATS joins this row in part 2.
+# AGENTMESH_API_ENGINE says otherwise), then cats (scripts/cats-gate.sh: the
+# server binary on the local Postgres, Postgres only, so it is never in
+# ORACLE_SELECTED). SELECTED is sorted, which puts cats after api-test.
 API_PATHS := api/% internal/store/% internal/api/% internal/middleware/% internal/httpserver/% internal/problem/% internal/opmeta/% internal/ratelimit/% internal/handlers/% internal/wire/% internal/access/% internal/secret/% internal/config/% internal/apitest/% cmd/% go.mod go.sum
 API_CHANGED := $(filter $(API_PATHS),$(CODE_CHANGED))
 
@@ -101,9 +103,9 @@ UNNAMED_CHANGED := $(filter-out $(STORE_PATHS) $(API_PATHS) $(SCRIPTS_PATHS) $(I
 SELECTED_ALL := $(sort \
 	$(if $(filter $(SCRIPTS_PATHS),$(CODE_CHANGED)),scripts-test) \
 	$(STORE_SUITE) \
-	$(if $(API_CHANGED),api-test) \
+	$(if $(API_CHANGED),api-test cats) \
 	$(if $(filter $(IMAGE_PATHS),$(CODE_CHANGED)),image) \
-	$(if $(UNNAMED_CHANGED),store-test api-test scripts-test) \
+	$(if $(UNNAMED_CHANGED),store-test api-test cats scripts-test) \
 )
 # store-test covers every area target: never both.
 SELECTED := $(if $(filter store-test,$(SELECTED_ALL)),$(filter-out $(addprefix store-test-,$(STORE_AREAS)),$(SELECTED_ALL)),$(SELECTED_ALL))
@@ -317,7 +319,7 @@ api-test:
 # make api-test API_PKGS=./internal/apitest/chat/...
 API_PKGS ?= ./internal/apitest/... ./cmd/...
 API_GOTEST = go tool -modfile=tools.mod gotestsum --format pkgname-and-test-fails --jsonfile $(API_OUT)/api.json -- \
-	-tags apitest -p 1 -timeout 30m $(API_PKGS)
+	-tags apitest -count=1 -p 1 -timeout 30m $(API_PKGS)
 
 api-test-postgres: API_OUT := $(TEST_OUT)/postgres
 api-test-postgres:
@@ -337,12 +339,16 @@ api-test-oracle:
 		scripts/with-keys.sh --scan $(API_OUT) AGENTMESH_TEST_ADB_PW -- $(API_GOTEST)
 	@scripts/sentinel-scan.sh api-test $(API_OUT)
 
-# CATS OpenAPI fuzzing against a local loopback server (scaffolded for part 2;
-# joins the API selection row once part 2 operations exist). Pass CATS_SERVER
-# (required) and optionally CATS_OPERATIONS, CATS_PATHS, CATS_TOKEN_FILE,
-# CATS_REF_DATA, CATS_PROFILE, CATS_MAX_RPM.
+# CATS OpenAPI fuzzing (Task C.10): scripts/cats-gate.sh builds and starts the
+# server on the local Postgres with a run-scoped schema and a generated
+# bootstrap file, gets a token for its administrator, runs CATS 15.6.0 or newer
+# over the operations of api/cats-operations.txt (and every other operation for
+# its 501), prints run, passed and failed counts with the failing test names,
+# and removes the run, the server and its temporary directory. It needs the
+# dev-stack lock. The full report is under .local/test-out/cats/ (mode 600,
+# ignored). scripts/cats.sh alone fuzzes a server that is already running.
 cats:
-	scripts/cats.sh
+	scripts/cats-gate.sh
 
 selected: $(SELECTED)
 

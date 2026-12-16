@@ -1,0 +1,52 @@
+# The CATS fuzzers of the gate's slice phase (scripts/cats-gate.sh passes them
+# to scripts/cats.sh --fuzzers). One name per line; a "#" starts a comment.
+# The injection, large-payload, Unicode and header-flood families are left out
+# for now (the full run takes over 30 minutes and its findings are triaged
+# separately). Every name must exist in `cats list --fuzzers`.
+
+# Happy flow: the documented request answers its documented success.
+HappyPath
+OnlyRequiredFields
+
+# Required fields and nulls: a missing or null required field is a 400 validation.
+RemoveFields
+NullValuesInFields
+
+# Type and boundary fuzzers on bodies and parameters.
+StringFieldsLeftBoundary
+StringFieldsRightBoundary
+IntegerFieldsLeftBoundary
+IntegerFieldsRightBoundary
+MinLengthExactValuesInStringFields
+MaxLengthExactValuesInStringFields
+StringsInNumericFields
+DecimalNumbersInIntegerFields
+InvalidValuesInEnumsFields
+StringFormatTotallyWrongValues
+RandomStringsInBooleanFields
+ReplacePrimitivesWithObjectsFields
+ReplaceObjectsWithPrimitivesFields
+InvalidReferencesFields
+RandomResources
+
+# Malformed bodies: a body that is no valid JSON object is a 400.
+EmptyJsonBody
+EmptyBody
+MalformedJson
+NullBody
+
+# Content-Type: a media type the operation does not take is refused (400).
+DummyContentTypeHeaders
+UnsupportedContentTypesHeaders
+
+# Authentication: a missing, empty or blank Authorization header.
+BypassAuthentication
+RemoveHeaders
+EmptyStringsInHeaders
+OnlySpacesInHeaders
+
+# Extra and duplicate fields: undeclared or repeated members are refused.
+NewFields
+MassAssignment
+DuplicateKeysFields
+AdditionalPropertiesMassAssignmentFields
