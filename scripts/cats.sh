@@ -15,17 +15,33 @@
 #                          default: getLiveness when neither --operations nor --paths is set)
 #   --paths /p1,/p2        Comma-separated OpenAPI path templates (CATS_PATHS;
 #                          mutually exclusive with --operations)
+#   --skip-operations OPS  Comma-separated operationIds to leave out
+#                          (CATS_SKIP_OPERATIONS; runs every other operation;
+#                          mutually exclusive with --operations)
+#   --fuzzers NAMES        Comma-separated CATS fuzzer names (CATS_FUZZERS;
+#                          default: the profile's), for example HappyPath
 #   --token-file PATH      Mode 0600 file holding a single throwaway test bearer
 #                          token line (CATS_TOKEN_FILE); passed via a temporary
 #                          0600 headers file removed before killing cats on
 #                          exit/signal, never on argv
+#   --basic-file PATH      Mode 0600 file holding one throwaway client_id:secret
+#                          line (CATS_BASIC_FILE); sent as HTTP Basic on
+#                          /oauth/token, which authenticates a client by Basic
+#                          or an assertion and takes no bearer (identity-21).
+#                          The token file's bearer goes to /v1/* only.
 #   --ref-data PATH        CATS --refData YAML file (CATS_REF_DATA)
 #   --profile NAME         CATS profile: full, ci, quick, security, compliance,
 #                          health-check (CATS_PROFILE; default: full)
 #   --max-rpm N            Override maxRequestsPerMinute (1..10000; CATS_MAX_RPM)
 #
+# The summary line is "cats: N run, P passed, F failed, W warnings (report: DIR)";
+# a run fails (exit 1) when F > 0, when CATS ran no tests, or when its report
+# shows I/O errors or a run status other than COMPLETED.
+#
 # State: each run writes to a fresh mktemp directory under .local/test-out/cats/
-# (mode 700; old run directories stay for inspection) and runs cats with cwd set
+# (mode 700; old run directories stay for inspection; every file in the report
+# is made mode 600 after the run, whatever umask CATS wrote it under; the full
+# report holds request headers, so it is never written under a tracked path) and runs cats with cwd set
 # to that run directory so replay.env.example never touches the repo root.
 # Temporary .hdr.* directories holding any bearer token are deleted first in
 # cleanup (EXIT, HUP, INT, QUIT, TERM), and stale .hdr.* directories whose owner
@@ -56,7 +72,10 @@ usage: scripts/cats.sh --server http://127.0.0.1:<port> [options]
   --server URL          loopback literal HTTP base URL: http://127.0.0.1:<port> or http://[::1]:<port> (or CATS_SERVER)
   --operations OP,...   comma-separated OpenAPI operationIds (or CATS_OPERATIONS; default: getLiveness)
   --paths /p,...        comma-separated OpenAPI paths (or CATS_PATHS; mutually exclusive with --operations)
+  --skip-operations OP,...  operationIds to leave out; runs every other operation (or CATS_SKIP_OPERATIONS; mutually exclusive with --operations)
+  --fuzzers NAME,...    comma-separated CATS fuzzer names (or CATS_FUZZERS; default: the profile's)
   --token-file PATH     mode 0600 file holding one throwaway test token only (or CATS_TOKEN_FILE; /livez does not authenticate the listener)
+  --basic-file PATH     mode 0600 file holding one throwaway client_id:secret line, sent as HTTP Basic on /oauth/token (or CATS_BASIC_FILE)
   --ref-data PATH       CATS --refData YAML file (or CATS_REF_DATA)
   --profile NAME        full | ci | quick | security | compliance | health-check (or CATS_PROFILE; default: full)
   --max-rpm N           maxRequestsPerMinute override, 1..10000 (or CATS_MAX_RPM)
@@ -66,7 +85,10 @@ EOF
 server=${CATS_SERVER:-}
 operations=${CATS_OPERATIONS:-}
 paths=${CATS_PATHS:-}
+skip_operations=${CATS_SKIP_OPERATIONS:-}
+fuzzers=${CATS_FUZZERS:-}
 token_file=${CATS_TOKEN_FILE:-}
+basic_file=${CATS_BASIC_FILE:-}
 ref_data=${CATS_REF_DATA:-}
 profile=${CATS_PROFILE:-full}
 max_rpm=${CATS_MAX_RPM:-}
@@ -74,7 +96,10 @@ max_rpm=${CATS_MAX_RPM:-}
 seen_server=0
 seen_operations=0
 seen_paths=0
+seen_skip_operations=0
+seen_fuzzers=0
 seen_token_file=0
+seen_basic_file=0
 seen_ref_data=0
 seen_profile=0
 seen_max_rpm=0
@@ -87,12 +112,12 @@ while (($# > 0)); do
 		usage
 		exit 0
 		;;
-	--server | --operations | --paths | --token-file | --ref-data | --profile | --max-rpm)
+	--server | --operations | --paths | --skip-operations | --fuzzers | --token-file | --basic-file | --ref-data | --profile | --max-rpm)
 		(($# > 0)) || usage_err "$arg requires a value"
 		val=$1
 		shift
 		;;
-	--server=* | --operations=* | --paths=* | --token-file=* | --ref-data=* | --profile=* | --max-rpm=*)
+	--server=* | --operations=* | --paths=* | --skip-operations=* | --fuzzers=* | --token-file=* | --basic-file=* | --ref-data=* | --profile=* | --max-rpm=*)
 		val=${arg#*=}
 		arg=${arg%%=*}
 		;;
@@ -119,11 +144,29 @@ while (($# > 0)); do
 		seen_paths=1
 		paths=$val
 		;;
+	--skip-operations)
+		((seen_skip_operations == 0)) || usage_err "--skip-operations given twice"
+		[[ -n $val ]] || usage_err "--skip-operations must not be empty"
+		seen_skip_operations=1
+		skip_operations=$val
+		;;
+	--fuzzers)
+		((seen_fuzzers == 0)) || usage_err "--fuzzers given twice"
+		[[ -n $val ]] || usage_err "--fuzzers must not be empty"
+		seen_fuzzers=1
+		fuzzers=$val
+		;;
 	--token-file)
 		((seen_token_file == 0)) || usage_err "--token-file given twice"
 		[[ -n $val ]] || usage_err "--token-file must not be empty"
 		seen_token_file=1
 		token_file=$val
+		;;
+	--basic-file)
+		((seen_basic_file == 0)) || usage_err "--basic-file given twice"
+		[[ -n $val ]] || usage_err "--basic-file must not be empty"
+		seen_basic_file=1
+		basic_file=$val
 		;;
 	--ref-data)
 		((seen_ref_data == 0)) || usage_err "--ref-data given twice"
@@ -158,8 +201,34 @@ fi
 if [[ -n $operations && -n $paths ]]; then
 	usage_err "--operations and --paths are mutually exclusive"
 fi
-if [[ -z $operations && -z $paths ]]; then
+if [[ -n $skip_operations && -n $operations ]]; then
+	usage_err "--skip-operations and --operations are mutually exclusive"
+fi
+if [[ -z $operations && -z $paths && -z $skip_operations ]]; then
 	operations="getLiveness"
+fi
+
+# check_list LABEL VALUE PATTERN: a comma-separated list of names of one form.
+check_list() {
+	local label=$1 value=$2 pattern=$3
+	if [[ $value == *$'\n'* || $value == *$'\r'* ]]; then
+		usage_err "$label must not contain newlines"
+	fi
+	if [[ $value == ,* || $value == *, || $value == *,,* ]]; then
+		usage_err "$label must not contain empty entries"
+	fi
+	if [[ ! $value =~ ^$pattern(,$pattern)*$ ]]; then
+		case $label in
+		--skip-operations) usage_err "invalid operationId in $label" ;;
+		*) usage_err "invalid fuzzer name in $label" ;;
+		esac
+	fi
+}
+if [[ -n $skip_operations ]]; then
+	check_list --skip-operations "$skip_operations" '[a-zA-Z][a-zA-Z0-9_]{0,63}'
+fi
+if [[ -n $fuzzers ]]; then
+	check_list --fuzzers "$fuzzers" '[A-Za-z][A-Za-z0-9]{0,63}'
 fi
 
 if [[ -n $operations ]]; then
@@ -295,6 +364,22 @@ sweep_stale_headers() {
 }
 
 headers_file=""
+token=""
+basic_b64=""
+if [[ -n $basic_file ]]; then
+	check_dir "$(dirname "$basic_file")"
+	check_regular_owned "--basic-file" "$basic_file"
+	bmode=$(file_mode "$basic_file") || die "cannot read the mode of --basic-file $basic_file"
+	if ((8#$bmode & 8#077)); then
+		die "--basic-file $basic_file is accessible to group or others (mode $bmode); require mode 0600"
+	fi
+	basic_line=""
+	IFS= read -r basic_line <"$basic_file" || true
+	[[ -n $basic_line && ${#basic_line} -le 4096 && $basic_line =~ ^[A-Za-z0-9._~+@-]+:[A-Za-z0-9._~+-]+$ ]] ||
+		die "--basic-file $basic_file must hold one client_id:secret line"
+	basic_b64=$(printf '%s' "$basic_line" | base64 | tr -d '\n')
+	basic_line=""
+fi
 if [[ -n $token_file ]]; then
 	check_dir "$(dirname "$token_file")"
 	check_regular_owned "--token-file" "$token_file"
@@ -341,7 +426,7 @@ parent=$repo/.local/test-out/cats
 ensure_dir "$parent"
 sweep_stale_headers "$parent"
 
-if [[ -n $token_file ]]; then
+if [[ -n $token_file || -n $basic_file ]]; then
 	# Stage under .hdr-stage.*, write pid and atomically rename to .hdr.* BEFORE
 	# writing headers.yaml: a stage dir never holds a token, and a live .hdr.*
 	# always has a pid file before any concurrent sweep can see it.
@@ -358,8 +443,20 @@ if [[ -n $token_file ]]; then
 	fi
 	tmp_hdr=$final_hdr
 	headers_file=$tmp_hdr/headers.yaml
-	printf 'all:\n  Authorization: "Bearer %s"\n' "$token" >"$headers_file"
+	{
+		if [[ -n $token ]]; then
+			# The API operations take the bearer. The OAuth endpoints and the
+			# open ones are sent none: registration is open on a loopback server
+			# and answers invalid_client to a bearer that is no enrollment token
+			# (an empty Authorization header counts as one too).
+			printf '/v1/*:\n  Authorization: "Bearer %s"\n' "$token"
+		fi
+		if [[ -n $basic_b64 ]]; then
+			printf '/oauth/token:\n  Authorization: "Basic %s"\n' "$basic_b64"
+		fi
+	} >"$headers_file"
 	token=""
+	basic_b64=""
 fi
 
 out=$(mktemp -d "$parent/run.XXXXXX") || die "cannot create report directory under $parent"
@@ -380,8 +477,18 @@ cmd=(
 )
 if [[ -n $operations ]]; then
 	cmd+=(--operationIds="$operations")
-else
+elif [[ -n $paths ]]; then
 	cmd+=(--paths="$paths")
+fi
+if [[ -n $skip_operations ]]; then
+	cmd+=(--skipOperationIds="$skip_operations")
+fi
+if [[ -n $fuzzers ]]; then
+	cmd+=(--fuzzers="$fuzzers")
+fi
+# The expected codes of fuzzers: CATS reads them from a file of their own.
+if [[ -f $repo/api/cats-fuzzers.properties ]]; then
+	cmd+=(--fuzzersConfig="$repo/api/cats-fuzzers.properties")
 fi
 if [[ -n $max_rpm ]]; then
 	cmd+=(--maxRequestsPerMinute="$max_rpm")
@@ -403,17 +510,23 @@ cats_pid=$!
 wait "$cats_pid" || rc=$?
 cats_pid=""
 
+# Whatever umask CATS ran under, the report is for this user alone: it holds
+# request headers (the bearer token among them).
+chmod -R u=rwX,go= "$out" 2>/dev/null || die "cannot restrict the mode of $out"
+
 summary_json=$report_dir/cats-summary-report.json
 if [[ ! -f $summary_json ]]; then
 	echo "cats: failed (exit $rc) without writing a summary report; see $log_file" >&2
 	exit 1
 fi
 
-counts=$(jq -r '[.totalTests // 0, .success // 0, .warnings // 0, .errors // 0] | @tsv' "$summary_json" 2>/dev/null) ||
+# CATS writes its counts as strings; ioErrors counts requests that never got an
+# answer, runStatus is COMPLETED only when every selected fuzzer finished.
+counts=$(jq -r '[(.totalTests // 0 | tonumber), (.success // 0 | tonumber), (.warnings // 0 | tonumber), (.errors // 0 | tonumber), (.ioErrors // 0 | tonumber), (.runStatus // "COMPLETED")] | @tsv' "$summary_json" 2>/dev/null) ||
 	die "could not parse $summary_json; see $log_file"
-IFS=$'\t' read -r total passed warnings errors <<<"$counts"
+IFS=$'\t' read -r total passed warnings errors io_errors run_status <<<"$counts"
 
-echo "cats: $total run, $passed passed, $warnings warnings, $errors errors (report: $report_dir)"
+echo "cats: $total run, $passed passed, $errors failed, $warnings warnings (report: $report_dir)"
 
 if ((errors > 0)); then
 	jq -r '
@@ -422,12 +535,22 @@ if ((errors > 0)); then
 		| "  FAIL \(.id // "?") [\(.fuzzer // "?")] \((.httpMethod // "?") | ascii_upcase) \(.path // "?") -> \(.httpResponseCode // "?") (\(.resultReason // "error"))"
 	' "$summary_json"
 	if ((errors > 20)); then
-		echo "  ... ($((errors - 20)) more error(s); see $summary_json)"
+		echo "  ... ($((errors - 20)) more failure(s); see $summary_json)"
 	fi
 	exit 1
 fi
 
+if ((total == 0)); then
+	echo "cats: CATS ran no tests (no operation matched the selection?); see $log_file" >&2
+	exit 1
+fi
+
+if ((io_errors > 0)) || [[ $run_status != COMPLETED ]]; then
+	echo "cats: not a clean run: $io_errors I/O error(s), run status $run_status; see $log_file" >&2
+	exit 1
+fi
+
 if ((rc != 0)); then
-	echo "cats: exited $rc with 0 reported errors; see $log_file" >&2
+	echo "cats: exited $rc with 0 reported failures; see $log_file" >&2
 	exit 1
 fi

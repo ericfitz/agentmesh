@@ -1,0 +1,29 @@
+# Request data for CATS (scripts/cats-gate.sh passes this file as --refData).
+# Each entry carries its reason.
+
+# The example cursor of the OpenAPI document is no cursor the server issued
+# (it answers 400 validation); a list request without one is the valid first page.
+all:
+  cursor: cats_remove_field
+  # The scope the bootstrap file declares (scripts/cats-gate.sh): the first
+  # scope of a fresh schema, so id 1. The example id 3 does not exist (404).
+  scope: 1
+
+# An ACL entry names one identity or group (access-23); the example entry
+# names neither.
+# Each create has a name of its own: the run is one database, and a name taken
+# by another operation's request answers 409 (identity-12), so HappyPath of each
+# create would fail on the example name "pai" depending on the order of the run.
+"POST /v1/channels":
+  name: cats-channel
+  acl[0].group: everyone
+
+"POST /v1/identities":
+  name: cats-identity
+
+# jwks belongs to private_key_jwt only; CATS sends it beside
+# client_secret_basic, which the contract refuses (identity-11, identity-20).
+"POST /oauth/register":
+  client_name: cats-client
+  jwks: cats_remove_field
+  token_endpoint_auth_method: client_secret_basic

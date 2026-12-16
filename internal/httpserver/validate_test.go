@@ -260,7 +260,10 @@ func TestValidate_Body(t *testing.T) {
 	}
 	wantValidation(t, ts.send("POST", pathChannels, "", "application/json"))
 	good := `{"name":"a","kind":"chat"}`
-	for _, ct := range []string{"text/plain", "application/x-www-form-urlencoded", "", "application/jsonx"} {
+	// api-01: a JSON body is UTF-8, so any other charset, and any other
+	// parameter, is refused like a wrong media type (found by CATS).
+	for _, ct := range []string{"text/plain", "application/x-www-form-urlencoded", "", "application/jsonx",
+		"application/json; charset=UTF-7", "application/json; charset=iso-8859-1", "application/json; boundary=x"} {
 		wantValidation(t, ts.send("POST", pathChannels, good, ct))
 	}
 	if n := ts.calls(); n != 0 {

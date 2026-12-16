@@ -1,0 +1,318 @@
+#!/usr/bin/env bash
+# make cats: fuzzes the API with CATS (15.6.0 or newer) against the server
+# binary on the local Postgres, with nothing for the caller to set up.
+#
+#   scripts/cats-gate.sh
+#
+# It takes the dev-stack lock's place only in the sense that it needs it: claim
+# the lock first (docs/team/working-agreement.md). A run does, in order:
+#   1. checks its inputs (api/cats-operations.txt names only operationIds of
+#      api/openapi.yaml) and tools, before anything starts;
+#   2. scripts/dev-db.sh up, then builds the server and tools/catsrun;
+#   3. makes a throwaway run on the local Postgres (an amtest_<run id> owner
+#      schema, runtime role and login: tools/catsrun, through scripts/with-keys.sh)
+#      and applies the schema to it as its owner;
+#   4. writes a bootstrap file that declares one administrator agent whose
+#      secret file is mode 600 in the run's temporary directory, and starts the
+#      server on a free loopback port with that file;
+#   5. (the bootstrap file also declares one scope, cats-scope, the first scope
+#      of the fresh schema: api/cats-refdata.yml names it by id 1) obtains a token for the administrator with the client_credentials grant
+#      (the credentials go to curl in a mode-600 curl config file, never on a
+#      command line);
+#   6. runs scripts/cats.sh twice: every operation of api/cats-operations.txt
+#      with the fuzzers of api/cats-gate-fuzzers.txt, then every other operation of the contract
+#      with HappyPath alone, which answers 501 for an operation outside the
+#      slice;
+#   7. prints "cats-gate: N run, P passed, F failed, W warnings" over both runs,
+#      then the failing test names cats.sh printed. Exit 0 when neither run
+#      failed, 1 otherwise, 2 for a refused command line.
+# The full CATS report holds the administrator's bearer token and local paths:
+# scripts/cats.sh writes it mode 600 under .local/test-out/cats/ (ignored), never
+# under a tracked path.
+#
+# State: every run has its own run id (so its own schema, owner, role and
+# login), temporary directory and port. The trap (EXIT, HUP, INT, QUIT, TERM)
+# stops the server, drops the run (scripts/db-reset.sh with that run id) and
+# removes the temporary directory, in that order; a second signal during it is
+# ignored. Overlapping runs on one machine are kept apart by the dev-stack lock
+# and, if they happen anyway, by the run-scoped schema and a free port each. A
+# run killed outright (SIGKILL) leaves its directory, its server and its run:
+# the next run removes the directory of a dead gate, and make db-reset drops the
+# stale run; stop a leftover server by hand.
+set -euo pipefail
+set +xv
+set +a
+umask 077
+
+repo=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+
+die() {
+	echo "cats-gate: $*" >&2
+	exit 1
+}
+
+(($# == 0)) || {
+	echo "cats-gate: takes no argument (got $#)" >&2
+	exit 2
+}
+
+ops_file=$repo/api/cats-operations.txt
+contract=$repo/api/openapi.yaml
+[[ -f $ops_file ]] || die "$ops_file not found"
+[[ -f $contract ]] || die "$contract not found"
+
+# 1. Inputs and tools, before anything starts.
+ops=()
+bad=()
+while IFS= read -r line || [[ -n $line ]]; do
+	[[ -n $line ]] || continue
+	if [[ ! $line =~ ^[a-zA-Z][a-zA-Z0-9_]{0,63}$ ]]; then
+		bad+=("'$line' (not an operationId)")
+	elif ! grep -qE "^[[:space:]]+operationId: $line\$" "$contract"; then
+		bad+=("$line (not in api/openapi.yaml)")
+	else
+		ops+=("$line")
+	fi
+done <"$ops_file"
+((${#bad[@]} == 0)) || die "api/cats-operations.txt: ${bad[*]}"
+((${#ops[@]} > 0)) || die "api/cats-operations.txt names no operation"
+dups=$(printf '%s\n' "${ops[@]}" | sort | uniq -d | paste -sd, -)
+[[ -z $dups ]] || die "api/cats-operations.txt lists an operation twice: $dups"
+ops_csv=$(IFS=,; echo "${ops[*]}")
+
+# The slice phase's fuzzers: api/cats-gate-fuzzers.txt, one name per line.
+fz_file=$repo/api/cats-gate-fuzzers.txt
+[[ -f $fz_file ]] || die "$fz_file is missing"
+fuzzers=()
+while IFS= read -r line; do
+	line=${line%%#*}
+	line=${line//[[:space:]]/}
+	[[ -n $line ]] && fuzzers+=("$line")
+done <"$fz_file"
+((${#fuzzers[@]} > 0)) || die "api/cats-gate-fuzzers.txt names no fuzzer"
+fz_dups=$(printf '%s\n' "${fuzzers[@]}" | sort | uniq -d | paste -sd' ' -)
+[[ -z $fz_dups ]] || die "api/cats-gate-fuzzers.txt lists a fuzzer twice: $fz_dups"
+fuzzers_csv=$(IFS=,; echo "${fuzzers[*]}")
+
+"$repo/scripts/check-tools.sh" cats jq >/dev/null
+# Every fuzzer of the file must be one this CATS knows (it ignores a wrong name).
+known=$(cats list --fuzzers 2>/dev/null | perl -pe 's/\e\[[0-9;]*m//g' | sed -n 's/^[^A-Za-z]*\([A-Za-z0-9]*\) - .*$/\1/p')
+unknown=()
+for f in "${fuzzers[@]}"; do
+	grep -qxF -- "$f" <<<"$known" || unknown+=("$f")
+done
+((${#unknown[@]} == 0)) || die "api/cats-gate-fuzzers.txt: not a fuzzer of this CATS: ${unknown[*]}"
+for tool in go curl perl; do
+	command -v "$tool" >/dev/null 2>&1 || die "$tool: not found on PATH"
+done
+
+# ensure_dir D: a real directory of this user, mode 700 when created.
+ensure_dir() {
+	local d=$1
+	[[ ! -L $d ]] || die "$d is a symlink; refusing to use it"
+	[[ ! -e $d || -d $d ]] || die "$d exists and is not a directory"
+	[[ -e $d ]] || mkdir -m 700 "$d" || die "cannot create $d"
+	[[ -O $d ]] || die "$d is not owned by you"
+}
+ensure_dir "$repo/.local"
+ensure_dir "$repo/.local/test-out"
+gate_dir=$repo/.local/test-out/cats-gate
+ensure_dir "$gate_dir"
+
+# The run directories of gates that no longer exist hold a secret file: remove
+# them. A directory whose pid file is missing or names a live process is kept.
+for d in "$gate_dir"/run.*; do
+	[[ -d $d && ! -L $d && -O $d ]] || continue
+	old_pid=""
+	if [[ -f $d/pid && ! -L $d/pid ]]; then
+		IFS= read -r old_pid <"$d/pid" || true
+	fi
+	if [[ $old_pid =~ ^[1-9][0-9]*$ ]] && ! kill -0 "$old_pid" 2>/dev/null; then
+		rm -rf "$d"
+	fi
+done
+
+tmp=$(mktemp -d "$gate_dir/run.XXXXXX") || die "cannot create a run directory under $gate_dir"
+chmod 700 "$tmp"
+printf '%s\n' "$$" >"$tmp/pid"
+
+server_pid=""
+cats_pid=""
+
+# stop_pid PID: TERM, a bounded wait, then KILL.
+# shellcheck disable=SC2329 # called by cleanup, which the trap runs
+stop_pid() {
+	local pid=$1 i=0
+	kill -TERM "$pid" 2>/dev/null || return 0
+	while ((i < 50)) && kill -0 "$pid" 2>/dev/null; do
+		sleep 0.1
+		i=$((i + 1))
+	done
+	if kill -0 "$pid" 2>/dev/null; then
+		kill -KILL "$pid" 2>/dev/null || true
+	fi
+	wait "$pid" 2>/dev/null || true
+}
+
+# shellcheck disable=SC2329 # run by the trap below
+cleanup() {
+	local rc=$? drop_failed=0
+	trap '' HUP INT QUIT TERM
+	if [[ -n $cats_pid ]]; then
+		stop_pid "$cats_pid"
+		cats_pid=""
+	fi
+	if [[ -n $server_pid ]]; then
+		stop_pid "$server_pid"
+		server_pid=""
+	fi
+	if [[ -f $tmp/run-id ]]; then
+		local id=""
+		IFS= read -r id <"$tmp/run-id" || true
+		if [[ $id =~ ^r[0-9a-z]{11}$ ]]; then
+			if ! DB_RESET_RUN=$id DB_RESET_RUN_GIVEN=1 AGENTMESH_TEST_ENGINES=postgres \
+				"$repo/scripts/db-reset.sh" --no-preflight >/dev/null 2>&1; then
+				echo "cats-gate: could not drop the run $id; run: make db-reset RUN=$id" >&2
+				drop_failed=1
+			fi
+		fi
+	fi
+	if [[ -d $tmp && ! -L $tmp ]]; then
+		rm -rf "$tmp"
+	fi
+	# A run left in the database is a failure, whatever CATS said.
+	if ((drop_failed && rc == 0)); then
+		exit 1
+	fi
+}
+trap cleanup EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 131' QUIT
+trap 'exit 143' TERM
+
+# 2. The database, the binaries.
+"$repo/scripts/dev-db.sh" up
+bin=$tmp/bin
+mkdir -m 700 "$bin"
+(
+	cd "$repo"
+	CGO_ENABLED=0 go build -o "$bin/agentmesh-server" ./cmd/agentmesh-server
+	CGO_ENABLED=0 go build -o "$bin/catsrun" ./tools/catsrun
+) || die "go build failed"
+
+# A free loopback port (another process could take it before the server does;
+# the server then fails to start and the run says so).
+port=$(perl -MIO::Socket::INET -e '
+	my $s = IO::Socket::INET->new(Listen => 1, LocalAddr => "127.0.0.1", LocalPort => 0, Proto => "tcp") or die "no port\n";
+	print $s->sockport;') || die "cannot find a free port"
+[[ $port =~ ^[0-9]+$ ]] || die "cannot find a free port"
+server_url=http://127.0.0.1:$port
+
+# 4 (first half). The administrator: one agent, its secret in a mode-600 file.
+admin_name=cats-admin
+admin_secret=amsec_$(head -c 48 /dev/urandom | base64 | tr '+/' '-_' | tr -d '=\n')
+printf '%s\n' "$admin_secret" >"$tmp/admin.secret"
+chmod 600 "$tmp/admin.secret"
+cat >"$tmp/bootstrap.yaml" <<YAML
+version: 1
+scopes:
+  - name: cats-scope
+identities:
+  - name: $admin_name
+    kind: agent
+    secret_file: '$tmp/admin.secret'
+admins:
+  - identity: $admin_name
+YAML
+chmod 600 "$tmp/bootstrap.yaml"
+
+# 3. The run: its owner, schema, role and login, and the two configurations.
+"$repo/scripts/with-keys.sh" --scan "$tmp" AGENTMESH_TEST_PG_PW -- \
+	"$bin/catsrun" create --dir "$tmp" --listen "127.0.0.1:$port" --bootstrap-file "$tmp/bootstrap.yaml" >/dev/null ||
+	die "could not create the database run"
+
+# The server reads AGENTMESH_SERVER_* variables: none of the caller's reach it.
+server_env=(env)
+while IFS= read -r v; do
+	[[ $v == AGENTMESH_SERVER_* ]] && server_env+=(-u "$v")
+done < <(compgen -e)
+
+if ! "${server_env[@]}" "$bin/agentmesh-server" admin schema apply --config "$tmp/apply.yaml" >"$tmp/apply.log" 2>&1; then
+	tail -n 20 "$tmp/apply.log" >&2
+	die "admin schema apply failed"
+fi
+
+# 4 (second half). The server.
+"${server_env[@]}" "$bin/agentmesh-server" serve --config "$tmp/serve.yaml" >"$tmp/server.log" 2>&1 &
+server_pid=$!
+ready=0
+for _ in $(seq 1 300); do
+	if ! kill -0 "$server_pid" 2>/dev/null; then
+		tail -n 20 "$tmp/server.log" >&2
+		server_pid=""
+		die "the server stopped before it answered"
+	fi
+	if curl -q --noproxy '*' --silent --fail --max-time 2 --output /dev/null "$server_url/livez" 2>/dev/null; then
+		ready=1
+		break
+	fi
+	sleep 0.2
+done
+((ready)) || die "the server did not answer on $server_url/livez within 60 seconds"
+# Another process may hold the port: an answer to /livez proves nothing unless
+# this run's server is still alive. The credentials go out only after this.
+if ! kill -0 "$server_pid" 2>/dev/null; then
+	tail -n 20 "$tmp/server.log" >&2
+	server_pid=""
+	die "the server stopped before the token request: whatever answered $server_url/livez is not this run's server"
+fi
+
+# 5. The token. The credentials are in a curl config file, never on a command line.
+cat >"$tmp/token.curl" <<CURL
+url = "$server_url/oauth/token"
+user = "$admin_name:$admin_secret"
+data = "grant_type=client_credentials"
+max-time = 15
+CURL
+chmod 600 "$tmp/token.curl"
+# The token endpoint takes the client's own credentials (Basic), not the bearer.
+printf '%s:%s\n' "$admin_name" "$admin_secret" >"$tmp/basic"
+chmod 600 "$tmp/basic"
+admin_secret=""
+token=$(curl -q --noproxy '*' --silent --show-error --fail -K "$tmp/token.curl" | jq -r '.access_token // empty') ||
+	die "the token request for $admin_name failed"
+rm -f "$tmp/token.curl"
+[[ $token == amtok_* ]] || die "the token endpoint answered no amtok_ access token"
+printf '%s\n' "$token" >"$tmp/token"
+chmod 600 "$tmp/token"
+token=""
+
+# 6. Fuzz. A phase's output is kept and printed; its counts are summed.
+total=0 passed=0 failed=0 warnings=0 status=0
+phase() {
+	local label=$1 rc=0 line
+	shift
+	"$repo/scripts/cats.sh" --server "$server_url" --token-file "$tmp/token" --basic-file "$tmp/basic" \
+		--ref-data "$repo/api/cats-refdata.yml" "$@" >"$tmp/phase.out" 2>&1 &
+	cats_pid=$!
+	wait "$cats_pid" || rc=$?
+	cats_pid=""
+	sed "s/^/[$label] /" "$tmp/phase.out"
+	line=$(grep -m 1 -E '^cats: [0-9]+ run, [0-9]+ passed, [0-9]+ failed, [0-9]+ warnings' "$tmp/phase.out" || true)
+	if [[ $line =~ ^cats:\ ([0-9]+)\ run,\ ([0-9]+)\ passed,\ ([0-9]+)\ failed,\ ([0-9]+)\ warnings ]]; then
+		total=$((total + BASH_REMATCH[1]))
+		passed=$((passed + BASH_REMATCH[2]))
+		failed=$((failed + BASH_REMATCH[3]))
+		warnings=$((warnings + BASH_REMATCH[4]))
+	else
+		echo "cats-gate: [$label] scripts/cats.sh printed no summary line" >&2
+		status=1
+	fi
+	((rc == 0)) || status=1
+}
+phase "slice" --operations "$ops_csv" --fuzzers "$fuzzers_csv"
+phase "501 only" --skip-operations "$ops_csv" --fuzzers HappyPath
+
+echo "cats-gate: $total run, $passed passed, $failed failed, $warnings warnings"
+exit "$status"

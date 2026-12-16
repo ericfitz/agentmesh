@@ -20,6 +20,7 @@ cp "$root/scripts/cats.sh" "$copy/scripts/cats.sh"
 cp "$root/scripts/check-tools.sh" "$copy/scripts/check-tools.sh"
 cp "$root/scripts/lib/filestat.sh" "$copy/scripts/lib/filestat.sh"
 cp "$root/api/cats.properties" "$copy/api/cats.properties"
+printf "DummyContentTypeHeaders.expectedResponseCode=400\n" >"$copy/api/cats-fuzzers.properties"
 printf 'openapi: 3.1.0\n' >"$copy/api/openapi.yaml"
 chmod +x "$copy/scripts/cats.sh" "$copy/scripts/check-tools.sh"
 
@@ -70,6 +71,9 @@ for a in "$@"; do
 		;;
 	esac
 done
+if [ -n "$hdr_file" ] && [ -n "${STUB_HDR_COPY:-}" ] && [ -f "$hdr_file" ]; then
+	cp "$hdr_file" "$STUB_HDR_COPY"
+fi
 if [ -n "$hdr_file" ] && [ -n "${STUB_HDR_RECORD:-}" ]; then
 	printf '%s\n' "$hdr_file" >"$STUB_HDR_RECORD"
 	if [ -f "$hdr_file" ]; then
@@ -89,6 +93,24 @@ fi
 if [ "${STUB_CATS_MODE:-pass}" = "quit" ]; then
 	kill -QUIT "$PPID"
 	sleep 10
+	exit 0
+fi
+# Recorded-report mode: the report a real CATS run wrote, copied under the
+# umask the test names (a real CATS process may write files readable by others).
+if [ -n "${STUB_CATS_FIXTURE:-}" ]; then
+	umask "${STUB_UMASK:-077}"
+	mkdir -p "$out_dir"
+	cp "$STUB_CATS_FIXTURE" "$out_dir/cats-summary-report.json"
+	exit "${STUB_CATS_EXIT:-0}"
+fi
+if [ "${STUB_CATS_MODE:-pass}" = "ioerrors" ]; then
+	mkdir -p "$out_dir"
+	printf '{"totalTests":"5","success":"5","warnings":"0","errors":"0","ioErrors":3,"runStatus":"COMPLETED","testCases":[]}\n' >"$out_dir/cats-summary-report.json"
+	exit 0
+fi
+if [ "${STUB_CATS_MODE:-pass}" = "incomplete" ]; then
+	mkdir -p "$out_dir"
+	printf '{"totalTests":"5","success":"5","warnings":"0","errors":"0","ioErrors":0,"runStatus":"STOPPED","testCases":[]}\n' >"$out_dir/cats-summary-report.json"
 	exit 0
 fi
 # Simulate CATS writing replay.env.example into its current working directory.
@@ -263,7 +285,7 @@ set -e
 hdr_path=$(cat "$hdr_record" 2>/dev/null || true)
 curl_first=$(head -n 1 "$curl_argv" 2>/dev/null || true)
 ok=0
-if [[ $rc -eq 0 && $out == *"12 run, 12 passed, 0 warnings, 0 errors"* ]] &&
+if [[ $rc -eq 0 && $out == *"12 run, 12 passed, 0 failed, 0 warnings"* ]] &&
 	[[ $out != *"SENTINEL_TOKEN"* ]] &&
 	[[ $curl_first == "-q" ]] &&
 	! grep -q "SENTINEL_TOKEN" "$argv_file" &&
@@ -290,7 +312,7 @@ out=$(STUB_CATS_MODE=fail PATH="$stubs:/usr/bin:/bin" TMPDIR="$tmp" \
 rc=$?
 set -e
 ok=0
-if [[ $rc -eq 1 && $out == *"10 run, 7 passed, 1 warnings, 2 errors"* ]] &&
+if [[ $rc -eq 1 && $out == *"10 run, 7 passed, 2 failed, 1 warnings"* ]] &&
 	[[ $out == *"Test 4 [InvalidFields] POST /v1/channels -> 500"* ]] &&
 	[[ $out == *"Test 9 [BypassAuth] GET /v1/whoami -> 200"* ]] &&
 	[[ $out != *"SECRET_BODY_LEAK"* ]]; then
@@ -368,6 +390,142 @@ if [[ $rc -eq 0 ]] && grep -qE -- "^--refData=/.*ref\.yaml$" "$argv_rel"; then
 	ok=1
 fi
 result "relative --ref-data resolved to absolute path and readable from run cwd" $ok
+
+# 12b. Recorded CATS reports (scripts/tests/testdata/cats/, scrubbed): the
+# clean one exits 0, the one with an error exits 1 and prints the failing name,
+# the empty one (CATS ran nothing) exits 1.
+fixtures=$root/scripts/tests/testdata/cats
+fixture_run() {
+	local name=$1
+	set +e
+	out=$(STUB_CATS_FIXTURE="$fixtures/$name/cats-summary-report.json" STUB_CATS_EXIT="${2:-0}" PATH="$stubs:/usr/bin:/bin" TMPDIR="$tmp" \
+		"$bash_bin" "$copy/scripts/cats.sh" --server http://127.0.0.1:8420 --operations getLiveness 2>&1)
+	rc=$?
+	set -e
+}
+for name in clean error empty; do
+	if [[ ! -f $fixtures/$name/cats-summary-report.json ]]; then
+		rc=-1 out="missing recorded report $fixtures/$name/cats-summary-report.json"
+		result "recorded report $name exists" 0
+	fi
+done
+if [[ -f $fixtures/clean/cats-summary-report.json ]]; then
+	fixture_run clean
+	want=$(jq -r '"\(.totalTests) run, \(.success) passed, \(.errors) failed, \(.warnings) warnings"' "$fixtures/clean/cats-summary-report.json")
+	ok=0; [[ $rc -eq 0 && $out == *"$want"* ]] && ok=1
+	result "recorded clean report exits 0 with its counts" $ok
+fi
+if [[ -f $fixtures/error/cats-summary-report.json ]]; then
+	fixture_run error 1
+	want_fail=$(jq -r '[.testCases[] | select(.result == "error")][0] | "FAIL \(.id) [\(.fuzzer)]"' "$fixtures/error/cats-summary-report.json")
+	want_counts=$(jq -r '"\(.totalTests) run, \(.success) passed, \(.errors) failed"' "$fixtures/error/cats-summary-report.json")
+	ok=0; [[ $rc -eq 1 && $out == *"$want_fail"* && $out == *"$want_counts"* ]] && ok=1
+	result "recorded report with an error exits 1 and prints the failing name" $ok
+fi
+if [[ -f $fixtures/empty/cats-summary-report.json ]]; then
+	fixture_run empty
+	ok=0; [[ $rc -eq 1 && $out == *"ran no tests"* ]] && ok=1
+	result "recorded empty report (CATS ran nothing) exits 1" $ok
+fi
+
+# 12c. A run that reports I/O errors, or did not complete, is not a pass.
+for mode in ioerrors incomplete; do
+	set +e
+	out=$(STUB_CATS_MODE=$mode PATH="$stubs:/usr/bin:/bin" TMPDIR="$tmp" \
+		"$bash_bin" "$copy/scripts/cats.sh" --server http://127.0.0.1:8420 2>&1)
+	rc=$?
+	set -e
+	ok=0; [[ $rc -eq 1 && $out == *"not a clean run"* ]] && ok=1
+	result "a report with $mode exits 1" $ok
+done
+
+# 12d. The full report is mode 600 (directories 700) and sits under the ignored
+# .local/test-out tree, whatever umask the CATS process wrote it under.
+if [[ -f $fixtures/clean/cats-summary-report.json ]]; then
+	set +e
+	out=$(STUB_UMASK=022 STUB_CATS_FIXTURE="$fixtures/clean/cats-summary-report.json" PATH="$stubs:/usr/bin:/bin" TMPDIR="$tmp" \
+		"$bash_bin" "$copy/scripts/cats.sh" --server http://127.0.0.1:8420 2>&1)
+	rc=$?
+	set -e
+	report_dir=$(sed -n 's/.*(report: \(.*\))$/\1/p' <<<"$out")
+	bad=""
+	if [[ -z $report_dir || ! -f $report_dir/cats-summary-report.json ]]; then
+		bad="no report directory in the output"
+	else
+		[[ $report_dir == "$copy/.local/test-out/"* ]] || bad="report outside .local/test-out"
+		while IFS= read -r f; do
+			m=$(perl -e 'printf "%o", (stat($ARGV[0]))[2] & 07777' "$f")
+			if [[ -d $f ]]; then [[ $m == 700 ]] || bad="directory $f mode $m"; else [[ $m == 600 ]] || bad="file $f mode $m"; fi
+		done < <(find "$report_dir" -mindepth 0)
+	fi
+	ok=0; [[ $rc -eq 0 && -z $bad ]] && ok=1
+	[[ -z $bad ]] || out="$bad"
+	result "the full report is mode 600 under .local/test-out" $ok
+fi
+
+# 12e. --skip-operations and --fuzzers reach cats as --skipOperationIds and
+# --fuzzers, with no --operationIds; they refuse bad input.
+argv_skip=$tmp/argv-skip.txt
+set +e
+out=$(STUB_ARGV_FILE="$argv_skip" PATH="$stubs:/usr/bin:/bin" TMPDIR="$tmp" \
+	"$bash_bin" "$copy/scripts/cats.sh" --server http://127.0.0.1:8420 --skip-operations getLiveness,getInfo --fuzzers HappyPath 2>&1)
+rc=$?
+set -e
+ok=0
+if [[ $rc -eq 0 ]] && grep -qx -- "--skipOperationIds=getLiveness,getInfo" "$argv_skip" &&
+	grep -qx -- "--fuzzers=HappyPath" "$argv_skip" && ! grep -q -- "--operationIds" "$argv_skip"; then
+	ok=1
+fi
+result "--skip-operations and --fuzzers are passed to cats; nothing else selects operations" $ok
+
+run_cats --server http://127.0.0.1:8420 --skip-operations getInfo --operations getLiveness
+ok=0; [[ $rc -eq 2 && $out == *"mutually exclusive"* ]] && ok=1
+result "--skip-operations and --operations mutually exclusive" $ok
+
+run_cats --server http://127.0.0.1:8420 --fuzzers "HappyPath;rm"
+ok=0; [[ $rc -eq 2 && $out == *"invalid fuzzer"* ]] && ok=1
+result "invalid fuzzer name refused" $ok
+
+run_cats --server http://127.0.0.1:8420 --skip-operations "getInfo,,x"
+ok=0; [[ $rc -eq 2 && $out == *"empty entries"* ]] && ok=1
+result "empty entry in --skip-operations refused" $ok
+
+# 12f. --basic-file: HTTP Basic on /oauth/token only; /oauth/register gets an
+# empty Authorization; the bearer stays the default. Neither secret is on argv.
+basic_good=$tmp/basic.good
+printf 'cats-admin:amsec_SENTINEL_SECRET_551122\n' >"$basic_good"
+chmod 600 "$basic_good"
+argv_basic=$tmp/argv-basic.txt
+hdr_copy=$tmp/hdr-copy.yaml
+set +e
+out=$(STUB_ARGV_FILE="$argv_basic" STUB_HDR_COPY="$hdr_copy" PATH="$stubs:/usr/bin:/bin" TMPDIR="$tmp" \
+	"$bash_bin" "$copy/scripts/cats.sh" --server http://127.0.0.1:8420 --token-file "$tok_good" --basic-file "$basic_good" 2>&1)
+rc=$?
+set -e
+want_b64=$(printf '%s' 'cats-admin:amsec_SENTINEL_SECRET_551122' | base64)
+ok=0
+if [[ $rc -eq 0 ]] && grep -qF '  Authorization: "Bearer amtok_SENTINEL_TOKEN_991122"' "$hdr_copy" && grep -qx '/v1/\*:' "$hdr_copy" &&
+	grep -qF "Authorization: \"Basic $want_b64\"" "$hdr_copy" &&
+	! grep -q 'oauth/register' "$hdr_copy" && ! grep -q '^all:' "$hdr_copy" &&
+	! grep -q "SENTINEL_SECRET" "$argv_basic" && [[ $out != *SENTINEL_SECRET* ]] &&
+	grep -qx -- "--fuzzersConfig=$copy/api/cats-fuzzers.properties" "$argv_basic"; then
+	ok=1
+fi
+result "--basic-file sends Basic on /oauth/token, no Authorization on /oauth/register, the bearer on /v1/* only; the secret stays off argv; --fuzzersConfig is passed" $ok
+
+basic_loose=$tmp/basic.loose
+cp "$basic_good" "$basic_loose"
+chmod 644 "$basic_loose"
+run_cats --server http://127.0.0.1:8420 --basic-file "$basic_loose"
+ok=0; [[ $rc -eq 1 && $out == *"mode"* ]] && ok=1
+result "group/world-readable basic file refused" $ok
+
+basic_bad=$tmp/basic.bad
+printf 'no-colon-here\n' >"$basic_bad"
+chmod 600 "$basic_bad"
+run_cats --server http://127.0.0.1:8420 --basic-file "$basic_bad"
+ok=0; [[ $rc -eq 1 && $out == *"client_id:secret"* && $out != *no-colon-here* ]] && ok=1
+result "a basic file that is not one client_id:secret line is refused without echoing it" $ok
 
 # 13. Symlinked .local/test-out/cats refused.
 rm -rf "$copy/.local/test-out/cats"
