@@ -80,6 +80,16 @@ func StartReal(t *testing.T, mods ...func(*config.Config)) *Instance {
 	return startReal(t, env, 0, mods)
 }
 
+// TryStartReal runs the same startup path as StartReal, returning any start-step
+// failure as an error before calling srv.Start (production's guarantee that
+// StartSteps finish before Serve accepts is tested in cmd/agentmesh-server
+// TestServe_StartSteps).
+func TryStartReal(t *testing.T, mods ...func(*config.Config)) (*Instance, error) {
+	t.Helper()
+	env := realEnv(t)
+	return tryStartReal(t, env, 0, mods)
+}
+
 // StartRealWithAddressLimit starts one real instance with httpserver's
 // per-source-address limit (AddressLimit) overridden to addrPerMin while
 // wire.Build keeps cfg.RateAuthPerMinute for oauth.Attempts, allowing API tests
@@ -130,6 +140,15 @@ func realEnv(t *testing.T) *storetest.Env {
 
 func startReal(t *testing.T, env *storetest.Env, addrLimitOverride int, mods []func(*config.Config)) *Instance {
 	t.Helper()
+	in, err := tryStartReal(t, env, addrLimitOverride, mods)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return in
+}
+
+func tryStartReal(t *testing.T, env *storetest.Env, addrLimitOverride int, mods []func(*config.Config)) (*Instance, error) {
+	t.Helper()
 	cfg := realConfig(env)
 	for _, m := range mods {
 		m(&cfg)
@@ -144,13 +163,14 @@ func startReal(t *testing.T, env *storetest.Env, addrLimitOverride int, mods []f
 	// instance really serves: no port is reserved and released.
 	srv := httptest.NewUnstartedServer(nil)
 	t.Cleanup(srv.Close)
+	addr := srv.Listener.Addr().String()
 	// As in production, the listener is plain HTTP on a loopback address: every
 	// connection is of kind PlainLoopback, so the Host check (api-35) runs.
 	srv.Config.ConnContext = func(ctx context.Context, _ net.Conn) context.Context {
 		return middleware.WithListenerKind(ctx, middleware.PlainLoopback)
 	}
 	if cfg.Listen == realListen {
-		cfg.Listen = srv.Listener.Addr().String()
+		cfg.Listen = addr
 	}
 
 	if cfg.Registration == "" { // a mod asked for the default
@@ -183,10 +203,12 @@ func startReal(t *testing.T, env *storetest.Env, addrLimitOverride int, mods []f
 
 	app, err := wire.Build(cfg, db, log, poller)
 	if err != nil {
-		t.Fatal(err)
+		srv.Close()
+		return nil, err
 	}
 	if err := wire.RunSteps(t.Context(), app.Steps); err != nil {
-		t.Fatal(err)
+		srv.Close()
+		return nil, err
 	}
 	t.Cleanup(func() {
 		if app.Stop != nil {
@@ -219,12 +241,13 @@ func startReal(t *testing.T, env *storetest.Env, addrLimitOverride int, mods []f
 		IssuerHost:      middleware.IssuerHost(app.Settings.Issuer),
 	})
 	if err != nil {
-		t.Fatal(err)
+		srv.Close()
+		return nil, err
 	}
 	srv.Config.Handler = h
 	srv.Start()
 	in.URL, in.Client, in.Issuer = srv.URL, srv.Client(), app.Settings.Issuer
-	return in
+	return in, nil
 }
 
 // Do sends method target with a's token as the bearer (nil sends none). A

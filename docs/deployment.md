@@ -251,6 +251,37 @@ user's home directory. The allow-list constrains the connection string only,
 not these (issue #30). The service environment must set none of the variables,
 and the service user's home must hold no such files.
 
+## Bootstrap file
+
+When `bootstrap_file` is set, the server reads the YAML file and applies it in
+one database transaction under a database-wide lock before opening the
+listener. Multiple replicas starting together serialize on the lock and apply
+the file once; any invalid entry or conflict rolls back the entire transaction
+and stops the start, naming the failing entry.
+
+- **Idempotency and ownership:** Entries created by the bootstrap file are
+  recorded in `bootstrap_bindings` and left untouched on later starts, even if
+  their values in the file change. The file never adopts an existing scope,
+  identity (live or retired), or channel that it did not create: any such name
+  collision fails the start. A later start also stops if a bound channel was
+  renamed without updating the file, or if a bound identity's scope or
+  credential kind no longer matches the file.
+- **Administrator references:** `admins` entries may name only unscoped
+  identities declared in the file. If an administrator reference is removed
+  later, the next start re-adds it and writes an audit warning; if the
+  referenced identity has been retired, the start writes an audit warning,
+  skips the reference, and continues. When no live administrator exists after
+  start steps complete, the server logs `no administrator exists` at `warn` on
+  every start until one exists.
+- **Secret and token files:** `secret_file` (`amsec_`) and `token_file`
+  (`amenr_`) must point to regular files (or symlinks to regular files)
+  containing a single line (one trailing newline trimmed); keep them at mode
+  0600. Agents created by the bootstrap file have no registration access token
+  and rotate credentials through `reset_credential`. An agent declared with
+  neither `secret_file` nor `jwks` receives a server-generated secret that is
+  never returned or logged, so it cannot authenticate until an administrator
+  runs `reset_credential`.
+
 ## TLS and the listener rule
 
 The server terminates TLS (1.2 or newer) from `tls_cert_file` and
