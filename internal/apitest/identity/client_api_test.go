@@ -1,0 +1,999 @@
+//go:build apitest
+
+package identity_test
+
+import (
+	"bytes"
+	"crypto/ed25519"
+	"crypto/rand"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/url"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/ericfitz/agentmesh/internal/apitest"
+	"github.com/ericfitz/agentmesh/internal/config"
+	"github.com/ericfitz/agentmesh/internal/credential"
+	"github.com/ericfitz/agentmesh/internal/oauth"
+	"github.com/ericfitz/agentmesh/internal/store/fixture"
+	"github.com/ericfitz/agentmesh/internal/store/hook"
+)
+
+type updClientRegResp struct {
+	ClientID                string `json:"client_id"`
+	ClientName              string `json:"client_name"`
+	TokenEndpointAuthMethod string `json:"token_endpoint_auth_method"`
+	ClientSecret            string `json:"client_secret"`
+	RegistrationAccessToken string `json:"registration_access_token"`
+	RegistrationClientURI   string `json:"registration_client_uri"`
+}
+
+func clientRawReq(t *testing.T, in *apitest.Instance, method, path, contentType, body string, headers ...string) (int, http.Header, []byte) {
+	t.Helper()
+	var r io.Reader
+	if body != "" {
+		r = strings.NewReader(body)
+	}
+	req, err := http.NewRequestWithContext(t.Context(), method, in.URL+path, r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if contentType != "" {
+		req.Header.Set("Content-Type", contentType)
+	}
+	for i := 0; i+1 < len(headers); i += 2 {
+		req.Header.Set(headers[i], headers[i+1])
+	}
+	resp, err := in.Client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	b, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return resp.StatusCode, resp.Header, b
+}
+
+func genClientEdKey(t *testing.T, kid string) (credential.JWK, ed25519.PrivateKey) {
+	t.Helper()
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return credential.JWK{
+		Kty: "OKP",
+		Crv: "Ed25519",
+		Alg: "EdDSA",
+		Kid: kid,
+		X:   base64.RawURLEncoding.EncodeToString(pub),
+	}, priv
+}
+
+func signClientEdAssertion(t *testing.T, priv ed25519.PrivateKey, kid, clientID, aud, jti string, now time.Time) string {
+	t.Helper()
+	hdrJSON, err := json.Marshal(map[string]any{"alg": "EdDSA", "kid": kid})
+	if err != nil {
+		t.Fatal(err)
+	}
+	payJSON, err := json.Marshal(map[string]any{
+		"iss": clientID,
+		"sub": clientID,
+		"aud": aud,
+		"iat": now.Unix(),
+		"exp": now.Add(2 * time.Minute).Unix(),
+		"jti": jti,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := base64.RawURLEncoding.EncodeToString(hdrJSON)
+	p := base64.RawURLEncoding.EncodeToString(payJSON)
+	sig := ed25519.Sign(priv, []byte(h+"."+p))
+	return h + "." + p + "." + base64.RawURLEncoding.EncodeToString(sig)
+}
+
+func registerSecretAgent(t *testing.T, in *apitest.Instance, name string) updClientRegResp {
+	t.Helper()
+	name = in.Env.Unique(name)
+	st, _, raw := clientRawReq(t, in, http.MethodPost, "/oauth/register", "application/json",
+		fmt.Sprintf(`{"client_name":%q,"token_endpoint_auth_method":"client_secret_basic"}`, name))
+	if st != http.StatusCreated {
+		t.Fatalf("register secret %s = %d %s, want 201", name, st, raw)
+	}
+	var out updClientRegResp
+	if err := json.Unmarshal(raw, &out); err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+func jwkJSONMap(k credential.JWK) map[string]any {
+	m := map[string]any{
+		"kty": k.Kty,
+		"crv": k.Crv,
+		"alg": k.Alg,
+		"x":   k.X,
+	}
+	if k.Kid != "" {
+		m["kid"] = k.Kid
+	}
+	if k.Y != "" {
+		m["y"] = k.Y
+	}
+	return m
+}
+
+func registerJWTAgent(t *testing.T, in *apitest.Instance, name string, k credential.JWK) updClientRegResp {
+	t.Helper()
+	name = in.Env.Unique(name)
+	body, err := json.Marshal(map[string]any{ //nolint:gosec // OAuth 2.0 auth method name, not a credential
+		"client_name":                name,
+		"token_endpoint_auth_method": "private_key_jwt",
+		"jwks":                       map[string]any{"keys": []map[string]any{jwkJSONMap(k)}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, _, raw := clientRawReq(t, in, http.MethodPost, "/oauth/register", "application/json", string(body))
+	if st != http.StatusCreated {
+		t.Fatalf("register jwt %s = %d %s, want 201", name, st, raw)
+	}
+	var out updClientRegResp
+	if err := json.Unmarshal(raw, &out); err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+func issueBasicToken(t *testing.T, in *apitest.Instance, clientID, secret string) string {
+	t.Helper()
+	st, _, raw := clientRawReq(t, in, http.MethodPost, "/oauth/token", "application/x-www-form-urlencoded",
+		"grant_type=client_credentials", "Authorization", basicHeader(clientID, secret))
+	if st != http.StatusOK {
+		t.Fatalf("issueToken(%s) = %d %s, want 200", clientID, st, raw)
+	}
+	var tr struct {
+		AccessToken string `json:"access_token"`
+	}
+	if err := json.Unmarshal(raw, &tr); err != nil {
+		t.Fatal(err)
+	}
+	return tr.AccessToken
+}
+
+func TestRule_identity_25_Rotate(t *testing.T) {
+	in := apitest.StartReal(t, func(c *config.Config) {
+		c.RateAuthPerMinute = 100
+	})
+
+	// 1. Secret client rotation.
+	secReg := registerSecretAgent(t, in, "rot-api-sec")
+	oldTok := issueBasicToken(t, in, secReg.ClientID, secReg.ClientSecret)
+
+	// Naming the other method is 400 invalid_client_metadata and changes nothing.
+	// Bind secReg in bootstrap_bindings as well so this covers both regular and
+	// bootstrap-bound identities (ADR 0005 Decision 33).
+	var secID int64
+	d := in.Store.Dialect()
+	p := d.Placeholder
+	if err := in.Store.SQL().QueryRowContext(t.Context(),
+		"SELECT id FROM identities WHERE name = "+p(1), secReg.ClientID).Scan(&secID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := in.Store.SQL().ExecContext(t.Context(),
+		"INSERT INTO bootstrap_bindings (entry_kind, entry_name, object_id, created_at) VALUES ('identity', "+p(1)+", "+p(2)+", "+d.Now()+")", //nolint:gosec // dialect text and placeholders only; values are bound
+		secReg.ClientID, secID); err != nil {
+		t.Fatal(err)
+	}
+	k1, priv1 := genClientEdKey(t, "k1")
+	badMethodBody, _ := json.Marshal(map[string]any{ //nolint:gosec // OAuth 2.0 auth method name, not a credential
+		"client_id":                  secReg.ClientID,
+		"token_endpoint_auth_method": "private_key_jwt",
+		"jwks":                       map[string]any{"keys": []map[string]any{jwkJSONMap(k1)}},
+	})
+	st, _, raw := clientRawReq(t, in, http.MethodPut, "/oauth/register/"+secReg.ClientID, "application/json",
+		string(badMethodBody), "Authorization", "Bearer "+secReg.RegistrationAccessToken)
+	if st != http.StatusBadRequest || !strings.Contains(string(raw), `"invalid_client_metadata"`) {
+		t.Fatalf("method change on secret client = %d %s, want 400 invalid_client_metadata", st, raw)
+	}
+	// Old token still works after refused update.
+	if st, _, _ = clientRawReq(t, in, http.MethodGet, "/v1/whoami", "", "", "Authorization", "Bearer "+oldTok); st != http.StatusOK {
+		t.Fatalf("old token after refused update = %d, want 200", st)
+	}
+
+	// Valid secret rotation.
+	st, hdr, raw := clientRawReq(t, in, http.MethodPut, "/oauth/register/"+secReg.ClientID, "application/json",
+		fmt.Sprintf(`{"client_id":%q,"client_name":%q,"token_endpoint_auth_method":"client_secret_basic"}`, secReg.ClientID, secReg.ClientID),
+		"Authorization", "Bearer "+secReg.RegistrationAccessToken)
+	if st != http.StatusOK || hdr.Get("Cache-Control") != "no-store" {
+		t.Fatalf("rotate secret = %d cc=%q %s, want 200 no-store", st, hdr.Get("Cache-Control"), raw)
+	}
+	var rotSec updClientRegResp
+	if err := json.Unmarshal(raw, &rotSec); err != nil {
+		t.Fatal(err)
+	}
+	if rotSec.ClientSecret == "" || rotSec.ClientSecret == secReg.ClientSecret || rotSec.RegistrationAccessToken == secReg.RegistrationAccessToken {
+		t.Fatalf("unexpected rotated secret response: %+v", rotSec)
+	}
+
+	// Old secret, old server token, and old registration access token all fail.
+	if st, _, _ = clientRawReq(t, in, http.MethodPost, "/oauth/token", "application/x-www-form-urlencoded",
+		"grant_type=client_credentials", "Authorization", basicHeader(secReg.ClientID, secReg.ClientSecret)); st != http.StatusUnauthorized {
+		t.Fatalf("old secret = %d, want 401", st)
+	}
+	if st, _, _ = clientRawReq(t, in, http.MethodGet, "/v1/whoami", "", "", "Authorization", "Bearer "+oldTok); st != http.StatusUnauthorized {
+		t.Fatalf("old server token = %d, want 401", st)
+	}
+	if st, _, _ = clientRawReq(t, in, http.MethodPut, "/oauth/register/"+secReg.ClientID, "application/json",
+		fmt.Sprintf(`{"client_id":%q}`, secReg.ClientID), "Authorization", "Bearer "+secReg.RegistrationAccessToken); st != http.StatusUnauthorized {
+		t.Fatalf("old reg token = %d, want 401", st)
+	}
+	// New secret obtains a working server token.
+	newTok := issueBasicToken(t, in, secReg.ClientID, rotSec.ClientSecret)
+	if st, _, _ = clientRawReq(t, in, http.MethodGet, "/v1/whoami", "", "", "Authorization", "Bearer "+newTok); st != http.StatusOK {
+		t.Fatalf("new token whoami = %d, want 200", st)
+	}
+
+	// 2. Key client rotation.
+	jwtReg := registerJWTAgent(t, in, "rot-api-jwt", k1)
+	// Missing jwks on key client -> 400 invalid_client_metadata and changes nothing.
+	st, _, raw = clientRawReq(t, in, http.MethodPut, "/oauth/register/"+jwtReg.ClientID, "application/json",
+		fmt.Sprintf(`{"client_id":%q,"token_endpoint_auth_method":"private_key_jwt"}`, jwtReg.ClientID),
+		"Authorization", "Bearer "+jwtReg.RegistrationAccessToken)
+	if st != http.StatusBadRequest || !strings.Contains(string(raw), `"invalid_client_metadata"`) {
+		t.Fatalf("jwt update without jwks = %d %s, want 400 invalid_client_metadata", st, raw)
+	}
+	// Method change to client_secret_basic -> 400 invalid_client_metadata.
+	st, _, raw = clientRawReq(t, in, http.MethodPut, "/oauth/register/"+jwtReg.ClientID, "application/json",
+		fmt.Sprintf(`{"client_id":%q,"token_endpoint_auth_method":"client_secret_basic"}`, jwtReg.ClientID),
+		"Authorization", "Bearer "+jwtReg.RegistrationAccessToken)
+	if st != http.StatusBadRequest || !strings.Contains(string(raw), `"invalid_client_metadata"`) {
+		t.Fatalf("jwt method change = %d %s, want 400 invalid_client_metadata", st, raw)
+	}
+
+	// Valid key rotation to k2.
+	k2, priv2 := genClientEdKey(t, "k2")
+	rotJWTBody, _ := json.Marshal(map[string]any{ //nolint:gosec // OAuth 2.0 auth method name, not a credential
+		"client_id":                  jwtReg.ClientID,
+		"token_endpoint_auth_method": "private_key_jwt",
+		"jwks":                       map[string]any{"keys": []map[string]any{jwkJSONMap(k2)}},
+	})
+	st, _, raw = clientRawReq(t, in, http.MethodPut, "/oauth/register/"+jwtReg.ClientID, "application/json",
+		string(rotJWTBody), "Authorization", "Bearer "+jwtReg.RegistrationAccessToken)
+	if st != http.StatusOK {
+		t.Fatalf("rotate jwt = %d %s, want 200", st, raw)
+	}
+	dbNow, err := in.Store.Now(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldAssertion := signClientEdAssertion(t, priv1, "k1", jwtReg.ClientID, in.URL, "j-old-key", dbNow)
+	v := url.Values{
+		"grant_type":            {"client_credentials"},
+		"client_id":             {jwtReg.ClientID},
+		"client_assertion_type": {oauth.AssertionTypeJWTBearer},
+		"client_assertion":      {oldAssertion},
+	}
+	if st, _, _ = clientRawReq(t, in, http.MethodPost, "/oauth/token", "application/x-www-form-urlencoded", v.Encode()); st != http.StatusUnauthorized {
+		t.Fatalf("old key assertion after rotate = %d, want 401", st)
+	}
+	newAssertion := signClientEdAssertion(t, priv2, "k2", jwtReg.ClientID, in.URL, "j-new-key", dbNow)
+	v.Set("client_assertion", newAssertion)
+	if st, _, raw = clientRawReq(t, in, http.MethodPost, "/oauth/token", "application/x-www-form-urlencoded", v.Encode()); st != http.StatusOK {
+		t.Fatalf("new key assertion after rotate = %d %s, want 200", st, raw)
+	}
+}
+
+func TestRule_identity_67_RotationReplacesRegToken(t *testing.T) {
+	in := apitest.StartReal(t, func(c *config.Config) {
+		c.RateAuthPerMinute = 100
+	})
+	reg := registerSecretAgent(t, in, "rot-reg-67")
+	body := fmt.Sprintf(`{"client_id":%q}`, reg.ClientID)
+
+	st, _, raw1 := clientRawReq(t, in, http.MethodPut, "/oauth/register/"+reg.ClientID, "application/json",
+		body, "Authorization", "Bearer "+reg.RegistrationAccessToken)
+	if st != http.StatusOK {
+		t.Fatalf("first rotation = %d %s, want 200", st, raw1)
+	}
+	var rot1 updClientRegResp
+	if err := json.Unmarshal(raw1, &rot1); err != nil {
+		t.Fatal(err)
+	}
+
+	// First reg token no longer works.
+	st, _, raw := clientRawReq(t, in, http.MethodPut, "/oauth/register/"+reg.ClientID, "application/json",
+		body, "Authorization", "Bearer "+reg.RegistrationAccessToken)
+	if st != http.StatusUnauthorized || !strings.Contains(string(raw), `"invalid_client"`) {
+		t.Fatalf("first reg token after rotation = %d %s, want 401 invalid_client", st, raw)
+	}
+
+	// Returned reg token works for a second rotation.
+	st, _, raw2 := clientRawReq(t, in, http.MethodPut, "/oauth/register/"+reg.ClientID, "application/json",
+		body, "Authorization", "Bearer "+rot1.RegistrationAccessToken)
+	if st != http.StatusOK {
+		t.Fatalf("second rotation = %d %s, want 200", st, raw2)
+	}
+}
+
+func TestUpdateClient_TokenOfAnotherIdentity(t *testing.T) {
+	in := apitest.StartReal(t, func(c *config.Config) {
+		c.RateAuthPerMinute = 100
+	})
+	a := registerSecretAgent(t, in, "upd-agent-a")
+	b := registerSecretAgent(t, in, "upd-agent-b")
+
+	st, _, raw := clientRawReq(t, in, http.MethodPut, "/oauth/register/"+a.ClientID, "application/json",
+		fmt.Sprintf(`{"client_id":%q}`, a.ClientID), "Authorization", "Bearer "+b.RegistrationAccessToken)
+	if st != http.StatusUnauthorized || !strings.Contains(string(raw), `"invalid_client"`) {
+		t.Fatalf("agent B token on agent A = %d %s, want 401 invalid_client", st, raw)
+	}
+	// Neither agent changed: both original secrets still obtain tokens.
+	_ = issueBasicToken(t, in, a.ClientID, a.ClientSecret)
+	_ = issueBasicToken(t, in, b.ClientID, b.ClientSecret)
+}
+
+func TestUpdateClient_FailuresAreAlike(t *testing.T) {
+	in := apitest.StartReal(t, func(c *config.Config) {
+		c.RateAuthPerMinute = 100
+	})
+	liveA := registerSecretAgent(t, in, "alike-upd-a")
+	liveB := registerSecretAgent(t, in, "alike-upd-b")
+	retired := registerSecretAgent(t, in, "alike-upd-ret")
+	revoked := registerSecretAgent(t, in, "alike-upd-rev")
+
+	p := in.Store.Dialect().Placeholder
+	if _, err := in.Store.SQL().ExecContext(t.Context(),
+		"UPDATE identities SET retired_at = "+in.Store.Dialect().Now()+" WHERE name = "+p(1), retired.ClientID); err != nil { //nolint:gosec // dialect text and placeholder only; name is bound
+		t.Fatal(err)
+	}
+	// Rotate revoked once so its original reg token is revoked.
+	st, _, _ := clientRawReq(t, in, http.MethodPut, "/oauth/register/"+revoked.ClientID, "application/json",
+		fmt.Sprintf(`{"client_id":%q}`, revoked.ClientID), "Authorization", "Bearer "+revoked.RegistrationAccessToken)
+	if st != http.StatusOK {
+		t.Fatalf("seed revoked reg token = %d, want 200", st)
+	}
+
+	normHdr := func(h http.Header) http.Header {
+		c := h.Clone()
+		c.Del("Date")
+		c.Del("X-Request-Id")
+		return c
+	}
+
+	cases := []struct {
+		name     string
+		clientID string
+		bearer   string
+	}{
+		{"unknown client_id", "no-such-client-xyz", liveA.RegistrationAccessToken},
+		{"invalid client_id with NUL", "pai%00", liveA.RegistrationAccessToken},
+		{"retired identity", retired.ClientID, retired.RegistrationAccessToken},
+		{"another agent token", liveA.ClientID, liveB.RegistrationAccessToken},
+		{"revoked token", revoked.ClientID, revoked.RegistrationAccessToken},
+	}
+
+	var baseSt int
+	var baseHdr http.Header
+	var baseBody []byte
+	for i, tc := range cases {
+		st, hdr, raw := clientRawReq(t, in, http.MethodPut, "/oauth/register/"+tc.clientID, "application/json",
+			fmt.Sprintf(`{"client_id":%q}`, tc.clientID), "Authorization", "Bearer "+tc.bearer)
+		if st != http.StatusUnauthorized || !strings.Contains(string(raw), `"invalid_client"`) {
+			t.Fatalf("%s: got %d %s, want 401 invalid_client", tc.name, st, raw)
+		}
+		nh := normHdr(hdr)
+		if i == 0 {
+			baseSt, baseHdr, baseBody = st, nh, raw
+			continue
+		}
+		if st != baseSt || !bytes.Equal(raw, baseBody) || fmt.Sprint(nh) != fmt.Sprint(baseHdr) {
+			t.Fatalf("%s differs from %s: got (%d, %v, %s), want (%d, %v, %s)",
+				tc.name, cases[0].name, st, nh, raw, baseSt, baseHdr, baseBody)
+		}
+	}
+}
+
+func TestUpdateClient_NonJSONRefused(t *testing.T) {
+	in := apitest.StartReal(t, func(c *config.Config) {
+		c.RateAuthPerMinute = 100
+	})
+	reg := registerSecretAgent(t, in, "nonjson-upd")
+	for _, tc := range []struct {
+		name string
+		ct   string
+		body string
+	}{
+		{"text/plain", "text/plain", fmt.Sprintf(`{"client_id":%q}`, reg.ClientID)},
+		{"form", "application/x-www-form-urlencoded", "client_id=" + reg.ClientID},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st, _, raw := clientRawReq(t, in, http.MethodPut, "/oauth/register/"+reg.ClientID, tc.ct, tc.body,
+				"Authorization", "Bearer "+reg.RegistrationAccessToken)
+			if st != http.StatusBadRequest || !strings.Contains(string(raw), `"invalid_request"`) {
+				t.Fatalf("%s = %d %s, want 400 invalid_request", tc.name, st, raw)
+			}
+		})
+	}
+	// Nothing changed: original secret and original reg token still work.
+	_ = issueBasicToken(t, in, reg.ClientID, reg.ClientSecret)
+}
+
+func TestUpdateClient_ConcurrentRotations(t *testing.T) {
+	a, b := apitest.StartRealPair(t, func(c *config.Config) {
+		c.RateAuthPerMinute = 200
+	})
+
+	// 1. Forced order via hook.Pause at identity.update_client.before_lock.
+	forced := registerSecretAgent(t, a, "conc-rot-forced")
+	body := fmt.Sprintf(`{"client_id":%q}`, forced.ClientID)
+
+	reached, release := hook.Pause(t, "identity.update_client.before_lock")
+	resA := make(chan int, 1)
+	go func() {
+		st, _, _ := clientRawReq(t, a, http.MethodPut, "/oauth/register/"+forced.ClientID, "application/json",
+			body, "Authorization", "Bearer "+forced.RegistrationAccessToken)
+		resA <- st
+	}()
+	select {
+	case <-reached:
+	case st := <-resA:
+		t.Fatalf("replica A finished before hook: %d", st)
+	case <-time.After(10 * time.Second):
+		t.Fatal("timed out waiting for identity.update_client.before_lock")
+	}
+
+	// Replica B completes rotation with 200 while A is paused.
+	stB, _, rawB := clientRawReq(t, b, http.MethodPut, "/oauth/register/"+forced.ClientID, "application/json",
+		body, "Authorization", "Bearer "+forced.RegistrationAccessToken)
+	if stB != http.StatusOK {
+		release()
+		t.Fatalf("replica B rotation = %d %s, want 200", stB, rawB)
+	}
+	var rotB updClientRegResp
+	if err := json.Unmarshal(rawB, &rotB); err != nil {
+		release()
+		t.Fatal(err)
+	}
+
+	release()
+	if stA := <-resA; stA != http.StatusUnauthorized {
+		t.Fatalf("replica A after release = %d, want 401 invalid_client", stA)
+	}
+	// Replica B's secret still works (A changed nothing).
+	_ = issueBasicToken(t, a, forced.ClientID, rotB.ClientSecret)
+
+	// 2. 20 unsynchronized rounds across both replicas.
+	for round := range 20 {
+		reg := registerSecretAgent(t, a, fmt.Sprintf("conc-rot-%02d", round))
+		rbody := fmt.Sprintf(`{"client_id":%q}`, reg.ClientID)
+		var wg sync.WaitGroup
+		statuses := make([]int, 2)
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			statuses[0], _, _ = clientRawReq(t, a, http.MethodPut, "/oauth/register/"+reg.ClientID, "application/json",
+				rbody, "Authorization", "Bearer "+reg.RegistrationAccessToken)
+		}()
+		go func() {
+			defer wg.Done()
+			statuses[1], _, _ = clientRawReq(t, b, http.MethodPut, "/oauth/register/"+reg.ClientID, "application/json",
+				rbody, "Authorization", "Bearer "+reg.RegistrationAccessToken)
+		}()
+		wg.Wait()
+
+		okCount, unauthCount := 0, 0
+		for _, s := range statuses {
+			switch s {
+			case http.StatusOK:
+				okCount++
+			case http.StatusUnauthorized:
+				unauthCount++
+			default:
+				t.Fatalf("round %d: unexpected status %d (statuses=%v)", round, s, statuses)
+			}
+		}
+		if okCount != 1 || unauthCount != 1 {
+			t.Fatalf("round %d: statuses = %v, want one 200 and one 401", round, statuses)
+		}
+		p := a.Store.Dialect().Placeholder
+		var liveCreds, liveRegs int
+		if err := a.Store.SQL().QueryRowContext(t.Context(),
+			"SELECT count(*) FROM credentials c JOIN identities i ON i.id = c.live_identity_id WHERE i.name = "+p(1),
+			reg.ClientID).Scan(&liveCreds); err != nil || liveCreds != 1 {
+			t.Fatalf("round %d: live creds = %d (err=%v), want 1", round, liveCreds, err)
+		}
+		if err := a.Store.SQL().QueryRowContext(t.Context(),
+			"SELECT count(*) FROM reg_tokens r JOIN identities i ON i.id = r.live_identity_id WHERE i.name = "+p(1),
+			reg.ClientID).Scan(&liveRegs); err != nil || liveRegs != 1 {
+			t.Fatalf("round %d: live reg_tokens = %d (err=%v), want 1", round, liveRegs, err)
+		}
+	}
+}
+
+func TestUpdateClient_FailedAttemptsRateLimited(t *testing.T) {
+	in := apitest.StartRealWithAddressLimit(t, 100, func(c *config.Config) {
+		c.RateAuthPerMinute = 5
+	})
+	agA := registerSecretAgent(t, in, "rl-upd-a")
+	agB := registerSecretAgent(t, in, "rl-upd-b")
+	bodyA := fmt.Sprintf(`{"client_id":%q}`, agA.ClientID)
+	bodyB := fmt.Sprintf(`{"client_id":%q}`, agB.ClientID)
+
+	for i := range 5 {
+		st, _, raw := clientRawReq(t, in, http.MethodPut, "/oauth/register/"+agA.ClientID, "application/json",
+			bodyA, "Authorization", "Bearer "+agB.RegistrationAccessToken)
+		if st != http.StatusUnauthorized || !strings.Contains(string(raw), `"invalid_client"`) {
+			t.Fatalf("attempt %d = %d %s, want 401 invalid_client", i+1, st, raw)
+		}
+	}
+	// 6th request with agA's valid reg token is blocked by per-(client_id, addr) Attempts -> 429.
+	st, hdr, raw := clientRawReq(t, in, http.MethodPut, "/oauth/register/"+agA.ClientID, "application/json",
+		bodyA, "Authorization", "Bearer "+agA.RegistrationAccessToken)
+	if st != http.StatusTooManyRequests || hdr.Get("Retry-After") == "" || hdr.Get("Cache-Control") != "no-store" || !strings.Contains(string(raw), `"temporarily_unavailable"`) {
+		t.Fatalf("6th updateClient = %d hdr=%v %s, want 429 temporarily_unavailable with Retry-After", st, hdr, raw)
+	}
+	// Different client_id from same source address still succeeds.
+	st, _, raw = clientRawReq(t, in, http.MethodPut, "/oauth/register/"+agB.ClientID, "application/json",
+		bodyB, "Authorization", "Bearer "+agB.RegistrationAccessToken)
+	if st != http.StatusOK {
+		t.Fatalf("other client_id from same address = %d %s, want 200", st, raw)
+	}
+}
+
+func TestRule_identity_26_Revoke(t *testing.T) {
+	in := apitest.StartReal(t, func(c *config.Config) {
+		c.RateAuthPerMinute = 100
+	})
+	agA := registerSecretAgent(t, in, "rev-ag-a")
+	agB := registerSecretAgent(t, in, "rev-ag-b")
+	tokA := issueBasicToken(t, in, agA.ClientID, agA.ClientSecret)
+
+	// Revoke with NO client authentication: possession alone revokes the server token.
+	foundSt, foundHdr, foundRaw := clientRawReq(t, in, http.MethodPost, "/oauth/revoke", "application/x-www-form-urlencoded",
+		"token="+url.QueryEscape(tokA))
+	if foundSt != http.StatusOK || len(foundRaw) != 0 || foundHdr.Get("Cache-Control") != "no-store" {
+		t.Fatalf("revoke server token = (%d, cc=%q, %q), want (200, no-store, empty)", foundSt, foundHdr.Get("Cache-Control"), foundRaw)
+	}
+	normRevokeHdr := func(h http.Header) http.Header {
+		c := h.Clone()
+		c.Del("Date")
+		c.Del("X-Request-Id")
+		return c
+	}
+	wantFoundHdr := normRevokeHdr(foundHdr)
+	if st, _, _ := clientRawReq(t, in, http.MethodGet, "/v1/whoami", "", "", "Authorization", "Bearer "+tokA); st != http.StatusUnauthorized {
+		t.Fatalf("whoami after revoke = %d, want 401", st)
+	}
+
+	// Expired token, unknown token, own secret, own reg token, another agent's secret & reg token:
+	// each answers identical 200 status, headers, and empty body and changes nothing.
+	expTok := issueBasicToken(t, in, agA.ClientID, agA.ClientSecret)
+	p := in.Store.Dialect().Placeholder
+	if _, err := in.Store.SQL().ExecContext(t.Context(),
+		"UPDATE server_tokens SET expires_at = "+in.Store.Dialect().NowPlusMillis(p(1))+" WHERE token_hash = "+p(2), //nolint:gosec // dialect text and placeholders only; values are bound
+		int64(-5000), credential.Hash(expTok)); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tc := range []struct {
+		name string
+		val  string
+	}{
+		{"unknown", "amtok_0000000000000000000000000000000000000000000"},
+		{"non-server-form", "not-a-token"},
+		{"expired", expTok},
+		{"own secret", agA.ClientSecret},
+		{"own reg token", agA.RegistrationAccessToken},
+		{"other agent secret", agB.ClientSecret},
+		{"other agent reg token", agB.RegistrationAccessToken},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st, hdr, raw := clientRawReq(t, in, http.MethodPost, "/oauth/revoke", "application/x-www-form-urlencoded",
+				"token="+url.QueryEscape(tc.val))
+			if st != foundSt || !bytes.Equal(raw, foundRaw) || fmt.Sprint(normRevokeHdr(hdr)) != fmt.Sprint(wantFoundHdr) {
+				t.Fatalf("revoke(%s) = (%d, %v, %q), want identical to found (%d, %v, %q)",
+					tc.name, st, normRevokeHdr(hdr), raw, foundSt, wantFoundHdr, foundRaw)
+			}
+		})
+	}
+	// Secrets and reg tokens of both agents still work!
+	_ = issueBasicToken(t, in, agA.ClientID, agA.ClientSecret)
+	_ = issueBasicToken(t, in, agB.ClientID, agB.ClientSecret)
+}
+
+func TestRevokeToken_TokenTypeHint(t *testing.T) {
+	in := apitest.StartReal(t, func(c *config.Config) {
+		c.RateAuthPerMinute = 100
+	})
+	ag := registerSecretAgent(t, in, "rev-hint")
+	tok := issueBasicToken(t, in, ag.ClientID, ag.ClientSecret)
+
+	// Unrecognized or empty token_type_hint -> 400 invalid_request and token still works.
+	for _, tc := range []struct {
+		name string
+		hint string
+	}{
+		{"unknown", "refresh_token"},
+		{"empty", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st, _, raw := clientRawReq(t, in, http.MethodPost, "/oauth/revoke", "application/x-www-form-urlencoded",
+				url.Values{"token": {tok}, "token_type_hint": {tc.hint}}.Encode())
+			if st != http.StatusBadRequest || !strings.Contains(string(raw), `"invalid_request"`) {
+				t.Fatalf("token_type_hint=%q = %d %s, want 400 invalid_request", tc.hint, st, raw)
+			}
+		})
+	}
+	if st, _, _ := clientRawReq(t, in, http.MethodGet, "/v1/whoami", "", "", "Authorization", "Bearer "+tok); st != http.StatusOK {
+		t.Fatalf("token unexpectedly revoked after bad token_type_hint: whoami = %d", st)
+	}
+
+	// Valid token_type_hint=access_token succeeds and revokes the token.
+	if st, _, raw := clientRawReq(t, in, http.MethodPost, "/oauth/revoke", "application/x-www-form-urlencoded",
+		url.Values{"token": {tok}, "token_type_hint": {"access_token"}}.Encode()); st != http.StatusOK || len(raw) != 0 {
+		t.Fatalf("token_type_hint=access_token = %d %q, want 200 empty", st, raw)
+	}
+	if st, _, _ := clientRawReq(t, in, http.MethodGet, "/v1/whoami", "", "", "Authorization", "Bearer "+tok); st != http.StatusUnauthorized {
+		t.Fatalf("whoami after valid revoke = %d, want 401", st)
+	}
+}
+
+func TestRule_identity_28_ReplayAcrossEndpoints(t *testing.T) {
+	a, b := apitest.StartRealPair(t, func(c *config.Config) {
+		c.RateAuthPerMinute = 100
+	})
+	k, priv := genClientEdKey(t, "xep-k1")
+	reg := registerJWTAgent(t, a, "xep-jwt", k)
+	secAg := registerSecretAgent(t, a, "xep-holder")
+
+	dbNow, err := a.Store.Now(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	tokenForm := func(assertion string) string {
+		return url.Values{
+			"grant_type":            {"client_credentials"},
+			"client_id":             {reg.ClientID},
+			"client_assertion_type": {oauth.AssertionTypeJWTBearer},
+			"client_assertion":      {assertion},
+		}.Encode()
+	}
+	revokeForm := func(tok, assertion string) string {
+		return url.Values{
+			"token":                 {tok},
+			"client_id":             {reg.ClientID},
+			"client_assertion_type": {oauth.AssertionTypeJWTBearer},
+			"client_assertion":      {assertion},
+		}.Encode()
+	}
+	countTokens := func() int {
+		var n int
+		p := a.Store.Dialect().Placeholder
+		if err := a.Store.SQL().QueryRowContext(t.Context(),
+			"SELECT count(*) FROM server_tokens t JOIN identities i ON i.id = t.identity_id WHERE i.name = "+p(1),
+			reg.ClientID).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+
+	// Case 1: revoke on A, then token on B -> 200 then 401 invalid_client, 0 new token rows.
+	t1 := issueBasicToken(t, a, secAg.ClientID, secAg.ClientSecret)
+	a1 := signClientEdAssertion(t, priv, "xep-k1", reg.ClientID, a.URL, "xep-jti-1", dbNow)
+	if st, _, raw := clientRawReq(t, a, http.MethodPost, "/oauth/revoke", "application/x-www-form-urlencoded", revokeForm(t1, a1)); st != http.StatusOK {
+		t.Fatalf("case 1 revoke = %d %s, want 200", st, raw)
+	}
+	if st, _, raw := clientRawReq(t, b, http.MethodPost, "/oauth/token", "application/x-www-form-urlencoded", tokenForm(a1)); st != http.StatusUnauthorized || !strings.Contains(string(raw), `"invalid_client"`) {
+		t.Fatalf("case 1 replay on token = %d %s, want 401 invalid_client", st, raw)
+	}
+	if n := countTokens(); n != 0 {
+		t.Fatalf("case 1 jwt token rows = %d, want 0", n)
+	}
+
+	// Case 2: token on A, then revoke on B -> 200 then 401 invalid_client, target token NOT revoked.
+	t2 := issueBasicToken(t, a, secAg.ClientID, secAg.ClientSecret)
+	a2 := signClientEdAssertion(t, priv, "xep-k1", reg.ClientID, a.URL, "xep-jti-2", dbNow)
+	if st, _, raw := clientRawReq(t, a, http.MethodPost, "/oauth/token", "application/x-www-form-urlencoded", tokenForm(a2)); st != http.StatusOK {
+		t.Fatalf("case 2 token = %d %s, want 200", st, raw)
+	}
+	if st, _, raw := clientRawReq(t, b, http.MethodPost, "/oauth/revoke", "application/x-www-form-urlencoded", revokeForm(t2, a2)); st != http.StatusUnauthorized || !strings.Contains(string(raw), `"invalid_client"`) {
+		t.Fatalf("case 2 replay on revoke = %d %s, want 401 invalid_client", st, raw)
+	}
+	if st, _, _ := clientRawReq(t, a, http.MethodGet, "/v1/whoami", "", "", "Authorization", "Bearer "+t2); st != http.StatusOK {
+		t.Fatalf("case 2 target token unexpectedly revoked: whoami = %d", st)
+	}
+
+	// Case 3: revoke on A, then revoke on B -> 200 then 401 invalid_client.
+	t3 := issueBasicToken(t, a, secAg.ClientID, secAg.ClientSecret)
+	a3 := signClientEdAssertion(t, priv, "xep-k1", reg.ClientID, a.URL, "xep-jti-3", dbNow)
+	if st, _, raw := clientRawReq(t, a, http.MethodPost, "/oauth/revoke", "application/x-www-form-urlencoded", revokeForm(t3, a3)); st != http.StatusOK {
+		t.Fatalf("case 3 first revoke = %d %s, want 200", st, raw)
+	}
+	if st, _, raw := clientRawReq(t, b, http.MethodPost, "/oauth/revoke", "application/x-www-form-urlencoded", revokeForm(t3, a3)); st != http.StatusUnauthorized || !strings.Contains(string(raw), `"invalid_client"`) {
+		t.Fatalf("case 3 second revoke = %d %s, want 401 invalid_client", st, raw)
+	}
+
+	// Case 4: revoke with a token value that revokes nothing on A, then token on B -> 200 then 401, no new token row.
+	beforeCount := countTokens()
+	a4 := signClientEdAssertion(t, priv, "xep-k1", reg.ClientID, a.URL, "xep-jti-4", dbNow)
+	if st, _, raw := clientRawReq(t, a, http.MethodPost, "/oauth/revoke", "application/x-www-form-urlencoded", revokeForm("does-not-revoke-anything", a4)); st != http.StatusOK {
+		t.Fatalf("case 4 noop revoke = %d %s, want 200", st, raw)
+	}
+	if st, _, raw := clientRawReq(t, b, http.MethodPost, "/oauth/token", "application/x-www-form-urlencoded", tokenForm(a4)); st != http.StatusUnauthorized || !strings.Contains(string(raw), `"invalid_client"`) {
+		t.Fatalf("case 4 replay on token = %d %s, want 401 invalid_client", st, raw)
+	}
+	if afterCount := countTokens(); afterCount != beforeCount {
+		t.Fatalf("case 4 jwt token rows grew from %d to %d", beforeCount, afterCount)
+	}
+}
+
+func TestRule_identity_26_PresentedAuthMustPass(t *testing.T) {
+	in := apitest.StartRealWithAddressLimit(t, 100, func(c *config.Config) {
+		c.RateAuthPerMinute = 5
+	})
+	ag := registerSecretAgent(t, in, "rev-auth-fail")
+	tok := issueBasicToken(t, in, ag.ClientID, ag.ClientSecret)
+
+	// 5 requests with valid server token and wrong Basic secret -> 401 invalid_client, token still works, attempts counted.
+	for i := range 5 {
+		st, _, raw := clientRawReq(t, in, http.MethodPost, "/oauth/revoke", "application/x-www-form-urlencoded",
+			"token="+url.QueryEscape(tok), "Authorization", basicHeader(ag.ClientID, "amsec_wrong_secret_value"))
+		if st != http.StatusUnauthorized || !strings.Contains(string(raw), `"invalid_client"`) {
+			t.Fatalf("attempt %d = %d %s, want 401 invalid_client", i+1, st, raw)
+		}
+	}
+	if st, _, _ := clientRawReq(t, in, http.MethodGet, "/v1/whoami", "", "", "Authorization", "Bearer "+tok); st != http.StatusOK {
+		t.Fatalf("server token was revoked despite failed client auth: whoami = %d", st)
+	}
+	// 6th request with valid Basic secret is blocked by per-(client_id, addr) Attempts -> 429.
+	st, hdr, raw := clientRawReq(t, in, http.MethodPost, "/oauth/revoke", "application/x-www-form-urlencoded",
+		"token="+url.QueryEscape(tok), "Authorization", basicHeader(ag.ClientID, ag.ClientSecret))
+	if st != http.StatusTooManyRequests || hdr.Get("Retry-After") == "" || !strings.Contains(string(raw), `"temporarily_unavailable"`) {
+		t.Fatalf("6th revoke attempt = %d hdr=%v %s, want 429 temporarily_unavailable", st, hdr, raw)
+	}
+}
+
+func TestRule_identity_23_RevokedOnEveryReplica(t *testing.T) {
+	a, b := apitest.StartRealPair(t)
+	ag := registerSecretAgent(t, a, "rev-rep-23")
+	tok := issueBasicToken(t, a, ag.ClientID, ag.ClientSecret)
+
+	if st, _, _ := clientRawReq(t, b, http.MethodGet, "/v1/whoami", "", "", "Authorization", "Bearer "+tok); st != http.StatusOK {
+		t.Fatalf("whoami on B before revoke = %d, want 200", st)
+	}
+	if st, _, raw := clientRawReq(t, a, http.MethodPost, "/oauth/revoke", "application/x-www-form-urlencoded",
+		"token="+url.QueryEscape(tok)); st != http.StatusOK {
+		t.Fatalf("revoke on A = %d %s, want 200", st, raw)
+	}
+	if st, _, raw := clientRawReq(t, b, http.MethodGet, "/v1/whoami", "", "", "Authorization", "Bearer "+tok); st != http.StatusUnauthorized || !strings.Contains(string(raw), `"unauthenticated"`) {
+		t.Fatalf("whoami on B after revoke = %d %s, want 401 unauthenticated", st, raw)
+	}
+}
+
+func TestRule_log_05_UpdateClient(t *testing.T) {
+	in := apitest.StartReal(t, func(c *config.Config) {
+		c.RateAuthPerMinute = 100
+	})
+	reg := registerSecretAgent(t, in, "audit-upd-05")
+	other := registerSecretAgent(t, in, "audit-upd-other")
+
+	// Unauthorized attempt (wrong reg token -> 401 invalid_client) writes NO audit line.
+	if st, _, raw := clientRawReq(t, in, http.MethodPut, "/oauth/register/"+reg.ClientID, "application/json",
+		fmt.Sprintf(`{"client_id":%q}`, reg.ClientID), "Authorization", "Bearer "+other.RegistrationAccessToken); st != http.StatusUnauthorized {
+		t.Fatalf("unauthorized updateClient = %d %s, want 401", st, raw)
+	}
+	for line := range strings.SplitSeq(in.LogText(), "\n") {
+		if strings.Contains(line, `"audit":true`) && strings.Contains(line, `"update_client"`) {
+			t.Fatalf("unauthorized updateClient wrote an audit line: %s", line)
+		}
+	}
+
+	// Authorized attempt refused for method switch -> 400 invalid_client_metadata, audited (ADR 0005 Decision 34).
+	if st, _, raw := clientRawReq(t, in, http.MethodPut, "/oauth/register/"+reg.ClientID, "application/json",
+		fmt.Sprintf(`{"client_id":%q,"token_endpoint_auth_method":"private_key_jwt"}`, reg.ClientID),
+		"Authorization", "Bearer "+reg.RegistrationAccessToken); st != http.StatusBadRequest {
+		t.Fatalf("refused method switch = %d %s, want 400", st, raw)
+	}
+
+	// Successful rotation -> 200 ok, audited.
+	st, _, raw := clientRawReq(t, in, http.MethodPut, "/oauth/register/"+reg.ClientID, "application/json",
+		fmt.Sprintf(`{"client_id":%q}`, reg.ClientID), "Authorization", "Bearer "+reg.RegistrationAccessToken)
+	if st != http.StatusOK {
+		t.Fatalf("updateClient = %d %s, want 200", st, raw)
+	}
+	var rot updClientRegResp
+	if err := json.Unmarshal(raw, &rot); err != nil {
+		t.Fatal(err)
+	}
+
+	logs := in.LogText()
+	for _, secretVal := range []string{reg.ClientSecret, reg.RegistrationAccessToken, rot.ClientSecret, rot.RegistrationAccessToken} {
+		if strings.Contains(logs, secretVal) {
+			t.Fatalf("updateClient logs leaked a secret")
+		}
+	}
+	var foundRefused, foundOK int
+	for line := range strings.SplitSeq(logs, "\n") {
+		if !strings.Contains(line, `"audit":true`) || !strings.Contains(line, `"update_client"`) || !strings.Contains(line, reg.ClientID) {
+			continue
+		}
+		if strings.Contains(line, `"outcome":"invalid_client_metadata"`) {
+			foundRefused++
+		}
+		if strings.Contains(line, `"outcome":"ok"`) {
+			foundOK++
+		}
+	}
+	if foundRefused != 1 || foundOK != 1 {
+		t.Fatalf("update_client audit counts: refused=%d ok=%d, want 1 and 1\n%s", foundRefused, foundOK, logs)
+	}
+}
+
+func TestOAuth_SecretsNeverLogged(t *testing.T) {
+	in := apitest.StartReal(t, func(c *config.Config) {
+		c.LogLevel = slog.LevelDebug
+		c.RateAuthPerMinute = 200
+		c.Registration = config.RegistrationEnrollment
+	})
+	adm := fixture.NewAgent(t, in.Env, fixture.WithAdmin())
+
+	// Create an enrollment token for /oauth/register success path.
+	st, _, raw := clientRawReq(t, in, http.MethodPost, "/v1/enrollment-tokens", "application/json",
+		`{"uses":2}`, "Authorization", "Bearer "+adm.Token)
+	if st != http.StatusCreated {
+		t.Fatalf("createEnrollmentToken = %d %s, want 201", st, raw)
+	}
+	var enr struct {
+		Token string `json:"token"`
+	}
+	if err := json.Unmarshal(raw, &enr); err != nil {
+		t.Fatal(err)
+	}
+
+	const (
+		sentinelBasicBad   = "amsec_SENTINEL_BASIC_BAD_SECRET_VALUE_000000000001"
+		sentinelBearerBad  = "amreg_SENTINEL_BEARER_BAD_TOKEN_VALUE_000000000002" //nolint:gosec // test sentinel value, not a credential
+		sentinelEnrollBad  = "amenr_SENTINEL_ENROLL_BAD_TOKEN_VALUE_000000000003"
+		sentinelAssertBad  = "eyJhbGciOiJFZERTQSJ9.eyJpc3MiOiJTRU5USU5FTF9BU1NFUlRfQkFEIn0.SENTINEL_ASSERT_SIG_004"
+		sentinelRevokeBad  = "amtok_SENTINEL_REVOKE_BAD_TOKEN_VALUE_000000000005"
+		sentinelSubjectTok = "SENTINEL_SUBJECT_TOKEN_VALUE_000000000000000000006"
+	)
+
+	sentinels := []string{
+		enr.Token,
+		sentinelBasicBad,
+		sentinelBearerBad,
+		sentinelEnrollBad,
+		sentinelAssertBad,
+		sentinelRevokeBad,
+		sentinelSubjectTok,
+	}
+
+	// 1. /oauth/register: success (secret client + jwt client) and refusal.
+	nologSec := in.Env.Unique("nolog-sec")
+	nologJWT := in.Env.Unique("nolog-jwt")
+	st, _, raw = clientRawReq(t, in, http.MethodPost, "/oauth/register", "application/json",
+		fmt.Sprintf(`{"client_name":%q,"token_endpoint_auth_method":"client_secret_basic"}`, nologSec),
+		"Authorization", "Bearer "+enr.Token)
+	if st != http.StatusCreated {
+		t.Fatalf("register secret = %d %s", st, raw)
+	}
+	var secReg updClientRegResp
+	_ = json.Unmarshal(raw, &secReg)
+	sentinels = append(sentinels, secReg.ClientSecret, secReg.RegistrationAccessToken)
+
+	k1, priv1 := genClientEdKey(t, "nl-k1")
+	jwtRegBody, _ := json.Marshal(map[string]any{ //nolint:gosec // OAuth 2.0 auth method name, not a credential
+		"client_name":                nologJWT,
+		"token_endpoint_auth_method": "private_key_jwt",
+		"jwks":                       map[string]any{"keys": []map[string]any{jwkJSONMap(k1)}},
+	})
+	st, _, raw = clientRawReq(t, in, http.MethodPost, "/oauth/register", "application/json",
+		string(jwtRegBody), "Authorization", "Bearer "+enr.Token)
+	if st != http.StatusCreated {
+		t.Fatalf("register jwt = %d %s", st, raw)
+	}
+	var jwtReg updClientRegResp
+	_ = json.Unmarshal(raw, &jwtReg)
+	sentinels = append(sentinels, jwtReg.RegistrationAccessToken)
+
+	// Refusal on /oauth/register.
+	_, _, refReg := clientRawReq(t, in, http.MethodPost, "/oauth/register", "application/json",
+		`{"client_name":"nolog-bad"}`, "Authorization", "Bearer "+sentinelEnrollBad)
+
+	// 2. /oauth/token: Basic success, JWT success, Basic refusal, JWT refusal, subject_token 501.
+	tokBasic := issueBasicToken(t, in, secReg.ClientID, secReg.ClientSecret)
+	sentinels = append(sentinels, tokBasic)
+
+	dbNow, err := in.Store.Now(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	goodAssert := signClientEdAssertion(t, priv1, "nl-k1", jwtReg.ClientID, in.URL, "nolog-jti-1", dbNow)
+	sentinels = append(sentinels, goodAssert)
+	st, _, raw = clientRawReq(t, in, http.MethodPost, "/oauth/token", "application/x-www-form-urlencoded",
+		url.Values{
+			"grant_type":            {"client_credentials"},
+			"client_id":             {jwtReg.ClientID},
+			"client_assertion_type": {oauth.AssertionTypeJWTBearer},
+			"client_assertion":      {goodAssert},
+		}.Encode())
+	if st != http.StatusOK {
+		t.Fatalf("jwt issueToken = %d %s", st, raw)
+	}
+	var jwtTok struct {
+		AccessToken string `json:"access_token"`
+	}
+	_ = json.Unmarshal(raw, &jwtTok)
+	sentinels = append(sentinels, jwtTok.AccessToken)
+
+	_, _, refBasic := clientRawReq(t, in, http.MethodPost, "/oauth/token", "application/x-www-form-urlencoded",
+		"grant_type=client_credentials", "Authorization", basicHeader(secReg.ClientID, sentinelBasicBad))
+	_, _, refAssert := clientRawReq(t, in, http.MethodPost, "/oauth/token", "application/x-www-form-urlencoded",
+		url.Values{
+			"grant_type":            {"client_credentials"},
+			"client_id":             {jwtReg.ClientID},
+			"client_assertion_type": {oauth.AssertionTypeJWTBearer},
+			"client_assertion":      {sentinelAssertBad},
+		}.Encode())
+	_, _, refExchange := clientRawReq(t, in, http.MethodPost, "/oauth/token", "application/x-www-form-urlencoded",
+		url.Values{
+			"grant_type":         {"urn:ietf:params:oauth:grant-type:token-exchange"},
+			"subject_token":      {sentinelSubjectTok},
+			"subject_token_type": {"urn:ietf:params:oauth:token-type:id_token"},
+		}.Encode())
+
+	// 3. /oauth/register/{client_id}: success and refusal.
+	st, _, raw = clientRawReq(t, in, http.MethodPut, "/oauth/register/"+secReg.ClientID, "application/json",
+		fmt.Sprintf(`{"client_id":%q}`, secReg.ClientID), "Authorization", "Bearer "+secReg.RegistrationAccessToken)
+	if st != http.StatusOK {
+		t.Fatalf("updateClient = %d %s", st, raw)
+	}
+	var rotSec updClientRegResp
+	_ = json.Unmarshal(raw, &rotSec)
+	sentinels = append(sentinels, rotSec.ClientSecret, rotSec.RegistrationAccessToken)
+
+	_, _, refUpd := clientRawReq(t, in, http.MethodPut, "/oauth/register/"+secReg.ClientID, "application/json",
+		fmt.Sprintf(`{"client_id":%q}`, secReg.ClientID), "Authorization", "Bearer "+sentinelBearerBad)
+
+	// 4. /oauth/revoke: success (server token) and refusal (wrong Basic + bad token sentinel).
+	_, _, refRevOk := clientRawReq(t, in, http.MethodPost, "/oauth/revoke", "application/x-www-form-urlencoded",
+		"token="+url.QueryEscape(jwtTok.AccessToken))
+	_, _, refRevBad := clientRawReq(t, in, http.MethodPost, "/oauth/revoke", "application/x-www-form-urlencoded",
+		"token="+url.QueryEscape(sentinelRevokeBad), "Authorization", basicHeader(secReg.ClientID, sentinelBasicBad))
+
+	// Check logs and every non-issuing response body against all sentinels.
+	logs := in.LogText()
+	refBodies := map[string]string{
+		"register_refusal": string(refReg),
+		"basic_refusal":    string(refBasic),
+		"assert_refusal":   string(refAssert),
+		"exchange_501":     string(refExchange),
+		"update_refusal":   string(refUpd),
+		"revoke_ok":        string(refRevOk),
+		"revoke_refusal":   string(refRevBad),
+	}
+	for _, s := range sentinels {
+		if s == "" {
+			continue
+		}
+		if strings.Contains(logs, s) {
+			t.Errorf("instance debug logs leaked sentinel of length %d", len(s))
+		}
+		for label, body := range refBodies {
+			if strings.Contains(body, s) {
+				t.Errorf("response %s leaked sentinel of length %d", label, len(s))
+			}
+		}
+	}
+}
