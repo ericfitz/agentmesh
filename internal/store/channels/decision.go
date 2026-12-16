@@ -18,12 +18,21 @@ func (s *Store) Load(ctx context.Context, q dialect.Queryer, callerID, id int64)
 	if err != nil {
 		return Channel{}, nil, false, err
 	}
+	subscribed, err := s.IsSubscribed(ctx, q, callerID, id)
+	if err != nil {
+		return Channel{}, nil, false, err
+	}
+	return ch, acl, subscribed, nil
+}
+
+// IsSubscribed reads the subscription flag without interpreting ACLs.
+func (s *Store) IsSubscribed(ctx context.Context, q dialect.Queryer, callerID, id int64) (bool, error) {
 	p := s.db.Dialect().Placeholder
 	var subscribed int
 	if err := q.QueryRowContext(ctx, "SELECT COUNT(*) FROM subscriptions WHERE identity_id="+p(1)+" AND channel_id="+p(2), callerID, id).Scan(&subscribed); err != nil {
-		return Channel{}, nil, false, s.db.Describe("channels: load subscription", err)
+		return false, s.db.Describe("channels: load subscription", err)
 	}
-	return ch, acl, subscribed != 0, nil
+	return subscribed != 0, nil
 }
 
 // CreationEntry converts a single proposed grant into an ACL entry. The
