@@ -495,8 +495,14 @@ func TestRule_api_40_PositionOnly(t *testing.T) {
 			if second <= first {
 				t.Fatalf("token ids %d then %d", first, second)
 			}
-			issued := mustList(t, in, "/v1/enrollment-tokens", adm, "limit=1&"+cursorQ(cursor.Encode(cursor.Position{ID: first - 1}, dbNow(t, in))))
-			if len(issued.Items) != 1 || issued.NextCursor == nil {
+			// The first token of a fresh database has id 1, and a cursor at id 0
+			// is invalid, so start without a cursor in that case.
+			q := "limit=1"
+			if first > 1 {
+				q += "&" + cursorQ(cursor.Encode(cursor.Position{ID: first - 1}, dbNow(t, in)))
+			}
+			issued := mustList(t, in, "/v1/enrollment-tokens", adm, q)
+			if len(issued.Items) != 1 || issued.Items[0].ID != first || issued.NextCursor == nil {
 				t.Fatalf("the administrator's page %+v", issued)
 			}
 			c := *issued.NextCursor
