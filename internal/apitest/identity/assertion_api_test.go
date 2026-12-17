@@ -357,7 +357,9 @@ func TestRule_identity_28_Refusals(t *testing.T) {
 
 	// Over 8192 bytes is rejected at oauth.Decode's OpenAPI maxLength bound as
 	// 400 invalid_request (VerifyAssertion independently enforces <= 8192 as
-	// ErrClient in unit tests).
+	// ErrClient in unit tests). A character outside the pattern [A-Za-z0-9._-]
+	// is refused the same way (ADR 0005 Decision 36;
+	// TestRule_identity_28_AssertionPattern).
 	st, hdr, raw := rawReq(t, in, http.MethodPost, "/oauth/token", "application/x-www-form-urlencoded",
 		assertionForm("ref-jwt", oauth.AssertionTypeJWTBearer, strings.Repeat("a", 8193)))
 	if st != http.StatusBadRequest || hdr.Get("Cache-Control") != "no-store" || !strings.Contains(string(raw), `"invalid_request"`) {

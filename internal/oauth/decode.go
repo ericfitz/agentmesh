@@ -39,6 +39,25 @@ type (
 	bodyKey struct{}
 )
 
+// validAssertionChars reports whether every byte of a client_assertion is in
+// the OpenAPI pattern's alphabet [A-Za-z0-9._-]. An empty value has no byte
+// outside it, so it passes here and keeps the behavior it had before the check
+// (ADR 0005 Decision 36 covers only a character outside the alphabet). Like the
+// 8192-byte bound, the check depends only on the request's shape, so it runs
+// before any client is looked up (identity-21, identity-28).
+func validAssertionChars(v string) bool {
+	for i := 0; i < len(v); i++ {
+		c := v[i]
+		switch {
+		case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z', c >= '0' && c <= '9',
+			c == '.', c == '_', c == '-':
+		default:
+			return false
+		}
+	}
+	return true
+}
+
 // Form returns the form parameters decoded by Decode for issueToken and
 // revokeToken, never merged with the URL query string.
 func Form(ctx context.Context) map[string]string {
@@ -83,6 +102,10 @@ func hasExactMediaType(hdr, want string) bool {
 //   - sets Cache-Control: no-store on every response (success and error);
 //   - enforces the exact Content-Type (form for token/revoke, JSON for register/update);
 //   - strictly parses forms (ignoring query parameters) or checks JSON object shape/duplicates;
+//   - refuses a form client_assertion over 8192 bytes or with a character outside
+//     [A-Za-z0-9._-] as 400 invalid_request before any client is looked up (identity-28,
+//     ADR 0005 Decision 36); an empty client_assertion and a wrong client_assertion_type
+//     are not refused here;
 //   - stores the parsed form or body bytes in context and restores r.Body for the generated wrapper.
 func Decode(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -119,6 +142,9 @@ func Decode(next http.Handler) http.Handler {
 				allowed = revokeFormAllowed
 			}
 			form, oerr := ParseForm(raw, allowed)
+			if oerr == nil && !validAssertionChars(form["client_assertion"]) {
+				oerr = InvalidRequest()
+			}
 			if oerr != nil {
 				Write(w, r, oerr)
 				return
