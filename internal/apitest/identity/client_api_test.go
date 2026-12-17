@@ -655,35 +655,134 @@ func TestRevokeToken_TokenTypeHint(t *testing.T) {
 		c.RateAuthPerMinute = 100
 	})
 	ag := registerSecretAgent(t, in, "rev-hint")
-	tok := issueBasicToken(t, in, ag.ClientID, ag.ClientSecret)
 
-	// Unrecognized or empty token_type_hint -> 400 invalid_request and token still works.
+	// RFC 7009 section 2.2 / ADR 0005 Decision 50: any token_type_hint within
+	// the 64-byte bound (empty included) is ignored and revokes the token.
 	for _, tc := range []struct {
 		name string
 		hint string
 	}{
-		{"unknown", "refresh_token"},
+		{"refresh_token", "refresh_token"},
 		{"empty", ""},
+		{"arbitrary", "custom_hint"},
+		{"max_bound_64", strings.Repeat("a", 64)},
+		{"access_token", "access_token"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			tok := issueBasicToken(t, in, ag.ClientID, ag.ClientSecret)
 			st, _, raw := clientRawReq(t, in, http.MethodPost, "/oauth/revoke", "application/x-www-form-urlencoded",
 				url.Values{"token": {tok}, "token_type_hint": {tc.hint}}.Encode())
-			if st != http.StatusBadRequest || !strings.Contains(string(raw), `"invalid_request"`) {
-				t.Fatalf("token_type_hint=%q = %d (%s), want 400 invalid_request", tc.hint, st, safeErrCode(raw))
+			if st != http.StatusOK || len(raw) != 0 {
+				t.Fatalf("token_type_hint=%q = %d (%s), want 200 empty", tc.hint, st, safeErrCode(raw))
+			}
+			if st, _, _ := clientRawReq(t, in, http.MethodGet, "/v1/whoami", "", "", "Authorization", "Bearer "+tok); st != http.StatusUnauthorized {
+				t.Fatalf("whoami after revoke with hint %q = %d, want 401", tc.hint, st)
 			}
 		})
 	}
-	if st, _, _ := clientRawReq(t, in, http.MethodGet, "/v1/whoami", "", "", "Authorization", "Bearer "+tok); st != http.StatusOK {
-		t.Fatalf("token unexpectedly revoked after bad token_type_hint: whoami = %d", st)
+
+	// A hint over the 64-byte form bound stays 400 invalid_request and leaves
+	// the token valid.
+	t.Run("over_bound_65", func(t *testing.T) {
+		tok := issueBasicToken(t, in, ag.ClientID, ag.ClientSecret)
+		st, hdr, raw := clientRawReq(t, in, http.MethodPost, "/oauth/revoke", "application/x-www-form-urlencoded",
+			url.Values{"token": {tok}, "token_type_hint": {strings.Repeat("a", 65)}}.Encode())
+		if st != http.StatusBadRequest || hdr.Get("Cache-Control") != "no-store" || safeErrCode(raw) != "invalid_request" {
+			t.Fatalf("over-bound hint = %d cc=%q (%s), want 400 no-store invalid_request", st, hdr.Get("Cache-Control"), safeErrCode(raw))
+		}
+		if st, _, _ := clientRawReq(t, in, http.MethodGet, "/v1/whoami", "", "", "Authorization", "Bearer "+tok); st != http.StatusOK {
+			t.Fatalf("token unexpectedly revoked after over-bound hint: whoami = %d, want 200", st)
+		}
+	})
+}
+
+// TestRevokeToken_DoesNotPurgeExpiredJTIs pins ADR 0005 Decision 27 (#138):
+// POST /oauth/revoke records the client assertion's jti (refusing replays) but
+// does not run PurgeJTIs; an expired assertion_jtis row survives revocation and
+// is swept on POST /oauth/token.
+func TestRevokeToken_DoesNotPurgeExpiredJTIs(t *testing.T) {
+	in := apitest.StartReal(t, func(c *config.Config) {
+		c.RateAuthPerMinute = 100
+	})
+	edK := genAPIEdKey(t, "rev-np-k1")
+	agentID := seedJWTAgentWithKeys(t, in, "rev-np-jwt", []credential.JWK{edK.jwk})
+	tokOwner := registerSecretAgent(t, in, "rev-np-holder")
+	tok1 := issueBasicToken(t, in, tokOwner.ClientID, tokOwner.ClientSecret)
+	tok2 := issueBasicToken(t, in, tokOwner.ClientID, tokOwner.ClientSecret)
+
+	dbNow, err := in.Store.Now(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := in.Store.Dialect().Placeholder
+	if _, err := in.Store.SQL().ExecContext(t.Context(),
+		"INSERT INTO assertion_jtis (identity_id, jti, expires_at) VALUES ("+p(1)+", "+p(2)+", "+p(3)+")", //nolint:gosec // dialect placeholders only; values are bound
+		agentID, "rev-np-expired", dbNow.Add(-time.Minute)); err != nil {
+		t.Fatal(err)
 	}
 
-	// Valid token_type_hint=access_token succeeds and revokes the token.
-	if st, _, raw := clientRawReq(t, in, http.MethodPost, "/oauth/revoke", "application/x-www-form-urlencoded",
-		url.Values{"token": {tok}, "token_type_hint": {"access_token"}}.Encode()); st != http.StatusOK || len(raw) != 0 {
-		t.Fatalf("token_type_hint=access_token = %d (%s), want 200 empty", st, safeErrCode(raw))
+	expiredCount := func() int {
+		var n int
+		if err := in.Store.SQL().QueryRowContext(t.Context(),
+			"SELECT count(*) FROM assertion_jtis WHERE identity_id = "+p(1)+" AND jti = "+p(2),
+			agentID, "rev-np-expired").Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
 	}
-	if st, _, _ := clientRawReq(t, in, http.MethodGet, "/v1/whoami", "", "", "Authorization", "Bearer "+tok); st != http.StatusUnauthorized {
-		t.Fatalf("whoami after valid revoke = %d, want 401", st)
+
+	// Authenticated POST /oauth/revoke succeeds, revokes tok1, and leaves the
+	// expired assertion_jtis row intact.
+	revAssert := signAPIEd(`{"alg":"EdDSA","kid":"rev-np-k1"}`, mustMarshalAPI(t, map[string]any{
+		"iss": "rev-np-jwt", "sub": "rev-np-jwt", "aud": in.URL,
+		"iat": dbNow.Unix(), "exp": dbNow.Add(2 * time.Minute).Unix(), "jti": "rev-np-jti-1",
+	}), edK.priv)
+	st, _, raw := clientRawReq(t, in, http.MethodPost, "/oauth/revoke", "application/x-www-form-urlencoded",
+		url.Values{
+			"token":                 {tok1},
+			"client_id":             {"rev-np-jwt"},
+			"client_assertion_type": {oauth.AssertionTypeJWTBearer},
+			"client_assertion":      {revAssert},
+		}.Encode())
+	if st != http.StatusOK || len(raw) != 0 {
+		t.Fatalf("authenticated revoke = %d (%s), want 200 empty", st, safeErrCode(raw))
+	}
+	if st, _, _ := clientRawReq(t, in, http.MethodGet, "/v1/whoami", "", "", "Authorization", "Bearer "+tok1); st != http.StatusUnauthorized {
+		t.Fatalf("whoami(tok1) after revoke = %d, want 401", st)
+	}
+	if n := expiredCount(); n != 1 {
+		t.Fatalf("expired assertion_jtis count after /oauth/revoke = %d, want 1 (purge is token-endpoint only)", n)
+	}
+
+	// Replaying the same assertion on POST /oauth/revoke is still refused with
+	// 401 invalid_client and does not revoke tok2 (proving recording stayed active).
+	st, hdr, raw := clientRawReq(t, in, http.MethodPost, "/oauth/revoke", "application/x-www-form-urlencoded",
+		url.Values{
+			"token":                 {tok2},
+			"client_id":             {"rev-np-jwt"},
+			"client_assertion_type": {oauth.AssertionTypeJWTBearer},
+			"client_assertion":      {revAssert},
+		}.Encode())
+	if st != http.StatusUnauthorized || hdr.Get("Cache-Control") != "no-store" || safeErrCode(raw) != "invalid_client" {
+		t.Fatalf("replayed revoke assertion = %d cc=%q (%s), want 401 no-store invalid_client", st, hdr.Get("Cache-Control"), safeErrCode(raw))
+	}
+	if st, _, _ := clientRawReq(t, in, http.MethodGet, "/v1/whoami", "", "", "Authorization", "Bearer "+tok2); st != http.StatusOK {
+		t.Fatalf("whoami(tok2) after replayed revoke = %d, want 200", st)
+	}
+
+	// Control: a fresh assertion on POST /oauth/token sweeps the exact same
+	// expired row to 0.
+	tokAssert := signAPIEd(`{"alg":"EdDSA","kid":"rev-np-k1"}`, mustMarshalAPI(t, map[string]any{
+		"iss": "rev-np-jwt", "sub": "rev-np-jwt", "aud": in.URL,
+		"iat": dbNow.Unix(), "exp": dbNow.Add(2 * time.Minute).Unix(), "jti": "rev-np-jti-2",
+	}), edK.priv)
+	st, _, raw = clientRawReq(t, in, http.MethodPost, "/oauth/token", "application/x-www-form-urlencoded",
+		assertionForm("rev-np-jwt", oauth.AssertionTypeJWTBearer, tokAssert))
+	if st != http.StatusOK {
+		t.Fatalf("control /oauth/token = %d (%s), want 200", st, safeErrCode(raw))
+	}
+	if n := expiredCount(); n != 0 {
+		t.Fatalf("expired assertion_jtis count after control /oauth/token = %d, want 0", n)
 	}
 }
 
