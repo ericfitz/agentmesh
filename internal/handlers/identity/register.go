@@ -14,6 +14,7 @@ import (
 	"github.com/ericfitz/agentmesh/internal/middleware"
 	"github.com/ericfitz/agentmesh/internal/oauth"
 	"github.com/ericfitz/agentmesh/internal/problem"
+	"github.com/ericfitz/agentmesh/internal/store"
 	"github.com/ericfitz/agentmesh/internal/store/identities"
 )
 
@@ -130,24 +131,7 @@ func (h Handlers) RegisterClient(ctx context.Context, _ api.RegisterClientReques
 		return rerr
 	})
 	if txErr != nil {
-		switch {
-		case errors.Is(txErr, identities.ErrTokenInvalid), errors.Is(txErr, identities.ErrTokenRequired):
-			h.failAttempt("", addr)
-			return oauthErr(ctx, oauth.InvalidClient()), nil
-		case errors.Is(txErr, identities.ErrNameTaken):
-			return oauthErr(ctx, oauth.ConflictMetadata()), nil
-		case errors.Is(txErr, identities.ErrNameReserved),
-			errors.Is(txErr, identities.ErrTokenName),
-			errors.Is(txErr, identities.ErrMethodFixed),
-			errors.Is(txErr, identities.ErrBadInput),
-			errors.Is(txErr, identities.ErrScopeNotOpen),
-			errors.Is(txErr, credential.ErrBadKeys):
-			return oauthErr(ctx, oauth.InvalidClientMetadata()), nil
-		}
-		if oerr := oauthStoreError(h.d, txErr); oerr != nil {
-			return oauthErr(ctx, oerr), nil
-		}
-		return nil, problem.New(problem.Internal, problem.DetailInternal)
+		return h.registerTxError(ctx, addr, method, out.Agent.View.ID(), out.Agent.View.Name(), out.Replaced, txErr)
 	}
 
 	kit.Audit(ctx, h.d.Log, "register_client", out.Agent.View.Name(), "ok",
@@ -173,4 +157,45 @@ func (h Handlers) RegisterClient(ctx context.Context, _ api.RegisterClientReques
 		resp.Jwks = credentialJWKsToAPI(keys)
 	}
 	return api.RegisterClient201JSONResponse{Body: resp}, nil
+}
+
+// registerTxError maps a Register transaction error to its OAuth/problem
+// response and emits one register_client audit line with commit_unknown=true
+// when—and only when—txErr wraps store.ErrCommitUnknown (#132). It takes only
+// validated non-secret metadata from the store result, never secrets.
+func (h Handlers) registerTxError(ctx context.Context, addr, method string, targetID int64, targetName string, replaced bool, txErr error) (api.RegisterClientResponseObject, error) {
+	switch {
+	case errors.Is(txErr, identities.ErrTokenInvalid), errors.Is(txErr, identities.ErrTokenRequired):
+		h.failAttempt("", addr)
+		return oauthErr(ctx, oauth.InvalidClient()), nil
+	case errors.Is(txErr, identities.ErrNameTaken):
+		return oauthErr(ctx, oauth.ConflictMetadata()), nil
+	case errors.Is(txErr, identities.ErrNameReserved),
+		errors.Is(txErr, identities.ErrTokenName),
+		errors.Is(txErr, identities.ErrMethodFixed),
+		errors.Is(txErr, identities.ErrBadInput),
+		errors.Is(txErr, identities.ErrScopeNotOpen),
+		errors.Is(txErr, credential.ErrBadKeys):
+		return oauthErr(ctx, oauth.InvalidClientMetadata()), nil
+	}
+	oerr := oauthStoreError(h.d, txErr)
+	if errors.Is(txErr, store.ErrCommitUnknown) {
+		outcome := string(problem.Internal)
+		if oerr != nil {
+			outcome = oerr.Code
+		}
+		attrs := []slog.Attr{
+			slog.Bool("commit_unknown", true),
+			slog.String("auth_method", method),
+			slog.Bool("replaced", replaced),
+		}
+		if targetID > 0 {
+			attrs = append(attrs, slog.Int64("target_identity_id", targetID))
+		}
+		kit.Audit(ctx, h.d.Log, "register_client", targetName, outcome, attrs...)
+	}
+	if oerr != nil {
+		return oauthErr(ctx, oerr), nil
+	}
+	return nil, problem.New(problem.Internal, problem.DetailInternal)
 }

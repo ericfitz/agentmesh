@@ -113,8 +113,23 @@ func Problem(d Deps, err error) error {
 	if class == dialect.Other && (errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)) {
 		class = dialect.LostConnection
 	}
-	return middleware.StoreProblem(class, commitUnknown)
+	p := middleware.StoreProblem(class, commitUnknown)
+	if commitUnknown {
+		return commitUnknownError{pe: p}
+	}
+	return p
 }
+
+// commitUnknownError wraps a store.ErrCommitUnknown problem so problem.From
+// sees the exact *problem.Error while errors.Is(err, store.ErrCommitUnknown)
+// remains the single source of truth for audit marking (#132).
+type commitUnknownError struct {
+	pe *problem.Error
+}
+
+func (e commitUnknownError) Error() string { return e.pe.Error() }
+
+func (e commitUnknownError) Unwrap() []error { return []error{e.pe, store.ErrCommitUnknown} }
 
 // Idem returns the request's Idempotency-Key ("" when it carries none) and
 // the fingerprint of the request, both set by the chain's idempotency step.
@@ -147,7 +162,10 @@ func Audit(ctx context.Context, log *slog.Logger, operation, target, outcome str
 		}
 		a = append(a, at)
 	}
-	log.LogAttrs(ctx, slog.LevelInfo, "audit", a...)
+	// Detach request cancellation so an audit line (especially for an unknown
+	// commit outcome caused by a canceled or expired request) is still written
+	// even by context-aware slog handlers (#132).
+	log.LogAttrs(context.WithoutCancel(ctx), slog.LevelInfo, "audit", a...)
 }
 
 // Attempt records one administrative attempt by a caller who passed the
@@ -194,21 +212,31 @@ func (a *Attempt) Finish(errp *error) {
 		err = *errp
 	}
 	outcome := "ok"
+	var extra []slog.Attr
 	if err != nil {
 		code := problem.From(err).Code
 		if code == problem.Forbidden || code == problem.Unauthenticated {
 			return
 		}
 		outcome = string(code)
+		if errors.Is(err, store.ErrCommitUnknown) {
+			extra = append(extra, slog.Bool("commit_unknown", true))
+		}
 	}
-	a.write(outcome)
+	a.write(outcome, extra...)
 }
 
-func (a *Attempt) write(outcome string) {
+func (a *Attempt) write(outcome string, extra ...slog.Attr) {
 	if a.skip {
 		return
 	}
-	Audit(a.ctx, a.log, a.op, a.target, outcome, a.attrs...)
+	attrs := a.attrs
+	if len(extra) > 0 {
+		attrs = make([]slog.Attr, 0, len(a.attrs)+len(extra))
+		attrs = append(attrs, a.attrs...)
+		attrs = append(attrs, extra...)
+	}
+	Audit(a.ctx, a.log, a.op, a.target, outcome, attrs...)
 }
 
 // LockCaller locks the caller's identities row and the others' in ascending id

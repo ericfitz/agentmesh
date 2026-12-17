@@ -236,6 +236,9 @@ func TestAttempt_Outcomes(t *testing.T) {
 			got[0]["target"] != "t1" || got[0]["actor"] != "root" || got[0]["level"] != "INFO" {
 			t.Errorf("%s: lines %v, want one with outcome %q", tc.name, got, tc.want)
 		}
+		if _, has := got[0]["commit_unknown"]; has {
+			t.Errorf("%s: unexpected commit_unknown attribute on %v", tc.name, got[0])
+		}
 	}
 }
 
@@ -264,4 +267,93 @@ func TestAttempt_SkipAndPanic(t *testing.T) {
 	a := kit.BeginAttempt(t.Context(), nil, "x")
 	var err error
 	a.Finish(&err)
+}
+
+// ctxCheckingHandler rejects records when ctx is already canceled, proving
+// kit.Audit detaches cancellation so unknown-commit audit lines survive a
+// canceled or expired request context (#132).
+type ctxCheckingHandler struct{ slog.Handler }
+
+func (h ctxCheckingHandler) Handle(ctx context.Context, r slog.Record) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return h.Handler.Handle(ctx, r)
+}
+
+type errWriter struct{}
+
+func (errWriter) Write([]byte) (int, error) { return 0, errors.New("sink failed") }
+
+func TestAttempt_CommitUnknown(t *testing.T) {
+	var d kit.Deps
+	commitErr := kit.Problem(d, fmt.Errorf("commit: %w", store.ErrCommitUnknown))
+	if !errors.Is(commitErr, store.ErrCommitUnknown) {
+		t.Fatalf("kit.Problem(ErrCommitUnknown) lost store.ErrCommitUnknown sentinel: %v", commitErr)
+	}
+	if pe := wantProblem(t, commitErr, problem.Unavailable); pe.Retryable || pe.Detail != problem.DetailCommitUnknown {
+		t.Fatalf("commit unknown problem = %+v", pe)
+	}
+
+	got := attemptLines(t, func(a *kit.Attempt, errp *error) {
+		a.Target("42")
+		*errp = commitErr
+		a.Finish(errp)
+	})
+	if len(got) != 1 || got[0]["outcome"] != "unavailable" || got[0]["commit_unknown"] != true ||
+		got[0]["audit"] != true || got[0]["level"] != "INFO" || got[0]["target"] != "42" {
+		t.Fatalf("commit unknown audit = %v, want outcome=unavailable commit_unknown=true level=INFO", got)
+	}
+
+	// Non-commit-unknown unavailable errors—including a manually constructed
+	// DetailCommitUnknown that did not originate from store.ErrCommitUnknown—
+	// must NOT carry commit_unknown (single source of truth).
+	for _, tc := range []struct {
+		name string
+		err  error
+	}{
+		{"store unreachable", kit.Problem(d, fmt.Errorf("a: %w", driverBad{}))},
+		{"server busy", problem.New(problem.Unavailable, problem.DetailServerBusy)},
+		{"manual detail without ErrCommitUnknown", problem.New(problem.Unavailable, problem.DetailCommitUnknown)},
+	} {
+		lines := attemptLines(t, func(a *kit.Attempt, errp *error) {
+			a.Target("42")
+			*errp = tc.err
+			a.Finish(errp)
+		})
+		if len(lines) != 1 || lines[0]["outcome"] != "unavailable" {
+			t.Fatalf("%s: lines = %v, want one unavailable line", tc.name, lines)
+		}
+		if _, has := lines[0]["commit_unknown"]; has {
+			t.Errorf("%s: unexpected commit_unknown attribute: %v", tc.name, lines[0])
+		}
+	}
+
+	// Canceled request context must still write the audit line.
+	var buf bytes.Buffer
+	ctx, cancel := context.WithCancel(access.WithPrincipal(t.Context(),
+		access.NewPrincipal(9, "root", access.Human, true, nil, time.Time{})))
+	cancel()
+	log := slog.New(ctxCheckingHandler{slog.NewJSONHandler(&buf, nil)})
+	a := kit.BeginAttempt(ctx, log, "reset_credential")
+	a.Target("42")
+	err := commitErr
+	a.Finish(&err)
+	var rec map[string]any
+	if uerr := json.Unmarshal(bytes.TrimSpace(buf.Bytes()), &rec); uerr != nil {
+		t.Fatalf("canceled-context audit not written: %v (buf=%q)", uerr, buf.String())
+	}
+	if rec["outcome"] != "unavailable" || rec["commit_unknown"] != true || rec["actor"] != "root" {
+		t.Errorf("canceled-context audit = %v, want outcome=unavailable commit_unknown=true actor=root", rec)
+	}
+
+	// A failing log sink must not panic or alter the returned error.
+	badLog := slog.New(slog.NewJSONHandler(errWriter{}, nil))
+	a2 := kit.BeginAttempt(ctx, badLog, "reset_credential")
+	a2.Target("42")
+	err2 := commitErr
+	a2.Finish(&err2)
+	if !errors.Is(err2, store.ErrCommitUnknown) || wantProblem(t, err2, problem.Unavailable).Detail != problem.DetailCommitUnknown {
+		t.Errorf("logging failure altered error: %v", err2)
+	}
 }
