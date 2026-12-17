@@ -102,12 +102,12 @@ func (r historyRead) check(t *testing.T, tx *sql.Tx, limit int, label string) {
 // Sorting the whole channel visits 10,000 even for a two-row page.
 func TestHistory_SparseReads(t *testing.T) {
 	storetest.EachEngine(t, func(t *testing.T, env *storetest.Env) {
-		if env.Engine != dialect.Postgres {
-			t.Skip("PostgreSQL plan regression for #134")
-		}
 		a := fixture.NewAgent(t, env)
 		ch, noise := fixture.NewChannel(t, env, a), fixture.NewChannel(t, env, a)
-
+		if env.Engine == dialect.Oracle {
+			oracleSparseHistory(t, env, a, ch, noise)
+			return
+		}
 		ctx := t.Context()
 		tx, err := env.Owner.BeginTx(ctx, nil)
 		check(t, err)

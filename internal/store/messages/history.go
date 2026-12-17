@@ -79,9 +79,9 @@ const (
 )
 
 // selectMessages projects the same columns for History and BySeqs. Both
-// callers supply a live-channel check and a sender lookup named i.
-func (q *query) selectMessages() string {
-	return "SELECT m.seq, m.channel_id, m.sender_id, i.name, m.sender_kind, m.session_id, m.display_name, m.created_at," +
+// callers supply a live-channel check and a fixed expression for the name.
+func (q *query) selectMessages(senderName string) string {
+	return "SELECT m.seq, m.channel_id, m.sender_id, " + senderName + ", m.sender_kind, m.session_id, m.display_name, m.created_at," +
 		" m.msg_type, CASE WHEN m.redacted = " + q.arg(q.d.Bool(true)) + " THEN NULL ELSE m.subject END," +
 		" CASE WHEN m.redacted = " + q.arg(q.d.Bool(true)) + " THEN NULL ELSE m.content END," +
 		" m.reply_to, m.thread_root, CASE WHEN m.redacted = " + q.arg(q.d.Bool(true)) + " THEN 1 ELSE 0 END, m.size_bytes" +
@@ -191,31 +191,58 @@ func (s *Store) addMetadata(ctx context.Context, qr dialect.Queryer, items []Mes
 
 func positive(p *int64) bool { return p == nil || *p > 0 }
 
-// historySource checks one channel for the whole page. On Postgres a
+// Keep the original join and seq order for a fixed sender on both engines.
+// On Postgres, treating that query as a channel range can read every
+// channel key for a bitmap intersection with just a few sender keys.
+type historyPath uint8
+
+const (
+	pgChannel historyPath = iota
+	fixedSender
+	oraChannel
+)
+
+func historyPathFor(engine dialect.Engine, sender *int64) historyPath {
+	if sender != nil {
+		return fixedSender
+	}
+	if engine == dialect.Oracle {
+		return oraChannel
+	}
+	return pgChannel
+}
+
+// source checks one channel for the whole page. On Postgres a
 // plain join can make even a two-row page sort the entire channel (#134).
 // The correlated LIMIT keeps the single sender lookup on the inside of
 // the ordered scan. The lowest-sequence read needs no sender.
-func historySource(pgRange bool, channel string, withSender bool) string {
-	if pgRange {
+func (p historyPath) source(channel string, withSender bool) string {
+	if p == pgChannel {
 		source := ""
 		if withSender {
 			source = " JOIN LATERAL (SELECT name FROM identities WHERE id = m.sender_id LIMIT 1) i ON true"
 		}
 		return source + " WHERE EXISTS (SELECT 1 FROM channels c WHERE c.id = " + channel + " AND c.deleted_at IS NULL) AND "
 	}
-	if withSender {
+	if p == fixedSender {
 		return liveChannelJoin + senderJoin + " WHERE "
 	}
 	return liveChannelJoin + " WHERE "
 }
 
-// historyRange takes dialect placeholders only. The unbounded forward
+// bounds takes dialect placeholders only. The unbounded forward
 // scan finds the lowest retained sequence. All page bounds are exclusive.
-func historyRange(pgRange bool, channel, bound string, forward bool) (where, order string) {
+func (p historyPath) bounds(channel, bound string, forward bool) (where, order string) {
+	// Match both keys of msg_channel_seq_ix. Ordering by seq alone
+	// can make Oracle sort the entire channel for a one-message page.
+	order = " ORDER BY m.channel_id DESC, m.seq DESC"
+	if forward {
+		order = " ORDER BY m.channel_id, m.seq"
+	}
 	// With channel equality Postgres can drop channel_id from the sort
 	// and scan msg_pk, filtering every other channel before the LIMIT.
 	// Bound both ends to this channel and order by msg_channel_seq_ix.
-	if pgRange {
+	if p == pgChannel {
 		lo, hi := "m.channel_id >= "+channel, "m.channel_id <= "+channel
 		if bound != "" {
 			key := "(" + channel + ", " + bound + ")"
@@ -225,22 +252,24 @@ func historyRange(pgRange bool, channel, bound string, forward bool) (where, ord
 				hi = "(m.channel_id, m.seq) < " + key
 			}
 		}
-		if forward {
-			return lo + " AND " + hi, " ORDER BY m.channel_id, m.seq"
-		}
-		return lo + " AND " + hi, " ORDER BY m.channel_id DESC, m.seq DESC"
+		return lo + " AND " + hi, order
 	}
 
 	where = "m.channel_id = " + channel
-	switch {
-	case forward && bound == "":
-		return where, " ORDER BY m.seq"
-	case forward:
-		return where + " AND m.seq > " + bound, " ORDER BY m.seq ASC"
-	case bound != "":
-		where += " AND m.seq < " + bound
+	if bound != "" {
+		if forward {
+			where += " AND m.seq > " + bound
+		} else {
+			where += " AND m.seq < " + bound
+		}
 	}
-	return where, " ORDER BY m.seq DESC"
+	if p == fixedSender {
+		if forward {
+			return where, " ORDER BY m.seq ASC"
+		}
+		return where, " ORDER BY m.seq DESC"
+	}
+	return where, order
 }
 
 // History reads a page of the channel's messages on a live channel; a hidden
@@ -256,7 +285,15 @@ func (s *Store) History(ctx context.Context, qr dialect.Queryer, h HistoryQuery)
 	}
 	d := s.db.Dialect()
 	q := &query{d: d}
-	stmt := q.selectMessages()
+	path := historyPathFor(d.Engine(), h.SenderID)
+	senderName := "i.name"
+	if path == oraChannel {
+		// The mandatory sender FK and the identities PK give one name.
+		// Joining identities here can sort every remaining message
+		// before the limit. Keep the lookup in the projection.
+		senderName = "(SELECT i.name FROM identities i WHERE i.id=m.sender_id)"
+	}
+	stmt := q.selectMessages(senderName)
 	channel := q.arg(h.ChannelID)
 	var bound string
 	if h.Before != nil {
@@ -265,12 +302,8 @@ func (s *Store) History(ctx context.Context, qr dialect.Queryer, h HistoryQuery)
 		bound = q.arg(*h.After)
 	}
 	asc := h.After != nil
-	// Keep the simple join and equality when the sender is fixed.
-	// Otherwise a generic plan can read every channel key to intersect
-	// it with just a few sender keys and repeat the name lookup.
-	pgRange := d.Engine() == dialect.Postgres && h.SenderID == nil
-	where, order := historyRange(pgRange, channel, bound, asc)
-	stmt += historySource(pgRange, channel, true) + where
+	where, order := path.bounds(channel, bound, asc)
+	stmt += path.source(channel, true) + where
 	if h.ThreadRoot != nil {
 		stmt += " AND m.thread_root = " + q.arg(*h.ThreadRoot)
 	}
@@ -314,11 +347,11 @@ func (s *Store) lowest(ctx context.Context, qr dialect.Queryer, channelID int64)
 	d := s.db.Dialect()
 	q := &query{d: d}
 	channel := q.arg(channelID)
-	pgRange := d.Engine() == dialect.Postgres
-	where, order := historyRange(pgRange, channel, "", true)
+	path := historyPathFor(d.Engine(), nil)
+	where, order := path.bounds(channel, "", true)
 	var low int64
 	err := qr.QueryRowContext(ctx,
-		"SELECT m.seq FROM messages m"+historySource(pgRange, channel, false)+where+
+		"SELECT m.seq FROM messages m"+path.source(channel, false)+where+
 			order+d.Limit(q.arg(1)), q.args...).Scan(&low) //nolint:gosec // only dialect text and placeholders are interpolated
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil //nolint:nilnil // nil means an empty channel
@@ -363,7 +396,7 @@ func (s *Store) BySeqs(ctx context.Context, qr dialect.Queryer, seqs []int64, ke
 		return nil, ErrBadQuery
 	}
 	q := &query{d: s.db.Dialect()}
-	stmt := q.selectMessages() + liveChannelJoin + senderJoin + " WHERE m.seq IN ("
+	stmt := q.selectMessages("i.name") + liveChannelJoin + senderJoin + " WHERE m.seq IN ("
 	for i, seq := range padded(uniq) {
 		if i > 0 {
 			stmt += ", "

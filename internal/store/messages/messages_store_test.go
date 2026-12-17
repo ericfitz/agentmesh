@@ -386,6 +386,7 @@ func TestRule_message_50_Filters(t *testing.T) {
 		a, b := fixture.NewAgent(t, env), fixture.NewAgent(t, env)
 		ch := fixture.NewChannel(t, env, a)
 		var m [6]messages.Appended
+		senderName := make(map[int64]string)
 		for i := 1; i <= 5; i++ {
 			from := a
 			if i%2 == 0 {
@@ -396,11 +397,18 @@ func TestRule_message_50_Filters(t *testing.T) {
 			} else {
 				m[i] = send(t, env, ch, from, fmt.Sprintf("m%d", i))
 			}
+			senderName[m[i].Seq] = from.Name
 			time.Sleep(8 * time.Millisecond) // created_at values differ
 		}
 		page := func(q messages.HistoryQuery) []int64 {
 			q.ChannelID, q.Limit = ch, 50
-			return seqs(history(t, env, q).Items)
+			items := history(t, env, q).Items
+			for _, item := range items {
+				if item.SenderName != senderName[item.Seq] {
+					t.Fatalf("wrong history sender for seq %d", item.Seq)
+				}
+			}
+			return seqs(items)
 		}
 		want(t, "thread filter", page(messages.HistoryQuery{ThreadRoot: p64(m[1].Seq)}), m[4].Seq, m[1].Seq)
 		want(t, "sender filter", page(messages.HistoryQuery{SenderID: p64(b.ID)}), m[4].Seq, m[2].Seq)
