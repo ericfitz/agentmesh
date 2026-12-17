@@ -73,15 +73,19 @@ func (q *query) arg(v any) string {
 
 func ms(t time.Time) time.Time { return t.UTC().Truncate(time.Millisecond) }
 
-// selectMessages starts a read of live channels' messages. The caller adds
-// WHERE conditions with "m." columns.
+const (
+	liveChannelJoin = " JOIN channels c ON c.id = m.channel_id AND c.deleted_at IS NULL"
+	senderJoin      = " JOIN identities i ON i.id = m.sender_id"
+)
+
+// selectMessages projects the same columns for History and BySeqs. Both
+// callers supply a live-channel check and a sender lookup named i.
 func (q *query) selectMessages() string {
 	return "SELECT m.seq, m.channel_id, m.sender_id, i.name, m.sender_kind, m.session_id, m.display_name, m.created_at," +
 		" m.msg_type, CASE WHEN m.redacted = " + q.arg(q.d.Bool(true)) + " THEN NULL ELSE m.subject END," +
 		" CASE WHEN m.redacted = " + q.arg(q.d.Bool(true)) + " THEN NULL ELSE m.content END," +
 		" m.reply_to, m.thread_root, CASE WHEN m.redacted = " + q.arg(q.d.Bool(true)) + " THEN 1 ELSE 0 END, m.size_bytes" +
-		" FROM messages m JOIN channels c ON c.id = m.channel_id AND c.deleted_at IS NULL" +
-		" JOIN identities i ON i.id = m.sender_id WHERE "
+		" FROM messages m"
 }
 
 func scanMessage(rows *sql.Rows) (Message, error) {
@@ -187,6 +191,58 @@ func (s *Store) addMetadata(ctx context.Context, qr dialect.Queryer, items []Mes
 
 func positive(p *int64) bool { return p == nil || *p > 0 }
 
+// historySource checks one channel for the whole page. On Postgres a
+// plain join can make even a two-row page sort the entire channel (#134).
+// The correlated LIMIT keeps the single sender lookup on the inside of
+// the ordered scan. The lowest-sequence read needs no sender.
+func historySource(pgRange bool, channel string, withSender bool) string {
+	if pgRange {
+		source := ""
+		if withSender {
+			source = " JOIN LATERAL (SELECT name FROM identities WHERE id = m.sender_id LIMIT 1) i ON true"
+		}
+		return source + " WHERE EXISTS (SELECT 1 FROM channels c WHERE c.id = " + channel + " AND c.deleted_at IS NULL) AND "
+	}
+	if withSender {
+		return liveChannelJoin + senderJoin + " WHERE "
+	}
+	return liveChannelJoin + " WHERE "
+}
+
+// historyRange takes dialect placeholders only. The unbounded forward
+// scan finds the lowest retained sequence. All page bounds are exclusive.
+func historyRange(pgRange bool, channel, bound string, forward bool) (where, order string) {
+	// With channel equality Postgres can drop channel_id from the sort
+	// and scan msg_pk, filtering every other channel before the LIMIT.
+	// Bound both ends to this channel and order by msg_channel_seq_ix.
+	if pgRange {
+		lo, hi := "m.channel_id >= "+channel, "m.channel_id <= "+channel
+		if bound != "" {
+			key := "(" + channel + ", " + bound + ")"
+			if forward {
+				lo = "(m.channel_id, m.seq) > " + key
+			} else {
+				hi = "(m.channel_id, m.seq) < " + key
+			}
+		}
+		if forward {
+			return lo + " AND " + hi, " ORDER BY m.channel_id, m.seq"
+		}
+		return lo + " AND " + hi, " ORDER BY m.channel_id DESC, m.seq DESC"
+	}
+
+	where = "m.channel_id = " + channel
+	switch {
+	case forward && bound == "":
+		return where, " ORDER BY m.seq"
+	case forward:
+		return where + " AND m.seq > " + bound, " ORDER BY m.seq ASC"
+	case bound != "":
+		where += " AND m.seq < " + bound
+	}
+	return where, " ORDER BY m.seq DESC"
+}
+
 // History reads a page of the channel's messages on a live channel; a hidden
 // channel has none (channel-12). Limit+1 rows decide the has_older and
 // has_newer flags.
@@ -200,13 +256,21 @@ func (s *Store) History(ctx context.Context, qr dialect.Queryer, h HistoryQuery)
 	}
 	d := s.db.Dialect()
 	q := &query{d: d}
-	stmt := q.selectMessages() + "m.channel_id = " + q.arg(h.ChannelID)
-	switch {
-	case h.Before != nil:
-		stmt += " AND m.seq < " + q.arg(*h.Before)
-	case h.After != nil:
-		stmt += " AND m.seq > " + q.arg(*h.After)
+	stmt := q.selectMessages()
+	channel := q.arg(h.ChannelID)
+	var bound string
+	if h.Before != nil {
+		bound = q.arg(*h.Before)
+	} else if h.After != nil {
+		bound = q.arg(*h.After)
 	}
+	asc := h.After != nil
+	// Keep the simple join and equality when the sender is fixed.
+	// Otherwise a generic plan can read every channel key to intersect
+	// it with just a few sender keys and repeat the name lookup.
+	pgRange := d.Engine() == dialect.Postgres && h.SenderID == nil
+	where, order := historyRange(pgRange, channel, bound, asc)
+	stmt += historySource(pgRange, channel, true) + where
 	if h.ThreadRoot != nil {
 		stmt += " AND m.thread_root = " + q.arg(*h.ThreadRoot)
 	}
@@ -219,13 +283,7 @@ func (s *Store) History(ctx context.Context, qr dialect.Queryer, h HistoryQuery)
 	if h.Until != nil {
 		stmt += " AND m.created_at <= " + d.TimeParam(q.arg(ms(*h.Until)))
 	}
-	asc := h.After != nil
-	if asc {
-		stmt += " ORDER BY m.seq ASC"
-	} else {
-		stmt += " ORDER BY m.seq DESC"
-	}
-	stmt += d.Limit(q.arg(h.Limit + 1)) //nolint:gosec // only dialect text and placeholders are interpolated
+	stmt += order + d.Limit(q.arg(h.Limit+1)) //nolint:gosec // only dialect text and placeholders are interpolated
 	items, err := s.run(ctx, qr, q, stmt, nil)
 	if err != nil {
 		return HistoryPage{}, err
@@ -255,10 +313,13 @@ func (s *Store) History(ctx context.Context, qr dialect.Queryer, h HistoryQuery)
 func (s *Store) lowest(ctx context.Context, qr dialect.Queryer, channelID int64) (*int64, error) {
 	d := s.db.Dialect()
 	q := &query{d: d}
+	channel := q.arg(channelID)
+	pgRange := d.Engine() == dialect.Postgres
+	where, order := historyRange(pgRange, channel, "", true)
 	var low int64
 	err := qr.QueryRowContext(ctx,
-		"SELECT m.seq FROM messages m JOIN channels c ON c.id = m.channel_id AND c.deleted_at IS NULL WHERE m.channel_id = "+q.arg(channelID)+
-			" ORDER BY m.seq"+d.Limit(q.arg(1)), q.args...).Scan(&low) //nolint:gosec // only dialect text and placeholders are interpolated
+		"SELECT m.seq FROM messages m"+historySource(pgRange, channel, false)+where+
+			order+d.Limit(q.arg(1)), q.args...).Scan(&low) //nolint:gosec // only dialect text and placeholders are interpolated
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil //nolint:nilnil // nil means an empty channel
 	}
@@ -302,7 +363,7 @@ func (s *Store) BySeqs(ctx context.Context, qr dialect.Queryer, seqs []int64, ke
 		return nil, ErrBadQuery
 	}
 	q := &query{d: s.db.Dialect()}
-	stmt := q.selectMessages() + "m.seq IN ("
+	stmt := q.selectMessages() + liveChannelJoin + senderJoin + " WHERE m.seq IN ("
 	for i, seq := range padded(uniq) {
 		if i > 0 {
 			stmt += ", "
