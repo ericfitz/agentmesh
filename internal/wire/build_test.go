@@ -3,6 +3,7 @@ package wire_test
 import (
 	"log/slog"
 	"testing"
+	"time"
 
 	"github.com/ericfitz/agentmesh/internal/config"
 	"github.com/ericfitz/agentmesh/internal/handlers"
@@ -35,8 +36,8 @@ func TestBuild_NoStore(t *testing.T) {
 }
 
 func TestSettingsOf(t *testing.T) {
-	s := wire.SettingsOf(config.Config{InboxesEnabled: true, Registration: "enrollment", CatchupMaxMessages: 7})
-	if !s.Access.Inboxes() || s.Access.ChannelCreationOpen() || s.Registration != "enrollment" || s.CatchupMaxMessages != 7 {
+	s := wire.SettingsOf(config.Config{InboxesEnabled: true, Registration: "enrollment", CatchupMaxMessages: 7, RegistrationTokenGrace: 10 * time.Minute})
+	if !s.Access.Inboxes() || s.Access.ChannelCreationOpen() || s.Registration != "enrollment" || s.CatchupMaxMessages != 7 || s.RegistrationTokenGrace != 10*time.Minute {
 		t.Errorf("%+v", s)
 	}
 }
