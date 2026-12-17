@@ -143,8 +143,15 @@ func TestRowSourceStats_FailsClosed(t *testing.T) {
 			f.after = [][]driver.Value{{int64(1), "abc123", int64(0), "other", "AMTEST_O"}}
 		}, "still executing"},
 		"wrong parsing schema": {func(f *rowStatsFixture) { f.admin.rows[sqlFrag] = [][]driver.Value{{int64(1), "SOMEONE", nil}} }, "parsed by schema"},
-		"cursor aged out":      {func(f *rowStatsFixture) { f.admin.rows[sqlFrag] = nil }, "0 GV$SQL rows"},
-		"no plan lines":        {func(f *rowStatsFixture) { f.admin.rows[planFrag] = nil }, "no plan lines"},
+		"two cursor rows": {func(f *rowStatsFixture) {
+			f.admin.rows[sqlFrag] = append(f.admin.rows[sqlFrag], f.admin.rows[sqlFrag][0])
+			f.admin.onRecord = func(q string) {
+				if strings.Contains(q, "LEFT JOIN gv$sql") {
+					t.Error("unexpected diagnostic on duplicate rows")
+				}
+			}
+		}, "2 GV$SQL rows"},
+		"no plan lines": {func(f *rowStatsFixture) { f.admin.rows[planFrag] = nil }, "no plan lines"},
 		"all NULL statistics": {func(f *rowStatsFixture) {
 			f.admin.rows[planFrag] = [][]driver.Value{planRow(0, nil, "SELECT STATEMENT", nil, nil, nil)}
 		}, "carry no statistics"},
@@ -167,6 +174,108 @@ func TestRowSourceStats_FailsClosed(t *testing.T) {
 		if err == nil || lines != nil || !strings.Contains(err.Error(), tc.want) {
 			t.Errorf("%s: lines %v, err %v, want an error holding %q", name, lines, err, tc.want)
 		}
+	}
+}
+
+// A child that reappears during the diagnostic is no substitute for the
+// failed lookup. Do not read the plan again or advance the freshness guard.
+func TestRowSourceStats_MissingCursor(t *testing.T) {
+	const diag = "LEFT JOIN gv$sql"
+	for _, tc := range []struct {
+		phase   string
+		miss    int
+		rows    [][]driver.Value
+		failure error
+		want    []string
+	}{
+		{"before plan", 1, [][]driver.Value{{int64(2), nil, nil, nil, nil, nil, nil, nil, nil}}, nil, []string{"admin_inst_id=2", "children=none"}},
+		{"after plan", 2, [][]driver.Value{
+			{int64(2), int64(1), int64(0), int64(9), int64(5), int64(2), "VALID", "N", "AMTEST_O"},
+			{int64(2), int64(3), int64(4), int64(7), int64(3), int64(0), "INVALID", "Y", "private-marker"},
+		}, nil, []string{
+			"admin_inst_id=2",
+			"inst_id=1 child_number=0 executions=9 loads=5 invalidations=2 object_status=VALID is_obsolete=N schema_match=true",
+			"inst_id=3 child_number=4 executions=7 loads=3 invalidations=0 object_status=INVALID is_obsolete=Y schema_match=false",
+		}},
+		{"diagnostic error", 1, nil, errors.New("private-marker"), []string{"diagnostic unavailable"}},
+		{"interrupted", 1, nil, context.Canceled, []string{"diagnostic unavailable: canceled"}},
+	} {
+		t.Run(tc.phase, func(t *testing.T) {
+			f := newRowStatsFixture(t)
+			f.admin.rows[diag] = tc.rows
+			if tc.failure != nil {
+				f.admin.failOn[diag] = []error{tc.failure}
+			}
+			lookups, plans, diagnostics := 0, 0, 0
+			f.admin.onRecord = func(q string) {
+				switch {
+				case strings.Contains(q, sqlFrag):
+					lookups++
+					if lookups == tc.miss {
+						f.admin.rows[sqlFrag] = nil
+					}
+				case strings.Contains(q, planFrag):
+					plans++
+				case strings.Contains(q, diag):
+					diagnostics++
+					if strings.Contains(q, "abc123") || strings.Contains(strings.ToUpper(q), "SQL_TEXT") || strings.Contains(strings.ToUpper(q), "BIND_DATA") {
+						t.Error("unsafe diagnostic query")
+					}
+				}
+			}
+			lines, err := f.run(t, nil)
+			if err == nil || len(lines) > 0 || len(rowStatsSeen) != 0 {
+				t.Fatal("missing cursor produced statistics")
+			}
+			phase := "before plan"
+			if tc.miss == 2 {
+				phase = "after plan"
+			}
+			got := DescribeError("measure", err).Error()
+			for _, want := range append(tc.want, phase, "0 GV$SQL rows", "inst_id=1 prev_sql_id=abc123 prev_child_number=0") {
+				if !strings.Contains(got, want) {
+					t.Errorf("missing %q in diagnostic", want)
+				}
+			}
+			if strings.Contains(got, "private-marker") {
+				t.Error("diagnostic exposed driver or schema text")
+			}
+			if lookups != tc.miss || plans != tc.miss-1 || diagnostics != 1 || len(f.log) != 1 || len(f.dbc.statements(1)) != 3 {
+				t.Errorf("lookups=%d plans=%d diagnostics=%d, expected one failed lookup and no retries", lookups, plans, diagnostics)
+			}
+		})
+	}
+}
+
+// Bound the diagnostic even when a SQL id has many child cursors.
+// Scanner and driver values outside the metadata vocabulary stay private.
+func TestRowSourceStats_CursorDiagnosticLimits(t *testing.T) {
+	f := newRowStatsFixture(t)
+	f.after[0][1] = "private-marker!"
+	f.admin.rows[sqlFrag] = nil
+	const diag = "LEFT JOIN gv$sql"
+	for range 6 {
+		f.admin.rows[diag] = append(f.admin.rows[diag], []driver.Value{int64(2), int64(1), int64(0), nil, nil, nil, "private-marker", "private-marker", nil})
+	}
+	_, err := f.run(t, nil)
+	if err == nil {
+		t.Fatal("accepted missing cursor")
+	}
+	got := err.Error()
+	if strings.Contains(got, "private-marker") || strings.Count(got, "executions=? loads=? invalidations=? object_status=? is_obsolete=?") != 4 || !strings.HasSuffix(got, ", more") {
+		t.Fatal("missing or unsafe bounded cursor diagnostic")
+	}
+}
+
+// A canceled diagnostic must not invalidate the admin's checked session.
+func TestRowSourceStats_CanceledDiagnostic(t *testing.T) {
+	f := newRowStatsFixture(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	a := f.env.Admin().(*oraAdmin)
+	_ = a.cursorDiagnostic(ctx, sessionRow{})
+	if !a.p.checked {
+		t.Fatal("diagnostic dropped a healthy admin session")
 	}
 }
 

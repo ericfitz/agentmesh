@@ -9,6 +9,7 @@ import (
 	"encoding/xml"
 	"errors"
 	"fmt"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -227,9 +228,11 @@ type cursorInfo struct {
 	adaptive sql.NullString // IS_RESOLVED_ADAPTIVE_PLAN: NULL, 'N' or 'Y'
 }
 
+var cursorID = regexp.MustCompile(`^[a-z0-9]{1,13}$`)
+
 // cursorInfo reads the child cursor's execution count, parsing schema and
 // adaptive-plan state from GV$SQL.
-func (a *oraAdmin) cursorInfo(ctx context.Context, r sessionRow) (info cursorInfo, err error) {
+func (a *oraAdmin) cursorInfo(ctx context.Context, r sessionRow, phase string) (info cursorInfo, err error) {
 	rows := 0
 	err = a.admin(ctx, "SELECT executions, parsing_schema_name, is_resolved_adaptive_plan FROM gv$sql WHERE inst_id = :1 AND sql_id = :2 AND child_number = :3",
 		func(rs *sql.Rows) error {
@@ -242,13 +245,88 @@ func (a *oraAdmin) cursorInfo(ctx context.Context, r sessionRow) (info cursorInf
 			info.execs, info.schema = e.Int64, sc.String
 			return nil
 		}, r.inst, r.prevSQL, r.prevChild)
+	if err == nil && rows == 1 {
+		return info, nil
+	}
+	id := r.prevSQL
+	if !cursorID.MatchString(id) {
+		id = "?"
+	}
 	if err != nil {
-		return cursorInfo{}, rowStatsError("read the cursor of sql_id "+r.prevSQL, err)
+		return cursorInfo{}, rowStatsError(phase+": read the cursor of sql_id "+id, err)
 	}
-	if rows != 1 {
-		return cursorInfo{}, fmt.Errorf("storetest: row-source statistics: %d GV$SQL rows for sql_id %s, want 1 (the cursor aged out?)", rows, r.prevSQL)
+	msg := fmt.Sprintf("storetest: row-source statistics: %s: %d GV$SQL rows, want 1 (inst_id=%d prev_sql_id=%s prev_child_number=%d)", phase, rows, r.inst, id, r.prevChild)
+	if rows == 0 {
+		msg += " " + a.cursorDiagnostic(ctx, r)
 	}
-	return info, nil
+	return cursorInfo{}, &describedError{text: msg}
+}
+
+// cursorDiagnostic is a later observation, never a replacement for the
+// failed lookup. Show the requested child first if it reappears, then
+// siblings on its instance before rows elsewhere can fill the sample.
+// The outer join retains the admin instance even without a visible child.
+// A schema mismatch can suggest a recursive cursor. Report only the
+// comparison, never names, SQL text or bind data.
+func (a *oraAdmin) cursorDiagnostic(ctx context.Context, r sessionRow) string {
+	// Starting a canceled query would discard the pinned admin session.
+	if err := ctx.Err(); err != nil {
+		return DescribeError("diagnostic unavailable", err).Error()
+	}
+	const q = `SELECT SYS_CONTEXT('USERENV','INSTANCE'), s.inst_id, s.child_number,
+       s.executions, s.loads, s.invalidations, s.object_status, s.is_obsolete, s.parsing_schema_name
+  FROM dual LEFT JOIN gv$sql s ON s.sql_id = :1
+ ORDER BY CASE WHEN s.inst_id = :2
+               THEN CASE WHEN s.child_number = :3 THEN 0 ELSE 1 END
+               ELSE 2 END, s.inst_id, s.child_number, s.child_address
+ FETCH FIRST 5 ROWS ONLY`
+	var admin int64
+	var children []string
+	err := a.admin(ctx, q, func(row *sql.Rows) error {
+		var inst, child, execs, loads, invalidations sql.NullInt64
+		var status, obsolete, schema sql.NullString
+		if err := row.Scan(&admin, &inst, &child, &execs, &loads, &invalidations, &status, &obsolete, &schema); err != nil {
+			return err
+		}
+		if !inst.Valid || len(children) > 4 {
+			return nil
+		}
+		if len(children) == 4 {
+			children = append(children, "more")
+			return nil
+		}
+		switch status.String {
+		case "VALID", "VALID_AUTH_ERROR", "VALID_COMPILE_ERROR", "VALID_UNAUTH", "INVALID_UNAUTH", "INVALID":
+		default:
+			status.String = "?"
+		}
+		if obsolete.String != "Y" && obsolete.String != "N" {
+			obsolete.String = "?"
+		}
+		number := func(n sql.NullInt64) string {
+			if !n.Valid {
+				return "?"
+			}
+			return strconv.FormatInt(n.Int64, 10)
+		}
+		match := "?"
+		if schema.Valid {
+			match = strconv.FormatBool(schema.String == r.schema)
+		}
+		children = append(children, fmt.Sprintf("inst_id=%d child_number=%s executions=%s loads=%s invalidations=%s object_status=%s is_obsolete=%s schema_match=%s",
+			inst.Int64, number(child), number(execs), number(loads), number(invalidations), status.String, obsolete.String, match))
+		return nil
+	}, r.prevSQL, r.inst, r.prevChild)
+	if err != nil {
+		return DescribeError("diagnostic unavailable", err).Error()
+	}
+	if admin == 0 {
+		return "diagnostic unavailable (no admin instance)"
+	}
+	if len(children) == 0 {
+		children = append(children, "none")
+	}
+	return fmt.Sprintf("admin_inst_id=%d children=%s", admin, strings.Join(children, ", "))
 }
 
 // readRowSource checks that fn's last statement is the session's last cursor
@@ -272,7 +350,7 @@ func (a *oraAdmin) readRowSource(ctx context.Context, user, id string, trace *ro
 		return nil, errors.New("storetest: row-source statistics: fn ran no statement on the connection")
 	}
 	sqlID := after.prevSQL
-	first, err := a.cursorInfo(ctx, after)
+	first, err := a.cursorInfo(ctx, after, "before plan")
 	if err != nil {
 		return nil, err
 	}
@@ -296,7 +374,7 @@ func (a *oraAdmin) readRowSource(ctx context.Context, user, id string, trace *ro
 		trace.Raw = raw
 		// Read after the plan, so an adaptive plan that resolved meanwhile is
 		// seen as resolved.
-		again, err := a.cursorInfo(ctx, after)
+		again, err := a.cursorInfo(ctx, after, "after plan")
 		if err != nil {
 			return nil, err
 		}

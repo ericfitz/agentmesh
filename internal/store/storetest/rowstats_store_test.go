@@ -297,3 +297,20 @@ func TestOra_RowSourceStats(t *testing.T) {
 }
 
 func i64(n int64) string { return strconv.FormatInt(n, 10) }
+
+// A deliberately impossible child exercises the diagnostic query and its
+// grants even when every real measurement finds its cursor.
+func TestOra_MissingRowSourceCursor(t *testing.T) {
+	EachEngine(t, func(t *testing.T, env *Env) {
+		if env.Engine != dialect.Oracle {
+			t.Skip("Oracle only")
+		}
+		a := env.Admin().(*oraAdmin)
+		// Real SQL ids have 13 characters. A short id leaves the outer join
+		// empty on the right and must still report the admin's instance.
+		_, err := a.cursorInfo(t.Context(), sessionRow{inst: 1, prevSQL: "absent", prevChild: -1}, "before plan")
+		if err == nil || !strings.Contains(err.Error(), "admin_inst_id=") || !strings.Contains(err.Error(), "children=none") {
+			t.Fatalf("missing cursor: %v", DescribeError("diagnostic", err))
+		}
+	})
+}
