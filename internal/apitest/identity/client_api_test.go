@@ -689,8 +689,12 @@ func TestRevokeToken_TokenTypeHint(t *testing.T) {
 
 func TestRule_identity_28_ReplayAcrossEndpoints(t *testing.T) {
 	a, b := apitest.StartRealPair(t, func(c *config.Config) {
+		c.PublicBaseURL = "https://mesh.example"
 		c.RateAuthPerMinute = 100
 	})
+	if a.Issuer != b.Issuer {
+		t.Fatal("replay test requires both replicas to accept the same audience")
+	}
 	k, priv := genClientEdKey(t, "xep-k1")
 	reg := registerJWTAgent(t, a, "xep-jwt", k)
 	secAg := registerSecretAgent(t, a, "xep-holder")
@@ -728,7 +732,7 @@ func TestRule_identity_28_ReplayAcrossEndpoints(t *testing.T) {
 
 	// Case 1: revoke on A, then token on B -> 200 then 401 invalid_client, 0 new token rows.
 	t1 := issueBasicToken(t, a, secAg.ClientID, secAg.ClientSecret)
-	a1 := signClientEdAssertion(t, priv, "xep-k1", reg.ClientID, a.URL, "xep-jti-1", dbNow)
+	a1 := signClientEdAssertion(t, priv, "xep-k1", reg.ClientID, a.Issuer, "xep-jti-1", dbNow)
 	if st, _, raw := clientRawReq(t, a, http.MethodPost, "/oauth/revoke", "application/x-www-form-urlencoded", revokeForm(t1, a1)); st != http.StatusOK {
 		t.Fatalf("case 1 revoke = %d (%s), want 200", st, safeErrCode(raw))
 	}
@@ -741,7 +745,7 @@ func TestRule_identity_28_ReplayAcrossEndpoints(t *testing.T) {
 
 	// Case 2: token on A, then revoke on B -> 200 then 401 invalid_client, target token NOT revoked.
 	t2 := issueBasicToken(t, a, secAg.ClientID, secAg.ClientSecret)
-	a2 := signClientEdAssertion(t, priv, "xep-k1", reg.ClientID, a.URL, "xep-jti-2", dbNow)
+	a2 := signClientEdAssertion(t, priv, "xep-k1", reg.ClientID, a.Issuer, "xep-jti-2", dbNow)
 	if st, _, raw := clientRawReq(t, a, http.MethodPost, "/oauth/token", "application/x-www-form-urlencoded", tokenForm(a2)); st != http.StatusOK {
 		t.Fatalf("case 2 token = %d (%s), want 200", st, safeErrCode(raw))
 	}
@@ -754,7 +758,7 @@ func TestRule_identity_28_ReplayAcrossEndpoints(t *testing.T) {
 
 	// Case 3: revoke on A, then revoke on B -> 200 then 401 invalid_client.
 	t3 := issueBasicToken(t, a, secAg.ClientID, secAg.ClientSecret)
-	a3 := signClientEdAssertion(t, priv, "xep-k1", reg.ClientID, a.URL, "xep-jti-3", dbNow)
+	a3 := signClientEdAssertion(t, priv, "xep-k1", reg.ClientID, a.Issuer, "xep-jti-3", dbNow)
 	if st, _, raw := clientRawReq(t, a, http.MethodPost, "/oauth/revoke", "application/x-www-form-urlencoded", revokeForm(t3, a3)); st != http.StatusOK {
 		t.Fatalf("case 3 first revoke = %d (%s), want 200", st, safeErrCode(raw))
 	}
@@ -764,7 +768,7 @@ func TestRule_identity_28_ReplayAcrossEndpoints(t *testing.T) {
 
 	// Case 4: revoke with a token value that revokes nothing on A, then token on B -> 200 then 401, no new token row.
 	beforeCount := countTokens()
-	a4 := signClientEdAssertion(t, priv, "xep-k1", reg.ClientID, a.URL, "xep-jti-4", dbNow)
+	a4 := signClientEdAssertion(t, priv, "xep-k1", reg.ClientID, a.Issuer, "xep-jti-4", dbNow)
 	if st, _, raw := clientRawReq(t, a, http.MethodPost, "/oauth/revoke", "application/x-www-form-urlencoded", revokeForm("does-not-revoke-anything", a4)); st != http.StatusOK {
 		t.Fatalf("case 4 noop revoke = %d (%s), want 200", st, safeErrCode(raw))
 	}
@@ -773,6 +777,13 @@ func TestRule_identity_28_ReplayAcrossEndpoints(t *testing.T) {
 	}
 	if afterCount := countTokens(); afterCount != beforeCount {
 		t.Fatalf("case 4 jwt token rows grew from %d to %d", beforeCount, afterCount)
+	}
+
+	// A new assertion with the same audience must authenticate on replica B.
+	// This rules out a 401 caused by a mismatched audience.
+	fresh := signClientEdAssertion(t, priv, "xep-k1", reg.ClientID, a.Issuer, "xep-control", dbNow)
+	if st, _, raw := clientRawReq(t, b, http.MethodPost, "/oauth/token", "application/x-www-form-urlencoded", tokenForm(fresh)); st != http.StatusOK {
+		t.Fatalf("fresh assertion on replica B = %d (%s), want 200", st, safeErrCode(raw))
 	}
 }
 
