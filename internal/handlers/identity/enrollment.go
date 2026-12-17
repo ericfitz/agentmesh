@@ -15,6 +15,7 @@ import (
 	"github.com/ericfitz/agentmesh/internal/name"
 	"github.com/ericfitz/agentmesh/internal/problem"
 	"github.com/ericfitz/agentmesh/internal/secret"
+	"github.com/ericfitz/agentmesh/internal/store"
 	"github.com/ericfitz/agentmesh/internal/store/identities"
 	"github.com/ericfitz/agentmesh/internal/store/ports"
 )
@@ -152,7 +153,7 @@ func (h Handlers) CreateEnrollmentToken(ctx context.Context, req api.CreateEnrol
 		return ierr
 	})
 	if err != nil {
-		return nil, kit.Problem(h.d, err)
+		return nil, enrollTxError(h.d, attempt, tok.ID, err)
 	}
 	attempt.Target(strconv.FormatInt(tok.ID, 10))
 	return api.CreateEnrollmentToken201JSONResponse{
@@ -161,6 +162,16 @@ func (h Handlers) CreateEnrollmentToken(ctx context.Context, req api.CreateEnrol
 			Token:           raw.Reveal(),
 		},
 	}, nil
+}
+
+// enrollTxError maps an enrollment-token creation transaction error to its
+// problem while attaching the allocated numeric token id to the audit target
+// when the commit outcome is unknown (#132).
+func enrollTxError(d kit.Deps, attempt *kit.Attempt, tokID int64, err error) error {
+	if errors.Is(err, store.ErrCommitUnknown) && tokID > 0 {
+		attempt.Target(strconv.FormatInt(tokID, 10))
+	}
+	return kit.Problem(d, err)
 }
 
 // ListEnrollmentTokens lists enrollment tokens ordered by id (identity-54, api-40).

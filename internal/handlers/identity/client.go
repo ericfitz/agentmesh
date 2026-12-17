@@ -15,7 +15,6 @@ import (
 	"github.com/ericfitz/agentmesh/internal/name"
 	"github.com/ericfitz/agentmesh/internal/oauth"
 	"github.com/ericfitz/agentmesh/internal/problem"
-	"github.com/ericfitz/agentmesh/internal/store/dialect"
 	"github.com/ericfitz/agentmesh/internal/store/hook"
 	"github.com/ericfitz/agentmesh/internal/store/identities"
 	"github.com/ericfitz/agentmesh/internal/store/idrow"
@@ -211,8 +210,10 @@ func (h Handlers) RevokeToken(ctx context.Context, _ api.RevokeTokenRequestObjec
 		if h.s.Auth == nil {
 			return nil, problem.New(problem.Internal, problem.DetailInternal)
 		}
-		client, err := h.s.Auth.Client(ctx, form, addr)
-		if err != nil {
+		// ADR 0005 Decision 27: Auth.Client records the assertion's jti on
+		// both /oauth/token and /oauth/revoke, while PurgeJTIs runs on the
+		// token endpoint only.
+		if _, err := h.s.Auth.Client(ctx, form, addr); err != nil {
 			if oerr, ok := errors.AsType[*oauth.Error](err); ok && oerr != nil {
 				return nil, oerr
 			}
@@ -221,28 +222,16 @@ func (h Handlers) RevokeToken(ctx context.Context, _ api.RevokeTokenRequestObjec
 			}
 			return nil, oauth.StoreError(h.d.DB, err)
 		}
-		// Best-effort bounded purge of expired assertion JTIs in its own
-		// transaction after a private_key_jwt assertion was recorded.
-		if client.Method == authMethodJWT && h.s.Identities != nil {
-			if _, perr := h.s.Identities.PurgeJTIs(ctx); perr != nil && h.d.Log != nil {
-				class := dialect.Other
-				if h.d.DB != nil {
-					class = h.d.DB.Class(perr)
-				}
-				h.d.Log.LogAttrs(ctx, slog.LevelWarn, "jti purge failed",
-					slog.String("request_id", middleware.RequestIDFrom(ctx)),
-					slog.String("error_class", class.String()))
-			}
-		}
 	}
 
 	rawToken := form["token"]
 	if rawToken == "" {
 		return nil, oauth.InvalidRequest()
 	}
-	if hint, ok := form["token_type_hint"]; ok && hint != "access_token" {
-		return nil, oauth.InvalidRequest()
-	}
+	// RFC 7009 section 2.2 / ADR 0005 Decision 50: any token_type_hint within
+	// oauth.Decode's 64-byte form bound (empty included) is ignored and the
+	// token is looked up as an access token. Hints over the bound were already
+	// refused with 400 invalid_request by oauth.Decode.
 
 	if h.d.DB == nil || h.s.Tokens == nil {
 		return nil, problem.New(problem.Internal, problem.DetailInternal)

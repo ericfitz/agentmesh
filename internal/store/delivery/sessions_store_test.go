@@ -70,25 +70,6 @@ func closeFor(t *testing.T, db *store.DB, s *delivery.Store, who, id int64) bool
 	return closed
 }
 
-func moveLease(t *testing.T, env *storetest.Env, id int64, offset time.Duration) {
-	t.Helper()
-	d := env.DB.Dialect()
-	p := d.Placeholder
-	//nolint:gosec // Only dialect expressions are composed. The offset and IDs are bound.
-	if _, err := env.Owner.ExecContext(t.Context(), "UPDATE sessions SET lease_expires_at="+d.NowPlusMillis(p(1))+" WHERE id="+p(2), offset.Milliseconds(), id); err != nil {
-		t.Fatal(err)
-	}
-}
-
-func readLease(t *testing.T, db *store.DB, id int64) time.Time {
-	t.Helper()
-	var v time.Time
-	if err := db.SQL().QueryRowContext(t.Context(), "SELECT lease_expires_at FROM sessions WHERE id="+db.Dialect().Placeholder(1), id).Scan(&v); err != nil {
-		t.Fatal(err)
-	}
-	return v
-}
-
 func TestRule_delivery_02_DisplayNames(t *testing.T) {
 	storetest.EachEngine(t, func(t *testing.T, env *storetest.Env) {
 		a := fixture.NewAgent(t, env)
@@ -103,7 +84,7 @@ func TestRule_delivery_02_DisplayNames(t *testing.T) {
 		}
 		first := check("", "")
 		second := check("", "-2")
-		moveLease(t, env, second, -time.Minute)
+		fixture.MoveSessionLease(t, env, second, -time.Minute)
 		check("", "-3")
 		check("hint", "/hint")
 		check("hint", "/hint-2")
@@ -111,7 +92,7 @@ func TestRule_delivery_02_DisplayNames(t *testing.T) {
 			t.Fatal("did not close")
 		}
 		check("", "")
-		moveLease(t, env, second, -2*time.Hour)
+		fixture.MoveSessionLease(t, env, second, -2*time.Hour)
 		check("", "-2")
 	})
 }
@@ -214,8 +195,8 @@ func TestClose_QueuedRenewal(t *testing.T) {
 			t.Fatal(err)
 		}
 		id := v.View.ID()
-		moveLease(t, env, id, 15*time.Second)
-		before := readLease(t, db, id)
+		fixture.MoveSessionLease(t, env, id, 15*time.Second)
+		before := fixture.ReadSessionLease(t, db, id)
 		tx, err := db.SQL().BeginTx(ctx, nil)
 		if err != nil {
 			t.Fatal(err)
@@ -239,7 +220,7 @@ func TestClose_QueuedRenewal(t *testing.T) {
 		if err := <-done; !errors.Is(err, ports.ErrSessionNotFound) {
 			t.Fatalf("renew after close: %v", err)
 		}
-		if !before.Equal(readLease(t, db, id)) {
+		if !before.Equal(fixture.ReadSessionLease(t, db, id)) {
 			t.Fatal("renew extended a closed session")
 		}
 	})
@@ -251,7 +232,7 @@ func TestRule_delivery_03_LeaseAndStates(t *testing.T) {
 		a := fixture.NewAgent(t, env)
 		s := sessionStore(db, 100)
 		v := openFor(t, db, s, a.ID, delivery.OpenParams{})
-		if !v.LeaseExpiresAt.Equal(readLease(t, db, v.View.ID())) {
+		if !v.LeaseExpiresAt.Equal(fixture.ReadSessionLease(t, db, v.View.ID())) {
 			t.Error("expiry differs from stored lease")
 		}
 		for _, tc := range []struct {
@@ -260,7 +241,7 @@ func TestRule_delivery_03_LeaseAndStates(t *testing.T) {
 		}{
 			{-4 * time.Second, access.SessionLive}, {-6 * time.Second, access.SessionLapsed}, {-time.Hour - 6*time.Second, access.SessionGone},
 		} {
-			moveLease(t, env, v.View.ID(), tc.offset)
+			fixture.MoveSessionLease(t, env, v.View.ID(), tc.offset)
 			got, err := s.SessionView(ctx, db.SQL(), a.ID, delivery.FormatSessionID(v.View.ID()))
 			if err != nil || got.State() != tc.want || got.ID() != v.View.ID() {
 				t.Errorf("offset %v: state %v, want %v: %v", tc.offset, got.State(), tc.want, err)
@@ -323,7 +304,7 @@ func TestRule_delivery_04_Resume(t *testing.T) {
 		try(b.ID, v, false)
 		live := try(a.ID, v, true)
 		try(a.ID, v, false)
-		moveLease(t, env, sid, -time.Minute)
+		fixture.MoveSessionLease(t, env, sid, -time.Minute)
 		resumed := try(a.ID, live, true)
 		checkPending(t, db, sid, 1)
 		if !closeFor(t, db, s, a.ID, sid) {
@@ -331,7 +312,7 @@ func TestRule_delivery_04_Resume(t *testing.T) {
 		}
 		try(a.ID, resumed, false)
 		gone := openFor(t, db, s, a.ID, delivery.OpenParams{})
-		moveLease(t, env, gone.View.ID(), -2*time.Hour)
+		fixture.MoveSessionLease(t, env, gone.View.ID(), -2*time.Hour)
 		try(a.ID, gone, false)
 	})
 }
@@ -384,8 +365,8 @@ func TestRule_delivery_07_LapsedAndGone(t *testing.T) {
 			offset time.Duration
 			want   error
 		}{{-time.Minute, ports.ErrSessionLapsed}, {-2 * time.Hour, ports.ErrSessionNotFound}} {
-			moveLease(t, env, id, tc.offset)
-			before := readLease(t, db, id)
+			fixture.MoveSessionLease(t, env, id, tc.offset)
+			before := fixture.ReadSessionLease(t, db, id)
 			if _, err := s.Touch(ctx, a.ID, id); !errors.Is(err, tc.want) {
 				t.Errorf("touch: %v, want %v", err, tc.want)
 			}
@@ -395,7 +376,7 @@ func TestRule_delivery_07_LapsedAndGone(t *testing.T) {
 			if _, err := s.ResolveSession(ctx, b.ID, sid); !errors.Is(err, ports.ErrSessionNotFound) {
 				t.Errorf("foreign resolver: %v", err)
 			}
-			if closeFor(t, db, s, a.ID, id) || !before.Equal(readLease(t, db, id)) {
+			if closeFor(t, db, s, a.ID, id) || !before.Equal(fixture.ReadSessionLease(t, db, id)) {
 				t.Error("lapsed or gone session changed")
 			}
 		}
@@ -410,16 +391,16 @@ func TestRule_delivery_08_Resolver(t *testing.T) {
 		v := openFor(t, db, s, a.ID, delivery.OpenParams{})
 		id := v.View.ID()
 		sid := delivery.FormatSessionID(id)
-		moveLease(t, env, id, 10*time.Second)
-		before := readLease(t, db, id)
+		fixture.MoveSessionLease(t, env, id, 10*time.Second)
+		before := fixture.ReadSessionLease(t, db, id)
 		got, err := s.ResolveSession(ctx, a.ID, sid)
-		if err != nil || got != v.View || !readLease(t, db, id).After(before) {
+		if err != nil || got != v.View || !fixture.ReadSessionLease(t, db, id).After(before) {
 			t.Fatalf("resolver did not renew: %v", err)
 		}
 		// An armed watch may extend the lease past the usual renewal time.
-		moveLease(t, env, id, time.Hour)
-		extended := readLease(t, db, id)
-		if _, err := s.ResolveSession(ctx, a.ID, sid); err != nil || !readLease(t, db, id).Equal(extended) {
+		fixture.MoveSessionLease(t, env, id, time.Hour)
+		extended := fixture.ReadSessionLease(t, db, id)
+		if _, err := s.ResolveSession(ctx, a.ID, sid); err != nil || !fixture.ReadSessionLease(t, db, id).Equal(extended) {
 			t.Fatalf("resolver shortened watch: %v", err)
 		}
 		if expiry, err := s.Touch(ctx, a.ID, id); err != nil || !expiry.Equal(extended) {

@@ -22,16 +22,17 @@ import (
 // Settings are the server settings a handler reads. Each duration carries
 // its unit in the config key that sets it (api-03).
 type Settings struct {
-	Access               access.Settings
-	Registration         string // "open" or "enrollment"
-	Issuer               string // the issuer identifier (identity-29): public_base_url, or the loopback listener's origin
-	AgentTokenLifetime   time.Duration
-	SessionLease         time.Duration
-	SessionRetention     time.Duration
-	WatchMax             time.Duration
-	CatchupMaxAge        time.Duration
-	CatchupMaxMessages   int
-	IdempotencyRetention time.Duration
+	Access                 access.Settings
+	Registration           string // "open" or "enrollment"
+	Issuer                 string // the issuer identifier (identity-29): public_base_url, or the loopback listener's origin
+	AgentTokenLifetime     time.Duration
+	RegistrationTokenGrace time.Duration // identity-72: 0 opens no window
+	SessionLease           time.Duration
+	SessionRetention       time.Duration
+	WatchMax               time.Duration
+	CatchupMaxAge          time.Duration
+	CatchupMaxMessages     int
+	IdempotencyRetention   time.Duration
 }
 
 // Deps are what every handler package is built from.
@@ -113,8 +114,23 @@ func Problem(d Deps, err error) error {
 	if class == dialect.Other && (errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)) {
 		class = dialect.LostConnection
 	}
-	return middleware.StoreProblem(class, commitUnknown)
+	p := middleware.StoreProblem(class, commitUnknown)
+	if commitUnknown {
+		return commitUnknownError{pe: p}
+	}
+	return p
 }
+
+// commitUnknownError wraps a store.ErrCommitUnknown problem so problem.From
+// sees the exact *problem.Error while errors.Is(err, store.ErrCommitUnknown)
+// remains the single source of truth for audit marking (#132).
+type commitUnknownError struct {
+	pe *problem.Error
+}
+
+func (e commitUnknownError) Error() string { return e.pe.Error() }
+
+func (e commitUnknownError) Unwrap() []error { return []error{e.pe, store.ErrCommitUnknown} }
 
 // Idem returns the request's Idempotency-Key ("" when it carries none) and
 // the fingerprint of the request, both set by the chain's idempotency step.
@@ -147,7 +163,10 @@ func Audit(ctx context.Context, log *slog.Logger, operation, target, outcome str
 		}
 		a = append(a, at)
 	}
-	log.LogAttrs(ctx, slog.LevelInfo, "audit", a...)
+	// Detach request cancellation so an audit line (especially for an unknown
+	// commit outcome caused by a canceled or expired request) is still written
+	// even by context-aware slog handlers (#132).
+	log.LogAttrs(context.WithoutCancel(ctx), slog.LevelInfo, "audit", a...)
 }
 
 // Attempt records one administrative attempt by a caller who passed the
@@ -184,6 +203,10 @@ func (a *Attempt) Skip() { a.skip = true }
 
 // Finish writes the line. Use it as `defer a.Finish(&err)` with err the
 // handler's named error result. A panic is recorded as internal and goes on.
+// commit_unknown=true means a commit during the request had an unknown
+// outcome. It may have been a session lease renewal or an idempotency
+// receipt. The administrator's write may never have started. Check the
+// target's state before retrying.
 func (a *Attempt) Finish(errp *error) {
 	if r := recover(); r != nil {
 		a.write(string(problem.Internal))
@@ -194,21 +217,31 @@ func (a *Attempt) Finish(errp *error) {
 		err = *errp
 	}
 	outcome := "ok"
+	var extra []slog.Attr
 	if err != nil {
 		code := problem.From(err).Code
 		if code == problem.Forbidden || code == problem.Unauthenticated {
 			return
 		}
 		outcome = string(code)
+		if errors.Is(err, store.ErrCommitUnknown) {
+			extra = append(extra, slog.Bool("commit_unknown", true))
+		}
 	}
-	a.write(outcome)
+	a.write(outcome, extra...)
 }
 
-func (a *Attempt) write(outcome string) {
+func (a *Attempt) write(outcome string, extra ...slog.Attr) {
 	if a.skip {
 		return
 	}
-	Audit(a.ctx, a.log, a.op, a.target, outcome, a.attrs...)
+	attrs := a.attrs
+	if len(extra) > 0 {
+		attrs = make([]slog.Attr, 0, len(a.attrs)+len(extra))
+		attrs = append(attrs, a.attrs...)
+		attrs = append(attrs, extra...)
+	}
+	Audit(a.ctx, a.log, a.op, a.target, outcome, attrs...)
 }
 
 // LockCaller locks the caller's identities row and the others' in ascending id

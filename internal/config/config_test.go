@@ -216,6 +216,9 @@ func TestConfig_Bounds(t *testing.T) {
 		{"db_connect", withKey("db_connect", "\"host=127.0.0.1\\nport=5432\"")},
 		{"db_connect", withKey("db_connect", "\"host=127.0.0.1\\x7fport=5432\"")},
 		{"db_connect", withKey("db_connect", "\"postgres://127.0.0.1/x?a=b\\r\\nc=d\"")},
+		{"registration_token_grace_minutes", withKey("registration_token_grace_minutes", "-1")},
+		{"registration_token_grace_minutes", withKey("registration_token_grace_minutes", "16")},
+		{"registration_token_grace_minutes", withKey("registration_token_grace_minutes", "soon")},
 		{"db_wallet_dir", withKey("db_wallet_dir", "/w")},
 		{"db_owner", withKey("db_owner", "Owner")},
 		{"db_runtime_role", withKey("db_runtime_role", "1role")},
@@ -592,18 +595,19 @@ func TestLoad_PostgresMultiHostURL(t *testing.T) {
 // part2Keys classifies each key part 2 adds (api-03): a duration carries its
 // unit in its name; the rest are enums, a count, a file or a URL.
 var part2Keys = map[string]string{
-	"agent_token_lifetime_minutes": "minutes",
-	"session_lease_seconds":        "seconds",
-	"session_retention_hours":      "hours",
-	"watch_max_seconds":            "seconds",
-	"catchup_max_age_hours":        "hours",
-	"idempotency_retention_hours":  "hours",
-	"inboxes":                      "enum",
-	"channel_creation":             "enum",
-	"registration":                 "enum",
-	"catchup_max_messages":         "count",
-	"bootstrap_file":               "file",
-	"public_base_url":              "url",
+	"agent_token_lifetime_minutes":     "minutes",
+	"registration_token_grace_minutes": "minutes",
+	"session_lease_seconds":            "seconds",
+	"session_retention_hours":          "hours",
+	"watch_max_seconds":                "seconds",
+	"catchup_max_age_hours":            "hours",
+	"idempotency_retention_hours":      "hours",
+	"inboxes":                          "enum",
+	"channel_creation":                 "enum",
+	"registration":                     "enum",
+	"catchup_max_messages":             "count",
+	"bootstrap_file":                   "file",
+	"public_base_url":                  "url",
 }
 
 func TestConfig_Part2Settings(t *testing.T) {
@@ -617,6 +621,7 @@ func TestConfig_Part2Settings(t *testing.T) {
 			got, want any
 		}{
 			{"agent_token_lifetime_minutes", c.AgentTokenLifetime, 60 * time.Minute},
+			{"registration_token_grace_minutes", c.RegistrationTokenGrace, 10 * time.Minute},
 			{"session_lease_seconds", c.SessionLease, 60 * time.Second},
 			{"session_retention_hours", c.SessionRetention, 24 * time.Hour},
 			{"watch_max_seconds", c.WatchMax, 50 * time.Second},
@@ -641,6 +646,7 @@ func TestConfig_Part2Settings(t *testing.T) {
 			lo, hi int
 		}{
 			{"agent_token_lifetime_minutes", 1, 1440},
+			{"registration_token_grace_minutes", 0, 15},
 			{"session_lease_seconds", 5, 3600},
 			{"session_retention_hours", 1, 720},
 			{"watch_max_seconds", 1, 3600},

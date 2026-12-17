@@ -39,7 +39,7 @@ func (s *Store) BackfillInboxesWithLogger(ctx context.Context, log *slog.Logger)
 	if log == nil {
 		log = slog.Default()
 	}
-	if !s.inboxes {
+	if !s.opts.Inboxes {
 		return 0, nil
 	}
 	d := s.db.Dialect()

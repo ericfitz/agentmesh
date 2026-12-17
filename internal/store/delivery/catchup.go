@@ -48,7 +48,7 @@ func (s *Store) seedCursors(ctx context.Context, tx *sql.Tx, id int64, params Op
 		}
 		return nil
 	}
-	n := s.catchupMaxMessages
+	n := s.opts.CatchupMaxMessages
 	if n < 1 || n > 10000 || params.CatchupMessages < 0 || params.CatchupMessages > 10000 {
 		return errors.New("delivery: invalid catch-up limit")
 	}
@@ -63,10 +63,10 @@ func (s *Store) seedCursors(ctx context.Context, tx *sql.Tx, id int64, params Op
 	keep := "recent.seq"
 	switch params.Backlog {
 	case "", "recent":
-		if s.catchupMaxAge < time.Hour || s.catchupMaxAge > 8760*time.Hour {
+		if s.opts.CatchupMaxAge < time.Hour || s.opts.CatchupMaxAge > 8760*time.Hour {
 			return errors.New("delivery: invalid catch-up age")
 		}
-		args = append(args, -s.catchupMaxAge.Milliseconds())
+		args = append(args, -s.opts.CatchupMaxAge.Milliseconds())
 		keep = "CASE WHEN recent.created_at>" + d.NowPlusMillis(p(len(args))) + " THEN recent.seq END"
 	case "all":
 	default:

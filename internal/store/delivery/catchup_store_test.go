@@ -26,7 +26,11 @@ type window struct {
 
 func newWindow(t *testing.T, env *storetest.Env, n int) window {
 	t.Helper()
-	a := fixture.NewAgent(t, env)
+	return newWindowFor(t, env, fixture.NewAgent(t, env), n)
+}
+
+func newWindowFor(t *testing.T, env *storetest.Env, a fixture.Agent, n int) window {
+	t.Helper()
 	ch := fixture.NewChannel(t, env, a)
 	ctx, db := t.Context(), env.DB
 	sub, _, err := subscribe(ctx, db, a.ID, ch, true)

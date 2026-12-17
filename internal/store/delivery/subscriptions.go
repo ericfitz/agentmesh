@@ -107,7 +107,7 @@ func (l LockedSubscription) Subscribe(ctx context.Context, fromOldest bool) (Sub
 	if l.Exists() {
 		return l.existing, false, nil
 	}
-	if l.s.sessionRetention < time.Hour || l.s.sessionRetention > 720*time.Hour {
+	if l.s.opts.SessionRetention < time.Hour || l.s.opts.SessionRetention > 720*time.Hour {
 		return Subscription{}, false, errors.New("delivery: invalid session retention")
 	}
 	d := l.s.db.Dialect()
@@ -130,7 +130,7 @@ func (l LockedSubscription) Subscribe(ctx context.Context, fromOldest bool) (Sub
 		return Subscription{}, false, l.s.db.Describe("delivery: read subscription time", err)
 	}
 	sub.CreatedAt = sub.CreatedAt.UTC()
-	cutoff := -(l.s.sessionRetention + store.SessionGrace).Milliseconds()
+	cutoff := -(l.s.opts.SessionRetention + store.SessionGrace).Milliseconds()
 	stmt := "INSERT INTO cursors (session_id,subscription_id,seq) SELECT id," + p(1) + "," + p(2) + " FROM sessions WHERE identity_id=" + p(3) + " AND closed_at IS NULL AND lease_expires_at > " + d.NowPlusMillis(p(4)) //nolint:gosec // Only dialect SQL is interpolated. All values are bound.
 	if _, err := l.tx.ExecContext(ctx, stmt, id, sub.StartSeq, sub.IdentityID, cutoff); err != nil {
 		return Subscription{}, false, l.s.db.Describe("delivery: seed cursors", err)

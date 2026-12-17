@@ -191,22 +191,12 @@ func TestSession_ResumeAfterRestart(t *testing.T) {
 
 func setAPILease(t *testing.T, in *apitest.Instance, v api.Session, offset time.Duration) {
 	t.Helper()
-	d := in.Env.DB.Dialect()
-	p := d.Placeholder
-	//nolint:gosec // Only dialect expressions are composed. The offset and IDs are bound.
-	if _, err := in.Env.Owner.ExecContext(t.Context(), "UPDATE sessions SET lease_expires_at="+d.NowPlusMillis(p(1))+" WHERE id="+p(2), offset.Milliseconds(), sessionRowID(t, v)); err != nil {
-		t.Fatal(err)
-	}
+	fixture.MoveSessionLease(t, in.Env, sessionRowID(t, v), offset)
 }
 
 func readAPILease(t *testing.T, in *apitest.Instance, v api.Session) time.Time {
 	t.Helper()
-	db := in.Env.DB
-	var expiry time.Time
-	if err := db.SQL().QueryRowContext(t.Context(), "SELECT lease_expires_at FROM sessions WHERE id="+db.Dialect().Placeholder(1), sessionRowID(t, v)).Scan(&expiry); err != nil {
-		t.Fatal(err)
-	}
-	return expiry
+	return fixture.ReadSessionLease(t, in.Env.DB, sessionRowID(t, v))
 }
 
 func TestRule_delivery_06_OtherIdentity(t *testing.T) {

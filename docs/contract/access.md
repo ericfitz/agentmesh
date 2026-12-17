@@ -95,7 +95,7 @@ Each row is an operation, the object it acts on, what it requires after the scop
 | `register` | identity | server | open, by registration mode (identity-11) | OAuth errors |
 | token endpoint | identity | server | open; the grant's own authentication | OAuth errors |
 | token revocation | identity | server token | the token's holder: possession of the server token; any other value changes nothing (identity-26; ADR 0005 Decision 2) | OAuth errors |
-| client update (RFC 7592) | identity | agent | the registration access token | OAuth errors |
+| client update (RFC 7592) | identity | agent | a valid registration access token of the agent (identity-67, identity-72) | OAuth errors |
 | `whoami` | identity | self | authenticated | `unauthenticated` |
 | `list_identities` | identity | identities | authenticated; filtered by access-30 | none (filter) |
 | `create_identity` | identity | server | administrator; not in a `done` scope (access-34) | `forbidden`, `conflict` |

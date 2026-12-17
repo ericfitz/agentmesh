@@ -48,7 +48,7 @@ type Opened struct {
 }
 
 func (s *Store) checkLease() error {
-	if s.sessionLease < 5*time.Second || s.sessionLease > time.Hour || s.sessionRetention < time.Hour || s.sessionRetention > 720*time.Hour {
+	if s.opts.SessionLease < 5*time.Second || s.opts.SessionLease > time.Hour || s.opts.SessionRetention < time.Hour || s.opts.SessionRetention > 720*time.Hour {
 		return errors.New("delivery: invalid session lease or retention")
 	}
 	return nil
@@ -92,7 +92,7 @@ func (s *Store) Open(ctx context.Context, tx *sql.Tx, params OpenParams) (Opened
 	hook.Reach(ctx, "delivery.open.before_insert")
 	stmt := "INSERT INTO sessions (identity_id,display_name,hint,resume_hash,opened_at,lease_expires_at,next_batch_no,last_acked_batch,watch_generation) VALUES (" +
 		p(1) + "," + p(2) + "," + p(3) + "," + p(4) + "," + d.Now() + "," + d.NowPlusMillis(p(5)) + ",1,0,0)"
-	id, err := d.InsertReturningID(ctx, tx, stmt, who, display, hint, hash, s.sessionLease.Milliseconds())
+	id, err := d.InsertReturningID(ctx, tx, stmt, who, display, hint, hash, s.opts.SessionLease.Milliseconds())
 	if err != nil {
 		return Opened{}, err
 	}
@@ -109,7 +109,7 @@ func (s *Store) rotate(ctx context.Context, tx *sql.Tx, who int64, oldHash, newH
 	p := d.Placeholder
 	stmt := "UPDATE sessions SET resume_hash=" + p(1) + ",lease_expires_at=GREATEST(lease_expires_at," + d.NowPlusMillis(p(2)) + ")" +
 		" WHERE identity_id=" + p(3) + " AND resume_hash=" + p(4) + " AND closed_at IS NULL AND lease_expires_at>" + d.NowPlusMillis(p(5))
-	return s.changeSession(ctx, tx, stmt, newHash, s.sessionLease.Milliseconds(), who, oldHash, -(store.SessionGrace + s.sessionRetention).Milliseconds())
+	return s.changeSession(ctx, tx, stmt, newHash, s.opts.SessionLease.Milliseconds(), who, oldHash, -(store.SessionGrace + s.opts.SessionRetention).Milliseconds())
 }
 
 // Both inserts and rotations install a unique hash. Read back the exact
@@ -129,7 +129,7 @@ func (s *Store) displayName(ctx context.Context, tx *sql.Tx, who int64, base str
 	d := s.db.Dialect()
 	p := d.Placeholder
 	//nolint:gosec // Only dialect expressions are composed. Both values are bound.
-	rows, err := tx.QueryContext(ctx, "SELECT display_name FROM sessions WHERE identity_id="+p(1)+" AND closed_at IS NULL AND lease_expires_at>"+d.NowPlusMillis(p(2)), who, -(s.sessionRetention + store.SessionGrace).Milliseconds())
+	rows, err := tx.QueryContext(ctx, "SELECT display_name FROM sessions WHERE identity_id="+p(1)+" AND closed_at IS NULL AND lease_expires_at>"+d.NowPlusMillis(p(2)), who, -(s.opts.SessionRetention + store.SessionGrace).Milliseconds())
 	if err != nil {
 		return "", s.db.Describe("delivery: session names", err)
 	}
@@ -182,7 +182,7 @@ func (s *Store) readSession(ctx context.Context, q dialect.Queryer, who, id int6
 		switch {
 		case now.Before(lapse):
 			state = access.SessionLive
-		case now.Before(lapse.Add(s.sessionRetention)):
+		case now.Before(lapse.Add(s.opts.SessionRetention)):
 			state = access.SessionLapsed
 		}
 	}
@@ -247,7 +247,7 @@ func (s *Store) renew(ctx context.Context, who, id int64) (access.SessionView, t
 		// The end of an armed watch may be further away than one normal lease.
 		stmt := "UPDATE sessions SET lease_expires_at=GREATEST(lease_expires_at," + d.NowPlusMillis(p(1)) + ")" +
 			" WHERE id=" + p(2) + " AND identity_id=" + p(3) + " AND closed_at IS NULL AND lease_expires_at>" + d.NowPlusMillis(p(4))
-		renewed, err := s.changeSession(ctx, tx, stmt, s.sessionLease.Milliseconds(), id, who, -store.SessionGrace.Milliseconds())
+		renewed, err := s.changeSession(ctx, tx, stmt, s.opts.SessionLease.Milliseconds(), id, who, -store.SessionGrace.Milliseconds())
 		if err != nil {
 			return err
 		}

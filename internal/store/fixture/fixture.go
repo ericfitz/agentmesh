@@ -228,3 +228,24 @@ func OpenSession(t *testing.T, env *storetest.Env, a Agent) string {
 	}
 	return delivery.FormatSessionID(out.View.ID())
 }
+
+// MoveSessionLease sets the test session's expiry relative to the database clock.
+func MoveSessionLease(t *testing.T, env *storetest.Env, id int64, offset time.Duration) {
+	t.Helper()
+	d := env.DB.Dialect()
+	p := d.Placeholder
+	//nolint:gosec // Only dialect expressions are composed. The offset and IDs are bound.
+	if _, err := env.Owner.ExecContext(t.Context(), "UPDATE sessions SET lease_expires_at="+d.NowPlusMillis(p(1))+" WHERE id="+p(2), offset.Milliseconds(), id); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// ReadSessionLease reads the stored expiry without renewing the lease.
+func ReadSessionLease(t *testing.T, db *store.DB, id int64) time.Time {
+	t.Helper()
+	var v time.Time
+	if err := db.SQL().QueryRowContext(t.Context(), "SELECT lease_expires_at FROM sessions WHERE id="+db.Dialect().Placeholder(1), id).Scan(&v); err != nil {
+		t.Fatal(err)
+	}
+	return v
+}
