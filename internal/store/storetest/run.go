@@ -16,6 +16,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -62,6 +63,10 @@ type Env struct {
 	ownerDB  *store.DB
 	extras   []ExtraOwner
 	extraDBs []*store.DB
+
+	rttOnce sync.Once
+	rtt     time.Duration
+	rttErr  error
 }
 
 // ExtraOwner is an empty owner user of the run, for tests that apply a schema

@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"net"
 	"slices"
 	"strings"
 	"sync"
@@ -191,8 +192,10 @@ func TestWake_QuietWithoutChange(t *testing.T) {
 
 func TestWake_OwnConnection(t *testing.T) {
 	storetest.EachEngine(t, func(t *testing.T, env *storetest.Env) {
+		rtt := env.RoundTrip(t)
 		other := ownPool(t, env)
-		p := start(t, env)
+		var counter storetest.ExchangeCounter
+		p, _ := startWrapped(t, env, counter.Wrap)
 		events, cancel := p.Subscribe()
 		defer cancel()
 		held := make([]*sql.Conn, 0, env.Config.MaxOpenConns)
@@ -211,8 +214,23 @@ func TestWake_OwnConnection(t *testing.T) {
 		if n := env.DB.SQL().Stats().InUse; n != env.Config.MaxOpenConns {
 			t.Fatalf("%d runtime connections in use, want all %d", n, env.Config.MaxOpenConns)
 		}
+		// At most an in-flight poll completing plus the detecting poll (up to 2
+		// exchanges each). Because ExchangeCounter counts completed turns, an
+		// in-flight poll whose write preceded this window can be credited when
+		// its read lands inside it (bounded at 4 exchanges total — accepted for
+		// wake liveness only; do not copy to lock-hold tests such as B.7, where
+		// only exchanges starting inside the timed window may count).
+		const maxExchanges = 4
+		bound := wake.DefaultInterval + wake.QueryTimeout
 		v := bump(t, env, other, counters.Watch)
-		await(t, events, counters.Watch, v, wake.DefaultInterval+wake.QueryTimeout)
+		func() {
+			before := counter.Count()
+			begun := time.Now()
+			defer func() {
+				env.CheckLatency(t, "wake_own", time.Since(begun), int(counter.Count()-before), maxExchanges, bound)
+			}()
+			await(t, events, counters.Watch, v, bound+time.Duration(maxExchanges)*rtt)
+		}()
 	})
 }
 
@@ -472,16 +490,14 @@ func TestWake_ReadRoundTrip(t *testing.T) {
 	})
 }
 
-// startFreezable starts a poller whose own session's sockets (dialed while
-// it starts, before any other pool in the test) freeze when the returned
-// flag is set. Later dials are plain.
-func startFreezable(t *testing.T, env *storetest.Env) (*wake.Poller, *lockedBuffer, *storetest.Freezer) {
+// startWrapped starts a poller whose own session's sockets (dialed while it
+// starts, before any later pool in the test) pass through wrap. Later dials
+// are plain.
+func startWrapped(t *testing.T, env *storetest.Env, wrap func(net.Conn) net.Conn) (*wake.Poller, *lockedBuffer) {
 	t.Helper()
-	fz := &storetest.Freezer{}
-	restore := store.SetDialWrapForTest(fz.Wrap)
-	p, logs := startLogged(t, env)
-	restore()
-	return p, logs, fz
+	restore := store.SetDialWrapForTest(wrap)
+	defer restore()
+	return startLogged(t, env)
 }
 
 // failedAt waits up to limit for the poller's failure record.
@@ -503,7 +519,8 @@ func TestWake_FrozenReadAborts(t *testing.T) {
 	storetest.EachEngine(t, func(t *testing.T, env *storetest.Env) {
 		bound := wake.DefaultInterval + wake.QueryTimeout + store.AbortGrace + time.Second
 		t.Run("poll", func(t *testing.T) {
-			p, logs, frozen := startFreezable(t, env)
+			var frozen storetest.Freezer
+			p, logs := startWrapped(t, env, frozen.Wrap)
 			events, cancel := p.Subscribe()
 			defer cancel()
 			frozen.Freeze()
@@ -517,7 +534,8 @@ func TestWake_FrozenReadAborts(t *testing.T) {
 			await(t, events, counters.Watch, v, 5*time.Second)
 		})
 		t.Run("stop", func(t *testing.T) {
-			p, _, frozen := startFreezable(t, env)
+			var frozen storetest.Freezer
+			p, _ := startWrapped(t, env, frozen.Wrap)
 			frozen.Freeze()
 			// Let a poll start on the frozen socket.
 			time.Sleep(wake.DefaultInterval + 50*time.Millisecond)
@@ -532,7 +550,8 @@ func TestWake_FrozenReadAborts(t *testing.T) {
 			}
 		})
 		t.Run("stop_context", func(t *testing.T) {
-			p, _, frozen := startFreezable(t, env)
+			var frozen storetest.Freezer
+			p, _ := startWrapped(t, env, frozen.Wrap)
 			frozen.Freeze()
 			// Let a poll start on the frozen socket.
 			time.Sleep(wake.DefaultInterval + 50*time.Millisecond)
@@ -565,7 +584,8 @@ func TestWake_AbortedReadLogsOnceAndTimesOut(t *testing.T) {
 		grace := store.AbortGrace + time.Second
 		t.Cleanup(store.SetGuardGraceForTest(grace))
 		// Registered before the poller starts, so these run after its Stop.
-		_, logs, frozen := startFreezable(t, env)
+		var frozen storetest.Freezer
+		_, logs := startWrapped(t, env, frozen.Wrap)
 		frozen.Freeze()
 		bound := wake.DefaultInterval + wake.QueryTimeout + grace + time.Second
 		if !failedAt(t, logs, bound) {
