@@ -185,7 +185,7 @@ func tryStartReal(t *testing.T, env *storetest.Env, addrLimitOverride int, mods 
 	t.Cleanup(func() { _ = db.Close() })
 
 	in := &Instance{Env: env, Store: db, Logs: &bytes.Buffer{}, Proxy: proxy, logMu: &sync.Mutex{}, MaxConns: cfg.DBMaxOpenConns}
-	log := middleware.NewLogger(lockedWriter{mu: in.logMu, buf: in.Logs}, slog.LevelInfo)
+	log := middleware.NewLogger(lockedWriter{mu: in.logMu, buf: in.Logs}, cfg.LogLevel)
 
 	// The poller lives until cleanup, past the test body's own context use.
 	pctx, cancel := context.WithCancel(context.WithoutCancel(t.Context()))

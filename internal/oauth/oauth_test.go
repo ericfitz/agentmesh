@@ -2,8 +2,10 @@ package oauth
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -308,5 +310,28 @@ func TestOAuth_CredentialsNeverLogged(t *testing.T) {
 		if strings.Contains(formatted, basicSentinel) || strings.Contains(formatted, bearerSentinel) {
 			t.Fatalf("%s leaked secret: %s", name, formatted)
 		}
+	}
+}
+
+func TestRevokeNoopAndStoreError(t *testing.T) {
+	if !IsRevokeNoop(RevokeNoop()) {
+		t.Fatal("IsRevokeNoop(RevokeNoop()) = false, want true")
+	}
+	if IsRevokeNoop(errors.New("other")) || IsRevokeNoop(nil) {
+		t.Fatal("IsRevokeNoop matched non-noop error")
+	}
+	if got := StoreError(nil, nil); got != nil {
+		t.Fatalf("StoreError(nil, nil) = %v, want nil", got)
+	}
+	for _, err := range []error{context.Canceled, context.DeadlineExceeded} {
+		got := StoreError(nil, err)
+		oerr, ok := errors.AsType[*Error](got)
+		if !ok || oerr.Status != http.StatusServiceUnavailable || oerr.Code != "temporarily_unavailable" {
+			t.Fatalf("StoreError(nil, %v) = %v, want 503 temporarily_unavailable", err, got)
+		}
+	}
+	plain := errors.New("plain non-retryable error")
+	if got := StoreError(nil, plain); !errors.Is(got, plain) {
+		t.Fatalf("StoreError(nil, plain) = %v, want plain unchanged", got)
 	}
 }
