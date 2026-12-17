@@ -2372,7 +2372,7 @@ func (s *Store) Receive(ctx context.Context, tx *sql.Tx, p ReceiveParams) (Batch
 
 **Files:**
 - Create: `internal/store/delivery/watch.go`, `internal/handlers/delivery/registry.go`, `internal/handlers/delivery/watch.go`
-- Modify: `internal/handlers/delivery/handlers.go` (`Unsupported` row 18), `internal/wire/delivery.go` (the registry; `App.Stop`), `internal/problem/problem.go` only if `DetailServerBusy` needs exporting
+- Modify: `docs/contract/delivery.md` (delivery-31 and delivery-30: the count is exact up to 1,000, ADR 0005 Decision 51), `api/openapi.yaml` (`WatchResult`: `count` has `maximum: 1000`, and a boolean `count_capped` is present on a wake; `make generate`), `internal/handlers/delivery/handlers.go` (`Unsupported` row 18), `internal/wire/delivery.go` (the registry; `App.Stop`), `internal/problem/problem.go` only if `DetailServerBusy` needs exporting
 - Test: `internal/store/delivery/watch_store_test.go`, `internal/handlers/delivery/registry_test.go`, `internal/apitest/delivery/watch_api_test.go`
 
 **Interfaces (Produces):**
@@ -2394,14 +2394,19 @@ type WatchQuery struct {
 	After      *int64  // nil: the session's cursors
 	Filter     []int64
 }
+const MaxWakeCount = 1000 // ADR 0005 Decision 51
 type Wake struct {
 	Highest  int64
-	Count    int
+	Count    int  // at most MaxWakeCount
+	Capped   bool // at least MaxWakeCount messages wait
 	Channels []int64
 }
 // Deliverable reports, for at most 1000 watches a call, what a receive would newly deliver to each: never the
 // pending batch, never the session's own messages, and only from channels the identity may read by the
-// current rows. A session with nothing deliverable is absent from the result.
+// current rows. A session with nothing deliverable is absent from the result. The count and Highest come
+// from one function whose read takes at most MaxWakeCount deliverable messages per channel, newest first; the
+// session's own messages are passed over and not counted (ADR 0005 Decision 51). Count, Capped, Highest and
+// Channels are built only from channels that passed the read decision: the clamp never runs before it.
 func (s *Store) Deliverable(ctx context.Context, q dialect.Queryer, ws []WatchQuery) (map[int64]Wake, error) // keyed by session id
 
 // internal/handlers/delivery
@@ -2435,7 +2440,9 @@ func (r *Registry) Stop(ctx context.Context)
 - `TestRule_delivery_31_Timeout` (API): `timeout=1` answers `outcome: timeout` after 1 second, within 500 ms; `TestRule_delivery_31_TimeoutOverMax`: `watch_max_seconds` plus 1 is `validation` naming `timeout`; the maximum itself is accepted.
 - `TestRule_delivery_32_ReplacedSameReplica` (API): a second watch on the session ends the first with the `replaced` problem, whose `retryable` is false.
 - `TestRule_delivery_33_PendingBatchNeverWakes` (API): with a batch pending and nothing new, the watch times out.
-- `TestRule_delivery_33_MergeWindow` (API): two messages one second apart produce one answer with `count` 2.
+- `TestRule_delivery_33_MergeWindow` (API): two messages one second apart produce one answer with `count` 2 and `count_capped` false.
+- `TestRule_delivery_31_CountCapped` (API and store, both engines; ADR 0005 Decision 51): with 999 messages waiting the wake says `count` 999 and `count_capped` false; with 1,000 and with 1,500, `count` 1000 and `count_capped` true, `highest_seq` the true highest; with 600 on each of two channels, `count` 1000 and `count_capped` true. With 1,500 unread on a subscribed channel whose `read` was removed and 3 on a readable one, the wake says `count` 3 and `count_capped` false, with `highest_seq` and `channels` from the readable one only. The store test asserts from actual rows (Postgres `EXPLAIN (ANALYZE)`, Oracle row-source statistics; never planner estimates), over every statement of the `Deliverable` call, that no more than 1,000 rows are taken of a channel that holds 50,000 unread messages of other senders, and that a sessionless message (no `session_id`) wakes a watch.
+- `TestWatch_OwnRun` (store, both engines; ADR 0005 Decision 51): 50,000 of the session's own messages followed by 5 of another sender, and 5 of another sender followed by 50,000 own: each wakes with `count` 5, the true `highest_seq` and `count_capped` false, and the detection and closing reads each finish within 500 ms on either engine, and the test records the rows examined. The PR reports both engines' figures and row counts, the time of one worst-case group (the default caps, every channel at the maximum), and names the test showing that the request limits apply to `watch`; a figure near the bound is a finding, not a reason to raise it.
 - `TestRule_delivery_34_Filter`, `TestRule_access_15_WatchFilter` (API): a message on a channel outside the filter does not wake; an unseen, unsubscribed channel in the filter is `not_found`.
 - `TestRule_delivery_05_CloseEndsWatch` (API): `closeSession` ends the armed watch with `replaced`.
 - `TestRule_delivery_36_ArmedWatchKeepsLease` (API, `session_lease_seconds: 5`): during a 12-second watch the session is live at 10 seconds (`SessionView` on a second pool reports it live, and a send naming the session is accepted); after the watch ends the lease is the clock plus 5 seconds.
