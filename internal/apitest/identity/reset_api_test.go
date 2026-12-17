@@ -154,6 +154,23 @@ func TestRule_identity_52_Reset(t *testing.T) {
 		t.Fatalf("live reg_tokens after reset = %d, want 0", liveReg)
 	}
 
+	// Reset also ends an open registration access token grace window on every
+	// replica (identity-52, identity-72).
+	graceTarget := registerSecretAgent(t, a, "reset-grace-52")
+	_ = updateClientOK(t, a, graceTarget.ClientID, graceTarget.RegistrationAccessToken, fmt.Sprintf(`{"client_id":%q}`, graceTarget.ClientID))
+	graceID := apiIdentityID(t, a, graceTarget.ClientID)
+	if st, _, raw := resetRawReq(t, a, http.MethodPost, fmt.Sprintf("/v1/identities/%d/reset-credential", graceID),
+		"", "", "Authorization", "Bearer "+adm.Token); st != http.StatusOK {
+		t.Fatalf("resetCredential(graceTarget) = %d (%s), want 200", st, safeErrCode(raw))
+	}
+	if st, _, raw := clientRawReq(t, b, http.MethodPut, "/oauth/register/"+graceTarget.ClientID, "application/json",
+		fmt.Sprintf(`{"client_id":%q}`, graceTarget.ClientID), "Authorization", "Bearer "+graceTarget.RegistrationAccessToken); st != http.StatusUnauthorized {
+		t.Fatalf("window reg token on replica B after reset = %d (%s), want 401", st, safeErrCode(raw))
+	}
+	if _, _, graceRows := apiCountsForAgent(t, a, graceTarget.ClientID); graceRows != 0 {
+		t.Fatalf("grace_until rows after reset = %d, want 0", graceRows)
+	}
+
 	// Register with the reset token on replica B -> 201, keeps the identity's id, replaces credential.
 	st, _, raw = resetRawReq(t, b, http.MethodPost, "/oauth/register", "application/json",
 		fmt.Sprintf(`{"client_name":%q,"token_endpoint_auth_method":"client_secret_basic"}`, targetName),

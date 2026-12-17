@@ -3,7 +3,6 @@ package identity
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -18,7 +17,6 @@ import (
 	"github.com/ericfitz/agentmesh/internal/middleware"
 	"github.com/ericfitz/agentmesh/internal/oauth"
 	"github.com/ericfitz/agentmesh/internal/opmeta"
-	"github.com/ericfitz/agentmesh/internal/problem"
 	"github.com/ericfitz/agentmesh/internal/store"
 	"github.com/ericfitz/agentmesh/internal/store/identities"
 )
@@ -39,15 +37,10 @@ func (failingLogWriter) Write([]byte) (int, error) { return 0, errors.New("audit
 func decodeAuditLines(t *testing.T, buf *bytes.Buffer) []map[string]any {
 	t.Helper()
 	var out []map[string]any
-	for line := range strings.SplitSeq(strings.TrimSpace(buf.String()), "\n") {
-		if line == "" {
-			continue
+	for _, rec := range decodeJSONLogLines(t, buf) {
+		if rec["audit"] == true {
+			out = append(out, rec)
 		}
-		var rec map[string]any
-		if err := json.Unmarshal([]byte(line), &rec); err != nil {
-			t.Fatalf("unmarshal audit line: %v", err)
-		}
-		out = append(out, rec)
 	}
 	return out
 }
@@ -86,22 +79,39 @@ func TestRegisterTxError_CommitUnknownAudited(t *testing.T) {
 		}
 	})
 
-	t.Run("non-transient 500 emits commit_unknown audit line with outcome internal", func(t *testing.T) {
+	t.Run("non-transient class Other ErrCommitUnknown answers 503 and emits commit_unknown audit line", func(t *testing.T) {
 		var buf bytes.Buffer
 		h := Handlers{d: kit.Deps{Log: slog.New(slog.NewJSONHandler(&buf, nil))}}
 		txErr := fmt.Errorf("%w: DRIVER_RAW_LEAK", store.ErrCommitUnknown)
 
 		resp, err := h.registerTxError(t.Context(), "127.0.0.1", authMethodJWT, 42, "reg-ag", true, txErr)
-		if resp != nil || problem.From(err).Code != problem.Internal {
-			t.Fatalf("resp=%v err=%v, want nil and internal problem", resp, err)
+		if err != nil || resp == nil {
+			t.Fatalf("resp=%v err=%v, want 503 oauth response", resp, err)
+		}
+		rec := httptest.NewRecorder()
+		if werr := resp.VisitRegisterClientResponse(rec); werr != nil {
+			t.Fatalf("visit response: %v", werr)
+		}
+		if rec.Code != http.StatusServiceUnavailable {
+			t.Fatalf("status = %d, want 503", rec.Code)
 		}
 		if strings.Contains(buf.String(), "DRIVER_RAW_LEAK") {
-			t.Error("audit line leaked raw driver text")
+			t.Error("logs leaked raw driver text")
 		}
 		lines := decodeAuditLines(t, &buf)
-		if len(lines) != 1 || lines[0]["outcome"] != "internal" || lines[0]["commit_unknown"] != true ||
+		if len(lines) != 1 || lines[0]["outcome"] != "temporarily_unavailable" || lines[0]["commit_unknown"] != true ||
 			lines[0]["target"] != "reg-ag" || lines[0]["auth_method"] != authMethodJWT || lines[0]["replaced"] != true {
 			t.Fatalf("unexpected audit lines: %v", lines)
+		}
+		// Verify the unified oauth.StoreError ERROR line also recorded operation and error_class.
+		var errLines []map[string]any
+		for _, rec := range decodeJSONLogLines(t, &buf) {
+			if rec["level"] == "ERROR" {
+				errLines = append(errLines, rec)
+			}
+		}
+		if len(errLines) != 1 || errLines[0]["operation"] != "register_client" || errLines[0]["error_class"] != "Other" {
+			t.Fatalf("unexpected error log lines: %v", errLines)
 		}
 	})
 

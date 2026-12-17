@@ -73,7 +73,7 @@ func (h Handlers) IssueToken(ctx context.Context, _ api.IssueTokenRequestObject)
 		if errors.Is(err, oauth.ErrClient) {
 			return oauthErr(ctx, oauth.InvalidClient()), nil
 		}
-		if oerr := oauthStoreError(h.d, err); oerr != nil {
+		if oerr := oauth.StoreError(ctx, h.d.DB, h.d.Log, "issue_token", err); oerr != nil {
 			return oauthErr(ctx, oerr), nil
 		}
 		return nil, err
@@ -124,6 +124,18 @@ func (h Handlers) IssueToken(ctx context.Context, _ api.IssueTokenRequestObject)
 		if cerr != nil {
 			return cerr
 		}
+		// identity-72 (ADR 0005 Decision 42): issuing a server token to a
+		// client_secret_basic secret proves the update response arrived and
+		// ends every open registration access token grace window, regardless
+		// of this replica's grace setting. Runs for every secret client after
+		// authentication and the locked credential check so statement count
+		// never depends on whether a window is open (identity-21); never runs
+		// for private_key_jwt.
+		if client.Method == authMethodSecret {
+			if eerr := h.s.Identities.EndRegTokenGrace(ctx, tx, v.ID()); eerr != nil {
+				return eerr
+			}
+		}
 		_, _, ierr := h.s.Tokens.Insert(ctx, tx, v.ID(), tokHash, lifetime)
 		return ierr
 	})
@@ -131,7 +143,7 @@ func (h Handlers) IssueToken(ctx context.Context, _ api.IssueTokenRequestObject)
 		if errors.Is(txErr, oauth.ErrClient) {
 			return oauthErr(ctx, oauth.InvalidClient()), nil
 		}
-		if oerr := oauthStoreError(h.d, txErr); oerr != nil {
+		if oerr := oauth.StoreError(ctx, h.d.DB, h.d.Log, "issue_token", txErr); oerr != nil {
 			return oauthErr(ctx, oerr), nil
 		}
 		return nil, txErr
