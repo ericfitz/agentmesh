@@ -280,7 +280,7 @@ paths:
       description: |-
         Access: token revocation: the token's holder (possession of the server token). Rules: identity-26, identity-23, api-32.
 
-        Revokes a server token. Only a server token is revoked: any other value (an unknown or expired token, an agent secret, a registration access token) answers 200 and changes nothing, whoever presents it and whoever owns it. A request that presents a server token needs no client authentication: possession is enough to revoke it, whichever client authenticated (RFC 7009 section 2.1), which is how a human logs out; that answer is no oracle for another client's tokens. Client authentication that is presented and fails is invalid_client and revokes nothing. A client assertion presented here is spent as at the token endpoint (identity-28). A malformed request is invalid_request. A credential is replaced through updateClient or resetCredential (identity-25, identity-52). Form-encoded request. Limits (api-32): every attempt per source address, failed attempts per (`client_id`, source address), no bucket per `client_id` alone; the source address is the TCP peer, or the rightmost untrusted `X-Forwarded-For` entry for a peer in `trusted_proxies` (IPv6 per /64); several `X-Forwarded-For` lines are combined in order, and an unparseable entry reached from the right makes the TCP peer the source address, never skipped. Refuses an `Idempotency-Key` (api-50).
+        Revokes a server token. Only a server token is revoked: any other value (an unknown or expired token, an agent secret, a registration access token) answers 200 and changes nothing, whoever presents it and whoever owns it. Any `token_type_hint` within the 64-byte bound, empty included, is ignored and the token is looked up as an access token (RFC 7009 section 2.2, identity-26). A request that presents a server token needs no client authentication: possession is enough to revoke it, whichever client authenticated (RFC 7009 section 2.1), which is how a human logs out; that answer is no oracle for another client's tokens. Client authentication that is presented and fails is invalid_client and revokes nothing. A client assertion presented here is spent as at the token endpoint (identity-28). A malformed request is invalid_request. A credential is replaced through updateClient or resetCredential (identity-25, identity-52). Form-encoded request. Limits (api-32): every attempt per source address, failed attempts per (`client_id`, source address), no bucket per `client_id` alone; the source address is the TCP peer, or the rightmost untrusted `X-Forwarded-For` entry for a peer in `trusted_proxies` (IPv6 per /64); several `X-Forwarded-For` lines are combined in order, and an unparseable entry reached from the right makes the TCP peer the source address, never skipped. Refuses an `Idempotency-Key` (api-50).
       parameters:
       - $ref: '#/components/parameters/RequestId'
       requestBody:
@@ -6338,9 +6338,8 @@ components:
           x-secret: true
         token_type_hint:
           type: string
-          description: Optional hint.
-          enum:
-          - access_token
+          description: Optional hint. Any value the server does not recognize is ignored and does not influence the response (RFC 7009 section 2.2, identity-26).
+          maxLength: 64
           example: access_token
         client_id:
           $ref: '#/components/schemas/Name'
