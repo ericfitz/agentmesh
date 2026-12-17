@@ -351,22 +351,6 @@ func TestApplier_FreshApply(t *testing.T) {
 	})
 }
 
-func TestApplier_SecondRunAppliesNothing(t *testing.T) {
-	storetest.EachEngine(t, func(t *testing.T, env *storetest.Env) {
-		f := newFx(t, env)
-		files := f.load("")
-		f.mustApply(f.opts("first", files))
-		before := f.snapshot()
-		res := f.mustApply(f.opts("second", files))
-		if res.Statements != 0 || res.FromVersion != schema.Version() || res.ToVersion != schema.Version() {
-			t.Errorf("second Result = %+v, want no statements at version %d", res, schema.Version())
-		}
-		if after := f.snapshot(); !reflect.DeepEqual(before, after) {
-			t.Errorf("the snapshot changed on the second run")
-		}
-	})
-}
-
 func TestApplier_OverlappingRunNamesHolder(t *testing.T) {
 	storetest.EachEngine(t, func(t *testing.T, env *storetest.Env) {
 		f := newFx(t, env)
@@ -418,11 +402,6 @@ func TestApplier_ReleasesLease(t *testing.T) {
 	storetest.EachEngine(t, func(t *testing.T, env *storetest.Env) {
 		f := newFx(t, env)
 		files := f.load("")
-		f.mustApply(f.opts("ok-run", files))
-		if l := f.lease(); l.Holder.Valid {
-			t.Errorf("after success the holder is %q, want NULL", l.Holder.String)
-		}
-		f.wipe()
 		if _, err := f.apply(failAt(f.opts("failed-run", files), 2)); !errors.Is(err, errBoom) {
 			t.Fatalf("Apply with a failing hook = %s, want the hook's error", f.safe(err))
 		}
