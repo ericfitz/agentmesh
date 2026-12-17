@@ -564,6 +564,8 @@ func TestGrantStatements(t *testing.T) {
 		"GRANT CTXAPP TO am_test_admin WITH ADMIN OPTION",
 		"GRANT CREATE ROLE TO am_test_admin",
 		"GRANT SELECT ON SYS.GV_$SESSION TO am_test_admin",
+		"GRANT SELECT ON SYS.GV_$SQL TO am_test_admin",
+		"GRANT SELECT ON SYS.GV_$SQL_PLAN_STATISTICS_ALL TO am_test_admin",
 		"GRANT SELECT ON SYS.V_$PDBS TO am_test_admin", // this plan's addition
 		"GRANT ALTER SYSTEM TO am_test_admin",          // kill sessions
 	}
@@ -572,11 +574,33 @@ func TestGrantStatements(t *testing.T) {
 	}
 	for _, s := range grantStatements {
 		u := strings.ToUpper(s)
-		for _, bad := range []string{"GV$SESSION", "V$PDBS", "ALTER USER", "UNLIMITED TABLESPACE", "QUOTA", "DROP ANY ROLE", "IDENTIFIED", tAcctPW} {
+		for _, bad := range []string{"GV$SESSION", "GV$SQL", "V$PDBS", "ALTER USER", "UNLIMITED TABLESPACE", "QUOTA", "DROP ANY ROLE", "IDENTIFIED", tAcctPW} {
 			if strings.Contains(u, strings.ToUpper(bad)) {
 				t.Errorf("%q holds %s", s, bad)
 			}
 		}
+	}
+}
+
+// A refused GV_$SQL grant is reported and does not fail the phase; any other
+// grant's refusal does.
+func TestOptionalGrantsRefused(t *testing.T) {
+	for _, frag := range []string{"SYS.GV_$SQL TO", "SYS.GV_$SQL_PLAN_STATISTICS_ALL TO"} {
+		h := newHarness(t)
+		h.bound(nil)
+		h.db.addRule(tAdmin, frag, network.NewOracleError(1031))
+		if got := h.run(); got != exitOK {
+			t.Errorf("%s refused: exit %d\n%s", frag, got, redactAll(h.out.String()))
+		}
+		if !strings.Contains(h.out.String(), "ORA-01031") {
+			t.Errorf("%s refused: the refusal is not reported", frag)
+		}
+	}
+	h := newHarness(t)
+	h.bound(nil)
+	h.db.addRule(tAdmin, "SYS.GV_$SESSION TO", network.NewOracleError(1031))
+	if got := h.run(); got != exitFail {
+		t.Errorf("GV_$SESSION refused: exit %d, want %d", got, exitFail)
 	}
 }
 
