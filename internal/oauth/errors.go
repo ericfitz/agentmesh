@@ -5,12 +5,25 @@
 package oauth
 
 import (
+	"context"
+	"errors"
 	"net/http"
 	"time"
 
 	"github.com/ericfitz/agentmesh/internal/problem"
+	"github.com/ericfitz/agentmesh/internal/store"
 	"github.com/ericfitz/agentmesh/internal/store/dialect"
 )
+
+var errRevokeNoop = errors.New("oauth: token revocation no-op")
+
+// RevokeNoop signals to the HTTP layer that RFC 7009 revocation was a no-op
+// (unknown, expired, or non-server token) and must answer 200 with an empty
+// body without logging an error (identity-26).
+func RevokeNoop() error { return errRevokeNoop }
+
+// IsRevokeNoop reports whether err is RevokeNoop.
+func IsRevokeNoop(err error) bool { return errors.Is(err, errRevokeNoop) }
 
 // Error is an RFC 6749 / 7009 / 7591 OAuth error answer.
 type Error struct {
@@ -75,4 +88,25 @@ func Unavailable(class dialect.Class) *Error {
 	default:
 		return nil
 	}
+}
+
+// StoreError maps a retryable store error on an OAuth endpoint to 503
+// temporarily_unavailable (api-01); non-retryable errors return err unchanged.
+func StoreError(db *store.DB, err error) error {
+	if err == nil {
+		return nil
+	}
+	class := dialect.Other
+	if db != nil {
+		class = db.Class(err)
+	} else if c, ok := dialect.ClassifyGo(err); ok {
+		class = c
+	}
+	if class == dialect.Other && (errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)) {
+		class = dialect.LostConnection
+	}
+	if oerr := Unavailable(class); oerr != nil {
+		return oerr
+	}
+	return err
 }
