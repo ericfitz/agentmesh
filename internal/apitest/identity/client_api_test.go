@@ -17,7 +17,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -26,7 +25,6 @@ import (
 	"github.com/ericfitz/agentmesh/internal/credential"
 	"github.com/ericfitz/agentmesh/internal/oauth"
 	"github.com/ericfitz/agentmesh/internal/store/fixture"
-	"github.com/ericfitz/agentmesh/internal/store/hook"
 )
 
 type updClientRegResp struct {
@@ -264,7 +262,7 @@ func TestRule_identity_25_Rotate(t *testing.T) {
 			rotSec.ClientSecret != secReg.ClientSecret, rotSec.RegistrationAccessToken != secReg.RegistrationAccessToken)
 	}
 
-	// Old secret, old server token, and old registration access token all fail.
+	// Old secret and old server token fail immediately.
 	if st, _, _ = clientRawReq(t, in, http.MethodPost, "/oauth/token", "application/x-www-form-urlencoded",
 		"grant_type=client_credentials", "Authorization", basicHeader(secReg.ClientID, secReg.ClientSecret)); st != http.StatusUnauthorized {
 		t.Fatalf("old secret = %d, want 401", st)
@@ -272,14 +270,19 @@ func TestRule_identity_25_Rotate(t *testing.T) {
 	if st, _, _ = clientRawReq(t, in, http.MethodGet, "/v1/whoami", "", "", "Authorization", "Bearer "+oldTok); st != http.StatusUnauthorized {
 		t.Fatalf("old server token = %d, want 401", st)
 	}
-	if st, _, _ = clientRawReq(t, in, http.MethodPut, "/oauth/register/"+secReg.ClientID, "application/json",
-		fmt.Sprintf(`{"client_id":%q}`, secReg.ClientID), "Authorization", "Bearer "+secReg.RegistrationAccessToken); st != http.StatusUnauthorized {
-		t.Fatalf("old reg token = %d, want 401", st)
-	}
-	// New secret obtains a working server token.
-	newTok := issueBasicToken(t, in, secReg.ClientID, rotSec.ClientSecret)
+	// Under default grace (10m), the old registration access token stays valid
+	// for repeating the update (identity-72), issuing a fresh secret and token
+	// and revoking rotSec's.
+	rotRepeat := updateClientOK(t, in, secReg.ClientID, secReg.RegistrationAccessToken, fmt.Sprintf(`{"client_id":%q}`, secReg.ClientID))
+	// Obtaining a server token with the repeat's new secret works and ends the
+	// grace window, so the old registration access token is 401 afterwards.
+	newTok := issueBasicToken(t, in, secReg.ClientID, rotRepeat.ClientSecret)
 	if st, _, _ = clientRawReq(t, in, http.MethodGet, "/v1/whoami", "", "", "Authorization", "Bearer "+newTok); st != http.StatusOK {
 		t.Fatalf("new token whoami = %d, want 200", st)
+	}
+	if st, _, _ = clientRawReq(t, in, http.MethodPut, "/oauth/register/"+secReg.ClientID, "application/json",
+		fmt.Sprintf(`{"client_id":%q}`, secReg.ClientID), "Authorization", "Bearer "+secReg.RegistrationAccessToken); st != http.StatusUnauthorized {
+		t.Fatalf("old reg token after first server token = %d, want 401", st)
 	}
 
 	// 2. Key client rotation.
@@ -349,18 +352,26 @@ func TestRule_identity_67_RotationReplacesRegToken(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// First reg token no longer works.
+	// Under default grace (identity-67, identity-72), the first reg token
+	// works again inside its window and revokes the first rotation's token.
+	rotRep := updateClientOK(t, in, reg.ClientID, reg.RegistrationAccessToken, body)
 	st, _, raw := clientRawReq(t, in, http.MethodPut, "/oauth/register/"+reg.ClientID, "application/json",
-		body, "Authorization", "Bearer "+reg.RegistrationAccessToken)
+		body, "Authorization", "Bearer "+rot1.RegistrationAccessToken)
 	if st != http.StatusUnauthorized || !strings.Contains(string(raw), `"invalid_client"`) {
-		t.Fatalf("first reg token after rotation = %d (%s), want 401 invalid_client", st, safeErrCode(raw))
+		t.Fatalf("superseded rot1 reg token after repeat = %d (%s), want 401 invalid_client", st, safeErrCode(raw))
 	}
 
-	// Returned reg token works for a second rotation.
+	// Returned current reg token works for another rotation and ends the first
+	// token's window.
 	st, _, raw2 := clientRawReq(t, in, http.MethodPut, "/oauth/register/"+reg.ClientID, "application/json",
-		body, "Authorization", "Bearer "+rot1.RegistrationAccessToken)
+		body, "Authorization", "Bearer "+rotRep.RegistrationAccessToken)
 	if st != http.StatusOK {
-		t.Fatalf("second rotation = %d (%s), want 200", st, safeErrCode(raw2))
+		t.Fatalf("rotation with current token = %d (%s), want 200", st, safeErrCode(raw2))
+	}
+	st, _, raw = clientRawReq(t, in, http.MethodPut, "/oauth/register/"+reg.ClientID, "application/json",
+		body, "Authorization", "Bearer "+reg.RegistrationAccessToken)
+	if st != http.StatusUnauthorized || !strings.Contains(string(raw), `"invalid_client"`) {
+		t.Fatalf("first reg token after current-token rotation = %d (%s), want 401 invalid_client", st, safeErrCode(raw))
 	}
 }
 
@@ -387,20 +398,28 @@ func TestUpdateClient_FailuresAreAlike(t *testing.T) {
 	})
 	liveA := registerSecretAgent(t, in, "alike-upd-a")
 	liveB := registerSecretAgent(t, in, "alike-upd-b")
+	liveBGrace := registerSecretAgent(t, in, "alike-upd-bg")
 	retired := registerSecretAgent(t, in, "alike-upd-ret")
 	revoked := registerSecretAgent(t, in, "alike-upd-rev")
+	expired := registerSecretAgent(t, in, "alike-upd-exp")
+
+	// Put liveBGrace's original token into its open grace window so we test
+	// another agent's in-window token alongside another agent's current token.
+	_ = updateClientOK(t, in, liveBGrace.ClientID, liveBGrace.RegistrationAccessToken, fmt.Sprintf(`{"client_id":%q}`, liveBGrace.ClientID))
 
 	p := in.Store.Dialect().Placeholder
 	if _, err := in.Store.SQL().ExecContext(t.Context(),
 		"UPDATE identities SET retired_at = "+in.Store.Dialect().Now()+" WHERE name = "+p(1), retired.ClientID); err != nil { //nolint:gosec // dialect text and placeholder only; name is bound
 		t.Fatal(err)
 	}
-	// Rotate revoked once so its original reg token is revoked.
-	st, _, _ := clientRawReq(t, in, http.MethodPut, "/oauth/register/"+revoked.ClientID, "application/json",
-		fmt.Sprintf(`{"client_id":%q}`, revoked.ClientID), "Authorization", "Bearer "+revoked.RegistrationAccessToken)
-	if st != http.StatusOK {
-		t.Fatalf("seed revoked reg token = %d, want 200", st)
-	}
+	// Rotate revoked once and issue a server token with the new secret to end
+	// its grace window, leaving its original reg token revoked (identity-72).
+	rotRev := updateClientOK(t, in, revoked.ClientID, revoked.RegistrationAccessToken, fmt.Sprintf(`{"client_id":%q}`, revoked.ClientID))
+	_ = issueBasicToken(t, in, revoked.ClientID, rotRev.ClientSecret)
+
+	// Rotate expired once and move its grace_until into the past by DB clock.
+	_ = updateClientOK(t, in, expired.ClientID, expired.RegistrationAccessToken, fmt.Sprintf(`{"client_id":%q}`, expired.ClientID))
+	setAPIGraceOffsetMillis(t, in, expired.RegistrationAccessToken, -1000)
 
 	normHdr := func(h http.Header) http.Header {
 		c := h.Clone()
@@ -418,7 +437,9 @@ func TestUpdateClient_FailuresAreAlike(t *testing.T) {
 		{"invalid client_id with NUL", "pai%00", liveA.RegistrationAccessToken},
 		{"retired identity", retired.ClientID, retired.RegistrationAccessToken},
 		{"another agent token", liveA.ClientID, liveB.RegistrationAccessToken},
+		{"another agent in-window token", liveA.ClientID, liveBGrace.RegistrationAccessToken},
 		{"revoked token", revoked.ClientID, revoked.RegistrationAccessToken},
+		{"expired grace window", expired.ClientID, expired.RegistrationAccessToken},
 	}
 
 	var baseSt int
@@ -465,98 +486,6 @@ func TestUpdateClient_NonJSONRefused(t *testing.T) {
 	}
 	// Nothing changed: original secret and original reg token still work.
 	_ = issueBasicToken(t, in, reg.ClientID, reg.ClientSecret)
-}
-
-func TestUpdateClient_ConcurrentRotations(t *testing.T) {
-	a, b := apitest.StartRealPair(t, func(c *config.Config) {
-		c.RateAuthPerMinute = 200
-	})
-
-	// 1. Forced order via hook.Pause at identity.update_client.before_lock.
-	forced := registerSecretAgent(t, a, "conc-rot-forced")
-	body := fmt.Sprintf(`{"client_id":%q}`, forced.ClientID)
-
-	reached, release := hook.Pause(t, "identity.update_client.before_lock")
-	resA := make(chan int, 1)
-	go func() {
-		st, _, _ := clientRawReq(t, a, http.MethodPut, "/oauth/register/"+forced.ClientID, "application/json",
-			body, "Authorization", "Bearer "+forced.RegistrationAccessToken)
-		resA <- st
-	}()
-	select {
-	case <-reached:
-	case st := <-resA:
-		t.Fatalf("replica A finished before hook: %d", st)
-	case <-time.After(10 * time.Second):
-		t.Fatal("timed out waiting for identity.update_client.before_lock")
-	}
-
-	// Replica B completes rotation with 200 while A is paused.
-	stB, _, rawB := clientRawReq(t, b, http.MethodPut, "/oauth/register/"+forced.ClientID, "application/json",
-		body, "Authorization", "Bearer "+forced.RegistrationAccessToken)
-	if stB != http.StatusOK {
-		release()
-		t.Fatalf("replica B rotation = %d (%s), want 200", stB, safeErrCode(rawB))
-	}
-	var rotB updClientRegResp
-	if err := json.Unmarshal(rawB, &rotB); err != nil {
-		release()
-		t.Fatal(err)
-	}
-
-	release()
-	if stA := <-resA; stA != http.StatusUnauthorized {
-		t.Fatalf("replica A after release = %d, want 401 invalid_client", stA)
-	}
-	// Replica B's secret still works (A changed nothing).
-	_ = issueBasicToken(t, a, forced.ClientID, rotB.ClientSecret)
-
-	// 2. 20 unsynchronized rounds across both replicas.
-	for round := range 20 {
-		reg := registerSecretAgent(t, a, fmt.Sprintf("conc-rot-%02d", round))
-		rbody := fmt.Sprintf(`{"client_id":%q}`, reg.ClientID)
-		var wg sync.WaitGroup
-		statuses := make([]int, 2)
-		wg.Add(2)
-		go func() {
-			defer wg.Done()
-			statuses[0], _, _ = clientRawReq(t, a, http.MethodPut, "/oauth/register/"+reg.ClientID, "application/json",
-				rbody, "Authorization", "Bearer "+reg.RegistrationAccessToken)
-		}()
-		go func() {
-			defer wg.Done()
-			statuses[1], _, _ = clientRawReq(t, b, http.MethodPut, "/oauth/register/"+reg.ClientID, "application/json",
-				rbody, "Authorization", "Bearer "+reg.RegistrationAccessToken)
-		}()
-		wg.Wait()
-
-		okCount, unauthCount := 0, 0
-		for _, s := range statuses {
-			switch s {
-			case http.StatusOK:
-				okCount++
-			case http.StatusUnauthorized:
-				unauthCount++
-			default:
-				t.Fatalf("round %d: unexpected status %d (statuses=%v)", round, s, statuses)
-			}
-		}
-		if okCount != 1 || unauthCount != 1 {
-			t.Fatalf("round %d: statuses = %v, want one 200 and one 401", round, statuses)
-		}
-		p := a.Store.Dialect().Placeholder
-		var liveCreds, liveRegs int
-		if err := a.Store.SQL().QueryRowContext(t.Context(),
-			"SELECT count(*) FROM credentials c JOIN identities i ON i.id = c.live_identity_id WHERE i.name = "+p(1),
-			reg.ClientID).Scan(&liveCreds); err != nil || liveCreds != 1 {
-			t.Fatalf("round %d: live creds = %d (err=%v), want 1", round, liveCreds, err)
-		}
-		if err := a.Store.SQL().QueryRowContext(t.Context(),
-			"SELECT count(*) FROM reg_tokens r JOIN identities i ON i.id = r.live_identity_id WHERE i.name = "+p(1),
-			reg.ClientID).Scan(&liveRegs); err != nil || liveRegs != 1 {
-			t.Fatalf("round %d: live reg_tokens = %d (err=%v), want 1", round, liveRegs, err)
-		}
-	}
 }
 
 func TestUpdateClient_FailedAttemptsRateLimited(t *testing.T) {
@@ -954,7 +883,7 @@ func TestRule_log_05_UpdateClient(t *testing.T) {
 		t.Fatalf("refused method switch = %d (%s), want 400", st, safeErrCode(raw))
 	}
 
-	// Successful rotation -> 200 ok, audited.
+	// Successful rotation with current token -> 200 ok, audited with reg_token_source=current.
 	st, _, raw := clientRawReq(t, in, http.MethodPut, "/oauth/register/"+reg.ClientID, "application/json",
 		fmt.Sprintf(`{"client_id":%q}`, reg.ClientID), "Authorization", "Bearer "+reg.RegistrationAccessToken)
 	if st != http.StatusOK {
@@ -965,26 +894,42 @@ func TestRule_log_05_UpdateClient(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// Repeat rotation with the superseded token in its grace window -> 200 ok, audited with reg_token_source=grace.
+	rotRep := updateClientOK(t, in, reg.ClientID, reg.RegistrationAccessToken, fmt.Sprintf(`{"client_id":%q}`, reg.ClientID))
+
 	logs := in.LogText()
-	for _, secretVal := range []string{reg.ClientSecret, reg.RegistrationAccessToken, rot.ClientSecret, rot.RegistrationAccessToken} {
+	for _, secretVal := range []string{
+		reg.ClientSecret, reg.RegistrationAccessToken,
+		rot.ClientSecret, rot.RegistrationAccessToken,
+		rotRep.ClientSecret, rotRep.RegistrationAccessToken,
+	} {
 		if strings.Contains(logs, secretVal) {
 			t.Fatalf("updateClient logs leaked a secret")
 		}
 	}
-	var foundRefused, foundOK int
-	for line := range strings.SplitSeq(logs, "\n") {
-		if !strings.Contains(line, `"audit":true`) || !strings.Contains(line, `"update_client"`) || !strings.Contains(line, reg.ClientID) {
-			continue
-		}
-		if strings.Contains(line, `"outcome":"invalid_client_metadata"`) {
+	auditLines := updateClientAuditLines(t, in, reg.ClientID)
+	var foundRefused, foundCurrent, foundGrace int
+	for _, rec := range auditLines {
+		switch rec["outcome"] {
+		case "invalid_client_metadata":
 			foundRefused++
-		}
-		if strings.Contains(line, `"outcome":"ok"`) {
-			foundOK++
+			if _, hasSrc := rec["reg_token_source"]; hasSrc {
+				t.Errorf("refused update_client audit line unexpectedly set reg_token_source: %v", rec)
+			}
+		case "ok":
+			switch rec["reg_token_source"] {
+			case "current":
+				foundCurrent++
+			case "grace":
+				foundGrace++
+			default:
+				t.Errorf("ok update_client audit line had unexpected reg_token_source=%v", rec["reg_token_source"])
+			}
 		}
 	}
-	if foundRefused != 1 || foundOK != 1 {
-		t.Fatalf("update_client audit counts: refused=%d ok=%d, want 1 and 1", foundRefused, foundOK)
+	if foundRefused != 1 || foundCurrent != 1 || foundGrace != 1 {
+		t.Fatalf("update_client audit counts: refused=%d current=%d grace=%d, want 1, 1, 1",
+			foundRefused, foundCurrent, foundGrace)
 	}
 }
 

@@ -509,18 +509,39 @@ func TestCredentials_RevokeCredentials(t *testing.T) {
 			t.Fatalf("setup credentials: %v", err)
 		}
 
-		// Confirm all three are active before RevokeCredentials.
+		// Rotate once with an open grace window so the agent holds both a
+		// current reg token and a superseded reg token in its window (identity-72).
+		var rot identities.RotatedAgent
+		if err := env.DB.InTx(ctx, func(tx *sql.Tx) error {
+			if _, err := idrow.LockLive(ctx, tx, d, agent.ID()); err != nil {
+				return err
+			}
+			var rerr error
+			rot, rerr = s.RotateCredential(ctx, tx, agent.ID(), regTok, "", nil, 10*time.Minute)
+			if rerr != nil {
+				return rerr
+			}
+			_, _, rerr = tokStore.Insert(ctx, tx, agent.ID(), srvTokHash, time.Hour)
+			return rerr
+		}); err != nil {
+			t.Fatalf("rotate for grace window setup: %v", err)
+		}
+
+		// Confirm credential, current reg token, window reg token, and server token are active.
 		if _, err := s.ValidCredential(ctx, env.DB.SQL(), agent.ID()); err != nil {
 			t.Fatalf("ValidCredential before revoke: %v", err)
 		}
+		if v, err := s.LookupRegToken(ctx, env.DB.SQL(), rot.RegToken.Reveal()); err != nil || !v.Valid() {
+			t.Fatalf("LookupRegToken(current) before revoke = (valid=%v err=%v), want valid", v.Valid(), err)
+		}
 		if v, err := s.LookupRegToken(ctx, env.DB.SQL(), regTok.Reveal()); err != nil || !v.Valid() {
-			t.Fatalf("LookupRegToken before revoke = (%+v, %v), want valid", v, err)
+			t.Fatalf("LookupRegToken(window) before revoke = (valid=%v err=%v), want valid", v.Valid(), err)
 		}
 		if _, err := tokStore.Lookup(ctx, srvTokHash); err != nil {
 			t.Fatalf("tokens.Lookup before revoke: %v", err)
 		}
 
-		// Revoke all credentials and tokens.
+		// Revoke all credentials and tokens (including open grace windows).
 		if err := env.DB.InTx(ctx, func(tx *sql.Tx) error {
 			if _, err := idrow.LockLive(ctx, tx, d, agent.ID()); err != nil {
 				return err
@@ -533,8 +554,11 @@ func TestCredentials_RevokeCredentials(t *testing.T) {
 		if _, err := s.ValidCredential(ctx, env.DB.SQL(), agent.ID()); !errors.Is(err, ports.ErrNotFound) {
 			t.Errorf("ValidCredential after revoke = %v, want ports.ErrNotFound", err)
 		}
+		if v, err := s.LookupRegToken(ctx, env.DB.SQL(), rot.RegToken.Reveal()); err != nil || v != (access.RegTokenView{}) {
+			t.Errorf("LookupRegToken(current) after revoke = (valid=%v err=%v), want zero view", v.Valid(), err)
+		}
 		if v, err := s.LookupRegToken(ctx, env.DB.SQL(), regTok.Reveal()); err != nil || v != (access.RegTokenView{}) {
-			t.Errorf("LookupRegToken after revoke = (%+v, %v), want zero view", v, err)
+			t.Errorf("LookupRegToken(window) after revoke = (valid=%v err=%v), want zero view", v.Valid(), err)
 		}
 		if _, err := tokStore.Lookup(ctx, srvTokHash); !errors.Is(err, tokens.ErrNotFound) {
 			t.Errorf("tokens.Lookup after revoke = %v, want tokens.ErrNotFound", err)

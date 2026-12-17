@@ -15,15 +15,21 @@ import (
 	"github.com/ericfitz/agentmesh/internal/name"
 	"github.com/ericfitz/agentmesh/internal/oauth"
 	"github.com/ericfitz/agentmesh/internal/problem"
+	"github.com/ericfitz/agentmesh/internal/store"
 	"github.com/ericfitz/agentmesh/internal/store/hook"
 	"github.com/ericfitz/agentmesh/internal/store/identities"
 	"github.com/ericfitz/agentmesh/internal/store/idrow"
 	"github.com/ericfitz/agentmesh/internal/store/ports"
 )
 
-// UpdateClient implements RFC 7592 credential rotation authorized by the
-// registration access token (identity-25, identity-67, identity-20, api-32,
-// log-05).
+// UpdateClient implements RFC 7592 credential rotation authorized by a valid
+// registration access token (identity-25, identity-67, identity-72,
+// identity-20, api-32, log-05).
+//
+// Client rule (identity-25, identity-72): a client keeps the registration
+// access token it sent until the new credential has worked once, and repeats
+// the update with that token when the update fails, is not answered, or
+// returns a credential that is then refused.
 func (h Handlers) UpdateClient(ctx context.Context, req api.UpdateClientRequestObject) (api.UpdateClientResponseObject, error) {
 	clientID := string(req.ClientId)
 	addr := middleware.SourceAddressFrom(ctx)
@@ -44,7 +50,10 @@ func (h Handlers) UpdateClient(ctx context.Context, req api.UpdateClientRequestO
 	if !presented.Basic && !presented.Bearer.IsZero() {
 		regView, err = h.s.Identities.LookupRegToken(ctx, h.d.DB.SQL(), presented.Bearer.Reveal())
 		if err != nil {
-			return nil, oauth.StoreError(h.d.DB, err)
+			if oerr := oauth.StoreError(ctx, h.d.DB, h.d.Log, "update_client", err); oerr != nil {
+				return nil, oerr
+			}
+			return nil, err
 		}
 	}
 
@@ -52,7 +61,10 @@ func (h Handlers) UpdateClient(ctx context.Context, req api.UpdateClientRequestO
 	if name.ValidComponent(clientID) {
 		target, err = idrow.ViewByName(ctx, h.d.DB.SQL(), h.d.DB.Dialect(), clientID)
 		if err != nil && !errors.Is(err, ports.ErrNotFound) {
-			return nil, oauth.StoreError(h.d.DB, err)
+			if oerr := oauth.StoreError(ctx, h.d.DB, h.d.Log, "update_client", err); oerr != nil {
+				return nil, oerr
+			}
+			return nil, err
 		}
 		if errors.Is(err, ports.ErrNotFound) {
 			target = access.IdentityView{}
@@ -134,8 +146,12 @@ func (h Handlers) UpdateClient(ctx context.Context, req api.UpdateClientRequestO
 
 	hook.Reach(ctx, "identity.update_client.before_lock")
 
-	var rotated identities.CreatedAgent
+	var rotated identities.RotatedAgent
 	txErr := h.d.DB.InTx(ctx, func(tx *sql.Tx) error {
+		// Reset per attempt so a retry cannot carry stale Decision 47 state
+		// from an earlier attempt whose RotateCredential succeeded before a
+		// later error.
+		rotated = identities.RotatedAgent{}
 		v, lerr := idrow.LockLive(ctx, tx, h.d.DB.Dialect(), target.ID())
 		if errors.Is(lerr, ports.ErrNotFound) || errors.Is(lerr, ports.ErrRetired) {
 			return identities.ErrTokenInvalid
@@ -144,27 +160,14 @@ func (h Handlers) UpdateClient(ctx context.Context, req api.UpdateClientRequestO
 			return lerr
 		}
 		var rerr error
-		rotated, rerr = h.s.Identities.RotateCredential(ctx, tx, v.ID(), presented.Bearer, method, keys)
+		rotated, rerr = h.s.Identities.RotateCredential(ctx, tx, v.ID(), presented.Bearer, method, keys, h.d.Settings.RegistrationTokenGrace)
 		return rerr
 	})
 	if txErr != nil {
-		switch {
-		case errors.Is(txErr, identities.ErrTokenInvalid):
-			auditOutcome = ""
-			h.failAttempt(clientID, addr)
-			return oauthErr(ctx, oauth.InvalidClient()), nil
-		case errors.Is(txErr, identities.ErrMethodFixed),
-			errors.Is(txErr, identities.ErrBadInput),
-			errors.Is(txErr, credential.ErrBadKeys):
-			oerr := oauth.InvalidClientMetadata()
-			auditOutcome = oerr.Code
-			return oauthErr(ctx, oerr), nil
-		}
-		if oerr := oauthStoreError(h.d, txErr); oerr != nil {
-			auditOutcome = oerr.Code
-			return oauthErr(ctx, oerr), nil
-		}
-		return nil, txErr
+		var resp api.UpdateClientResponseObject
+		var err error
+		auditOutcome, auditAttrs, resp, err = h.updateTxError(ctx, clientID, addr, rotated.TokenSource, txErr)
+		return resp, err
 	}
 
 	actualMethod := authMethodSecret
@@ -172,7 +175,9 @@ func (h Handlers) UpdateClient(ctx context.Context, req api.UpdateClientRequestO
 		actualMethod = authMethodJWT
 	}
 	auditOutcome = "ok"
-	auditAttrs = append(auditAttrs, slog.String("auth_method", actualMethod))
+	auditAttrs = append(auditAttrs,
+		slog.String("auth_method", actualMethod),
+		slog.String("reg_token_source", string(rotated.TokenSource)))
 
 	issuer := strings.TrimRight(h.d.Settings.Issuer, "/")
 	resp := api.ClientRegistration{
@@ -192,6 +197,40 @@ func (h Handlers) UpdateClient(ctx context.Context, req api.UpdateClientRequestO
 		resp.Jwks = credentialJWKsToAPI(keys)
 	}
 	return api.UpdateClient200JSONResponse{Body: resp}, nil
+}
+
+// updateTxError maps an UpdateClient transaction error into its audit outcome,
+// audit attributes (commit_unknown and, when RotateCredential returned before
+// an unknown commit outcome, reg_token_source per ADR 0005 Decisions 46 & 47),
+// and OAuth/problem response. Shaped so unit tests exercise it without a store.
+func (h Handlers) updateTxError(
+	ctx context.Context,
+	clientID, addr string,
+	tokenSource identities.RegTokenSource,
+	txErr error,
+) (auditOutcome string, auditAttrs []slog.Attr, resp api.UpdateClientResponseObject, err error) {
+	switch {
+	case errors.Is(txErr, identities.ErrTokenInvalid):
+		h.failAttempt(clientID, addr)
+		return "", nil, oauthErr(ctx, oauth.InvalidClient()), nil
+	case errors.Is(txErr, identities.ErrMethodFixed),
+		errors.Is(txErr, identities.ErrBadInput),
+		errors.Is(txErr, credential.ErrBadKeys):
+		oerr := oauth.InvalidClientMetadata()
+		return oerr.Code, nil, oauthErr(ctx, oerr), nil
+	}
+	oerr := oauth.StoreError(ctx, h.d.DB, h.d.Log, "update_client", txErr)
+	var attrs []slog.Attr
+	if errors.Is(txErr, store.ErrCommitUnknown) {
+		attrs = append(attrs, slog.Bool("commit_unknown", true))
+		if tokenSource != "" {
+			attrs = append(attrs, slog.String("reg_token_source", string(tokenSource)))
+		}
+	}
+	if oerr != nil {
+		return oerr.Code, attrs, oauthErr(ctx, oerr), nil
+	}
+	return string(problem.Internal), attrs, nil, txErr
 }
 
 // RevokeToken implements RFC 7009 token revocation (identity-26, identity-23,
@@ -220,7 +259,10 @@ func (h Handlers) RevokeToken(ctx context.Context, _ api.RevokeTokenRequestObjec
 			if errors.Is(err, oauth.ErrClient) {
 				return nil, oauth.InvalidClient()
 			}
-			return nil, oauth.StoreError(h.d.DB, err)
+			if oerr := oauth.StoreError(ctx, h.d.DB, h.d.Log, "revoke_token", err); oerr != nil {
+				return nil, oerr
+			}
+			return nil, err
 		}
 	}
 
@@ -246,7 +288,10 @@ func (h Handlers) RevokeToken(ctx context.Context, _ api.RevokeTokenRequestObjec
 		tokHash = credential.Hash(rawToken)
 		tokView, err = h.s.Tokens.View(ctx, h.d.DB.SQL(), tokHash)
 		if err != nil {
-			return nil, oauth.StoreError(h.d.DB, err)
+			if oerr := oauth.StoreError(ctx, h.d.DB, h.d.Log, "revoke_token", err); oerr != nil {
+				return nil, oerr
+			}
+			return nil, err
 		}
 	}
 
@@ -263,7 +308,7 @@ func (h Handlers) RevokeToken(ctx context.Context, _ api.RevokeTokenRequestObjec
 		return derr
 	})
 	if txErr != nil {
-		if oerr := oauthStoreError(h.d, txErr); oerr != nil {
+		if oerr := oauth.StoreError(ctx, h.d.DB, h.d.Log, "revoke_token", txErr); oerr != nil {
 			return oauthErr(ctx, oerr), nil
 		}
 		return nil, txErr
