@@ -9,6 +9,7 @@ import (
 	"github.com/ericfitz/agentmesh/internal/access"
 	"github.com/ericfitz/agentmesh/internal/credential"
 	"github.com/ericfitz/agentmesh/internal/store"
+	"github.com/ericfitz/agentmesh/internal/store/dialect"
 )
 
 // ErrNotFound is Lookup's answer for a hash that names no valid token: one
@@ -119,6 +120,32 @@ func (s *Store) Lookup(ctx context.Context, hash string) (access.Principal, erro
 		scopeID = &scope.Int64
 	}
 	return access.NewPrincipal(id, nm, k, admin == 1, scopeID, expires.UTC()), nil
+}
+
+// View looks a server token up for revocation (identity-26): returns Found
+// only for a stored, unexpired token of a live non-server identity by the
+// database clock. A malformed hash returns the zero ServerTokenView with no
+// query.
+func (s *Store) View(ctx context.Context, q dialect.Queryer, hash string) (access.ServerTokenView, error) {
+	if !validHash(hash) {
+		return access.ServerTokenView{}, nil
+	}
+	d := s.db.Dialect()
+	p := d.Placeholder
+	var identityID int64
+	err := q.QueryRowContext(ctx,
+		"SELECT t.identity_id"+
+			" FROM server_tokens t JOIN identities i ON i.id = t.identity_id"+
+			" WHERE t.token_hash = "+p(1)+" AND t.expires_at > "+d.Now()+
+			" AND i.kind <> 'server' AND i.retired_at IS NULL",
+		hash).Scan(&identityID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return access.ServerTokenView{}, nil
+	}
+	if err != nil {
+		return access.ServerTokenView{}, s.db.Describe("tokens: view", err)
+	}
+	return access.NewServerTokenView(identityID, true), nil
 }
 
 // Delete removes the token with hash in tx and reports whether one existed;

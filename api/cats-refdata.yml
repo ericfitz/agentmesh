@@ -27,3 +27,12 @@ all:
   client_name: cats-client
   jwks: cats_remove_field
   token_endpoint_auth_method: client_secret_basic
+
+# The example client_assertion in the OpenAPI document is not a signed JWT, so
+# sending it triggers 401 invalid_client (identity-21, identity-26). Removing
+# the optional client-authentication fields exercises possession-only RFC 7009
+# revocation.
+"POST /oauth/revoke":
+  client_id: cats_remove_field
+  client_assertion_type: cats_remove_field
+  client_assertion: cats_remove_field

@@ -23,7 +23,7 @@ func TestCatchup_ChannelRanges(t *testing.T) {
 		t.Errorf("seek order does not match the channel index: %s / %s", first, tail)
 	}
 	first, tail = catchupReads(dialect.Oracle)
-	if !strings.Contains(first, "MIN(m.seq)") || !strings.Contains(tail, "ORDER BY m.seq DESC") {
+	if !strings.Contains(first, "MIN(m.seq)") || !strings.Contains(tail, "ORDER BY m.channel_id DESC,m.seq DESC") {
 		t.Errorf("Oracle requires its min and descending range: %s / %s", first, tail)
 	}
 }

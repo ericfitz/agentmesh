@@ -13,6 +13,9 @@ import (
 // catchupReads returns the first message above the mark and the query
 // for the tail in descending order. The caller appends the bound limit.
 func catchupReads(engine dialect.Engine) (first, tail string) {
+	// Oracle treats the channel equality in this lateral as a join. Order
+	// by the full index key so it can stop after the requested tail.
+	const tailOrder = " ORDER BY m.channel_id DESC,m.seq DESC"
 	// The tuple lower bound requires this channel or a higher one. The
 	// upper bound rules out every higher channel, leaving exactly the rows
 	// past the mark. Postgres can seek in either direction on
@@ -20,12 +23,10 @@ func catchupReads(engine dialect.Engine) (first, tail string) {
 	if engine == dialect.Postgres {
 		const after = " FROM messages m WHERE (m.channel_id,m.seq)>(s.channel_id,COALESCE(s.acked_seq,s.start_seq)) AND m.channel_id<=s.channel_id"
 		return "(SELECT m.seq" + after + " ORDER BY m.channel_id,m.seq LIMIT 1)",
-			"SELECT m.seq,m.created_at" + after + " ORDER BY m.channel_id DESC,m.seq DESC"
+			"SELECT m.seq,m.created_at" + after + tailOrder
 	}
-	return "(SELECT MIN(m.seq) FROM messages m WHERE m.channel_id=s.channel_id AND m.seq>COALESCE(s.acked_seq,s.start_seq))",
-		`SELECT m.seq,m.created_at FROM messages m
-    WHERE m.channel_id=s.channel_id AND m.seq>COALESCE(s.acked_seq,s.start_seq)
-    ORDER BY m.seq DESC`
+	const after = " FROM messages m WHERE m.channel_id=s.channel_id AND m.seq>COALESCE(s.acked_seq,s.start_seq)"
+	return "(SELECT MIN(m.seq)" + after + ")", "SELECT m.seq,m.created_at" + after + tailOrder
 }
 
 // seedCursors reads a single statement snapshot across all subscriptions.

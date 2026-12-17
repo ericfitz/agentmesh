@@ -306,7 +306,8 @@ Task C.1 (contract, OpenAPI)
 Foundation 5 -> A.1, A.3, A.10, B.1, C.2, C.4, C.5, C.12       Task C.11 depends on nothing
 Stream A:  A.1 -> A.2;  A.1 -> A.11;  C.2 + C.4 -> A.4;  A.2 + A.3 + A.4 -> A.5;  A.2 + A.4 -> A.6 -> A.7 -> A.8;  A.3 + A.5 + A.6 -> A.9
            A.3 + A.6 + A.10 + A.11 + B.1 -> A.12;  A.2 + A.3 + A.9 + A.10 + A.12 + Joint 2 -> A.13
-Stream B:  B.1 -> B.2;  B.1 -> B.3;  B.2 + B.3 -> B.4;  B.3 -> B.5;  B.4 + B.5 -> B.6 -> B.7 -> B.8 -> B.9 -> B.10
+           A.8 -> A.14;  A.15 depends on nothing;  A.8 + A.14 + A.15 -> A.16   (the registration access token's window, issue #123; agentmesh owns A.14 and A.15)
+Stream B:  B.1 -> B.2;  B.1 -> B.3;  B.2 + B.3 -> B.4;  B.3 -> B.5;  B.4 + B.5 -> B.6 -> B.7 -> B.8 -> B.9 -> B.10;  B.7 -> B.11 and B.6 -> B.12, and B.8 opens `receive` only after B.11 and B.12 (ADR 0005 Decisions 48 and 49)
 Joint:     B.7 -> Joint 1;  Joint 1 + A.2 + A.3 + A.10 -> Joint 2;  Joint 2 + A.5 + A.8 + A.9 -> Joint 3;  Joint 2 + B.8 + B.10 -> Joint 4
 Stream C:  C.1 + C.2 -> C.3;  C.5 + B.2 + B.4 + B.5 + B.6 + A.3 + Joint 2 -> C.6;  A.2 + A.3 + B.2 -> C.7
            A.2 + A.6 + B.2 + B.4 + B.6 + B.8 + B.9 -> C.8;  every handler task -> C.9;  A.6 + A.12 + B.2 + the CATS scaffolding -> C.10
@@ -677,10 +678,10 @@ var ErrFactsOperation = errors.New("access: facts were built for another operati
 **Tests** (unit; table-driven, one subtest per case)
 - `TestRule_access_01_ZeroFactsDeny`: for every row of the table that is not open or authenticated, `Decide` with `Facts{}` is not `Allowed` for any principal, and `Decide` with `ServerFacts(op)` is not `Allowed` for a nil principal or for a non-administrator. The positive case sits beside it, so the test cannot pass by denying everyone: on each administrator row an unscoped administrator with `ServerFacts(op)` is `Allowed`.
 - `TestRule_access_01_OperationBound`: facts built for `send_message` passed to `Decide(..., "get_history", ...)` return `ErrFactsOperation`.
-- `TestRule_access_01_Order`: a scoped agent on a channel outside its scope gets `forbidden` before visibility is consulted; a caller who cannot see the channel gets `not_found`; one who sees it without the permission gets `forbidden`.
+- `TestRule_access_01_Order`: a scoped agent on a channel outside its scope gets `not_found` before visibility is consulted (access-01 step 2); a caller who cannot see the channel gets `not_found`; one who sees it without the permission gets `forbidden`.
 - `TestRule_access_42_ScopeGateOnAdminRows`: a scoped identity whose `Admin` is true is refused on every administrator row (the untested branch #29 names).
 - `TestRule_channel_07_ComputedInboxACL`: owner reads and cannot be written by a caller who cannot see the owner; a scoped agent writes to the inbox of an identity it may see (access-22) and gets `not_found` for one it may not; with `Inboxes` false every caller gets `not_found`.
-- `TestRule_access_15_FilterChannel`: not visible and not subscribed is `not_found`; subscribed without `read` is allowed by the filter; outside the scope is `forbidden`.
+- `TestRule_access_15_FilterChannel`: not visible and not subscribed is `not_found`; subscribed without `read` is allowed by the filter; outside the scope is `not_found` (access-01 step 2).
 - `TestAccess_MayReadIncludesScopeGate`: a subscription to a channel now outside the caller's scope does not read (delivery-24).
 - `TestAccess_ClientUpdateFacts`, `TestAccess_RevocationFacts`: the zero views deny; a token of another identity denies; a retired target denies.
 - `TestAccess_TableRows`: every operation of the 26 and `get_liveness` has exactly one row; `update_client` and `revoke_token` are not `reqOpen`.
@@ -911,7 +912,7 @@ func (i *Instance) Problem(t *testing.T, raw []byte) (code string, retryable boo
 
 ## Stream A: identity and authentication (`agentmesh-agy`)
 
-Stream A owns `internal/store/identities`, `internal/store/bootstrap`, `internal/store/tokens`, `internal/handlers/identity`, `internal/oauth`, `internal/bootstrapfile`, `internal/wire/identity.go`, `internal/apitest/identity` and the `admin` files of `cmd/agentmesh-server`. Peer reviews of Stream A tasks are by `agentmesh-codex` unless a task says otherwise. Store tests run with `make store-test-identity`; API tests with `make api-test API_PKGS=./internal/apitest/identity/...`, and once with `AGENTMESH_API_ENGINE=oracle` before the PR.
+Stream A owns `internal/store/identities`, `internal/store/bootstrap`, `internal/store/tokens`, `internal/handlers/identity`, `internal/oauth`, `internal/bootstrapfile`, `internal/wire/identity.go`, `internal/apitest/identity` and the `admin` files of `cmd/agentmesh-server`. Peer reviews of Stream A tasks are by `agentmesh-codex` unless a task says otherwise. Store tests run with `make store-test-identity`; API tests with `make api-test API_PKGS=./internal/apitest/identity/...`, and once with `AGENTMESH_API_ENGINE=oracle` before the PR. Tasks A.14 and A.15 are `agentmesh`'s (the contract and OpenAPI document, and the schema and settings, by the Global Constraints); each says so on its owner line.
 
 Every operation-level store function below (`CreateAgent`, `IssueEnrollToken`, `ResetCredential`, `Retire`, `AddAdmin`, `RemoveAdmin`) is the one code path for its API handler, the bootstrap apply and the host command (identity-61, ADR 0005 Decision 6). A handler adds the access decision, the session header and the response; it adds no rule of its own.
 
@@ -1324,7 +1325,7 @@ func (s *Store) RecordJTI(ctx context.Context, tx *sql.Tx, identityID int64, jti
 func (s *Store) PurgeJTIs(ctx context.Context) (deleted int64, err error)
 ```
 
-- Refused, all as `ErrClient`: a `client_assertion_type` other than the jwt-bearer URN; an algorithm other than `EdDSA` or `ES256`, or one that differs from the selected key's; a `kid` that names no key (without `kid`, each key of the algorithm is tried); a `crit` header; a key in the header (`jwk`, `jku`, `x5c` or `x5u`: no key from the assertion is ever used to verify); a duplicate member in the header or in the claims; an ES256 signature that is not 64 bytes of `r` and `s`; `iss` or `sub` other than the `client_id`; an `aud` that is not exactly one value (a string, or an array of one string) equal to the issuer or the token endpoint URL, compared as exact strings; a missing `exp`, `iat` or `jti`; an `exp`, `iat` or `nbf` that is not an integer number of seconds in the range a time can hold; `exp` not after `now`; `exp` more than 5 minutes after `iat`; `iat` or `nbf` more than `AssertionSkew` after `now`; a `jti` that is empty or over 256 bytes; an assertion over 8192 bytes (checked before parsing; through the API the form decoder refuses it first with `invalid_request`, ADR 0005 Decision 36); a form `client_id` that differs from `iss`. A request that presents Basic credentials and an assertion together is `invalid_request`.
+- Refused, all as `ErrClient`: a `client_assertion_type` other than the jwt-bearer URN; an algorithm other than `EdDSA` or `ES256`, or one that differs from the selected key's; a `kid` that names no key (without `kid`, each key of the algorithm is tried); a `crit` header; a key in the header (`jwk`, `jku`, `x5c` or `x5u`: no key from the assertion is ever used to verify); a duplicate member in the header or in the claims; an ES256 signature that is not 64 bytes of `r` and `s`; `iss` or `sub` other than the `client_id`; an `aud` that is not exactly one value (a string, or an array of one string) equal to the issuer or the token endpoint URL, compared as exact strings; a missing `exp`, `iat` or `jti`; an `exp`, `iat` or `nbf` that is not an integer number of seconds in the range a time can hold; `exp` not after `now`; `exp` more than 5 minutes after `iat`; `iat` or `nbf` more than `AssertionSkew` after `now`; a `jti` that is empty or over 256 bytes; an assertion over 8192 bytes (checked before parsing; through the API the form decoder refuses it first with `invalid_request`, as it does an assertion with a character outside `[A-Za-z0-9._-]`, ADR 0005 Decision 36); a form `client_id` that differs from `iss`. A request that presents Basic credentials and an assertion together is `invalid_request`.
 - **Recording.** After `VerifyAssertion` succeeds, the assertion branch of `Authenticator.Client` records the `jti` before it returns: one short transaction of `idrow.LockLive` on the client (`ErrClient` when it is retired) and `RecordJTI`. `ErrReplay` and `ErrAssertionExpired` each roll that transaction back and are `ErrClient`. Every endpoint that authenticates a client calls `Client`, so every accepted assertion is recorded before the endpoint acts, whether or not the endpoint then changes anything; an assertion is spent even when the endpoint's own transaction later fails. A client that retries after a 503 therefore signs a new assertion: a retry with the old one is `invalid_client` and counts as a failed attempt for its (`client_id`, address) key. The `issueToken` description says so (Task C.1).
 - **The expiry edge.** `VerifyAssertion` judges `exp` against a `now` read before `LockLive`, and the purge deletes a row once it has expired, so a replay that verified just before `exp` could otherwise insert just after a purge removed the original row. `RecordJTI` closes that in the recording transaction: after its INSERT it compares `exp` with the database clock by a statement of its own (`Dialect.Now`, which on both engines is the clock at the call and never the transaction's start), and an `exp` that is not after it is `ErrAssertionExpired`. The comparison comes after the insert on purpose: a replay's insert succeeds only once the purge that removed the original has committed, and that purge had already read a clock past `exp`, so a clock read after the insert is past it too. The purge needs no margin of its own; this is the one mechanism.
 - **Purging.** `issueToken` calls `PurgeJTIs` after `Client` returned a client authenticated by an assertion and before its token transaction; it logs a failure with its class and goes on. The revocation endpoint does not purge (ADR 0005 Decision 12 names the token endpoint's path). The statement has one form for both engines: `DELETE FROM assertion_jtis WHERE (identity_id, jti) IN (SELECT identity_id, jti FROM assertion_jtis WHERE expires_at < <now> ORDER BY expires_at <limit>)`, with `Dialect.Now` and `Dialect.Limit`; the index on `expires_at` serves the subquery. A row limit is never combined with `FOR UPDATE` (ORA-02014). If the form does not run on one engine, this task posts a `change` for a dialect method.
@@ -1641,6 +1642,237 @@ func (s *Store) Apply(ctx context.Context, f bootstrapfile.File) (Result, error)
 - [ ] **Step 3:** Run both (the API package once on Oracle); expected: pass.
 - [ ] **Step 4:** `make check CHECK_BASE=origin/part-2`; reviews; **open the PR** `feat(admin): host subcommands for identities, enrollment tokens and admins`.
 
+### Task A.14: Contract and OpenAPI edits for the registration access token's window
+
+**Owner:** `agentmesh`. **Peer review:** `agentmesh-codex`. **Database-touching:** yes (no code; identity-72 and the glossary row dictate storage, so it gets the `oracle-db-admin` review, as Task C.1 did). **Locks:** `dev-stack` (an `api/` change selects the API suite). **Depends on:** Task A.8 merged: before that, the new identity-25 and identity-67 would contradict the tests Task A.8 merges with. Blocks Task A.16: the rule must exist before `TestRule_identity_72_*`.
+
+Tasks A.14 to A.16 build the window of issue #123 (ADR 0005 Decisions 41 to 47). "The design" in these three tasks is `docs/superpowers/specs/2026-12-16-registration-token-overlap-design.md`. It is frozen, and its source references are to commit `61a243c` (Task A.8, on `part-2` at `16049f9`). Task A.8 merges as it is (Decision 45). Every text of this task is in the design's section "Contract edits (proposed text)" and is copied from there, not paraphrased; the task writes a sentence of its own only where a row below says so.
+
+**Proves:** nothing by test; it changes text. Each row below names the task whose tests cover it, where a test can.
+
+**Files:**
+- Modify: `docs/contract/identity.md` (identity-25 at `:57`, identity-67 at `:131`, the new identity-72, the choice record at `:251`), `docs/contract/access.md` (`:98`), `docs/contract/glossary.md` ("Registration access token", `:71`)
+- Modify: `api/openapi.yaml` (the descriptions of `updateClient`, `registerClient`, `issueToken` and `openSession`; the `OAuthUnavailable` response; the security scheme `registrationToken`; `registration_access_token` in the client information response); regenerate `internal/api/api.gen.go` with `make generate`
+- Test: none new. `internal/opmeta` keeps passing over the edited document.
+- Outside the repository: the three accepted risks of ADR 0005 Decision 43 in `.local/ACCEPTED-RISKS.md` (the two of "window on", the one of "window off"), in the words of the design's section "The two configurations and their accepted risks", verbatim, since the file records what Eric accepted. The reading recorded below of its sentence on a key client ("it is always the full window, after every update") is added after it, labeled as a reading and not as Eric's words. Decision 43 requires the entries and the design's task list names no task for them; they are placed here as Task C.1 placed its three.
+
+**The edits.** "Proof" is the task whose tests cover the row. Line numbers are those of `61a243c`, where the three files are the same as on `part-2` at `16049f9`.
+
+| Source | Where | Change | Proof |
+|---|---|---|---|
+| Decisions 41, 42 and 46 | identity-25 | The rule's text is replaced by the design's block **identity-25**. It adds: the response's token becomes the agent's current one and the token that authorized the update stays valid for a limited time so that the update can be repeated (identity-72); the client's rule (a client keeps the registration access token it sent until the new credential has worked once, and repeats the update with that token when the update fails, is not answered, or returns a credential that is then refused); and, among the failures, `temporarily_unavailable` when the store is unavailable or the outcome of the update is unknown | A.16 |
+| Decisions 41 and 43 | identity-67 | The rule's text is replaced by the design's block **identity-67**: at most one current registration access token per agent; the token that authorized a call stays valid only as identity-72 allows; `reset_credential` and retirement revoke every valid registration access token of the agent | A.16 |
+| Decisions 42, 43 and 44 | new rule **identity-72** | The design's block **identity-72**, whole, as one rule. It holds the setting `registration_token_grace_minutes` (default 10, from 0 to 15; with 0 the token stops working at the update), the database clock, the stored limit that every replica applies, the repeat that starts the time again, the four events that end the token early, "at most two registration access tokens of an agent are valid at once", two updates with one token, what an owner does when the token may be stolen and the limit of the second update, and as its last sentences the sentence of Decision 44 on the other once-only secrets with the sentence that a `temporarily_unavailable` answer to a registration does not mean that nothing happened | A.15 (a value outside the range fails the start), A.16 |
+| The design, "Contract edits" | `docs/contract/glossary.md`, "Registration access token" | Two rows change and one is added, as the design's table gives them: `identity` ("An agent; at most one current token per agent"), `revoked_at` ("absent while current"), and the new `grace_until` (time; "absent unless the token authorized the agent's latest client update"; "Until when the token is still accepted for client update (identity-72)") | A.15 (the column), A.16 |
+| Decisions 41, 43 and 46 | `updateClient`, operation description | The rules list gains identity-72. The sentence "The old credential and every server token issued from it are revoked in the same transaction, and the response carries a new registration access token; the old one stops working." is replaced by the design's block for this description, which carries the client's rule, the 503 clause ("503 `temporarily_unavailable` included, which is also the answer when the outcome is unknown") and what to do when the registration access token may be stolen. No schema, parameter or status changes: 503 is already declared for the operation | A.16 |
+| Decision 44 | `registerClient`, operation description | One sentence is added: "A 503 `temporarily_unavailable` does not mean that nothing happened: the name may now be held by an agent whose secret nobody holds, and an enrollment token's use may be spent; an administrator then resets the credential or issues a new token (identity-72)." The rules list gains identity-72 | A.16 (the unit test of the 503 mapping; no API test, as that task says) |
+| Decision 42 | `issueToken`, operation description | The rules list gains identity-72, and one sentence: "A server token issued to a `client_secret_basic` secret ends the time in which the registration access token that authorized the agent's latest client update is still accepted (identity-72)." | A.16 |
+| Decision 46 | `OAuthUnavailable` response description (`api/openapi.yaml:5215`) | "A dependency is unavailable, or the outcome of the request is unknown (temporarily_unavailable; HTTP 503, identity-25, identity-31)." The response's example repeats the old sentence in its `error_description` (`:5227`); the design names the description only, so the PR says what was done with the example | A.16 |
+| Security review of the design, note 6 | `docs/contract/identity.md:251` (the choice record of "Registration access token") | "identity-67: one per agent, ... replaced at each registration-management call, revoked by reset and retirement" becomes "identity-67 and identity-72: one current token per agent, ... replaced at each registration-management call, the replaced one valid for a limited time so the call can be repeated, all revoked by reset and retirement" | none (text) |
+| The same | `docs/contract/access.md:98` (the row "client update (RFC 7592)") | "the registration access token" becomes "a valid registration access token of the agent (identity-67, identity-72)" | A.16 |
+| The same | `api/openapi.yaml:211` (`updateClient`, the Access and Rules line) | The Access text follows the `access.md:98` cell; the rules list gains identity-72 (the `updateClient` row above) | A.16 |
+| The same | `api/openapi.yaml:4703` (security scheme `registrationToken`) | "The RFC 7592 registration access token (identity-67)." becomes "The RFC 7592 registration access token: the agent's current one, or the one that authorized its latest client update while identity-72 allows (identity-67, identity-72)." | none (text) |
+| The same | `api/openapi.yaml:6202-6203` (`registration_access_token` in the client information response) | "returned once; replaced by every management call (identity-67)" becomes "returned once; the agent's current token from this response on. Every management call replaces it, and the replaced token stays valid only as identity-72 allows (identity-67)." | none (text) |
+| The Task B.6 review, in the design's "Open design changes" | `openSession`, operation description | The description says what delivery-04 already rules: when the response to a resume is lost, the old resume token no longer matches and the next `open_session` opens a fresh session with `resumed` false. It needs no mechanism and no rule text, like the other once-only secrets of Decision 44. The design gives the content and no sentence; this one sentence is the task's own | B.6 (delivery-04's tests) |
+
+**Unchanged, checked by the design:** identity-21, identity-23, identity-26, identity-52 and identity-57 (their texts already say "every ... registration access token"; their tests gain the token in its window), api-32 and api-50. identity-10 keeps its three shared settings: the new setting is not in the shared settings record (ADR 0005 Decision 19 is not changed).
+
+**A reading from the peer review (`agentmesh-codex`).** For a `private_key_jwt` client, "always the full window" (ADR 0005 Decision 43; the first accepted risk of the design) means the token presented in the agent's latest update, and it holds absent a reset, a retirement or a later update authorized by the current token. No sentence this task writes, in the contract, in the OpenAPI document or in the accepted-risk entries, says that nothing ends a key client's window early without naming those three. The design's blocks for identity-72 and `updateClient` already name them and are copied as they are.
+
+**The rule count.** identity-72 is a new rule of the slice. The contract holds 321 rules at `16049f9` (Task C.1 left 320; api-74 has landed since) and 322 after this task: `rg --no-filename -o '^\*\*[a-z]+-[0-9]+\*\*' docs/contract | sort -u | wc -l`. The slice's count in Close 1 Step 2 is already written as 182 with identity-72. That figure does not include api-74, which landed after Task C.1 and which this plan's ledger never counted; Close 1 Step 2's comparison will show it. `docs/contract/README.md` lists areas, not rules, so it needs no line.
+
+- [ ] **Step 1: Check the anchors.** `sed -n` each of the five lines of the table (`identity.md:251`, `access.md:98`, `openapi.yaml:211`, `:4703`, `:6202-6203`) and `rg -n 'the old one stops working' api/openapi.yaml`. Each must still read as its row quotes it. A line that has moved is found by its text; a text that differs is posted before anything is edited.
+- [ ] **Step 2: Make the edits of the table**, then `make generate`. Only descriptions change, so no Go type or signature is expected to change in `internal/api/api.gen.go`; one that does is posted before it is committed. Write the three accepted-risk entries.
+- [ ] **Step 3:** `go test ./internal/opmeta/ -count=1` (pass); the count command above (322); `make generate-check` (clean); `rg -n 'identity-72' docs/contract api/openapi.yaml` shows the rule, the choice record, the access row, the glossary row, the three operations' rules lists, the security scheme and the response member.
+- [ ] **Step 4:** `make check CHECK_BASE=origin/part-2`; reviews (`oracle-db-admin` for identity-72 and the glossary row); **open the PR** `docs(contract): the registration access token's window (identity-72)`, with the table above in its body and each text beside its decision (ADR 0005 Decisions 41 to 47).
+
+**State (second run, overlap, leftovers):** text only. A second `make generate` changes nothing, which `make generate-check` shows.
+
+### Task A.15: The `0003` schema pair and the setting `registration_token_grace_minutes`
+
+**Owner:** `agentmesh` (the Global Constraints give it every schema pair after Foundation 1, and Foundation 5, which it owns, made `internal/config`, `kit.Settings`, `internal/wire/wire.go` and the real-server harness). **Peer review:** `agentmesh-codex`. **Database-touching:** yes. **Locks:** `dev-stack`, `test-adb`. **Depends on:** nothing: a nullable column, an index and a setting nobody reads yet change no behavior, so it may merge before Task A.8 and before Task A.14. Blocks Task A.16. If another `0003` pair merges first, this one takes the next free number.
+
+**Proves:** no rule by a `TestRule_` name. The settings tests cover identity-72's sentence "A value outside that range fails the start"; the other tests are the non-rule tests listed.
+
+**Files:**
+- Create: `internal/store/schema/postgres/0003_reg_token_grace.sql`, `internal/store/schema/oracle/0003_reg_token_grace.sql`
+- Modify: `internal/config/config.go` (the `keys` table at `:86`, the bounds at `:322`), `internal/handlers/kit/kit.go` (`Settings`: a duration beside `AgentTokenLifetime`), `internal/wire/wire.go` (`SettingsOf`), `internal/apitest/real.go` (`realConfig`, `:47-72`, is a literal and not `Load`'s defaults: it gains the default of 10 minutes, or the API suite would run with the window off)
+- Modify: every test that pins the schema version at 2 or the embedded files at two: `rg -n 'Version\(\)|ToVersion|FromVersion|want 2|0002_part2' internal cmd --glob '*.go'`. At `16049f9` those are `TestLoad_Product` (`internal/store/schema/schema_test.go:34-61`) and `TestSchema_0002ApplyTwice` (`internal/store/applier/part2_store_test.go:51-92`)
+- Modify: `docs/deployment.md`
+- Test: `internal/store/schema/schema_test.go`, `internal/store/applier/part2_store_test.go`, `internal/config/config_test.go`, `internal/wire/build_test.go`
+
+**Interfaces (Produces):**
+
+The two files, two statements per engine, exactly as the design's section "Schema" gives them. Postgres (`internal/store/schema/postgres/0003_reg_token_grace.sql`):
+
+```sql
+-- +stmt column reg_tokens.grace_until time
+ALTER TABLE reg_tokens ADD COLUMN grace_until timestamptz(3)
+
+-- +stmt index regt_grace_ix reg_tokens(identity_id,grace_until)
+CREATE INDEX regt_grace_ix ON reg_tokens (identity_id, grace_until)
+```
+
+Oracle (`internal/store/schema/oracle/0003_reg_token_grace.sql`):
+
+```sql
+-- +stmt column reg_tokens.grace_until time
+ALTER TABLE reg_tokens ADD (grace_until TIMESTAMP(3))
+
+-- +stmt index regt_grace_ix reg_tokens(identity_id,grace_until)
+CREATE INDEX regt_grace_ix ON reg_tokens (identity_id, grace_until)
+```
+
+- The column's header kind and its two forms are those of `counters.last_created_at` in `0002_part2.sql`; the types are those of the table's other times (`created_at`, `revoked_at`). The index statement is the same text on both engines, and its header is the plain column list the applier's index kind takes (`internal/store/schema/schema.go:276`).
+- Nothing else changes, and the review checks the file against this list: no CHECK changes (a token in its window keeps the shape of a revoked row, so `regt_live_ck` holds as written); no key changes; no schema guard on the number of windows ("at most one row of an agent has `grace_until` set" is enforced by code and by tests only, in Task A.16); no default and no NOT NULL (existing rows have no window); nothing on `credentials` or `server_tokens`. `regt_identity_id_ix` stays, although `regt_grace_ix` makes it redundant: the applier has no header kind that drops an index. The design considered and dropped a variant with no DDL (a `revoked_at` in the future as the deadline) and says the `oracle-db-admin` review of this task may still rule on it.
+- The setting `registration_token_grace_minutes`: default 10, an integer from 0 to 15, 0 turns the overlap off (ADR 0005 Decision 43). It is validated at start with the other settings: a value that is not an integer or lies outside 0 to 15 fails the start with the setting's name. It reaches the handler as a duration beside `AgentTokenLifetime` (`kit.Settings`, `internal/wire/wire.go`). The Go field's name is the builder's. `kit.Settings` is in a frozen Interfaces block (Foundation 5), so the added field is a `change` post, made here by the foundation's owner. Nothing reads it until Task A.16, where it governs only what an update writes, on the replica that handles the update; reading a token and ending a window never consult it. It is not added to the shared settings record (`sharedSettings`, `internal/wire/cross.go:26-38`): identity-10 and ADR 0005 Decision 19 keep their three settings.
+
+**The `docs/deployment.md` text.** Copied from the design, not paraphrased.
+
+- The row, in the table of "Configuration":
+
+  | Setting | Default | Meaning |
+  |---|---|---|
+  | `registration_token_grace_minutes` | 10 | 0 to 15; 0 turns it off. How long the registration access token that authorized a client update stays valid for repeating that update (identity-72). Set the same value on every replica: a replica at 0 still honors a window another replica wrote, so the overlap is off only when every replica is at 0 and the windows already written have run out, at most 15 minutes later. To end an agent's window at once, reset its credential. |
+
+- The accepted risks of the two configurations: the design's section "The two configurations and their accepted risks", whole, from "Window on (the default, 10 minutes; at most 15)." through the last item of "Accepted in both".
+- The owner's remedy with its limit, from "Rotating because the token may be stolen" in the design's section "The client's rule": the three remedies (one token request with the new secret; a second update with the new registration access token; an administrator's `reset_credential`), and the paragraph on what the second update does not help against.
+- The recovery sentence. The design's task list asks for "the recovery sentence" from those two sections and does not say which sentence it is. The candidate is "The owner sees its credential refused and asks an administrator for a reset.", in the paragraph after the two numbered risks, which the copy above already brings in. The builder names that reading in the PR and does not write a sentence of its own. Close 1 Step 4 checks for it.
+- Where a copied sentence says that for a key client nothing ends the window early ("it is always the full window, after every update"), the reading recorded in Task A.14 applies. The sentence is copied whole and the reading follows it as a sentence of its own, labeled as a clarification (the lead's ruling when the plan was written, the same as for the accepted-risk entries in Task A.14).
+
+**Tests**
+- `TestLoad_Product` (`internal/store/schema/schema_test.go`): the file names and `Version()` (three files, version 3); the two engines' header sequences still match, now with the column and the index of `0003`.
+- `TestSchema_0003ApplyTwice` (`internal/store/applier/part2_store_test.go`, beside `TestSchema_0002ApplyTwice`; both engines): a second apply runs nothing. The done gate's comparison of the two engines' catalogs (`make check-parity`) then includes `regt_grace_ix`.
+- `TestSchema_0002ApplyTwice` asserts version 2 for the embedded files and fails once `0003` is embedded. The design names only the new test; what the older one asserts afterwards is the builder's, and the PR says what changed in it.
+- `TestConfig_Part2Settings` and `TestConfig_Bounds` (`internal/config/config_test.go`): default 10; 0 and 15 accepted; -1, 16 and a non-integer refused with the setting's name. The same file's `part2Keys` gains the key with its unit, `minutes` (api-03).
+- `TestSettingsOf` (`internal/wire/build_test.go:37`): `SettingsOf` carries the new duration.
+
+- [ ] **Step 1:** Write the schema tests and the settings tests. Run `go test ./internal/store/schema/ ./internal/config/ ./internal/wire/ -count=1` and `make store-test STORE_PKGS=./internal/store/applier/`. Expected: failures (two files, version 2; an unknown key).
+- [ ] **Step 2:** Write the two `0003_reg_token_grace.sql` files with the text above. Add the setting to `config.keys` with its bounds, to `kit.Settings`, to `SettingsOf` and to `realConfig`. Run the pin search of the Files list and move each pin.
+- [ ] **Step 3:** Run the same commands, then `make store-test`; expected: pass on both engines, and `make check-parity` compares `regt_grace_ix`.
+- [ ] **Step 4:** Write the `docs/deployment.md` text, with the key client's sentence handled as ruled above. Run `scripts/public-scan.sh`.
+- [ ] **Step 5:** `make check CHECK_BASE=origin/part-2`; reviews (`oracle-db-admin` included; it checks the two files against the list under Interfaces and may rule on the variant with no DDL; a rejection changes this task, not Task A.16).
+- [ ] **Step 6: Open the PR** `feat(schema): the registration access token's window column and its setting`. The PR states the rollout order, which is the existing rule of `docs/deployment.md` ("Stop every replica first"; no rolling schema upgrades before the first release): stop every replica, apply `0003`, start the new build. The design's sentence about a replica of the earlier build that keeps serving after `0003` describes what that rule prevents, not a supported state; the lead ruled so when the plan was written, and `docs/deployment.md` does not change. A replica of the earlier build refuses to start on the new schema (`internal/store/startup.go:50`). The PR also states that every development and test schema is applied again when the pair merges, for the same reason.
+
+**State (second run, overlap, leftovers):** the `0003` pair applied again runs nothing: the applier finds the file recorded as complete (`internal/store/applier/applier.go:402-405`), and `TestSchema_0003ApplyTwice` applies it twice. Overlapping applies are the applier's lease, part 1's. An apply that stopped leaves nothing, the column alone, or the column and the index: each statement is recorded when it is done, and the next apply runs the statements not yet recorded. If the stopped run had executed one without recording it, that statement answers that its object exists; the applier then checks the catalog for what the statement's header names and counts it done (`applier.go:406-407`, `:572-591`). A server of the new build does not start until the file is complete. The setting holds no state.
+
+### Task A.16: The window in the store and the handlers
+
+**Owner:** `agentmesh-agy`. **Peer review:** `agentmesh-codex`. **Database-touching:** yes. **Locks:** `dev-stack`, `test-adb`. **Depends on:** Task A.8 merged; Tasks A.14 and A.15. Closes #123 and #98 item 2; rewords #125 item 5.
+
+**Proves:** identity-72, identity-25 and identity-67 (as Task A.14 rewrites them), identity-52 (a reset ends the window), log-05 (`update_client`: which token authorized the update).
+
+**Files** (source references at `61a243c`):
+- Modify: `internal/store/identities/credentials.go` (`LookupRegToken`, `:259-280`; `RevokeCredentials`, `:285-305`; the new `EndRegTokenGrace`), `internal/store/identities/rotate.go` (`RotateCredential`)
+- Modify: `internal/handlers/identity/client.go`, `internal/handlers/identity/token.go`, `internal/handlers/identity/oauth_resp.go`, `internal/oauth/errors.go`, and the callers of the two helpers that become one (`internal/handlers/identity/register.go:147` among them)
+- Test (new): `internal/store/identities/grace_store_test.go`, `internal/apitest/identity/grace_api_test.go`
+- Test (changed): `internal/store/identities/rotate_store_test.go`, `internal/store/identities/credentials_store_test.go`, `internal/apitest/identity/client_api_test.go`, `internal/apitest/identity/reset_api_test.go`
+- Test (unit): the test of the one 503 mapping goes beside the helper; `internal/oauth/oauth_test.go` holds today's tests of `oauth.Unavailable` (`:217`) and `oauth.StoreError` (`:316`). `internal/handlers/identity` has no test file at `61a243c`, so the test of the audit step is a new file beside `client.go`, and its name is the builder's.
+
+**Interfaces (Produces).** The SQL is the design's. Go signatures, the attribute's name and values, the marker's name and the lookup's exact second expression are the builder's.
+
+- `LookupRegToken` stays one statement by the token's hash. Its condition gains the window, compared with the database clock (`Dialect.Now()`), strictly, as `tokens.Lookup` compares `expires_at`:
+
+  ```sql
+  SELECT r.identity_id,
+         CASE WHEN r.live_identity_id IS NOT NULL THEN 1 ELSE 0 END
+    FROM reg_tokens r JOIN identities i ON i.id = r.identity_id
+   WHERE r.token_hash = :1
+     AND ((r.live_identity_id IS NOT NULL AND r.revoked_at IS NULL)
+          OR r.grace_until > <Dialect.Now()>)
+     AND i.kind = 'agent' AND i.retired_at IS NULL
+  ```
+
+  A current token and one in its window are equally valid: the view answers `Valid()` for both, and `access.ClientUpdateFacts` does not change. The second column says which of the two the row is; it exists for the audit attribute, and nothing decides access by it. `access.RegTokenView` is in Foundation 3's frozen Interfaces block: carrying that fact on the view is a `change` post that `agentmesh` makes, and returning it beside the view needs none. A token past its deadline, one whose window was ended, an unknown one and a retired agent's all return the zero view, in one statement of the same shape (identity-21). The lookup does not read the setting: a replica configured with 0 honors a window that another replica wrote.
+- `RotateCredential` gains the window as an argument and returns, with its result, which token authorized the update. In order, under the identity row lock: (1) it looks the presented token up again (`rotate.go:37`); current or in its window passes, anything else is `ErrTokenInvalid`, and this lookup is the one that reports which of the two it was; (2) it reads the one valid credential and refuses a changed method, as today; (3) `RevokeCredentials`, which now also ends every window of the agent; (4) it stores the new credential and issues the new current token, as today; (5) when the window argument is above zero, it opens the presented token's window:
+
+  ```sql
+  UPDATE reg_tokens SET grace_until = <Dialect.NowPlusMillis(:1)>
+   WHERE token_hash = :2 AND identity_id = :3
+  ```
+
+  Exactly one row must change; anything else is an internal error and the transaction rolls back. The deadline is an absolute time written from the database clock, as `tokens.Insert` writes `expires_at`.
+- `EndRegTokenGrace` (the design's working name) holds one statement:
+
+  ```sql
+  UPDATE reg_tokens SET grace_until = NULL
+   WHERE identity_id = :1 AND grace_until IS NOT NULL
+  ```
+
+  It takes no window argument: nothing that ends a window consults the setting. It has two callers. `RevokeCredentials` calls it with its other revocations, so `ResetCredential` (`ops.go:241`), registration with a reset token (`register.go:131`), `RotateCredential` (`rotate.go:84`) and, when Joint 2 lands, `Retire` end the window without changing. `IssueToken` calls it in its existing transaction (`internal/handlers/identity/token.go:112-129`), after the identity row lock (`:113`) and after the credential check under that lock (`:120-123`), before `Tokens.Insert` (`:127`): when that credential's kind is `client_secret_basic`, never for `private_key_jwt`, and whatever this replica's setting is, 0 included. No new transaction, no read before it. Every refusal returns before it, and on success it runs for every secret client, with or without an open window, so the number of statements does not depend on one (identity-21). `revokeToken` does not touch `reg_tokens`.
+- **The writers' lock rule**, written as a comment on every store function that writes `reg_tokens`: a transaction that inserts, updates or deletes a `reg_tokens` row first takes the `identities` row lock of the agent the row belongs to, and touches `reg_tokens` only after it. It binds the writers that exist and every later one: Joint 2's `Retire`, and any purge of the table. The reason is Oracle: an `UPDATE` or `DELETE` that meets a row another transaction has changed waits there with no limit, and the identity row lock is the one bounded wait (`store.LockWait`).
+- `updateClient` keeps its shape (`client.go`: the lookup outside the transaction at `:46`, the decision at `:63`, one transaction at `:139-150`). It passes the setting's duration (Task A.15) to `RotateCredential`. The client's rule goes into the handler comments: a client keeps the registration access token it sent until the new credential has worked once, and repeats the update with that token when the update fails, is not answered, or returns a credential that is then refused.
+- **The audit attribute (ADR 0005 Decision 47).** The `update_client` audit line (log-05) gains one attribute saying whether the update was authorized by the current token or by one in its window. Its value is the one `RotateCredential` returned, from the lookup under the identity row lock, and never the handler's lookup before the lock (`client.go:46`). It is on every line written after `RotateCredential` returned without an error: outcome `ok`, and the line of a commit whose outcome is unknown. On every other line it is absent.
+- **One 503 mapping (ADR 0005 Decision 46).** An error that is `store.ErrCommitUnknown` answers 503 `temporarily_unavailable` on the OAuth endpoints, whatever its class. The rule goes into the shared mapping, and `oauthStoreError` (`oauth_resp.go:49-63`) and `oauth.StoreError` (`errors.go:95-112`) become one helper, so it holds for `issueToken`, `registerClient`, `updateClient` and `revokeToken`. When the helper answers 503 for an unknown commit outcome it writes one log line at error level with the request id, the operation and `error_class`: the class's name, as the two existing lines log it (`token.go:96`, `client.go:234`), and never the driver's text. The body stays `temporarily_unavailable`.
+- **The marker of an unknown commit outcome.** The `update_client` audit line of an update whose commit outcome is unknown keeps its outcome, `temporarily_unavailable` (the code answered; ADR 0005 Decision 34), and gains one attribute that marks the commit's outcome as unknown. It also carries the attribute of Decision 47. The step that turns the transaction's error into the audit outcome and attributes is shaped so that it can be called without a store. Of the four OAuth operations only `updateClient` writes an audit line on a failure.
+
+Two builder's notes from the `oracle-db-admin` review of the design:
+
+- That `EndRegTokenGrace`'s statement selects through `regt_grace_ix` and visits no table row when no window is open is the expected plan: a likelihood, not a guarantee. No test asserts a query plan.
+- The lookup's `CASE` column is a `NUMBER` on Oracle. Scan it into an `int64`, not into a `bool`.
+
+**Tests**
+- Every new or changed test in this task follows the rule of PR #135: a failure message never prints a response body, a token, a secret or a registration access token; it prints the status, a named boolean and safe headers.
+
+Global Constraints say a later task never edits another task's test function. This task is the exception the design makes: ADR 0005 Decision 45 has it invert five tests of Task A.8, and the design extends three more by name (`TestCredentials_RevokeCredentials`, `TestRule_identity_52_Reset`, `TestRule_log_05_UpdateClient`). The PR lists each edited function.
+
+**The clock in tests** (`oracle-db-admin` review of the design, notes 5 and 6). A deadline is tested by moving `grace_until` with SQL, never by sleeping, and always with the database clock expression: `SET grace_until = <Dialect.NowPlusMillis(:1)>` with a negative bound value puts it into the past, the same expression and bind type as step 5 uses. No test binds a Go time into `grace_until`, and no test compares the column with a deadline computed in Go. What a test asserts about a deadline it asserts in SQL against the database clock, or by comparing two values read from the column. No assertion is exact: the upper bound on a fresh deadline is the clock plus the window plus one second.
+
+Store (`internal/store/identities/grace_store_test.go`; both engines, in the done gate):
+- `TestRule_identity_72_Window`: after `RotateCredential` with a window, the presented token and the new token both look up valid, and the stored deadline is later than the database clock and within the bound above; with the window argument 0 the presented token is invalid; with `grace_until` moved into the past it is invalid; with it NULL it is invalid.
+- `TestRule_identity_72_RepeatRestarts`: a second `RotateCredential` with the same token succeeds under the lock; the first one's credential is revoked and its token is invalid; the presented token's `grace_until` is not earlier than the value read before; the agent has one valid credential, one current token and one row with `grace_until` set.
+- `TestRule_identity_72_CurrentTokenEndsWindow`: an update with the new token leaves the first token invalid and the second in its window.
+- `TestRule_identity_72_WhichToken`: `RotateCredential` reports "current" for an update with the current token and "in its window" for a repeat (the source of the audit attribute).
+- `TestEndRegTokenGrace`: ends the window; a second call changes nothing; another agent's window is untouched.
+- `TestRule_identity_72_SettingZeroStillEnds`: the store half of "a replica set to 0 still ends a window another replica wrote". A window is written by `RotateCredential` with a window. Then, each from that state: `RotateCredential` with the same token and the window argument 0 succeeds, and afterwards no row of the agent has `grace_until` set and the token is invalid; `EndRegTokenGrace` ends it; `RevokeCredentials` ends it. The last two take no window argument at all, which is the point.
+- `TestGraceStore_TwoUpdatesOneToken` (two transactions at once): two transactions each take `LockLive` and call `RotateCredential` with one token. With a window: the waiter succeeds after the holder commits and reports "in its window"; afterwards the agent has one valid credential, one current token and exactly one row with `grace_until` set, and the holder's new token is invalid. With the window argument 0: the waiter gets `ErrTokenInvalid`.
+- `TestGraceStore_EndRacesRepeat` (two transactions at once): one transaction is the token request's sequence (`LockLive`, the credential check, `EndRegTokenGrace`), the other a repeat (`LockLive`, `RotateCredential` with the token in its window), in both orders. Token request first: the repeat gets `ErrTokenInvalid` and the credential is unchanged. Repeat first: the token request's credential check fails, `EndRegTokenGrace` is not called, and the repeat's window stays open.
+- The two tests above put the races into the store suite so that they run on Oracle in the done gate (`oracle-db-admin` review of the design, note 10; `make check` selects Oracle for the store suites only, `Makefile:115-117`). Each uses a second pool (`env.SecondPool`) and `env.WaitForLockWaiter`, as `TestSharedSettings_Record_WaitsForUncommittedInsert` does: one transaction holds the identity row lock, the other is seen waiting for it, then the holder commits.
+- `TestCredentials_RevokeCredentials` (`credentials_store_test.go:475`, extended): afterwards neither the current token nor the one in its window is valid; a second call changes nothing.
+- `TestRotateCredential_WindowEndedBeforeLock`: a token whose window is ended between the handler's lookup and the lock is `ErrTokenInvalid`.
+- `TestRule_identity_72_RetiredAgent`: a token in its window of a retired agent looks up as the zero view.
+- `TestRule_identity_67_OneValidRegToken` (`credentials_store_test.go:275`) stands: `IssueRegToken` opens no window.
+
+API (`internal/apitest/identity/grace_api_test.go`):
+- `TestRule_identity_72_RepeatAfterLostResponse`, for each auth method: update, ignore the answer, repeat with the same token: 200 with a different token (and secret); the first answer's secret and token are refused; the second's work.
+- `TestRule_identity_72_FirstTokenEndsWindow`: a secret client updates, gets a server token with the new secret, and its old registration access token is then 401; a key client updates, gets a server token with the new key, and its old registration access token still succeeds.
+- `TestRule_identity_72_Deadline`: with `grace_until` moved into the past by the database clock expression, the old token is 401.
+- `TestRule_identity_72_WindowOff`: with the setting at 0, the old token is 401 right after the update, and of two concurrent updates with one token exactly one answers 200.
+- `TestRule_identity_72_SettingZeroHonorsAndEnds`: the API half of "a replica set to 0 still ends a window another replica wrote". `StartRealPair` gives both instances one configuration (`internal/apitest/real.go:108-121`), so the other replica's write is made in SQL: on a server with the setting at 0, the test opens a window on the agent's superseded token with the database clock expression. Then, each from that state: a repeat with that token answers 200 and leaves no window; a token request with the secret ends it and the token is then 401; `resetCredential` ends it.
+- `TestRule_identity_72_ResetEndsWindow`: after `resetCredential`, and again after registration with the reset token, the token that was in its window is 401; `TestRule_identity_52_Reset` (`reset_api_test.go:62`) gains the same assertion.
+- `TestRule_log_05_UpdateClient` (`client_api_test.go:822`) keeps its assertions and gains these: the audit attribute says "current" on an ordinary update and "in its window" on a repeat, and is absent on a refused update's line.
+
+Two replicas (`StartRealPair`; the design names no file for them; "both orders" means `hook.Pause` holds one side at its `before_lock` point while the other commits, then the reverse). These are the two-replica tests that need no retirement:
+- `TestGrace_TwoUpdatesOneToken`: both orders through `identity.update_client.before_lock`, then 20 unsynchronized rounds: both answer 200; the later commit's secret gets a server token and the earlier one's is refused; one valid credential, one current token, at most one row with `grace_until` set. In the forced orders, the audit line of the update that committed second says "in its window", though its lookup before the lock saw the current token: the test that the attribute comes from the lookup under the lock.
+- `TestGrace_RepeatRacesTokenIssue`: both orders through `identity.token.before_lock` and `identity.update_client.before_lock`: exactly one of the two succeeds; when the token request loses it leaves the window open; when the repeat loses the credential is unchanged.
+- `TestGrace_ResetRacesRepeat`: both orders through `identity.reset.before_lock` and `identity.update_client.before_lock`: afterwards the agent has no valid credential and no valid registration access token. With issue #125 item 3 (rotation against reset).
+- `TestGrace_EndsOnEveryReplica`: a window ended on replica A (by a token request, and by an update with the current token) is refused on replica B at the next request.
+- `TestRule_identity_57_Revocations` (Joint 2's) and `TestRetire_RacesUpdateClient` and `TestRule_identity_57_RevokedOnEveryReplica` (Joint 3's) each gain a token in its window: afterwards it is not valid. Each case is written by whichever merges second, the joint task or this one. Neither joint task waits for this one (ADR 0005 Decision 45).
+
+Unit:
+- The 503: a unit test of the one mapping with `store.ErrCommitUnknown` wrapping a cause of class `Other`, for both former helpers' callers. The same test captures the log: one line at error level with `error_class`, and the cause's own text, which the test makes recognizable, appears nowhere in it.
+- The audit marker: a unit test of the step that turns the transaction's error into the audit outcome and attributes. For an unknown commit outcome the line has outcome `temporarily_unavailable`, the marker and the Decision 47 attribute; for a store that was down it has the same outcome and neither.
+- No seam forces a commit failure through the API at `61a243c` (`internal/store/hook` has none), so there is no API test of the 503 or of the marker; the builder says so in the PR.
+
+The five Task A.8 tests that invert (at `61a243c`). Each keeps its Task A.8 assertions under the setting 0 and gains the new ones under the default:
+1. `TestRule_identity_25_Rotate` (`internal/apitest/identity/client_api_test.go:194`): "old reg token = 401" right after the rotation becomes 200, a repeat. The test must then use the repeat's secret, or get a server token with the new secret first, after which the old token is 401 again.
+2. `TestRule_identity_67_RotationReplacesRegToken` (`:335`): "First reg token no longer works" becomes: it works again and revokes the first rotation's token.
+3. `TestUpdateClient_FailuresAreAlike` (`:384`): its "revoked token" case is made by rotating once, which now leaves the token valid. It is made instead by ending the window (a token request with the new secret), and the test gains a case for a token past its deadline; all cases still answer the same bytes.
+4. `TestUpdateClient_ConcurrentRotations` (`:470`): both halves. Forced order: replica A after the release answers 200, not 401, and replica B's secret no longer gets a token. The 20 rounds: two 200s, not one 200 and one 401. It becomes `TestGrace_TwoUpdatesOneToken`.
+5. `TestRotateCredential_SecretAndKeys` (`internal/store/identities/rotate_store_test.go:37`): "old reg token after rotate ... want invalid" (`:148`) and "stale reg token ... want ErrTokenInvalid" (`:155-164`) hold only with the window argument 0.
+
+Checked by the design and unaffected: `TestUpdateClient_TokenOfAnotherIdentity`, `TestUpdateClient_NonJSONRefused`, `TestUpdateClient_FailedAttemptsRateLimited` and `TestOAuth_SecretsNeverLogged`. None presents a token after an update it authorized, and no other test of the file sends a client update.
+
+- [ ] **Step 1:** Write the store tests; extend `TestCredentials_RevokeCredentials` and invert `TestRotateCredential_SecretAndKeys`; `make store-test-identity`. Expected: failures.
+- [ ] **Step 2:** Implement `LookupRegToken`'s new condition and column, `EndRegTokenGrace`, its call in `RevokeCredentials`, and `RotateCredential`'s argument, step 5 and result; write the lock rule on each function that writes `reg_tokens`. Run the same; expected: pass on both engines.
+- [ ] **Step 3:** Write the API tests, the two-replica tests and the two unit tests; invert the four API tests of the five; extend `TestRule_identity_52_Reset` and `TestRule_log_05_UpdateClient`. Run `make api-test API_PKGS=./internal/apitest/identity/...` and the unit packages. Expected: failures.
+- [ ] **Step 4:** Implement the handler half: the window passed from `kit.Settings`, the audit attribute, the marker, `EndRegTokenGrace` in `IssueToken`, the one 503 mapping with its log line, the client's rule in the handler comments. Run the same; expected: pass.
+- [ ] **Step 5: The Oracle run, once and explicitly** (lock `test-adb`): `make api-test AGENTMESH_API_ENGINE=oracle API_PKGS=./internal/apitest/identity/...`. The done gate runs the API suite on Postgres only (`Makefile:115-117`, `:157`), and the two-replica races are API tests. The PR reports the SHA, the counts and the failed test names.
+- [ ] **Step 6: The neighbors.** If Task C.9 is already written, check that its `updateClient` cases present no token after an update that token authorized. If Joint 2 or Joint 3 has merged, write its cases with a token in its window (above).
+- [ ] **Step 7:** `make check CHECK_BASE=origin/part-2`; reviews (`oracle-db-admin` included); **open the PR** `feat(identity): the registration access token's window after a client update`. Its body gives the Oracle run's result, says that no API test covers the 503 or the marker and why, lists the edited test functions of Task A.8, and closes #123 and #98 item 2.
+
+**State (second run, overlap, leftovers):** The same update again inside the window: a new credential and token, the earlier ones revoked, the window restarted, any number of times (`TestRule_identity_72_RepeatRestarts`). The same update after the deadline or after an event that ended the window: 401 `invalid_client`, nothing changes. `EndRegTokenGrace` and `RevokeCredentials` again: no row matches, nothing changes. Overlapping runs are ordered by the identity row lock: two updates with one token both succeed with the window on and exactly one with it off; a repeat against a token request, a reset or a retirement is decided in either order as the tests above assert. A transaction that rolled back leaves nothing: the window is opened in the same transaction as the revocations, so there is no state in which the old token is revoked without its window. A commit of unknown outcome that landed is the case the window covers. A window whose deadline has passed stays in its row until the agent's next update, token request, reset or retirement clears it; it is inert, because every reader compares it with the clock, and no maintenance pass exists in this slice. `reg_tokens` grows by one row per rotation and per registration with a reset token; a purge written later follows the writers' lock rule and skips every row whose `grace_until` is later than the database clock.
+
 ---
 
 ## Stream B: channels, messages, sessions, receive and watch (`agentmesh-codex`)
@@ -1653,7 +1885,7 @@ Decisions that hold across the stream:
 - A batch token is `<session id>.<batch number>` in decimal. It is not a credential: the session's own-identity check authenticates.
 - A resume token is `credential.ResumeToken` (`amres_` and 256 random bits), stored as its hash.
 - A message's size, for the 1 MiB bound of delivery-22, is `messages.size_bytes`: the bytes of its content, subject and metadata keys and values, stored by `Append`. So 16 messages of 65536 content bytes with no subject and no metadata fill a batch exactly, and one more byte anywhere makes it 15.
-- `receive` joins `delivery.Implemented` in Task B.8, not in Task B.7: no client can ask for a batch before a pending batch is rebuilt for current access.
+- `receive` joins `delivery.Implemented` in Task B.8, and only after Tasks B.11 and B.12 have merged (ADR 0005 Decisions 48 and 49), not in Task B.7: no client can ask for a batch before a pending batch is rebuilt for current access.
 - Tests that must change a channel's ACL (no operation of the slice does) use `channels.SetACLForTest`, in a file built only with the `store` or `apitest` tag.
 
 ### Task B.1: Channels and ACLs (store)
@@ -1713,7 +1945,7 @@ func (s *Store) EnsureGeneral(ctx context.Context) (created bool, err error)
 - `TestRule_access_17_DefaultACL`, `TestRule_access_17_ExplicitAndEmptyACL` (an empty ACL stores no row), `TestRule_access_18_CreatorConfersNothing` (a creator absent from an explicit ACL holds nothing).
 - `TestRule_access_25_EntryBound`: 100 entries succeed; 101 are `ErrACL`.
 - `TestRule_access_31_ScopeOwnsNames`, `TestRule_access_32_ScopedCreator`, `TestRule_access_35_OutsideEveryScope`, `TestRule_access_34_ChannelInClosedScope` (state set by a direct UPDATE).
-- `TestRule_access_20_ScopedAgentOutsideScope`: an entry that names a scoped agent on a channel outside its scope is stored (the `acl_identities` row exists) and gives that agent nothing: `ChannelFacts` for it is `forbidden`. The same entry on a channel inside its scope takes effect. An entry for a retired identity, or for an id with no row, is `ErrACL`.
+- `TestRule_access_20_ScopedAgentOutsideScope`: an entry that names a scoped agent on a channel outside its scope is stored (the `acl_identities` row exists) and gives that agent nothing: `ChannelFacts` for it is `not_found` (access-01 step 2). The same entry on a channel inside its scope takes effect. An entry for a retired identity, or for an id with no row, is `ErrACL`.
 - `TestRule_access_22_InboxNotListed`: a scoped agent's `List` holds its own inbox and no inbox outside its scope, an administrator's included.
 - `TestChannels_PortReads`: `LiveName` of a live channel, and `ports.ErrNotFound` for a hidden and for a missing one; `HasFirstComponent` is true for `ops/a` given `ops`, false given `op`, and false once the channel is hidden.
 - `TestRule_access_02_HumansStored`: an entry for `humans` is stored and `access.Effective` gives an agent nothing from it.
@@ -1762,7 +1994,7 @@ func (h Handlers) channelBody(ctx context.Context, p access.Principal, id int64)
 - `TestRule_channel_18_ListAndGet`: the members of each; the three filters; `get` of a channel the caller cannot see, of a hidden one, and of an id with no row all answer the same `not_found`.
 - `TestRule_access_16_CreationSetting`: with `channel_creation: admins` an ordinary agent is `forbidden` and an administrator creates.
 - `TestRule_access_17_API`: no `acl` member gives the default; `acl: []` gives none, and the body shows `acl`-dependent visibility: the creator then gets `not_found` on `get` unless it is an administrator.
-- `TestRule_access_20_EntryVisibility`: a scoped agent naming an agent of another scope gets `not_found`. An unscoped creator naming a scoped agent on a channel outside that agent's scope gets 201, and that agent is then `forbidden` on the channel.
+- `TestRule_access_20_EntryVisibility`: a scoped agent naming an agent of another scope gets `not_found`. An unscoped creator naming a scoped agent on a channel outside that agent's scope gets 201, and that agent is then `not_found` on the channel (access-01 step 2).
 - `TestCreateChannel_ACLIdentityRetiresMeanwhile`: with `hook.Pause` at `chat.create_channel.before_lock`, an identity the ACL names is retired by a direct UPDATE: the request is `validation` naming the entry, and no channel and no ACL row exist.
 - `TestRule_channel_06_InboxesDisabled`: with `inboxes: disabled`, no inbox appears in `listChannels`, and `getChannel` of a stored inbox is `not_found`.
 - `TestRule_channel_06_BackfillAtStart` (store, both engines, and one apitest): identities created with inboxes disabled each gain an inbox and a subscription at a start with inboxes enabled; a retired identity and `server` gain none; a second call creates none; two pools calling at once create each inbox once.
@@ -2094,12 +2326,12 @@ func (s *Store) Receive(ctx context.Context, tx *sql.Tx, p ReceiveParams) (Batch
 
 ### Task B.8: `receive` when access changes between hand-outs, and the `receive` operation
 
-**Database-touching:** yes. **Locks:** `dev-stack`, `test-adb`. **Depends on:** Task B.7.
+**Database-touching:** yes. **Locks:** `dev-stack`, `test-adb`. **Depends on:** Task B.7, and Tasks B.11 and B.12 for the one step that serves `receive`: `receive` joins `Implemented` only when both caps are on `part-2` (ADR 0005 Decisions 48 and 49). Until then this task's store and handler work may merge with the operation still answering 501, and a test asserts the 501.
 
 **Proves:** delivery-15 (delivery when `read` returns), delivery-24 (rebuild, the held cursor, unsubscribe between hand-out and ack), delivery-27 (a gap of an unreadable channel is left out), delivery-23 (the token of an empty rebuild), access-15 (the filter), api-04 (`messages` may be empty).
 
 **Files:**
-- Modify: `internal/store/delivery/receive.go`, `internal/handlers/delivery/handlers.go` (`Implemented` gains `receive`; `Unsupported` row 17)
+- Modify: `internal/store/delivery/receive.go`, `internal/handlers/delivery/handlers.go` (`Implemented` gains `receive`, only after Tasks B.11 and B.12 have merged; `Unsupported` row 17)
 - Create: `internal/handlers/delivery/receive.go`
 - Test: `internal/store/delivery/rebuild_store_test.go`, `internal/apitest/delivery/rebuild_api_test.go`, `internal/apitest/delivery/receive_api_test.go`
 
@@ -2108,7 +2340,7 @@ func (s *Store) Receive(ctx context.Context, tx *sql.Tx, p ReceiveParams) (Batch
 - A hand-out of the pending batch reads `batch_items` through `messages.BySeqs` and leaves out a message whose channel the caller may not read now, and one that no longer exists. For each channel that had a message left out for lost `read`, `batch_channels.held_below_seq` is set to the lowest such seq and is never raised or cleared by a later hand-out.
 - At the ack, per `batch_channels` row: a channel the caller may not read now does not advance; a row with `held_below_seq` advances to one below it; a row whose `subscription_id` names no cursor row of this session (unsubscribed since, even if subscribed again) is skipped; otherwise the cursor moves to `end_seq`. No cursor moves backward.
 - A gap entry of a channel the caller may not read is left out of the hand-out.
-- The handler, added here so that the operation is never served without the three rules above: `SessionView`; `Decide("receive", SessionFacts)` before the lapsed test; each filter channel through `access.FilterChannel` (`not_found`, or `forbidden` outside the scope); one transaction with `kit.LockCaller` and `Receive`, with the principal `LockCaller` returned.
+- The handler, added here so that the operation is never served without the three rules above: `SessionView`; `Decide("receive", SessionFacts)` before the lapsed test; each filter channel through `access.FilterChannel` (`not_found`, outside the scope included: access-01 step 2, access-15); one transaction with `kit.LockCaller` and `Receive`, with the principal `LockCaller` returned.
 
 **Tests** (store tag, both engines, unless marked)
 - `TestRule_delivery_24_RebuildLeavesOut`: after `read` is lost, the re-handed batch lacks that channel's messages; after a message row is deleted, it lacks that message; the token is the same.
@@ -2124,10 +2356,12 @@ func (s *Store) Receive(ctx context.Context, tx *sql.Tx, p ReceiveParams) (Batch
 - `TestRule_api_04_EmptyMessages` (API): a receive with a pending batch whose messages are all gone answers `messages: []` with its token.
 - `TestReceive_PendingBatchSurvivesRestart` (API; Review Focus 4): a batch handed out before a restart is handed out again, with the same token, to the resumed session on a new instance.
 - `TestReceive_AfterCallerRetired` (API, `hook.Pause` at `delivery.receive.before_lock`): `unauthenticated`; no batch row and no renewed lease.
+- `TestReceive_NotServedBeforeCaps` (API): while Tasks B.11 and B.12 are not on `part-2`, `receive` is absent from `delivery.Implemented` and answers 501; the test is deleted in the commit of Step 3a and nowhere else.
 
 - [ ] **Step 1:** Write the tests; run the store and API suites. Expected: failures in the new tests only.
 - [ ] **Step 2:** Implement the rebuild, the ack rules and the handler.
 - [ ] **Step 3:** Run both (the API package once on Oracle); expected: pass, Task B.7's tests included. On the ADB, report the time of a receive of 100 messages of 65536 bytes.
+- [ ] **Step 3a (only when Tasks B.11 and B.12 are on `part-2`; otherwise skip it and say so in the PR):** add `receive` to `Implemented` (never before the rebuild and the recheck of `read` at acknowledgement of Step 2 are on `part-2`, in this commit or an earlier one: the two caps alone do not make the operation safe to serve), delete `TestReceive_NotServedBeforeCaps`, and run the API tests above against the served operation on both engines. When this step is skipped, the API tests of this task that call `receive` run through the handler directly, and a follow-up PR does this step after the caps merge. The commit that serves `receive` gets its own `security-reviewer` review.
 - [ ] **Step 4:** `make check CHECK_BASE=origin/part-2`; reviews (`oracle-db-admin` included); **open the PR** `feat(delivery): receive, with a batch rebuilt for current access`.
 
 ### Task B.9: `watch` on one replica
@@ -2138,7 +2372,7 @@ func (s *Store) Receive(ctx context.Context, tx *sql.Tx, p ReceiveParams) (Batch
 
 **Files:**
 - Create: `internal/store/delivery/watch.go`, `internal/handlers/delivery/registry.go`, `internal/handlers/delivery/watch.go`
-- Modify: `internal/handlers/delivery/handlers.go` (`Unsupported` row 18), `internal/wire/delivery.go` (the registry; `App.Stop`), `internal/problem/problem.go` only if `DetailServerBusy` needs exporting
+- Modify: `docs/contract/delivery.md` (delivery-31 and delivery-30: the count is exact up to 100, ADR 0005 Decision 51), `api/openapi.yaml` (`WatchResult`: `count` has `maximum: 100`, and a boolean `count_capped` is present on a wake; `make generate`), `internal/handlers/delivery/handlers.go` (`Unsupported` row 18), `internal/wire/delivery.go` (the registry; `App.Stop`), `internal/problem/problem.go` only if `DetailServerBusy` needs exporting
 - Test: `internal/store/delivery/watch_store_test.go`, `internal/handlers/delivery/registry_test.go`, `internal/apitest/delivery/watch_api_test.go`
 
 **Interfaces (Produces):**
@@ -2160,14 +2394,19 @@ type WatchQuery struct {
 	After      *int64  // nil: the session's cursors
 	Filter     []int64
 }
+const MaxWakeCount = 100 // ADR 0005 Decision 51
 type Wake struct {
 	Highest  int64
-	Count    int
+	Count    int  // at most MaxWakeCount
+	Capped   bool // at least MaxWakeCount messages wait
 	Channels []int64
 }
 // Deliverable reports, for at most 1000 watches a call, what a receive would newly deliver to each: never the
 // pending batch, never the session's own messages, and only from channels the identity may read by the
-// current rows. A session with nothing deliverable is absent from the result.
+// current rows. A session with nothing deliverable is absent from the result. The count and Highest come
+// from one function whose read takes at most MaxWakeCount deliverable messages per channel, newest first; the
+// session's own messages are passed over and not counted (ADR 0005 Decision 51). Count, Capped, Highest and
+// Channels are built only from channels that passed the read decision: the clamp never runs before it.
 func (s *Store) Deliverable(ctx context.Context, q dialect.Queryer, ws []WatchQuery) (map[int64]Wake, error) // keyed by session id
 
 // internal/handlers/delivery
@@ -2201,7 +2440,9 @@ func (r *Registry) Stop(ctx context.Context)
 - `TestRule_delivery_31_Timeout` (API): `timeout=1` answers `outcome: timeout` after 1 second, within 500 ms; `TestRule_delivery_31_TimeoutOverMax`: `watch_max_seconds` plus 1 is `validation` naming `timeout`; the maximum itself is accepted.
 - `TestRule_delivery_32_ReplacedSameReplica` (API): a second watch on the session ends the first with the `replaced` problem, whose `retryable` is false.
 - `TestRule_delivery_33_PendingBatchNeverWakes` (API): with a batch pending and nothing new, the watch times out.
-- `TestRule_delivery_33_MergeWindow` (API): two messages one second apart produce one answer with `count` 2.
+- `TestRule_delivery_33_MergeWindow` (API): two messages one second apart produce one answer with `count` 2 and `count_capped` false.
+- `TestRule_delivery_31_CountCapped` (API and store, both engines; ADR 0005 Decision 51): with 99 messages waiting the wake says `count` 99 and `count_capped` false; with 100 and with 150, `count` 100 and `count_capped` true, `highest_seq` the true highest; with 60 on each of two channels, `count` 100 and `count_capped` true. With 150 unread on a subscribed channel whose `read` was removed and 3 on a readable one, the wake says `count` 3 and `count_capped` false, with `highest_seq` and `channels` from the readable one only. The store test asserts from actual rows (Postgres `EXPLAIN (ANALYZE)`, Oracle row-source statistics; never planner estimates), over every statement of the `Deliverable` call, that no more than 100 rows are taken of a channel that holds 50,000 unread messages of other senders, and that a sessionless message (no `session_id`) wakes a watch.
+- `TestWatch_OwnRun` (store, both engines; ADR 0005 Decision 51): 50,000 of the session's own messages followed by 5 of another sender, and 5 of another sender followed by 50,000 own: each wakes with `count` 5, the true `highest_seq` and `count_capped` false, and the detection and closing reads each finish within 500 ms on either engine, and the test records the rows examined. The PR reports both engines' figures and row counts, the time of one worst-case call (1,000 watches of 100 identities at the default caps, every channel at the maximum, floors equal and floors distinct), which with the merge window and the generation recheck must fit the 3 seconds of delivery-35, and names the test showing that the request limits apply to `watch`; a figure near the bound is a finding, not a reason to raise it.
 - `TestRule_delivery_34_Filter`, `TestRule_access_15_WatchFilter` (API): a message on a channel outside the filter does not wake; an unseen, unsubscribed channel in the filter is `not_found`.
 - `TestRule_delivery_05_CloseEndsWatch` (API): `closeSession` ends the armed watch with `replaced`.
 - `TestRule_delivery_36_ArmedWatchKeepsLease` (API, `session_lease_seconds: 5`): during a 12-second watch the session is live at 10 seconds (`SessionView` on a second pool reports it live, and a send naming the session is accepted); after the watch ends the lease is the clock plus 5 seconds.
@@ -2247,6 +2488,74 @@ func (r *Registry) Stop(ctx context.Context)
 - [ ] **Step 3:** `make check CHECK_BASE=origin/part-2`, and the package's run on the ADB, which is mandatory for this task (ADR 0005 Decision 23): its output, with the slowest wake of `TestWatch_FanOutUnderLoad`, goes in the PR. Reviews; **open the PR** `test(delivery): watch across replicas`.
 
 ---
+
+### Task B.11: The subscription cap (`agentmesh-codex`)
+
+**Peer review:** `agentmesh`. **Database-touching:** yes. **Locks:** `dev-stack`, `test-adb`. **Depends on:** Task B.7 (its timing test and its lowered-value test call `Receive`; the cap itself needs only Task B.5 and may be drafted from it). Task B.8 does not serve `receive` until this task and Task B.12 have merged. This task is the delegated exception to the ownership of the Foundation 5 settings and of `api/openapi.yaml`: `agentmesh-codex` edits both here, for this setting and the `subscribe` text only.
+
+**Why:** ADR 0005 Decision 48 (human decision by Eric, 2026-12-16). One `receive` reads up to five pages for each subscription under the identity's lock, and the contract set no limit on subscriptions. This is a design change to the frozen contract, recorded there; post it as a `change` on the channel before writing.
+
+**Proves:** delivery-45 (new), delivery-11 (subscribing again at the cap), channel-09.
+
+**Files:**
+- Modify: `docs/contract/delivery.md` (the new rule, after delivery-11), `docs/contract/access.md` (the `subscribe` row gains `conflict`), `docs/contract/glossary.md` and `docs/deployment.md` (the setting's row; the deployment row says that raising the value lengthens the wait of everything that queues behind that identity's receives: sends to its inbox, an administrator's credential reset of it and its retirement, which can time out and need retries once sessions times the worst-case hold passes `LockWait`), `api/openapi.yaml` (`subscribe` already declares 409: its description gains the sentence and the rule; then `make generate`)
+- Modify: `internal/config/config.go` (`max_subscriptions_per_identity`, default 10, 1 to 100), `internal/handlers/kit` settings (a frozen interface of Foundation 5: flag it in the `change` post), `internal/store/delivery/subscriptions.go`, `internal/handlers/delivery/subscriptions.go`, `internal/apitest/real.go`
+- Test: `internal/config/config_test.go`, `internal/store/delivery/subscriptions_store_test.go`, `internal/apitest/delivery/subscriptions_api_test.go`, `internal/store/delivery/receive_store_test.go`
+
+**The rule, as Decision 48 reads:** an identity holds at most `max_subscriptions_per_identity` subscriptions to live channels, not counting its own inbox or the tag feed; a subscription to a deleted channel cannot be unsubscribed (channel-12) and does not count, so deleting a channel frees its slot. A `subscribe` that would exceed it is refused with `conflict` and changes nothing; subscribing to a subscribed channel succeeds at the cap. The count and the insert run in one transaction under the identity's lock, by one indexed count on `subs_identity_id_channel_id_uq`. Lowering the setting removes nothing: an identity over the value may unsubscribe, and may subscribe again only below it. Each replica enforces its own value.
+
+**Check order:** the access decision first, then "already subscribed", then the cap. A channel the caller may not see stays `not_found` at the cap, so the refusal tells an identity at the cap nothing about hidden channels.
+
+**Every writer of `subscriptions` counts.** The PR lists each statement that inserts a `subscriptions` row (`rg -n 'INSERT INTO subscriptions' internal`) and says, for each, whether it counts toward the cap; every site that counts is refused at the cap, and an exception goes to the lead before it is built. The inbox's row is the only one that does not count. A source test fails when an insert site is added outside that list.
+
+**Tests** (store tag on both engines, then the API suite)
+- `TestRule_delivery_45_SubscriptionCap`: at the cap a new channel is `conflict` and no row is written; the same channel again succeeds; after one `unsubscribe` a new channel succeeds; the inbox is not counted. At the cap, a channel the caller may not see and an unknown id both answer `not_found`.
+- `TestSubscriptionCap_InsertSites`: the source test above.
+- `TestSubscriptionCap_DeletedChannelFreesSlot`, `TestSubscriptionCap_TagFeedNotCounted`: at the cap, hiding a subscribed channel lets one more subscribe succeed; tag sets (delivery-16) do not change the count. No operation deletes a channel in this slice; the task that adds one proves the bound again.
+- `TestSubscriptionCap_Concurrent`: two pools, an identity one below the cap, two different channels subscribed at once, forced to overlap with `hook.Pause`: exactly one succeeds and the count equals the cap.
+- `TestSubscriptionCap_Lowered`: with rows written above the value, `receive` and `unsubscribe` work, `subscribe` is `conflict` until the count is below the value.
+- `TestConfig_Part2Settings` and `TestConfig_Bounds` (`internal/config/config_test.go`) gain the setting: the default, and 0 and 101 refused, naming the key.
+- `TestReceive_WorstCaseUnderLock`: an identity at the ceiling of 100 subscriptions, each with five pages of the caller's own messages ahead of one deliverable message, `count` 100: records the wall time the identity's lock is held on each engine and the rows read, prints both, and fails above 2 seconds. The fixture also holds subscriptions to deleted channels, which are not counted, and the test shows they add no page reads. The PR reports the two figures; if either engine exceeds the bound, stop and report to the lead: the ceiling is lowered, the bound is not raised.
+- API: `subscribe` at the cap answers 409 `conflict` with the standard error body; the default of 10 is in `realConfig`.
+
+- [ ] **Step 1:** Post the `change`; write the contract and OpenAPI text; `make generate`.
+- [ ] **Step 2:** Write the tests; `make store-test-delivery`. Expected: failures.
+- [ ] **Step 3:** Implement the setting, the count under the lock and the refusal.
+- [ ] **Step 4:** Run on both engines; `make api-test AGENTMESH_API_ENGINE=oracle API_PKGS=./internal/apitest/delivery/...`.
+- [ ] **Step 5:** `make check CHECK_BASE=origin/part-2`; reviews (`security-reviewer`, `oracle-db-admin`); **open the PR** `feat(delivery): a cap on subscriptions per identity`. Close 1's rule count gains one.
+
+### Task B.12: The session cap (`agentmesh-codex`)
+
+**Peer review:** `agentmesh`. **Database-touching:** yes. **Locks:** `dev-stack`, `test-adb`. **Depends on:** Task B.6. Task B.8 does not serve `receive` until this task has merged. The same delegated exception as Task B.11, for this setting and the `openSession` text only.
+
+**Why:** ADR 0005 Decision 49 (human decision by Eric, 2026-12-16). Each session's `receive` takes the identity's lock in turn, so the subscription cap bounds one `receive` and this cap bounds how many queue. A design change to the frozen contract: post it as a `change` first.
+
+**Proves:** delivery-46 (new), delivery-01, delivery-04.
+
+**Files:**
+- Modify: `docs/contract/delivery.md` (delivery-46, with the session rules), `docs/contract/access.md` (the "open or resume session" row gains `conflict`), `docs/contract/glossary.md` and `docs/deployment.md` (the setting's row; the deployment row says that raising the value lengthens the wait of everything that queues behind that identity's receives: sends to its inbox, an administrator's credential reset of it and its retirement, which can time out and need retries once sessions times the worst-case hold passes `LockWait`), `api/openapi.yaml` (`openSession`: the 409 and its sentence; then `make generate`)
+- Modify: `internal/config/config.go` (`max_sessions_per_identity`, default 10, 1 to 100), the `kit` settings, `internal/store/delivery/sessions.go`, the session handler, `internal/apitest/real.go`
+- Test: `internal/config/config_test.go`, `internal/store/delivery/sessions_store_test.go`, the delivery API suite
+
+**The rule, as Decision 49 reads:** an identity holds at most `max_sessions_per_identity` sessions that are open and not lapsed, judged by the database clock. Opening one more is refused with `conflict` and writes nothing. Resuming a live session is never refused; resuming a lapsed session at the cap is refused with `conflict` and leaves it lapsed (the lead's reading, flagged to Eric in Decision 49). The count and the write run in one transaction under the identity's lock. Closed and lapsed sessions do not count. Lowering the setting closes nothing. An unusable resume token still opens a fresh session (delivery-04) and that open is counted.
+
+**Every write that makes a session live counts.** The PR lists each write that creates a session or turns a lapsed one live (open, resume, the fresh open after an unusable resume token, and any renewal that revives a session, if one exists) and says that each is counted under the identity's lock; a source test fails when such a write is added outside that list. A refused resume does not consume the resume token: the stored token hash is unchanged, and the same token resumes once a slot is free.
+
+**Tests** (store tag on both engines, then the API suite)
+- `TestRule_delivery_46_SessionCap`: at the cap an open is `conflict` and no session, cursor or display-name row is written; after one `close` an open succeeds; after one session lapses an open succeeds.
+- `TestSessionCap_ResumeLive`, `TestSessionCap_ResumeLapsedAtCap`: the two resume cases above; the refused resume leaves the session's row unchanged, its resume token hash included, and the same token resumes after another session is closed.
+- `TestSessionCap_LiveWrites`: the source test above.
+- `TestSessionCap_Concurrent`: two pools, one below the cap, two opens forced to overlap with `hook.Pause`: exactly one succeeds.
+- `TestSessionCap_Lowered`: with live sessions above the value, `receive`, `touch` and `close` work on each, and an open is `conflict`.
+- `TestConfig_Part2Settings` and `TestConfig_Bounds` (`internal/config/config_test.go`) gain the setting: the default, and 0 and 101 refused, naming the key.
+- `TestReceive_QueueUnderLock` (after Task B.11, in whichever of the two tasks merges second), at the shipped defaults only (10 sessions, 10 subscriptions, 50,000 message rows made by set-based SQL from one template, each session's cursors just before its range): every session runs its worst-case `receive` at once on the suite's bounded pool while another identity sends to the inbox. It fails when the sender times out or waits longer than `LockWait` on either engine, and reports the sender's wait from submitting the append to acquiring the owner's lock, with pool wait reported separately; a comment says the pool bound changes who waits where, not the total, because one identity's receives serialize on its lock. No fixture is built at the ceilings (it would need five million rows; the lead's ruling, with the security reviewer's agreement): the PR states them by arithmetic from the figure `TestReceive_WorstCaseUnderLock` measures on each engine, as that figure times the number of live sessions, and names the settings at which the product passes `LockWait`. A fixture on the shared test database holds at most 100,000 message rows.
+- API: an open at the cap answers 409 `conflict` with the standard error body; the default of 10 is in `realConfig`.
+
+- [ ] **Step 1:** Post the `change`; write the contract and OpenAPI text; `make generate`.
+- [ ] **Step 2:** Write the tests; `make store-test-delivery`. Expected: failures.
+- [ ] **Step 3:** Implement the setting, the count under the lock and the two refusals.
+- [ ] **Step 4:** Run on both engines; `make api-test AGENTMESH_API_ENGINE=oracle API_PKGS=./internal/apitest/delivery/...`.
+- [ ] **Step 5:** `make check CHECK_BASE=origin/part-2`; reviews (`security-reviewer`, `oracle-db-admin`); **open the PR** `feat(delivery): a cap on live sessions per identity`. Close 1's rule count gains one.
 
 ## The retirement contract (Streams A and B together)
 
@@ -2309,6 +2618,7 @@ func (s *Store) Retire(ctx context.Context, tx *sql.Tx, target access.IdentityVi
 - `TestRule_identity_55_RetiredMatchesNothing` (API): the retired identity's ACL entry and `admin_refs` row are still stored; `listIdentities` omits it unless `include_retired`; `access.Effective` for a principal built from its row yields nothing; `createIdentity` with its name is `conflict`.
 - `TestRetire_OneTransaction` (store, both engines): with `Seams.Retire` replaced by a fake that fails, nothing of steps 3 and 4 is committed.
 - `TestRule_log_05_Retire` (API).
+- The registration access token's window (Task A.16; ADR 0005 Decisions 41 to 47). `Retire` does not change for it: from Task A.16 on `RevokeCredentials` also ends every window of the agent, and `Retire` already takes the identity row lock before it touches `reg_tokens`, which is the writers' lock rule of that task. `TestRule_identity_57_Revocations` gains a token in its window: afterwards it is not valid. That case is written by whichever merges second, this task or Task A.16. This task does not wait for Task A.16.
 
 - [ ] **Step 1:** Write the tests; run the store and API suites. Expected: failures.
 - [ ] **Step 2:** Implement `Retire`, the handler, the wire line.
@@ -2332,6 +2642,7 @@ func (s *Store) Retire(ctx context.Context, tx *sql.Tx, target access.IdentityVi
 - `TestRetire_RacesRegisterWithBoundToken`, `TestRetire_RacesUpdateClient`, `TestRetire_RacesReset` (store, both engines; both orders): afterwards the identity has no valid credential, no valid registration access token and no valid enrollment token bound to it.
 - `TestAdminWrite_AfterActorRetired`, `TestAdminWrite_AfterActorDemoted` (API): for `createIdentity`, `createEnrollmentToken`, `revokeEnrollmentToken`, `resetCredential` and `retireIdentity`, with the acting administrator retired or removed from `admins` on replica B while the request waits at its `before_lock` point on replica A: the request answers `unauthenticated` or `forbidden` and changes nothing (security note 1).
 - `TestRule_api_72_LastAdminRace` (API): two administrators retire each other from two replicas, one request held at `identity.retire.before_lock` until the other has committed, then the reverse, then 20 unsynchronized rounds: exactly one succeeds each round and one live administrator remains.
+- The registration access token's window (Task A.16; ADR 0005 Decisions 41 to 47). `TestRetire_RacesUpdateClient` and `TestRule_identity_57_RevokedOnEveryReplica` each gain a token in its window: afterwards it is not valid. Each case is written by whichever merges second, this task or Task A.16; this task does not wait for Task A.16 (Decision 45). The two-replica races of the window that need no retirement (`TestGrace_TwoUpdatesOneToken`, `TestGrace_RepeatRacesTokenIssue`, `TestGrace_ResetRacesRepeat`, `TestGrace_EndsOnEveryReplica`) are Task A.16's.
 
 - [ ] **Step 1:** Write the tests; run them on Postgres and on Oracle. Record each failure.
 - [ ] **Step 2:** Fix each failure in the owning store or handler, with the failing test named in the commit; search for the same pattern in the other administrator handlers.
@@ -2632,7 +2943,7 @@ The algorithm, which the tests pin:
 - `TestRule_access_42_ForbiddenBeforeLookup`: each of the six administrator operations answers `forbidden` to a non-administrator for a target that does not exist, never `not_found`.
 - `TestRule_access_01_EveryOperationRefuses` (the API half of Foundation 5's guard): for each of the 26 operations that has a denial in `internal/access/table.go` (all but the open rows), a caller the table denies gets that operation's refusal, and a count of every table's rows before and after is equal. An operation missing from the test's table fails it.
 - `TestRule_access_40_NotFoundBeforeLapsed`: another identity's lapsed session is `not_found`, not `session_lapsed`, on close, touch, receive and watch.
-- `TestRule_access_01_Order`: for send, history, subscribe and `getChannel`: outside the scope is `forbidden`; unseen is `not_found`; seen without the permission is `forbidden` naming it.
+- `TestRule_access_01_Order`: for send, history, subscribe and `getChannel`: outside the scope is `not_found`, worded as an unknown channel, except `send` to an inbox (access-22); unseen is `not_found`; seen without the permission is `forbidden` naming it.
 - `TestRule_access_01_ScopeGateOnAdminRows`: an identity made both scoped and administrator by direct statements is refused on every administrator operation.
 - `TestRule_access_01_NoShortPages`: `listIdentities` and `listChannels` walked with `limit=1` by a scoped agent never return an empty page before the last.
 - `TestRule_access_01_ReceiveWatchFilter`: one table over receive and watch for access-15's three cases.
@@ -2746,9 +3057,9 @@ The algorithm, which the tests pin:
 - Modify: `docs/deployment.md`, `README.md` where they describe what the server does
 
 - [ ] **Step 1: Nothing is left unwired.** Write `TestWire_NothingUnwired`: the `App` that `wire.Build` returns holds neither `ports.NoSessions` nor `ports.NoIdempotency`, `handlers.Implemented()` has exactly the 26 operationIds and `getLiveness`, and `handlers.Unsupported()` covers the ledger's seventeen list inputs. `rg -n 't.Fatal\("fixture:' internal/store/fixture` prints nothing.
-- [ ] **Step 2: The rule ledger.** Run `rg -o --no-filename 'func (TestRule_[a-z]+_[0-9]+)' -r '$1' --glob '*_test.go' . | sort -u` and compare it with the 181 rules of the slice (the inventory's IN and PART lists and api-35): every rule has a test; every test name's rule exists in `docs/contract/`. Post the two lists' difference, which must be empty except `TestRule_access_50` and `TestRule_health_03`, which part 1 left as unit tests of rules outside the slice.
-- [ ] **Step 3: Issues.** Open one issue for the rows that grow until the maintenance slice (expired server tokens, gone sessions, hidden inboxes and their messages, completed receipts, revoked credentials and enrollment tokens), citing ADR 0005 Decision 12 and #23. The same issue records that sessions per identity are not capped: each open scans the identity's open and resumable sessions under its row lock, so one agent can slow its own opens and grow `sessions`. Move #2's notes on tables outside the slice (tasks, memories, search, statuses, origin, retention) to a new issue and close #2 with a link. Close #4, #16, #24, #26, #27, #29, #52 with the PRs that resolved each, once those are on `part-2` (#16: Tasks B.9 and C.12).
-- [ ] **Step 4: Documents.** `docs/deployment.md` lists every setting of Foundation 5 with its default and bounds, the bootstrap file, the `admin` commands, that replicas must share `registration`, `inboxes` and `channel_creation` and what a mismatch logs, the default of `registration` when the server is not purely local, that a bootstrap `admins` reference is added again at every start and how to turn that off, that the removal of a bootstrap administrator therefore does not survive the next start of any replica, and that what makes a removal stick is retiring the identity, resetting its credential, or removing the reference from every replica's file; Task C.2's note on a same-host proxy that rewrites `Host` (the default of `registration` stays `open` there, so the deployment sets it); and the send rate measured on the ADB in Task B.4. Check each statement against the code (`config.keys`, the command table) or the measured output; run `scripts/public-scan.sh`.
+- [ ] **Step 2: The rule ledger.** Run `rg -o --no-filename 'func (TestRule_[a-z]+_[0-9]+)' -r '$1' --glob '*_test.go' . | sort -u` and compare it with the 182 rules of the slice (the inventory's IN and PART lists, api-35 and identity-72): every rule has a test; every test name's rule exists in `docs/contract/`. Post the two lists' difference, which must be empty except `TestRule_access_50` and `TestRule_health_03`, which part 1 left as unit tests of rules outside the slice.
+- [ ] **Step 3: Issues.** Open one issue for the rows that grow until the maintenance slice (expired server tokens, gone sessions, hidden inboxes and their messages, completed receipts, revoked credentials and enrollment tokens), citing ADR 0005 Decision 12 and #23. Sessions and subscriptions per identity are capped by Tasks B.11 and B.12 (ADR 0005 Decisions 48 and 49); the same issue records what stays unbounded: lapsed and closed session rows until the maintenance slice, and subscriptions to deleted channels, which are not counted and cannot be unsubscribed. Move #2's notes on tables outside the slice (tasks, memories, search, statuses, origin, retention) to a new issue and close #2 with a link. Close #4, #16, #24, #26, #27, #29, #52 with the PRs that resolved each, once those are on `part-2` (#16: Tasks B.9 and C.12).
+- [ ] **Step 4: Documents.** `docs/deployment.md` lists every setting of Foundation 5 with its default and bounds, the bootstrap file, the `admin` commands, that replicas must share `registration`, `inboxes` and `channel_creation` and what a mismatch logs, the default of `registration` when the server is not purely local, that a bootstrap `admins` reference is added again at every start and how to turn that off, that the removal of a bootstrap administrator therefore does not survive the next start of any replica, and that what makes a removal stick is retiring the identity, resetting its credential, or removing the reference from every replica's file; the row of `registration_token_grace_minutes` and the recovery sentence (Task A.15); Task C.2's note on a same-host proxy that rewrites `Host` (the default of `registration` stays `open` there, so the deployment sets it); and the send rate measured on the ADB in Task B.4. Check each statement against the code (`config.keys`, the command table) or the measured output; run `scripts/public-scan.sh`.
 - [ ] **Step 5:** `make check CHECK_BASE=origin/part-2`; reviews; **open the PR** `chore(part-2): wiring check, ledger check and documents`.
 
 ### Close 2: The whole-branch review and the release check
@@ -2760,7 +3071,7 @@ The algorithm, which the tests pin:
 - [ ] **Step 3:** `make release-check` on the frozen SHA: every suite on both engines, the API suite on Postgres and on the ADB, CATS, and the live shutdown test (ADR 0004). Report the SHA, the suites, the exit code and the summary.
 - [ ] **Step 4:** Dispatch the whole-branch review once (`branch-reviewer`), with the file list, `git diff --stat origin/main...part-2`, the diff split per task at no more than 15 KB a file, this plan, the inventory and ADR 0005; and the canonical `security-reviewer` and `oracle-db-admin` over the same frozen diff. Ask each for at most 90 lines of `file:line` findings with the long form written to a file.
 - [ ] **Step 5:** Fix blocking findings as new task PRs into `part-2` under the usual flow; re-run Step 3 on the new SHA; re-review only what changed.
-- [ ] **Step 6:** Report to Eric: the SHA, the release-check result, the three verdicts, the open findings he must rule on, the issues opened in Close 1, the two accepted risks (unsigned cursors, ADR 0005 Decision 10; a watch held after its token dies, Decision 24), and that mixed settings log an error and do not refuse (Decision 19). Eric decides the merge into `main`; no agent merges it.
+- [ ] **Step 6:** Report to Eric: the SHA, the release-check result, the three verdicts, the open findings he must rule on, the issues opened in Close 1, the two accepted risks (unsigned cursors, ADR 0005 Decision 10; a watch held after its token dies, Decision 24), the accepted risks of the two configurations of the registration access token's window (Decision 43: the two of "window on" and the one of "window off"), and that mixed settings log an error and do not refuse (Decision 19). Eric decides the merge into `main`; no agent merges it.
 
 ---
 
@@ -2781,13 +3092,16 @@ The algorithm, which the tests pin:
 | Rule tests on both engines, CATS in the gate, the security and Oracle reviews | "Rule tests and engines"; C.10; every task's review line |
 | A whole-branch review and release-check before the merge | Close 2 |
 
-**Rule coverage.** Checked by script when this plan was written, and again after its revision for the reviews: each of the 116 IN rules, the 64 PART rules and api-35 appears on a **Proves** line or in the list of rules part 1's tests keep proving; each has a test named `TestRule_<area>_<NN>` in this plan or in part 1; and no rule of the 139 out-of-slice list appears on a **Proves** line.
+**Rule coverage.** Checked by script when this plan was written, and again after its revision for the reviews: each of the 116 IN rules, the 64 PART rules and api-35 appears on a **Proves** line or in the list of rules part 1's tests keep proving; each has a test named `TestRule_<area>_<NN>` in this plan or in part 1; and no rule of the 139 out-of-slice list appears on a **Proves** line. identity-72 was added afterwards (ADR 0005 Decisions 41 to 47) and is on the **Proves** line of Task A.16.
 
 **Type consistency.** Names used across tasks and defined once: `kit.LockCaller`, `kit.Session`, `kit.Deps.Idem`, `idrow.LockLive`, `ports.IdemRequest`, `ports.IdemResult`, `ports.NewChannel`, `access.ChannelFacts`, `access.MayRead`, `access.FilterChannel`, `cursor.Position`, `CreatedAgent`, `EnrollToken`, `delivery.WatchQuery`, `delivery.Wake`, `messages.Message`, `store.SessionGrace`, `ports.ChannelCreator`. Hook point names are `<area>.<operation>.before_lock`, and the named ones: `messages.append.before_counter`, `identity.assertion.before_record`, `delivery.subscribe.before_channel_lock`, `identity.register.before_spend`, `idempotency.before_mutation`, `idempotency.before_claim`, `idempotency.after_conflict`, `idempotency.before_reclaim`.
 
-**Proportion.** The plan is long because 26 operations, 181 rules and three agents in three harnesses each need self-contained tasks; code blocks hold signatures and types only, and no function body is written out.
+**Proportion.** The plan is long because 26 operations, 182 rules and three agents in three harnesses each need self-contained tasks; code blocks hold signatures and types only, and no function body is written out.
 
 ### Gaps and contradictions found in the frozen inputs (listed, not resolved)
+
+- Resolved by the lead, for Eric to overrule: the #123 design says a replica of the earlier build may keep serving after `0003` is applied; `docs/deployment.md` says to stop every replica before an apply. Task A.15 follows `docs/deployment.md`.
+- Resolved by the lead, for Eric to overrule (ADR 0005 Decision 49): resuming a lapsed session at the session cap is refused, though the option put to Eric said resuming is never refused.
 
 Items 2 to 8 were confirmed by Eric on 2026-12-12 as ADR 0005 Decisions 25 to 28; where an item below says a PR "asks Eric", read it as citing that decision.
 
