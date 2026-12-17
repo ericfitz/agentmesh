@@ -34,7 +34,9 @@ func ValidLine(s string) bool {
 // allowed parameter names and their maximum byte lengths (glossary-07, api-08).
 // Unknown parameters, duplicate parameters, malformed percent-escapes, missing
 // '=', empty pairs, values exceeding their byte bound, invalid UTF-8, NULs, and
-// control/bidi characters are refused with 400 invalid_request.
+// control/bidi characters are refused with 400 invalid_request. Decode adds the
+// per-parameter shape check of client_assertion (its [A-Za-z0-9._-] alphabet,
+// ADR 0005 Decision 36) on the result.
 func ParseForm(body []byte, allowed map[string]int) (map[string]string, *Error) {
 	out := make(map[string]string, len(allowed))
 	if len(body) == 0 {
