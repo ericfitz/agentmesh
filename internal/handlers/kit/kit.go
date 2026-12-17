@@ -54,9 +54,9 @@ func Principal(ctx context.Context) (access.Principal, error) {
 	return p, nil
 }
 
-// Session resolves the Agentmesh-Session header for p. It runs before any
-// decision, so it must only read: no lease renewal, last-seen update or
-// lapse-to-live change happens here (a state change belongs after the gate).
+// Session resolves the Agentmesh-Session header for p. Call it after the
+// access decision and before the write transaction: a live session renews
+// its lease in its own transaction (delivery-08).
 // It returns nil, nil when header is nil; not_found for a session that does
 // not exist or is not p's; session_lapsed for a lapsed one (delivery-07).
 func Session(ctx context.Context, d Deps, p access.Principal, header *string) (*access.SessionView, error) {
@@ -203,6 +203,10 @@ func (a *Attempt) Skip() { a.skip = true }
 
 // Finish writes the line. Use it as `defer a.Finish(&err)` with err the
 // handler's named error result. A panic is recorded as internal and goes on.
+// commit_unknown=true means a commit during the request had an unknown
+// outcome. It may have been a session lease renewal or an idempotency
+// receipt. The administrator's write may never have started. Check the
+// target's state before retrying.
 func (a *Attempt) Finish(errp *error) {
 	if r := recover(); r != nil {
 		a.write(string(problem.Internal))

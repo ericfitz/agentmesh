@@ -207,9 +207,45 @@ func NewChannel(t *testing.T, env *storetest.Env, creator Agent, acl ...access.E
 	return id
 }
 
-// OpenSession opens a delivery session; body lands in Task B.6.
-func OpenSession(t *testing.T, _ *storetest.Env, _ Agent) (sessionID string) {
+// OpenSession opens a new session with the default delivery settings.
+func OpenSession(t *testing.T, env *storetest.Env, a Agent) string {
 	t.Helper()
-	t.Fatal("fixture.OpenSession is not wired until Task B.6")
-	return ""
+	db := env.DB
+	s := delivery.NewStore(db, channels.NewStore(db), delivery.Options{
+		Inboxes: true, SessionLease: time.Minute, SessionRetention: 24 * time.Hour,
+		CatchupMaxAge: 24 * time.Hour, CatchupMaxMessages: 100,
+	})
+	var out delivery.Opened
+	if err := db.InTx(t.Context(), func(tx *sql.Tx) error {
+		v, err := idrow.LockLive(t.Context(), tx, db.Dialect(), a.ID)
+		if err != nil {
+			return err
+		}
+		out, err = s.Open(t.Context(), tx, delivery.OpenParams{Identity: v})
+		return err
+	}); err != nil {
+		t.Fatalf("fixture.OpenSession: %v", err)
+	}
+	return delivery.FormatSessionID(out.View.ID())
+}
+
+// MoveSessionLease sets the test session's expiry relative to the database clock.
+func MoveSessionLease(t *testing.T, env *storetest.Env, id int64, offset time.Duration) {
+	t.Helper()
+	d := env.DB.Dialect()
+	p := d.Placeholder
+	//nolint:gosec // Only dialect expressions are composed. The offset and IDs are bound.
+	if _, err := env.Owner.ExecContext(t.Context(), "UPDATE sessions SET lease_expires_at="+d.NowPlusMillis(p(1))+" WHERE id="+p(2), offset.Milliseconds(), id); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// ReadSessionLease reads the stored expiry without renewing the lease.
+func ReadSessionLease(t *testing.T, db *store.DB, id int64) time.Time {
+	t.Helper()
+	var v time.Time
+	if err := db.SQL().QueryRowContext(t.Context(), "SELECT lease_expires_at FROM sessions WHERE id="+db.Dialect().Placeholder(1), id).Scan(&v); err != nil {
+		t.Fatal(err)
+	}
+	return v
 }

@@ -1,0 +1,442 @@
+//go:build store
+
+package delivery_test
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"strconv"
+	"testing"
+	"time"
+
+	"github.com/ericfitz/agentmesh/internal/access"
+	"github.com/ericfitz/agentmesh/internal/credential"
+	"github.com/ericfitz/agentmesh/internal/store"
+	"github.com/ericfitz/agentmesh/internal/store/channels"
+	"github.com/ericfitz/agentmesh/internal/store/counters"
+	"github.com/ericfitz/agentmesh/internal/store/delivery"
+	"github.com/ericfitz/agentmesh/internal/store/fixture"
+	"github.com/ericfitz/agentmesh/internal/store/hook"
+	"github.com/ericfitz/agentmesh/internal/store/idrow"
+	"github.com/ericfitz/agentmesh/internal/store/ports"
+	"github.com/ericfitz/agentmesh/internal/store/storetest"
+)
+
+func sessionStore(db *store.DB, bound int) *delivery.Store {
+	return delivery.NewStore(db, channels.NewStore(db), delivery.Options{
+		Inboxes: true, SessionLease: time.Minute, SessionRetention: time.Hour, CatchupMaxAge: time.Hour, CatchupMaxMessages: bound,
+	})
+}
+
+func doOpen(ctx context.Context, db *store.DB, s *delivery.Store, who int64, p delivery.OpenParams) (out delivery.Opened, err error) {
+	err = db.InTx(ctx, func(tx *sql.Tx) error {
+		v, e := idrow.LockLive(ctx, tx, db.Dialect(), who)
+		if e != nil {
+			return e
+		}
+		p.Identity = v
+		out, e = s.Open(ctx, tx, p)
+		return e
+	})
+	return
+}
+
+func openFor(t *testing.T, db *store.DB, s *delivery.Store, who int64, p delivery.OpenParams) delivery.Opened {
+	t.Helper()
+	v, err := doOpen(t.Context(), db, s, who, p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v.View.ID() <= 0 || v.View.IdentityID() != who || v.View.State() != access.SessionLive || v.LeaseExpiresAt.IsZero() || !credential.WellFormed(credential.ResumeToken, v.ResumeToken.Reveal()) {
+		t.Fatal("invalid session result")
+	}
+	return v
+}
+
+func closeFor(t *testing.T, db *store.DB, s *delivery.Store, who, id int64) bool {
+	t.Helper()
+	var closed bool
+	if err := db.InTx(t.Context(), func(tx *sql.Tx) error {
+		if _, err := idrow.LockLive(t.Context(), tx, db.Dialect(), who); err != nil {
+			return err
+		}
+		var err error
+		closed, err = s.Close(t.Context(), tx, who, id)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return closed
+}
+
+func TestRule_delivery_02_DisplayNames(t *testing.T) {
+	storetest.EachEngine(t, func(t *testing.T, env *storetest.Env) {
+		a := fixture.NewAgent(t, env)
+		s := sessionStore(env.DB, 100)
+		check := func(hint, suffix string) int64 {
+			t.Helper()
+			v := openFor(t, env.DB, s, a.ID, delivery.OpenParams{Hint: hint})
+			if v.View.DisplayName() != a.Name+suffix {
+				t.Fatalf("got %q want %q", v.View.DisplayName(), a.Name+suffix)
+			}
+			return v.View.ID()
+		}
+		first := check("", "")
+		second := check("", "-2")
+		fixture.MoveSessionLease(t, env, second, -time.Minute)
+		check("", "-3")
+		check("hint", "/hint")
+		check("hint", "/hint-2")
+		if !closeFor(t, env.DB, s, a.ID, first) {
+			t.Fatal("did not close")
+		}
+		check("", "")
+		fixture.MoveSessionLease(t, env, second, -2*time.Hour)
+		check("", "-2")
+	})
+}
+
+func TestOpen_ConcurrentSameHint(t *testing.T) {
+	storetest.EachEngine(t, func(t *testing.T, env *storetest.Env) {
+		a := fixture.NewAgent(t, env)
+		ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+		defer cancel()
+		other := env.SecondPool(t)
+		if err := other.SQL().PingContext(ctx); err != nil {
+			t.Fatal(err)
+		}
+		reached, release := hook.Pause(t, "delivery.open.before_insert")
+		defer release()
+		first, second := make(chan error, 1), make(chan error, 1)
+		var x, y delivery.Opened
+		start := func(db *store.DB, out *delivery.Opened, done chan error) {
+			var err error
+			*out, err = doOpen(ctx, db, sessionStore(db, 100), a.ID, delivery.OpenParams{Hint: "same"})
+			done <- err
+		}
+		go start(env.DB, &x, first)
+		select {
+		case <-reached:
+		case err := <-first:
+			t.Fatalf("early result %v", err)
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		}
+		go start(other, &y, second)
+		env.WaitForLockWaiter(t, second)
+		release()
+		e1, e2 := <-first, <-second
+		if e1 != nil || e2 != nil || x.View.DisplayName() != a.Name+"/same" || y.View.DisplayName() != a.Name+"/same-2" || x.View.ID() == y.View.ID() {
+			t.Fatalf("overlapping opens: %q, %q: %v, %v", x.View.DisplayName(), y.View.DisplayName(), e1, e2)
+		}
+	})
+}
+
+// Hold the first successful rotation uncommitted while a second pool
+// presents the same token. Only the winner can keep the original session.
+func TestResume_ConcurrentSingleUse(t *testing.T) {
+	storetest.EachEngine(t, func(t *testing.T, env *storetest.Env) {
+		ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+		defer cancel()
+		a := fixture.NewAgent(t, env)
+		db, other := env.DB, env.SecondPool(t)
+		s := sessionStore(db, 100)
+		original := openFor(t, db, s, a.ID, delivery.OpenParams{})
+		if err := other.SQL().PingContext(ctx); err != nil {
+			t.Fatal(err)
+		}
+		tx, err := db.SQL().BeginTx(ctx, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = tx.Rollback() }()
+		caller, err := idrow.LockLive(ctx, tx, db.Dialect(), a.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		first, err := s.Open(ctx, tx, delivery.OpenParams{Identity: caller, ResumeToken: original.ResumeToken})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var second delivery.Opened
+		done := make(chan error, 1)
+		go func() {
+			var e error
+			second, e = doOpen(ctx, other, sessionStore(other, 100), a.ID, delivery.OpenParams{ResumeToken: original.ResumeToken})
+			done <- e
+		}()
+		env.WaitForLockWaiter(t, done)
+		if err := tx.Commit(); err != nil {
+			t.Fatal(err)
+		}
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+		if !first.Resumed || first.View.ID() != original.View.ID() || second.Resumed || second.View.ID() == original.View.ID() {
+			t.Fatal("one token did not yield exactly one resume and one fresh session")
+		}
+		if first.ResumeToken.Reveal() == original.ResumeToken.Reveal() || second.ResumeToken.Reveal() == first.ResumeToken.Reveal() {
+			t.Fatal("concurrent opens did not issue distinct new tokens")
+		}
+	})
+}
+
+// A renewal queued behind Close must observe the committed tombstone.
+func TestClose_QueuedRenewal(t *testing.T) {
+	storetest.EachEngine(t, func(t *testing.T, env *storetest.Env) {
+		ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+		defer cancel()
+		a := fixture.NewAgent(t, env)
+		db, other := env.DB, env.SecondPool(t)
+		s := sessionStore(db, 100)
+		v := openFor(t, db, s, a.ID, delivery.OpenParams{})
+		if err := other.SQL().PingContext(ctx); err != nil {
+			t.Fatal(err)
+		}
+		id := v.View.ID()
+		fixture.MoveSessionLease(t, env, id, 15*time.Second)
+		before := fixture.ReadSessionLease(t, db, id)
+		tx, err := db.SQL().BeginTx(ctx, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = tx.Rollback() }()
+		if _, err := idrow.LockLive(ctx, tx, db.Dialect(), a.ID); err != nil {
+			t.Fatal(err)
+		}
+		if closed, err := s.Close(ctx, tx, a.ID, id); err != nil || !closed {
+			t.Fatalf("close: %v, %v", closed, err)
+		}
+		done := make(chan error, 1)
+		go func() {
+			_, err := sessionStore(other, 100).ResolveSession(ctx, a.ID, delivery.FormatSessionID(id))
+			done <- err
+		}()
+		env.WaitForLockWaiter(t, done)
+		if err := tx.Commit(); err != nil {
+			t.Fatal(err)
+		}
+		if err := <-done; !errors.Is(err, ports.ErrSessionNotFound) {
+			t.Fatalf("renew after close: %v", err)
+		}
+		if !before.Equal(fixture.ReadSessionLease(t, db, id)) {
+			t.Fatal("renew extended a closed session")
+		}
+	})
+}
+
+func TestRule_delivery_03_LeaseAndStates(t *testing.T) {
+	storetest.EachEngine(t, func(t *testing.T, env *storetest.Env) {
+		ctx, db := t.Context(), env.DB
+		a := fixture.NewAgent(t, env)
+		s := sessionStore(db, 100)
+		v := openFor(t, db, s, a.ID, delivery.OpenParams{})
+		if !v.LeaseExpiresAt.Equal(fixture.ReadSessionLease(t, db, v.View.ID())) {
+			t.Error("expiry differs from stored lease")
+		}
+		for _, tc := range []struct {
+			offset time.Duration
+			want   access.SessionState
+		}{
+			{-4 * time.Second, access.SessionLive}, {-6 * time.Second, access.SessionLapsed}, {-time.Hour - 6*time.Second, access.SessionGone},
+		} {
+			fixture.MoveSessionLease(t, env, v.View.ID(), tc.offset)
+			got, err := s.SessionView(ctx, db.SQL(), a.ID, delivery.FormatSessionID(v.View.ID()))
+			if err != nil || got.State() != tc.want || got.ID() != v.View.ID() {
+				t.Errorf("offset %v: state %v, want %v: %v", tc.offset, got.State(), tc.want, err)
+			}
+		}
+	})
+}
+
+// A batch survives a resume but not a close. Seed a pending batch directly
+// until receive is wired, with real references to the inbox subscription.
+func seedPending(t *testing.T, db *store.DB, sessionID int64) {
+	t.Helper()
+	p := db.Dialect().Placeholder
+	for _, q := range []string{
+		"UPDATE sessions SET pending_batch_no=3,next_batch_no=4,last_acked_batch=2 WHERE id=" + p(1),
+		"INSERT INTO batch_channels (session_id,subscription_id,channel_id,end_seq) SELECT c.session_id,s.id,s.channel_id,8 FROM cursors c JOIN subscriptions s ON c.subscription_id=s.id WHERE c.session_id=" + p(1),
+		"INSERT INTO batch_items (session_id,seq,channel_id) SELECT session_id,end_seq,channel_id FROM batch_channels WHERE session_id=" + p(1),
+	} {
+		if _, err := db.SQL().ExecContext(t.Context(), q, sessionID); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func checkPending(t *testing.T, db *store.DB, sessionID int64, want int) {
+	t.Helper()
+	p := db.Dialect().Placeholder
+	for _, q := range []string{
+		"SELECT COUNT(*) FROM cursors WHERE session_id=" + p(1),
+		"SELECT COUNT(*) FROM batch_channels WHERE end_seq=8 AND session_id=" + p(1),
+		"SELECT COUNT(*) FROM batch_items WHERE seq=8 AND session_id=" + p(1),
+		"SELECT COUNT(*) FROM sessions WHERE pending_batch_no=3 AND next_batch_no=4 AND last_acked_batch=2 AND id=" + p(1),
+	} {
+		var n int
+		if err := db.SQL().QueryRowContext(t.Context(), q, sessionID).Scan(&n); err != nil || n != want {
+			t.Fatalf("%s: count %d, want %d, %v", q, n, want, err)
+		}
+	}
+}
+
+func TestRule_delivery_04_Resume(t *testing.T) {
+	storetest.EachEngine(t, func(t *testing.T, env *storetest.Env) {
+		db := env.DB
+		a, b := fixture.NewAgent(t, env), fixture.NewAgent(t, env)
+		s := sessionStore(db, 100)
+		v := openFor(t, db, s, a.ID, delivery.OpenParams{Hint: "first"})
+		sid := v.View.ID()
+		seedPending(t, db, sid)
+		try := func(who int64, old delivery.Opened, want bool) delivery.Opened {
+			t.Helper()
+			got := openFor(t, db, s, who, delivery.OpenParams{Hint: "ignored", ResumeToken: old.ResumeToken})
+			if got.Resumed != want || (got.View.ID() == old.View.ID()) != want || got.ResumeToken.Reveal() == old.ResumeToken.Reveal() {
+				t.Fatalf("unexpected resume outcome, want resumed=%v", want)
+			}
+			if want && got.View.DisplayName() != old.View.DisplayName() {
+				t.Error("changed display name")
+			}
+			return got
+		}
+		try(b.ID, v, false)
+		live := try(a.ID, v, true)
+		try(a.ID, v, false)
+		fixture.MoveSessionLease(t, env, sid, -time.Minute)
+		resumed := try(a.ID, live, true)
+		checkPending(t, db, sid, 1)
+		if !closeFor(t, db, s, a.ID, sid) {
+			t.Fatal("close after resume failed")
+		}
+		try(a.ID, resumed, false)
+		gone := openFor(t, db, s, a.ID, delivery.OpenParams{})
+		fixture.MoveSessionLease(t, env, gone.View.ID(), -2*time.Hour)
+		try(a.ID, gone, false)
+	})
+}
+
+func TestRule_delivery_05_Close(t *testing.T) {
+	storetest.EachEngine(t, func(t *testing.T, env *storetest.Env) {
+		ctx, db := t.Context(), env.DB
+		a := fixture.NewAgent(t, env)
+		s := sessionStore(db, 100)
+		p := db.Dialect().Placeholder
+		if _, err := db.SQL().ExecContext(ctx, "UPDATE subscriptions SET acked_seq=5 WHERE identity_id="+p(1), a.ID); err != nil {
+			t.Fatal(err)
+		}
+		v := openFor(t, db, s, a.ID, delivery.OpenParams{})
+		id := v.View.ID()
+		seedPending(t, db, id)
+		checkPending(t, db, id, 1)
+		_, before, err := counters.Read(ctx, db.SQL(), db.Dialect())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !closeFor(t, db, s, a.ID, id) || closeFor(t, db, s, a.ID, id) {
+			t.Fatal("close was not idempotent")
+		}
+		checkPending(t, db, id, 0)
+		var gen, acked int64
+		var closed time.Time
+		if err := db.SQL().QueryRowContext(ctx, "SELECT watch_generation,closed_at FROM sessions WHERE id="+p(1), id).Scan(&gen, &closed); err != nil || gen != 1 || closed.IsZero() {
+			t.Fatalf("generation %d closed %v: %v", gen, closed, err)
+		}
+		_, after, err := counters.Read(ctx, db.SQL(), db.Dialect())
+		if err != nil || after != before+1 {
+			t.Errorf("watch counter %d -> %d: %v", before, after, err)
+		}
+		if err := db.SQL().QueryRowContext(ctx, "SELECT acked_seq FROM subscriptions WHERE identity_id="+p(1), a.ID).Scan(&acked); err != nil || acked != 5 {
+			t.Errorf("identity mark %d: %v", acked, err)
+		}
+	})
+}
+
+func TestRule_delivery_07_LapsedAndGone(t *testing.T) {
+	storetest.EachEngine(t, func(t *testing.T, env *storetest.Env) {
+		ctx, db := t.Context(), env.DB
+		a, b := fixture.NewAgent(t, env), fixture.NewAgent(t, env)
+		s := sessionStore(db, 100)
+		v := openFor(t, db, s, a.ID, delivery.OpenParams{})
+		id := v.View.ID()
+		sid := delivery.FormatSessionID(id)
+		for _, tc := range []struct {
+			offset time.Duration
+			want   error
+		}{{-time.Minute, ports.ErrSessionLapsed}, {-2 * time.Hour, ports.ErrSessionNotFound}} {
+			fixture.MoveSessionLease(t, env, id, tc.offset)
+			before := fixture.ReadSessionLease(t, db, id)
+			if _, err := s.Touch(ctx, a.ID, id); !errors.Is(err, tc.want) {
+				t.Errorf("touch: %v, want %v", err, tc.want)
+			}
+			if _, err := s.ResolveSession(ctx, a.ID, sid); !errors.Is(err, tc.want) {
+				t.Errorf("resolver: %v, want %v", err, tc.want)
+			}
+			if _, err := s.ResolveSession(ctx, b.ID, sid); !errors.Is(err, ports.ErrSessionNotFound) {
+				t.Errorf("foreign resolver: %v", err)
+			}
+			if closeFor(t, db, s, a.ID, id) || !before.Equal(fixture.ReadSessionLease(t, db, id)) {
+				t.Error("lapsed or gone session changed")
+			}
+		}
+	})
+}
+
+func TestRule_delivery_08_Resolver(t *testing.T) {
+	storetest.EachEngine(t, func(t *testing.T, env *storetest.Env) {
+		ctx, db := t.Context(), env.DB
+		a := fixture.NewAgent(t, env)
+		s := sessionStore(db, 100)
+		v := openFor(t, db, s, a.ID, delivery.OpenParams{})
+		id := v.View.ID()
+		sid := delivery.FormatSessionID(id)
+		fixture.MoveSessionLease(t, env, id, 10*time.Second)
+		before := fixture.ReadSessionLease(t, db, id)
+		got, err := s.ResolveSession(ctx, a.ID, sid)
+		if err != nil || got != v.View || !fixture.ReadSessionLease(t, db, id).After(before) {
+			t.Fatalf("resolver did not renew: %v", err)
+		}
+		// An armed watch may extend the lease past the usual renewal time.
+		fixture.MoveSessionLease(t, env, id, time.Hour)
+		extended := fixture.ReadSessionLease(t, db, id)
+		if _, err := s.ResolveSession(ctx, a.ID, sid); err != nil || !fixture.ReadSessionLease(t, db, id).Equal(extended) {
+			t.Fatalf("resolver shortened watch: %v", err)
+		}
+		if expiry, err := s.Touch(ctx, a.ID, id); err != nil || !expiry.Equal(extended) {
+			t.Fatalf("touch shortened watch: %v", err)
+		}
+		r := openFor(t, db, s, a.ID, delivery.OpenParams{ResumeToken: v.ResumeToken})
+		if !r.Resumed || !r.LeaseExpiresAt.Equal(extended) {
+			t.Error("resume shortened watch")
+		}
+		if !closeFor(t, db, s, a.ID, id) {
+			t.Fatal("close failed")
+		}
+		if _, err := s.ResolveSession(ctx, a.ID, sid); !errors.Is(err, ports.ErrSessionNotFound) {
+			t.Fatalf("closed session: %v", err)
+		}
+	})
+}
+
+func TestRule_delivery_20_CursorPerChannel(t *testing.T) {
+	storetest.EachEngine(t, func(t *testing.T, env *storetest.Env) {
+		a := fixture.NewAgent(t, env)
+		other := fixture.NewAgent(t, env)
+		ch := fixture.NewChannel(t, env, a)
+		for _, who := range []int64{a.ID, other.ID} {
+			if _, _, err := subscribe(t.Context(), env.DB, who, ch, true); err != nil {
+				t.Fatal(err)
+			}
+		}
+		sid, err := strconv.ParseInt(fixture.OpenSession(t, env, a), 10, 64)
+		if err != nil {
+			t.Fatal(err)
+		}
+		p := env.DB.Dialect().Placeholder
+		var total, own int
+		if err := env.DB.SQL().QueryRowContext(t.Context(), "SELECT COUNT(*),COUNT(CASE WHEN s.identity_id="+p(1)+" THEN 1 END) FROM cursors c JOIN subscriptions s ON c.subscription_id=s.id WHERE c.session_id="+p(2), a.ID, sid).Scan(&total, &own); err != nil || total != 2 || own != 2 {
+			t.Fatalf("got %d cursors (%d owned), want channel and inbox: %v", total, own, err)
+		}
+	})
+}

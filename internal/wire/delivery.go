@@ -4,9 +4,18 @@ import (
 	"context"
 
 	"github.com/ericfitz/agentmesh/internal/handlers/delivery"
+	storedelivery "github.com/ericfitz/agentmesh/internal/store/delivery"
 )
 
 // Stream B's wiring for delivery. Only this file changes for it.
+
+func newDeliveryStore(b *Base) *storedelivery.Store {
+	cfg := b.Cfg
+	return storedelivery.NewStore(b.DB, b.Channels, storedelivery.Options{
+		Inboxes: cfg.InboxesEnabled, SessionRetention: cfg.SessionRetention, SessionLease: cfg.SessionLease,
+		CatchupMaxAge: cfg.CatchupMaxAge, CatchupMaxMessages: cfg.CatchupMaxMessages,
+	})
+}
 
 func deliveryStores(b *Base) delivery.Stores {
 	return delivery.Stores{Delivery: b.Delivery, Channels: b.Channels}
