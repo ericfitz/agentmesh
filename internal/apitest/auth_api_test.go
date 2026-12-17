@@ -127,9 +127,15 @@ func TestRule_api_34(t *testing.T) {
 				}
 			}
 		}()
+		ctx := t.Context()
 		var wg sync.WaitGroup
 		for i := range 50 {
-			wg.Go(func() { in.Get(t, pathChannels, fmt.Sprintf("amtok_%043d", i)) })
+			wg.Go(func() {
+				if _, _, err := in.TryDo(ctx, "GET", pathChannels, nil, nil,
+					"Authorization", fmt.Sprintf("Bearer amtok_%043d", i)); err != nil {
+					t.Errorf("flood request %d: %v", i, err)
+				}
+			})
 		}
 		for range 5 {
 			status, body := in.Get(t, pathChannels, tok)

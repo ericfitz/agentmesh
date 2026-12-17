@@ -24,7 +24,6 @@ import (
 	"github.com/ericfitz/agentmesh/internal/credential"
 	"github.com/ericfitz/agentmesh/internal/store/channels"
 	storedelivery "github.com/ericfitz/agentmesh/internal/store/delivery"
-	"github.com/ericfitz/agentmesh/internal/store/hook"
 	"github.com/ericfitz/agentmesh/internal/store/identities"
 )
 
@@ -568,24 +567,9 @@ func TestToken_CredentialChangedBeforeInsert(t *testing.T) {
 			agentName := "race-" + strings.ReplaceAll(tc.name, "_", "-")
 			agentID, sec := seedSecretAgent(t, in, agentName)
 
-			reached, release := hook.Pause(t, "identity.token.before_lock")
-
-			type res struct {
-				status int
-				body   []byte
-			}
-			ch := make(chan res, 1)
-			go func() {
-				st, _, raw := rawReq(t, in, http.MethodPost, "/oauth/token", "application/x-www-form-urlencoded",
-					"grant_type=client_credentials", "Authorization", basicHeader(agentName, sec))
-				ch <- res{st, raw}
-			}()
-
-			select {
-			case <-reached:
-			case <-time.After(10 * time.Second):
-				t.Fatal("did not reach identity.token.before_lock")
-			}
+			release, ch := pauseClientReq(t, "identity.token.before_lock",
+				in, http.MethodPost, "/oauth/token", "application/x-www-form-urlencoded",
+				"grant_type=client_credentials", "Authorization", basicHeader(agentName, sec))
 
 			chStore := channels.NewStore(in.Store)
 			del := storedelivery.NewStore(in.Store, chStore, storedelivery.Options{Inboxes: true})
@@ -596,14 +580,9 @@ func TestToken_CredentialChangedBeforeInsert(t *testing.T) {
 			}
 
 			release()
-			var got res
-			select {
-			case got = <-ch:
-			case <-time.After(15 * time.Second):
-				t.Fatal("timed out waiting for token request to complete after release")
-			}
-			if got.status != http.StatusUnauthorized || !strings.Contains(string(got.body), `"invalid_client"`) {
-				t.Fatalf("%s before insert: %d %s, want 401 invalid_client", tc.name, got.status, got.body)
+			got := awaitPausedReq(t, ch)
+			if got.status != http.StatusUnauthorized || !strings.Contains(string(got.raw), `"invalid_client"`) {
+				t.Fatalf("%s before insert: %d (%s), want 401 invalid_client", tc.name, got.status, safeErrCode(got.raw))
 			}
 			p := in.Store.Dialect().Placeholder
 			var tokCount int

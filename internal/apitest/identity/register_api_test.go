@@ -23,7 +23,6 @@ import (
 	"github.com/ericfitz/agentmesh/internal/store/channels"
 	storedelivery "github.com/ericfitz/agentmesh/internal/store/delivery"
 	"github.com/ericfitz/agentmesh/internal/store/fixture"
-	"github.com/ericfitz/agentmesh/internal/store/hook"
 	"github.com/ericfitz/agentmesh/internal/store/identities"
 )
 
@@ -415,25 +414,9 @@ func TestRule_identity_13_LastUseAcrossReplicas(t *testing.T) {
 
 	// 1. Forced race with hook.Pause at identity.register.before_spend.
 	forcedTok := issueSingleUse("forced-race")
-	reached, release := hook.Pause(t, "identity.register.before_spend")
-
-	type res struct {
-		status int
-		hdr    http.Header
-		body   []byte
-	}
-	chA := make(chan res, 1)
-	go func() {
-		st, hdr, raw := rawReq(t, a, http.MethodPost, "/oauth/register", "application/json",
-			`{"client_name":"race-forced-a"}`, "Authorization", "Bearer "+forcedTok)
-		chA <- res{st, hdr, raw}
-	}()
-
-	select {
-	case <-reached:
-	case <-time.After(10 * time.Second):
-		t.Fatal("replica A did not reach identity.register.before_spend")
-	}
+	release, chA := pauseClientReq(t, "identity.register.before_spend",
+		a, http.MethodPost, "/oauth/register", "application/json",
+		`{"client_name":"race-forced-a"}`, "Authorization", "Bearer "+forcedTok)
 
 	// Replica B registers while A is paused after PeekEnrollToken and before SpendEnrollToken.
 	stB, _, rawB := rawReq(t, b, http.MethodPost, "/oauth/register", "application/json",
@@ -444,8 +427,8 @@ func TestRule_identity_13_LastUseAcrossReplicas(t *testing.T) {
 	}
 
 	release()
-	resA := <-chA
-	assertOAuthJSONErr(t, resA.status, resA.hdr, resA.body, http.StatusUnauthorized, "invalid_client")
+	resA := awaitPausedReq(t, chA)
+	assertOAuthJSONErr(t, resA.status, resA.hdr, resA.raw, http.StatusUnauthorized, "invalid_client")
 	if n := countIdentitiesNamed(t, a, "race-forced-a"); n != 0 {
 		t.Fatalf("losing replica A created identity (count=%d)", n)
 	}
@@ -459,32 +442,39 @@ func TestRule_identity_13_LastUseAcrossReplicas(t *testing.T) {
 		tok := issueSingleUse(label)
 		nameA := "race-a-" + string(rune('a'+i))
 		nameB := "race-b-" + string(rune('a'+i))
+		ctx := t.Context()
 		start := make(chan struct{})
 		var wg sync.WaitGroup
 		wg.Add(2)
-		var rA, rB res
+		var rA, rB pausedReqResult
 		go func() {
 			defer wg.Done()
 			<-start
-			st, hdr, raw := rawReq(t, a, http.MethodPost, "/oauth/register", "application/json",
+			st, hdr, raw, err := tryRawReq(ctx, a, http.MethodPost, "/oauth/register", "application/json",
 				`{"client_name":"`+nameA+`"}`, "Authorization", "Bearer "+tok)
-			rA = res{st, hdr, raw}
+			rA = pausedReqResult{status: st, hdr: hdr, raw: raw, err: err}
 		}()
 		go func() {
 			defer wg.Done()
 			<-start
-			st, hdr, raw := rawReq(t, b, http.MethodPost, "/oauth/register", "application/json",
+			st, hdr, raw, err := tryRawReq(ctx, b, http.MethodPost, "/oauth/register", "application/json",
 				`{"client_name":"`+nameB+`"}`, "Authorization", "Bearer "+tok)
-			rB = res{st, hdr, raw}
+			rB = pausedReqResult{status: st, hdr: hdr, raw: raw, err: err}
 		}()
 		close(start)
 		wg.Wait()
 
+		if rA.err != nil {
+			t.Fatalf("round %d replica A: %v", i, rA.err)
+		}
+		if rB.err != nil {
+			t.Fatalf("round %d replica B: %v", i, rB.err)
+		}
 		statuses := []int{rA.status, rB.status}
 		slices.Sort(statuses)
 		if !slices.Equal(statuses, []int{http.StatusCreated, http.StatusUnauthorized}) {
 			t.Fatalf("round %d: statuses = [%d, %d] (A=%s, B=%s), want [201, 401]",
-				i, rA.status, rB.status, rA.body, rB.body)
+				i, rA.status, rB.status, safeErrCode(rA.raw), safeErrCode(rB.raw))
 		}
 		if total := countIdentitiesNamed(t, a, nameA) + countIdentitiesNamed(t, a, nameB); total != 1 {
 			t.Fatalf("round %d: created identities = %d, want 1", i, total)
