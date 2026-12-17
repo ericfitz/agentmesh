@@ -118,6 +118,11 @@ func (h Handlers) UpdateClient(ctx context.Context, req api.UpdateClientRequestO
 
 	var keys []credential.JWK
 	if body.Jwks != nil {
+		if len(body.Jwks.Keys) == 0 {
+			oerr := oauth.InvalidClientMetadata()
+			auditOutcome = oerr.Code
+			return oauthErr(ctx, oerr), nil
+		}
 		for _, k := range body.Jwks.Keys {
 			if (k.Kid != nil && *k.Kid == "") || (k.Y != nil && *k.Y == "") {
 				oerr := oauth.InvalidClientMetadata()

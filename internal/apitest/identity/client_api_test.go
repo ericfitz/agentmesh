@@ -10,9 +10,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"net/http"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -33,6 +36,24 @@ type updClientRegResp struct {
 	ClientSecret            string `json:"client_secret"`
 	RegistrationAccessToken string `json:"registration_access_token"`
 	RegistrationClientURI   string `json:"registration_client_uri"`
+}
+
+// safeErrCode extracts only non-secret OAuth/problem error codes from raw
+// response bytes so test failure messages never print issued credentials.
+func safeErrCode(raw []byte) string {
+	var body struct {
+		Error string `json:"error"`
+		Code  string `json:"code"`
+	}
+	if err := json.Unmarshal(raw, &body); err == nil {
+		if body.Error != "" {
+			return body.Error
+		}
+		if body.Code != "" {
+			return body.Code
+		}
+	}
+	return fmt.Sprintf("len=%d", len(raw))
 }
 
 func clientRawReq(t *testing.T, in *apitest.Instance, method, path, contentType, body string, headers ...string) (int, http.Header, []byte) {
@@ -107,7 +128,7 @@ func registerSecretAgent(t *testing.T, in *apitest.Instance, name string) updCli
 	st, _, raw := clientRawReq(t, in, http.MethodPost, "/oauth/register", "application/json",
 		fmt.Sprintf(`{"client_name":%q,"token_endpoint_auth_method":"client_secret_basic"}`, name))
 	if st != http.StatusCreated {
-		t.Fatalf("register secret %s = %d %s, want 201", name, st, raw)
+		t.Fatalf("register secret %s = %d (%s), want 201", name, st, safeErrCode(raw))
 	}
 	var out updClientRegResp
 	if err := json.Unmarshal(raw, &out); err != nil {
@@ -145,7 +166,7 @@ func registerJWTAgent(t *testing.T, in *apitest.Instance, name string, k credent
 	}
 	st, _, raw := clientRawReq(t, in, http.MethodPost, "/oauth/register", "application/json", string(body))
 	if st != http.StatusCreated {
-		t.Fatalf("register jwt %s = %d %s, want 201", name, st, raw)
+		t.Fatalf("register jwt %s = %d (%s), want 201", name, st, safeErrCode(raw))
 	}
 	var out updClientRegResp
 	if err := json.Unmarshal(raw, &out); err != nil {
@@ -159,7 +180,7 @@ func issueBasicToken(t *testing.T, in *apitest.Instance, clientID, secret string
 	st, _, raw := clientRawReq(t, in, http.MethodPost, "/oauth/token", "application/x-www-form-urlencoded",
 		"grant_type=client_credentials", "Authorization", basicHeader(clientID, secret))
 	if st != http.StatusOK {
-		t.Fatalf("issueToken(%s) = %d %s, want 200", clientID, st, raw)
+		t.Fatalf("issueToken(%s) = %d (%s), want 200", clientID, st, safeErrCode(raw))
 	}
 	var tr struct {
 		AccessToken string `json:"access_token"`
@@ -203,26 +224,44 @@ func TestRule_identity_25_Rotate(t *testing.T) {
 	st, _, raw := clientRawReq(t, in, http.MethodPut, "/oauth/register/"+secReg.ClientID, "application/json",
 		string(badMethodBody), "Authorization", "Bearer "+secReg.RegistrationAccessToken)
 	if st != http.StatusBadRequest || !strings.Contains(string(raw), `"invalid_client_metadata"`) {
-		t.Fatalf("method change on secret client = %d %s, want 400 invalid_client_metadata", st, raw)
+		t.Fatalf("method change on secret client = %d (%s), want 400 invalid_client_metadata", st, safeErrCode(raw))
 	}
-	// Old token still works after refused update.
+	// Present but empty jwks object or empty keys array on a secret client must
+	// also be refused as 400 invalid_client_metadata without rotating credentials.
+	for _, tc := range []struct {
+		name string
+		body string
+	}{
+		{"empty jwks object", fmt.Sprintf(`{"client_id":%q,"jwks":{}}`, secReg.ClientID)},
+		{"empty jwks keys", fmt.Sprintf(`{"client_id":%q,"jwks":{"keys":[]}}`, secReg.ClientID)},
+	} {
+		st, _, raw = clientRawReq(t, in, http.MethodPut, "/oauth/register/"+secReg.ClientID, "application/json",
+			tc.body, "Authorization", "Bearer "+secReg.RegistrationAccessToken)
+		if st != http.StatusBadRequest || safeErrCode(raw) != "invalid_client_metadata" {
+			t.Fatalf("%s on secret client = %d (%s), want 400 invalid_client_metadata", tc.name, st, safeErrCode(raw))
+		}
+	}
+	// Old token and old secret still work after refused updates.
 	if st, _, _ = clientRawReq(t, in, http.MethodGet, "/v1/whoami", "", "", "Authorization", "Bearer "+oldTok); st != http.StatusOK {
 		t.Fatalf("old token after refused update = %d, want 200", st)
 	}
+	_ = issueBasicToken(t, in, secReg.ClientID, secReg.ClientSecret)
 
 	// Valid secret rotation.
 	st, hdr, raw := clientRawReq(t, in, http.MethodPut, "/oauth/register/"+secReg.ClientID, "application/json",
 		fmt.Sprintf(`{"client_id":%q,"client_name":%q,"token_endpoint_auth_method":"client_secret_basic"}`, secReg.ClientID, secReg.ClientID),
 		"Authorization", "Bearer "+secReg.RegistrationAccessToken)
 	if st != http.StatusOK || hdr.Get("Cache-Control") != "no-store" {
-		t.Fatalf("rotate secret = %d cc=%q %s, want 200 no-store", st, hdr.Get("Cache-Control"), raw)
+		t.Fatalf("rotate secret = %d cc=%q (%s), want 200 no-store", st, hdr.Get("Cache-Control"), safeErrCode(raw))
 	}
 	var rotSec updClientRegResp
 	if err := json.Unmarshal(raw, &rotSec); err != nil {
 		t.Fatal(err)
 	}
 	if rotSec.ClientSecret == "" || rotSec.ClientSecret == secReg.ClientSecret || rotSec.RegistrationAccessToken == secReg.RegistrationAccessToken {
-		t.Fatalf("unexpected rotated secret response: %+v", rotSec)
+		t.Fatalf("unexpected rotated secret response: client_id=%q method=%q hasSecret=%v secretChanged=%v regChanged=%v",
+			rotSec.ClientID, rotSec.TokenEndpointAuthMethod, rotSec.ClientSecret != "",
+			rotSec.ClientSecret != secReg.ClientSecret, rotSec.RegistrationAccessToken != secReg.RegistrationAccessToken)
 	}
 
 	// Old secret, old server token, and old registration access token all fail.
@@ -250,14 +289,14 @@ func TestRule_identity_25_Rotate(t *testing.T) {
 		fmt.Sprintf(`{"client_id":%q,"token_endpoint_auth_method":"private_key_jwt"}`, jwtReg.ClientID),
 		"Authorization", "Bearer "+jwtReg.RegistrationAccessToken)
 	if st != http.StatusBadRequest || !strings.Contains(string(raw), `"invalid_client_metadata"`) {
-		t.Fatalf("jwt update without jwks = %d %s, want 400 invalid_client_metadata", st, raw)
+		t.Fatalf("jwt update without jwks = %d (%s), want 400 invalid_client_metadata", st, safeErrCode(raw))
 	}
 	// Method change to client_secret_basic -> 400 invalid_client_metadata.
 	st, _, raw = clientRawReq(t, in, http.MethodPut, "/oauth/register/"+jwtReg.ClientID, "application/json",
 		fmt.Sprintf(`{"client_id":%q,"token_endpoint_auth_method":"client_secret_basic"}`, jwtReg.ClientID),
 		"Authorization", "Bearer "+jwtReg.RegistrationAccessToken)
 	if st != http.StatusBadRequest || !strings.Contains(string(raw), `"invalid_client_metadata"`) {
-		t.Fatalf("jwt method change = %d %s, want 400 invalid_client_metadata", st, raw)
+		t.Fatalf("jwt method change = %d (%s), want 400 invalid_client_metadata", st, safeErrCode(raw))
 	}
 
 	// Valid key rotation to k2.
@@ -270,7 +309,7 @@ func TestRule_identity_25_Rotate(t *testing.T) {
 	st, _, raw = clientRawReq(t, in, http.MethodPut, "/oauth/register/"+jwtReg.ClientID, "application/json",
 		string(rotJWTBody), "Authorization", "Bearer "+jwtReg.RegistrationAccessToken)
 	if st != http.StatusOK {
-		t.Fatalf("rotate jwt = %d %s, want 200", st, raw)
+		t.Fatalf("rotate jwt = %d (%s), want 200", st, safeErrCode(raw))
 	}
 	dbNow, err := in.Store.Now(t.Context())
 	if err != nil {
@@ -289,7 +328,7 @@ func TestRule_identity_25_Rotate(t *testing.T) {
 	newAssertion := signClientEdAssertion(t, priv2, "k2", jwtReg.ClientID, in.URL, "j-new-key", dbNow)
 	v.Set("client_assertion", newAssertion)
 	if st, _, raw = clientRawReq(t, in, http.MethodPost, "/oauth/token", "application/x-www-form-urlencoded", v.Encode()); st != http.StatusOK {
-		t.Fatalf("new key assertion after rotate = %d %s, want 200", st, raw)
+		t.Fatalf("new key assertion after rotate = %d (%s), want 200", st, safeErrCode(raw))
 	}
 }
 
@@ -303,7 +342,7 @@ func TestRule_identity_67_RotationReplacesRegToken(t *testing.T) {
 	st, _, raw1 := clientRawReq(t, in, http.MethodPut, "/oauth/register/"+reg.ClientID, "application/json",
 		body, "Authorization", "Bearer "+reg.RegistrationAccessToken)
 	if st != http.StatusOK {
-		t.Fatalf("first rotation = %d %s, want 200", st, raw1)
+		t.Fatalf("first rotation = %d (%s), want 200", st, safeErrCode(raw1))
 	}
 	var rot1 updClientRegResp
 	if err := json.Unmarshal(raw1, &rot1); err != nil {
@@ -314,14 +353,14 @@ func TestRule_identity_67_RotationReplacesRegToken(t *testing.T) {
 	st, _, raw := clientRawReq(t, in, http.MethodPut, "/oauth/register/"+reg.ClientID, "application/json",
 		body, "Authorization", "Bearer "+reg.RegistrationAccessToken)
 	if st != http.StatusUnauthorized || !strings.Contains(string(raw), `"invalid_client"`) {
-		t.Fatalf("first reg token after rotation = %d %s, want 401 invalid_client", st, raw)
+		t.Fatalf("first reg token after rotation = %d (%s), want 401 invalid_client", st, safeErrCode(raw))
 	}
 
 	// Returned reg token works for a second rotation.
 	st, _, raw2 := clientRawReq(t, in, http.MethodPut, "/oauth/register/"+reg.ClientID, "application/json",
 		body, "Authorization", "Bearer "+rot1.RegistrationAccessToken)
 	if st != http.StatusOK {
-		t.Fatalf("second rotation = %d %s, want 200", st, raw2)
+		t.Fatalf("second rotation = %d (%s), want 200", st, safeErrCode(raw2))
 	}
 }
 
@@ -335,7 +374,7 @@ func TestUpdateClient_TokenOfAnotherIdentity(t *testing.T) {
 	st, _, raw := clientRawReq(t, in, http.MethodPut, "/oauth/register/"+a.ClientID, "application/json",
 		fmt.Sprintf(`{"client_id":%q}`, a.ClientID), "Authorization", "Bearer "+b.RegistrationAccessToken)
 	if st != http.StatusUnauthorized || !strings.Contains(string(raw), `"invalid_client"`) {
-		t.Fatalf("agent B token on agent A = %d %s, want 401 invalid_client", st, raw)
+		t.Fatalf("agent B token on agent A = %d (%s), want 401 invalid_client", st, safeErrCode(raw))
 	}
 	// Neither agent changed: both original secrets still obtain tokens.
 	_ = issueBasicToken(t, in, a.ClientID, a.ClientSecret)
@@ -389,7 +428,7 @@ func TestUpdateClient_FailuresAreAlike(t *testing.T) {
 		st, hdr, raw := clientRawReq(t, in, http.MethodPut, "/oauth/register/"+tc.clientID, "application/json",
 			fmt.Sprintf(`{"client_id":%q}`, tc.clientID), "Authorization", "Bearer "+tc.bearer)
 		if st != http.StatusUnauthorized || !strings.Contains(string(raw), `"invalid_client"`) {
-			t.Fatalf("%s: got %d %s, want 401 invalid_client", tc.name, st, raw)
+			t.Fatalf("%s: got %d (%s), want 401 invalid_client", tc.name, st, safeErrCode(raw))
 		}
 		nh := normHdr(hdr)
 		if i == 0 {
@@ -398,7 +437,7 @@ func TestUpdateClient_FailuresAreAlike(t *testing.T) {
 		}
 		if st != baseSt || !bytes.Equal(raw, baseBody) || fmt.Sprint(nh) != fmt.Sprint(baseHdr) {
 			t.Fatalf("%s differs from %s: got (%d, %v, %s), want (%d, %v, %s)",
-				tc.name, cases[0].name, st, nh, raw, baseSt, baseHdr, baseBody)
+				tc.name, cases[0].name, st, nh, safeErrCode(raw), baseSt, baseHdr, safeErrCode(baseBody))
 		}
 	}
 }
@@ -420,7 +459,7 @@ func TestUpdateClient_NonJSONRefused(t *testing.T) {
 			st, _, raw := clientRawReq(t, in, http.MethodPut, "/oauth/register/"+reg.ClientID, tc.ct, tc.body,
 				"Authorization", "Bearer "+reg.RegistrationAccessToken)
 			if st != http.StatusBadRequest || !strings.Contains(string(raw), `"invalid_request"`) {
-				t.Fatalf("%s = %d %s, want 400 invalid_request", tc.name, st, raw)
+				t.Fatalf("%s = %d (%s), want 400 invalid_request", tc.name, st, safeErrCode(raw))
 			}
 		})
 	}
@@ -457,7 +496,7 @@ func TestUpdateClient_ConcurrentRotations(t *testing.T) {
 		body, "Authorization", "Bearer "+forced.RegistrationAccessToken)
 	if stB != http.StatusOK {
 		release()
-		t.Fatalf("replica B rotation = %d %s, want 200", stB, rawB)
+		t.Fatalf("replica B rotation = %d (%s), want 200", stB, safeErrCode(rawB))
 	}
 	var rotB updClientRegResp
 	if err := json.Unmarshal(rawB, &rotB); err != nil {
@@ -533,20 +572,20 @@ func TestUpdateClient_FailedAttemptsRateLimited(t *testing.T) {
 		st, _, raw := clientRawReq(t, in, http.MethodPut, "/oauth/register/"+agA.ClientID, "application/json",
 			bodyA, "Authorization", "Bearer "+agB.RegistrationAccessToken)
 		if st != http.StatusUnauthorized || !strings.Contains(string(raw), `"invalid_client"`) {
-			t.Fatalf("attempt %d = %d %s, want 401 invalid_client", i+1, st, raw)
+			t.Fatalf("attempt %d = %d (%s), want 401 invalid_client", i+1, st, safeErrCode(raw))
 		}
 	}
 	// 6th request with agA's valid reg token is blocked by per-(client_id, addr) Attempts -> 429.
 	st, hdr, raw := clientRawReq(t, in, http.MethodPut, "/oauth/register/"+agA.ClientID, "application/json",
 		bodyA, "Authorization", "Bearer "+agA.RegistrationAccessToken)
 	if st != http.StatusTooManyRequests || hdr.Get("Retry-After") == "" || hdr.Get("Cache-Control") != "no-store" || !strings.Contains(string(raw), `"temporarily_unavailable"`) {
-		t.Fatalf("6th updateClient = %d hdr=%v %s, want 429 temporarily_unavailable with Retry-After", st, hdr, raw)
+		t.Fatalf("6th updateClient = %d hdr=%v (%s), want 429 temporarily_unavailable with Retry-After", st, hdr, safeErrCode(raw))
 	}
 	// Different client_id from same source address still succeeds.
 	st, _, raw = clientRawReq(t, in, http.MethodPut, "/oauth/register/"+agB.ClientID, "application/json",
 		bodyB, "Authorization", "Bearer "+agB.RegistrationAccessToken)
 	if st != http.StatusOK {
-		t.Fatalf("other client_id from same address = %d %s, want 200", st, raw)
+		t.Fatalf("other client_id from same address = %d (%s), want 200", st, safeErrCode(raw))
 	}
 }
 
@@ -562,7 +601,7 @@ func TestRule_identity_26_Revoke(t *testing.T) {
 	foundSt, foundHdr, foundRaw := clientRawReq(t, in, http.MethodPost, "/oauth/revoke", "application/x-www-form-urlencoded",
 		"token="+url.QueryEscape(tokA))
 	if foundSt != http.StatusOK || len(foundRaw) != 0 || foundHdr.Get("Cache-Control") != "no-store" {
-		t.Fatalf("revoke server token = (%d, cc=%q, %q), want (200, no-store, empty)", foundSt, foundHdr.Get("Cache-Control"), foundRaw)
+		t.Fatalf("revoke server token = (%d, cc=%q, %s), want (200, no-store, empty)", foundSt, foundHdr.Get("Cache-Control"), safeErrCode(foundRaw))
 	}
 	normRevokeHdr := func(h http.Header) http.Header {
 		c := h.Clone()
@@ -601,8 +640,8 @@ func TestRule_identity_26_Revoke(t *testing.T) {
 			st, hdr, raw := clientRawReq(t, in, http.MethodPost, "/oauth/revoke", "application/x-www-form-urlencoded",
 				"token="+url.QueryEscape(tc.val))
 			if st != foundSt || !bytes.Equal(raw, foundRaw) || fmt.Sprint(normRevokeHdr(hdr)) != fmt.Sprint(wantFoundHdr) {
-				t.Fatalf("revoke(%s) = (%d, %v, %q), want identical to found (%d, %v, %q)",
-					tc.name, st, normRevokeHdr(hdr), raw, foundSt, wantFoundHdr, foundRaw)
+				t.Fatalf("revoke(%s) = (%d, %v, %s), want identical to found (%d, %v, %s)",
+					tc.name, st, normRevokeHdr(hdr), safeErrCode(raw), foundSt, wantFoundHdr, safeErrCode(foundRaw))
 			}
 		})
 	}
@@ -630,7 +669,7 @@ func TestRevokeToken_TokenTypeHint(t *testing.T) {
 			st, _, raw := clientRawReq(t, in, http.MethodPost, "/oauth/revoke", "application/x-www-form-urlencoded",
 				url.Values{"token": {tok}, "token_type_hint": {tc.hint}}.Encode())
 			if st != http.StatusBadRequest || !strings.Contains(string(raw), `"invalid_request"`) {
-				t.Fatalf("token_type_hint=%q = %d %s, want 400 invalid_request", tc.hint, st, raw)
+				t.Fatalf("token_type_hint=%q = %d (%s), want 400 invalid_request", tc.hint, st, safeErrCode(raw))
 			}
 		})
 	}
@@ -641,7 +680,7 @@ func TestRevokeToken_TokenTypeHint(t *testing.T) {
 	// Valid token_type_hint=access_token succeeds and revokes the token.
 	if st, _, raw := clientRawReq(t, in, http.MethodPost, "/oauth/revoke", "application/x-www-form-urlencoded",
 		url.Values{"token": {tok}, "token_type_hint": {"access_token"}}.Encode()); st != http.StatusOK || len(raw) != 0 {
-		t.Fatalf("token_type_hint=access_token = %d %q, want 200 empty", st, raw)
+		t.Fatalf("token_type_hint=access_token = %d (%s), want 200 empty", st, safeErrCode(raw))
 	}
 	if st, _, _ := clientRawReq(t, in, http.MethodGet, "/v1/whoami", "", "", "Authorization", "Bearer "+tok); st != http.StatusUnauthorized {
 		t.Fatalf("whoami after valid revoke = %d, want 401", st)
@@ -691,10 +730,10 @@ func TestRule_identity_28_ReplayAcrossEndpoints(t *testing.T) {
 	t1 := issueBasicToken(t, a, secAg.ClientID, secAg.ClientSecret)
 	a1 := signClientEdAssertion(t, priv, "xep-k1", reg.ClientID, a.URL, "xep-jti-1", dbNow)
 	if st, _, raw := clientRawReq(t, a, http.MethodPost, "/oauth/revoke", "application/x-www-form-urlencoded", revokeForm(t1, a1)); st != http.StatusOK {
-		t.Fatalf("case 1 revoke = %d %s, want 200", st, raw)
+		t.Fatalf("case 1 revoke = %d (%s), want 200", st, safeErrCode(raw))
 	}
 	if st, _, raw := clientRawReq(t, b, http.MethodPost, "/oauth/token", "application/x-www-form-urlencoded", tokenForm(a1)); st != http.StatusUnauthorized || !strings.Contains(string(raw), `"invalid_client"`) {
-		t.Fatalf("case 1 replay on token = %d %s, want 401 invalid_client", st, raw)
+		t.Fatalf("case 1 replay on token = %d (%s), want 401 invalid_client", st, safeErrCode(raw))
 	}
 	if n := countTokens(); n != 0 {
 		t.Fatalf("case 1 jwt token rows = %d, want 0", n)
@@ -704,10 +743,10 @@ func TestRule_identity_28_ReplayAcrossEndpoints(t *testing.T) {
 	t2 := issueBasicToken(t, a, secAg.ClientID, secAg.ClientSecret)
 	a2 := signClientEdAssertion(t, priv, "xep-k1", reg.ClientID, a.URL, "xep-jti-2", dbNow)
 	if st, _, raw := clientRawReq(t, a, http.MethodPost, "/oauth/token", "application/x-www-form-urlencoded", tokenForm(a2)); st != http.StatusOK {
-		t.Fatalf("case 2 token = %d %s, want 200", st, raw)
+		t.Fatalf("case 2 token = %d (%s), want 200", st, safeErrCode(raw))
 	}
 	if st, _, raw := clientRawReq(t, b, http.MethodPost, "/oauth/revoke", "application/x-www-form-urlencoded", revokeForm(t2, a2)); st != http.StatusUnauthorized || !strings.Contains(string(raw), `"invalid_client"`) {
-		t.Fatalf("case 2 replay on revoke = %d %s, want 401 invalid_client", st, raw)
+		t.Fatalf("case 2 replay on revoke = %d (%s), want 401 invalid_client", st, safeErrCode(raw))
 	}
 	if st, _, _ := clientRawReq(t, a, http.MethodGet, "/v1/whoami", "", "", "Authorization", "Bearer "+t2); st != http.StatusOK {
 		t.Fatalf("case 2 target token unexpectedly revoked: whoami = %d", st)
@@ -717,20 +756,20 @@ func TestRule_identity_28_ReplayAcrossEndpoints(t *testing.T) {
 	t3 := issueBasicToken(t, a, secAg.ClientID, secAg.ClientSecret)
 	a3 := signClientEdAssertion(t, priv, "xep-k1", reg.ClientID, a.URL, "xep-jti-3", dbNow)
 	if st, _, raw := clientRawReq(t, a, http.MethodPost, "/oauth/revoke", "application/x-www-form-urlencoded", revokeForm(t3, a3)); st != http.StatusOK {
-		t.Fatalf("case 3 first revoke = %d %s, want 200", st, raw)
+		t.Fatalf("case 3 first revoke = %d (%s), want 200", st, safeErrCode(raw))
 	}
 	if st, _, raw := clientRawReq(t, b, http.MethodPost, "/oauth/revoke", "application/x-www-form-urlencoded", revokeForm(t3, a3)); st != http.StatusUnauthorized || !strings.Contains(string(raw), `"invalid_client"`) {
-		t.Fatalf("case 3 second revoke = %d %s, want 401 invalid_client", st, raw)
+		t.Fatalf("case 3 second revoke = %d (%s), want 401 invalid_client", st, safeErrCode(raw))
 	}
 
 	// Case 4: revoke with a token value that revokes nothing on A, then token on B -> 200 then 401, no new token row.
 	beforeCount := countTokens()
 	a4 := signClientEdAssertion(t, priv, "xep-k1", reg.ClientID, a.URL, "xep-jti-4", dbNow)
 	if st, _, raw := clientRawReq(t, a, http.MethodPost, "/oauth/revoke", "application/x-www-form-urlencoded", revokeForm("does-not-revoke-anything", a4)); st != http.StatusOK {
-		t.Fatalf("case 4 noop revoke = %d %s, want 200", st, raw)
+		t.Fatalf("case 4 noop revoke = %d (%s), want 200", st, safeErrCode(raw))
 	}
 	if st, _, raw := clientRawReq(t, b, http.MethodPost, "/oauth/token", "application/x-www-form-urlencoded", tokenForm(a4)); st != http.StatusUnauthorized || !strings.Contains(string(raw), `"invalid_client"`) {
-		t.Fatalf("case 4 replay on token = %d %s, want 401 invalid_client", st, raw)
+		t.Fatalf("case 4 replay on token = %d (%s), want 401 invalid_client", st, safeErrCode(raw))
 	}
 	if afterCount := countTokens(); afterCount != beforeCount {
 		t.Fatalf("case 4 jwt token rows grew from %d to %d", beforeCount, afterCount)
@@ -749,7 +788,7 @@ func TestRule_identity_26_PresentedAuthMustPass(t *testing.T) {
 		st, _, raw := clientRawReq(t, in, http.MethodPost, "/oauth/revoke", "application/x-www-form-urlencoded",
 			"token="+url.QueryEscape(tok), "Authorization", basicHeader(ag.ClientID, "amsec_wrong_secret_value"))
 		if st != http.StatusUnauthorized || !strings.Contains(string(raw), `"invalid_client"`) {
-			t.Fatalf("attempt %d = %d %s, want 401 invalid_client", i+1, st, raw)
+			t.Fatalf("attempt %d = %d (%s), want 401 invalid_client", i+1, st, safeErrCode(raw))
 		}
 	}
 	if st, _, _ := clientRawReq(t, in, http.MethodGet, "/v1/whoami", "", "", "Authorization", "Bearer "+tok); st != http.StatusOK {
@@ -759,7 +798,7 @@ func TestRule_identity_26_PresentedAuthMustPass(t *testing.T) {
 	st, hdr, raw := clientRawReq(t, in, http.MethodPost, "/oauth/revoke", "application/x-www-form-urlencoded",
 		"token="+url.QueryEscape(tok), "Authorization", basicHeader(ag.ClientID, ag.ClientSecret))
 	if st != http.StatusTooManyRequests || hdr.Get("Retry-After") == "" || !strings.Contains(string(raw), `"temporarily_unavailable"`) {
-		t.Fatalf("6th revoke attempt = %d hdr=%v %s, want 429 temporarily_unavailable", st, hdr, raw)
+		t.Fatalf("6th revoke attempt = %d hdr=%v (%s), want 429 temporarily_unavailable", st, hdr, safeErrCode(raw))
 	}
 }
 
@@ -773,10 +812,10 @@ func TestRule_identity_23_RevokedOnEveryReplica(t *testing.T) {
 	}
 	if st, _, raw := clientRawReq(t, a, http.MethodPost, "/oauth/revoke", "application/x-www-form-urlencoded",
 		"token="+url.QueryEscape(tok)); st != http.StatusOK {
-		t.Fatalf("revoke on A = %d %s, want 200", st, raw)
+		t.Fatalf("revoke on A = %d (%s), want 200", st, safeErrCode(raw))
 	}
 	if st, _, raw := clientRawReq(t, b, http.MethodGet, "/v1/whoami", "", "", "Authorization", "Bearer "+tok); st != http.StatusUnauthorized || !strings.Contains(string(raw), `"unauthenticated"`) {
-		t.Fatalf("whoami on B after revoke = %d %s, want 401 unauthenticated", st, raw)
+		t.Fatalf("whoami on B after revoke = %d (%s), want 401 unauthenticated", st, safeErrCode(raw))
 	}
 }
 
@@ -790,7 +829,7 @@ func TestRule_log_05_UpdateClient(t *testing.T) {
 	// Unauthorized attempt (wrong reg token -> 401 invalid_client) writes NO audit line.
 	if st, _, raw := clientRawReq(t, in, http.MethodPut, "/oauth/register/"+reg.ClientID, "application/json",
 		fmt.Sprintf(`{"client_id":%q}`, reg.ClientID), "Authorization", "Bearer "+other.RegistrationAccessToken); st != http.StatusUnauthorized {
-		t.Fatalf("unauthorized updateClient = %d %s, want 401", st, raw)
+		t.Fatalf("unauthorized updateClient = %d (%s), want 401", st, safeErrCode(raw))
 	}
 	for line := range strings.SplitSeq(in.LogText(), "\n") {
 		if strings.Contains(line, `"audit":true`) && strings.Contains(line, `"update_client"`) {
@@ -802,14 +841,14 @@ func TestRule_log_05_UpdateClient(t *testing.T) {
 	if st, _, raw := clientRawReq(t, in, http.MethodPut, "/oauth/register/"+reg.ClientID, "application/json",
 		fmt.Sprintf(`{"client_id":%q,"token_endpoint_auth_method":"private_key_jwt"}`, reg.ClientID),
 		"Authorization", "Bearer "+reg.RegistrationAccessToken); st != http.StatusBadRequest {
-		t.Fatalf("refused method switch = %d %s, want 400", st, raw)
+		t.Fatalf("refused method switch = %d (%s), want 400", st, safeErrCode(raw))
 	}
 
 	// Successful rotation -> 200 ok, audited.
 	st, _, raw := clientRawReq(t, in, http.MethodPut, "/oauth/register/"+reg.ClientID, "application/json",
 		fmt.Sprintf(`{"client_id":%q}`, reg.ClientID), "Authorization", "Bearer "+reg.RegistrationAccessToken)
 	if st != http.StatusOK {
-		t.Fatalf("updateClient = %d %s, want 200", st, raw)
+		t.Fatalf("updateClient = %d (%s), want 200", st, safeErrCode(raw))
 	}
 	var rot updClientRegResp
 	if err := json.Unmarshal(raw, &rot); err != nil {
@@ -835,7 +874,7 @@ func TestRule_log_05_UpdateClient(t *testing.T) {
 		}
 	}
 	if foundRefused != 1 || foundOK != 1 {
-		t.Fatalf("update_client audit counts: refused=%d ok=%d, want 1 and 1\n%s", foundRefused, foundOK, logs)
+		t.Fatalf("update_client audit counts: refused=%d ok=%d, want 1 and 1", foundRefused, foundOK)
 	}
 }
 
@@ -851,7 +890,7 @@ func TestOAuth_SecretsNeverLogged(t *testing.T) {
 	st, _, raw := clientRawReq(t, in, http.MethodPost, "/v1/enrollment-tokens", "application/json",
 		`{"uses":2}`, "Authorization", "Bearer "+adm.Token)
 	if st != http.StatusCreated {
-		t.Fatalf("createEnrollmentToken = %d %s, want 201", st, raw)
+		t.Fatalf("createEnrollmentToken = %d (%s), want 201", st, safeErrCode(raw))
 	}
 	var enr struct {
 		Token string `json:"token"`
@@ -886,7 +925,7 @@ func TestOAuth_SecretsNeverLogged(t *testing.T) {
 		fmt.Sprintf(`{"client_name":%q,"token_endpoint_auth_method":"client_secret_basic"}`, nologSec),
 		"Authorization", "Bearer "+enr.Token)
 	if st != http.StatusCreated {
-		t.Fatalf("register secret = %d %s", st, raw)
+		t.Fatalf("register secret = %d (%s)", st, safeErrCode(raw))
 	}
 	var secReg updClientRegResp
 	_ = json.Unmarshal(raw, &secReg)
@@ -901,7 +940,7 @@ func TestOAuth_SecretsNeverLogged(t *testing.T) {
 	st, _, raw = clientRawReq(t, in, http.MethodPost, "/oauth/register", "application/json",
 		string(jwtRegBody), "Authorization", "Bearer "+enr.Token)
 	if st != http.StatusCreated {
-		t.Fatalf("register jwt = %d %s", st, raw)
+		t.Fatalf("register jwt = %d (%s)", st, safeErrCode(raw))
 	}
 	var jwtReg updClientRegResp
 	_ = json.Unmarshal(raw, &jwtReg)
@@ -929,7 +968,7 @@ func TestOAuth_SecretsNeverLogged(t *testing.T) {
 			"client_assertion":      {goodAssert},
 		}.Encode())
 	if st != http.StatusOK {
-		t.Fatalf("jwt issueToken = %d %s", st, raw)
+		t.Fatalf("jwt issueToken = %d (%s)", st, safeErrCode(raw))
 	}
 	var jwtTok struct {
 		AccessToken string `json:"access_token"`
@@ -957,7 +996,7 @@ func TestOAuth_SecretsNeverLogged(t *testing.T) {
 	st, _, raw = clientRawReq(t, in, http.MethodPut, "/oauth/register/"+secReg.ClientID, "application/json",
 		fmt.Sprintf(`{"client_id":%q}`, secReg.ClientID), "Authorization", "Bearer "+secReg.RegistrationAccessToken)
 	if st != http.StatusOK {
-		t.Fatalf("updateClient = %d %s", st, raw)
+		t.Fatalf("updateClient = %d (%s)", st, safeErrCode(raw))
 	}
 	var rotSec updClientRegResp
 	_ = json.Unmarshal(raw, &rotSec)
@@ -994,6 +1033,35 @@ func TestOAuth_SecretsNeverLogged(t *testing.T) {
 			if strings.Contains(body, s) {
 				t.Errorf("response %s leaked sentinel of length %d", label, len(s))
 			}
+		}
+	}
+
+	// Scan any test artifact files under AGENTMESH_TEST_OUT (if set) for sentinels.
+	if outDir := os.Getenv("AGENTMESH_TEST_OUT"); outDir != "" {
+		root, rerr := os.OpenRoot(outDir) //nolint:gosec // walking test's own AGENTMESH_TEST_OUT directory
+		if rerr != nil {
+			t.Fatalf("open AGENTMESH_TEST_OUT: %v", rerr)
+		}
+		defer func() { _ = root.Close() }()
+		if err := fs.WalkDir(root.FS(), ".", func(path string, d fs.DirEntry, werr error) error {
+			if werr != nil {
+				return werr
+			}
+			if d.IsDir() || d.Type()&os.ModeSymlink != 0 {
+				return nil
+			}
+			data, ferr := root.ReadFile(path)
+			if ferr != nil {
+				return ferr
+			}
+			for _, s := range sentinels {
+				if s != "" && bytes.Contains(data, []byte(s)) {
+					t.Errorf("artifact %s leaked sentinel of length %d", filepath.Base(path), len(s))
+				}
+			}
+			return nil
+		}); err != nil {
+			t.Fatalf("walk AGENTMESH_TEST_OUT: %v", err)
 		}
 	}
 }
