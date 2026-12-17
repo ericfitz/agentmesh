@@ -2361,7 +2361,7 @@ func (s *Store) Receive(ctx context.Context, tx *sql.Tx, p ReceiveParams) (Batch
 - [ ] **Step 1:** Write the tests; run the store and API suites. Expected: failures in the new tests only.
 - [ ] **Step 2:** Implement the rebuild, the ack rules and the handler.
 - [ ] **Step 3:** Run both (the API package once on Oracle); expected: pass, Task B.7's tests included. On the ADB, report the time of a receive of 100 messages of 65536 bytes.
-- [ ] **Step 3a (only when Tasks B.11 and B.12 are on `part-2`; otherwise skip it and say so in the PR):** add `receive` to `Implemented`, delete `TestReceive_NotServedBeforeCaps`, and run the API tests above against the served operation on both engines. When this step is skipped, the API tests of this task that call `receive` run through the handler directly, and a follow-up PR does this step after the caps merge.
+- [ ] **Step 3a (only when Tasks B.11 and B.12 are on `part-2`; otherwise skip it and say so in the PR):** add `receive` to `Implemented` (never before the rebuild and the recheck of `read` at acknowledgement of Step 2 are on `part-2`, in this commit or an earlier one: the two caps alone do not make the operation safe to serve), delete `TestReceive_NotServedBeforeCaps`, and run the API tests above against the served operation on both engines. When this step is skipped, the API tests of this task that call `receive` run through the handler directly, and a follow-up PR does this step after the caps merge. The commit that serves `receive` gets its own `security-reviewer` review.
 - [ ] **Step 4:** `make check CHECK_BASE=origin/part-2`; reviews (`oracle-db-admin` included); **open the PR** `feat(delivery): receive, with a batch rebuilt for current access`.
 
 ### Task B.9: `watch` on one replica
