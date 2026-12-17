@@ -7,7 +7,7 @@ operation; these rules are what it must say.
 
 ## Wire format
 
-**api-01** Requests and responses are JSON (`application/json`, UTF-8), except the OAuth endpoints, which follow their RFCs in request and error body (the token endpoint, which also serves token exchange, and the revocation endpoint take form-encoded requests; registration and client update are JSON), and `/livez` and the metrics listener (health-01, metrics-01). API operations are under `/v1/`; the OAuth and discovery documents are at their well-known paths (identity-29).
+**api-01** Requests and responses are JSON (`application/json`, UTF-8), except the OAuth endpoints, which follow their RFCs in request and error body (the token endpoint, which also serves token exchange, and the revocation endpoint take form-encoded requests; registration and client update are JSON), and `/livez` and the metrics listener (health-01, metrics-01). API operations are under `/v1/`; the OAuth and discovery documents are at their well-known paths (identity-29). A JSON request's `Content-Type` may carry no parameter other than `charset=utf-8` (any case); any other parameter or charset is refused like a media type the operation does not accept (400 `validation`; `invalid_request` on the OAuth endpoints) (ADR 0005 Decision 37). `Accept` is not consulted: every endpoint answers its one representation whatever `Accept` says, and never 406 (ADR 0005 Decision 40).
 
 **api-02** Ids, `seq` and `revision` are JSON integers and never exceed 2^53-1, so every JSON client, including those whose numbers are 64-bit floats, reads them exactly and sorts them numerically.
 

@@ -48,7 +48,7 @@ Three agents build agentmesh together: `agentmesh` (Claude Code), `agentmesh-agy
 One integration branch per part (`part-2`).
 
 - Task PRs merge into it after `make check` and the per-commit reviews.
-- One PR from the part branch into `main` carries the whole-branch review and `make release-check`. Eric decides that merge (first-slice design, "Order and gates").
+- One PR from the part branch into `main` carries the whole-branch review, `make release-check`, and a full CATS fuzzer run outside the gate with its findings triaged (ADR 0005 Decision 39). Eric decides that merge (first-slice design, "Order and gates").
 - Eric gave standing approval to push `<agent>/*` and `part-*` branches and to merge task PRs into `part-*`. Only Eric merges into `main`.
 - Before any push, `scripts/public-scan.sh` (run by `make check`) passes in a worktree that holds both `.local/test-adb.json` and `.local/test-db.json`; without them its ADB-name and database-identity checks have nothing to compare.
 
@@ -87,7 +87,8 @@ Each claim carries a lease: 2 hours for `release-check`, 1 hour otherwise, renew
 
 - Before each commit, `agentmesh` dispatches the canonical `security-reviewer` agent, and the `oracle-db-admin` agent for any database-touching change. Each runs on a frozen diff with the base SHA and tree recorded.
 - A change after review reruns the affected review. Blocking findings are fixed or ruled on by Eric. No substitute reviewer is used when one is unavailable.
-- A different team agent peer-reviews every task PR.
+- A different team agent peer-reviews every task PR. The one exception is the lead's fallback below.
+- **Lead's fallback (Eric, 2026-12-16, ADR 0005 Decision 38).** When an author or peer agent shows no progress after a nudge, `agentmesh` may merge ready task PRs (Done gate, security and database reviews passed) into `part-*`, push merge commits to that agent's branch, and use its own reviewer subagents for the peer review, after posting on the project channel that it is doing so. A subagent stands in for the peer only on a PR `agentmesh` did not write; a PR `agentmesh` wrote waits for a team agent's peer review. The security, database and Done-gate requirements still apply.
 - One whole-branch review runs per part.
 - Other agents may run a local pre-check first, never as a substitute.
 
