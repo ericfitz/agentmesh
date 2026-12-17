@@ -390,8 +390,10 @@ type displayMap struct {
 
 // keepActive returns the plan lines to report and names each kept line (id
 // and operation) that lacks a counter. A resolved adaptive plan lists the
-// inactive alternatives too: they carry NULL or 0 counters, so they are
-// dropped (display_map rows with skp="1"), and a kept line whose parent was
+// inactive alternatives too, and those lines can carry counters that look
+// real (the test database showed starts 1 and rows 300 on skipped join and
+// collector lines), so a line is never judged by its counters: the lines
+// dropped are the display_map rows with skp="1", and a kept line whose parent was
 // dropped takes its nearest kept ancestor. Nothing is guessed: a resolved
 // adaptive plan with no display map, or XML that does not parse, is an error.
 // Observed for ordinary plans only: a line that never ran has 0 starts, not
@@ -445,7 +447,7 @@ func keepActive(raw []rawLine, resolvedAdaptive bool, xmls []string) (lines []Pl
 		p := l.ParentID
 		for hops := 0; p >= 0; hops++ {
 			if _, ok := parent[p]; !ok || hops > len(raw) {
-				return nil, nil, fmt.Errorf("the parent chain of plan line %d reaches line %d, which the plan does not have", l.ID, p)
+				return nil, nil, fmt.Errorf("the parent chain of plan line %d is broken at line %d (not in the plan, or a cycle)", l.ID, p)
 			}
 			if !skip[p] {
 				break
