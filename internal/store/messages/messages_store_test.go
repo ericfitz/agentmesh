@@ -69,6 +69,28 @@ func appendOn(ctx context.Context, db *store.DB, m messages.NewMessage, pause fu
 	return out, err
 }
 
+// maxLockRetries bounds appendRetrying. A lock timeout rolls the attempt back
+// and consumes no seq, so a retried append is exactly one append.
+const maxLockRetries = 3
+
+// maxTotalRetries bounds the retries of all of TestRule_message_01_CommitOrder's
+// appends together, so a run that starves its writers still fails.
+const maxTotalRetries = 10
+
+// appendRetrying is appendOn as a client of the API sees it: an append refused
+// with a lock timeout (the retryable 503 of the contract) is sent again, at most
+// maxLockRetries times. It returns how many retries it took (#105: on the ADB
+// an append holds the channel for about 0.7 s and Oracle's WAIT 5 can give up
+// after 4 s, so four writers on one channel can starve one of them).
+func appendRetrying(ctx context.Context, db *store.DB, m messages.NewMessage, pause func()) (messages.Appended, int, error) {
+	for retries := 0; ; retries++ {
+		out, err := appendOn(ctx, db, m, pause)
+		if err == nil || db.Class(err) != dialect.LockTimeout || retries == maxLockRetries {
+			return out, retries, err
+		}
+	}
+}
+
 func send(t *testing.T, env *storetest.Env, ch int64, a fixture.Agent, content string) messages.Appended {
 	t.Helper()
 	out, err := appendOn(t.Context(), env.DB, messages.NewMessage{ChannelID: ch, Sender: view(t, env, a), Content: content, SenderMayRead: true}, nil)
@@ -216,11 +238,14 @@ func TestRule_message_01_CommitOrder(t *testing.T) {
 
 		var wg sync.WaitGroup
 		errs := make(chan error, len(senders))
+		var timing appendTiming
 		for i, sender := range senders {
 			wg.Go(func() {
 				for n := range 50 {
-					_, err := appendOn(ctx, pools[i%2], messages.NewMessage{ChannelID: ch, Sender: sender, Content: fmt.Sprintf("w%d m%d", i, n), SenderMayRead: true},
+					start := time.Now()
+					_, retries, err := appendRetrying(ctx, pools[i%2], messages.NewMessage{ChannelID: ch, Sender: sender, Content: fmt.Sprintf("w%d m%d", i, n), SenderMayRead: true},
 						func() { time.Sleep(time.Duration(rand.IntN(6)) * time.Millisecond) }) //nolint:gosec // test jitter
+					timing.record(i, start, time.Now(), retries, err)
 					if err != nil {
 						errs <- err
 						return
@@ -234,6 +259,19 @@ func TestRule_message_01_CommitOrder(t *testing.T) {
 		close(errs)
 		for err := range errs {
 			t.Error(env.DB.Describe("writer", err))
+		}
+		// #105: always report the longest append and the longest gap between
+		// commits, so a passing run shows how close it came to the lock wait.
+		// On a failure the report also says whether commits kept flowing
+		// while the failed append waited (starvation) or stopped (a stalled
+		// holder).
+		for _, line := range timing.report() {
+			t.Log(line)
+		}
+		// The retry stands in for a client retrying the 503; it must not hide
+		// starvation. More than a few retries in 200 appends fails the run.
+		if timing.retries > maxTotalRetries {
+			t.Errorf("%d lock-timeout retries in 200 appends, want at most %d (#105)", timing.retries, maxTotalRetries)
 		}
 		last := reads[len(reads)-1]
 		if len(last) != 200 {
@@ -1159,5 +1197,123 @@ func TestMessages_MeasureLarge(t *testing.T) {
 			got, err := s.BySeqs(ctx, conn, ids[:100], all)
 			return len(got), err
 		})
+	})
+}
+
+// appendTiming records each append of TestRule_message_01_CommitOrder, so a
+// failure can tell a starved writer from a stalled lock holder (#105).
+type appendTiming struct {
+	mu      sync.Mutex
+	commits []time.Time // the end of each successful append
+	longest time.Duration
+	retries int // lock-timeout retries across all appends
+	fails   []appendFailure
+}
+
+type appendFailure struct {
+	writer     int
+	start, end time.Time
+}
+
+func (a *appendTiming) record(writer int, start, end time.Time, retries int, err error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.retries += retries
+	if err != nil {
+		a.fails = append(a.fails, appendFailure{writer, start, end})
+		return
+	}
+	a.commits = append(a.commits, end)
+	a.longest = max(a.longest, end.Sub(start))
+}
+
+// report gives, for each failed append, how long it ran, how many other
+// appends committed meanwhile and the longest gap between those commits; and
+// overall, the longest successful append and the longest gap between commits.
+func (a *appendTiming) report() []string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	commits := slices.Clone(a.commits)
+	slices.SortFunc(commits, func(x, y time.Time) int { return x.Compare(y) })
+	maxGap := func(ts []time.Time, from, to time.Time) time.Duration {
+		var gap time.Duration
+		prev := from
+		for _, c := range ts {
+			gap = max(gap, c.Sub(prev))
+			prev = c
+		}
+		return max(gap, to.Sub(prev))
+	}
+	var out []string
+	for _, f := range a.fails {
+		var in []time.Time
+		for _, c := range commits {
+			if c.After(f.start) && c.Before(f.end) {
+				in = append(in, c)
+			}
+		}
+		out = append(out, fmt.Sprintf("writer %d failed after %v; %d commits by others meanwhile, longest gap %v",
+			f.writer, f.end.Sub(f.start).Round(time.Millisecond), len(in), maxGap(in, f.start, f.end).Round(time.Millisecond)))
+	}
+	if len(commits) > 1 {
+		out = append(out, fmt.Sprintf("%d commits; %d lock-timeout retries; longest append %v; longest gap between commits %v",
+			len(commits), a.retries, a.longest.Round(time.Millisecond), maxGap(commits[1:], commits[0], commits[len(commits)-1]).Round(time.Millisecond)))
+	}
+	return out
+}
+
+// TestAppendRetrying_LockTimeout is the regression for #105. A side
+// transaction holds the channel row past store.LockWait. A plain append fails
+// with a lock timeout, as the four writers of TestRule_message_01_CommitOrder
+// did; appendRetrying sends it again and succeeds once the row is released.
+func TestAppendRetrying_LockTimeout(t *testing.T) {
+	storetest.EachEngine(t, func(t *testing.T, env *storetest.Env) {
+		creator := fixture.NewAgent(t, env)
+		ch := fixture.NewChannel(t, env, creator)
+		sender := view(t, env, fixture.NewAgent(t, env))
+		m := messages.NewMessage{ChannelID: ch, Sender: sender, Content: "held", SenderMayRead: true}
+		// hold keeps the channel row locked for d in a transaction of its own.
+		hold := func(d time.Duration) <-chan error {
+			locked, done := make(chan error, 1), make(chan error, 1)
+			go func() {
+				done <- env.DB.InTx(t.Context(), func(tx *sql.Tx) error {
+					_, err := channels.NewStore(env.DB).LockLive(t.Context(), tx, ch)
+					if err != nil {
+						err = env.DB.Describe("hold", err)
+					}
+					locked <- err
+					if err == nil {
+						time.Sleep(d)
+					}
+					return err
+				})
+			}()
+			check(t, <-locked)
+			return done
+		}
+
+		// The appends run on a second pool, so the hold cannot take their
+		// connection.
+		second := env.SecondPool(t)
+		done := hold(store.LockWait + 2*time.Second)
+		_, err := appendOn(t.Context(), second, m, nil)
+		if err == nil || env.DB.Class(err) != dialect.LockTimeout {
+			t.Fatalf("plain append under a held channel: %v, want a lock timeout", env.DB.Describe("append", err))
+		}
+		check(t, <-done)
+
+		// 1.5 s past LockWait: the first attempt still waits when its timeout
+		// fires, and the retry waits at most about 2.5 s, under Oracle's
+		// early give-up of about 4 s.
+		done = hold(store.LockWait + 1500*time.Millisecond)
+		out, retries, err := appendRetrying(t.Context(), second, m, nil)
+		if err != nil {
+			t.Fatal(env.DB.Describe("appendRetrying", err))
+		}
+		check(t, <-done)
+		if retries < 1 || out.Seq == 0 {
+			t.Fatalf("appendRetrying: seq %d after %d retries, want a seq after at least one retry", out.Seq, retries)
+		}
+		t.Logf("appendRetrying: %d retries", retries)
 	})
 }
