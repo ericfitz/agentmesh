@@ -149,6 +149,7 @@ the start, naming the item. Units are in the names.
 | `db_conn_max_idle_seconds` | 300 | |
 | `wake_poll_interval_milliseconds` | 250 | 1 to 500. |
 | `agent_token_lifetime_minutes` | 60 | 1 to 1440. The lifetime of a server token issued to an agent (identity-24). |
+| `registration_token_grace_minutes` | 10 | 0 to 15; 0 turns it off. How long the registration access token that authorized a client update stays valid for repeating that update (identity-72). Set the same value on every replica: a replica at 0 still honors a window another replica wrote, so the overlap is off only when every replica is at 0 and the windows already written have run out, at most 15 minutes later. To end an agent's window at once, reset its credential. |
 | `inboxes` | `enabled` | `enabled` or `disabled` (channel-06). |
 | `channel_creation` | `open` | `open` or `admins` (access-16). |
 | `registration` | by `listen` | `open` or `enrollment` (identity-10). Unset: `enrollment` whenever `trusted_proxies` is set or `public_base_url` names a host other than `localhost` or a loopback address, even on a loopback listener (ADR 0005 Decision 20; a loopback origin does not force it); otherwise `open` for a loopback address or a Unix socket, `enrollment` for any other. |
@@ -250,6 +251,101 @@ image has no TLS; a deployment never does.
 user's home directory. The allow-list constrains the connection string only,
 not these (issue #30). The service environment must set none of the variables,
 and the service user's home must hold no such files.
+
+## The registration access token's window
+
+The setting `registration_token_grace_minutes` (see Configuration) governs the window in which the registration access token that authorized a client update stays valid for repeating it (identity-72). The text below is the design's own, with the owner's remedy, the accepted risks of the two configurations and the recovery sentence ("The owner sees its credential refused and asks an administrator for a reset.").
+
+**Rotating because the token may be stolen.** With the window on, one
+update no longer ends the old registration access token at once: the
+token that authorized the update stays valid for its window, in a
+thief's hands as in the owner's. The mechanism already gives the owner
+the way to end it without an administrator, once the update's response
+has arrived:
+
+- A secret client makes one token request with the new secret. That
+  ends every window of the agent at once.
+- A key client updates a second time, with the new registration access
+  token from the first response. An update authorized by the current
+  token ends the old token's window at once (identity-72).
+- Either kind, and whenever the response did not arrive: an
+  administrator's `reset_credential`.
+
+The second update opens a window of its own, on the token it presented.
+That token was delivered only in the first response, so this evicts
+someone who held the old token. It does not help against someone who can
+read the client's update requests: for a key client, the token in its
+latest update request is valid for the full window whatever the client
+does, and only the deadline, `reset_credential` or retirement ends it.
+With the setting at 0, one update ends the old token, as today.
+
+**Window on (the default, 10 minutes; at most 15).** Two risks are
+accepted. Both are new with the window. Without it, a registration
+access token is dead when the update it authorized commits.
+
+1. **A captured client-update request is a takeover credential for the
+   window.** The request carries the registration access token. Today a
+   copy of the request taken after the commit is worthless: from a
+   reverse proxy or gateway that logs the `Authorization` header, a
+   trace, a crash dump, a client's debug log. With the window on, that
+   copy is a full takeover credential for up to the window. Its holder
+   repeats the update, receives a secret (or installs keys of their
+   own) and a new registration access token, and the owner's credential,
+   registration access token and server tokens are revoked. For a secret
+   client this lasts until the client's first server token with the new
+   secret, which a client normally requests right after the update. For
+   a key client nothing ends it early: it is always the full window,
+   after every update. Nobody could do this before: no completed update
+   request held anything worth stealing.
+   Clarification (the lead's ruling when the plan was written, not part of
+   the design's text): for a `private_key_jwt` client, "always the full window"
+   means the token presented in the agent's latest update, and it holds
+   absent a reset, a retirement or a later update authorized by the current
+   token.
+2. **Rotating no longer evicts a token thief at once.** Today an owner
+   who suspects that its registration access token has leaked rotates,
+   and the thief's copy is dead at the commit. With the window on, the
+   thief's copy stays valid after that one update: for a secret client
+   until its first server token with the new secret, for a key client
+   for the whole window. The owner's remedy is "Rotating because the token may be
+   stolen" above:
+   one token request (secret), a second update with the new token
+   (keys), or a reset.
+
+In both cases a thief who acts inside the window takes the agent over
+and cuts the owner off. When a thief who took a secret client over then
+uses the new secret, the owner's old token stops working too. The owner
+sees its credential refused and asks an administrator for a reset.
+
+What the window does not change: a thief who held the token before the
+rotation could do all of this at any time before it, so that thief
+gains no new power, only the minutes after the rotation that risk 2
+describes. The holder of a captured request (risk 1) had nothing before.
+And a stolen secret, as opposed to a stolen token, still dies at the
+rotation's commit.
+
+Why at most 15 minutes (Eric, 2026-12-16): the window only has to cover
+a client repeating a lost update, and a captured update request is a
+takeover credential for the length of the window.
+
+**Window off (0 on every replica).** Today's behavior. Accepted risk:
+the lockout of issue #123 remains, and an administrator resets the
+credential. "Off" holds for a deployment only when every replica is at
+0: a replica at 0 honors a window another replica wrote, and windows
+already written run on to their deadlines, at most 15 minutes (the
+Configuration row). Until then the two risks above apply.
+
+Accepted in both:
+
+- A client that does not repeat the update within the window is locked
+  out (secret) or cannot rotate again (keys), as today.
+- A key client that reads the earlier of two landed responses holds a
+  revoked registration access token and finds out only at its next
+  rotation; its key works either way.
+- Between a lost response and the repeat, a secret client cannot get a
+  server token. It had lost its server tokens to the rotation anyway.
+- An attacker who can write to the database is an administrator and out
+  of scope.
 
 ## Bootstrap file
 
