@@ -137,9 +137,9 @@ paths:
       - OAuth
       summary: Register an agent (RFC 7591)
       description: |-
-        Access: `register`: open, by registration mode (identity-11); the enrollment token is the RFC 7591 initial access token in `enrollment` mode. Rules: identity-11 to identity-15, identity-20, identity-12, api-32.
+        Access: `register`: open, by registration mode (identity-11); the enrollment token is the RFC 7591 initial access token in `enrollment` mode. Rules: identity-11 to identity-15, identity-20, identity-12, identity-72, api-32.
 
-        Creates an agent identity named `client_name` with one credential. Refusals are OAuth error bodies: invalid_client_metadata with 409 for a taken name (identity-12) or 400 for a reserved one; invalid_client with 401 for a bad enrollment token (identity-13). Limits (api-32): every attempt per source address, failed attempts per (`client_id`, source address), no bucket per `client_id` alone; the source address is the TCP peer, or the rightmost untrusted `X-Forwarded-For` entry for a peer in `trusted_proxies` (IPv6 per /64); several `X-Forwarded-For` lines are combined in order, and an unparseable entry reached from the right makes the TCP peer the source address, never skipped. Refuses an `Idempotency-Key` (api-50).
+        Creates an agent identity named `client_name` with one credential. Refusals are OAuth error bodies: invalid_client_metadata with 409 for a taken name (identity-12) or 400 for a reserved one; invalid_client with 401 for a bad enrollment token (identity-13). A 503 `temporarily_unavailable` does not mean that nothing happened: the name may now be held by an agent whose secret nobody holds, and an enrollment token's use may be spent; an administrator then resets the credential or issues a new token (identity-72). Limits (api-32): every attempt per source address, failed attempts per (`client_id`, source address), no bucket per `client_id` alone; the source address is the TCP peer, or the rightmost untrusted `X-Forwarded-For` entry for a peer in `trusted_proxies` (IPv6 per /64); several `X-Forwarded-For` lines are combined in order, and an unparseable entry reached from the right makes the TCP peer the source address, never skipped. Refuses an `Idempotency-Key` (api-50).
       parameters:
       - $ref: '#/components/parameters/RequestId'
       requestBody:
@@ -208,9 +208,9 @@ paths:
       - OAuth
       summary: Rotate an agent's credential (RFC 7592)
       description: |-
-        Access: client update (RFC 7592): the registration access token. Rules: identity-25, identity-67, identity-20, api-32.
+        Access: client update (RFC 7592): a valid registration access token of the agent (identity-67, identity-72). Rules: identity-25, identity-67, identity-72, identity-20, api-32.
 
-        Rotates the credential: for client_secret_basic the server generates a new secret, for private_key_jwt the request supplies a new `jwks`. A request that names another `token_endpoint_auth_method` than the credential's is refused with invalid_client_metadata (identity-25). The old credential and every server token issued from it are revoked in the same transaction, and the response carries a new registration access token; the old one stops working. Limits (api-32): every attempt per source address, failed attempts per (`client_id`, source address), no bucket per `client_id` alone; the source address is the TCP peer, or the rightmost untrusted `X-Forwarded-For` entry for a peer in `trusted_proxies` (IPv6 per /64); several `X-Forwarded-For` lines are combined in order, and an unparseable entry reached from the right makes the TCP peer the source address, never skipped. Refuses an `Idempotency-Key` (api-50).
+        Rotates the credential: for client_secret_basic the server generates a new secret, for private_key_jwt the request supplies a new `jwks`. A request that names another `token_endpoint_auth_method` than the credential's is refused with invalid_client_metadata (identity-25). The old credential and every server token issued from it are revoked in the same transaction, and the response carries a new registration access token. The token that authorized the request stays valid for a limited time (identity-72) so that the request can be repeated: keep the token you sent until the new credential has worked once, and repeat the request with it when the request fails, is not answered (503 `temporarily_unavailable` included, which is also the answer when the outcome is unknown), or returns a credential that is then refused. Each repeat that succeeds returns a new credential and a new token and revokes those of the one before. If you rotate because the registration access token may be stolen, the request alone does not end that token while the server's setting is above 0: with client_secret_basic, request a server token with the new secret; with private_key_jwt, send the request a second time with the new token; or ask an administrator to reset the credential. The second request leaves the token it presented valid for the same window, so it does not help against someone who can read your update requests: ask an administrator to reset the credential. Limits (api-32): every attempt per source address, failed attempts per (`client_id`, source address), no bucket per `client_id` alone; the source address is the TCP peer, or the rightmost untrusted `X-Forwarded-For` entry for a peer in `trusted_proxies` (IPv6 per /64); several `X-Forwarded-For` lines are combined in order, and an unparseable entry reached from the right makes the TCP peer the source address, never skipped. Refuses an `Idempotency-Key` (api-50).
       parameters:
       - $ref: '#/components/parameters/RequestId'
       - $ref: '#/components/parameters/PathClientId'
@@ -327,9 +327,9 @@ paths:
       - OAuth
       summary: Obtain a server token (client_credentials and RFC 8693 token exchange)
       description: |-
-        Access: token endpoint: open; the grant's own authentication. Rules: identity-21, identity-22, identity-24, identity-28, identity-30 to identity-35, api-01, api-32.
+        Access: token endpoint: open; the grant's own authentication. Rules: identity-21, identity-22, identity-24, identity-28, identity-30 to identity-35, identity-72, api-01, api-32.
 
-        grant_type client_credentials authenticates an agent by HTTP Basic or by client assertion (identity-21, identity-28). grant_type token-exchange (RFC 8693) exchanges a provider ID token for a human's server token (identity-31). A failed client authentication is invalid_client without saying why; a server without token exchange answers it not_implemented, and one that implements it with no provider configured, invalid_request (identity-30); a bad provider token, one whose `email_verified` is anything but the JSON boolean `true`, a retired human, an unlisted person, or a sign-in whose (issuer, subject) matches no identity but whose email a live identity bound to another issuer holds is invalid_grant (identity-31, identity-32, identity-33, identity-34, identity-56). The administrator flag is set exactly when an admins reference matches (identity-35). A client assertion is spent when it is accepted, even when the endpoint's own transaction then fails: a client that retries after a 503 signs a new assertion, because the earlier one is refused as a replay (identity-28). Form-encoded request. Limits (api-32): every attempt per source address, failed attempts per (`client_id`, source address), no bucket per `client_id` alone; the source address is the TCP peer, or the rightmost untrusted `X-Forwarded-For` entry for a peer in `trusted_proxies` (IPv6 per /64); several `X-Forwarded-For` lines are combined in order, and an unparseable entry reached from the right makes the TCP peer the source address, never skipped. Refuses an `Idempotency-Key` (api-50).
+        grant_type client_credentials authenticates an agent by HTTP Basic or by client assertion (identity-21, identity-28). grant_type token-exchange (RFC 8693) exchanges a provider ID token for a human's server token (identity-31). A failed client authentication is invalid_client without saying why; a server without token exchange answers it not_implemented, and one that implements it with no provider configured, invalid_request (identity-30); a bad provider token, one whose `email_verified` is anything but the JSON boolean `true`, a retired human, an unlisted person, or a sign-in whose (issuer, subject) matches no identity but whose email a live identity bound to another issuer holds is invalid_grant (identity-31, identity-32, identity-33, identity-34, identity-56). The administrator flag is set exactly when an admins reference matches (identity-35). A server token issued to a `client_secret_basic` secret ends the time in which the registration access token that authorized the agent's latest client update is still accepted (identity-72). A client assertion is spent when it is accepted, even when the endpoint's own transaction then fails: a client that retries after a 503 signs a new assertion, because the earlier one is refused as a replay (identity-28). Form-encoded request. Limits (api-32): every attempt per source address, failed attempts per (`client_id`, source address), no bucket per `client_id` alone; the source address is the TCP peer, or the rightmost untrusted `X-Forwarded-For` entry for a peer in `trusted_proxies` (IPv6 per /64); several `X-Forwarded-For` lines are combined in order, and an unparseable entry reached from the right makes the TCP peer the source address, never skipped. Refuses an `Idempotency-Key` (api-50).
       parameters:
       - $ref: '#/components/parameters/RequestId'
       requestBody:
@@ -3715,7 +3715,7 @@ paths:
       description: |-
         Access: open or resume session: authenticated. Rules: delivery-01 to delivery-04, delivery-37 to delivery-44, api-50, delivery-08, inspect-01, inspect-04, inspect-05.
 
-        Opens a session, or resumes one when `resume_token` belongs to a lapsed or live session of the caller (`resumed` is true); an unusable token is ignored and a new session opens. Refuses an `Idempotency-Key` (api-50). Write-inspected when it carries `context`: a refusal is 422 `inspection_rejected`, an inspector failure 503 `unavailable` (inspect-01).
+        Opens a session, or resumes one when `resume_token` belongs to a lapsed or live session of the caller (`resumed` is true); an unusable token is ignored and a new session opens: when the response to a resume is lost, the old resume token no longer matches, and the next `open_session` opens a fresh session with `resumed` false (delivery-04). Refuses an `Idempotency-Key` (api-50). Write-inspected when it carries `context`: a refusal is 422 `inspection_rejected`, an inspector failure 503 `unavailable` (inspect-01).
       parameters:
       - $ref: '#/components/parameters/RequestId'
       requestBody:
@@ -4700,7 +4700,7 @@ components:
       type: http
       scheme: bearer
       bearerFormat: amreg_ opaque registration access token
-      description: The RFC 7592 registration access token (identity-67).
+      description: 'The RFC 7592 registration access token: the agent''s current one, or the one that authorized its latest client update while identity-72 allows (identity-67, identity-72).'
     inspectorKey:
       type: http
       scheme: bearer
@@ -5212,7 +5212,7 @@ components:
             error_description: Over the authentication rate limit (temporarily_unavailable; HTTP 429, api-32); carries
               Retry-After.
     OAuthUnavailable:
-      description: A dependency is unavailable (temporarily_unavailable; HTTP 503, identity-31).
+      description: A dependency is unavailable, or the outcome of the request is unknown (temporarily_unavailable; HTTP 503, identity-25, identity-31).
       headers:
         X-Request-Id:
           $ref: '#/components/headers/XRequestId'
@@ -6199,8 +6199,8 @@ components:
           $ref: '#/components/schemas/Jwks'
         registration_access_token:
           type: string
-          description: The RFC 7592 registration access token, prefixed amreg_, returned once; replaced by every
-            management call (identity-67).
+          description: The RFC 7592 registration access token, prefixed amreg_, returned once; the agent's current
+            token from this response on. Every management call replaces it, and the replaced token stays valid only as identity-72 allows (identity-67).
           minLength: 1
           maxLength: 512
           example: amreg_Zm9vYmFyYmF6cXV4

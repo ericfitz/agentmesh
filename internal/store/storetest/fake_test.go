@@ -28,7 +28,26 @@ type recordingConnector struct {
 	args map[string][]driver.Value
 	// onRecord, when set, sees each statement before it is answered.
 	onRecord func(q string)
+	// events records "begin", "rollback", "commit" and "close" in order.
+	events []string
 }
+
+func (c *recordingConnector) event(e string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.events = append(c.events, e)
+}
+
+func (c *recordingConnector) eventLog() []string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return append([]string(nil), c.events...)
+}
+
+type fakeTx struct{ c *recordingConnector }
+
+func (t fakeTx) Commit() error   { t.c.event("commit"); return nil }
+func (t fakeTx) Rollback() error { t.c.event("rollback"); return nil }
 
 func newRecordingConnector(database string) *recordingConnector {
 	return &recordingConnector{database: database, broken: map[int]bool{}, failOn: map[string][]error{}, rows: map[string][][]driver.Value{}, args: map[string][]driver.Value{}}
@@ -120,8 +139,14 @@ func (c *recordingConnector) all() []string {
 func (s *fakeSession) Prepare(string) (driver.Stmt, error) {
 	return nil, errors.New("fake: no prepare")
 }
-func (s *fakeSession) Close() error              { return nil }
-func (s *fakeSession) Begin() (driver.Tx, error) { return nil, errors.New("fake: no transactions") }
+func (s *fakeSession) Close() error {
+	s.c.event("close")
+	return nil
+}
+func (s *fakeSession) Begin() (driver.Tx, error) {
+	s.c.event("begin")
+	return fakeTx{s.c}, nil
+}
 
 func (s *fakeSession) ExecContext(_ context.Context, q string, _ []driver.NamedValue) (driver.Result, error) {
 	if err := s.record(q); err != nil {

@@ -75,9 +75,10 @@ The RFC 7592 bearer an agent uses to manage its own registration. Defined in `id
 | Field | Type | Bound | Absent? | Meaning |
 |---|---|---|---|---|
 | `id` | id | at most 2^53-1 | never | n/a |
-| `identity` | id of an identity | n/a | never | An agent; at most one valid token per agent |
+| `identity` | id of an identity | n/a | never | An agent; at most one current token per agent |
 | `created_at` | time | n/a | never | n/a |
-| `revoked_at` | time | n/a | absent while valid | n/a |
+| `revoked_at` | time | n/a | absent while current | n/a |
+| `grace_until` | time | n/a | absent unless the token authorized the agent's latest client update | Until when the token is still accepted for client update (identity-72) |
 
 ### Enrollment token
 
