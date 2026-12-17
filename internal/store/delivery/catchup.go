@@ -7,7 +7,26 @@ import (
 	"time"
 
 	"github.com/ericfitz/agentmesh/internal/store/counters"
+	"github.com/ericfitz/agentmesh/internal/store/dialect"
 )
+
+// catchupReads returns the first message above the mark and the query
+// for the tail in descending order. The caller appends the bound limit.
+func catchupReads(engine dialect.Engine) (first, tail string) {
+	// The tuple lower bound requires this channel or a higher one. The
+	// upper bound rules out every higher channel, leaving exactly the rows
+	// past the mark. Postgres can seek in either direction on
+	// msg_channel_seq_ix instead of filtering the global sequence index.
+	if engine == dialect.Postgres {
+		const after = " FROM messages m WHERE (m.channel_id,m.seq)>(s.channel_id,COALESCE(s.acked_seq,s.start_seq)) AND m.channel_id<=s.channel_id"
+		return "(SELECT m.seq" + after + " ORDER BY m.channel_id,m.seq LIMIT 1)",
+			"SELECT m.seq,m.created_at" + after + " ORDER BY m.channel_id DESC,m.seq DESC"
+	}
+	return "(SELECT MIN(m.seq) FROM messages m WHERE m.channel_id=s.channel_id AND m.seq>COALESCE(s.acked_seq,s.start_seq))",
+		`SELECT m.seq,m.created_at FROM messages m
+    WHERE m.channel_id=s.channel_id AND m.seq>COALESCE(s.acked_seq,s.start_seq)
+    ORDER BY m.seq DESC`
+}
 
 // seedCursors reads a single statement snapshot across all subscriptions.
 // The identity lock keeps membership and acked marks stable. In particular,
@@ -16,7 +35,7 @@ func (s *Store) seedCursors(ctx context.Context, tx *sql.Tx, id int64, params Op
 	d := s.db.Dialect()
 	p := d.Placeholder
 	const insert = "INSERT INTO cursors (session_id,subscription_id,seq,gap_from_seq) "
-	const first = "(SELECT MIN(m.seq) FROM messages m WHERE m.channel_id=s.channel_id AND m.seq>COALESCE(s.acked_seq,s.start_seq))"
+	first, tail := catchupReads(d.Engine())
 	if params.Backlog == "none" {
 		// All channels share the same boundary. Only a channel with an actual
 		// skipped message gets a gap, even if a different channel advanced it.
@@ -65,9 +84,7 @@ func (s *Store) seedCursors(ctx context.Context, tx *sql.Tx, id int64, params Op
   CROSS JOIN LATERAL (
    SELECT MIN(` + keep + `) AS oldest_kept,MAX(recent.seq) AS newest
    FROM (
-    SELECT m.seq,m.created_at FROM messages m
-    WHERE m.channel_id=s.channel_id AND m.seq>COALESCE(s.acked_seq,s.start_seq)
-    ORDER BY m.seq DESC` + d.Limit(p(len(args)-1)) + `
+    ` + tail + d.Limit(p(len(args)-1)) + `
    ) recent
   ) tail
   WHERE s.identity_id=` + p(len(args)) + ") positions"
