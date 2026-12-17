@@ -218,11 +218,32 @@ func (s *Store) ValidCredential(ctx context.Context, q dialect.Queryer, identity
 	}
 }
 
+// RegTokenSource identifies whether a registration access token lookup
+// matched the agent's current token or the superseded token inside its
+// overlap window (ADR 0005 Decision 47, identity-72).
+type RegTokenSource string
+
+const (
+	// RegTokenCurrent marks an update authorized by the agent's current
+	// registration access token.
+	RegTokenCurrent RegTokenSource = "current"
+	// RegTokenGrace marks a repeat update authorized by the superseded
+	// registration access token while its overlap window is open.
+	RegTokenGrace RegTokenSource = "grace"
+)
+
 // IssueRegToken revokes any currently valid registration access token for
 // identityID, inserts a new one (amreg_ + 256 random bits, stored only as its
-// SHA-256 hex hash), and returns the raw secret once (identity-67). The caller
-// must hold the identity's row lock in tx; a unique violation on
-// live_identity_id is returned as an error and never retried.
+// SHA-256 hex hash), and returns the raw secret once (identity-67).
+//
+// Writers' lock rule (identity-72): a transaction that inserts, updates or
+// deletes a reg_tokens row must first take the owning agent's identities row
+// lock (idrow.LockLive), and touch reg_tokens only after it (except when
+// inserting a token for an identity created in the same transaction). On
+// Oracle, an unguarded UPDATE or DELETE meeting a modified row waits without
+// limit; the identity row lock is the one bounded wait (store.LockWait).
+// A unique violation on live_identity_id is returned as an error and never
+// retried.
 func (s *Store) IssueRegToken(ctx context.Context, tx *sql.Tx, identityID int64) (secret.String, error) {
 	if identityID <= 0 {
 		return secret.String{}, ErrBadInput
@@ -254,34 +275,86 @@ func (s *Store) IssueRegToken(ctx context.Context, tx *sql.Tx, identityID int64)
 }
 
 // LookupRegToken returns the access.RegTokenView for raw, or the zero view
-// when raw is malformed, unknown, revoked, or belongs to a retired or
-// non-agent identity (identity-67).
+// when raw is malformed, unknown, past its overlap window, revoked with no
+// open window, or belongs to a retired or non-agent identity (identity-67,
+// identity-72). Current tokens and tokens inside their overlap window are
+// equally valid; this exported helper intentionally omits which of the two
+// matched so pre-lock callers cannot observe or log that fact.
 func (s *Store) LookupRegToken(ctx context.Context, q dialect.Queryer, raw string) (access.RegTokenView, error) {
-	if !credential.WellFormed(credential.RegistrationToken, raw) {
-		return access.RegTokenView{}, nil
-	}
-	hash := credential.Hash(raw)
-	p := s.db.Dialect().Placeholder
-	var identityID int64
-	err := q.QueryRowContext(ctx,
-		"SELECT r.identity_id"+
-			" FROM reg_tokens r JOIN identities i ON i.id = r.identity_id"+
-			" WHERE r.token_hash = "+p(1)+
-			" AND r.live_identity_id IS NOT NULL AND r.revoked_at IS NULL"+
-			" AND i.kind = 'agent' AND i.retired_at IS NULL",
-		hash).Scan(&identityID)
-	if errors.Is(err, sql.ErrNoRows) {
-		return access.RegTokenView{}, nil
-	}
-	if err != nil {
-		return access.RegTokenView{}, s.db.Describe("identities: lookup reg token", err)
-	}
-	return access.NewRegTokenView(identityID, true), nil
+	v, _, err := s.lookupRegToken(ctx, q, raw)
+	return v, err
 }
 
-// RevokeCredentials revokes the valid credential and registration access token
-// of identityID and deletes all of its server tokens in tx. The caller must
-// hold the identity's row lock in tx. Idempotent when none exist.
+// lookupRegToken returns the access.RegTokenView and whether the matched row
+// is the current token or inside its overlap window, in one statement of one
+// shape for every outcome (identity-21, identity-67, identity-72). Callers
+// that record the source (ADR 0005 Decision 47) must call this under the
+// identity row lock.
+func (s *Store) lookupRegToken(ctx context.Context, q dialect.Queryer, raw string) (access.RegTokenView, RegTokenSource, error) {
+	if !credential.WellFormed(credential.RegistrationToken, raw) {
+		return access.RegTokenView{}, "", nil
+	}
+	hash := credential.Hash(raw)
+	d := s.db.Dialect()
+	p := d.Placeholder
+	var (
+		identityID int64
+		isCurrent  int64 // Oracle CASE returns NUMBER; scan as int64, never bool.
+	)
+	err := q.QueryRowContext(ctx,
+		"SELECT r.identity_id, CASE WHEN r.live_identity_id IS NOT NULL THEN 1 ELSE 0 END"+
+			" FROM reg_tokens r JOIN identities i ON i.id = r.identity_id"+
+			" WHERE r.token_hash = "+p(1)+
+			" AND ((r.live_identity_id IS NOT NULL AND r.revoked_at IS NULL)"+
+			" OR r.grace_until > "+d.Now()+")"+
+			" AND i.kind = 'agent' AND i.retired_at IS NULL", //nolint:gosec // dialect text and placeholder only; hash is bound
+		hash).Scan(&identityID, &isCurrent)
+	if errors.Is(err, sql.ErrNoRows) {
+		return access.RegTokenView{}, "", nil
+	}
+	if err != nil {
+		return access.RegTokenView{}, "", s.db.Describe("identities: lookup reg token", err)
+	}
+	src := RegTokenGrace
+	if isCurrent == 1 {
+		src = RegTokenCurrent
+	}
+	return access.NewRegTokenView(identityID, true), src, nil
+}
+
+// EndRegTokenGrace clears every open registration access token overlap window
+// of identityID in tx (identity-72). It never consults the server's grace
+// setting and is idempotent when no window is open.
+//
+// Writers' lock rule (identity-72): a transaction that inserts, updates or
+// deletes a reg_tokens row must first take the owning agent's identities row
+// lock (idrow.LockLive), and touch reg_tokens only after it. On Oracle, an
+// unguarded UPDATE or DELETE meeting a modified row waits without limit; the
+// identity row lock is the one bounded wait (store.LockWait).
+func (s *Store) EndRegTokenGrace(ctx context.Context, tx *sql.Tx, identityID int64) error {
+	if identityID <= 0 {
+		return ErrBadInput
+	}
+	p := s.db.Dialect().Placeholder
+	if _, err := tx.ExecContext(ctx,
+		"UPDATE reg_tokens SET grace_until = NULL WHERE identity_id = "+p(1)+" AND grace_until IS NOT NULL", //nolint:gosec // dialect placeholder only; id is bound
+		identityID); err != nil {
+		return s.db.Describe("identities: end reg token grace", err)
+	}
+	return nil
+}
+
+// RevokeCredentials revokes the valid credential and current registration
+// access token of identityID, ends every open registration access token
+// overlap window of identityID, and deletes all of its server tokens in tx
+// (identity-25, identity-52, identity-67, identity-72). Idempotent when none
+// exist.
+//
+// Writers' lock rule (identity-72): a transaction that inserts, updates or
+// deletes a reg_tokens row must first take the owning agent's identities row
+// lock (idrow.LockLive), and touch reg_tokens only after it. On Oracle, an
+// unguarded UPDATE or DELETE meeting a modified row waits without limit; the
+// identity row lock is the one bounded wait (store.LockWait).
 func (s *Store) RevokeCredentials(ctx context.Context, tx *sql.Tx, identityID int64) error {
 	if identityID <= 0 {
 		return ErrBadInput
@@ -297,6 +370,9 @@ func (s *Store) RevokeCredentials(ctx context.Context, tx *sql.Tx, identityID in
 		"UPDATE reg_tokens SET live_identity_id = NULL, revoked_at = "+d.Now()+" WHERE live_identity_id = "+p(1), //nolint:gosec // dialect text and placeholder only; id is bound
 		identityID); err != nil {
 		return s.db.Describe("identities: revoke reg tokens", err)
+	}
+	if err := s.EndRegTokenGrace(ctx, tx, identityID); err != nil {
+		return err
 	}
 	if _, err := tokens.NewStore(s.db).DeleteByIdentity(ctx, tx, identityID); err != nil {
 		return err

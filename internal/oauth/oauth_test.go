@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -320,18 +321,22 @@ func TestRevokeNoopAndStoreError(t *testing.T) {
 	if IsRevokeNoop(errors.New("other")) || IsRevokeNoop(nil) {
 		t.Fatal("IsRevokeNoop matched non-noop error")
 	}
-	if got := StoreError(nil, nil); got != nil {
-		t.Fatalf("StoreError(nil, nil) = %v, want nil", got)
+	var buf bytes.Buffer
+	log := slog.New(slog.NewJSONHandler(&buf, nil))
+	if got := StoreError(t.Context(), nil, log, "revoke_token", nil); got != nil {
+		t.Fatalf("StoreError(nil) = %v, want nil", got)
 	}
 	for _, err := range []error{context.Canceled, context.DeadlineExceeded} {
-		got := StoreError(nil, err)
-		oerr, ok := errors.AsType[*Error](got)
-		if !ok || oerr.Status != http.StatusServiceUnavailable || oerr.Code != "temporarily_unavailable" {
-			t.Fatalf("StoreError(nil, %v) = %v, want 503 temporarily_unavailable", err, got)
+		oerr := StoreError(t.Context(), nil, log, "revoke_token", err)
+		if oerr == nil || oerr.Status != http.StatusServiceUnavailable || oerr.Code != "temporarily_unavailable" {
+			t.Fatalf("StoreError(%v) = %+v, want 503 temporarily_unavailable", err, oerr)
 		}
 	}
 	plain := errors.New("plain non-retryable error")
-	if got := StoreError(nil, plain); !errors.Is(got, plain) {
-		t.Fatalf("StoreError(nil, plain) = %v, want plain unchanged", got)
+	if got := StoreError(t.Context(), nil, log, "revoke_token", plain); got != nil {
+		t.Fatalf("StoreError(plain) = %+v, want nil", got)
+	}
+	if buf.Len() != 0 {
+		t.Fatalf("non-ErrCommitUnknown errors wrote unexpected logs: %s", buf.String())
 	}
 }

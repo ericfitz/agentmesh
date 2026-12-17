@@ -2,12 +2,9 @@ package identity
 
 import (
 	"context"
-	"errors"
 	"net/http"
 
-	"github.com/ericfitz/agentmesh/internal/handlers/kit"
 	"github.com/ericfitz/agentmesh/internal/oauth"
-	"github.com/ericfitz/agentmesh/internal/store/dialect"
 )
 
 // oauthErrorResponse writes an RFC 6749 JSON error body (with Cache-Control:
@@ -41,23 +38,4 @@ func (r oauthErrorResponse) VisitIssueTokenResponse(w http.ResponseWriter) error
 
 func (r oauthErrorResponse) VisitRevokeTokenResponse(w http.ResponseWriter) error {
 	return r.write(w)
-}
-
-// oauthStoreError maps a retryable store error on an OAuth endpoint to 503
-// temporarily_unavailable (api-01). Non-retryable errors return nil so the
-// caller answers 500 application/problem+json as OpenAPI declares.
-func oauthStoreError(d kit.Deps, err error) *oauth.Error {
-	if err == nil {
-		return nil
-	}
-	class := dialect.Other
-	if d.DB != nil {
-		class = d.DB.Class(err)
-	} else if c, ok := dialect.ClassifyGo(err); ok {
-		class = c
-	}
-	if class == dialect.Other && (errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)) {
-		class = dialect.LostConnection
-	}
-	return oauth.Unavailable(class)
 }

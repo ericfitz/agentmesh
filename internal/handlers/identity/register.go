@@ -178,12 +178,8 @@ func (h Handlers) registerTxError(ctx context.Context, addr, method string, targ
 		errors.Is(txErr, credential.ErrBadKeys):
 		return oauthErr(ctx, oauth.InvalidClientMetadata()), nil
 	}
-	oerr := oauthStoreError(h.d, txErr)
+	oerr := oauth.StoreError(ctx, h.d.DB, h.d.Log, "register_client", txErr)
 	if errors.Is(txErr, store.ErrCommitUnknown) {
-		outcome := string(problem.Internal)
-		if oerr != nil {
-			outcome = oerr.Code
-		}
 		attrs := []slog.Attr{
 			slog.Bool("commit_unknown", true),
 			slog.String("auth_method", method),
@@ -192,7 +188,8 @@ func (h Handlers) registerTxError(ctx context.Context, addr, method string, targ
 		if targetID > 0 {
 			attrs = append(attrs, slog.Int64("target_identity_id", targetID))
 		}
-		kit.Audit(ctx, h.d.Log, "register_client", targetName, outcome, attrs...)
+		// oauth.StoreError always returns non-nil 503 temporarily_unavailable for store.ErrCommitUnknown.
+		kit.Audit(ctx, h.d.Log, "register_client", targetName, oerr.Code, attrs...)
 	}
 	if oerr != nil {
 		return oauthErr(ctx, oerr), nil

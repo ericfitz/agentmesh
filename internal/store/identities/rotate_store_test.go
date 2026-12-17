@@ -90,7 +90,7 @@ func TestRotateCredential_SecretAndKeys(t *testing.T) {
 			if _, err := idrow.LockLive(ctx, tx, d, created.View.ID()); err != nil {
 				return err
 			}
-			_, err := s.RotateCredential(ctx, tx, created.View.ID(), created.RegToken, "private_key_jwt", []credential.JWK{k1})
+			_, err := s.RotateCredential(ctx, tx, created.View.ID(), created.RegToken, "private_key_jwt", []credential.JWK{k1}, 0)
 			return err
 		}); !errors.Is(err, identities.ErrMethodFixed) {
 			t.Fatalf("method change = %v, want ErrMethodFixed", err)
@@ -101,23 +101,28 @@ func TestRotateCredential_SecretAndKeys(t *testing.T) {
 			if _, err := idrow.LockLive(ctx, tx, d, created.View.ID()); err != nil {
 				return err
 			}
-			_, err := s.RotateCredential(ctx, tx, created.View.ID(), created.RegToken, "", []credential.JWK{k1})
+			_, err := s.RotateCredential(ctx, tx, created.View.ID(), created.RegToken, "", []credential.JWK{k1}, 0)
 			return err
 		}); !errors.Is(err, identities.ErrBadInput) {
 			t.Fatalf("secret client with keys = %v, want ErrBadInput", err)
 		}
 
-		// Valid secret rotation with omitted method ("" defaults to current kind).
-		var rot1 identities.CreatedAgent
+		// Valid secret rotation with omitted method ("" defaults to current kind) and grace=0
+		// (A.8 setting-0 behavior: old reg token is invalid immediately; identity-72 default-window
+		// behavior is proven in grace_store_test.go).
+		var rot1 identities.RotatedAgent
 		if err := env.DB.InTx(ctx, func(tx *sql.Tx) error {
 			if _, err := idrow.LockLive(ctx, tx, d, created.View.ID()); err != nil {
 				return err
 			}
 			var err error
-			rot1, err = s.RotateCredential(ctx, tx, created.View.ID(), created.RegToken, "", nil)
+			rot1, err = s.RotateCredential(ctx, tx, created.View.ID(), created.RegToken, "", nil, 0)
 			return err
 		}); err != nil {
 			t.Fatalf("RotateCredential(secret): %v", err)
+		}
+		if rot1.TokenSource != identities.RegTokenCurrent {
+			t.Fatalf("rot1.TokenSource = %q, want %q", rot1.TokenSource, identities.RegTokenCurrent)
 		}
 		if rot1.Secret.IsZero() || rot1.Secret.Reveal() == created.Secret.Reveal() {
 			t.Fatal("expected distinct new secret")
@@ -157,7 +162,7 @@ func TestRotateCredential_SecretAndKeys(t *testing.T) {
 			if _, err := idrow.LockLive(ctx, tx, d, created.View.ID()); err != nil {
 				return err
 			}
-			_, err := s.RotateCredential(ctx, tx, created.View.ID(), created.RegToken, "", nil)
+			_, err := s.RotateCredential(ctx, tx, created.View.ID(), created.RegToken, "", nil, 0)
 			return err
 		}); !errors.Is(err, identities.ErrTokenInvalid) {
 			t.Fatalf("stale reg token = %v, want ErrTokenInvalid", err)
@@ -184,7 +189,7 @@ func TestRotateCredential_SecretAndKeys(t *testing.T) {
 			if _, err := idrow.LockLive(ctx, tx, d, createdJWT.View.ID()); err != nil {
 				return err
 			}
-			_, err := s.RotateCredential(ctx, tx, createdJWT.View.ID(), createdJWT.RegToken, "private_key_jwt", nil)
+			_, err := s.RotateCredential(ctx, tx, createdJWT.View.ID(), createdJWT.RegToken, "private_key_jwt", nil, 0)
 			return err
 		}); !errors.Is(err, credential.ErrBadKeys) {
 			t.Fatalf("jwt without keys = %v, want ErrBadKeys", err)
@@ -195,23 +200,26 @@ func TestRotateCredential_SecretAndKeys(t *testing.T) {
 			if _, err := idrow.LockLive(ctx, tx, d, createdJWT.View.ID()); err != nil {
 				return err
 			}
-			_, err := s.RotateCredential(ctx, tx, createdJWT.View.ID(), createdJWT.RegToken, "client_secret_basic", nil)
+			_, err := s.RotateCredential(ctx, tx, createdJWT.View.ID(), createdJWT.RegToken, "client_secret_basic", nil, 0)
 			return err
 		}); !errors.Is(err, identities.ErrMethodFixed) {
 			t.Fatalf("jwt to secret = %v, want ErrMethodFixed", err)
 		}
 
 		// Valid key rotation.
-		var rotJWT identities.CreatedAgent
+		var rotJWT identities.RotatedAgent
 		if err := env.DB.InTx(ctx, func(tx *sql.Tx) error {
 			if _, err := idrow.LockLive(ctx, tx, d, createdJWT.View.ID()); err != nil {
 				return err
 			}
 			var err error
-			rotJWT, err = s.RotateCredential(ctx, tx, createdJWT.View.ID(), createdJWT.RegToken, "private_key_jwt", []credential.JWK{k2})
+			rotJWT, err = s.RotateCredential(ctx, tx, createdJWT.View.ID(), createdJWT.RegToken, "private_key_jwt", []credential.JWK{k2}, 0)
 			return err
 		}); err != nil {
 			t.Fatalf("RotateCredential(jwt): %v", err)
+		}
+		if rotJWT.TokenSource != identities.RegTokenCurrent {
+			t.Fatalf("rotJWT.TokenSource = %q, want %q", rotJWT.TokenSource, identities.RegTokenCurrent)
 		}
 		if !rotJWT.Secret.IsZero() || rotJWT.RegToken.IsZero() {
 			t.Fatalf("unexpected jwt rotation result: secretEmpty=%v regEmpty=%v", rotJWT.Secret.IsZero(), rotJWT.RegToken.IsZero())
@@ -225,13 +233,13 @@ func TestRotateCredential_SecretAndKeys(t *testing.T) {
 			if _, err := idrow.LockLive(ctx, tx, d, createdJWT.View.ID()); err != nil {
 				return err
 			}
-			_, err := s.RotateCredential(ctx, tx, createdJWT.View.ID(), rot1.RegToken, "private_key_jwt", []credential.JWK{k1})
+			_, err := s.RotateCredential(ctx, tx, createdJWT.View.ID(), rot1.RegToken, "private_key_jwt", []credential.JWK{k1}, 0)
 			return err
 		}); !errors.Is(err, identities.ErrTokenInvalid) {
 			t.Fatalf("other identity reg token = %v, want ErrTokenInvalid", err)
 		}
 		if err := env.DB.InTx(ctx, func(tx *sql.Tx) error {
-			_, err := s.RotateCredential(ctx, tx, createdJWT.View.ID(), secret.String{}, "", nil)
+			_, err := s.RotateCredential(ctx, tx, createdJWT.View.ID(), secret.String{}, "", nil, 0)
 			return err
 		}); !errors.Is(err, identities.ErrTokenInvalid) {
 			t.Fatalf("zero reg token = %v, want ErrTokenInvalid", err)

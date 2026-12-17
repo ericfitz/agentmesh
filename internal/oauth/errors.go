@@ -7,9 +7,11 @@ package oauth
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"net/http"
 	"time"
 
+	"github.com/ericfitz/agentmesh/internal/middleware"
 	"github.com/ericfitz/agentmesh/internal/problem"
 	"github.com/ericfitz/agentmesh/internal/store"
 	"github.com/ericfitz/agentmesh/internal/store/dialect"
@@ -90,9 +92,15 @@ func Unavailable(class dialect.Class) *Error {
 	}
 }
 
-// StoreError maps a retryable store error on an OAuth endpoint to 503
-// temporarily_unavailable (api-01); non-retryable errors return err unchanged.
-func StoreError(db *store.DB, err error) error {
+// StoreError maps a retryable store error or store.ErrCommitUnknown on an
+// OAuth endpoint to 503 temporarily_unavailable (api-01, ADR 0005 Decision 46).
+// Non-retryable errors whose commit outcome is not unknown return nil so the
+// caller answers 500 application/problem+json as OpenAPI declares.
+//
+// When err wraps store.ErrCommitUnknown, StoreError logs one ERROR line with
+// request_id, operation and error_class (never driver error text), detaching
+// request cancellation so the line survives canceled or expired contexts.
+func StoreError(ctx context.Context, db *store.DB, log *slog.Logger, operation string, err error) *Error {
 	if err == nil {
 		return nil
 	}
@@ -105,8 +113,14 @@ func StoreError(db *store.DB, err error) error {
 	if class == dialect.Other && (errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)) {
 		class = dialect.LostConnection
 	}
-	if oerr := Unavailable(class); oerr != nil {
-		return oerr
+	if errors.Is(err, store.ErrCommitUnknown) {
+		if log != nil {
+			log.LogAttrs(context.WithoutCancel(ctx), slog.LevelError, "oauth commit outcome unknown",
+				slog.String("request_id", middleware.RequestIDFrom(ctx)),
+				slog.String("operation", operation),
+				slog.String("error_class", class.String()))
+		}
+		return &Error{Status: http.StatusServiceUnavailable, Code: "temporarily_unavailable"}
 	}
-	return err
+	return Unavailable(class)
 }
