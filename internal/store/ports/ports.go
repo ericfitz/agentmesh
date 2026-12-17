@@ -41,9 +41,9 @@ type Retirer interface {
 // SessionResolver resolves the Agentmesh-Session header.
 type SessionResolver interface {
 	// ResolveSession checks an Agentmesh-Session value for the identity:
-	// ErrSessionNotFound, ErrSessionLapsed, or the live session. It runs before
-	// any access decision (kit.Session), so it must only read: no lease renewal,
-	// last-seen update or lapse-to-live change.
+	// ErrSessionNotFound, ErrSessionLapsed, or the live session. After the
+	// operation's access check it renews only a live session, before the write
+	// transaction (delivery-08).
 	ResolveSession(ctx context.Context, identityID int64, sessionID string) (access.SessionView, error)
 }
 

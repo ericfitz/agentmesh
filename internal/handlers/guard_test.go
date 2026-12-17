@@ -40,7 +40,7 @@ import (
 //     first write, and no return without an error comes before it;
 //   - up to the end of that gate it has no defer, go statement or function
 //     literal and references no function declared in a handler package except
-//     kit.Principal, kit.Session, kit.LockCaller and kit.Problem;
+//     kit.Principal, kit.LockCaller and kit.Problem;
 //   - it reads no Principal.Admin or ScopeID anywhere, and no IdentityView
 //     Admin or ScopeID, nor ChannelView.ScopeID, before the gate has passed
 //     (except as an argument of a call to an access function);
@@ -118,7 +118,7 @@ var (
 	// preDecisionKit are the only functions of a handler package an operation
 	// method may reference before its first decision: kit's, by object. Anything
 	// else declared in a handler package runs code the guard has not tied to the gate.
-	preDecisionKit = []string{"Principal", "Session", "LockCaller", "Problem"}
+	preDecisionKit = []string{"Principal", "LockCaller", "Problem"}
 	// forbiddenImports are packages a non-test handler file never imports.
 	forbiddenImports = []string{"reflect", "unsafe"}
 	// noDecision are operations that touch nothing and decide nothing.
@@ -629,7 +629,7 @@ func (g *guard) refusal(b *ast.BlockStmt) bool {
 // beforeDecision flags code, up to the end of the first gate, that the guard
 // cannot tie to the gate: a defer or go statement, a function literal, and any
 // reference to a function or method declared in a handler package (kit's
-// Principal, Session, LockCaller and Problem excepted, by object).
+// Principal, LockCaller and Problem excepted, by object).
 func (g *guard) beforeDecision(fd *ast.FuncDecl, cutoff token.Pos) {
 	ast.Inspect(fd.Body, func(n ast.Node) bool {
 		if n == nil || n.Pos() >= cutoff {
@@ -1011,6 +1011,7 @@ func TestHandlers_Guard_Fixtures(t *testing.T) {
 		"pre_gate_between_helper":   "pre-gate-code",
 		"pre_gate_between_defer":    "pre-gate-code",
 		"pre_gate_between_go":       "pre-gate-code",
+		"pre_gate_session":          "pre-gate-code",
 		"pre_gate_funclit":          "pre-gate-code",
 		"pass_load_then_problem":    "",
 		"pass_interface_name":       "",
@@ -1293,6 +1294,7 @@ var (
 		modPath + "/internal/handlers/kit",
 		modPath + "/internal/store/bootstrap",
 		modPath + "/internal/store/channels",
+		modPath + "/internal/store/delivery",
 		modPath + "/internal/store/identities",
 		modPath + "/internal/store/idrow",
 		modPath + "/internal/store/tokens",

@@ -10,8 +10,7 @@ import (
 	"github.com/ericfitz/agentmesh/internal/store"
 )
 
-// NoSessions is the SessionResolver the server uses until Task B.6 lands: no
-// session can exist, so every value is ErrSessionNotFound.
+// NoSessions is a placeholder for tests with no session store.
 type NoSessions struct{}
 
 // ResolveSession implements SessionResolver.

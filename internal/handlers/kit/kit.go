@@ -53,9 +53,9 @@ func Principal(ctx context.Context) (access.Principal, error) {
 	return p, nil
 }
 
-// Session resolves the Agentmesh-Session header for p. It runs before any
-// decision, so it must only read: no lease renewal, last-seen update or
-// lapse-to-live change happens here (a state change belongs after the gate).
+// Session resolves the Agentmesh-Session header for p. Call it after the
+// access decision and before the write transaction: a live session renews
+// its lease in its own transaction (delivery-08).
 // It returns nil, nil when header is nil; not_found for a session that does
 // not exist or is not p's; session_lapsed for a lapsed one (delivery-07).
 func Session(ctx context.Context, d Deps, p access.Principal, header *string) (*access.SessionView, error) {

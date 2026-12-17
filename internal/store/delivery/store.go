@@ -1,6 +1,4 @@
 // Package delivery stores sessions, subscriptions, cursors and batches.
-// Foundation 4 wires only ProvisionInbox; Stream B adds the remaining delivery
-// operations.
 package delivery
 
 import (
@@ -15,25 +13,36 @@ import (
 	"github.com/ericfitz/agentmesh/internal/store/ports"
 )
 
-// Options configures the delivery store. Stream B adds its settings here.
+// Options configures the delivery store.
 type Options struct {
-	Inboxes          bool
-	SessionRetention time.Duration
+	Inboxes            bool
+	SessionRetention   time.Duration
+	SessionLease       time.Duration
+	CatchupMaxAge      time.Duration
+	CatchupMaxMessages int
 }
 
 // Store reads and writes delivery tables.
 type Store struct {
-	db               *store.DB
-	channels         *channels.Store
-	inboxes          bool
-	sessionRetention time.Duration
+	db                 *store.DB
+	channels           *channels.Store
+	inboxes            bool
+	sessionRetention   time.Duration
+	sessionLease       time.Duration
+	catchupMaxAge      time.Duration
+	catchupMaxMessages int
 }
 
 var _ ports.InboxProvisioner = (*Store)(nil)
+var _ ports.SessionResolver = (*Store)(nil)
 
 // NewStore returns the delivery store over db and ch.
 func NewStore(db *store.DB, ch *channels.Store, o Options) *Store {
-	return &Store{db: db, channels: ch, inboxes: o.Inboxes, sessionRetention: o.SessionRetention}
+	return &Store{
+		db: db, channels: ch, inboxes: o.Inboxes,
+		sessionRetention: o.SessionRetention, sessionLease: o.SessionLease,
+		catchupMaxAge: o.CatchupMaxAge, catchupMaxMessages: o.CatchupMaxMessages,
+	}
 }
 
 // ProvisionInbox creates owner's dm/<name> inbox and its owner subscription
