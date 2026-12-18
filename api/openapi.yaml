@@ -1906,9 +1906,9 @@ paths:
       - Delivery
       summary: Subscribe to a channel
       description: |-
-        Access: subscribe: channel `read`. Rules: delivery-10, delivery-11, delivery-12, delivery-14, delivery-08.
+        Access: subscribe: channel `read`. Rules: delivery-10, delivery-11, delivery-12, delivery-14, delivery-45, delivery-08.
 
-        Subscribes the identity (every session of it is delivered the channel). `from` is now (default) or oldest. Subscribing again succeeds and changes nothing. An agent subscribing to a memory channel is refused with `validation` (delivery-12).
+        Subscribes the identity (every session of it is delivered the channel). `from` is now (default) or oldest. Subscribing again succeeds and changes nothing. At or above `max_subscriptions_per_identity` (default 10), a new subscription returns 409 `conflict` (delivery-45). Only live channels count, excluding the identity's own inbox and the tag feed. An agent subscribing to a memory channel is refused with `validation` (delivery-12).
       parameters:
       - $ref: '#/components/parameters/RequestId'
       - $ref: '#/components/parameters/IdempotencyKey'

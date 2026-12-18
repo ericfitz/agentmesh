@@ -20,6 +20,9 @@ var ErrOwnInbox = errors.New("delivery: the owner cannot unsubscribe from its in
 // ErrAgentMemory is the delivery-12 refusal even for an agent with read.
 var ErrAgentMemory = errors.New("delivery: agents cannot subscribe to memory channels")
 
+// ErrSubscriptionLimit refuses a new subscription at the identity's limit (delivery-45).
+var ErrSubscriptionLimit = errors.New("delivery: subscription limit reached")
+
 // Subscription is the identity's start and acknowledgement position.
 type Subscription struct {
 	ID, IdentityID, ChannelID int64
@@ -89,6 +92,37 @@ func (s *Store) Subscribe(ctx context.Context, tx *sql.Tx, identityID, channelID
 	return l.Subscribe(ctx, fromOldest)
 }
 
+// checkLimit runs only for a new, authorized subscription. The identity lock
+// serializes this count with every insert and delete for this identity.
+// Use READ COMMITTED and count after acquiring the identity lock. Never
+// use InSerializableTx here. Oracle's snapshot could predate the lock wait
+// and let two subscriptions claim the same last slot.
+// Hide releases the slot immediately, before maintenance removes the
+// subscription (channel-12). Count a live channel even after a lost read.
+// Only the caller's own inbox is exempt, whether or not inboxes are enabled.
+func (l LockedSubscription) checkLimit(ctx context.Context) error {
+	if owner, ok := l.channel.Owner(); ok && owner.ID() == l.identityID {
+		return nil
+	}
+	limit := l.s.opts.MaxSubscriptionsPerIdentity
+	if limit < 1 || limit > 100 {
+		return errors.New("delivery: invalid subscription limit")
+	}
+	p := l.s.db.Dialect().Placeholder
+	//nolint:gosec // Only a dialect placeholder is interpolated.
+	stmt := "SELECT COUNT(*) FROM subscriptions s JOIN channels c ON c.id=s.channel_id" +
+		" WHERE s.identity_id=" + p(1) + " AND c.live_name IS NOT NULL" +
+		" AND (c.owner_id IS NULL OR c.owner_id<>s.identity_id)"
+	var n int
+	if err := l.tx.QueryRowContext(ctx, stmt, l.identityID).Scan(&n); err != nil {
+		return l.s.db.Describe("delivery: count subscriptions", err)
+	}
+	if n >= limit {
+		return ErrSubscriptionLimit
+	}
+	return nil
+}
+
 // Subscribe applies the authorized change and seeds all open or resumable
 // sessions in one statement. Closed and expired sessions have no new cursor.
 func (l LockedSubscription) Subscribe(ctx context.Context, fromOldest bool) (Subscription, bool, error) {
@@ -106,6 +140,9 @@ func (l LockedSubscription) Subscribe(ctx context.Context, fromOldest bool) (Sub
 	}
 	if l.Exists() {
 		return l.existing, false, nil
+	}
+	if err := l.checkLimit(ctx); err != nil {
+		return Subscription{}, false, err
 	}
 	if l.s.opts.SessionRetention < time.Hour || l.s.opts.SessionRetention > 720*time.Hour {
 		return Subscription{}, false, errors.New("delivery: invalid session retention")

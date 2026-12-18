@@ -51,7 +51,7 @@ func (h Handlers) checkChannel(p access.Principal, op string, id int64) func(con
 }
 
 // Recheck visibility and permissions before renewing a named session, all
-// before any receipt lookup. Persist the owner conflict as a non-retryable result.
+// before any receipt lookup. Store both conflicts as non-retryable results.
 func (h Handlers) runSubscription(ctx context.Context, p access.Principal, op string, session *string, check func(context.Context) error, do func(context.Context, *sql.Tx) (ports.IdemResult, error)) (ports.IdemResult, error) {
 	key, fp := kit.Idem(ctx)
 	req := ports.IdemRequest{IdentityID: p.IdentityID(), Operation: op, Key: key, Fingerprint: fp}
@@ -63,6 +63,9 @@ func (h Handlers) runSubscription(ctx context.Context, p access.Principal, op st
 		return err
 	}, func(ctx context.Context, tx *sql.Tx) (ports.IdemResult, error) {
 		r, err := do(ctx, tx)
+		if errors.Is(err, storedelivery.ErrSubscriptionLimit) {
+			return ports.IdemResult{Problem: problem.New(problem.Conflict, "The identity has reached its channel subscription limit.")}, nil
+		}
 		if errors.Is(err, storedelivery.ErrOwnInbox) {
 			return ports.IdemResult{Problem: problem.New(problem.Conflict, "The owner cannot unsubscribe from its inbox.")}, nil
 		}

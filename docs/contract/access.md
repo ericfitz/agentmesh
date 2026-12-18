@@ -113,7 +113,7 @@ Each row is an operation, the object it acts on, what it requires after the scop
 | set channel retention override | channel | channel | administrator (channel-16) | `forbidden` |
 | delete channel | channel | channel | `admin`; never an inbox (channel-09) | `forbidden`, `conflict` |
 | redact message | message | channel | `admin` | `forbidden` |
-| subscribe | delivery | channel | `read` | `forbidden` |
+| subscribe | delivery | channel | `read` and room for a new subscription (delivery-45) | `forbidden`, `conflict` |
 | unsubscribe | delivery | channel | scope gate; a channel the caller may not see needs a subscription (access-15); never the identity's own inbox (channel-09, delivery-13) | `not_found`, `conflict` |
 | send | message | channel | `write`; a reply target the sender may read or sent itself (message-30); on behalf of a human also `relay` (access-50), access-51 and access-53; a scoped agent sending to an inbox, access-22 | `forbidden` |
 | history | message | channel | `read` | `forbidden` |

@@ -37,16 +37,17 @@ type Base struct {
 // it, because config.Config.Issuer can fail.
 func SettingsOf(cfg config.Config) kit.Settings {
 	return kit.Settings{
-		Access:                 access.NewSettings(cfg.InboxesEnabled, cfg.ChannelCreationOpen),
-		Registration:           cfg.Registration,
-		AgentTokenLifetime:     cfg.AgentTokenLifetime,
-		RegistrationTokenGrace: cfg.RegistrationTokenGrace,
-		SessionLease:           cfg.SessionLease,
-		SessionRetention:       cfg.SessionRetention,
-		WatchMax:               cfg.WatchMax,
-		CatchupMaxAge:          cfg.CatchupMaxAge,
-		CatchupMaxMessages:     cfg.CatchupMaxMessages,
-		IdempotencyRetention:   cfg.IdempotencyRetention,
+		Access:                      access.NewSettings(cfg.InboxesEnabled, cfg.ChannelCreationOpen),
+		Registration:                cfg.Registration,
+		AgentTokenLifetime:          cfg.AgentTokenLifetime,
+		RegistrationTokenGrace:      cfg.RegistrationTokenGrace,
+		SessionLease:                cfg.SessionLease,
+		SessionRetention:            cfg.SessionRetention,
+		WatchMax:                    cfg.WatchMax,
+		CatchupMaxAge:               cfg.CatchupMaxAge,
+		CatchupMaxMessages:          cfg.CatchupMaxMessages,
+		MaxSubscriptionsPerIdentity: cfg.MaxSubscriptionsPerIdentity,
+		IdempotencyRetention:        cfg.IdempotencyRetention,
 	}
 }
 

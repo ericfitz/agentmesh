@@ -10,8 +10,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ericfitz/agentmesh/internal/access"
 	"github.com/ericfitz/agentmesh/internal/api"
 	"github.com/ericfitz/agentmesh/internal/apitest"
+	"github.com/ericfitz/agentmesh/internal/config"
 	"github.com/ericfitz/agentmesh/internal/problem"
 	"github.com/ericfitz/agentmesh/internal/store/channels"
 	"github.com/ericfitz/agentmesh/internal/store/fixture"
@@ -32,6 +34,80 @@ func expectSubProblem(t testing.TB, in *apitest.Instance, status int, raw []byte
 			got = "<unknown>"
 		}
 		t.Fatalf("got HTTP %d %s retryable=%t (%d bytes), want non-retryable HTTP %d %s", status, got, retry, len(raw), want, code)
+	}
+}
+
+func TestRule_delivery_45_SubscriptionCap(t *testing.T) {
+	in := apitest.StartReal(t)
+	a := fixture.NewAgent(t, in.Env)
+	var first api.Subscription
+	for i := range 10 {
+		ch := fixture.NewChannel(t, in.Env, a)
+		var row api.Subscription
+		if status := in.JSON(t, "PUT", subPath(ch), &a, nil, &row); status != 200 || row.Channel != ch {
+			t.Fatalf("subscription %d: status %d, row %+v", i+1, status, row)
+		}
+		if i == 0 {
+			first = row
+		}
+	}
+	var again api.Subscription
+	if status := in.JSON(t, "PUT", subPath(first.Channel), &a, map[string]string{"from": "oldest"}, &again); status != 200 || again != first {
+		t.Fatalf("repeat at limit: status %d, got %+v, want %+v", status, again, first)
+	}
+	// Even at the limit, access failures must reveal no new channel.
+	hidden := fixture.NewChannel(t, in.Env, a)
+	if err := channels.SetACLForTest(t.Context(), in.Env.DB, hidden, nil); err != nil {
+		t.Fatal(err)
+	}
+	for _, ch := range []int64{hidden, 9007199254740991} {
+		status, raw := in.Do(t, "PUT", subPath(ch), &a, nil)
+		expectSubProblem(t, in, status, raw, 404, "not_found")
+	}
+	// An existing subscription at the limit cannot bypass a lost read.
+	writeOnly, err := channels.CreationEntry(a.ID, "", []string{"write"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := channels.SetACLForTest(t.Context(), in.Env.DB, first.Channel, []access.Entry{writeOnly}); err != nil {
+		t.Fatal(err)
+	}
+	denied, problem := in.Do(t, "PUT", subPath(first.Channel), &a, nil)
+	expectSubProblem(t, in, denied, problem, 403, "forbidden")
+	// A rejected write with a key stays a conflict after a slot is freed.
+	const key = "ef3bbb70-7c4a-4b30-b139-201a9fc1ab89"
+	next := fixture.NewChannel(t, in.Env, a)
+	status, raw := in.Do(t, "PUT", subPath(next), &a, nil, "Idempotency-Key", key)
+	expectSubProblem(t, in, status, raw, 409, "conflict")
+	if status, _ := in.Do(t, "DELETE", subPath(first.Channel), &a, nil); status != 204 {
+		t.Fatalf("unsubscribe at limit: %d", status)
+	}
+	status, raw = in.Do(t, "PUT", subPath(next), &a, nil, "Idempotency-Key", key)
+	expectSubProblem(t, in, status, raw, 409, "conflict")
+	if status := in.JSON(t, "PUT", subPath(next), &a, nil, &again); status != 200 || again.Channel != next {
+		t.Fatalf("new subscription: status %d, row %+v", status, again)
+	}
+}
+
+func TestSubscriptionCap_ReplicaSettings(t *testing.T) {
+	// Both replicas share the rows. Each uses its own limit on additions.
+	limit := 1
+	first, second := apitest.StartRealPair(t, func(c *config.Config) {
+		c.MaxSubscriptionsPerIdentity = limit
+		limit++
+	})
+	a := fixture.NewAgent(t, first.Env, fixture.WithAdmin())
+	x, y := fixture.NewChannel(t, first.Env, a), fixture.NewChannel(t, first.Env, a)
+	if status, _ := first.Do(t, "PUT", subPath(x), &a, nil); status != 200 {
+		t.Fatalf("first subscribe: %d", status)
+	}
+	status, raw := first.Do(t, "PUT", subPath(y), &a, nil)
+	expectSubProblem(t, first, status, raw, 409, "conflict")
+	if status, _ := second.Do(t, "PUT", subPath(y), &a, nil); status != 200 {
+		t.Fatalf("second subscribe: %d", status)
+	}
+	if status, _ := first.Do(t, "PUT", subPath(y), &a, nil); status != 200 {
+		t.Fatalf("repeat over limit: %d", status)
 	}
 }
 
