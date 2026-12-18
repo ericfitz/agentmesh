@@ -5,12 +5,14 @@ package delivery
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/ericfitz/agentmesh/internal/api"
 	"github.com/ericfitz/agentmesh/internal/apitest"
+	"github.com/ericfitz/agentmesh/internal/problem"
 	"github.com/ericfitz/agentmesh/internal/store/channels"
 	"github.com/ericfitz/agentmesh/internal/store/fixture"
 	"github.com/ericfitz/agentmesh/internal/store/hook"
@@ -18,11 +20,18 @@ import (
 
 func subPath(ch int64) string { return fmt.Sprintf("/v1/channels/%d/subscription", ch) }
 
-func expectSubProblem(t *testing.T, in *apitest.Instance, status int, raw []byte, want int, code string) {
+func expectSubProblem(t testing.TB, in *apitest.Instance, status int, raw []byte, want int, code string) {
 	t.Helper()
-	got, retry, _ := in.Problem(t, raw)
+	got, retry, _, err := in.TryProblem(raw)
+	if err != nil {
+		t.Fatalf("got HTTP %d, %v, want non-retryable HTTP %d %s", status, err, want, code)
+		return
+	}
 	if status != want || got != code || retry {
-		t.Fatalf("got %d %s, want non-retryable %d %s", status, raw, want, code)
+		if !slices.Contains(problem.Codes(), problem.Code(got)) {
+			got = "<unknown>"
+		}
+		t.Fatalf("got HTTP %d %s retryable=%t (%d bytes), want non-retryable HTTP %d %s", status, got, retry, len(raw), want, code)
 	}
 }
 

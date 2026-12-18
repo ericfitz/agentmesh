@@ -316,7 +316,8 @@ func (i *Instance) JSON(t *testing.T, method, target string, a *fixture.Agent, b
 	status, raw := i.Do(t, method, target, a, body, hdr...)
 	if out != nil && len(raw) > 0 {
 		if err := json.Unmarshal(raw, out); err != nil {
-			t.Fatalf("apitest: %s %s answered %d with a body that is not the expected JSON: %v (%q)", method, target, status, err, raw)
+			// Both the body and the decoder error can contain credentials.
+			t.Fatalf("apitest: %s answered HTTP %d with unexpected JSON (%d bytes)", method, status, len(raw))
 		}
 	}
 	return status
@@ -326,16 +327,27 @@ func (i *Instance) JSON(t *testing.T, method, target string, a *fixture.Agent, b
 // member errors.
 func (i *Instance) Problem(t *testing.T, raw []byte) (code string, retryable bool, errs []map[string]any) {
 	t.Helper()
+	code, retryable, errs, err := i.TryProblem(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return code, retryable, errs
+}
+
+// TryProblem lets a caller include the HTTP status and expected code in
+// its failure. An unexpected success can carry credentials, so neither
+// the body nor the decoder's error belongs in the diagnostic.
+func (i *Instance) TryProblem(raw []byte) (code string, retryable bool, errs []map[string]any, err error) {
 	var p struct {
 		Code      string           `json:"code"`
 		Retryable bool             `json:"retryable"`
 		Errors    []map[string]any `json:"errors"`
 	}
 	if err := json.Unmarshal(raw, &p); err != nil {
-		t.Fatalf("apitest: not a problem answer: %v (%q)", err, raw)
+		return "", false, nil, fmt.Errorf("apitest: invalid problem response (%d bytes)", len(raw))
 	}
 	if p.Code == "" {
-		t.Fatalf("apitest: a problem answer with no code: %q", raw)
+		return "", false, nil, fmt.Errorf("apitest: missing problem code (%d bytes)", len(raw))
 	}
-	return p.Code, p.Retryable, p.Errors
+	return p.Code, p.Retryable, p.Errors, nil
 }
