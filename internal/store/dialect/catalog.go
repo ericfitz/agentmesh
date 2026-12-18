@@ -11,7 +11,7 @@ import (
 // Kind is a schema statement's header kind.
 type Kind string
 
-// The eleven header kinds.
+// The twelve header kinds.
 const (
 	KindTable          Kind = "table"
 	KindColumn         Kind = "column"
@@ -24,13 +24,14 @@ const (
 	KindDropTable      Kind = "drop-table"
 	KindDropColumn     Kind = "drop-column"
 	KindDropConstraint Kind = "drop-constraint"
+	KindDropIndex      Kind = "drop-index"
 )
 
-// Kinds lists the eleven header kinds.
+// Kinds lists the twelve header kinds.
 var Kinds = []Kind{KindTable, KindColumn, KindNotNull, KindNull, KindIndex, KindConstraint,
-	KindSeed, KindGrant, KindDropTable, KindDropColumn, KindDropConstraint}
+	KindSeed, KindGrant, KindDropTable, KindDropColumn, KindDropConstraint, KindDropIndex}
 
-// Valid reports whether k is one of the eleven header kinds.
+// Valid reports whether k is one of the twelve header kinds.
 func (k Kind) Valid() bool { return slices.Contains(Kinds, k) }
 
 // The constraint kinds of a constraint header and of a snapshot.
@@ -176,6 +177,8 @@ func HasIn(s Snapshot, checks Checks, k Kind, o Object) (bool, error) {
 	case KindDropConstraint:
 		_, ok := findConstraint(t, checks, o.Table, o.Constraint)
 		return !ok, nil
+	case KindDropIndex:
+		return !slices.ContainsFunc(t.Indexes, func(ix IndexInfo) bool { return ix.Name == o.Index }), nil
 	case KindSeed, KindGrant:
 		return false, ErrNoObject
 	}

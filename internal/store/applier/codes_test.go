@@ -14,13 +14,13 @@ func TestCodes(t *testing.T) {
 		dialect.Postgres: {"42P07", "42701", "42710", "42P16"},
 	}
 	drop := map[dialect.Engine][]string{
-		dialect.Oracle:   {"ORA-00942", "ORA-00904", "ORA-02443"},
+		dialect.Oracle:   {"ORA-00942", "ORA-00904", "ORA-02443", "ORA-01418"},
 		dialect.Postgres: {"42P01", "42703", "42704"},
 	}
 	want := map[dialect.Kind]map[dialect.Engine][]string{
 		dialect.KindTable: create, dialect.KindColumn: create, dialect.KindNotNull: create,
 		dialect.KindNull: create, dialect.KindIndex: create, dialect.KindConstraint: create,
-		dialect.KindDropTable: drop, dialect.KindDropColumn: drop, dialect.KindDropConstraint: drop,
+		dialect.KindDropTable: drop, dialect.KindDropColumn: drop, dialect.KindDropConstraint: drop, dialect.KindDropIndex: drop,
 		dialect.KindSeed: {}, dialect.KindGrant: {},
 	}
 	if len(want) != len(dialect.Kinds) {

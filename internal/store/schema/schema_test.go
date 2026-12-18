@@ -147,6 +147,7 @@ func TestLoad_Headers(t *testing.T) {
 		"grant":                            {Kind: dialect.KindGrant},
 		"drop-table t":                     {Kind: dialect.KindDropTable, Object: dialect.Object{Table: "t"}},
 		"drop-column t.c":                  {Kind: dialect.KindDropColumn, Object: dialect.Object{Table: "t", Column: "c"}},
+		"drop-index t.t_ix":                {Kind: dialect.KindDropIndex, Object: dialect.Object{Table: "t", Index: "t_ix"}},
 		"drop-constraint t.t_pk":           {Kind: dialect.KindDropConstraint, Object: dialect.Object{Table: "t", Constraint: "t_pk"}},
 		"constraint t.t_fk foreign-key(a,b) u(c,d)": {Kind: dialect.KindConstraint, Object: dialect.Object{Table: "t", Constraint: "t_fk", ConstraintKind: "foreign-key", Columns: []string{"a", "b"}, RefTable: "u", RefColumns: []string{"c", "d"}}},
 	}
@@ -163,7 +164,7 @@ func TestLoad_Headers(t *testing.T) {
 	for _, h := range []string{"", "table", "table t", "table t()", "table t(a,)", "table t(a) x", "column t.c", "column t.c text(10)", "column t.c TEXT",
 		"column t.c string(0)", "column t.c string(4001)", "column t c id", "not-null t", "not-null t.c x", "index t_ix t(a) uniq",
 		"index t_ix", "constraint t.k", "constraint t.k foreign-key(a)", "constraint t.k unique(a) u(b)", "seed x", "grant t",
-		"drop-table t.c", "drop-column t", "drop-constraint t", "table t(a,a)",
+		"drop-table t.c", "drop-column t", "drop-constraint t", "drop-index t", "drop-index t.i x", "table t(a,a)",
 		"table schema_version(a)", "column schema_lease.c integer", "drop-table schema_progress", "index i schema_lease(a)",
 		"constraint t.k foreign-key(a) schema_version(id)", "drop-constraint schema_lease.schema_lease_pk", "table t(" + strings.Repeat("a", 31) + ")"} {
 		if _, err := parseHeader(h); err == nil {
