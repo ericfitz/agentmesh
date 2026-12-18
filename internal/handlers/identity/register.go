@@ -6,6 +6,7 @@ import (
 	"errors"
 	"log/slog"
 	"strings"
+	"time"
 
 	"github.com/ericfitz/agentmesh/internal/access"
 	"github.com/ericfitz/agentmesh/internal/api"
@@ -124,6 +125,17 @@ func (h Handlers) RegisterClient(ctx context.Context, _ api.RegisterClientReques
 		Token:  presented.Bearer,
 	}
 
+	// The credential, never the submitted name, determines the slot.
+	// Register rechecks the token in the transaction before spending it.
+	if !reg.Token.IsZero() {
+		token, err := h.s.Identities.PeekEnrollToken(ctx, h.d.DB.SQL(), reg.Token.Reveal())
+		if err != nil {
+			return h.registerTxError(ctx, addr, method, 0, "", false, err)
+		}
+		if token.Replaces && token.IdentityID != nil && !middleware.AcquireClient(ctx, *token.IdentityID) {
+			return oauthErr(ctx, oauth.TooManyRequests(time.Second)), nil
+		}
+	}
 	var out identities.Registered
 	txErr := h.d.DB.InTx(ctx, func(tx *sql.Tx) error {
 		var rerr error
