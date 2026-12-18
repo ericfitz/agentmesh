@@ -379,6 +379,71 @@ and stops the start, naming the failing entry.
   never returned or logged, so it cannot authenticate until an administrator
   runs `reset_credential`.
 
+## Host administration
+
+The `admin` subcommands run administrative operations directly from a host that
+holds the server's runtime configuration file, without needing a server token
+(`identity-60`):
+
+```
+agentmesh-server admin identity create --config <file> --name <name> [--scope <scope>] [--jwks-file <file>]
+agentmesh-server admin identity reset-credential --config <file> --name <name>
+agentmesh-server admin enrollment-token create --config <file> --uses <n> [--expires-in <seconds>] [--label <label>] [--identity-name <name>] [--scope <scope>]
+agentmesh-server admin enrollment-token list --config <file>
+agentmesh-server admin enrollment-token revoke --config <file> --id <id>
+agentmesh-server admin admins add --config <file> --name <name>
+agentmesh-server admin admins remove --config <file> --name <name>
+```
+
+- **Database account, startup check, and pool size:** Unlike `admin schema apply`,
+  these commands connect as the runtime user (`db_user` for `serve`) and run
+  the same startup checks as `serve` before doing any work. They refuse to run
+  if the login owns the schema or if the stored schema version does not match
+  the binary, and they never run DDL, bootstrap apply, or backfill. Each
+  invocation caps its pool to at most 2 open connections (1 idle) and bounds
+  mutating transactions to 15 seconds (also canceled promptly on
+  `SIGINT`/`SIGTERM`).
+- **Running alongside live replicas:** Replicas do not cache server tokens,
+  credentials, or administrator flags: each request reads the current state
+  from the database. Changes committed by host commands take effect on the next
+  request handled by every running replica without a restart.
+- **Output, secrets, and exit status:** Commands that return a record write one
+  JSON document in the API's response form to standard output (`admins add` and
+  `admins remove` write nothing to standard output). Exit status is `0` when
+  done, `1` when refused or failed (with the API problem code on standard
+  error), and `2` on usage error. One-time secrets (`client_secret`,
+  `registration_access_token`, enrollment token values) are printed only to
+  standard output after commit and never to standard error or audit lines. If
+  the commit outcome is unknown (for example after a lost connection during
+  commit), no secret is printed; standard error reports that the commit outcome
+  is unknown along with the allocated numeric ID when available so you can
+  inspect state before retrying. If writing standard output fails after commit,
+  standard error reports that the change committed and the secret cannot be
+  recovered (run `admin identity reset-credential`, or revoke the token ID from
+  the audit log and create a new token).
+- **Audit durability on standard error:** Every changing host command writes
+  one JSON audit line (`level: "info"`, `audit: true`, `actor: "host"`,
+  `os_uid`, `operation`, `target`, `outcome`) to standard error on both success
+  and failure/refusal, regardless of `log_level` (`enrollment-token list` is
+  read-only and writes no audit line). Because the server has no durable audit
+  table (`log-05`), capture and ship standard error (for example via a wrapper
+  or system journal) when running host commands so host actions remain in your
+  audit trail.
+- **Last-administrator exemption and zero-admin recovery:** `admin admins
+  remove` is exempt from the last-administrator guard (`identity-43`) and may
+  remove the last live administrator. If no live administrator exists (for
+  example after removing or retiring the last one), restore administrator
+  access from the host without any API token using `agentmesh-server admin
+  admins add --config <file> --name <name>`.
+- **Paged enrollment-token listing:** `admin enrollment-token list` walks all
+  pages across separate `READ COMMITTED` queries rather than a single snapshot
+  transaction. A token committed concurrently with an ID lower than the current
+  page cursor may not appear in that run, and mutable fields (`uses_left`,
+  `revoked_at`) may reflect slightly different points in time across pages.
+- **JWKS files:** `--jwks-file` is capped at 64 KiB before JSON parsing and is
+  validated with the same strict JWKS rules as the API (`1` to `10` Ed25519 or
+  P-256 public keys, no private fields or unknown members).
+
 ## TLS and the listener rule
 
 The server terminates TLS (1.2 or newer) from `tls_cert_file` and

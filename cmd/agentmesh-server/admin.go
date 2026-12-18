@@ -2,17 +2,78 @@ package main
 
 import (
 	"context"
+	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
+	"os"
 	"strings"
 	"time"
 
+	"github.com/ericfitz/agentmesh/internal/api"
 	"github.com/ericfitz/agentmesh/internal/config"
+	"github.com/ericfitz/agentmesh/internal/credential"
+	"github.com/ericfitz/agentmesh/internal/handlers/identity"
 	"github.com/ericfitz/agentmesh/internal/middleware"
+	"github.com/ericfitz/agentmesh/internal/oauth"
+	"github.com/ericfitz/agentmesh/internal/problem"
+	"github.com/ericfitz/agentmesh/internal/store"
 	"github.com/ericfitz/agentmesh/internal/store/applier"
+	"github.com/ericfitz/agentmesh/internal/store/channels"
+	storedelivery "github.com/ericfitz/agentmesh/internal/store/delivery"
+	"github.com/ericfitz/agentmesh/internal/store/dialect"
+	"github.com/ericfitz/agentmesh/internal/store/identities"
+	"github.com/ericfitz/agentmesh/internal/store/ports"
 	"github.com/ericfitz/agentmesh/internal/store/schema"
 )
+
+const (
+	// hostAdminTxTimeout bounds every mutating host admin transaction on both
+	// engines (Oracle DML has no WAIT clause; SIGINT/SIGTERM also cancels).
+	hostAdminTxTimeout = 3 * store.LockWait
+
+	// maxJWKSFileBytes caps --jwks-file reads before JSON parsing.
+	maxJWKSFileBytes = 64 << 10 // 64 KiB
+
+	// hostAdminMaxOpenConns keeps the one-shot CLI pool small so running a
+	// host command alongside serving replicas stays well within ADB limits.
+	hostAdminMaxOpenConns = 2
+	hostAdminMaxIdleConns = 1
+)
+
+// runAdmin dispatches `agentmesh-server admin <group> <verb> ...`.
+func runAdmin(ctx context.Context, args, env []string, stdout, stderr io.Writer) int {
+	if len(args) < 2 {
+		return usageError(stderr, "unknown admin command: admin (want group: schema, identity, enrollment-token, admins)")
+	}
+	group := args[1]
+	switch group {
+	case "schema":
+		if len(args) < 3 {
+			return usageError(stderr, "unknown admin command: admin schema (want apply)")
+		}
+		if args[2] != "apply" {
+			return usageError(stderr, "unknown admin command: "+nameOr(args[2], 3)+" (want admin schema apply)")
+		}
+		vals, msg := parseFlagSet("admin schema apply", args, 3, flagSpec{
+			optional: []string{"take-over"},
+		})
+		if msg != "" {
+			return usageError(stderr, msg)
+		}
+		return adminApply(ctx, vals["config"], vals["take-over"], env, stdout, stderr)
+	case "identity":
+		return runAdminIdentity(ctx, args, env, stdout, stderr)
+	case "enrollment-token":
+		return runAdminTokens(ctx, args, env, stdout, stderr)
+	case "admins":
+		return runAdminAdmins(ctx, args, env, stdout, stderr)
+	default:
+		return usageError(stderr, "unknown admin group: "+nameOr(group, 2)+" (want schema, identity, enrollment-token, admins)")
+	}
+}
 
 // adminApply applies the schema as the owner (db_user is the owner's
 // login). It prints its holder before the first statement, then the
@@ -69,3 +130,221 @@ func takeOverCommand(cfgPath, holder string) string {
 // shQuote single-quotes s for POSIX sh: each ' becomes four characters
 // (quote, backslash, quote, quote) that close, escape and reopen the quoting.
 func shQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
+
+// hostAdminStore opens the store as the runtime user, runs store.CheckStartup
+// (no DDL, bootstrap, or backfill), and builds the minimal identities store
+// with a capped pool suitable for a one-shot CLI process.
+func hostAdminStore(ctx context.Context, cfgPath string, env []string, cmd string, stderr io.Writer) (*store.DB, *identities.Store, int) {
+	cfg, err := config.Load(cfgPath, env)
+	if err != nil {
+		return nil, nil, fail(stderr, cmd, "configuration", err)
+	}
+	warnPlaintext(stderr, cfg)
+	if cfg.DBMaxOpenConns > hostAdminMaxOpenConns {
+		cfg.DBMaxOpenConns = hostAdminMaxOpenConns
+	}
+	if cfg.DBMaxIdleConns > hostAdminMaxIdleConns {
+		cfg.DBMaxIdleConns = hostAdminMaxIdleConns
+	}
+	db, code := openStore(ctx, cfg, cmd, stderr)
+	if db == nil {
+		return nil, nil, code
+	}
+	if err := store.CheckStartup(ctx, db); err != nil {
+		_ = db.Close()
+		if unreachable(cfg.DBEngine, err) {
+			return nil, nil, fail(stderr, cmd, "store unreachable", nil)
+		}
+		return nil, nil, fail(stderr, cmd, "start check", err)
+	}
+	// Mirrors internal/wire/delivery.go's inbox option for CreateAgent; Part 2
+	// (identity retire) will pass the full delivery options when adding OnRetire.
+	ch := channels.NewStore(db)
+	del := storedelivery.NewStore(db, ch, storedelivery.Options{
+		Inboxes: cfg.InboxesEnabled,
+	})
+	ids := identities.NewStore(db, identities.Seams{Inbox: del})
+	return db, ids, exitOK
+}
+
+// hostAudit writes one administrative-action line (log-05) to stderr at level
+// info with audit: true, actor: "host", and os_uid so log_level cannot hide it.
+func hostAudit(ctx context.Context, stderr io.Writer, operation, target, outcome string, attrs ...slog.Attr) {
+	if stderr == nil {
+		return
+	}
+	a := make([]slog.Attr, 0, 6+len(attrs))
+	a = append(a,
+		slog.Bool("audit", true),
+		slog.String("actor", "host"),
+		slog.Int("os_uid", os.Geteuid()),
+		slog.String("operation", operation),
+		slog.String("target", target),
+		slog.String("outcome", outcome),
+	)
+	for _, at := range attrs {
+		switch at.Key {
+		case "audit", "actor", "os_uid", "operation", "target", "outcome":
+			continue
+		}
+		a = append(a, at)
+	}
+	middleware.NewLogger(stderr, slog.LevelInfo).LogAttrs(context.WithoutCancel(ctx), slog.LevelInfo, "audit", a...)
+}
+
+// hostProblem maps a store or domain error from a host admin command into a
+// *problem.Error. Unlike kit.Problem (which maps ports.ErrRetired to
+// unauthenticated for an HTTP caller), host admin commands map target-state
+// errors (ErrRetired, ErrScoped, ErrReserved, ErrNameTaken, ErrScopeNotOpen)
+// to conflict first, and lock timeouts/lost connections/ended tx contexts to
+// retryable unavailable via middleware.StoreProblem.
+//
+// ctxEnded is true when the command's transaction context ended (timeout or
+// SIGINT/SIGTERM) before returning; on Oracle, go-ora reports that as
+// ORA-01013 or network.ErrConnReset without wrapping context.DeadlineExceeded.
+// ErrCommitUnknown always takes precedence over ctxEnded.
+func hostProblem(db *store.DB, err error, ctxEnded bool) *problem.Error {
+	if pe, ok := errors.AsType[*problem.Error](err); ok && pe != nil {
+		return pe
+	}
+	switch {
+	case errors.Is(err, ports.ErrNotFound):
+		return problem.New(problem.NotFound, "The object was not found.")
+	case errors.Is(err, identities.ErrNameTaken):
+		return problem.New(problem.Conflict, "The identity name is already taken.")
+	case errors.Is(err, identities.ErrScopeNotOpen):
+		return problem.New(problem.Conflict, "The scope is not open.")
+	case errors.Is(err, ports.ErrRetired):
+		return problem.New(problem.Conflict, "The identity is retired.")
+	case errors.Is(err, identities.ErrScoped):
+		return problem.New(problem.Conflict, "A scoped identity cannot be an administrator.")
+	case errors.Is(err, identities.ErrReserved):
+		return problem.New(problem.Conflict, "The server identity cannot be modified.")
+	case errors.Is(err, identities.ErrBadInput):
+		return problem.New(problem.Conflict, "The identity cannot be modified by this operation.")
+	case errors.Is(err, credential.ErrBadKeys):
+		return problem.Validation(problem.MemberError{Member: "jwks", Reason: "invalid key set"})
+	}
+	if err == nil {
+		return problem.New(problem.Internal, problem.DetailInternal)
+	}
+	commitUnknown := errors.Is(err, store.ErrCommitUnknown)
+	class := dialect.Other
+	if db != nil {
+		class = db.Class(err)
+	} else if c, ok := dialect.ClassifyGo(err); ok {
+		class = c
+	}
+	if !commitUnknown && class == dialect.Other && ctxEnded {
+		class = dialect.LostConnection
+	}
+	return middleware.StoreProblem(class, commitUnknown)
+}
+
+// failHostProblem emits the host audit line (when operation != "") and writes
+// the problem code and safe message to stderr, returning exitFailure.
+// On store.ErrCommitUnknown it reports the outcome as unknown (never "refused")
+// and includes allocatedID when positive so the operator can inspect or clean
+// up without ever printing a secret. Pass txCtx for transaction failures so
+// ctx.Err() detects ended deadlines/signals on Oracle; hostAudit detaches
+// cancellation via context.WithoutCancel.
+func failHostProblem(ctx context.Context, stderr io.Writer, cmd, operation, target string, db *store.DB, err error, allocatedID int64) int {
+	pe := hostProblem(db, err, ctx != nil && ctx.Err() != nil)
+	commitUnknown := errors.Is(err, store.ErrCommitUnknown)
+	var attrs []slog.Attr
+	if commitUnknown {
+		attrs = append(attrs, slog.Bool("commit_unknown", true))
+		if allocatedID > 0 {
+			attrs = append(attrs, slog.Int64("allocated_id", allocatedID))
+		}
+	}
+	if operation != "" {
+		hostAudit(ctx, stderr, operation, target, string(pe.Code), attrs...)
+	}
+	if commitUnknown {
+		msg := string(pe.Code) + ": commit outcome unknown; inspect database state before retrying"
+		if allocatedID > 0 {
+			msg = fmt.Sprintf("%s: commit outcome unknown (allocated id %d); inspect database state before retrying", pe.Code, allocatedID)
+		}
+		return fail(stderr, cmd, msg, nil)
+	}
+	msg := string(pe.Code)
+	if len(pe.Errors) > 0 {
+		parts := make([]string, 0, len(pe.Errors))
+		for _, e := range pe.Errors {
+			parts = append(parts, e.Member+": "+e.Reason)
+		}
+		msg += ": " + strings.Join(parts, "; ")
+	} else if pe.Detail != "" {
+		msg += ": " + pe.Detail
+	}
+	if pe.Retryable {
+		msg += " (retryable)"
+	}
+	return fail(stderr, cmd, msg, nil)
+}
+
+// writeJSON marshals v as one JSON document (ending in a newline) and writes it
+// to stdout. If writing fails and secretLostNote is non-empty, it writes the
+// fixed recovery note to stderr without printing v or any secret.
+func writeJSON(stdout, stderr io.Writer, cmd string, v any, secretLostNote string) int {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return fail(stderr, cmd, string(problem.Internal), nil)
+	}
+	b = append(b, '\n')
+	if _, err := stdout.Write(b); err != nil {
+		if secretLostNote != "" {
+			return fail(stderr, cmd, secretLostNote, nil)
+		}
+		return fail(stderr, cmd, "write stdout", err)
+	}
+	return exitOK
+}
+
+// resolveScope resolves a validated scope name inside tx and locks its scope
+// row (matching the API lock order: scopes before identities).
+func resolveScope(ctx context.Context, tx *sql.Tx, ids *identities.Store, scopeName string) (*int64, error) {
+	if scopeName == "" {
+		return nil, nil
+	}
+	scID, _, err := ids.ScopeByName(ctx, tx, scopeName)
+	if errors.Is(err, ports.ErrNotFound) {
+		return nil, problem.New(problem.NotFound, "scope "+scopeName+" not found")
+	}
+	if err != nil {
+		return nil, err
+	}
+	if err := ids.LockScope(ctx, tx, scID); err != nil {
+		return nil, err
+	}
+	return &scID, nil
+}
+
+// loadJWKSFile reads path up to maxJWKSFileBytes (64 KiB) before JSON parsing,
+// decodes it strictly as an API Jwks object, and validates the key set with
+// credential.CheckJWKS. On error it returns a fixed reason naming only
+// --jwks-file, never quoting any bytes from the file.
+func loadJWKSFile(path string) ([]credential.JWK, string) {
+	f, err := os.Open(path) //nolint:gosec // operator-supplied CLI path for host admin command
+	if err != nil {
+		return nil, "--jwks-file: cannot open file"
+	}
+	defer func() { _ = f.Close() }()
+	data, err := io.ReadAll(io.LimitReader(f, maxJWKSFileBytes+1))
+	if err != nil {
+		return nil, "--jwks-file: cannot read file"
+	}
+	if len(data) > maxJWKSFileBytes {
+		return nil, "--jwks-file: exceeds 64 KiB limit"
+	}
+	var jwks api.Jwks
+	if oerr := oauth.DecodeJSON(data, &jwks); oerr != nil {
+		return nil, "--jwks-file: invalid key set"
+	}
+	keys := identity.APIToCredentialJWKs(&jwks)
+	if err := credential.CheckJWKS(keys); err != nil {
+		return nil, "--jwks-file: invalid key set"
+	}
+	return keys, ""
+}

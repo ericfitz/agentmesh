@@ -22,12 +22,51 @@ import (
 
 const (
 	defaultListLimit = 50
-	maxListLimit     = 200
-	minExpiresInSec  = 1
-	maxExpiresInSec  = 604800 // 7 days (ADR 0005 Decision 31)
+	// MaxListLimit is the maximum page size for list operations (api-40).
+	MaxListLimit          = 200
+	minEnrollUses         = 1
+	maxEnrollUses         = 1000
+	minEnrollExpiresInSec = 1
+	maxEnrollExpiresInSec = 604800 // 7 days (ADR 0005 Decision 31)
 )
 
-func toAPIEnrollToken(t identities.EnrollToken) api.EnrollmentToken {
+// ValidateEnrollmentTokenParams validates uses, optional expires_in (seconds),
+// optional label, and optional identity_name using the API's rules so both HTTP
+// handlers and host admin commands enforce identical bounds.
+func ValidateEnrollmentTokenParams(uses int, expiresIn *int, label, identityName *string) (time.Duration, string, string, []problem.MemberError) {
+	var errs []problem.MemberError
+	if uses < minEnrollUses || uses > maxEnrollUses {
+		errs = append(errs, problem.MemberError{Member: "uses", Reason: "must be between 1 and 1000"})
+	}
+	lifetime := identities.DefaultEnrollLifetime
+	if expiresIn != nil {
+		sec := *expiresIn
+		if sec < minEnrollExpiresInSec || sec > maxEnrollExpiresInSec {
+			errs = append(errs, problem.MemberError{Member: "expires_in", Reason: "must be between 1 and 604800"})
+		} else {
+			lifetime = time.Duration(sec) * time.Second
+		}
+	}
+	var labelOut string
+	if label != nil {
+		labelOut = *label
+		if !name.ValidComponent(labelOut) {
+			errs = append(errs, problem.MemberError{Member: "label", Reason: "invalid name"})
+		}
+	}
+	var identityNameOut string
+	if identityName != nil {
+		identityNameOut = *identityName
+		if !name.Valid(identityNameOut) {
+			errs = append(errs, problem.MemberError{Member: "identity_name", Reason: "invalid or reserved name"})
+		}
+	}
+	return lifetime, labelOut, identityNameOut, errs
+}
+
+// ToAPIEnrollToken converts a stored enrollment token record into the API's
+// EnrollmentToken response form.
+func ToAPIEnrollToken(t identities.EnrollToken) api.EnrollmentToken {
 	out := api.EnrollmentToken{
 		Id:        t.ID,
 		UsesLeft:  t.UsesLeft,
@@ -80,33 +119,7 @@ func (h Handlers) CreateEnrollmentToken(ctx context.Context, req api.CreateEnrol
 	if req.Body == nil {
 		return nil, problem.Validation(problem.MemberError{Member: "body", Reason: "required"})
 	}
-	var errs []problem.MemberError
-	if req.Body.Uses < 1 || req.Body.Uses > 1000 {
-		errs = append(errs, problem.MemberError{Member: "uses", Reason: "must be between 1 and 1000"})
-	}
-	lifetime := identities.DefaultEnrollLifetime
-	if req.Body.ExpiresIn != nil {
-		sec := *req.Body.ExpiresIn
-		if sec < minExpiresInSec || sec > maxExpiresInSec {
-			errs = append(errs, problem.MemberError{Member: "expires_in", Reason: "must be between 1 and 604800"})
-		} else {
-			lifetime = time.Duration(sec) * time.Second
-		}
-	}
-	var label string
-	if req.Body.Label != nil {
-		label = *req.Body.Label
-		if !name.ValidComponent(label) {
-			errs = append(errs, problem.MemberError{Member: "label", Reason: "invalid name"})
-		}
-	}
-	var identityName string
-	if req.Body.IdentityName != nil {
-		identityName = *req.Body.IdentityName
-		if !name.Valid(identityName) {
-			errs = append(errs, problem.MemberError{Member: "identity_name", Reason: "invalid or reserved name"})
-		}
-	}
+	lifetime, label, identityName, errs := ValidateEnrollmentTokenParams(req.Body.Uses, req.Body.ExpiresIn, req.Body.Label, req.Body.IdentityName)
 	if len(errs) > 0 {
 		return nil, problem.Validation(errs...)
 	}
@@ -158,7 +171,7 @@ func (h Handlers) CreateEnrollmentToken(ctx context.Context, req api.CreateEnrol
 	attempt.Target(strconv.FormatInt(tok.ID, 10))
 	return api.CreateEnrollmentToken201JSONResponse{
 		Body: api.CreatedEnrollmentToken{
-			EnrollmentToken: toAPIEnrollToken(tok),
+			EnrollmentToken: ToAPIEnrollToken(tok),
 			Token:           raw.Reveal(),
 		},
 	}, nil
@@ -191,7 +204,7 @@ func (h Handlers) ListEnrollmentTokens(ctx context.Context, req api.ListEnrollme
 	if req.Params.Limit != nil {
 		limit = *req.Params.Limit
 	}
-	if limit < 1 || limit > maxListLimit {
+	if limit < 1 || limit > MaxListLimit {
 		return nil, problem.Validation(problem.MemberError{Member: "limit", Reason: "must be between 1 and 200"})
 	}
 	now, err := h.d.DB.Now(ctx)
@@ -215,7 +228,7 @@ func (h Handlers) ListEnrollmentTokens(ctx context.Context, req api.ListEnrollme
 	}
 	out := make([]api.EnrollmentToken, len(items))
 	for i, it := range items {
-		out[i] = toAPIEnrollToken(it)
+		out[i] = ToAPIEnrollToken(it)
 	}
 	page := api.EnrollmentTokenPage{Items: out}
 	if more && len(items) > 0 {
@@ -301,5 +314,5 @@ func (h Handlers) RevokeEnrollmentToken(ctx context.Context, req api.RevokeEnrol
 			return nil, kit.Problem(h.d, err)
 		}
 	}
-	return api.RevokeEnrollmentToken200JSONResponse{Body: toAPIEnrollToken(tok)}, nil
+	return api.RevokeEnrollmentToken200JSONResponse{Body: ToAPIEnrollToken(tok)}, nil
 }
