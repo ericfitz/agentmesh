@@ -9,12 +9,14 @@ import (
 	"database/sql/driver"
 	"errors"
 	"fmt"
+	"log/slog"
 	"math/big"
 	"net"
 	"regexp"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/stdlib"
 	"github.com/sijms/go-ora/v2/network"
 
 	"github.com/ericfitz/agentmesh/internal/secret"
@@ -316,6 +318,19 @@ func (d *DB) attempt(ctx context.Context, setup string, fn func(tx *sql.Tx) erro
 		}
 		_ = conn.Close()
 	}()
+	// A canceled statement can make pgx close the session asynchronously.
+	// Capture only the completion signal while this connection is usable.
+	var cleanup <-chan struct{}
+	if d.d.Engine() == dialect.Postgres {
+		if err := conn.Raw(func(raw any) error {
+			if c, ok := raw.(*stdlib.Conn); ok {
+				cleanup = c.Conn().PgConn().CleanupDone()
+			}
+			return nil
+		}); err != nil {
+			return retryable(d.Class(err)), describe(d.d, "store: transaction", err)
+		}
+	}
 	tx, err := conn.BeginTx(ctx, nil)
 	if err != nil {
 		if d.Class(err) == dialect.LostConnection {
@@ -347,6 +362,9 @@ func (d *DB) attempt(ctx context.Context, setup string, fn func(tx *sql.Tx) erro
 		rerr := tx.Rollback()
 		if lost || rerr != nil {
 			discard(conn)
+		}
+		if rerr != nil {
+			waitForCleanup(cleanup)
 		}
 		causes := []error{ferr, rerr, ErrNotRetried}
 		label := "store: transaction: "
@@ -382,9 +400,33 @@ func (d *DB) attempt(ctx context.Context, setup string, fn func(tx *sql.Tx) erro
 		if c := d.Class(cerr); definiteAtCommit(c) {
 			return retryable(c), describe(d.d, "store: commit", cerr)
 		}
+		waitForCleanup(cleanup)
 		return false, fmt.Errorf("%w: %w", ErrCommitUnknown, describe(d.d, "store: commit", cerr))
 	}
 	return false, nil
+}
+
+// waitForCleanup gives pgx time to release locks after discard. On a canceled
+// statement asyncClose drains the server response. A synchronous close after
+// rollback on an expired transaction context signals only local socket closure.
+// Neither path resolves an unknown commit. Discard frees the pool slot first,
+// so max_connections needs headroom for backends still shutting down.
+//
+// Oracle has no completion signal. When the transaction context ends,
+// Oracle may still be rolling back the disconnected session when we return.
+// An immediate NOWAIT can then see ORA-00054 (transient LockTimeout).
+//
+// Wait independently of the caller, at most AbortGrace per attempt (up to
+// three attempts). A stall leaves the original failure and retry policy intact.
+func waitForCleanup(done <-chan struct{}) {
+	if done == nil {
+		return
+	}
+	select {
+	case <-done:
+	case <-time.After(AbortGrace):
+		slog.Warn("store: PostgreSQL connection cleanup exceeded its grace")
+	}
 }
 
 // attemptError is InTx's error when an attempt's rollback failed or found the

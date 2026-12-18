@@ -195,6 +195,7 @@ func TestConnector_StalledSetupClosesSocket(t *testing.T) {
 	t.Cleanup(func() { connectTimeout = old })
 	port, accepted := stalledListener(t)
 	sc := newSessionConnector(rawConnector{"127.0.0.1:" + strconv.Itoa(port)}, "SET x", false)
+	sc.isPG = func(c driver.Conn) bool { _, ok := c.(rawConn); return ok }
 	start := time.Now()
 	if _, err := sc.Connect(context.Background()); err == nil {
 		t.Fatal("a stalled setup succeeded")
@@ -209,6 +210,7 @@ func TestConnector_StalledSetupClosesSocket(t *testing.T) {
 	}
 
 	ok := newSessionConnector(rawConnector{"127.0.0.1:" + strconv.Itoa(port)}, "", false)
+	ok.isPG = func(c driver.Conn) bool { _, ok := c.(rawConn); return ok }
 	ctx, cancel := context.WithCancel(context.Background())
 	conn, err := ok.Connect(ctx)
 	if err != nil {
