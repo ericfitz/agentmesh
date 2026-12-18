@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/sijms/go-ora/v2/network"
@@ -70,6 +71,47 @@ func newRowStatsFixture(t *testing.T) *rowStatsFixture {
 	}
 	f.admin.onRecord = func(string) { f.log = append(f.log, "admin") }
 	return f
+}
+
+func TestWaiterDeadline_DropsAdminSession(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := newRowStatsFixture(t)
+		// The poll returns after both its own and the overlap deadline.
+		f.admin.onRecord = func(string) { time.Sleep(1500 * time.Millisecond) }
+		f.admin.failOn["blocking_session"] = []error{context.DeadlineExceeded}
+		observed, err := waitForLockWaiter(t.Context(), f.env, make(chan error))
+		if err != nil || observed || f.env.admin.(*oraAdmin).p.checked {
+			t.Fatalf("observed=%t err=%v, want unobserved overlap with dropped session", observed, err)
+		}
+	})
+}
+
+func TestRowSourceStats_Recheck(t *testing.T) {
+	f := newRowStatsFixture(t)
+	target := newOraFixture(t)
+	target.writeCopy(t, map[string]any{"wallet_dir": target.wallet, "connect": fxAlias, "account_adb_ocid": fxAdb,
+		"identity_attr": "CON_NAME", "identity_value": "FAKEDB1"})
+	f.admin.rows["SYS_CONTEXT"] = [][]driver.Value{{"FAKEDB1", "x", "y"}}
+	d := &fakeDialer{rc: f.admin}
+	a := newOraAdminFor(target.keys, target.local, d.dial, nil)
+	t.Cleanup(func() { _ = a.close() })
+	f.env.admin = a
+	if err := a.CheckIdentity(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	// A sent query fails once. Only a separate measurement may reconnect.
+	f.admin.failOn[sessionFrag] = []error{network.NewOracleError(3113), nil}
+	if _, err := f.run(t, nil); err == nil || a.p.checked || d.calls != 1 {
+		t.Fatalf("lost session: err=%v checked=%t dials=%d", err, a.p.checked, d.calls)
+	}
+	d.err = errors.New("private-marker")
+	if _, err := f.run(t, nil); err == nil || strings.Contains(err.Error(), "private-marker") || a.p.checked || d.calls != 2 || f.dbc.dials() != 1 {
+		t.Fatal("failed recheck must stop before measurement without disclosing the dial error")
+	}
+	d.err = nil
+	if lines, err := f.run(t, nil); err != nil || len(lines) != 2 || d.calls != 3 {
+		t.Fatalf("fresh measurement: lines=%d err=%v dials=%d", len(lines), err, d.calls)
+	}
 }
 
 func TestRowSourceStats_HappyPath(t *testing.T) {
