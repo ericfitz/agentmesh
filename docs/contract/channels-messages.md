@@ -110,9 +110,9 @@ sessions is in `delivery.md`; tasks and memories in their own files.
 
 ## History
 
-**message-50** `history` returns a channel's messages in seq order with a page size (1 to 200, default 50) and a cursor (`before` or `after` a seq, not both). Without `after` a page is newest first and carries `has_older`; with `after` a page is oldest first, ascending from `after`, and carries `has_newer`. Filters: `tags` (all of them must match), `thread_root`, `sender`, `since` and `until` (times), and `exclude_origin_system`.
+**message-50** `history` returns a channel's messages in seq order with a page size (1 to 200, default 50), a content bound of at most 1 MiB of `size_bytes` (the first matching message is always included whatever its size, matching delivery-22), and a cursor (`before` or `after` a seq, not both). Without `after` a page is newest first and carries `has_older`; with `after` a page is oldest first, ascending from `after`, and carries `has_newer`. Filters: `tags` (all of them must match), `thread_root`, `sender`, `since` and `until` (times, both inclusive), and `exclude_origin_system`. A filtered read examines at most 1,000 messages per page (ADR 0005 Decision 58) and returns whatever matches it found before hitting `limit`, 1 MiB, or that scan budget. A short or empty page is not the end of history; only `has_older` or `has_newer` being `false` is. Whenever `has_older` is `true`, `next_before` gives the seq to pass as `before` to continue; whenever `has_newer` is `true`, `next_after` gives the seq to pass as `after` to continue.
 
-**message-51** `history` returns, with each page, whether older messages exist (`has_older`, without `after`) or newer ones (`has_newer`, with `after`) and the lowest seq retained on the channel, so a reader can tell retention from the channel's start.
+**message-51** `history` returns, with each page, whether unexamined older messages remain (`has_older`, without `after`) or unexamined newer ones remain (`has_newer`, with `after`), the corresponding continuation seq (`next_before` or `next_after`) whenever that flag is `true`, and the lowest seq retained on the channel, so a reader can tell retention from the channel's start.
 
 ## Decisions
 

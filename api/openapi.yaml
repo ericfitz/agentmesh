@@ -1652,7 +1652,7 @@ paths:
       description: |-
         Access: history: channel `read`. Rules: message-50, message-51, message-33, message-42, message-02.
 
-        Returns messages in seq order, paged by seq. Without `after` a page is newest first (pass the page's lowest seq as `before` to continue) and carries `has_older`; with `after` a page is oldest first, ascending from `after`, and carries `has_newer` (pass the page's highest seq as `after` to continue). Every page carries `lowest_retained_seq`. `before` and `after` together are refused with `validation`. `thread_root` returns that root and its replies. No cursor.
+        Returns messages in seq order, paged by seq, bounded to at most `limit` items and 1 MiB of `size_bytes` (the first matching message is always included; message-50). Without `after` a page is newest first and carries `has_older` (and `next_before` when `has_older` is `true`); with `after` a page is oldest first, ascending from `after`, and carries `has_newer` (and `next_after` when `has_newer` is `true`). Filtered reads examine at most 1,000 messages per page; a short or empty page is not the end—continue with `next_before` or `next_after` until the flag is `false`. Every non-empty channel carries `lowest_retained_seq`. `before` and `after` together are refused with `validation`. `thread_root` returns that root and its replies.
       parameters:
       - $ref: '#/components/parameters/RequestId'
       - $ref: '#/components/parameters/PathChannelId'
@@ -1774,7 +1774,8 @@ paths:
                     external_user: U42
                     relayed_by: 7
                 has_older: true
-                lowest_retained_seq: 1042
+                next_before: 1042
+                lowest_retained_seq: 1010
         '400':
           $ref: '#/components/responses/ValidationError'
         '401':
@@ -7717,8 +7718,7 @@ components:
         thread_root: 1042
     HistoryPage:
       type: object
-      description: 'A history page (message-50, message-51). Pages by seq: without `after` pass the page''s lowest seq as
-        `before` to continue, with `after` pass its highest seq as `after`; no cursor exists.'
+      description: 'A history page (message-50, message-51). Pages by seq, bounded to at most `limit` items, 1 MiB of `size_bytes` (first matching message always included), and 1,000 examined messages per filtered page. A short or empty page is not the end; only `has_older` or `has_newer` being `false` is. Without `after`, pass `next_before` (present whenever `has_older` is `true`) as `before` to continue; with `after`, pass `next_after` (present whenever `has_newer` is `true`) as `after`.'
       properties:
         items:
           type: array
@@ -7753,12 +7753,16 @@ components:
               relayed_by: 7
         has_older:
           type: boolean
-          description: Present without `after`. Whether older messages exist than the page's lowest seq (message-51).
+          description: Present without `after`. Whether unexamined older messages remain (message-51).
           example: true
         has_newer:
           type: boolean
-          description: Present with `after`. Whether newer messages exist than the page's highest seq (message-51).
+          description: Present with `after`. Whether unexamined newer messages remain (message-51).
           example: false
+        next_before:
+          $ref: '#/components/schemas/Seq'
+        next_after:
+          $ref: '#/components/schemas/Seq'
         lowest_retained_seq:
           $ref: '#/components/schemas/Seq'
       required:
@@ -7790,7 +7794,8 @@ components:
             external_user: U42
             relayed_by: 7
         has_older: true
-        lowest_retained_seq: 1042
+        next_before: 1042
+        lowest_retained_seq: 1010
     OpenSessionRequest:
       type: object
       description: Opens or resumes a session (delivery-01, delivery-04, delivery-37 to delivery-44).

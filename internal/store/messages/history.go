@@ -5,10 +5,12 @@ import (
 	"database/sql"
 	"errors"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/ericfitz/agentmesh/internal/access"
+	"github.com/ericfitz/agentmesh/internal/store"
 	"github.com/ericfitz/agentmesh/internal/store/dialect"
 )
 
@@ -21,7 +23,41 @@ var ErrBadQuery = errors.New("messages: the query is not valid")
 const (
 	MaxLimit = 200
 	MaxSeqs  = 500
+	// MaxScan is the per-page scan budget for filtered history reads
+	// (message-50, ADR 0005 Decision 58).
+	MaxScan = 1000
+	// MaxPageBytes is the content byte bound for history pages and receive
+	// batches (1 MiB of stored size_bytes; message-50, delivery-22).
+	MaxPageBytes = 1 << 20
+	// MaxMessageSizeBytes is the maximum stored size_bytes of one valid chat
+	// message (64 KiB content + 200 B subject + 32 metadata entries).
+	MaxMessageSizeBytes = store.MaxTextBytes + MaxSubjectBytes + MaxMetadataEntries*(MaxMetaKeyBytes+MaxMetaValueBytes)
 )
+
+// EffectiveSizeBytes fails closed when a stored size_bytes value is outside the
+// valid range: non-positive values count as MaxMessageSizeBytes (never 0), and
+// values above MaxPageBytes clamp to MaxPageBytes so addition cannot overflow.
+func EffectiveSizeBytes(sizeBytes int) int {
+	if sizeBytes <= 0 {
+		return MaxMessageSizeBytes
+	}
+	if sizeBytes > MaxPageBytes {
+		return MaxPageBytes
+	}
+	return sizeBytes
+}
+
+// PageFits reports whether adding a message of itemSize bytes fits within
+// MaxPageBytes alongside count already-selected messages consuming used bytes.
+// The first matching message (count == 0) is always included (message-50,
+// delivery-22); this is bounded because every valid message is at most
+// MaxMessageSizeBytes (~98 KiB: 64 KiB content plus subject and metadata).
+func PageFits(used, itemSize, count int) bool {
+	if count == 0 {
+		return true
+	}
+	return EffectiveSizeBytes(itemSize) <= MaxPageBytes-used
+}
 
 // Message is a stored message with its sender's name.
 type Message struct {
@@ -50,13 +86,15 @@ type HistoryQuery struct {
 }
 
 // HistoryPage is one page. Without After the items are newest first and
-// HasOlder is set; with After they are oldest first and HasNewer is set.
-// LowestRetained is the channel's lowest seq, absent on an empty channel
-// (message-51).
+// HasOlder is set (with NextBefore whenever HasOlder is true); with After they
+// are oldest first and HasNewer is set (with NextAfter whenever HasNewer is
+// true). LowestRetained is the channel's lowest seq, absent on an empty channel
+// (message-50, message-51).
 type HistoryPage struct {
-	Items              []Message
-	HasOlder, HasNewer *bool
-	LowestRetained     *int64
+	Items                 []Message
+	HasOlder, HasNewer    *bool
+	NextBefore, NextAfter *int64
+	LowestRetained        *int64
 }
 
 // query builds a statement whose placeholders are numbered in text order,
@@ -78,10 +116,10 @@ const (
 	senderJoin      = " JOIN identities i ON i.id = m.sender_id"
 )
 
-// selectMessages projects the same columns for History and BySeqs. Both
-// callers supply a live-channel check and a fixed expression for the name.
-func (q *query) selectMessages(senderName string) string {
-	return "SELECT m.seq, m.channel_id, m.sender_id, " + senderName + ", m.sender_kind, m.session_id, m.display_name, m.created_at," +
+// selectMessages projects all columns for BySeqs with the sender name from
+// identities (joined by BySeqs).
+func (q *query) selectMessages() string {
+	return "SELECT m.seq, m.channel_id, m.sender_id, i.name, m.sender_kind, m.session_id, m.display_name, m.created_at," +
 		" m.msg_type, CASE WHEN m.redacted = " + q.arg(q.d.Bool(true)) + " THEN NULL ELSE m.subject END," +
 		" CASE WHEN m.redacted = " + q.arg(q.d.Bool(true)) + " THEN NULL ELSE m.content END," +
 		" m.reply_to, m.thread_root, CASE WHEN m.redacted = " + q.arg(q.d.Bool(true)) + " THEN 1 ELSE 0 END, m.size_bytes" +
@@ -128,7 +166,7 @@ func (s *Store) run(ctx context.Context, qr dialect.Queryer, q *query, stmt stri
 		if err != nil {
 			return nil, s.db.Describe("messages: scan", err)
 		}
-		if keep == nil || keep(m.ChannelID) {
+		if keep(m.ChannelID) {
 			out = append(out, m)
 		}
 	}
@@ -191,71 +229,59 @@ func (s *Store) addMetadata(ctx context.Context, qr dialect.Queryer, items []Mes
 
 func positive(p *int64) bool { return p == nil || *p > 0 }
 
-// Keep the original join and seq order for a fixed sender on both engines.
-// On Postgres, treating that query as a channel range can read every
-// channel key for a bitmap intersection with just a few sender keys.
-type historyPath uint8
+// Phase 1 always drives msg_channel_seq_ix (channel_id, seq) or
+// msg_channel_thread_seq_ix (channel_id, thread_root, seq). msg_sender_id_ix
+// remains in the schema solely for foreign key msg_sender_id_fk and is never
+// used for history reads (ADR 0005 Decision 58).
 
-const (
-	pgChannel historyPath = iota
-	fixedSender
-	oraChannel
-)
-
-func historyPathFor(engine dialect.Engine, sender *int64) historyPath {
-	if sender != nil {
-		return fixedSender
-	}
-	if engine == dialect.Oracle {
-		return oraChannel
-	}
-	return pgChannel
-}
-
-// source checks one channel for the whole page. On Postgres a
-// plain join can make even a two-row page sort the entire channel (#134).
-// The correlated LIMIT keeps the single sender lookup on the inside of
-// the ordered scan. The lowest-sequence read needs no sender.
-func (p historyPath) source(channel string, withSender bool) string {
-	if p == pgChannel {
-		source := ""
-		if withSender {
-			source = " JOIN LATERAL (SELECT name FROM identities WHERE id = m.sender_id LIMIT 1) i ON true"
-		}
-		return source + " WHERE EXISTS (SELECT 1 FROM channels c WHERE c.id = " + channel + " AND c.deleted_at IS NULL) AND "
-	}
-	if p == fixedSender {
-		return liveChannelJoin + senderJoin + " WHERE "
+// historySource checks one live channel without joining identities. On Postgres
+// a plain join can make even a small page sort the entire channel (#134).
+func historySource(engine dialect.Engine, channel string) string {
+	if engine == dialect.Postgres {
+		return " WHERE EXISTS (SELECT 1 FROM channels c WHERE c.id = " + channel + " AND c.deleted_at IS NULL) AND "
 	}
 	return liveChannelJoin + " WHERE "
 }
 
-// bounds takes dialect placeholders only. The unbounded forward
-// scan finds the lowest retained sequence. All page bounds are exclusive.
-func (p historyPath) bounds(channel, bound string, forward bool) (where, order string) {
-	// Match both keys of msg_channel_seq_ix. Ordering by seq alone
-	// can make Oracle sort the entire channel for a one-message page.
+// historyBounds takes dialect placeholders only. The unbounded forward scan
+// finds the lowest retained sequence. All page bounds are exclusive. When
+// threadRoot is non-empty, both bounds and ORDER BY match
+// msg_channel_thread_seq_ix; otherwise they match msg_channel_seq_ix.
+func historyBounds(engine dialect.Engine, channel, threadRoot, bound string, forward bool) (where, order string) {
+	// Match all leading keys of msg_channel_seq_ix (or msg_channel_thread_seq_ix):
+	// ordering by seq alone can sort the whole channel on Oracle (#147), and
+	// channel equality can make Postgres drop channel_id and scan msg_pk (#134).
+	cols, vals := "m.channel_id", channel
 	order = " ORDER BY m.channel_id DESC, m.seq DESC"
 	if forward {
 		order = " ORDER BY m.channel_id, m.seq"
 	}
-	// With channel equality Postgres can drop channel_id from the sort
-	// and scan msg_pk, filtering every other channel before the LIMIT.
-	// Bound both ends to this channel and order by msg_channel_seq_ix.
-	if p == pgChannel {
-		lo, hi := "m.channel_id >= "+channel, "m.channel_id <= "+channel
+	if threadRoot != "" {
+		cols, vals = "(m.channel_id, m.thread_root)", "("+channel+", "+threadRoot+")"
+		order = " ORDER BY m.channel_id DESC, m.thread_root DESC, m.seq DESC"
+		if forward {
+			order = " ORDER BY m.channel_id, m.thread_root, m.seq"
+		}
+	}
+	if engine == dialect.Postgres {
+		lo, hi := cols+" >= "+vals, cols+" <= "+vals
 		if bound != "" {
-			key := "(" + channel + ", " + bound + ")"
+			keyCols, keyVals := "(m.channel_id, m.seq)", "("+channel+", "+bound+")"
+			if threadRoot != "" {
+				keyCols, keyVals = "(m.channel_id, m.thread_root, m.seq)", "("+channel+", "+threadRoot+", "+bound+")"
+			}
 			if forward {
-				lo = "(m.channel_id, m.seq) > " + key
+				lo = keyCols + " > " + keyVals
 			} else {
-				hi = "(m.channel_id, m.seq) < " + key
+				hi = keyCols + " < " + keyVals
 			}
 		}
 		return lo + " AND " + hi, order
 	}
-
 	where = "m.channel_id = " + channel
+	if threadRoot != "" {
+		where += " AND m.thread_root = " + threadRoot
+	}
 	if bound != "" {
 		if forward {
 			where += " AND m.seq > " + bound
@@ -263,18 +289,116 @@ func (p historyPath) bounds(channel, bound string, forward bool) (where, order s
 			where += " AND m.seq < " + bound
 		}
 	}
-	if p == fixedSender {
-		if forward {
-			return where, " ORDER BY m.seq ASC"
-		}
-		return where, " ORDER BY m.seq DESC"
-	}
 	return where, order
 }
 
+type scanRow struct {
+	seq       int64
+	senderID  int64
+	createdAt time.Time
+	sizeBytes int
+}
+
+// selectHistoryPage applies secondary filters, the page-size limit, and the
+// 1 MiB content bound over Phase 1's ordered rows. rows[budget] (when present)
+// is presence-only: it is never filtered, selected, or recorded in lastExamined.
+func selectHistoryPage(rows []scanRow, h HistoryQuery, budget int) (seqs []int64, hasMore bool, nextSeq *int64, err error) {
+	if len(rows) == 0 {
+		return nil, false, nil, nil
+	}
+	moreInChannel := len(rows) > budget
+	window := rows[:min(len(rows), budget)]
+
+	var since, until time.Time
+	if h.Since != nil {
+		since = ms(*h.Since)
+	}
+	if h.Until != nil {
+		until = ms(*h.Until)
+	}
+
+	var lastExamined *int64
+	usedBytes := 0
+	for _, r := range window {
+		// Evaluate secondary filters over every row in the window; never stop
+		// early on created_at because created_at is not guaranteed monotonic
+		// with seq across replicas.
+		if (h.SenderID != nil && r.senderID != *h.SenderID) ||
+			(h.Since != nil && r.createdAt.Before(since)) ||
+			(h.Until != nil && r.createdAt.After(until)) {
+			seq := r.seq
+			lastExamined = &seq
+			continue
+		}
+		sz := EffectiveSizeBytes(r.sizeBytes)
+		if !PageFits(usedBytes, sz, len(seqs)) || len(seqs) == h.Limit {
+			if lastExamined == nil {
+				return nil, false, nil, errors.New("messages: history stopped before examining any row")
+			}
+			return seqs, true, lastExamined, nil
+		}
+		seqs = append(seqs, r.seq)
+		usedBytes += sz
+		seq := r.seq
+		lastExamined = &seq
+	}
+	if moreInChannel {
+		if lastExamined == nil {
+			return nil, false, nil, errors.New("messages: history exhausted budget with no row examined")
+		}
+		return seqs, true, lastExamined, nil
+	}
+	return seqs, false, nil, nil
+}
+
+// historyPhase1Query builds the bounded Phase 1 metadata query and scan budget.
+func historyPhase1Query(d dialect.Dialect, h HistoryQuery) (stmt string, q *query, budget int) {
+	q = &query{d: d}
+	channel := q.arg(h.ChannelID)
+	var threadRoot, bound string
+	if h.ThreadRoot != nil {
+		threadRoot = q.arg(*h.ThreadRoot)
+	}
+	if h.Before != nil {
+		bound = q.arg(*h.Before)
+	} else if h.After != nil {
+		bound = q.arg(*h.After)
+	}
+	asc := h.After != nil
+	where, order := historyBounds(d.Engine(), channel, threadRoot, bound, asc)
+
+	filtered := h.SenderID != nil || h.Since != nil || h.Until != nil
+	budget = h.Limit
+	var limitClause string
+	if filtered {
+		budget = MaxScan
+		if d.Engine() == dialect.Oracle {
+			// d.Limit enforces MustPlaceholder by design; emit the constant
+			// literal directly here so Oracle keeps filtered cursors separate
+			// from small-limit unfiltered pages under bind peeking (Decision 58).
+			limitClause = " FETCH FIRST " + strconv.Itoa(MaxScan+1) + " ROWS ONLY"
+		} else {
+			// Keep LIMIT parameterized on Postgres: a literal 1001 exceeds the
+			// generic planner's range estimate and flips force_generic_plan to a
+			// whole-channel Bitmap Heap Scan + Sort, whereas a bound LIMIT keeps
+			// the ordered msg_channel_seq_ix Index Scan under both custom and
+			// generic plans.
+			limitClause = d.Limit(q.arg(MaxScan + 1))
+		}
+	} else {
+		limitClause = d.Limit(q.arg(h.Limit + 1))
+	}
+
+	stmt = "SELECT m.seq, m.sender_id, m.created_at, m.size_bytes FROM messages m" +
+		historySource(d.Engine(), channel) + where + order + limitClause //nolint:gosec // only dialect text, constant MaxScan+1, and placeholders are interpolated
+	return stmt, q, budget
+}
+
 // History reads a page of the channel's messages on a live channel; a hidden
-// channel has none (channel-12). Limit+1 rows decide the has_older and
-// has_newer flags.
+// channel has none (channel-12). Phase 1 reads bounded metadata on the channel
+// or thread index (at most Limit+1 unfiltered, or literal MaxScan+1 when
+// secondary filters apply), applies filters and the 1 MiB byte bound in Go,
+// and Phase 2 fetches bodies and metadata only for the selected seqs via BySeqs.
 func (s *Store) History(ctx context.Context, qr dialect.Queryer, h HistoryQuery) (HistoryPage, error) {
 	switch {
 	case h.ChannelID <= 0, h.Limit < 1, h.Limit > MaxLimit,
@@ -283,63 +407,79 @@ func (s *Store) History(ctx context.Context, qr dialect.Queryer, h HistoryQuery)
 		!positive(h.ThreadRoot), !positive(h.SenderID):
 		return HistoryPage{}, ErrBadQuery
 	}
-	d := s.db.Dialect()
-	q := &query{d: d}
-	path := historyPathFor(d.Engine(), h.SenderID)
-	senderName := "i.name"
-	if path == oraChannel {
-		// The mandatory sender FK and the identities PK give one name.
-		// Joining identities here can sort every remaining message
-		// before the limit. Keep the lookup in the projection.
-		senderName = "(SELECT i.name FROM identities i WHERE i.id=m.sender_id)"
-	}
-	stmt := q.selectMessages(senderName)
-	channel := q.arg(h.ChannelID)
-	var bound string
-	if h.Before != nil {
-		bound = q.arg(*h.Before)
-	} else if h.After != nil {
-		bound = q.arg(*h.After)
-	}
-	asc := h.After != nil
-	where, order := path.bounds(channel, bound, asc)
-	stmt += path.source(channel, true) + where
-	if h.ThreadRoot != nil {
-		stmt += " AND m.thread_root = " + q.arg(*h.ThreadRoot)
-	}
-	if h.SenderID != nil {
-		stmt += " AND m.sender_id = " + q.arg(*h.SenderID)
-	}
-	if h.Since != nil {
-		stmt += " AND m.created_at >= " + d.TimeParam(q.arg(ms(*h.Since)))
-	}
-	if h.Until != nil {
-		stmt += " AND m.created_at <= " + d.TimeParam(q.arg(ms(*h.Until)))
-	}
-	stmt += order + d.Limit(q.arg(h.Limit+1)) //nolint:gosec // only dialect text and placeholders are interpolated
-	items, err := s.run(ctx, qr, q, stmt, nil)
-	if err != nil {
-		return HistoryPage{}, err
-	}
-	more := len(items) > h.Limit
-	if more {
-		items = items[:h.Limit]
-	}
-	if err := s.addMetadata(ctx, qr, items); err != nil {
-		return HistoryPage{}, err
-	}
-	page := HistoryPage{Items: items}
-	if asc {
-		page.HasNewer = &more
-	} else {
-		page.HasOlder = &more
-	}
+	// Read lowest before Phase 1 so lowest_retained_seq cannot appear above
+	// items returned on the page when retention runs concurrently.
 	low, err := s.lowest(ctx, qr, h.ChannelID)
 	if err != nil {
 		return HistoryPage{}, err
 	}
-	page.LowestRetained = low
+
+	d := s.db.Dialect()
+	asc := h.After != nil
+	stmt, q, budget := historyPhase1Query(d, h)
+	scanRows, err := s.scanHistory(ctx, qr, q, stmt)
+	if err != nil {
+		return HistoryPage{}, err
+	}
+	seqs, more, nextSeq, err := selectHistoryPage(scanRows, h, budget)
+	if err != nil {
+		return HistoryPage{}, err
+	}
+
+	var items []Message
+	if len(seqs) > 0 {
+		items, err = s.BySeqs(ctx, qr, seqs, func(id int64) bool { return id == h.ChannelID })
+		if err != nil {
+			return HistoryPage{}, err
+		}
+		if !asc {
+			slices.Reverse(items)
+		}
+		if len(items) > 0 {
+			minSeq := items[0].Seq
+			if !asc {
+				minSeq = items[len(items)-1].Seq
+			}
+			if low == nil || minSeq < *low {
+				v := minSeq
+				low = &v
+			}
+		}
+	}
+
+	page := HistoryPage{Items: items, LowestRetained: low}
+	if asc {
+		page.HasNewer = &more
+		page.NextAfter = nextSeq
+	} else {
+		page.HasOlder = &more
+		page.NextBefore = nextSeq
+	}
 	return page, nil
+}
+
+func (s *Store) scanHistory(ctx context.Context, qr dialect.Queryer, q *query, stmt string) ([]scanRow, error) {
+	rows, err := qr.QueryContext(ctx, stmt, q.args...)
+	if err != nil {
+		return nil, s.db.Describe("messages: history scan", err)
+	}
+	defer func() { _ = rows.Close() }()
+	var out []scanRow
+	for rows.Next() {
+		var r scanRow
+		if err := rows.Scan(&r.seq, &r.senderID, &r.createdAt, &r.sizeBytes); err != nil {
+			return nil, s.db.Describe("messages: history scan row", err)
+		}
+		r.createdAt = r.createdAt.UTC()
+		out = append(out, r)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, s.db.Describe("messages: history scan", err)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, s.db.Describe("messages: history scan", err)
+	}
+	return out, nil
 }
 
 // lowest is the channel's lowest retained seq, nil on an empty channel.
@@ -347,11 +487,10 @@ func (s *Store) lowest(ctx context.Context, qr dialect.Queryer, channelID int64)
 	d := s.db.Dialect()
 	q := &query{d: d}
 	channel := q.arg(channelID)
-	path := historyPathFor(d.Engine(), nil)
-	where, order := path.bounds(channel, "", true)
+	where, order := historyBounds(d.Engine(), channel, "", "", true)
 	var low int64
 	err := qr.QueryRowContext(ctx,
-		"SELECT m.seq FROM messages m"+path.source(channel, false)+where+
+		"SELECT m.seq FROM messages m"+historySource(d.Engine(), channel)+where+
 			order+d.Limit(q.arg(1)), q.args...).Scan(&low) //nolint:gosec // only dialect text and placeholders are interpolated
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil //nolint:nilnil // nil means an empty channel
@@ -396,7 +535,7 @@ func (s *Store) BySeqs(ctx context.Context, qr dialect.Queryer, seqs []int64, ke
 		return nil, ErrBadQuery
 	}
 	q := &query{d: s.db.Dialect()}
-	stmt := q.selectMessages("i.name") + liveChannelJoin + senderJoin + " WHERE m.seq IN ("
+	stmt := q.selectMessages() + liveChannelJoin + senderJoin + " WHERE m.seq IN ("
 	for i, seq := range padded(uniq) {
 		if i > 0 {
 			stmt += ", "
