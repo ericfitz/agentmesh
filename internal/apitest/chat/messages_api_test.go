@@ -22,8 +22,11 @@ import (
 	"github.com/ericfitz/agentmesh/internal/store"
 	"github.com/ericfitz/agentmesh/internal/store/channels"
 	"github.com/ericfitz/agentmesh/internal/store/counters"
+	"github.com/ericfitz/agentmesh/internal/store/dialect"
 	"github.com/ericfitz/agentmesh/internal/store/fixture"
 	"github.com/ericfitz/agentmesh/internal/store/hook"
+	"github.com/ericfitz/agentmesh/internal/store/idrow"
+	"github.com/ericfitz/agentmesh/internal/store/messages"
 )
 
 func messagesURL(id int64) string { return channelURL(id) + "/messages" }
@@ -547,5 +550,102 @@ func TestSend_AfterSenderDemoted(t *testing.T) {
 	var r api.SendResult
 	if err := json.Unmarshal(raw, &r); err != nil || status != 201 || r.Seq <= first.Seq || r.ThreadRoot != nil {
 		t.Fatalf("demoted sender %d %s", status, raw)
+	}
+}
+
+// TestRule_message_50_HistoryByteBoundAndContinuation exercises the 1 MiB page
+// bound (#144), filtered 1,000-row scan budget (#148), next_before/next_after
+// continuation fields, and unchanged access/validation refusals over HTTP.
+func TestRule_message_50_HistoryByteBoundAndContinuation(t *testing.T) {
+	in, a, ch := messageSetup(t)
+	body64k := strings.Repeat("a", store.MaxTextBytes)
+	var sent []int64
+	for range 20 {
+		sent = append(sent, send(t, in, a, ch, map[string]any{"content": body64k}).Seq)
+	}
+
+	// Descending 1 MiB split: 16 items with next_before, then 4 with nil next_before.
+	p1 := history(t, in, a, ch, "?limit=200")
+	if len(p1.Items) != 16 || p1.HasOlder == nil || !*p1.HasOlder || p1.NextBefore == nil || *p1.NextBefore != p1.Items[15].Seq || p1.NextAfter != nil {
+		t.Fatalf("desc page 1: len=%d has_older=%v next_before=%v next_after=%v", len(p1.Items), p1.HasOlder, p1.NextBefore, p1.NextAfter)
+	}
+	p2 := history(t, in, a, ch, fmt.Sprintf("?limit=200&before=%d", *p1.NextBefore))
+	if len(p2.Items) != 4 || p2.HasOlder == nil || *p2.HasOlder || p2.NextBefore != nil {
+		t.Fatalf("desc page 2: len=%d has_older=%v next_before=%v", len(p2.Items), p2.HasOlder, p2.NextBefore)
+	}
+
+	// Ascending 1 MiB split from after=sent[0]: 16 items with next_after, then 3 with nil next_after.
+	a1 := history(t, in, a, ch, fmt.Sprintf("?limit=200&after=%d", sent[0]))
+	if len(a1.Items) != 16 || a1.HasNewer == nil || !*a1.HasNewer || a1.NextAfter == nil || *a1.NextAfter != a1.Items[15].Seq || a1.NextBefore != nil {
+		t.Fatalf("asc page 1: len=%d has_newer=%v next_after=%v", len(a1.Items), a1.HasNewer, a1.NextAfter)
+	}
+	a2 := history(t, in, a, ch, fmt.Sprintf("?limit=200&after=%d", *a1.NextAfter))
+	if len(a2.Items) != 3 || a2.HasNewer == nil || *a2.HasNewer || a2.NextAfter != nil {
+		t.Fatalf("asc page 2: len=%d has_newer=%v next_after=%v", len(a2.Items), a2.HasNewer, a2.NextAfter)
+	}
+
+	// Budget-exhausted empty filtered page carries has_older=true and next_before;
+	// following next_before finds the match at exact position 1001.
+	target := fixture.NewAgent(t, in.Env)
+	chBudget := fixture.NewChannel(t, in.Env, a, messageGrant(t, a, "read", "write"), messageGrant(t, target, "read", "write"))
+	match := send(t, in, target, chBudget, map[string]any{"content": "found-at-1001"})
+	seed := send(t, in, a, chBudget, map[string]any{"content": "noise"})
+	ctx, db := t.Context(), in.Env.DB
+	d := db.Dialect()
+	p := d.Placeholder
+	if err := db.InTx(ctx, func(tx *sql.Tx) error {
+		if _, err := idrow.LockLive(ctx, tx, d, a.ID); err != nil {
+			return err
+		}
+		if _, err := channels.NewStore(db).LockLive(ctx, tx, chBudget); err != nil {
+			return err
+		}
+		next, _, err := counters.NextSeq(ctx, tx, d, store.LockWait)
+		if err != nil {
+			return err
+		}
+		const extra = messages.MaxScan - 1
+		//nolint:gosec // Fixed SQL shape; only dialect placeholders are interpolated.
+		if _, err := tx.ExecContext(ctx, "UPDATE counters SET value=value+"+p(1)+" WHERE name="+p(2), extra-1, counters.CommitOrder); err != nil {
+			return err
+		}
+		gen := "(SELECT LEVEL-1 AS n FROM dual CONNECT BY LEVEL <= " + p(3) + ") g"
+		if d.Engine() == dialect.Postgres {
+			gen = "generate_series(0, " + p(3) + "::bigint - 1) AS g(n)"
+		}
+		//nolint:gosec // Fixed SQL shape; all parameters are bound.
+		stmt := "INSERT INTO messages (seq,channel_id,sender_id,sender_kind,created_at,msg_type,content,thread_root,redacted,size_bytes)" +
+			" SELECT " + p(1) + "+g.n,m.channel_id,m.sender_id,m.sender_kind,m.created_at,m.msg_type,m.content," + p(2) + "+g.n,m.redacted,m.size_bytes" +
+			" FROM messages m CROSS JOIN " + gen + " WHERE m.seq=" + p(4)
+		_, err = tx.ExecContext(ctx, stmt, next, next, extra, seed.Seq)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	f1 := history(t, in, a, chBudget, fmt.Sprintf("?limit=50&sender=%d", target.ID))
+	if len(f1.Items) != 0 || f1.HasOlder == nil || !*f1.HasOlder || f1.NextBefore == nil || *f1.NextBefore != seed.Seq {
+		t.Fatalf("filtered empty page 1: len=%d has_older=%v next_before=%v want %d", len(f1.Items), f1.HasOlder, f1.NextBefore, seed.Seq)
+	}
+	f2 := history(t, in, a, chBudget, fmt.Sprintf("?limit=50&sender=%d&before=%d", target.ID, *f1.NextBefore))
+	if len(f2.Items) != 1 || f2.Items[0].Seq != match.Seq || f2.HasOlder == nil || *f2.HasOlder || f2.NextBefore != nil {
+		t.Fatalf("filtered page 2: len=%d has_older=%v next_before=%v", len(f2.Items), f2.HasOlder, f2.NextBefore)
+	}
+
+	// Unreadable, hidden, and other-scope channels answer as before; invalid queries refused.
+	outsider := fixture.NewAgent(t, in.Env)
+	chPrivate := fixture.NewChannel(t, in.Env, a, messageGrant(t, a, "read", "write"))
+	status, raw := in.Do(t, "GET", messagesURL(chPrivate)+fmt.Sprintf("?sender=%d", target.ID), &outsider, nil)
+	wantProblem(t, in, status, raw, 404, "not_found")
+	chWriteOnly := fixture.NewChannel(t, in.Env, a, messageGrant(t, a, "read", "write"), messageGrant(t, outsider, "write"))
+	status, raw = in.Do(t, "GET", messagesURL(chWriteOnly)+fmt.Sprintf("?sender=%d", target.ID), &outsider, nil)
+	wantProblem(t, in, status, raw, 403, "forbidden")
+	otherScope := fixture.NewScope(t, in.Env, in.Env.Unique("histscope"))
+	scoped := fixture.NewAgent(t, in.Env, fixture.WithScope(otherScope))
+	status, raw = in.Do(t, "GET", messagesURL(chBudget)+fmt.Sprintf("?sender=%d", target.ID), &scoped, nil)
+	wantProblem(t, in, status, raw, 404, "not_found")
+
+	for _, badQuery := range []string{"?before=10&after=5", "?limit=0", "?limit=201", "?before=-1", "?after=-1"} {
+		status, raw = in.Do(t, "GET", messagesURL(ch)+badQuery, &a, nil)
+		wantProblem(t, in, status, raw, 400, "validation")
 	}
 }

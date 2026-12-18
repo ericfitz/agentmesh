@@ -14,7 +14,6 @@ import (
 	"github.com/ericfitz/agentmesh/internal/store/counters"
 	"github.com/ericfitz/agentmesh/internal/store/fixture"
 	"github.com/ericfitz/agentmesh/internal/store/idrow"
-	"github.com/ericfitz/agentmesh/internal/store/messages"
 	"github.com/ericfitz/agentmesh/internal/store/storetest"
 )
 
@@ -27,11 +26,18 @@ func oracleSparseHistory(t *testing.T, env *storetest.Env, a fixture.Agent, ch, 
 	d := db.Dialect()
 	prefix := env.Unique("sparse")
 	first := send(t, env, noise, a, "x").Seq
-	const gather = "BEGIN DBMS_STATS.GATHER_TABLE_STATS(ownname=>USER,tabname=>'MESSAGES',cascade=>TRUE,estimate_percent=>100); END;"
-	// Gather once the channel has 1,000 messages and all senders
-	// are represented. Then grow it tenfold without refreshing.
-	const sample, total = 42000, 100000
+	// Apply #154 items 2 and 3: immediate invalidation (no_invalidate => FALSE)
+	// and locked statistics during the stale phase so auto stats cannot refresh.
+	const (
+		gather = "BEGIN DBMS_STATS.GATHER_TABLE_STATS(ownname=>USER,tabname=>'MESSAGES',cascade=>TRUE,estimate_percent=>100,no_invalidate=>FALSE); END;"
+		lock   = "BEGIN DBMS_STATS.LOCK_TABLE_STATS(ownname=>USER,tabname=>'MESSAGES'); END;"
+		unlock = "BEGIN DBMS_STATS.UNLOCK_TABLE_STATS(ownname=>USER,tabname=>'MESSAGES'); END;"
+	)
+	// Gather once target has ~1,250 messages (12,000 total) and all 256 senders
+	// are represented, lock stats, then grow to 100,000 (50,000 target + 50,000 noise).
+	const sample, total = 12000, 100000
 	var loaded int64 = 1
+	statsLocked := false
 	for _, end := range []int64{sample, total} {
 		count := end - loaded
 		err := db.InTx(ctx, func(tx *sql.Tx) error {
@@ -60,16 +66,20 @@ func oracleSparseHistory(t *testing.T, env *storetest.Env, a fixture.Agent, ch, 
 					return err
 				}
 			}
-			// Divide the selected channel into ten interleaved threads.
-			// Their roots are the first ten messages in that channel.
+			// Match sparseSeq: n in 10001..90000 with MOD(n-10001,8) < 5 belongs
+			// to ch (50,000 rows, 10 threads of 5,000, 256 senders); all other
+			// 50,000 rows belong to noise (authored by a.ID).
 			const copyRows = `INSERT INTO messages (seq,channel_id,sender_id,sender_kind,created_at,msg_type,content,reply_to,thread_root,redacted,size_bytes)
- SELECT m.seq+g.n-1,CASE WHEN g.n BETWEEN 40001 AND 60000 AND MOD(g.n,2)=1 THEN :1 ELSE m.channel_id END,
-        CASE WHEN g.n BETWEEN 40001 AND 60000 AND MOD(g.n,2)=1
-             THEN (SELECT id FROM identities WHERE name=:2||'-'||TO_CHAR(1+MOD(TRUNC((g.n-40001)/2),256)))
+ SELECT m.seq+g.n-1,
+        CASE WHEN g.n BETWEEN 10001 AND 90000 AND MOD(g.n-10001,8)<5 THEN :1 ELSE m.channel_id END,
+        CASE WHEN g.n BETWEEN 10001 AND 90000 AND MOD(g.n-10001,8)<5
+             THEN (SELECT id FROM identities WHERE name=:2||'-'||TO_CHAR(1+MOD(5*TRUNC((g.n-10001)/8)+MOD(g.n-10001,8),256)))
              ELSE m.sender_id END,
         m.sender_kind,m.created_at,m.msg_type,m.content,
-        CASE WHEN g.n BETWEEN 40021 AND 60000 AND MOD(g.n,2)=1 THEN m.seq+40000+MOD(g.n-40001,20) END,
-        CASE WHEN g.n BETWEEN 40001 AND 60000 AND MOD(g.n,2)=1 THEN m.seq+40000+MOD(g.n-40001,20) ELSE m.seq+g.n-1 END,
+        NULL,
+        CASE WHEN g.n BETWEEN 10001 AND 90000 AND MOD(g.n-10001,8)<5
+             THEN m.seq+10000+TRUNC(MOD(5*TRUNC((g.n-10001)/8)+MOD(g.n-10001,8),10)/5)*8+MOD(MOD(5*TRUNC((g.n-10001)/8)+MOD(g.n-10001,8),10),5)
+             ELSE m.seq+g.n-1 END,
         m.redacted,m.size_bytes
  FROM messages m CROSS JOIN (SELECT LEVEL+:3 AS n FROM dual CONNECT BY LEVEL<=:4) g WHERE m.seq=:5`
 			res, err := tx.ExecContext(ctx, copyRows, ch, prefix, loaded, count, first)
@@ -89,22 +99,25 @@ func oracleSparseHistory(t *testing.T, env *storetest.Env, a fixture.Agent, ch, 
 			t.Fatal(db.Describe("load sparse history", err))
 		}
 		if loaded == 1 {
-			// Store tests share one schema, including across -count runs. Keep
-			// this fixture out of the next run's statistics and leave the commit
-			// counter alone. Both channels and the generated sender names are private.
 			t.Cleanup(func() {
+				if statsLocked {
+					ownerExec(t, env, unlock)
+				}
 				ownerExec(t, env, "DELETE FROM messages WHERE channel_id IN (:1,:2)", ch, noise)
 				ownerExec(t, env, `DELETE FROM identities WHERE name IN
  (SELECT :1||'-'||TO_CHAR(LEVEL) FROM dual CONNECT BY LEVEL<=256)`, prefix)
 				ownerExec(t, env, gather)
 			})
-
 			ownerExec(t, env, gather)
+			ownerExec(t, env, lock)
+			statsLocked = true
 		}
 		loaded = end
 	}
 	for _, phase := range []string{"stale", "fresh"} {
 		if phase == "fresh" {
+			ownerExec(t, env, unlock)
+			statsLocked = false
 			ownerExec(t, env, gather)
 		}
 		var tab, channel, sender, thread, actual int64
@@ -125,35 +138,20 @@ func oracleSparseHistory(t *testing.T, env *storetest.Env, a fixture.Agent, ch, 
 			t.Fatalf("%s statistics table=%d channel=%d sender=%d thread=%d want=%d actual=%d", phase, tab, channel, sender, thread, wantStats, actual)
 		}
 		t.Logf("%s history table=%d channel=%d sender=%d thread=%d actual=%d", phase, tab, channel, sender, thread, actual)
-		// A distinct, hint-free comment forces a new parse for these
-		// statistics. Reusing an invalidated cursor can reset the
-		// execution counter that RowSourceStats checks.
+		// Share one tag across latest-2-after-1001 and sender-none-1001 within
+		// each phase so only the literal 1001 vs bound limit separates their
+		// cursors, while isolating phases from each other.
 		tag := " /* " + env.Unique("history") + " */"
-		sparseHistory(t, env, db.SQL(), ch, first-1, func(r historyRead, want int, name string) {
-			r.stmt += tag
-			key := "MSG_CHANNEL_SEQ_IX"
-			if name == "sender" {
-				key = "MSG_SENDER_ID_IX"
+		sparseHistory(t, env, db.SQL(), ch, a.ID, first-1, func(r historyRead, want int, index, name string) {
+			// Give latest-2-first its own parse tag so it verifies #147
+			// independently before 1001 is ever parsed in this phase.
+			if name == "latest-2-first" {
+				r.stmt += " /* " + env.Unique("first2") + " */"
+			} else {
+				r.stmt += tag
 			}
-			r.checkOracle(t, env, want, key, phase+" "+name)
+			r.checkOracle(t, env, want, strings.ToUpper(index), phase+" "+name)
 		})
-
-		// The first thread has 1,000 rows. Its newest 50 and the
-		// pagination lookahead must be read directly from the thread index.
-		root := first + 40000
-		q := &historyTrace{Queryer: db.SQL()}
-		page, err := messages.NewStore(db).History(ctx, q, messages.HistoryQuery{ChannelID: ch, Limit: 50, ThreadRoot: &root})
-		check(t, err)
-		if len(page.Items) != 50 {
-			t.Fatalf("thread page has %d rows, want 50", len(page.Items))
-		}
-		for i, m := range page.Items {
-			if m.ThreadRoot != root || m.ChannelID != ch || m.Seq != root+20*int64(999-i) {
-				t.Fatalf("incorrect thread row %d", i)
-			}
-		}
-		q.page.stmt += tag
-		q.page.checkOracle(t, env, 51, "MSG_CHANNEL_THREAD_SEQ_IX", phase+" thread")
 	}
 }
 
@@ -180,10 +178,23 @@ func (r historyRead) checkOracle(t *testing.T, env *storetest.Env, want int, key
 		return nil
 	})
 	check(t, err)
-	var index, table int64
+	var index, table, crGets int64
+	hasStopkey := false
 	for _, l := range lines {
 		if l.LastStarts == 0 {
 			continue
+		}
+		if l.ID == 0 {
+			crGets = l.LastCRBufferGets
+		}
+		// Match explicit SORT operations (not substring "SORT", because
+		// FETCH FIRST shows as WINDOW NOSORT STOPKEY) and reject HASH JOIN.
+		if (l.Operation == "SORT" && (strings.HasPrefix(l.Options, "ORDER BY") || l.Options == "JOIN")) ||
+			l.Operation == "HASH JOIN" {
+			t.Errorf("%s used %s %s", label, l.Operation, l.Options)
+		}
+		if strings.Contains(l.Options, "STOPKEY") {
+			hasStopkey = true
 		}
 		switch l.ObjectName {
 		case "MSG_PK":
@@ -202,8 +213,12 @@ func (r historyRead) checkOracle(t *testing.T, env *storetest.Env, want int, key
 			table += l.LastOutputRows
 		}
 	}
+	if !hasStopkey {
+		t.Errorf("%s missing STOPKEY operation", label)
+	}
 	// The lowest seq can be read from the index alone.
 	if index != int64(want) || table > int64(want) {
 		t.Errorf("%s visited %d index entries and %d message rows, want %d entries and at most that many rows", label, index, table, want)
 	}
+	t.Logf("%s: index=%d table=%d cr_buffer_gets=%d", label, index, table, crGets)
 }

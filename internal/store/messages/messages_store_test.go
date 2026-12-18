@@ -350,6 +350,20 @@ func testHistoryPages(t *testing.T) {
 			if flag(pg.HasOlder) != c.older || flag(pg.HasNewer) != c.newer {
 				t.Errorf("%s: has_older %s, has_newer %s; want %s, %s", c.name, flag(pg.HasOlder), flag(pg.HasNewer), c.older, c.newer)
 			}
+			if c.older == "true" {
+				if pg.NextBefore == nil || *pg.NextBefore != c.items[len(c.items)-1] || pg.NextAfter != nil {
+					t.Errorf("%s: next_before=%v next_after=%v, want %d and nil", c.name, pg.NextBefore, pg.NextAfter, c.items[len(c.items)-1])
+				}
+			} else if pg.NextBefore != nil {
+				t.Errorf("%s: unexpected next_before=%d", c.name, *pg.NextBefore)
+			}
+			if c.newer == "true" {
+				if pg.NextAfter == nil || *pg.NextAfter != c.items[len(c.items)-1] || pg.NextBefore != nil {
+					t.Errorf("%s: next_after=%v next_before=%v, want %d and nil", c.name, pg.NextAfter, pg.NextBefore, c.items[len(c.items)-1])
+				}
+			} else if pg.NextAfter != nil {
+				t.Errorf("%s: unexpected next_after=%d", c.name, *pg.NextAfter)
+			}
 		}
 		first := history(t, env, messages.HistoryQuery{ChannelID: ch, Limit: 1}).Items[0]
 		if first.Content != "m7" || first.Type != "chat" || first.SenderID != a.ID || first.SenderName != a.Name || first.SenderKind != access.Agent ||
@@ -1323,5 +1337,354 @@ func TestAppendRetrying_LockTimeout(t *testing.T) {
 			t.Fatalf("appendRetrying: seq %d after %d retries, want a seq after at least one retry", out.Seq, retries)
 		}
 		t.Logf("appendRetrying: %d retries", retries)
+	})
+}
+
+// TestRule_message_50_PageByteBound checks the 1 MiB content bound (#144) on
+// both engines and both directions, verifies Phase 1 selects no content, and
+// checks the 65536 vs 65537 byte boundary (16 vs 15 items).
+func TestRule_message_50_PageByteBound(t *testing.T) {
+	storetest.EachEngine(t, func(t *testing.T, env *storetest.Env) {
+		a := fixture.NewAgent(t, env)
+		ch := fixture.NewChannel(t, env, a)
+		body := strings.Repeat("a", store.MaxTextBytes)
+		var sent []int64
+		for range 20 {
+			sent = append(sent, send(t, env, ch, a, body).Seq)
+		}
+
+		// Phase 1 must select metadata only (no content or subject).
+		trace := &historyTrace{Queryer: env.DB.SQL()}
+		p1, err := messages.NewStore(env.DB).History(t.Context(), trace, messages.HistoryQuery{ChannelID: ch, Limit: messages.MaxLimit})
+		check(t, err)
+		lower := strings.ToLower(trace.page.stmt)
+		if strings.Contains(lower, "content") || strings.Contains(lower, "subject") {
+			t.Fatalf("Phase 1 history statement selected body text: %s", trace.page.stmt)
+		}
+		// 16 x 65536 == 1 MiB exactly.
+		if len(p1.Items) != 16 || p1.HasOlder == nil || !*p1.HasOlder || p1.NextBefore == nil || *p1.NextBefore != p1.Items[15].Seq || p1.NextAfter != nil {
+			t.Fatalf("desc page 1: len=%d has_older=%v next_before=%v next_after=%v", len(p1.Items), p1.HasOlder, p1.NextBefore, p1.NextAfter)
+		}
+		p2 := history(t, env, messages.HistoryQuery{ChannelID: ch, Limit: messages.MaxLimit, Before: p1.NextBefore})
+		if len(p2.Items) != 4 || p2.HasOlder == nil || *p2.HasOlder || p2.NextBefore != nil {
+			t.Fatalf("desc page 2: len=%d has_older=%v next_before=%v", len(p2.Items), p2.HasOlder, p2.NextBefore)
+		}
+		gotDesc := append(seqs(p1.Items), seqs(p2.Items)...)
+		wantDesc := slices.Clone(sent)
+		slices.Reverse(wantDesc)
+		if !slices.Equal(gotDesc, wantDesc) {
+			t.Fatalf("desc union mismatch: got %d items, want %d", len(gotDesc), len(wantDesc))
+		}
+
+		// Ascending direction: 16 then 4.
+		a1 := history(t, env, messages.HistoryQuery{ChannelID: ch, Limit: messages.MaxLimit, After: p64(0)})
+		if len(a1.Items) != 16 || a1.HasNewer == nil || !*a1.HasNewer || a1.NextAfter == nil || *a1.NextAfter != a1.Items[15].Seq || a1.NextBefore != nil {
+			t.Fatalf("asc page 1: len=%d has_newer=%v next_after=%v", len(a1.Items), a1.HasNewer, a1.NextAfter)
+		}
+		a2 := history(t, env, messages.HistoryQuery{ChannelID: ch, Limit: messages.MaxLimit, After: a1.NextAfter})
+		if len(a2.Items) != 4 || a2.HasNewer == nil || *a2.HasNewer || a2.NextAfter != nil {
+			t.Fatalf("asc page 2: len=%d has_newer=%v next_after=%v", len(a2.Items), a2.HasNewer, a2.NextAfter)
+		}
+		if !slices.Equal(append(seqs(a1.Items), seqs(a2.Items)...), sent) {
+			t.Fatal("asc union mismatch")
+		}
+
+		// Adding a 1-byte subject makes each message 65537 bytes -> 15 items fit, 16th breaks.
+		chSubj := fixture.NewChannel(t, env, a)
+		v := view(t, env, a)
+		for range 16 {
+			_, err := appendOn(t.Context(), env.DB, messages.NewMessage{ChannelID: chSubj, Sender: v, Subject: "s", Content: body}, nil)
+			check(t, err)
+		}
+		sp1 := history(t, env, messages.HistoryQuery{ChannelID: chSubj, Limit: messages.MaxLimit})
+		if len(sp1.Items) != 15 || sp1.HasOlder == nil || !*sp1.HasOlder || sp1.NextBefore == nil || *sp1.NextBefore != sp1.Items[14].Seq {
+			t.Fatalf("65537B page 1: len=%d has_older=%v next_before=%v", len(sp1.Items), sp1.HasOlder, sp1.NextBefore)
+		}
+		sp2 := history(t, env, messages.HistoryQuery{ChannelID: chSubj, Limit: messages.MaxLimit, Before: sp1.NextBefore})
+		if len(sp2.Items) != 1 || sp2.HasOlder == nil || *sp2.HasOlder || sp2.NextBefore != nil {
+			t.Fatalf("65537B page 2: len=%d has_older=%v next_before=%v", len(sp2.Items), sp2.HasOlder, sp2.NextBefore)
+		}
+	})
+}
+
+// seedBudgetChannel bulk-inserts total messages into ch using one set-based
+// statement under the append locks. Indices in targetIdx (0-based, where 0 is
+// the oldest seed message) are authored by target; all others by other.
+func seedBudgetChannel(t *testing.T, env *storetest.Env, ch int64, other, target fixture.Agent, total int64, targetIdx ...int64) int64 {
+	t.Helper()
+	ctx, db := t.Context(), env.DB
+	d := db.Dialect()
+	p := d.Placeholder
+	seedAuthor := other
+	if slices.Contains(targetIdx, 0) {
+		seedAuthor = target
+	}
+	first := send(t, env, ch, seedAuthor, "m").Seq
+	if total <= 1 {
+		return first
+	}
+	var nonZero []int64
+	for _, idx := range targetIdx {
+		if idx > 0 {
+			nonZero = append(nonZero, idx)
+		}
+	}
+	check(t, db.InTx(ctx, func(tx *sql.Tx) error {
+		if _, err := idrow.LockLive(ctx, tx, d, other.ID); err != nil {
+			return err
+		}
+		if _, err := channels.NewStore(db).LockLive(ctx, tx, ch); err != nil {
+			return err
+		}
+		next, _, err := counters.NextSeq(ctx, tx, d, store.LockWait)
+		if err != nil {
+			return err
+		}
+		if next != first+1 {
+			return fmt.Errorf("non-contiguous reservation: next=%d want %d", next, first+1)
+		}
+		count := total - 1
+		//nolint:gosec // Fixed SQL shape; only dialect placeholders are interpolated.
+		if _, err := tx.ExecContext(ctx, "UPDATE counters SET value=value+"+p(1)+" WHERE name="+p(2), count-1, counters.CommitOrder); err != nil {
+			return err
+		}
+		var senderExpr string
+		var args []any
+		if len(nonZero) == 0 {
+			senderExpr = "m.sender_id"
+		} else {
+			var in []string
+			for _, idx := range nonZero {
+				args = append(args, idx)
+				in = append(in, p(len(args)))
+			}
+			args = append(args, target.ID)
+			targetPh := p(len(args))
+			args = append(args, other.ID)
+			otherPh := p(len(args))
+			if d.Engine() == dialect.Postgres {
+				targetPh += "::bigint"
+				otherPh += "::bigint"
+			}
+			senderExpr = "CASE WHEN g.n IN (" + strings.Join(in, ",") + ") THEN " + targetPh + " ELSE " + otherPh + " END"
+		}
+		args = append(args, count)
+		countPh := p(len(args))
+		args = append(args, first)
+		firstPh := p(len(args))
+		gen := "(SELECT LEVEL AS n FROM dual CONNECT BY LEVEL <= " + countPh + ")"
+		if d.Engine() == dialect.Postgres {
+			gen = "generate_series(1, " + countPh + "::bigint) AS g(n)"
+		} else {
+			gen += " g"
+		}
+		//nolint:gosec // Fixed SQL shape; all parameters are bound.
+		stmt := "INSERT INTO messages (seq,channel_id,sender_id,sender_kind,created_at,msg_type,content,thread_root,redacted,size_bytes)" +
+			" SELECT m.seq+g.n,m.channel_id," + senderExpr + ",m.sender_kind,m.created_at,m.msg_type,m.content,m.seq+g.n,m.redacted,m.size_bytes" +
+			" FROM messages m CROSS JOIN " + gen + " WHERE m.seq=" + firstPh
+		res, err := tx.ExecContext(ctx, stmt, args...)
+		if err != nil {
+			return err
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if n != count {
+			return fmt.Errorf("seeded %d rows, want %d", n, count)
+		}
+		return nil
+	}))
+	return first
+}
+
+// TestRule_message_50_ScanBudgetAndContinuation checks:
+//   - a match at exact position MaxScan+1 (1001) is absent from page 1 and
+//     returned first on page 2 in both directions on both engines (DBA Blocking 1);
+//   - short pages and empty budget-exhausted pages make strict progress and
+//     visit every matching row exactly once in both directions;
+//   - cursors past either end and empty channels return an ordinary empty page
+//     with has_older/has_newer false and nil continuation seq (no 500).
+func TestRule_message_50_ScanBudgetAndContinuation(t *testing.T) {
+	storetest.EachEngine(t, func(t *testing.T, env *storetest.Env) {
+		other, target := fixture.NewAgent(t, env), fixture.NewAgent(t, env)
+
+		// 1. Exact position MaxScan+1 (1001) from BOTH start and end:
+		// 2001 rows (indices 0..2000), only index 1000 belongs to target.
+		ch := fixture.NewChannel(t, env, other)
+		first := seedBudgetChannel(t, env, ch, other, target, 2*messages.MaxScan+1, messages.MaxScan)
+		matchSeq := first + messages.MaxScan
+
+		// Descending: page 1 examines 2000..1001 (empty, has_older=true, next_before=first+1001).
+		d1 := history(t, env, messages.HistoryQuery{ChannelID: ch, Limit: 50, SenderID: &target.ID})
+		if len(d1.Items) != 0 || d1.HasOlder == nil || !*d1.HasOlder || d1.NextBefore == nil || *d1.NextBefore != matchSeq+1 {
+			t.Fatalf("desc exact-1001 page 1: len=%d has_older=%v next_before=%v want %d", len(d1.Items), d1.HasOlder, d1.NextBefore, matchSeq+1)
+		}
+		d2 := history(t, env, messages.HistoryQuery{ChannelID: ch, Limit: 50, Before: d1.NextBefore, SenderID: &target.ID})
+		if !slices.Equal(seqs(d2.Items), []int64{matchSeq}) || d2.HasOlder == nil || !*d2.HasOlder || d2.NextBefore == nil || *d2.NextBefore != first+1 {
+			t.Fatalf("desc exact-1001 page 2: items=%v has_older=%v next_before=%v", seqs(d2.Items), d2.HasOlder, d2.NextBefore)
+		}
+		d3 := history(t, env, messages.HistoryQuery{ChannelID: ch, Limit: 50, Before: d2.NextBefore, SenderID: &target.ID})
+		if len(d3.Items) != 0 || d3.HasOlder == nil || *d3.HasOlder || d3.NextBefore != nil {
+			t.Fatalf("desc exact-1001 page 3: len=%d has_older=%v next_before=%v", len(d3.Items), d3.HasOlder, d3.NextBefore)
+		}
+
+		// Ascending: page 1 examines 0..999 (empty, has_newer=true, next_after=first+999).
+		a1 := history(t, env, messages.HistoryQuery{ChannelID: ch, Limit: 50, After: p64(0), SenderID: &target.ID})
+		if len(a1.Items) != 0 || a1.HasNewer == nil || !*a1.HasNewer || a1.NextAfter == nil || *a1.NextAfter != matchSeq-1 {
+			t.Fatalf("asc exact-1001 page 1: len=%d has_newer=%v next_after=%v want %d", len(a1.Items), a1.HasNewer, a1.NextAfter, matchSeq-1)
+		}
+		a2 := history(t, env, messages.HistoryQuery{ChannelID: ch, Limit: 50, After: a1.NextAfter, SenderID: &target.ID})
+		if !slices.Equal(seqs(a2.Items), []int64{matchSeq}) || a2.HasNewer == nil || !*a2.HasNewer || a2.NextAfter == nil || *a2.NextAfter != first+2*messages.MaxScan-1 {
+			t.Fatalf("asc exact-1001 page 2: items=%v has_newer=%v next_after=%v", seqs(a2.Items), a2.HasNewer, a2.NextAfter)
+		}
+		a3 := history(t, env, messages.HistoryQuery{ChannelID: ch, Limit: 50, After: a2.NextAfter, SenderID: &target.ID})
+		if len(a3.Items) != 0 || a3.HasNewer == nil || *a3.HasNewer || a3.NextAfter != nil {
+			t.Fatalf("asc exact-1001 page 3: len=%d has_newer=%v next_after=%v", len(a3.Items), a3.HasNewer, a3.NextAfter)
+		}
+
+		// 2. Short page + full walk visiting every match exactly once in both directions.
+		chWalk := fixture.NewChannel(t, env, other)
+		matchOffsets := []int64{0, 2, 1005, 2500, 2504}
+		base := seedBudgetChannel(t, env, chWalk, other, target, 2505, matchOffsets...)
+		wantAsc := make([]int64, len(matchOffsets))
+		for i, off := range matchOffsets {
+			wantAsc[i] = base + off
+		}
+		wantDesc := slices.Clone(wantAsc)
+		slices.Reverse(wantDesc)
+
+		var gotDesc []int64
+		var before *int64
+		for steps := 0; ; steps++ {
+			if steps > 10 {
+				t.Fatal("descending continuation failed to terminate")
+			}
+			pg := history(t, env, messages.HistoryQuery{ChannelID: chWalk, Limit: 50, Before: before, SenderID: &target.ID})
+			gotDesc = append(gotDesc, seqs(pg.Items)...)
+			if pg.HasOlder == nil {
+				t.Fatal("missing has_older")
+			}
+			if !*pg.HasOlder {
+				if pg.NextBefore != nil {
+					t.Fatalf("final desc page carried next_before=%d", *pg.NextBefore)
+				}
+				break
+			}
+			if pg.NextBefore == nil || (before != nil && *pg.NextBefore >= *before) {
+				t.Fatalf("desc step %d made no strict progress: prev=%v next=%v", steps, before, pg.NextBefore)
+			}
+			before = pg.NextBefore
+		}
+		if !slices.Equal(gotDesc, wantDesc) {
+			t.Fatalf("desc walk = %v, want %v", gotDesc, wantDesc)
+		}
+
+		var gotAsc []int64
+		after := p64(0)
+		for steps := 0; ; steps++ {
+			if steps > 10 {
+				t.Fatal("ascending continuation failed to terminate")
+			}
+			pg := history(t, env, messages.HistoryQuery{ChannelID: chWalk, Limit: 50, After: after, SenderID: &target.ID})
+			gotAsc = append(gotAsc, seqs(pg.Items)...)
+			if pg.HasNewer == nil {
+				t.Fatal("missing has_newer")
+			}
+			if !*pg.HasNewer {
+				if pg.NextAfter != nil {
+					t.Fatalf("final asc page carried next_after=%d", *pg.NextAfter)
+				}
+				break
+			}
+			if pg.NextAfter == nil || *pg.NextAfter <= *after {
+				t.Fatalf("asc step %d made no strict progress: prev=%d next=%v", steps, *after, pg.NextAfter)
+			}
+			after = pg.NextAfter
+		}
+		if !slices.Equal(gotAsc, wantAsc) {
+			t.Fatalf("asc walk = %v, want %v", gotAsc, wantAsc)
+		}
+
+		// 3. Cursors past either end and empty channels are ordinary empty pages (never 500).
+		emptyCh := fixture.NewChannel(t, env, other)
+		for _, q := range []messages.HistoryQuery{
+			{ChannelID: emptyCh, Limit: 50, SenderID: &target.ID},
+			{ChannelID: ch, Limit: 50, Before: p64(first), SenderID: &target.ID},
+			{ChannelID: ch, Limit: 50, After: p64(first + 2*messages.MaxScan), SenderID: &target.ID},
+		} {
+			pg := history(t, env, q)
+			if len(pg.Items) != 0 || pg.NextBefore != nil || pg.NextAfter != nil {
+				t.Fatalf("out-of-range page not cleanly empty: %+v", pg)
+			}
+			if q.After == nil && (pg.HasOlder == nil || *pg.HasOlder) {
+				t.Fatalf("expected has_older=false, got %+v", pg.HasOlder)
+			}
+			if q.After != nil && (pg.HasNewer == nil || *pg.HasNewer) {
+				t.Fatalf("expected has_newer=false, got %+v", pg.HasNewer)
+			}
+		}
+	})
+}
+
+// TestRule_message_50_SinceUntilMillisecond checks inclusive millisecond
+// boundaries for since and until on both engines after moving them to Go.
+func TestRule_message_50_SinceUntilMillisecond(t *testing.T) {
+	storetest.EachEngine(t, func(t *testing.T, env *storetest.Env) {
+		a := fixture.NewAgent(t, env)
+		ch := fixture.NewChannel(t, env, a)
+		m1 := send(t, env, ch, a, "one")
+		time.Sleep(10 * time.Millisecond)
+		m2 := send(t, env, ch, a, "two")
+		time.Sleep(10 * time.Millisecond)
+		m3 := send(t, env, ch, a, "three")
+
+		exact := m2.CreatedAt.UTC().Truncate(time.Millisecond)
+		plus1 := exact.Add(time.Millisecond)
+		minus1 := exact.Add(-time.Millisecond)
+
+		want(t, "since == m2", seqs(history(t, env, messages.HistoryQuery{ChannelID: ch, Limit: 10, Since: &exact}).Items), m3.Seq, m2.Seq)
+		want(t, "since == m2+1ms", seqs(history(t, env, messages.HistoryQuery{ChannelID: ch, Limit: 10, Since: &plus1}).Items), m3.Seq)
+		want(t, "until == m2", seqs(history(t, env, messages.HistoryQuery{ChannelID: ch, Limit: 10, Until: &exact}).Items), m2.Seq, m1.Seq)
+		want(t, "until == m2-1ms", seqs(history(t, env, messages.HistoryQuery{ChannelID: ch, Limit: 10, Until: &minus1}).Items), m1.Seq)
+		want(t, "since == until == m2", seqs(history(t, env, messages.HistoryQuery{ChannelID: ch, Limit: 10, Since: &exact, Until: &exact}).Items), m2.Seq)
+	})
+}
+
+type hideAfterPhase1 struct {
+	dialect.Queryer
+	t      *testing.T
+	env    *storetest.Env
+	ch     int64
+	hidden bool
+}
+
+func (h *hideAfterPhase1) QueryContext(ctx context.Context, stmt string, args ...any) (*sql.Rows, error) {
+	rows, err := h.Queryer.QueryContext(ctx, stmt, args...)
+	if err == nil && !h.hidden {
+		h.hidden = true
+		hide(h.t, h.env, h.ch)
+	}
+	return rows, err
+}
+
+// TestHistory_DeletedBetweenPhases proves that if a channel is hidden between
+// Phase 1 and Phase 2, BySeqs withholds its messages and Phase 1's cursor does
+// not crash or leak rows.
+func TestHistory_DeletedBetweenPhases(t *testing.T) {
+	storetest.EachEngine(t, func(t *testing.T, env *storetest.Env) {
+		a := fixture.NewAgent(t, env)
+		ch := fixture.NewChannel(t, env, a)
+		m1 := send(t, env, ch, a, "first")
+		m2 := send(t, env, ch, a, "second")
+		w := &hideAfterPhase1{Queryer: env.DB.SQL(), t: t, env: env, ch: ch}
+		pg, err := messages.NewStore(env.DB).History(t.Context(), w, messages.HistoryQuery{ChannelID: ch, Limit: 1})
+		check(t, err)
+		if len(pg.Items) != 0 {
+			t.Fatalf("expected 0 items after concurrent hide, got %d", len(pg.Items))
+		}
+		if pg.HasOlder == nil || !*pg.HasOlder || pg.NextBefore == nil || *pg.NextBefore != m2.Seq {
+			t.Fatalf("expected Phase 1 cursor %d, got has_older=%v next_before=%v (m1=%d)", m2.Seq, pg.HasOlder, pg.NextBefore, m1.Seq)
+		}
 	})
 }

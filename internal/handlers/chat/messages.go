@@ -216,7 +216,14 @@ func (h Handlers) GetHistory(ctx context.Context, req api.GetHistoryRequestObjec
 	if err != nil {
 		return nil, kit.Problem(h.d, err)
 	}
-	out := api.HistoryPage{Items: make([]api.Message, 0, len(page.Items)), HasOlder: page.HasOlder, HasNewer: page.HasNewer, LowestRetainedSeq: page.LowestRetained}
+	out := api.HistoryPage{
+		Items:             make([]api.Message, 0, len(page.Items)),
+		HasOlder:          page.HasOlder,
+		HasNewer:          page.HasNewer,
+		NextBefore:        page.NextBefore,
+		NextAfter:         page.NextAfter,
+		LowestRetainedSeq: page.LowestRetained,
+	}
 	for _, m := range page.Items {
 		out.Items = append(out.Items, toMessage(m))
 	}
