@@ -122,6 +122,8 @@ The revised part 2 plan read four places where no decision covered the contract 
 
 ## Consequences
 
+- Canceling a transaction's own context can leave locks briefly held after the caller receives the error. On PostgreSQL the store waits up to 1.5 seconds per attempt for pgx cleanup after discarding a connection on failed rollback or unknown commit. This does not resolve an unknown commit. Oracle rolls back a disconnected session asynchronously and gives the client no completion signal. An immediate `FOR UPDATE NOWAIT` can return ORA-00054, a transient `LockTimeout`. The first Oracle run saw this twice in 20 cancellations. In a timed repeat on 2026-12-18, 19 of 20 probes succeeded immediately and one succeeded on the next probe after a 50 ms pause. The slowest confirmed release took 364 ms from return, including probe time. The regression test requires confirmation in less than the five-second `store.LockWait` used by retirement. This is a test bound, not a server guarantee.
+
 - The contract, `api/openapi.yaml` and the first-slice design change where noted. The part 2 plan lists each change as a task with its tests.
 - Decision 3 is a design change; the first-slice spec's part 2 section gains a pointer to this ADR.
 - Decisions 10, 24 and 28 add entries to the machine-local accepted-risks file.

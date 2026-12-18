@@ -100,10 +100,10 @@ func TestConnector_OracleRefusesUnknownConn(t *testing.T) {
 	if !errors.Is(err, errUnknownOracleConn) || conn != nil || !closed {
 		t.Fatalf("conn %v, err %v, closed %v: want the refusal and the connection closed", conn, err, closed)
 	}
-	// Postgres's connector hands it out as it is.
+	// Postgres must reject a connection without the pgx cleanup signal.
 	closed = false
-	if conn, err := newSessionConnector(otherConnector{&closed}, "", false).Connect(t.Context()); err != nil || conn == nil {
-		t.Fatalf("not Oracle: %v", err)
+	if conn, err := newSessionConnector(otherConnector{&closed}, "", false).Connect(t.Context()); !errors.Is(err, errUnknownPGConn) || conn != nil || !closed {
+		t.Fatalf("Postgres: err=%v closed=%v", err, closed)
 	}
 }
 
@@ -115,9 +115,7 @@ func (f forwarding) Connect(ctx context.Context) (driver.Conn, error) { return f
 func (forwarding) Driver() driver.Driver                              { return nil }
 
 // TestConnector_EngineIsExplicit: NewBoundedConnector's mode comes from the
-// engine it is given, never from the connector's type; a genuine go-ora
-// connection is handed out as an oraSession under either engine, and for
-// Oracle any other type is refused.
+// engine it is given. A go-ora connection is refused in Postgres mode.
 func TestConnector_EngineIsExplicit(t *testing.T) {
 	ln, err := new(net.ListenConfig).Listen(t.Context(), "tcp", "127.0.0.1:0")
 	if err != nil {
@@ -147,6 +145,12 @@ func TestConnector_EngineIsExplicit(t *testing.T) {
 		// The fake session cannot answer the TLS check's query.
 		sc.tlsCheck = func(context.Context, driver.QueryerContext, string) error { return nil }
 		conn, err := sc.Connect(t.Context())
+		if e == dialect.Postgres {
+			if !errors.Is(err, errUnknownPGConn) || conn != nil {
+				t.Fatalf("Postgres accepted go-ora or returned the wrong error: %v", err)
+			}
+			continue
+		}
 		if err != nil {
 			t.Fatalf("%s: %v", e, err)
 		}

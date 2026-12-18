@@ -12,6 +12,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/jackc/pgx/v5/stdlib"
 	goora "github.com/sijms/go-ora/v2"
 
 	"github.com/ericfitz/agentmesh/internal/secret"
@@ -27,8 +28,9 @@ type sessionConnector struct {
 	setup  string
 	redact []string
 	// oracle: every connection must be go-ora's; any other type is refused.
-	// A go-ora connection is handed out as an oraSession in either mode.
+	// PostgreSQL needs pgx for the transaction cleanup signal.
 	oracle bool
+	isPG   func(driver.Conn) bool // replaced only by the raw socket setup test
 	// tlsQuery is the session protocol query (sessionProtocolQuery); only a
 	// store test sets another.
 	tlsQuery string
@@ -38,12 +40,16 @@ type sessionConnector struct {
 }
 
 func newSessionConnector(inner driver.Connector, setup string, oracle bool) *sessionConnector {
-	return &sessionConnector{inner: inner, setup: setup, oracle: oracle, tlsQuery: sessionProtocolQuery, tlsCheck: checkSessionTLS}
+	return &sessionConnector{inner: inner, setup: setup, oracle: oracle, tlsQuery: sessionProtocolQuery, tlsCheck: checkSessionTLS,
+		isPG: func(c driver.Conn) bool { _, ok := c.(*stdlib.Conn); return ok },
+	}
 }
 
 // errUnknownOracleConn refuses an Oracle connection of a type other than
 // go-ora's: it could not be closed socket-first (oraSession).
 var errUnknownOracleConn = errors.New("store: the Oracle driver returned a connection of an unknown type")
+
+var errUnknownPGConn = errors.New("store: the PostgreSQL driver returned a connection of an unknown type")
 
 func (c *sessionConnector) Driver() driver.Driver { return c.inner.Driver() }
 
@@ -106,12 +112,20 @@ func (c *sessionConnector) Connect(ctx context.Context) (driver.Conn, error) {
 		}
 		return nil, secret.Redact(r.err, c.redact...)
 	}
-	// A go-ora connection is always handed out as an oraSession, whatever
-	// the engine said; for Oracle, any other type is refused.
+	// Verify the engine's driver before running any session setup.
 	oc, isOra := r.conn.(*goora.Connection)
 	if c.oracle && !isOra {
 		_ = r.conn.Close()
 		return nil, errUnknownOracleConn
+	}
+	if !c.oracle && !c.isPG(r.conn) {
+		if isOra {
+			sockets.closeAll()
+			_ = oraClose(oc)
+		} else {
+			_ = r.conn.Close()
+		}
+		return nil, errUnknownPGConn
 	}
 	// Secondary TLS check: the dial guard (ora.NewConnector) is the primary
 	// control, since it refuses a plain socket before any byte is written.
@@ -166,8 +180,8 @@ var connectedHook atomic.Pointer[func()]
 // connection's handshake is bounded the same way as a store's, with no
 // session setup. The test-database admins use it. engine says which driver
 // inner is: for Oracle every connection must be go-ora's and is handed out
-// as an oraSession (any other type is refused). An unknown or empty engine
-// is refused with an error naming it.
+// as an oraSession. Postgres requires a pgx stdlib connection. An unknown
+// or empty engine is refused with an error naming it.
 //
 // The test-database admin pools built on it are inside the abort: an Oracle
 // connection is an oraSession, so every call under a context that can end is
