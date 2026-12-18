@@ -1,6 +1,6 @@
 //go:build apitest
 
-package identity
+package identity_test
 
 import (
 	"encoding/json"
@@ -67,7 +67,7 @@ func TestRule_identity_15_SecretOnce(t *testing.T) {
 	// List never returns the token secret.
 	status, raw := in.Do(t, "GET", "/v1/enrollment-tokens", &adm, nil)
 	if status != 200 {
-		t.Fatalf("GET /v1/enrollment-tokens: status %d %s", status, raw)
+		t.Fatalf("GET /v1/enrollment-tokens: status %d (%s)", status, safeErrCode(raw))
 	}
 	if strings.Contains(string(raw), created.Token) || strings.Contains(string(raw), "amenr_") {
 		t.Fatal("GET /v1/enrollment-tokens leaked token secret")
@@ -96,7 +96,7 @@ func TestRule_identity_54_CreateListRevoke(t *testing.T) {
 			"uses": badUses,
 		})
 		if status != 400 {
-			t.Fatalf("uses=%d: status %d %s, want 400", badUses, status, raw)
+			t.Fatalf("uses=%d: status %d (%s), want 400", badUses, status, safeErrCode(raw))
 		}
 		if code, _, _ := in.Problem(t, raw); code != "validation" {
 			t.Errorf("uses=%d: code %q, want validation", badUses, code)
@@ -167,22 +167,20 @@ func TestRule_identity_54_CreateListRevoke(t *testing.T) {
 	revokePath := fmt.Sprintf("/v1/enrollment-tokens/%d/revoke", c1.EnrollmentToken.ID)
 	status1, raw1 := in.Do(t, "POST", revokePath, &adm, nil)
 	if status1 != 200 {
-		t.Fatalf("first revoke: status %d %s", status1, raw1)
+		t.Fatalf("first revoke: status %d (%s)", status1, safeErrCode(raw1))
 	}
 	var rev1 enrollTokenBody
-	if err := json.Unmarshal(raw1, &rev1); err != nil {
-		t.Fatalf("unmarshal rev1: %v", err)
-	}
+	decodeJSON(t, raw1, &rev1, "rev1")
 	if rev1.RevokedAt == nil || *rev1.RevokedAt == "" {
-		t.Fatalf("first revoke missing revoked_at: %s", raw1)
+		t.Fatalf("first revoke missing revoked_at (len=%d)", len(raw1))
 	}
 
 	status2, raw2 := in.Do(t, "POST", revokePath, &adm, nil)
 	if status2 != 200 {
-		t.Fatalf("second revoke: status %d %s", status2, raw2)
+		t.Fatalf("second revoke: status %d (%s)", status2, safeErrCode(raw2))
 	}
 	if string(raw2) != string(raw1) {
-		t.Fatalf("second revoke body differed:\n1: %s\n2: %s", raw1, raw2)
+		t.Fatalf("second revoke body differed (len1=%d len2=%d)", len(raw1), len(raw2))
 	}
 
 	// Non-administrator gets forbidden on all three, including a token id that does not exist.
@@ -197,7 +195,7 @@ func TestRule_identity_54_CreateListRevoke(t *testing.T) {
 	} {
 		st, raw := in.Do(t, tc.method, tc.path, &nonAdm, tc.body)
 		if st != 403 {
-			t.Errorf("non-admin %s %s: status %d %s, want 403", tc.method, tc.path, st, raw)
+			t.Errorf("non-admin %s %s: status %d (%s), want 403", tc.method, tc.path, st, safeErrCode(raw))
 			continue
 		}
 		if code, _, _ := in.Problem(t, raw); code != "forbidden" {
@@ -223,7 +221,7 @@ func TestRule_identity_54_ExpiresIn(t *testing.T) {
 		t.Run("refuse/"+name, func(t *testing.T) {
 			status, raw := in.Do(t, "POST", "/v1/enrollment-tokens", &adm, body)
 			if status != 400 {
-				t.Fatalf("status %d %s, want 400", status, raw)
+				t.Fatalf("status %d (%s), want 400", status, safeErrCode(raw))
 			}
 			if code, _, _ := in.Problem(t, raw); code != "validation" {
 				t.Fatalf("code %q, want validation", code)
@@ -276,7 +274,7 @@ func TestEnroll_UnknownScope_API(t *testing.T) {
 		"uses":  1,
 	})
 	if status != 404 {
-		t.Fatalf("unknown scope: status %d %s, want 404", status, raw)
+		t.Fatalf("unknown scope: status %d (%s), want 404", status, safeErrCode(raw))
 	}
 	if code, _, _ := in.Problem(t, raw); code != "not_found" {
 		t.Errorf("unknown scope: code %q, want not_found", code)
@@ -302,7 +300,7 @@ func TestRule_log_05_EnrollmentTokens(t *testing.T) {
 		t.Fatalf("create: status %d, want 201", status)
 	}
 	if status, raw := in.Do(t, "POST", fmt.Sprintf("/v1/enrollment-tokens/%d/revoke", created.EnrollmentToken.ID), &adm, nil); status != 200 {
-		t.Fatalf("revoke: status %d %s", status, raw)
+		t.Fatalf("revoke: status %d (%s)", status, safeErrCode(raw))
 	}
 
 	logs := in.LogText()
@@ -360,17 +358,17 @@ func TestRule_api_51_ReplayRevokeEnrollmentToken(t *testing.T) {
 
 	status1, raw1 := in.Do(t, "POST", path(first), &adm, nil, "Idempotency-Key", key)
 	if status1 != 200 {
-		t.Fatalf("first revoke: status %d %s", status1, raw1)
+		t.Fatalf("first revoke: status %d (%s)", status1, safeErrCode(raw1))
 	}
 	status2, raw2 := in.Do(t, "POST", path(first), &adm, nil, "Idempotency-Key", key)
 	if status2 != status1 || string(raw2) != string(raw1) {
-		t.Fatalf("replay: status %d body %s, want %d and %s", status2, raw2, status1, raw1)
+		t.Fatalf("replay: status %d (%s, len=%d), want %d (len=%d)", status2, safeErrCode(raw2), len(raw2), status1, len(raw1))
 	}
 
 	// Another path with the same key is a mismatch: conflict, not retryable.
 	status3, raw3 := in.Do(t, "POST", path(second), &adm, nil, "Idempotency-Key", key)
 	if status3 != 409 {
-		t.Fatalf("another token with the key: status %d %s, want 409", status3, raw3)
+		t.Fatalf("another token with the key: status %d (%s), want 409", status3, safeErrCode(raw3))
 	}
 	if code, retryable, _ := in.Problem(t, raw3); code != "conflict" || retryable {
 		t.Fatalf("another token with the key: code %q retryable %v, want conflict and false", code, retryable)

@@ -6,7 +6,6 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"strconv"
 	"strings"
@@ -30,34 +29,6 @@ type resetTokenResp struct {
 	AccessToken string `json:"access_token"`
 }
 
-func resetRawReq(t *testing.T, in *apitest.Instance, method, path, contentType, body string, headers ...string) (int, http.Header, []byte) {
-	t.Helper()
-	var r io.Reader
-	if body != "" {
-		r = strings.NewReader(body)
-	}
-	req, err := http.NewRequestWithContext(t.Context(), method, in.URL+path, r)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if contentType != "" {
-		req.Header.Set("Content-Type", contentType)
-	}
-	for i := 0; i+1 < len(headers); i += 2 {
-		req.Header.Set(headers[i], headers[i+1])
-	}
-	resp, err := in.Client.Do(req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = resp.Body.Close() }()
-	b, err := io.ReadAll(resp.Body)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return resp.StatusCode, resp.Header, b
-}
-
 func TestRule_identity_52_Reset(t *testing.T) {
 	a, b := apitest.StartRealPair(t, func(c *config.Config) {
 		c.RateAuthPerMinute = 100
@@ -66,11 +37,11 @@ func TestRule_identity_52_Reset(t *testing.T) {
 
 	// Create an agent with client_secret_basic so it has a secret and a registration access token.
 	targetName := a.Env.Unique("reset-target-1")
-	st, _, raw := resetRawReq(t, a, http.MethodPost, "/v1/identities", "application/json",
+	st, _, raw := rawReq(t, a, http.MethodPost, "/v1/identities", "application/json",
 		fmt.Sprintf(`{"name":%q,"kind":"agent","token_endpoint_auth_method":"client_secret_basic"}`, targetName),
 		"Authorization", "Bearer "+adm.Token)
 	if st != http.StatusCreated {
-		t.Fatalf("createIdentity = %d %s, want 201", st, raw)
+		t.Fatalf("createIdentity = %d (%s), want 201", st, safeErrCode(raw))
 	}
 	var created struct {
 		Identity struct {
@@ -80,24 +51,21 @@ func TestRule_identity_52_Reset(t *testing.T) {
 		ClientSecret            string `json:"client_secret"`
 		RegistrationAccessToken string `json:"registration_access_token"`
 	}
-	if err := json.Unmarshal(raw, &created); err != nil {
-		t.Fatal(err)
-	}
+	decodeJSON(t, raw, &created, "createIdentity")
 	if created.Identity.ID <= 0 || created.ClientSecret == "" || created.RegistrationAccessToken == "" {
-		t.Fatalf("unexpected createIdentity body: %s", raw)
+		t.Fatalf("unexpected createIdentity response: id=%d hasSecret=%v hasRegToken=%v",
+			created.Identity.ID, created.ClientSecret != "", created.RegistrationAccessToken != "")
 	}
 
 	// Obtain a server token for the agent before reset and confirm it works on replica B.
-	st, _, raw = resetRawReq(t, a, http.MethodPost, "/oauth/token", "application/x-www-form-urlencoded",
+	st, _, raw = rawReq(t, a, http.MethodPost, "/oauth/token", "application/x-www-form-urlencoded",
 		"grant_type=client_credentials", "Authorization", basicHeader(targetName, created.ClientSecret))
 	if st != http.StatusOK {
-		t.Fatalf("pre-reset issueToken = %d %s, want 200", st, raw)
+		t.Fatalf("pre-reset issueToken = %d (%s), want 200", st, safeErrCode(raw))
 	}
 	var preTok resetTokenResp
-	if err := json.Unmarshal(raw, &preTok); err != nil {
-		t.Fatal(err)
-	}
-	st, _, _ = resetRawReq(t, b, http.MethodGet, "/v1/whoami", "", "", "Authorization", "Bearer "+preTok.AccessToken)
+	decodeJSON(t, raw, &preTok, "pre-reset token")
+	st, _, _ = rawReq(t, b, http.MethodGet, "/v1/whoami", "", "", "Authorization", "Bearer "+preTok.AccessToken)
 	if st != http.StatusOK {
 		t.Fatalf("pre-reset whoami on replica B = %d, want 200", st)
 	}
@@ -108,20 +76,18 @@ func TestRule_identity_52_Reset(t *testing.T) {
 	}
 
 	// Reset credential on replica A.
-	st, hdr, raw := resetRawReq(t, a, http.MethodPost, fmt.Sprintf("/v1/identities/%d/reset-credential", created.Identity.ID),
+	st, hdr, raw := rawReq(t, a, http.MethodPost, fmt.Sprintf("/v1/identities/%d/reset-credential", created.Identity.ID),
 		"", "", "Authorization", "Bearer "+adm.Token)
 	if st != http.StatusOK {
-		t.Fatalf("resetCredential = %d %s, want 200", st, raw)
+		t.Fatalf("resetCredential = %d (%s), want 200", st, safeErrCode(raw))
 	}
 	if hdr.Get("Cache-Control") != "no-store" {
 		t.Fatalf("Cache-Control = %q, want no-store", hdr.Get("Cache-Control"))
 	}
 	var rr resetResp
-	if err := json.Unmarshal(raw, &rr); err != nil {
-		t.Fatalf("unmarshal resetCredential: %v (%s)", err, raw)
-	}
+	decodeJSON(t, raw, &rr, "resetCredential")
 	if !strings.HasPrefix(rr.EnrollmentToken, "amenr_") {
-		t.Fatalf("enrollment_token = %q, want amenr_ prefix", rr.EnrollmentToken)
+		t.Fatalf("enrollment_token missing amenr_ prefix (len=%d)", len(rr.EnrollmentToken))
 	}
 	dbAfter, err := a.Store.Now(t.Context())
 	if err != nil {
@@ -134,12 +100,12 @@ func TestRule_identity_52_Reset(t *testing.T) {
 	}
 
 	// On replica B: old secret, old server token, and old registration access token are all revoked.
-	st, _, _ = resetRawReq(t, b, http.MethodPost, "/oauth/token", "application/x-www-form-urlencoded",
+	st, _, _ = rawReq(t, b, http.MethodPost, "/oauth/token", "application/x-www-form-urlencoded",
 		"grant_type=client_credentials", "Authorization", basicHeader(targetName, created.ClientSecret))
 	if st != http.StatusUnauthorized {
 		t.Fatalf("old secret on replica B = %d, want 401", st)
 	}
-	st, _, _ = resetRawReq(t, b, http.MethodGet, "/v1/whoami", "", "", "Authorization", "Bearer "+preTok.AccessToken)
+	st, _, _ = rawReq(t, b, http.MethodGet, "/v1/whoami", "", "", "Authorization", "Bearer "+preTok.AccessToken)
 	if st != http.StatusUnauthorized {
 		t.Fatalf("old server token on replica B = %d, want 401", st)
 	}
@@ -158,11 +124,11 @@ func TestRule_identity_52_Reset(t *testing.T) {
 	graceTarget := registerSecretAgent(t, a, "reset-grace-52")
 	_ = updateClientOK(t, a, graceTarget.ClientID, graceTarget.RegistrationAccessToken, fmt.Sprintf(`{"client_id":%q}`, graceTarget.ClientID))
 	graceID := apiIdentityID(t, a, graceTarget.ClientID)
-	if st, _, raw := resetRawReq(t, a, http.MethodPost, fmt.Sprintf("/v1/identities/%d/reset-credential", graceID),
+	if st, _, raw := rawReq(t, a, http.MethodPost, fmt.Sprintf("/v1/identities/%d/reset-credential", graceID),
 		"", "", "Authorization", "Bearer "+adm.Token); st != http.StatusOK {
 		t.Fatalf("resetCredential(graceTarget) = %d (%s), want 200", st, safeErrCode(raw))
 	}
-	if st, _, raw := clientRawReq(t, b, http.MethodPut, "/oauth/register/"+graceTarget.ClientID, "application/json",
+	if st, _, raw := rawReq(t, b, http.MethodPut, "/oauth/register/"+graceTarget.ClientID, "application/json",
 		fmt.Sprintf(`{"client_id":%q}`, graceTarget.ClientID), "Authorization", "Bearer "+graceTarget.RegistrationAccessToken); st != http.StatusUnauthorized {
 		t.Fatalf("window reg token on replica B after reset = %d (%s), want 401", st, safeErrCode(raw))
 	}
@@ -171,55 +137,50 @@ func TestRule_identity_52_Reset(t *testing.T) {
 	}
 
 	// Register with the reset token on replica B -> 201, keeps the identity's id, replaces credential.
-	st, _, raw = resetRawReq(t, b, http.MethodPost, "/oauth/register", "application/json",
+	st, _, raw = rawReq(t, b, http.MethodPost, "/oauth/register", "application/json",
 		fmt.Sprintf(`{"client_name":%q,"token_endpoint_auth_method":"client_secret_basic"}`, targetName),
 		"Authorization", "Bearer "+rr.EnrollmentToken)
 	if st != http.StatusCreated {
-		t.Fatalf("register with reset token = %d %s, want 201", st, raw)
+		t.Fatalf("register with reset token = %d (%s), want 201", st, safeErrCode(raw))
 	}
 	var reg struct {
 		ClientID                string `json:"client_id"`
 		ClientSecret            string `json:"client_secret"`
 		RegistrationAccessToken string `json:"registration_access_token"`
 	}
-	if err := json.Unmarshal(raw, &reg); err != nil {
-		t.Fatal(err)
-	}
+	decodeJSON(t, raw, &reg, "register with reset token")
 	if reg.ClientID != targetName || reg.ClientSecret == "" || reg.ClientSecret == created.ClientSecret {
-		t.Fatalf("unexpected register response: %+v", reg)
+		t.Fatalf("unexpected register response: client_id=%q hasSecret=%v secretChanged=%v",
+			reg.ClientID, reg.ClientSecret != "", reg.ClientSecret != created.ClientSecret)
 	}
 
 	// New secret works on replica A and whoami confirms the original identity id is kept.
-	st, _, raw = resetRawReq(t, a, http.MethodPost, "/oauth/token", "application/x-www-form-urlencoded",
+	st, _, raw = rawReq(t, a, http.MethodPost, "/oauth/token", "application/x-www-form-urlencoded",
 		"grant_type=client_credentials", "Authorization", basicHeader(targetName, reg.ClientSecret))
 	if st != http.StatusOK {
-		t.Fatalf("new secret issueToken on replica A = %d %s, want 200", st, raw)
+		t.Fatalf("new secret issueToken on replica A = %d (%s), want 200", st, safeErrCode(raw))
 	}
 	var postTok resetTokenResp
-	if err := json.Unmarshal(raw, &postTok); err != nil {
-		t.Fatal(err)
-	}
-	st, _, raw = resetRawReq(t, a, http.MethodGet, "/v1/whoami", "", "", "Authorization", "Bearer "+postTok.AccessToken)
+	decodeJSON(t, raw, &postTok, "post-reset token")
+	st, _, raw = rawReq(t, a, http.MethodGet, "/v1/whoami", "", "", "Authorization", "Bearer "+postTok.AccessToken)
 	if st != http.StatusOK {
-		t.Fatalf("post-reset whoami = %d %s, want 200", st, raw)
+		t.Fatalf("post-reset whoami = %d (%s), want 200", st, safeErrCode(raw))
 	}
 	var me struct {
 		ID   int64  `json:"id"`
 		Name string `json:"name"`
 	}
-	if err := json.Unmarshal(raw, &me); err != nil {
-		t.Fatal(err)
-	}
+	decodeJSON(t, raw, &me, "post-reset whoami")
 	if me.ID != created.Identity.ID || me.Name != targetName {
 		t.Fatalf("whoami after reset = %+v, want id=%d name=%s", me, created.Identity.ID, targetName)
 	}
 
 	// A second registration with the spent reset token is 401 invalid_client.
-	st, _, raw = resetRawReq(t, a, http.MethodPost, "/oauth/register", "application/json",
+	st, _, raw = rawReq(t, a, http.MethodPost, "/oauth/register", "application/json",
 		fmt.Sprintf(`{"client_name":%q,"token_endpoint_auth_method":"client_secret_basic"}`, targetName),
 		"Authorization", "Bearer "+rr.EnrollmentToken)
-	if st != http.StatusUnauthorized || !strings.Contains(string(raw), `"invalid_client"`) {
-		t.Fatalf("second register with reset token = %d %s, want 401 invalid_client", st, raw)
+	if st != http.StatusUnauthorized || safeErrCode(raw) != "invalid_client" {
+		t.Fatalf("second register with reset token = %d (%s), want 401 invalid_client", st, safeErrCode(raw))
 	}
 }
 
@@ -231,38 +192,34 @@ func TestRule_identity_52_TwoResets(t *testing.T) {
 	target := fixture.NewAgent(t, in.Env)
 
 	resetPath := fmt.Sprintf("/v1/identities/%d/reset-credential", target.ID)
-	st, _, raw1 := resetRawReq(t, in, http.MethodPost, resetPath, "", "", "Authorization", "Bearer "+adm.Token)
+	st, _, raw1 := rawReq(t, in, http.MethodPost, resetPath, "", "", "Authorization", "Bearer "+adm.Token)
 	if st != http.StatusOK {
-		t.Fatalf("first reset = %d %s, want 200", st, raw1)
+		t.Fatalf("first reset = %d (%s), want 200", st, safeErrCode(raw1))
 	}
 	var r1 resetResp
-	if err := json.Unmarshal(raw1, &r1); err != nil {
-		t.Fatal(err)
-	}
+	decodeJSON(t, raw1, &r1, "first reset")
 
-	st, _, raw2 := resetRawReq(t, in, http.MethodPost, resetPath, "", "", "Authorization", "Bearer "+adm.Token)
+	st, _, raw2 := rawReq(t, in, http.MethodPost, resetPath, "", "", "Authorization", "Bearer "+adm.Token)
 	if st != http.StatusOK {
-		t.Fatalf("second reset = %d %s, want 200", st, raw2)
+		t.Fatalf("second reset = %d (%s), want 200", st, safeErrCode(raw2))
 	}
 	var r2 resetResp
-	if err := json.Unmarshal(raw2, &r2); err != nil {
-		t.Fatal(err)
-	}
+	decodeJSON(t, raw2, &r2, "second reset")
 	if r1.EnrollmentToken == r2.EnrollmentToken {
 		t.Fatal("two resets returned the same token")
 	}
 
 	regBody := fmt.Sprintf(`{"client_name":%q,"token_endpoint_auth_method":"client_secret_basic"}`, target.Name)
-	st, _, raw := resetRawReq(t, in, http.MethodPost, "/oauth/register", "application/json", regBody,
+	st, _, raw := rawReq(t, in, http.MethodPost, "/oauth/register", "application/json", regBody,
 		"Authorization", "Bearer "+r1.EnrollmentToken)
-	if st != http.StatusUnauthorized || !strings.Contains(string(raw), `"invalid_client"`) {
-		t.Fatalf("register with superseded first reset token = %d %s, want 401 invalid_client", st, raw)
+	if st != http.StatusUnauthorized || safeErrCode(raw) != "invalid_client" {
+		t.Fatalf("register with superseded first reset token = %d (%s), want 401 invalid_client", st, safeErrCode(raw))
 	}
 
-	st, _, raw = resetRawReq(t, in, http.MethodPost, "/oauth/register", "application/json", regBody,
+	st, _, raw = rawReq(t, in, http.MethodPost, "/oauth/register", "application/json", regBody,
 		"Authorization", "Bearer "+r2.EnrollmentToken)
 	if st != http.StatusCreated {
-		t.Fatalf("register with second reset token = %d %s, want 201", st, raw)
+		t.Fatalf("register with second reset token = %d (%s), want 201", st, safeErrCode(raw))
 	}
 }
 
@@ -286,20 +243,18 @@ func TestRule_identity_52_RetiredConflict(t *testing.T) {
 
 	checkProblem := func(label, tok string, id int64, wantStatus int, wantCode string, wantRetryable bool) {
 		t.Helper()
-		st, _, raw := resetRawReq(t, in, http.MethodPost, fmt.Sprintf("/v1/identities/%d/reset-credential", id),
+		st, _, raw := rawReq(t, in, http.MethodPost, fmt.Sprintf("/v1/identities/%d/reset-credential", id),
 			"", "", "Authorization", "Bearer "+tok)
 		if st != wantStatus {
-			t.Fatalf("%s: status = %d %s, want %d", label, st, raw, wantStatus)
+			t.Fatalf("%s: status = %d (%s), want %d", label, st, safeErrCode(raw), wantStatus)
 		}
 		var prob struct {
 			Code      string `json:"code"`
 			Retryable bool   `json:"retryable"`
 		}
-		if err := json.Unmarshal(raw, &prob); err != nil {
-			t.Fatalf("%s: unmarshal problem: %v (%s)", label, err, raw)
-		}
+		decodeJSON(t, raw, &prob, label+" problem")
 		if prob.Code != wantCode || prob.Retryable != wantRetryable {
-			t.Fatalf("%s: problem = %+v, want code=%q retryable=%v", label, prob, wantCode, wantRetryable)
+			t.Fatalf("%s: problem = (%s, retryable=%v), want code=%q retryable=%v", label, safeErrCode(raw), prob.Retryable, wantCode, wantRetryable)
 		}
 	}
 
@@ -315,10 +270,10 @@ func TestRule_identity_52_RetiredConflict(t *testing.T) {
 
 	// Idempotency-Key is refused with 400 validation (api-50).
 	liveTarget := fixture.NewAgent(t, in.Env)
-	st, _, raw := resetRawReq(t, in, http.MethodPost, fmt.Sprintf("/v1/identities/%d/reset-credential", liveTarget.ID),
+	st, _, raw := rawReq(t, in, http.MethodPost, fmt.Sprintf("/v1/identities/%d/reset-credential", liveTarget.ID),
 		"", "", "Authorization", "Bearer "+adm.Token, "Idempotency-Key", "reset-idem-key-1")
-	if st != http.StatusBadRequest || !strings.Contains(string(raw), `"validation"`) {
-		t.Fatalf("Idempotency-Key on resetCredential = %d %s, want 400 validation", st, raw)
+	if st != http.StatusBadRequest || safeErrCode(raw) != "validation" {
+		t.Fatalf("Idempotency-Key on resetCredential = %d (%s), want 400 validation", st, safeErrCode(raw))
 	}
 }
 
@@ -327,15 +282,13 @@ func TestRule_log_05_ResetCredential(t *testing.T) {
 	adm := fixture.NewAgent(t, in.Env, fixture.WithAdmin())
 	target := fixture.NewAgent(t, in.Env)
 
-	st, _, raw := resetRawReq(t, in, http.MethodPost, fmt.Sprintf("/v1/identities/%d/reset-credential", target.ID),
+	st, _, raw := rawReq(t, in, http.MethodPost, fmt.Sprintf("/v1/identities/%d/reset-credential", target.ID),
 		"", "", "Authorization", "Bearer "+adm.Token)
 	if st != http.StatusOK {
-		t.Fatalf("resetCredential = %d %s, want 200", st, raw)
+		t.Fatalf("resetCredential = %d (%s), want 200", st, safeErrCode(raw))
 	}
 	var rr resetResp
-	if err := json.Unmarshal(raw, &rr); err != nil {
-		t.Fatal(err)
-	}
+	decodeJSON(t, raw, &rr, "resetCredential")
 
 	logs := in.LogText()
 	if strings.Contains(logs, rr.EnrollmentToken) {
@@ -382,19 +335,17 @@ func TestRule_identity_52_BootstrapBoundKeepsKind_API(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	st, _, raw := resetRawReq(t, in, http.MethodPost, "/v1/identities", "application/json",
+	st, _, raw := rawReq(t, in, http.MethodPost, "/v1/identities", "application/json",
 		string(createBody), "Authorization", "Bearer "+adm.Token)
 	if st != http.StatusCreated {
-		t.Fatalf("createIdentity = %d %s, want 201", st, raw)
+		t.Fatalf("createIdentity = %d (%s), want 201", st, safeErrCode(raw))
 	}
 	var created struct {
 		Identity struct {
 			ID int64 `json:"id"`
 		} `json:"identity"`
 	}
-	if err := json.Unmarshal(raw, &created); err != nil {
-		t.Fatal(err)
-	}
+	decodeJSON(t, raw, &created, "createIdentity")
 
 	d := in.Store.Dialect()
 	p := d.Placeholder
@@ -405,15 +356,13 @@ func TestRule_identity_52_BootstrapBoundKeepsKind_API(t *testing.T) {
 	}
 
 	// Admin resets the bootstrap-bound agent's credential.
-	st, _, raw = resetRawReq(t, in, http.MethodPost, fmt.Sprintf("/v1/identities/%d/reset-credential", created.Identity.ID),
+	st, _, raw = rawReq(t, in, http.MethodPost, fmt.Sprintf("/v1/identities/%d/reset-credential", created.Identity.ID),
 		"", "", "Authorization", "Bearer "+adm.Token)
 	if st != http.StatusOK {
-		t.Fatalf("resetCredential = %d %s, want 200", st, raw)
+		t.Fatalf("resetCredential = %d (%s), want 200", st, safeErrCode(raw))
 	}
 	var rr resetResp
-	if err := json.Unmarshal(raw, &rr); err != nil {
-		t.Fatal(err)
-	}
+	decodeJSON(t, raw, &rr, "resetCredential")
 
 	// Attempting to switch to private_key_jwt is refused with 400 invalid_client_metadata.
 	switchBody, err := json.Marshal(map[string]any{ //nolint:gosec // OAuth token_endpoint_auth_method name, not a secret
@@ -424,10 +373,10 @@ func TestRule_identity_52_BootstrapBoundKeepsKind_API(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	st, _, raw = resetRawReq(t, in, http.MethodPost, "/oauth/register", "application/json",
+	st, _, raw = rawReq(t, in, http.MethodPost, "/oauth/register", "application/json",
 		string(switchBody), "Authorization", "Bearer "+rr.EnrollmentToken)
-	if st != http.StatusBadRequest || !strings.Contains(string(raw), `"invalid_client_metadata"`) {
-		t.Fatalf("bootstrap-bound method switch = %d %s, want 400 invalid_client_metadata", st, raw)
+	if st != http.StatusBadRequest || safeErrCode(raw) != "invalid_client_metadata" {
+		t.Fatalf("bootstrap-bound method switch = %d (%s), want 400 invalid_client_metadata", st, safeErrCode(raw))
 	}
 
 	// The reset token was NOT spent, so redeeming with the original method succeeds.
@@ -438,10 +387,10 @@ func TestRule_identity_52_BootstrapBoundKeepsKind_API(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	st, _, raw = resetRawReq(t, in, http.MethodPost, "/oauth/register", "application/json",
+	st, _, raw = rawReq(t, in, http.MethodPost, "/oauth/register", "application/json",
 		string(sameBody), "Authorization", "Bearer "+rr.EnrollmentToken)
 	if st != http.StatusCreated {
-		t.Fatalf("bootstrap-bound same-method redeem = %d %s, want 201", st, raw)
+		t.Fatalf("bootstrap-bound same-method redeem = %d (%s), want 201", st, safeErrCode(raw))
 	}
 }
 
@@ -458,11 +407,11 @@ func TestRule_identity_52_AdminDemotedOrRetiredAtLock(t *testing.T) {
 	seedTarget := func(t *testing.T, adm fixture.Agent, prefix string) (id int64, name, secret, tok string) {
 		t.Helper()
 		name = a.Env.Unique(prefix)
-		st, _, raw := resetRawReq(t, a, http.MethodPost, "/v1/identities", "application/json",
+		st, _, raw := rawReq(t, a, http.MethodPost, "/v1/identities", "application/json",
 			fmt.Sprintf(`{"name":%q,"kind":"agent","token_endpoint_auth_method":"client_secret_basic"}`, name),
 			"Authorization", "Bearer "+adm.Token)
 		if st != http.StatusCreated {
-			t.Fatalf("create target = %d %s, want 201", st, raw)
+			t.Fatalf("create target = %d (%s), want 201", st, safeErrCode(raw))
 		}
 		var created struct {
 			Identity struct {
@@ -470,31 +419,27 @@ func TestRule_identity_52_AdminDemotedOrRetiredAtLock(t *testing.T) {
 			} `json:"identity"`
 			ClientSecret string `json:"client_secret"`
 		}
-		if err := json.Unmarshal(raw, &created); err != nil {
-			t.Fatal(err)
-		}
-		st, _, raw = resetRawReq(t, a, http.MethodPost, "/oauth/token", "application/x-www-form-urlencoded",
+		decodeJSON(t, raw, &created, "create target")
+		st, _, raw = rawReq(t, a, http.MethodPost, "/oauth/token", "application/x-www-form-urlencoded",
 			"grant_type=client_credentials", "Authorization", basicHeader(name, created.ClientSecret))
 		if st != http.StatusOK {
-			t.Fatalf("issue target token = %d %s, want 200", st, raw)
+			t.Fatalf("issue target token = %d (%s), want 200", st, safeErrCode(raw))
 		}
 		var tr resetTokenResp
-		if err := json.Unmarshal(raw, &tr); err != nil {
-			t.Fatal(err)
-		}
+		decodeJSON(t, raw, &tr, "issue target token")
 		return created.Identity.ID, name, created.ClientSecret, tr.AccessToken
 	}
 
 	assertUntouched := func(t *testing.T, id int64, name, secret, tok string) {
 		t.Helper()
-		st, _, raw := resetRawReq(t, b, http.MethodPost, "/oauth/token", "application/x-www-form-urlencoded",
+		st, _, raw := rawReq(t, b, http.MethodPost, "/oauth/token", "application/x-www-form-urlencoded",
 			"grant_type=client_credentials", "Authorization", basicHeader(name, secret))
 		if st != http.StatusOK {
-			t.Fatalf("target secret after refused reset = %d %s, want 200", st, raw)
+			t.Fatalf("target secret after refused reset = %d (%s), want 200", st, safeErrCode(raw))
 		}
-		st, _, raw = resetRawReq(t, b, http.MethodGet, "/v1/whoami", "", "", "Authorization", "Bearer "+tok)
+		st, _, raw = rawReq(t, b, http.MethodGet, "/v1/whoami", "", "", "Authorization", "Bearer "+tok)
 		if st != http.StatusOK {
-			t.Fatalf("target server token after refused reset = %d %s, want 200", st, raw)
+			t.Fatalf("target server token after refused reset = %d (%s), want 200", st, safeErrCode(raw))
 		}
 		p := b.Store.Dialect().Placeholder
 		var resetTokens int

@@ -19,6 +19,7 @@ import (
 	"github.com/ericfitz/agentmesh/internal/config"
 	"github.com/ericfitz/agentmesh/internal/handlers"
 	"github.com/ericfitz/agentmesh/internal/opmeta"
+	"github.com/ericfitz/agentmesh/internal/problem"
 )
 
 // tryRawReq sends one HTTP request and returns any build, transport, or read
@@ -67,11 +68,104 @@ func rawReq(t *testing.T, in *apitest.Instance, method, path, contentType, body 
 	return st, hdr, raw
 }
 
+// safeErrCode extracts only known non-secret OAuth/problem error codes from raw
+// response bytes so test failure messages never print issued credentials or
+// arbitrary response content.
+func safeErrCode(raw []byte) string {
+	var body struct {
+		Error string `json:"error"`
+		Code  string `json:"code"`
+	}
+	if err := json.Unmarshal(raw, &body); err == nil {
+		switch body.Error {
+		case "invalid_request",
+			"unsupported_grant_type",
+			"invalid_client",
+			"invalid_client_metadata",
+			"temporarily_unavailable":
+			return body.Error
+		}
+		if body.Code != "" && slices.Contains(problem.Codes(), problem.Code(body.Code)) {
+			return body.Code
+		}
+		if body.Error != "" || body.Code != "" {
+			return fmt.Sprintf("<unknown> len=%d", len(raw))
+		}
+	}
+	return fmt.Sprintf("len=%d", len(raw))
+}
+
+// decodeJSON unmarshals raw into out without printing raw bytes or decoder
+// error text (which can include overflowing JSON literals) on failure.
+func decodeJSON(t testing.TB, raw []byte, out any, what string) {
+	t.Helper()
+	if err := json.Unmarshal(raw, out); err != nil {
+		t.Fatalf("unmarshal %s: invalid JSON (%d bytes)", what, len(raw))
+	}
+}
+
+type helperFailure struct {
+	testing.TB
+	message string
+}
+
+func (f *helperFailure) Fatalf(format string, args ...any) {
+	f.message += fmt.Sprintf(format, args...)
+}
+
+func TestSafeErrCodeAndDecodeJSONOmitsBody(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		body string
+		want string
+	}{
+		{"oauth error", `{"error":"invalid_client","detail":"private-marker"}`, "invalid_client"},
+		{"problem code", `{"code":"forbidden","detail":"private-marker"}`, "forbidden"},
+		{"unknown oauth error", `{"error":"private-marker"}`, fmt.Sprintf("<unknown> len=%d", len(`{"error":"private-marker"}`))},
+		{"unknown problem code", `{"code":"private-marker"}`, fmt.Sprintf("<unknown> len=%d", len(`{"code":"private-marker"}`))},
+		{"unexpected token 200", `{"access_token":"amtok_private-marker","token_type":"Bearer"}`, fmt.Sprintf("len=%d", len(`{"access_token":"amtok_private-marker","token_type":"Bearer"}`))},
+		{"invalid JSON", `{"client_secret":"amsec_private-marker"`, fmt.Sprintf("len=%d", len(`{"client_secret":"amsec_private-marker"`))},
+		{"overflowing number", `{"code":"forbidden","n":123456789e9999}`, "forbidden"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := safeErrCode([]byte(tc.body))
+			if strings.Contains(got, "private-marker") || strings.Contains(got, "123456789") {
+				t.Fatalf("safeErrCode leaked body content: %q", got)
+			}
+			if got != tc.want {
+				t.Fatalf("safeErrCode = %q, want %q", got, tc.want)
+			}
+		})
+	}
+
+	for _, tc := range []struct {
+		name string
+		body string
+	}{
+		{"invalid JSON", `{"access_token":"amtok_private-marker"`},
+		{"overflowing number", `{"n":123456789e9999}`},
+	} {
+		t.Run("decodeJSON/"+tc.name, func(t *testing.T) {
+			f := &helperFailure{TB: t}
+			var dst map[string]any
+			decodeJSON(f, []byte(tc.body), &dst, "token")
+			want := fmt.Sprintf("unmarshal token: invalid JSON (%d bytes)", len(tc.body))
+			if f.message != want {
+				t.Fatalf("decodeJSON diagnostic = %q, want %q", f.message, want)
+			}
+		})
+	}
+
+	if _, _, _, err := tryRawReq(t.Context(), &apitest.Instance{}, http.MethodGet, "/v1/info", "", "", "Authorization"); err == nil {
+		t.Fatal("tryRawReq accepted odd header count")
+	}
+}
+
 func TestRule_identity_29_Metadata(t *testing.T) {
 	in := apitest.StartReal(t)
 	status, _, raw := rawReq(t, in, http.MethodGet, "/.well-known/oauth-authorization-server", "", "")
 	if status != http.StatusOK {
-		t.Fatalf("metadata status = %d %s, want 200", status, raw)
+		t.Fatalf("metadata status = %d (%s), want 200", status, safeErrCode(raw))
 	}
 	var doc struct {
 		Issuer             string   `json:"issuer"`
@@ -82,9 +176,7 @@ func TestRule_identity_29_Metadata(t *testing.T) {
 		AuthMethods        []string `json:"token_endpoint_auth_methods_supported"`
 		AuthSigningAlgVals []string `json:"token_endpoint_auth_signing_alg_values_supported"`
 	}
-	if err := json.Unmarshal(raw, &doc); err != nil {
-		t.Fatalf("unmarshal metadata: %v (%s)", err, raw)
-	}
+	decodeJSON(t, raw, &doc, "metadata")
 	wantIssuer := strings.TrimRight(in.Issuer, "/")
 	if doc.Issuer != wantIssuer {
 		t.Errorf("issuer = %q, want %q", doc.Issuer, wantIssuer)
@@ -124,12 +216,10 @@ func TestRule_identity_29_IssuerNeverFromHost(t *testing.T) {
 		}
 		status, _, raw := rawReq(t, in, http.MethodGet, "/.well-known/oauth-authorization-server", "", "", hdrs...)
 		if status != http.StatusOK {
-			t.Fatalf("Host=%q metadata status = %d %s, want 200", host, status, raw)
+			t.Fatalf("Host=%q metadata status = %d (%s), want 200", host, status, safeErrCode(raw))
 		}
 		var m map[string]any
-		if err := json.Unmarshal(raw, &m); err != nil {
-			t.Fatal(err)
-		}
+		decodeJSON(t, raw, &m, "metadata")
 		if m["issuer"] != configured {
 			t.Errorf("Host=%q issuer = %v, want %q", host, m["issuer"], configured)
 		}
@@ -152,12 +242,10 @@ func TestRule_api_71_Info(t *testing.T) {
 	})
 	status, _, raw := rawReq(t, in, http.MethodGet, "/v1/info", "", "")
 	if status != http.StatusOK {
-		t.Fatalf("getInfo status = %d %s, want 200", status, raw)
+		t.Fatalf("getInfo status = %d (%s), want 200", status, safeErrCode(raw))
 	}
 	var top map[string]any
-	if err := json.Unmarshal(raw, &top); err != nil {
-		t.Fatal(err)
-	}
+	decodeJSON(t, raw, &top, "info")
 	if top["api_version"] != "v1" {
 		t.Errorf("api_version = %v, want v1", top["api_version"])
 	}
@@ -218,8 +306,8 @@ func TestOAuth_BasicClientIDBound_API(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			hdr := "Basic " + base64.StdEncoding.EncodeToString([]byte(cid+":amsec_secret"))
 			status, _, raw := rawReq(t, in, http.MethodPost, "/oauth/token", "application/x-www-form-urlencoded", "grant_type=client_credentials", "Authorization", hdr)
-			if status != http.StatusUnauthorized || !strings.Contains(string(raw), `"invalid_client"`) {
-				t.Fatalf("%s: status %d %s, want 401 invalid_client", name, status, raw)
+			if status != http.StatusUnauthorized || safeErrCode(raw) != "invalid_client" {
+				t.Fatalf("%s: status %d (%s), want 401 invalid_client", name, status, safeErrCode(raw))
 			}
 			if strings.Contains(in.LogText(), cid) {
 				t.Errorf("%s: bad client_id leaked into logs", name)
@@ -239,8 +327,8 @@ func TestRule_api_50_OAuth_API(t *testing.T) {
 		{http.MethodPost, "/oauth/revoke", "application/x-www-form-urlencoded", "token=amtok_abc"},
 	} {
 		status, _, raw := rawReq(t, in, tc.method, tc.path, tc.ct, tc.body, "Idempotency-Key", "7d2c1f8e-0b1a-4f6c-9a64-2f5e9c1d3b77")
-		if status != http.StatusBadRequest || !strings.Contains(string(raw), `"invalid_request"`) {
-			t.Errorf("%s %s: status %d %s, want 400 invalid_request", tc.method, tc.path, status, raw)
+		if status != http.StatusBadRequest || safeErrCode(raw) != "invalid_request" {
+			t.Errorf("%s %s: status %d (%s), want 400 invalid_request", tc.method, tc.path, status, safeErrCode(raw))
 		}
 	}
 }

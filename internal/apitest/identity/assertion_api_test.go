@@ -228,22 +228,20 @@ func TestRule_identity_28_Accepts(t *testing.T) {
 			body := assertionForm(tc.clientID, oauth.AssertionTypeJWTBearer, tc.tok)
 			st, hdr, raw := rawReq(t, in, http.MethodPost, "/oauth/token", "application/x-www-form-urlencoded", body)
 			if st != http.StatusOK {
-				t.Fatalf("status = %d %s, want 200", st, raw)
+				t.Fatalf("status = %d (%s), want 200", st, safeErrCode(raw))
 			}
 			if hdr.Get("Cache-Control") != "no-store" {
 				t.Fatalf("Cache-Control = %q, want no-store", hdr.Get("Cache-Control"))
 			}
 			var tok tokenResp
-			if err := json.Unmarshal(raw, &tok); err != nil {
-				t.Fatal(err)
-			}
+			decodeJSON(t, raw, &tok, "token")
 			if !strings.HasPrefix(tok.AccessToken, "amtok_") {
-				t.Fatalf("unexpected access_token %q", tok.AccessToken)
+				t.Fatalf("access_token missing amtok_ prefix (len=%d)", len(tok.AccessToken))
 			}
 			// Verify whoami accepts the issued token.
 			st, _, raw = rawReq(t, in, http.MethodGet, "/v1/whoami", "", "", "Authorization", "Bearer "+tok.AccessToken)
 			if st != http.StatusOK || !strings.Contains(string(raw), `"`+tc.wantName+`"`) {
-				t.Fatalf("whoami: %d %s", st, raw)
+				t.Fatalf("whoami: %d (%s)", st, safeErrCode(raw))
 			}
 		})
 	}
@@ -263,8 +261,8 @@ func TestRule_identity_28_Refusals(t *testing.T) {
 	// Baseline: wrong Basic secret answer (status, Content-Type, Cache-Control, body bytes).
 	baseSt, baseHdr, baseBody := rawReq(t, in, http.MethodPost, "/oauth/token", "application/x-www-form-urlencoded",
 		"grant_type=client_credentials", "Authorization", basicHeader("ref-sec", "amsec_wrong"))
-	if baseSt != http.StatusUnauthorized || !strings.Contains(string(baseBody), `"invalid_client"`) {
-		t.Fatalf("baseline wrong secret: %d %s", baseSt, baseBody)
+	if baseSt != http.StatusUnauthorized || safeErrCode(baseBody) != "invalid_client" {
+		t.Fatalf("baseline wrong secret: %d (%s)", baseSt, safeErrCode(baseBody))
 	}
 
 	dbNow, err := in.Store.Now(t.Context())
@@ -348,8 +346,8 @@ func TestRule_identity_28_Refusals(t *testing.T) {
 			st, hdr, raw := rawReq(t, in, http.MethodPost, "/oauth/token", "application/x-www-form-urlencoded", body)
 			gotHdr := normHeaders(hdr)
 			if st != baseSt || !bytes.Equal(raw, baseBody) || fmt.Sprint(gotHdr) != fmt.Sprint(wantHdr) {
-				t.Fatalf("%s differs from wrong-secret baseline: got (%d, %v, %s), want (%d, %v, %s)",
-					name, st, gotHdr, raw, baseSt, wantHdr, baseBody)
+				t.Fatalf("%s differs from wrong-secret baseline: got (%d, %v, %s, len=%d), want (%d, %v, %s, len=%d) bodyEqual=%v",
+					name, st, gotHdr, safeErrCode(raw), len(raw), baseSt, wantHdr, safeErrCode(baseBody), len(baseBody), bytes.Equal(raw, baseBody))
 			}
 		})
 	}
@@ -361,16 +359,16 @@ func TestRule_identity_28_Refusals(t *testing.T) {
 	// TestRule_identity_28_AssertionPattern).
 	st, hdr, raw := rawReq(t, in, http.MethodPost, "/oauth/token", "application/x-www-form-urlencoded",
 		assertionForm("ref-jwt", oauth.AssertionTypeJWTBearer, strings.Repeat("a", 8193)))
-	if st != http.StatusBadRequest || hdr.Get("Cache-Control") != "no-store" || !strings.Contains(string(raw), `"invalid_request"`) {
-		t.Fatalf("over 8192 bytes: %d %s, want 400 invalid_request", st, raw)
+	if st != http.StatusBadRequest || hdr.Get("Cache-Control") != "no-store" || safeErrCode(raw) != "invalid_request" {
+		t.Fatalf("over 8192 bytes: %d (%s), want 400 invalid_request", st, safeErrCode(raw))
 	}
 
 	// Basic credentials combined with an assertion -> 400 invalid_request.
 	st, hdr, raw = rawReq(t, in, http.MethodPost, "/oauth/token", "application/x-www-form-urlencoded",
 		assertionForm("", oauth.AssertionTypeJWTBearer, validTok),
 		"Authorization", basicHeader("ref-sec", sec))
-	if st != http.StatusBadRequest || hdr.Get("Cache-Control") != "no-store" || !strings.Contains(string(raw), `"invalid_request"`) {
-		t.Fatalf("basic + assertion: %d %s, want 400 invalid_request", st, raw)
+	if st != http.StatusBadRequest || hdr.Get("Cache-Control") != "no-store" || safeErrCode(raw) != "invalid_request" {
+		t.Fatalf("basic + assertion: %d (%s), want 400 invalid_request", st, safeErrCode(raw))
 	}
 }
 
@@ -412,7 +410,7 @@ func TestRule_api_33_ReplaySharedByReplicas(t *testing.T) {
 	release()
 	stA := awaitPausedReq(t, resA).status
 	if stB != http.StatusOK || stA != http.StatusUnauthorized {
-		t.Fatalf("forced replay: stB=%d (%s) stA=%d, want 200 and 401", stB, rawB, stA)
+		t.Fatalf("forced replay: stB=%d (%s) stA=%d, want 200 and 401", stB, safeErrCode(rawB), stA)
 	}
 	if n := countTokens(); n != 1 {
 		t.Fatalf("tokens after forced replay = %d, want 1", n)
@@ -499,8 +497,8 @@ func TestAssertion_SpentWhenAccepted(t *testing.T) {
 
 	// Replay of the same assertion must be refused as invalid_client because its jti was spent.
 	st2, _, raw2 := rawReq(t, in, http.MethodPost, "/oauth/token", "application/x-www-form-urlencoded", form)
-	if st2 != http.StatusUnauthorized || !strings.Contains(string(raw2), `"invalid_client"`) {
-		t.Fatalf("replay of spent assertion = %d %s, want 401 invalid_client", st2, raw2)
+	if st2 != http.StatusUnauthorized || safeErrCode(raw2) != "invalid_client" {
+		t.Fatalf("replay of spent assertion = %d (%s), want 401 invalid_client", st2, safeErrCode(raw2))
 	}
 }
 
@@ -525,7 +523,7 @@ func TestRule_identity_28_ExpiryEdge_API(t *testing.T) {
 	// 1. Original request succeeds and records edge-jti.
 	st1, _, raw1 := rawReq(t, in, http.MethodPost, "/oauth/token", "application/x-www-form-urlencoded", form)
 	if st1 != http.StatusOK {
-		t.Fatalf("first request = %d %s, want 200", st1, raw1)
+		t.Fatalf("first request = %d (%s), want 200", st1, safeErrCode(raw1))
 	}
 
 	// 2. Replay sent immediately is verified before exp, then paused at before_record.
@@ -629,7 +627,7 @@ func TestJTI_PurgeOnlyAfterSignature(t *testing.T) {
 	st, _, raw := rawReq(t, in, http.MethodPost, "/oauth/token", "application/x-www-form-urlencoded",
 		assertionForm("psig-jwt", oauth.AssertionTypeJWTBearer, goodTok))
 	if st != http.StatusOK {
-		t.Fatalf("good sig status = %d %s, want 200", st, raw)
+		t.Fatalf("good sig status = %d (%s), want 200", st, safeErrCode(raw))
 	}
 	if err := in.Store.SQL().QueryRowContext(t.Context(),
 		"SELECT count(*) FROM assertion_jtis WHERE identity_id = "+p(1)+" AND jti = "+p(2),
@@ -683,7 +681,7 @@ func TestJTI_PurgeFailureKeepsReplayCheck(t *testing.T) {
 	elapsed := time.Since(start)
 	limit := identities.JTIPurgeBound + store.AbortGrace + 2*time.Second
 	if st != http.StatusOK {
-		t.Fatalf("status = %d %s, want 200 despite purge failure", st, raw)
+		t.Fatalf("status = %d (%s), want 200 despite purge failure", st, safeErrCode(raw))
 	}
 	if elapsed > limit {
 		t.Fatalf("token request took %v, exceeded bound %v", elapsed, limit)
@@ -691,8 +689,8 @@ func TestJTI_PurgeFailureKeepsReplayCheck(t *testing.T) {
 
 	// Replay must be refused (jti was recorded despite purge failure).
 	st2, _, raw2 := rawReq(t, in, http.MethodPost, "/oauth/token", "application/x-www-form-urlencoded", form)
-	if st2 != http.StatusUnauthorized || !strings.Contains(string(raw2), `"invalid_client"`) {
-		t.Fatalf("replay after purge failure = %d %s, want 401 invalid_client", st2, raw2)
+	if st2 != http.StatusUnauthorized || safeErrCode(raw2) != "invalid_client" {
+		t.Fatalf("replay after purge failure = %d (%s), want 401 invalid_client", st2, safeErrCode(raw2))
 	}
 
 	_ = lockTx.Rollback()
@@ -735,23 +733,23 @@ func TestAssertion_FailedAttemptsRateLimited(t *testing.T) {
 			bad := makeTok("rl-sig", "rlsig-k1", fmt.Sprintf("badsig-%d", i), edWrong)
 			st, _, raw := rawReq(t, in, http.MethodPost, "/oauth/token", "application/x-www-form-urlencoded",
 				assertionForm("rl-sig", oauth.AssertionTypeJWTBearer, bad))
-			if st != http.StatusUnauthorized || !strings.Contains(string(raw), `"invalid_client"`) {
-				t.Fatalf("bad sig attempt %d = %d %s, want 401 invalid_client", i+1, st, raw)
+			if st != http.StatusUnauthorized || safeErrCode(raw) != "invalid_client" {
+				t.Fatalf("bad sig attempt %d = %d (%s), want 401 invalid_client", i+1, st, safeErrCode(raw))
 			}
 		}
 		// 6th request with a valid fresh assertion is blocked by per-(client_id, addr) Attempts.
 		good := makeTok("rl-sig", "rlsig-k1", "good-after-badsig", edSig)
 		st, hdr, raw := rawReq(t, in, http.MethodPost, "/oauth/token", "application/x-www-form-urlencoded",
 			assertionForm("rl-sig", oauth.AssertionTypeJWTBearer, good))
-		if st != http.StatusTooManyRequests || hdr.Get("Retry-After") == "" || hdr.Get("Cache-Control") != "no-store" || !strings.Contains(string(raw), `"temporarily_unavailable"`) {
-			t.Fatalf("6th request after 5 bad sigs = %d hdr=%v %s, want 429 temporarily_unavailable with Retry-After", st, hdr, raw)
+		if st != http.StatusTooManyRequests || hdr.Get("Retry-After") == "" || hdr.Get("Cache-Control") != "no-store" || safeErrCode(raw) != "temporarily_unavailable" {
+			t.Fatalf("6th request after 5 bad sigs = %d hdr=%v (%s), want 429 temporarily_unavailable with Retry-After", st, hdr, safeErrCode(raw))
 		}
 		// Another client_id from the same source address is unaffected.
 		other := makeTok("rl-other", "rloth-k1", "other-ok", edOther)
 		st, _, raw = rawReq(t, in, http.MethodPost, "/oauth/token", "application/x-www-form-urlencoded",
 			assertionForm("rl-other", oauth.AssertionTypeJWTBearer, other))
 		if st != http.StatusOK {
-			t.Fatalf("other client_id from same address = %d %s, want 200", st, raw)
+			t.Fatalf("other client_id from same address = %d (%s), want 200", st, safeErrCode(raw))
 		}
 	})
 
@@ -760,20 +758,20 @@ func TestAssertion_FailedAttemptsRateLimited(t *testing.T) {
 		st, _, raw := rawReq(t, in, http.MethodPost, "/oauth/token", "application/x-www-form-urlencoded",
 			assertionForm("rl-replay", oauth.AssertionTypeJWTBearer, spent))
 		if st != http.StatusOK {
-			t.Fatalf("initial valid assertion = %d %s, want 200", st, raw)
+			t.Fatalf("initial valid assertion = %d (%s), want 200", st, safeErrCode(raw))
 		}
 		for i := range 5 {
 			st, _, raw = rawReq(t, in, http.MethodPost, "/oauth/token", "application/x-www-form-urlencoded",
 				assertionForm("rl-replay", oauth.AssertionTypeJWTBearer, spent))
-			if st != http.StatusUnauthorized || !strings.Contains(string(raw), `"invalid_client"`) {
-				t.Fatalf("replay attempt %d = %d %s, want 401 invalid_client", i+1, st, raw)
+			if st != http.StatusUnauthorized || safeErrCode(raw) != "invalid_client" {
+				t.Fatalf("replay attempt %d = %d (%s), want 401 invalid_client", i+1, st, safeErrCode(raw))
 			}
 		}
 		fresh := makeTok("rl-replay", "rlrep-k1", "fresh-after-replays", edReplay)
 		st, hdr, raw := rawReq(t, in, http.MethodPost, "/oauth/token", "application/x-www-form-urlencoded",
 			assertionForm("rl-replay", oauth.AssertionTypeJWTBearer, fresh))
-		if st != http.StatusTooManyRequests || hdr.Get("Retry-After") == "" || hdr.Get("Cache-Control") != "no-store" || !strings.Contains(string(raw), `"temporarily_unavailable"`) {
-			t.Fatalf("6th request after 5 replays = %d hdr=%v %s, want 429 temporarily_unavailable with Retry-After", st, hdr, raw)
+		if st != http.StatusTooManyRequests || hdr.Get("Retry-After") == "" || hdr.Get("Cache-Control") != "no-store" || safeErrCode(raw) != "temporarily_unavailable" {
+			t.Fatalf("6th request after 5 replays = %d hdr=%v (%s), want 429 temporarily_unavailable with Retry-After", st, hdr, safeErrCode(raw))
 		}
 	})
 }
@@ -836,17 +834,18 @@ identities:
 	st, hdr, raw := rawReq(t, in, http.MethodPost, "/oauth/token", "application/x-www-form-urlencoded",
 		assertionForm(jwtName, oauth.AssertionTypeJWTBearer, jwtTok))
 	if st != http.StatusOK || hdr.Get("Cache-Control") != "no-store" {
-		t.Fatalf("bootstrap private_key_jwt token = %d cc=%q %s, want 200 no-store", st, hdr.Get("Cache-Control"), raw)
+		t.Fatalf("bootstrap private_key_jwt token = %d cc=%q (%s), want 200 no-store", st, hdr.Get("Cache-Control"), safeErrCode(raw))
 	}
 	var tokResp struct {
 		AccessToken string `json:"access_token"`
 	}
-	if err := json.Unmarshal(raw, &tokResp); err != nil || !strings.HasPrefix(tokResp.AccessToken, "amtok_") {
-		t.Fatalf("unexpected token response: %s (err=%v)", raw, err)
+	decodeJSON(t, raw, &tokResp, "bootstrap jwt token")
+	if !strings.HasPrefix(tokResp.AccessToken, "amtok_") {
+		t.Fatalf("bootstrap jwt token missing amtok_ prefix (len=%d)", len(tokResp.AccessToken))
 	}
 	st, _, raw = rawReq(t, in, http.MethodGet, "/v1/whoami", "", "", "Authorization", "Bearer "+tokResp.AccessToken)
 	if st != http.StatusOK || !strings.Contains(string(raw), fmt.Sprintf(`"name":%q`, jwtName)) {
-		t.Fatalf("whoami with bootstrap jwt token = %d %s, want 200 for %s", st, raw, jwtName)
+		t.Fatalf("whoami with bootstrap jwt token = %d (%s), want 200 for %s", st, safeErrCode(raw), jwtName)
 	}
 
 	// 2. Control: the bootstrap-created client_secret_basic identity works with
@@ -854,7 +853,7 @@ identities:
 	st, _, raw = rawReq(t, in, http.MethodPost, "/oauth/token", "application/x-www-form-urlencoded",
 		"grant_type=client_credentials", "Authorization", basicHeader(secName, rawSecret))
 	if st != http.StatusOK {
-		t.Fatalf("bootstrap client_secret_basic control = %d %s, want 200", st, raw)
+		t.Fatalf("bootstrap client_secret_basic control = %d (%s), want 200", st, safeErrCode(raw))
 	}
 	// Presenting a private_key_jwt assertion for that secret-based identity is refused.
 	secTok := signAPIEd(`{"alg":"EdDSA","kid":"boot-k1"}`, mustMarshalAPI(t, map[string]any{
@@ -867,7 +866,7 @@ identities:
 	}), edK.priv)
 	st, _, raw = rawReq(t, in, http.MethodPost, "/oauth/token", "application/x-www-form-urlencoded",
 		assertionForm(secName, oauth.AssertionTypeJWTBearer, secTok))
-	if st != http.StatusUnauthorized || !strings.Contains(string(raw), `"invalid_client"`) {
-		t.Fatalf("bootstrap client_secret_basic assertion = %d %s, want 401 invalid_client", st, raw)
+	if st != http.StatusUnauthorized || safeErrCode(raw) != "invalid_client" {
+		t.Fatalf("bootstrap client_secret_basic assertion = %d (%s), want 401 invalid_client", st, safeErrCode(raw))
 	}
 }

@@ -1,18 +1,15 @@
 //go:build apitest
 
-package identity
+package identity_test
 
 import (
 	"bytes"
 	"context"
 	"database/sql"
-	"encoding/base64"
 	"encoding/json"
 	"fmt"
-	"io"
 	"log/slog"
 	"net/http"
-	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -213,31 +210,18 @@ admins:
 	})
 
 	// First request immediately obtains a token with the declared agent's secret.
-	basic := "Basic " + base64.StdEncoding.EncodeToString([]byte(url.QueryEscape(agentName)+":"+url.QueryEscape(rawSecret)))
-	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, in.URL+"/oauth/token", strings.NewReader("grant_type=client_credentials"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	req.Header.Set("Authorization", basic)
-	resp, err := in.Client.Do(req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = resp.Body.Close() }()
-	raw, _ := io.ReadAll(resp.Body)
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("token status = %d %s, want 200", resp.StatusCode, raw)
+	st, _, raw := rawReq(t, in, http.MethodPost, "/oauth/token", "application/x-www-form-urlencoded",
+		"grant_type=client_credentials", "Authorization", basicHeader(agentName, rawSecret))
+	if st != http.StatusOK {
+		t.Fatalf("token status = %d (%s), want 200", st, safeErrCode(raw))
 	}
 	var tok struct {
 		AccessToken string `json:"access_token"`
 		TokenType   string `json:"token_type"`
 	}
-	if err := json.Unmarshal(raw, &tok); err != nil {
-		t.Fatalf("unmarshal token: %v (%s)", err, raw)
-	}
+	decodeJSON(t, raw, &tok, "token")
 	if !strings.HasPrefix(tok.AccessToken, "amtok_") || tok.TokenType != "Bearer" {
-		t.Fatalf("unexpected token response: %+v", tok)
+		t.Fatalf("unexpected token response: hasPrefix=%v token_type=%q", strings.HasPrefix(tok.AccessToken, "amtok_"), tok.TokenType)
 	}
 	if strings.Contains(in.LogText(), rawSecret) {
 		t.Fatal("bootstrap logs leaked secret_file value")

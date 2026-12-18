@@ -69,15 +69,13 @@ func apiCountsForAgent(t *testing.T, in *apitest.Instance, clientID string) (liv
 
 func updateClientOK(t *testing.T, in *apitest.Instance, clientID, bearer, body string) updClientRegResp {
 	t.Helper()
-	st, _, raw := clientRawReq(t, in, http.MethodPut, "/oauth/register/"+clientID, "application/json",
+	st, _, raw := rawReq(t, in, http.MethodPut, "/oauth/register/"+clientID, "application/json",
 		body, "Authorization", "Bearer "+bearer)
 	if st != http.StatusOK {
 		t.Fatalf("updateClient(%s) = %d (%s), want 200", clientID, st, safeErrCode(raw))
 	}
 	var out updClientRegResp
-	if err := json.Unmarshal(raw, &out); err != nil {
-		t.Fatalf("unmarshal updateClient response: %v", err)
-	}
+	decodeJSON(t, raw, &out, "updateClient response")
 	return out
 }
 
@@ -203,18 +201,18 @@ func TestRule_identity_72_RepeatAfterLostResponse(t *testing.T) {
 		}
 
 		// First answer's secret and reg token are refused.
-		if st, _, raw := clientRawReq(t, in, http.MethodPost, "/oauth/token", "application/x-www-form-urlencoded",
+		if st, _, raw := rawReq(t, in, http.MethodPost, "/oauth/token", "application/x-www-form-urlencoded",
 			"grant_type=client_credentials", "Authorization", basicHeader(reg.ClientID, rot1.ClientSecret)); st != http.StatusUnauthorized {
 			t.Fatalf("lost-response secret = %d (%s), want 401", st, safeErrCode(raw))
 		}
-		if st, _, raw := clientRawReq(t, in, http.MethodPut, "/oauth/register/"+reg.ClientID, "application/json",
+		if st, _, raw := rawReq(t, in, http.MethodPut, "/oauth/register/"+reg.ClientID, "application/json",
 			body, "Authorization", "Bearer "+rot1.RegistrationAccessToken); st != http.StatusUnauthorized {
 			t.Fatalf("lost-response reg token = %d (%s), want 401", st, safeErrCode(raw))
 		}
 
 		// Second answer's secret and reg token both work.
 		tok := issueBasicToken(t, in, reg.ClientID, rot2.ClientSecret)
-		if st, _, _ := clientRawReq(t, in, http.MethodGet, "/v1/whoami", "", "", "Authorization", "Bearer "+tok); st != http.StatusOK {
+		if st, _, _ := rawReq(t, in, http.MethodGet, "/v1/whoami", "", "", "Authorization", "Bearer "+tok); st != http.StatusOK {
 			t.Fatalf("repeat secret token whoami = %d, want 200", st)
 		}
 		_ = updateClientOK(t, in, reg.ClientID, rot2.RegistrationAccessToken, body)
@@ -240,18 +238,18 @@ func TestRule_identity_72_RepeatAfterLostResponse(t *testing.T) {
 		}
 		// k2 and rot1's reg token are refused.
 		a2 := signClientEdAssertion(t, priv2, "gl-k2", reg.ClientID, in.URL, "gl-jti-k2", dbNow)
-		if st, _, raw := clientRawReq(t, in, http.MethodPost, "/oauth/token", "application/x-www-form-urlencoded",
+		if st, _, raw := rawReq(t, in, http.MethodPost, "/oauth/token", "application/x-www-form-urlencoded",
 			assertionForm(reg.ClientID, oauth.AssertionTypeJWTBearer, a2)); st != http.StatusUnauthorized {
 			t.Fatalf("lost-response k2 assertion = %d (%s), want 401", st, safeErrCode(raw))
 		}
-		if st, _, raw := clientRawReq(t, in, http.MethodPut, "/oauth/register/"+reg.ClientID, "application/json",
+		if st, _, raw := rawReq(t, in, http.MethodPut, "/oauth/register/"+reg.ClientID, "application/json",
 			jwtUpdateBody(t, reg.ClientID, k3), "Authorization", "Bearer "+rot1.RegistrationAccessToken); st != http.StatusUnauthorized {
 			t.Fatalf("lost-response jwt reg token = %d (%s), want 401", st, safeErrCode(raw))
 		}
 
 		// k3 and rot2's reg token both work.
 		a3 := signClientEdAssertion(t, priv3, "gl-k3", reg.ClientID, in.URL, "gl-jti-k3", dbNow)
-		if st, _, raw := clientRawReq(t, in, http.MethodPost, "/oauth/token", "application/x-www-form-urlencoded",
+		if st, _, raw := rawReq(t, in, http.MethodPost, "/oauth/token", "application/x-www-form-urlencoded",
 			assertionForm(reg.ClientID, oauth.AssertionTypeJWTBearer, a3)); st != http.StatusOK {
 			t.Fatalf("repeat k3 assertion = %d (%s), want 200", st, safeErrCode(raw))
 		}
@@ -270,7 +268,7 @@ func TestRule_identity_72_FirstTokenEndsWindow(t *testing.T) {
 	rotSec := updateClientOK(t, in, sec.ClientID, sec.RegistrationAccessToken, secBody)
 	_ = issueBasicToken(t, in, sec.ClientID, rotSec.ClientSecret)
 
-	if st, _, raw := clientRawReq(t, in, http.MethodPut, "/oauth/register/"+sec.ClientID, "application/json",
+	if st, _, raw := rawReq(t, in, http.MethodPut, "/oauth/register/"+sec.ClientID, "application/json",
 		secBody, "Authorization", "Bearer "+sec.RegistrationAccessToken); st != http.StatusUnauthorized || safeErrCode(raw) != "invalid_client" {
 		t.Fatalf("secret old reg token after first server token = %d (%s), want 401 invalid_client", st, safeErrCode(raw))
 	}
@@ -286,7 +284,7 @@ func TestRule_identity_72_FirstTokenEndsWindow(t *testing.T) {
 		t.Fatal(err)
 	}
 	a2 := signClientEdAssertion(t, priv2, "ft-k2", jwt.ClientID, in.URL, "ft-jti-k2", dbNow)
-	if st, _, raw := clientRawReq(t, in, http.MethodPost, "/oauth/token", "application/x-www-form-urlencoded",
+	if st, _, raw := rawReq(t, in, http.MethodPost, "/oauth/token", "application/x-www-form-urlencoded",
 		assertionForm(jwt.ClientID, oauth.AssertionTypeJWTBearer, a2)); st != http.StatusOK {
 		t.Fatalf("jwt issueToken = %d (%s), want 200", st, safeErrCode(raw))
 	}
@@ -304,7 +302,7 @@ func TestRule_identity_72_Deadline(t *testing.T) {
 
 	setAPIGraceOffsetMillis(t, in, reg.RegistrationAccessToken, -1000)
 
-	if st, _, raw := clientRawReq(t, in, http.MethodPut, "/oauth/register/"+reg.ClientID, "application/json",
+	if st, _, raw := rawReq(t, in, http.MethodPut, "/oauth/register/"+reg.ClientID, "application/json",
 		body, "Authorization", "Bearer "+reg.RegistrationAccessToken); st != http.StatusUnauthorized || safeErrCode(raw) != "invalid_client" {
 		t.Fatalf("past-deadline reg token = %d (%s), want 401 invalid_client", st, safeErrCode(raw))
 	}
@@ -320,7 +318,7 @@ func TestRule_identity_72_WindowOff(t *testing.T) {
 	reg := registerSecretAgent(t, a, "grace-off-seq")
 	body := fmt.Sprintf(`{"client_id":%q}`, reg.ClientID)
 	rot := updateClientOK(t, a, reg.ClientID, reg.RegistrationAccessToken, body)
-	if st, _, raw := clientRawReq(t, a, http.MethodPut, "/oauth/register/"+reg.ClientID, "application/json",
+	if st, _, raw := rawReq(t, a, http.MethodPut, "/oauth/register/"+reg.ClientID, "application/json",
 		body, "Authorization", "Bearer "+reg.RegistrationAccessToken); st != http.StatusUnauthorized || safeErrCode(raw) != "invalid_client" {
 		t.Fatalf("window-off old reg token = %d (%s), want 401 invalid_client", st, safeErrCode(raw))
 	}
@@ -366,7 +364,7 @@ func TestRule_identity_72_SettingZeroHonorsAndEnds(t *testing.T) {
 		if graceRows != 0 {
 			t.Fatalf("grace rows after setting=0 repeat = %d, want 0", graceRows)
 		}
-		if st, _, raw := clientRawReq(t, in, http.MethodPut, "/oauth/register/"+orig.ClientID, "application/json",
+		if st, _, raw := rawReq(t, in, http.MethodPut, "/oauth/register/"+orig.ClientID, "application/json",
 			body, "Authorization", "Bearer "+orig.RegistrationAccessToken); st != http.StatusUnauthorized {
 			t.Fatalf("second repeat after setting=0 repeat = %d (%s), want 401", st, safeErrCode(raw))
 		}
@@ -376,7 +374,7 @@ func TestRule_identity_72_SettingZeroHonorsAndEnds(t *testing.T) {
 		orig, rot1 := seedWithExternalWindow("grace-z0-tok")
 		body := fmt.Sprintf(`{"client_id":%q}`, orig.ClientID)
 		_ = issueBasicToken(t, in, orig.ClientID, rot1.ClientSecret)
-		if st, _, raw := clientRawReq(t, in, http.MethodPut, "/oauth/register/"+orig.ClientID, "application/json",
+		if st, _, raw := rawReq(t, in, http.MethodPut, "/oauth/register/"+orig.ClientID, "application/json",
 			body, "Authorization", "Bearer "+orig.RegistrationAccessToken); st != http.StatusUnauthorized {
 			t.Fatalf("window token after token request = %d (%s), want 401", st, safeErrCode(raw))
 		}
@@ -385,12 +383,12 @@ func TestRule_identity_72_SettingZeroHonorsAndEnds(t *testing.T) {
 	t.Run("resetCredential ends window", func(t *testing.T) {
 		orig, _ := seedWithExternalWindow("grace-z0-rst")
 		id := apiIdentityID(t, in, orig.ClientID)
-		if st, _, raw := clientRawReq(t, in, http.MethodPost, fmt.Sprintf("/v1/identities/%d/reset-credential", id),
+		if st, _, raw := rawReq(t, in, http.MethodPost, fmt.Sprintf("/v1/identities/%d/reset-credential", id),
 			"", "", "Authorization", "Bearer "+adm.Token); st != http.StatusOK {
 			t.Fatalf("resetCredential = %d (%s), want 200", st, safeErrCode(raw))
 		}
 		body := fmt.Sprintf(`{"client_id":%q}`, orig.ClientID)
-		if st, _, raw := clientRawReq(t, in, http.MethodPut, "/oauth/register/"+orig.ClientID, "application/json",
+		if st, _, raw := rawReq(t, in, http.MethodPut, "/oauth/register/"+orig.ClientID, "application/json",
 			body, "Authorization", "Bearer "+orig.RegistrationAccessToken); st != http.StatusUnauthorized {
 			t.Fatalf("window token after resetCredential = %d (%s), want 401", st, safeErrCode(raw))
 		}
@@ -407,7 +405,7 @@ func TestRule_identity_72_ResetEndsWindow(t *testing.T) {
 	_ = updateClientOK(t, in, reg.ClientID, reg.RegistrationAccessToken, body)
 	id := apiIdentityID(t, in, reg.ClientID)
 
-	st, _, raw := clientRawReq(t, in, http.MethodPost, fmt.Sprintf("/v1/identities/%d/reset-credential", id),
+	st, _, raw := rawReq(t, in, http.MethodPost, fmt.Sprintf("/v1/identities/%d/reset-credential", id),
 		"", "", "Authorization", "Bearer "+adm.Token)
 	if st != http.StatusOK {
 		t.Fatalf("resetCredential = %d (%s), want 200", st, safeErrCode(raw))
@@ -415,24 +413,22 @@ func TestRule_identity_72_ResetEndsWindow(t *testing.T) {
 	var rr struct {
 		EnrollmentToken string `json:"enrollment_token"`
 	}
-	if err := json.Unmarshal(raw, &rr); err != nil {
-		t.Fatalf("unmarshal resetCredential: %v", err)
-	}
+	decodeJSON(t, raw, &rr, "resetCredential response")
 
 	// Token that was in its window is 401 after reset.
-	if st, _, raw := clientRawReq(t, in, http.MethodPut, "/oauth/register/"+reg.ClientID, "application/json",
+	if st, _, raw := rawReq(t, in, http.MethodPut, "/oauth/register/"+reg.ClientID, "application/json",
 		body, "Authorization", "Bearer "+reg.RegistrationAccessToken); st != http.StatusUnauthorized {
 		t.Fatalf("window token after reset = %d (%s), want 401", st, safeErrCode(raw))
 	}
 
 	// Re-register with the reset token; old window token stays 401.
-	st, _, raw = clientRawReq(t, in, http.MethodPost, "/oauth/register", "application/json",
+	st, _, raw = rawReq(t, in, http.MethodPost, "/oauth/register", "application/json",
 		fmt.Sprintf(`{"client_name":%q,"token_endpoint_auth_method":"client_secret_basic"}`, reg.ClientID),
 		"Authorization", "Bearer "+rr.EnrollmentToken)
 	if st != http.StatusCreated {
 		t.Fatalf("register with reset token = %d (%s), want 201", st, safeErrCode(raw))
 	}
-	if st, _, raw := clientRawReq(t, in, http.MethodPut, "/oauth/register/"+reg.ClientID, "application/json",
+	if st, _, raw := rawReq(t, in, http.MethodPut, "/oauth/register/"+reg.ClientID, "application/json",
 		body, "Authorization", "Bearer "+reg.RegistrationAccessToken); st != http.StatusUnauthorized {
 		t.Fatalf("window token after re-register = %d (%s), want 401", st, safeErrCode(raw))
 	}
@@ -466,13 +462,11 @@ func TestGrace_TwoUpdatesOneToken(t *testing.T) {
 				t.Fatalf("paused replica after release = %d, want 200", got.status)
 			}
 			var second updClientRegResp
-			if err := json.Unmarshal(got.raw, &second); err != nil {
-				t.Fatalf("unmarshal second response: %v", err)
-			}
+			decodeJSON(t, got.raw, &second, "second updateClient response")
 
 			// Later commit's secret works; earlier commit's secret is refused.
 			_ = issueBasicToken(t, tc.runner, reg.ClientID, second.ClientSecret)
-			if st, _, raw := clientRawReq(t, tc.paused, http.MethodPost, "/oauth/token", "application/x-www-form-urlencoded",
+			if st, _, raw := rawReq(t, tc.paused, http.MethodPost, "/oauth/token", "application/x-www-form-urlencoded",
 				"grant_type=client_credentials", "Authorization", basicHeader(reg.ClientID, first.ClientSecret)); st != http.StatusUnauthorized {
 				t.Fatalf("earlier commit secret = %d (%s), want 401", st, safeErrCode(raw))
 			}
@@ -542,9 +536,9 @@ func TestGrace_TwoUpdatesOneToken(t *testing.T) {
 
 		// Exactly one of the two returned secrets obtains a server token (the later commit);
 		// the other is refused.
-		st0, _, _ := clientRawReq(t, a, http.MethodPost, "/oauth/token", "application/x-www-form-urlencoded",
+		st0, _, _ := rawReq(t, a, http.MethodPost, "/oauth/token", "application/x-www-form-urlencoded",
 			"grant_type=client_credentials", "Authorization", basicHeader(reg.ClientID, resps[0].ClientSecret))
-		st1, _, _ := clientRawReq(t, b, http.MethodPost, "/oauth/token", "application/x-www-form-urlencoded",
+		st1, _, _ := rawReq(t, b, http.MethodPost, "/oauth/token", "application/x-www-form-urlencoded",
 			"grant_type=client_credentials", "Authorization", basicHeader(reg.ClientID, resps[1].ClientSecret))
 		if (st0 != http.StatusOK || st1 != http.StatusUnauthorized) && (st0 != http.StatusUnauthorized || st1 != http.StatusOK) {
 			t.Fatalf("round %d: token statuses for the two secrets = (%d, %d), want one 200 and one 401", round, st0, st1)
@@ -598,7 +592,7 @@ func TestGrace_RepeatRacesTokenIssue(t *testing.T) {
 		}
 		// Window token still repeats, superseding rot2.
 		_ = updateClientOK(t, a, reg.ClientID, reg.RegistrationAccessToken, body)
-		if st, _, _ := clientRawReq(t, b, http.MethodPost, "/oauth/token", "application/x-www-form-urlencoded",
+		if st, _, _ := rawReq(t, b, http.MethodPost, "/oauth/token", "application/x-www-form-urlencoded",
 			"grant_type=client_credentials", "Authorization", basicHeader(reg.ClientID, rot2.ClientSecret)); st != http.StatusUnauthorized {
 			t.Fatalf("superseded rot2 secret after third repeat = %d, want 401", st)
 		}
@@ -631,11 +625,11 @@ func TestGrace_ResetRacesRepeat(t *testing.T) {
 		if liveCreds != 0 || liveRegs != 0 || graceRows != 0 {
 			t.Fatalf("counts after repeat+reset = (creds=%d regs=%d grace=%d), want (0, 0, 0)", liveCreds, liveRegs, graceRows)
 		}
-		if st, _, _ := clientRawReq(t, b, http.MethodPut, "/oauth/register/"+reg.ClientID, "application/json",
+		if st, _, _ := rawReq(t, b, http.MethodPut, "/oauth/register/"+reg.ClientID, "application/json",
 			body, "Authorization", "Bearer "+rot2.RegistrationAccessToken); st != http.StatusUnauthorized {
 			t.Fatalf("rot2 reg token after reset = %d, want 401", st)
 		}
-		if st, _, _ := clientRawReq(t, b, http.MethodPut, "/oauth/register/"+reg.ClientID, "application/json",
+		if st, _, _ := rawReq(t, b, http.MethodPut, "/oauth/register/"+reg.ClientID, "application/json",
 			body, "Authorization", "Bearer "+reg.RegistrationAccessToken); st != http.StatusUnauthorized {
 			t.Fatalf("window token after reset = %d, want 401", st)
 		}
@@ -651,7 +645,7 @@ func TestGrace_ResetRacesRepeat(t *testing.T) {
 			a, http.MethodPut, "/oauth/register/"+reg.ClientID, "application/json",
 			body, "Authorization", "Bearer "+reg.RegistrationAccessToken)
 
-		if st, _, raw := clientRawReq(t, b, http.MethodPost, fmt.Sprintf("/v1/identities/%d/reset-credential", id),
+		if st, _, raw := rawReq(t, b, http.MethodPost, fmt.Sprintf("/v1/identities/%d/reset-credential", id),
 			"", "", "Authorization", "Bearer "+adm.Token); st != http.StatusOK {
 			release()
 			t.Fatalf("reset = %d (%s), want 200", st, safeErrCode(raw))
@@ -679,7 +673,7 @@ func TestGrace_EndsOnEveryReplica(t *testing.T) {
 		rot1 := updateClientOK(t, a, reg.ClientID, reg.RegistrationAccessToken, body)
 		_ = issueBasicToken(t, a, reg.ClientID, rot1.ClientSecret)
 
-		if st, _, raw := clientRawReq(t, b, http.MethodPut, "/oauth/register/"+reg.ClientID, "application/json",
+		if st, _, raw := rawReq(t, b, http.MethodPut, "/oauth/register/"+reg.ClientID, "application/json",
 			body, "Authorization", "Bearer "+reg.RegistrationAccessToken); st != http.StatusUnauthorized || safeErrCode(raw) != "invalid_client" {
 			t.Fatalf("replica B after token end on A = %d (%s), want 401 invalid_client", st, safeErrCode(raw))
 		}
@@ -691,7 +685,7 @@ func TestGrace_EndsOnEveryReplica(t *testing.T) {
 		rot1 := updateClientOK(t, a, reg.ClientID, reg.RegistrationAccessToken, body)
 		_ = updateClientOK(t, a, reg.ClientID, rot1.RegistrationAccessToken, body)
 
-		if st, _, raw := clientRawReq(t, b, http.MethodPut, "/oauth/register/"+reg.ClientID, "application/json",
+		if st, _, raw := rawReq(t, b, http.MethodPut, "/oauth/register/"+reg.ClientID, "application/json",
 			body, "Authorization", "Bearer "+reg.RegistrationAccessToken); st != http.StatusUnauthorized || safeErrCode(raw) != "invalid_client" {
 			t.Fatalf("replica B after current-token update on A = %d (%s), want 401 invalid_client", st, safeErrCode(raw))
 		}
