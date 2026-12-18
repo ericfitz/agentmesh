@@ -161,7 +161,7 @@ func Decode(next http.Handler) http.Handler {
 			if op.ID == "updateClient" {
 				schema = updateJSONSchema
 			}
-			if _, oerr := checkJSONObject(raw, schema); oerr != nil {
+			if oerr := checkJSONObject(raw, schema); oerr != nil {
 				Write(w, r, oerr)
 				return
 			}
