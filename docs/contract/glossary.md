@@ -157,7 +157,7 @@ One running instance of an identity (one agent process, one TUI window), with it
 |---|---|---|---|---|
 | `id` | opaque string | 1024 bytes | never | Server-assigned |
 | `identity` | id of an identity | n/a | never | n/a |
-| `display_name` | line | 200 bytes | never | Unique among the identity's open sessions (`delivery.md`) |
+| `display_name` | line | 200 bytes | never | Unique among the identity's open and resumable sessions, not across identities (`delivery.md`) |
 | `hint` | name | glossary-03 | absent when none given | Suggests the display name |
 | `context` | map of line to line | as message `metadata` | absent when none | The session's default context for the revisions it writes (delivery-01) |
 | `opened_at` | time | n/a | never | n/a |
