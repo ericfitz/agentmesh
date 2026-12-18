@@ -53,8 +53,7 @@ func (h Handlers) authorizeSend(ctx context.Context, p access.Principal, req api
 	if !dec.Allowed() {
 		return messageDenied(dec)
 	}
-	_, err = kit.Session(ctx, h.d, p, req.Params.AgentmeshSession)
-	return err
+	return nil
 }
 
 // SendMessage appends after rechecking the caller and channel under lock.
@@ -77,12 +76,8 @@ func (h Handlers) SendMessage(ctx context.Context, req api.SendMessageRequestObj
 		}
 		return nil, problem.New(dec.Code(), "The object was not found.")
 	}
-	session, err := kit.Session(ctx, h.d, p, req.Params.AgentmeshSession)
-	if err != nil {
-		return nil, err
-	}
 	if req.Body == nil {
-		return nil, invalid("content", "required")
+		return nil, kit.SessionBeforeError(ctx, h.d, p, req.Params.AgentmeshSession, invalid("content", "required"))
 	}
 	body := req.Body
 	// LockCaller returns the locked view for each requested identity. Include
@@ -96,7 +91,15 @@ func (h Handlers) SendMessage(ctx context.Context, req api.SendMessageRequestObj
 	// Project a new result under the locks. A post-commit read failure
 	// would otherwise invite a duplicate keyless send on retry.
 	var out api.SendResult
-	res, replayed, err := h.d.Idem.Run(ctx, idem, func(ctx context.Context) error { return h.authorizeSend(ctx, p, req) }, func(ctx context.Context, tx *sql.Tx) (ports.IdemResult, error) {
+	var session *access.SessionView
+	res, replayed, err := h.d.Idem.Run(ctx, idem, func(ctx context.Context) error {
+		if err := h.authorizeSend(ctx, p, req); err != nil {
+			return err
+		}
+		var err error
+		session, err = kit.Session(ctx, h.d, p, req.Params.AgentmeshSession)
+		return err
+	}, func(ctx context.Context, tx *sql.Tx) (ports.IdemResult, error) {
 		hook.Reach(ctx, "chat.send.before_lock")
 		lp, rows, err := kit.LockCaller(ctx, h.d, tx, p, ids...)
 		if err != nil {

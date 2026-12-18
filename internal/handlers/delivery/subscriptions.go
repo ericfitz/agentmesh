@@ -50,8 +50,8 @@ func (h Handlers) checkChannel(p access.Principal, op string, id int64) func(con
 	}
 }
 
-// Repeat the visibility, permission and session checks before any receipt
-// lookup. Persist the owner conflict as a non-retryable operation result.
+// Recheck visibility and permissions before renewing a named session, all
+// before any receipt lookup. Persist the owner conflict as a non-retryable result.
 func (h Handlers) runSubscription(ctx context.Context, p access.Principal, op string, session *string, check func(context.Context) error, do func(context.Context, *sql.Tx) (ports.IdemResult, error)) (ports.IdemResult, error) {
 	key, fp := kit.Idem(ctx)
 	req := ports.IdemRequest{IdentityID: p.IdentityID(), Operation: op, Key: key, Fingerprint: fp}
@@ -91,9 +91,6 @@ func (h Handlers) Subscribe(ctx context.Context, req api.SubscribeRequestObject)
 		}
 		return nil, problem.New(dec.Code(), "The object was not found.")
 	}
-	if _, err := kit.Session(ctx, h.d, p, req.Params.AgentmeshSession); err != nil {
-		return nil, err
-	}
 	oldest := false
 	if req.Body != nil && req.Body.From != nil {
 		switch *req.Body.From {
@@ -101,7 +98,8 @@ func (h Handlers) Subscribe(ctx context.Context, req api.SubscribeRequestObject)
 		case api.Oldest:
 			oldest = true
 		default:
-			return nil, problem.Validation(problem.MemberError{Member: "from", Reason: "must be now or oldest"})
+			err := problem.Validation(problem.MemberError{Member: "from", Reason: "must be now or oldest"})
+			return nil, kit.SessionBeforeError(ctx, h.d, p, req.Params.AgentmeshSession, err)
 		}
 	}
 	res, err := h.runSubscription(ctx, p, "subscribe", req.Params.AgentmeshSession, h.checkChannel(p, "subscribe", req.ChannelId), func(ctx context.Context, tx *sql.Tx) (ports.IdemResult, error) {
@@ -161,9 +159,6 @@ func (h Handlers) Unsubscribe(ctx context.Context, req api.UnsubscribeRequestObj
 	}
 	if !dec.Allowed() {
 		return nil, problem.New(dec.Code(), "The object was not found.")
-	}
-	if _, err := kit.Session(ctx, h.d, p, req.Params.AgentmeshSession); err != nil {
-		return nil, err
 	}
 	res, err := h.runSubscription(ctx, p, "unsubscribe", req.Params.AgentmeshSession, h.checkChannel(p, "unsubscribe", req.ChannelId), func(ctx context.Context, tx *sql.Tx) (ports.IdemResult, error) {
 		hook.Reach(ctx, "delivery.unsubscribe.before_lock")

@@ -40,6 +40,9 @@ type Retirer interface {
 
 // SessionResolver resolves the Agentmesh-Session header.
 type SessionResolver interface {
+	// CheckSession rejects a missing, foreign, closed or lapsed session without
+	// renewing. A successful check never replaces the locked ResolveSession.
+	CheckSession(ctx context.Context, identityID int64, sessionID string) error
 	// ResolveSession checks an Agentmesh-Session value for the identity:
 	// ErrSessionNotFound, ErrSessionLapsed, or the live session. After the
 	// operation's access check it renews only a live session, before the write

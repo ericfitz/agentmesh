@@ -39,6 +39,7 @@ func TestPrincipal(t *testing.T) {
 }
 
 type resolver struct {
+	ports.NoSessions
 	id    int64
 	value string
 	view  access.SessionView

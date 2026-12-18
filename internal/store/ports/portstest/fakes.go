@@ -56,6 +56,15 @@ type Sessions struct {
 	View    access.SessionView
 	Err     error
 	Resolve []ResolvedSession
+	Check   []ResolvedSession
+}
+
+// CheckSession records the read separately from renewals.
+func (f *Sessions) CheckSession(_ context.Context, id int64, header string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.Check = append(f.Check, ResolvedSession{id, header})
+	return f.Err
 }
 
 // ResolveSession records its arguments and answers View and Err.

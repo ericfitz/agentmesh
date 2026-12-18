@@ -176,17 +176,23 @@ func (s *Store) readSession(ctx context.Context, q dialect.Queryer, who, id int6
 	if err != nil {
 		return access.SessionView{}, time.Time{}, s.db.Describe("delivery: read session", err)
 	}
-	state := access.SessionGone
-	if !closed.Valid {
-		lapse := lease.Add(store.SessionGrace)
-		switch {
-		case now.Before(lapse):
-			state = access.SessionLive
-		case now.Before(lapse.Add(s.opts.SessionRetention)):
-			state = access.SessionLapsed
-		}
-	}
+	state := s.sessionState(lease, closed.Valid, now)
 	return access.NewSessionView(id, who, name, state), lease.UTC(), nil
+}
+
+func (s *Store) sessionState(lease time.Time, closed bool, now time.Time) access.SessionState {
+	if closed {
+		return access.SessionGone
+	}
+	lapse := lease.Add(store.SessionGrace)
+	switch {
+	case now.Before(lapse):
+		return access.SessionLive
+	case now.Before(lapse.Add(s.opts.SessionRetention)):
+		return access.SessionLapsed
+	default:
+		return access.SessionGone
+	}
 }
 
 // Close requires the identity lock. A lapsed session stays resumable. A
@@ -215,9 +221,48 @@ func (s *Store) Close(ctx context.Context, tx *sql.Tx, identityID, sessionID int
 	return true, nil
 }
 
+// CheckSession is a read-only preflight for operations with expensive
+// preparation. A valid row still has to survive ResolveSession under lock.
+func (s *Store) CheckSession(ctx context.Context, identityID int64, sessionID string) error {
+	id, ok := ParseSessionID(sessionID)
+	if !ok {
+		return ports.ErrSessionNotFound
+	}
+	if err := s.checkLease(); err != nil {
+		return err
+	}
+	// Match LockLive's error precedence if the caller retired since
+	// authentication, even when the session belongs to somebody else.
+	d := s.db.Dialect()
+	p := d.Placeholder
+	var retired, lease, closed sql.NullTime
+	var now time.Time
+	err := s.db.SQL().QueryRowContext(ctx, "SELECT i.retired_at,s.lease_expires_at,s.closed_at,"+d.Now()+
+		" FROM identities i LEFT JOIN sessions s ON s.identity_id=i.id AND s.id="+p(1)+" WHERE i.id="+p(2), id, identityID).Scan(&retired, &lease, &closed, &now)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		return ports.ErrNotFound
+	case err != nil:
+		return s.db.Describe("delivery: check session", err)
+	case retired.Valid:
+		return ports.ErrRetired
+	case !lease.Valid:
+		return ports.ErrSessionNotFound
+	}
+	switch s.sessionState(lease.Time, closed.Valid, now) {
+	case access.SessionLive:
+		return nil
+	case access.SessionLapsed:
+		return ports.ErrSessionLapsed
+	default:
+		return ports.ErrSessionNotFound
+	}
+}
+
 // ResolveSession renews a named write's session after authorization and
 // before the mutation transaction. Another identity's session is invisible.
 func (s *Store) ResolveSession(ctx context.Context, identityID int64, sessionID string) (access.SessionView, error) {
+	hook.Reach(ctx, "delivery.resolve_session")
 	id, ok := ParseSessionID(sessionID)
 	if !ok {
 		return access.SessionView{}, ports.ErrSessionNotFound

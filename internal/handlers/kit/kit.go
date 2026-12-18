@@ -73,6 +73,16 @@ func Session(ctx context.Context, d Deps, p access.Principal, header *string) (*
 	return &v, nil
 }
 
+// SessionBeforeError handles a validation failure after access was granted
+// but before Idem.Run. A session error takes precedence, and a request with
+// a live header still counts as activity. Requests reaching Run renew there.
+func SessionBeforeError(ctx context.Context, d Deps, p access.Principal, header *string, err error) error {
+	if _, sessionErr := Session(ctx, d, p, header); sessionErr != nil {
+		return sessionErr
+	}
+	return Problem(d, err)
+}
+
 // Problem returns err as a *problem.Error (api-11, api-12): a problem passes
 // through; the seams' errors map to their codes; a store error is classified
 // by the store's dialect; anything else is internal with the fixed detail,

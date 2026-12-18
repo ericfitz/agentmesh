@@ -8,14 +8,15 @@ package hook
 import (
 	"context"
 	"sync"
+	"sync/atomic"
 	"testing"
 )
 
 type pause struct {
-	once    sync.Once
-	reached chan struct{}
-	release chan struct{}
-	relOnce sync.Once
+	arrivals atomic.Int64
+	reached  chan struct{}
+	release  chan struct{}
+	relOnce  sync.Once
 }
 
 var (
@@ -32,9 +33,7 @@ func Reach(ctx context.Context, point string) {
 	if p == nil {
 		return
 	}
-	first := false
-	p.once.Do(func() { first = true })
-	if !first {
+	if p.arrivals.Add(1) != 1 {
 		return
 	}
 	close(p.reached)
@@ -49,6 +48,21 @@ func Reach(ctx context.Context, point string) {
 // table of points is one per process, so a test that pauses does not call
 // t.Parallel. Pause registers a cleanup that releases and removes the point.
 func Pause(t testing.TB, point string) (reached <-chan struct{}, release func()) {
+	t.Helper()
+	p, release := register(t, point)
+	return p.reached, release
+}
+
+// Count returns a nonblocking count of arrivals until test cleanup.
+// As for Pause, use a distinct point and do not run the test in parallel.
+func Count(t testing.TB, point string) func() int64 {
+	t.Helper()
+	p, release := register(t, point)
+	release()
+	return p.arrivals.Load
+}
+
+func register(t testing.TB, point string) (*pause, func()) {
 	t.Helper()
 	p := &pause{reached: make(chan struct{}), release: make(chan struct{})}
 	mu.Lock()
@@ -65,5 +79,5 @@ func Pause(t testing.TB, point string) (reached <-chan struct{}, release func())
 		delete(points, point)
 		mu.Unlock()
 	})
-	return p.reached, rel
+	return p, rel
 }
