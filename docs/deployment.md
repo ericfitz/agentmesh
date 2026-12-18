@@ -449,6 +449,9 @@ those reserved for roles with `pg_use_reserved_connections`
 (`reserved_connections`). `docs/test-databases.md` has the sessions the test
 suites use.
 
+Leave room in Postgres `max_connections` for sessions still shutting down.
+The pool can reuse a discarded connection's slot before its backend exits.
+
 Server-token lookups (api-34) are bounded to half the pool, rounded down
 (`db_max_open_conns / 2`). A request that cannot get a lookup slot within 500
 ms is answered 503 `server busy` (retryable), and nobody is locked out. With
@@ -474,21 +477,27 @@ poller's outage line repeats every minute while the outage lasts, with the
 number of failed polls and the outage's age. The cost: a database that is
 only slow turns each canceled call that outlasts the grace into a discarded
 session and a fresh login. A burst of these lines means the database is
-answering too slowly, not that the server is misbehaving. On Postgres nothing
-is added: pgx sets a socket deadline when a context ends.
+answering too slowly, not that the server is misbehaving. On Postgres, pgx
+sets a socket deadline when a context ends. After a failed rollback or an
+unknown commit outcome, the store waits up to 1.5 seconds per attempt for
+pgx cleanup after discarding the connection.
 
 Closing the client's sockets does not end the Oracle server session by
 itself. Measured on the Oracle test database (one sample per case): once the
 client had closed its sockets, another session could lock a row the orphaned
 session held within about 0.1 to 0.6 seconds, whether the client had first
-been frozen and then aborted or had closed its sockets cleanly. A client-side
-`EXPIRE_TIME` in the connect descriptor made no difference (133 ms against
-135 ms).
+been frozen and then aborted or had closed its sockets cleanly; in a timed
+20-cancellation repeat, 19 probes succeeded immediately and the slowest release
+confirmed in 364 ms (well below the 5-second `store.LockWait` bound). A
+client-side `EXPIRE_TIME` in the connect descriptor made no difference (133 ms
+against 135 ms).
 
 Not measured: a peer that sends nothing at all, with no FIN or reset reaching
 the server. There the orphaned server session keeps its locks, and counts
 against the database's session limit, until the server's own dead-connection
-detection finds it. On a self-managed Oracle Database the
+detection finds it. If a proxy or firewall can silently drop a connection,
+enable Oracle server-side dead connection detection with a short probe
+interval. On a self-managed Oracle Database the
 server's `sqlnet.ora` parameter `SQLNET.EXPIRE_TIME` (minutes; 0, off, is the
 default; Oracle's documentation recommends 10 and describes it as intended
 primarily for the database server) sets how often the server probes its
