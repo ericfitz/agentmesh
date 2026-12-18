@@ -1,6 +1,6 @@
 //go:build apitest
 
-package identity
+package identity_test
 
 import (
 	"crypto/ed25519"
@@ -150,7 +150,7 @@ func TestRule_identity_50_CreateAgent(t *testing.T) {
 		"jwks":                       map[string]any{"keys": []any{jwkWithPrivate}},
 	})
 	if status != 400 {
-		t.Fatalf("jwk with private d: status %d %s, want 400", status, raw)
+		t.Fatalf("jwk with private d: status %d (%s), want 400", status, safeErrCode(raw))
 	}
 	if code, _, _ := in.Problem(t, raw); code != "validation" {
 		t.Errorf("jwk with private d: code %q, want validation", code)
@@ -165,7 +165,7 @@ func TestRule_identity_50_CreateAgent(t *testing.T) {
 		"kind": "agent",
 	})
 	if status != 403 {
-		t.Fatalf("non-admin reserved name: status %d %s, want 403", status, raw)
+		t.Fatalf("non-admin reserved name: status %d (%s), want 403", status, safeErrCode(raw))
 	}
 	if code, _, _ := in.Problem(t, raw); code != "forbidden" {
 		t.Errorf("non-admin reserved name: code %q, want forbidden", code)
@@ -177,7 +177,7 @@ func TestRule_identity_50_CreateAgent(t *testing.T) {
 		"kind": "agent",
 	})
 	if status != 409 {
-		t.Fatalf("duplicate live name: status %d %s, want 409", status, raw)
+		t.Fatalf("duplicate live name: status %d (%s), want 409", status, safeErrCode(raw))
 	}
 	if code, _, _ := in.Problem(t, raw); code != "conflict" {
 		t.Errorf("duplicate live name: code %q, want conflict", code)
@@ -193,7 +193,7 @@ func TestRule_identity_50_CreateAgent(t *testing.T) {
 		"kind": "agent",
 	})
 	if status != 409 {
-		t.Fatalf("duplicate retired name: status %d %s, want 409", status, raw)
+		t.Fatalf("duplicate retired name: status %d (%s), want 409", status, safeErrCode(raw))
 	}
 	if code, _, _ := in.Problem(t, raw); code != "conflict" {
 		t.Errorf("duplicate retired name: code %q, want conflict", code)
@@ -206,7 +206,7 @@ func TestRule_identity_50_CreateAgent(t *testing.T) {
 			"kind": "agent",
 		})
 		if status != 400 {
-			t.Fatalf("reserved %q: status %d %s, want 400", reserved, status, raw)
+			t.Fatalf("reserved %q: status %d (%s), want 400", reserved, status, safeErrCode(raw))
 		}
 		code, _, errs := in.Problem(t, raw)
 		if code != "validation" {
@@ -299,7 +299,7 @@ func TestRule_identity_50_CreateAgent(t *testing.T) {
 	for _, tc := range validationCases {
 		status, raw = in.Do(t, "POST", "/v1/identities", &adm, tc.body)
 		if status != 400 {
-			t.Fatalf("%s: status %d %s, want 400", tc.name, status, raw)
+			t.Fatalf("%s: status %d (%s), want 400", tc.name, status, safeErrCode(raw))
 		}
 		code, _, errs := in.Problem(t, raw)
 		if code != "validation" {
@@ -344,7 +344,7 @@ func TestRule_identity_50_CreateAgent(t *testing.T) {
 		"scope": doneScope,
 	})
 	if status != 409 {
-		t.Fatalf("done scope: status %d %s, want 409", status, raw)
+		t.Fatalf("done scope: status %d (%s), want 409", status, safeErrCode(raw))
 	}
 	if code, _, _ := in.Problem(t, raw); code != "conflict" {
 		t.Errorf("done scope: code %q, want conflict", code)
@@ -356,7 +356,7 @@ func TestRule_identity_50_CreateAgent(t *testing.T) {
 		"scope": 999999999,
 	})
 	if status != 404 {
-		t.Fatalf("unknown scope: status %d %s, want 404", status, raw)
+		t.Fatalf("unknown scope: status %d (%s), want 404", status, safeErrCode(raw))
 	}
 	if code, _, _ := in.Problem(t, raw); code != "not_found" {
 		t.Errorf("unknown scope: code %q, want not_found", code)
@@ -371,7 +371,7 @@ func TestRule_identity_50_CreateAgent(t *testing.T) {
 	for i, body := range unsupportedBodies {
 		status, raw = in.Do(t, "POST", "/v1/identities", &adm, body)
 		if status != 501 {
-			t.Fatalf("unsupported[%d]: status %d %s, want 501", i, status, raw)
+			t.Fatalf("unsupported[%d]: status %d (%s), want 501", i, status, safeErrCode(raw))
 		}
 		if code, _, _ := in.Problem(t, raw); code != "not_implemented" {
 			t.Errorf("unsupported[%d]: code %q, want not_implemented", i, code)
@@ -384,7 +384,7 @@ func TestRule_identity_50_CreateAgent(t *testing.T) {
 		"kind": "agent",
 	}, "Idempotency-Key", "7d2c1f8e-0b1a-4f6c-9a64-2f5e9c1d3b77")
 	if status != 400 {
-		t.Fatalf("Idempotency-Key: status %d %s, want 400", status, raw)
+		t.Fatalf("Idempotency-Key: status %d (%s), want 400", status, safeErrCode(raw))
 	}
 	if code, _, _ := in.Problem(t, raw); code != "validation" {
 		t.Errorf("Idempotency-Key: code %q, want validation", code)
@@ -521,7 +521,7 @@ func TestRule_identity_53_List(t *testing.T) {
 	// kind=human returns 501 not_implemented (501 ledger row 10).
 	status, raw := in.Do(t, "GET", "/v1/identities?kind=human", &adm, nil)
 	if status != 501 {
-		t.Fatalf("kind=human: status %d %s, want 501", status, raw)
+		t.Fatalf("kind=human: status %d (%s), want 501", status, safeErrCode(raw))
 	}
 	if code, _, _ := in.Problem(t, raw); code != "not_implemented" {
 		t.Errorf("kind=human: code %q, want not_implemented", code)
@@ -664,7 +664,7 @@ func TestCreateIdentity_AfterActorRetired(t *testing.T) {
 			t.Fatalf("TryDo: %v", res.err)
 		}
 		if res.status != 401 {
-			t.Fatalf("retired actor status %d %s, want 401", res.status, res.raw)
+			t.Fatalf("retired actor status %d (%s), want 401", res.status, safeErrCode(res.raw))
 		}
 		if code, _, _ := in.Problem(t, res.raw); code != "unauthenticated" {
 			t.Fatalf("retired actor code %q, want unauthenticated", code)
@@ -718,7 +718,7 @@ func TestCreateIdentity_AfterActorRetired(t *testing.T) {
 			t.Fatalf("TryDo: %v", res.err)
 		}
 		if res.status != 403 {
-			t.Fatalf("demoted actor status %d %s, want 403", res.status, res.raw)
+			t.Fatalf("demoted actor status %d (%s), want 403", res.status, safeErrCode(res.raw))
 		}
 		if code, _, _ := in.Problem(t, res.raw); code != "forbidden" {
 			t.Fatalf("demoted actor code %q, want forbidden", code)

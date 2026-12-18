@@ -43,7 +43,7 @@ type clientRegResp struct {
 func assertOAuthJSONErr(t *testing.T, status int, hdr http.Header, raw []byte, wantStatus int, wantCode string) {
 	t.Helper()
 	if status != wantStatus {
-		t.Fatalf("status = %d %s, want %d", status, raw, wantStatus)
+		t.Fatalf("status = %d (%s), want %d", status, safeErrCode(raw), wantStatus)
 	}
 	if ct := hdr.Get("Content-Type"); !strings.HasPrefix(ct, "application/json") {
 		t.Errorf("Content-Type = %q, want application/json", ct)
@@ -52,11 +52,9 @@ func assertOAuthJSONErr(t *testing.T, status int, hdr http.Header, raw []byte, w
 		t.Errorf("Cache-Control = %q, want no-store", cc)
 	}
 	var body map[string]any
-	if err := json.Unmarshal(raw, &body); err != nil {
-		t.Fatalf("unmarshal error body: %v (%s)", err, raw)
-	}
+	decodeJSON(t, raw, &body, "error body")
 	if body["error"] != wantCode {
-		t.Errorf("error = %v, want %q (body=%s)", body["error"], wantCode, raw)
+		t.Errorf("error = %s, want %q", safeErrCode(raw), wantCode)
 	}
 }
 
@@ -127,15 +125,13 @@ func TestRule_identity_11_Register(t *testing.T) {
 	status, hdr, raw := rawReq(t, in, http.MethodPost, "/oauth/register", "application/json",
 		`{"client_name":"reg-secret-agent","token_endpoint_auth_method":"client_secret_basic"}`)
 	if status != http.StatusCreated {
-		t.Fatalf("register secret: status = %d %s, want 201", status, raw)
+		t.Fatalf("register secret: status = %d (%s), want 201", status, safeErrCode(raw))
 	}
 	if cc := hdr.Get("Cache-Control"); cc != "no-store" {
 		t.Errorf("Cache-Control = %q, want no-store", cc)
 	}
 	var got clientRegResp
-	if err := json.Unmarshal(raw, &got); err != nil {
-		t.Fatalf("unmarshal 201: %v (%s)", err, raw)
-	}
+	decodeJSON(t, raw, &got, "register secret 201")
 	if got.ClientID != "reg-secret-agent" || got.ClientName != "reg-secret-agent" {
 		t.Fatalf("client_id/name = %q/%q", got.ClientID, got.ClientName)
 	}
@@ -146,13 +142,13 @@ func TestRule_identity_11_Register(t *testing.T) {
 		t.Errorf("grant_types = %v, want [client_credentials]", got.GrantTypes)
 	}
 	if got.ClientSecret == nil || !strings.HasPrefix(*got.ClientSecret, "amsec_") {
-		t.Errorf("client_secret missing or bad prefix: %v", got.ClientSecret)
+		t.Errorf("client_secret missing or bad prefix (present=%v)", got.ClientSecret != nil)
 	}
 	if got.ClientSecretExpiresAt == nil || *got.ClientSecretExpiresAt != 0 {
 		t.Errorf("client_secret_expires_at = %v, want 0", got.ClientSecretExpiresAt)
 	}
 	if !strings.HasPrefix(got.RegistrationAccessToken, "amreg_") {
-		t.Errorf("registration_access_token bad prefix: %q", got.RegistrationAccessToken)
+		t.Errorf("registration_access_token bad prefix (len=%d)", len(got.RegistrationAccessToken))
 	}
 	if got.RegistrationClientURI != wantIssuer+"/oauth/register/reg-secret-agent" {
 		t.Errorf("registration_client_uri = %q, want %q", got.RegistrationClientURI, wantIssuer+"/oauth/register/reg-secret-agent")
@@ -188,15 +184,13 @@ func TestRule_identity_11_Register(t *testing.T) {
 	})
 	status, hdr, raw = rawReq(t, in, http.MethodPost, "/oauth/register", "application/json", string(payload))
 	if status != http.StatusCreated {
-		t.Fatalf("register jwt: status = %d %s, want 201", status, raw)
+		t.Fatalf("register jwt: status = %d (%s), want 201", status, safeErrCode(raw))
 	}
 	if cc := hdr.Get("Cache-Control"); cc != "no-store" {
 		t.Errorf("Cache-Control = %q, want no-store", cc)
 	}
 	var gotJWT clientRegResp
-	if err := json.Unmarshal(raw, &gotJWT); err != nil {
-		t.Fatalf("unmarshal jwt 201: %v", err)
-	}
+	decodeJSON(t, raw, &gotJWT, "register jwt 201")
 	if gotJWT.TokenEndpointAuthMethod != "private_key_jwt" {
 		t.Errorf("method = %q, want private_key_jwt", gotJWT.TokenEndpointAuthMethod)
 	}
@@ -229,14 +223,12 @@ func TestRule_identity_11_MethodAndKeys(t *testing.T) {
 	status, _, raw := rawReq(t, in, http.MethodPost, "/oauth/register", "application/json",
 		`{"client_name":"default-method-agent"}`)
 	if status != http.StatusCreated {
-		t.Fatalf("default method: status = %d %s, want 201", status, raw)
+		t.Fatalf("default method: status = %d (%s), want 201", status, safeErrCode(raw))
 	}
 	var got clientRegResp
-	if err := json.Unmarshal(raw, &got); err != nil {
-		t.Fatal(err)
-	}
+	decodeJSON(t, raw, &got, "default method register")
 	if got.TokenEndpointAuthMethod != "client_secret_basic" || got.ClientSecret == nil {
-		t.Fatalf("default method got %+v", got)
+		t.Fatalf("default method got method=%q hasSecret=%v", got.TokenEndpointAuthMethod, got.ClientSecret != nil)
 	}
 
 	jwk := makeTestEd25519JWK(t, "k1")
@@ -305,7 +297,7 @@ func TestRule_identity_10_Modes(t *testing.T) {
 		})
 		st, _, raw := rawReq(t, in, http.MethodPost, "/oauth/register", "application/json", `{"client_name":"mode-open-loopback"}`)
 		if st != http.StatusCreated {
-			t.Fatalf("status = %d %s, want 201", st, raw)
+			t.Fatalf("status = %d (%s), want 201", st, safeErrCode(raw))
 		}
 	})
 
@@ -333,12 +325,10 @@ func TestRule_identity_10_Modes(t *testing.T) {
 		})
 		st, _, raw := rawReq(t, in, http.MethodPost, "/oauth/register", "application/json", `{"client_name":"mode-pub-open"}`)
 		if st != http.StatusCreated {
-			t.Fatalf("status = %d %s, want 201", st, raw)
+			t.Fatalf("status = %d (%s), want 201", st, safeErrCode(raw))
 		}
 		var got clientRegResp
-		if err := json.Unmarshal(raw, &got); err != nil {
-			t.Fatal(err)
-		}
+		decodeJSON(t, raw, &got, "public open register")
 		if got.RegistrationClientURI != "https://mesh.example/oauth/register/mode-pub-open" {
 			t.Errorf("registration_client_uri = %q", got.RegistrationClientURI)
 		}
@@ -353,7 +343,7 @@ func TestRule_identity_12_NameTaken(t *testing.T) {
 	// Seed a live agent via register so it has a live credential and reg token.
 	st, _, raw := rawReq(t, in, http.MethodPost, "/oauth/register", "application/json", `{"client_name":"existing-live"}`)
 	if st != http.StatusCreated {
-		t.Fatalf("seed live agent: %d %s", st, raw)
+		t.Fatalf("seed live agent: %d (%s)", st, safeErrCode(raw))
 	}
 	var liveID int64
 	p := in.Store.Dialect().Placeholder
@@ -423,7 +413,7 @@ func TestRule_identity_13_LastUseAcrossReplicas(t *testing.T) {
 		`{"client_name":"race-forced-b"}`, "Authorization", "Bearer "+forcedTok)
 	if stB != http.StatusCreated {
 		release()
-		t.Fatalf("replica B status = %d %s, want 201", stB, rawB)
+		t.Fatalf("replica B status = %d (%s), want 201", stB, safeErrCode(rawB))
 	}
 
 	release()
@@ -517,7 +507,7 @@ func TestRule_identity_14_BoundNameAndScope(t *testing.T) {
 	st, _, raw = rawReq(t, in, http.MethodPost, "/oauth/register", "application/json",
 		`{"client_name":"ci-runner"}`, "Authorization", "Bearer "+nameTok)
 	if st != http.StatusCreated {
-		t.Fatalf("matching bound name: %d %s, want 201", st, raw)
+		t.Fatalf("matching bound name: %d (%s), want 201", st, safeErrCode(raw))
 	}
 
 	// 2. Scoped token creates agent in open scope; closed ("done") scope refuses and keeps use.
@@ -563,7 +553,7 @@ func TestRule_identity_14_BoundNameAndScope(t *testing.T) {
 	st, _, raw = rawReq(t, in, http.MethodPost, "/oauth/register", "application/json",
 		`{"client_name":"scoped-agent"}`, "Authorization", "Bearer "+openTok)
 	if st != http.StatusCreated {
-		t.Fatalf("open scope register: %d %s, want 201", st, raw)
+		t.Fatalf("open scope register: %d (%s), want 201", st, safeErrCode(raw))
 	}
 	p := in.Store.Dialect().Placeholder
 	var gotScope sql.NullInt64
@@ -642,7 +632,7 @@ func TestRule_identity_52_ResetTokenName(t *testing.T) {
 	st, _, raw = rawReq(t, in, http.MethodPost, "/oauth/register", "application/json",
 		`{"client_name":"reset-target"}`, "Authorization", "Bearer "+resetTok)
 	if st != http.StatusCreated {
-		t.Fatalf("matching reset token: %d %s, want 201", st, raw)
+		t.Fatalf("matching reset token: %d (%s), want 201", st, safeErrCode(raw))
 	}
 	newCred, newReg := liveCredAndRegHashes(t, in, agentID)
 	if newCred == origCred || newReg == origReg {
@@ -724,7 +714,7 @@ func TestRegister_RetryAfterLostResponse(t *testing.T) {
 	st, _, raw := rawReq(t, in, http.MethodPost, "/oauth/register", "application/json",
 		`{"client_name":"retry-agent"}`, "Authorization", "Bearer "+rawTok)
 	if st != http.StatusCreated {
-		t.Fatalf("first register: %d %s, want 201", st, raw)
+		t.Fatalf("first register: %d (%s), want 201", st, safeErrCode(raw))
 	}
 	st, hdr, raw := rawReq(t, in, http.MethodPost, "/oauth/register", "application/json",
 		`{"client_name":"retry-agent"}`, "Authorization", "Bearer "+rawTok)

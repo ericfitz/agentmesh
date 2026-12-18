@@ -43,7 +43,7 @@ func TestRule_identity_28_RevokeAssertionPattern(t *testing.T) {
 			"&client_id=" + url.QueryEscape(clientID) +
 			"&client_assertion_type=" + url.QueryEscape(assertType) +
 			"&client_assertion=" + assertionEncoded
-		return clientRawReq(t, in, http.MethodPost, "/oauth/revoke", "application/x-www-form-urlencoded", body)
+		return rawReq(t, in, http.MethodPost, "/oauth/revoke", "application/x-www-form-urlencoded", body)
 	}
 
 	// Out-of-pattern characters (including percent-encoded '+') must answer
@@ -84,7 +84,7 @@ func TestRule_identity_28_RevokeAssertionPattern(t *testing.T) {
 	}
 
 	// None of the refused revocations revoked the live server token.
-	if st, _, _ := clientRawReq(t, in, http.MethodGet, "/v1/whoami", "", "", "Authorization", "Bearer "+liveTok); st != http.StatusOK {
+	if st, _, _ := rawReq(t, in, http.MethodGet, "/v1/whoami", "", "", "Authorization", "Bearer "+liveTok); st != http.StatusOK {
 		t.Fatalf("whoami after refused revocations = %d, want 200", st)
 	}
 }
