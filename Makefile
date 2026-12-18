@@ -76,12 +76,12 @@ CODE_CHANGED := $(filter-out $(DOCS_PATHS),$(CHANGED))
 # selects every internal/store/ path (ADR 0004 Decision 5), so a store change
 # runs api-test too.
 STORE_AREAS := identity chat delivery idempotency
-STORE_DIRS_identity := internal/store/identities internal/store/tokens internal/store/bootstrap internal/handlers/kit
+STORE_DIRS_identity := internal/store/identities internal/store/tokens internal/store/bootstrap internal/handlers/kit internal/bootstrapfile
 STORE_DIRS_chat := internal/store/channels internal/store/messages
 STORE_DIRS_delivery := internal/store/delivery
 STORE_DIRS_idempotency := internal/store/idempotency
 STORE_AREA_PATHS := $(foreach a,$(STORE_AREAS),$(addsuffix /%,$(STORE_DIRS_$(a))))
-STORE_PATHS := internal/store/% internal/handlers/kit/% internal/access/% internal/secret/% tools/dbreset/% tools/adbsetup/% tools/pgscram/% tools/catalogparity/% deploy/compose.yaml scripts/dev-db.sh scripts/test-preflight.sh scripts/db-reset.sh scripts/with-keys.sh Makefile go.mod go.sum
+STORE_PATHS := internal/store/% internal/handlers/kit/% internal/bootstrapfile/% internal/access/% internal/secret/% internal/credential/% internal/cursor/% internal/name/% tools/dbreset/% tools/adbsetup/% tools/pgscram/% tools/catalogparity/% deploy/compose.yaml scripts/dev-db.sh scripts/test-preflight.sh scripts/db-reset.sh scripts/with-keys.sh Makefile go.mod go.sum
 STORE_CHANGED := $(filter $(STORE_PATHS),$(CODE_CHANGED))
 STORE_AREA_SUITES := $(foreach a,$(STORE_AREAS),$(if $(filter $(addsuffix /%,$(STORE_DIRS_$(a))),$(STORE_CHANGED)),store-test-$(a)))
 STORE_SUITE := $(if $(STORE_CHANGED),$(if $(filter-out $(STORE_AREA_PATHS),$(STORE_CHANGED)),store-test,$(STORE_AREA_SUITES)))
@@ -90,7 +90,7 @@ STORE_SUITE := $(if $(STORE_CHANGED),$(if $(filter-out $(STORE_AREA_PATHS),$(STO
 # AGENTMESH_API_ENGINE says otherwise), then cats (scripts/cats-gate.sh: the
 # server binary on the local Postgres, Postgres only, so it is never in
 # ORACLE_SELECTED). SELECTED is sorted, which puts cats after api-test.
-API_PATHS := api/% internal/store/% internal/api/% internal/middleware/% internal/httpserver/% internal/problem/% internal/opmeta/% internal/ratelimit/% internal/handlers/% internal/wire/% internal/access/% internal/secret/% internal/config/% internal/apitest/% cmd/% go.mod go.sum
+API_PATHS := api/% internal/store/% internal/api/% internal/middleware/% internal/httpserver/% internal/problem/% internal/opmeta/% internal/ratelimit/% internal/handlers/% internal/oauth/% internal/wire/% internal/bootstrapfile/% internal/access/% internal/secret/% internal/credential/% internal/cursor/% internal/name/% internal/config/% internal/apitest/% cmd/% go.mod go.sum
 API_CHANGED := $(filter $(API_PATHS),$(CODE_CHANGED))
 
 # Scripts row and image row.

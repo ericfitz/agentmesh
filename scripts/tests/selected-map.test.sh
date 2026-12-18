@@ -72,13 +72,18 @@ check "problem" "api-test cats" internal/problem/x.go
 check "opmeta" "api-test cats" internal/opmeta/x.go
 check "ratelimit" "api-test cats" internal/ratelimit/x.go
 check "handlers" "api-test cats" internal/handlers/x.go
+check "oauth" "api-test cats" internal/oauth/decode.go
 check "config" "api-test cats" internal/config/x.go
 check "apitest" "api-test cats" internal/apitest/x.go
 check "cmd" "api-test cats" cmd/agentmesh-server/main.go
 check "go.mod" "api-test cats store-test" go.mod
 check "go.sum" "api-test cats store-test" go.sum
+check "bootstrapfile" "api-test cats store-test-identity" internal/bootstrapfile/load.go
 check "access" "api-test cats store-test" internal/access/principal.go
 check "secret" "api-test cats store-test" internal/secret/secret.go
+check "credential" "api-test cats store-test" internal/credential/credential.go
+check "cursor" "api-test cats store-test" internal/cursor/cursor.go
+check "name" "api-test cats store-test" internal/name/name.go
 check "script" "scripts-test" scripts/dev-up.sh
 check "Makefile" "scripts-test store-test" Makefile
 check "db-reset.sh" "scripts-test store-test" scripts/db-reset.sh
@@ -91,6 +96,20 @@ check "a path no row names" "$all" somefile.txt
 check "an unnamed path beside a named one" "$all" docs/x.md somefile.txt
 check "tokens path beside an unnamed path selects store-test, not an area target" "$all" internal/store/tokens/store.go somefile.txt
 check "a mix of rows" "api-test cats image scripts-test" scripts/x.sh deploy/Dockerfile internal/api/x.go
+
+# Every existing top-level internal/<pkg> directory is classified and must not
+# silently fall through to UNNAMED_CHANGED ($all).
+for d in "$root"/internal/*/; do
+	pkg=${d#"$root/"}
+	out=$(cd "$root" && make --no-print-directory selected-print "CHANGED=${pkg}x.go" 2>&1) || true
+	if [[ -n $out && $out != "$all" ]]; then
+		echo "PASS classified ${pkg%/}"
+		pass=$((pass + 1))
+	else
+		echo "FAIL unclassified ${pkg%/}: got '$out'"
+		fail=$((fail + 1))
+	fi
+done
 
 # A moved file selects by both its old and its new path (no rename detection).
 tmp=$(mktemp -d)
