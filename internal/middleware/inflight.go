@@ -63,14 +63,16 @@ func AcquireClient(ctx context.Context, id int64) bool {
 	return ok && a.enter(id)
 }
 
-// InFlight bounds the requests that can wait for one caller's identity row.
-// The configured lookup count is half the request pool, rounded down.
+// InFlight bounds concurrent requests per authenticated caller for operations
+// that can wait on the caller's identity row or run bounded history reads
+// (ADR 0005 Decisions 55 and 59). The configured lookup count is half the
+// request pool, rounded down.
 func InFlight(authLookups int) func(http.Handler) http.Handler {
 	l := &inflight{active: make(map[int64]int), limit: max(1, min(2, authLookups))}
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			ctx := r.Context()
-			if op := OpFrom(ctx); op != nil && opmeta.LocksIdentity(op.ID) {
+			if op := OpFrom(ctx); op != nil && opmeta.InFlightLimited(op.ID) {
 				a := admission{limiter: l}
 				defer func() {
 					if a.release != nil {

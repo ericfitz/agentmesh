@@ -1650,9 +1650,9 @@ paths:
       - Message
       summary: Read a channel's history
       description: |-
-        Access: history: channel `read`. Rules: message-50, message-51, message-33, message-42, message-02.
+        Access: history: channel `read`. Rules: message-50, message-51, message-33, message-42, message-02, api-30, api-31.
 
-        Returns messages in seq order, paged by seq, bounded to at most `limit` items and 1 MiB of `size_bytes` (the first matching message is always included; message-50). Without `after` a page is newest first and carries `has_older` (and `next_before` when `has_older` is `true`); with `after` a page is oldest first, ascending from `after`, and carries `has_newer` (and `next_after` when `has_newer` is `true`). Filtered reads examine at most 1,000 messages per page; a short or empty page is not the end—continue with `next_before` or `next_after` until the flag is `false`. Every non-empty channel carries `lowest_retained_seq`. `before` and `after` together are refused with `validation`. `thread_root` returns that root and its replies.
+        Returns messages in seq order, paged by seq, bounded to at most `limit` items and 1 MiB of `size_bytes` (the first matching message is always included; message-50). Without `after` a page is newest first and carries `has_older` (and `next_before` when `has_older` is `true`); with `after` a page is oldest first, ascending from `after`, and carries `has_newer` (and `next_after` when `has_newer` is `true`). Filtered reads examine at most 1,000 messages per page; a short or empty page is not the end—continue with `next_before` or `next_after` until the flag is `false`. Every non-empty channel carries `lowest_retained_seq`. `before` and `after` together are refused with `validation`. `thread_root` returns that root and its replies. Shares the per-identity concurrent request limit with `receive`, `send`, and other counted operations (`429 rate_limited` with `Retry-After: 1` when over limit).
       parameters:
       - $ref: '#/components/parameters/RequestId'
       - $ref: '#/components/parameters/PathChannelId'

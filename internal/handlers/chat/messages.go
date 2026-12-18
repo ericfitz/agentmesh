@@ -209,7 +209,9 @@ func (h Handlers) GetHistory(ctx context.Context, req api.GetHistoryRequestObjec
 	if q.Limit != nil {
 		filter.Limit = *q.Limit
 	}
+	hook.Reach(ctx, "chat.history.before_read")
 	page, err := h.s.Messages.History(ctx, h.d.DB.SQL(), filter)
+	hook.Reach(ctx, "chat.history.after_read")
 	if errors.Is(err, messages.ErrBadQuery) {
 		return nil, invalid("query", "invalid history filter or page size")
 	}
