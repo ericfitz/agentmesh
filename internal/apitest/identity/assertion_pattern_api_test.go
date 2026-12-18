@@ -17,10 +17,12 @@ import (
 
 // TestRule_identity_28_AssertionPattern pins ADR 0005 Decision 36 through the
 // real chain: a client_assertion with a character outside [A-Za-z0-9._-] is
-// 400 invalid_request with Cache-Control: no-store before any client lookup,
-// whether or not the client exists; an empty client_assertion and a wrong
-// client_assertion_type stay invalid_client. The revoke form is covered at the
-// decoder (internal/httpserver) because revokeToken is not implemented yet.
+// 400 invalid_request with Cache-Control: no-store before any client lookup
+// (and therefore before per-client failed-attempt accounting), whether or not
+// the client exists, with identical response bodies for registered and unknown
+// clients; an empty client_assertion and a wrong client_assertion_type stay
+// invalid_client. The revoke form has its own real-server test in
+// revoke_assertion_pattern_api_test.go.
 func TestRule_identity_28_AssertionPattern(t *testing.T) {
 	in := apitest.StartReal(t, func(c *config.Config) {
 		c.RateAuthPerMinute = 200
@@ -49,16 +51,22 @@ func TestRule_identity_28_AssertionPattern(t *testing.T) {
 		"percent plus": "%2B", "percent equals": "%3D", "percent tilde": "%7E",
 		"percent space": "%20", "raw plus": "+",
 	} {
-		for _, clientID := range []string{"pat-jwt", "no-such-client"} {
-			t.Run(name+"/"+clientID, func(t *testing.T) {
+		t.Run(name, func(t *testing.T) {
+			var knownBody string
+			for _, clientID := range []string{"pat-jwt", "no-such-client"} {
 				st, hdr, raw := post(clientID, oauth.AssertionTypeJWTBearer, validTok+enc)
 				if st != http.StatusBadRequest || hdr.Get("Cache-Control") != "no-store" || !strings.Contains(raw, `"invalid_request"`) {
 					// Never print the body: an unexpected success would carry a token.
-					t.Fatalf("status %d, body names invalid_request: %t, Cache-Control %q; want 400 invalid_request with no-store",
-						st, strings.Contains(raw, `"invalid_request"`), hdr.Get("Cache-Control"))
+					t.Fatalf("%s: status %d, body names invalid_request: %t, Cache-Control %q; want 400 invalid_request with no-store",
+						clientID, st, strings.Contains(raw, `"invalid_request"`), hdr.Get("Cache-Control"))
 				}
-			})
-		}
+				if clientID == "pat-jwt" {
+					knownBody = raw
+				} else if raw != knownBody {
+					t.Fatalf("registered and unknown client 400 bodies differed (len %d vs %d)", len(knownBody), len(raw))
+				}
+			}
+		})
 	}
 
 	// Unchanged by Decision 36: an empty client_assertion and a wrong
