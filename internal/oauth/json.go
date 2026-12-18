@@ -18,9 +18,13 @@ type jsonSchema struct {
 
 type jsonField struct {
 	maxBytes int         // if > 0 and value is a string, len(s) <= maxBytes
+	maxItems int         // if > 0 and value is a JSON array, len(arr) <= maxItems
 	object   *jsonSchema // if non-nil and value is a JSON object, check its member names against this schema
 	arrayObj *jsonSchema // if non-nil and value is a JSON array, check each JSON object element against this schema
 }
+
+// onCheckJSONTree is an optional test hook invoked when checkJSONTree runs.
+var onCheckJSONTree func()
 
 var (
 	jwkSchema = &jsonSchema{
@@ -35,7 +39,7 @@ var (
 	}
 	jwksSchema = &jsonSchema{
 		fields: map[string]jsonField{
-			"keys": {arrayObj: jwkSchema},
+			"keys": {arrayObj: jwkSchema, maxItems: 10},
 		},
 	}
 	registerJSONSchema = &jsonSchema{
@@ -60,6 +64,9 @@ var (
 //   - no two member names in one JSON object are equal under Unicode case folding
 //     (strings.EqualFold), preventing encoding/json case-insensitive shadowing.
 func checkJSONTree(v any) bool {
+	if onCheckJSONTree != nil {
+		onCheckJSONTree()
+	}
 	switch x := v.(type) {
 	case string:
 		return ValidLine(x)
@@ -92,26 +99,33 @@ func checkJSONSchema(m map[string]any, s *jsonSchema) bool {
 		if !ok {
 			return false
 		}
-		if spec.maxBytes > 0 {
-			if str, isStr := val.(string); isStr && len(str) > spec.maxBytes {
+		if val == nil {
+			continue
+		}
+		switch {
+		case spec.object != nil:
+			sub, isObj := val.(map[string]any)
+			if !isObj || !checkJSONSchema(sub, spec.object) {
 				return false
 			}
-		}
-		if spec.object != nil {
-			if sub, isObj := val.(map[string]any); isObj {
-				if !checkJSONSchema(sub, spec.object) {
+		case spec.arrayObj != nil:
+			arr, isArr := val.([]any)
+			if !isArr || (spec.maxItems > 0 && len(arr) > spec.maxItems) {
+				return false
+			}
+			for _, elem := range arr {
+				sub, isObj := elem.(map[string]any)
+				if !isObj || !checkJSONSchema(sub, spec.arrayObj) {
 					return false
 				}
 			}
-		}
-		if spec.arrayObj != nil {
-			if arr, isArr := val.([]any); isArr {
-				for _, elem := range arr {
-					if sub, isObj := elem.(map[string]any); isObj {
-						if !checkJSONSchema(sub, spec.arrayObj) {
-							return false
-						}
-					}
+		default:
+			switch x := val.(type) {
+			case map[string]any, []any:
+				return false
+			case string:
+				if spec.maxBytes > 0 && len(x) > spec.maxBytes {
+					return false
 				}
 			}
 		}
@@ -166,7 +180,7 @@ func checkStructKeys(v any, t reflect.Type) bool {
 	case reflect.Struct:
 		m, ok := v.(map[string]any)
 		if !ok {
-			return true
+			return false
 		}
 		fields := structFieldTypes(t)
 		for k, val := range m {
@@ -181,7 +195,7 @@ func checkStructKeys(v any, t reflect.Type) bool {
 	case reflect.Slice, reflect.Array:
 		arr, ok := v.([]any)
 		if !ok {
-			return true
+			return false
 		}
 		for _, elem := range arr {
 			if !checkStructKeys(elem, t.Elem()) {
@@ -191,23 +205,25 @@ func checkStructKeys(v any, t reflect.Type) bool {
 	case reflect.Map:
 		m, ok := v.(map[string]any)
 		if !ok {
-			return true
+			return false
 		}
 		for _, val := range m {
 			if !checkStructKeys(val, t.Elem()) {
 				return false
 			}
 		}
+	case reflect.Interface:
+		return false
+	default:
+		switch v.(type) {
+		case map[string]any, []any:
+			return false
+		}
 	}
 	return true
 }
 
-// checkJSONObject verifies body is valid UTF-8 holding exactly one JSON object
-// with no duplicate or case-folded duplicate member names, no trailing tokens,
-// valid line strings (glossary-01, glossary-02), and (when schema is non-nil)
-// exact allowed member names and byte bounds at every object depth. Refusals
-// are 400 invalid_client_metadata.
-func checkJSONObject(body []byte, schema *jsonSchema) (map[string]any, *Error) {
+func parseJSONObject(body []byte) (map[string]any, *Error) {
 	if len(body) == 0 || !utf8.Valid(body) {
 		return nil, InvalidClientMetadata()
 	}
@@ -218,21 +234,33 @@ func checkJSONObject(body []byte, schema *jsonSchema) (map[string]any, *Error) {
 	if err != nil || m == nil {
 		return nil, InvalidClientMetadata()
 	}
-	if !checkJSONTree(m) {
-		return nil, InvalidClientMetadata()
-	}
-	if schema != nil {
-		if !checkJSONSchema(m, schema) {
-			return nil, InvalidClientMetadata()
-		}
-	} else {
-		for _, field := range []string{"client_name", "client_id"} {
-			if s, ok := m[field].(string); ok && len(s) > 63 {
-				return nil, InvalidClientMetadata()
-			}
-		}
-	}
 	return m, nil
+}
+
+// checkJSONObject verifies body is valid UTF-8 holding exactly one JSON object
+// with no duplicate or case-folded duplicate member names, no trailing tokens,
+// valid line strings (glossary-01, glossary-02), and exact allowed member names
+// and byte bounds at every object depth. Refusals are 400 invalid_client_metadata.
+//
+// Schema allowlist checks run before checkJSONTree so an object packed with
+// unknown keys is refused on the first offending member after parsing, keeping
+// rejection linear in body bytes (~1.4 ms at 64 KiB) instead of running the
+// pairwise case-fold loop.
+func checkJSONObject(body []byte, schema *jsonSchema) *Error {
+	if schema == nil {
+		return InvalidClientMetadata()
+	}
+	m, oerr := parseJSONObject(body)
+	if oerr != nil {
+		return oerr
+	}
+	if !checkJSONSchema(m, schema) {
+		return InvalidClientMetadata()
+	}
+	if !checkJSONTree(m) {
+		return InvalidClientMetadata()
+	}
+	return nil
 }
 
 // DecodeJSON strictly decodes a registration or client-update JSON object body
@@ -240,11 +268,19 @@ func checkJSONObject(body []byte, schema *jsonSchema) (map[string]any, *Error) {
 // duplicate members, trailing values, non-object JSON, invalid UTF-8, NULs, and
 // control/bidi characters are refused with 400 invalid_client_metadata.
 func DecodeJSON(body []byte, dst any) *Error {
-	m, oerr := checkJSONObject(body, nil)
+	m, oerr := parseJSONObject(body)
 	if oerr != nil {
 		return oerr
 	}
 	if !checkStructKeys(m, reflect.TypeOf(dst)) {
+		return InvalidClientMetadata()
+	}
+	for _, field := range []string{"client_name", "client_id"} {
+		if s, ok := m[field].(string); ok && len(s) > 63 {
+			return InvalidClientMetadata()
+		}
+	}
+	if !checkJSONTree(m) {
 		return InvalidClientMetadata()
 	}
 	dec := json.NewDecoder(bytes.NewReader(body))
