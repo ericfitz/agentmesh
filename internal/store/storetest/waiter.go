@@ -42,6 +42,9 @@ func (a *oraAdmin) hasBlockingWaiter(ctx context.Context, user string) (bool, er
 // polls internally and may not hold blocking_session continuously across every
 // gv$session sample, while holding past 1.5s on a warmed pool without done
 // completing proves the lock wait without risking store.LockWait (5s) expiry.
+// A timed-out Oracle poll can drop the shared admin session. RowSourceStats
+// rechecks it before starting, but a concurrent drop during measurement
+// still fails that measurement. No query is replayed.
 func (env *Env) WaitForLockWaiter(t *testing.T, done <-chan error) {
 	t.Helper()
 	observed, err := waitForLockWaiter(t.Context(), env, done)

@@ -137,6 +137,17 @@ func (env *Env) rowSourceStats(ctx context.Context, db *sql.DB, fn func(ctx cont
 	}
 	rowStatsMu.Lock()
 	defer rowStatsMu.Unlock()
+	// A previous lock waiter's final poll can time out and drop the
+	// shared admin session. Recover only before the measurement starts.
+	// A failure during the measurement still stands, with no replay.
+	a.p.mu.Lock()
+	checked := a.p.checked
+	a.p.mu.Unlock()
+	if !checked {
+		if err := a.CheckIdentity(ctx); err != nil {
+			return nil, trace, rowStatsError("recheck the admin session", err)
+		}
+	}
 	c, err := db.Conn(ctx)
 	if err != nil {
 		return nil, trace, DescribeError("storetest: row-source statistics: take a connection", err)
