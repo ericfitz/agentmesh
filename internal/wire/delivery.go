@@ -14,6 +14,7 @@ func newDeliveryStore(b *Base) *storedelivery.Store {
 	return storedelivery.NewStore(b.DB, b.Channels, storedelivery.Options{
 		Inboxes: cfg.InboxesEnabled, SessionRetention: cfg.SessionRetention, SessionLease: cfg.SessionLease,
 		CatchupMaxAge: cfg.CatchupMaxAge, CatchupMaxMessages: cfg.CatchupMaxMessages,
+		MaxSubscriptionsPerIdentity: cfg.MaxSubscriptionsPerIdentity,
 	})
 }
 

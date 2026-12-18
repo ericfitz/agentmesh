@@ -158,6 +158,7 @@ the start, naming the item. Units are in the names.
 | `watch_max_seconds` | 50 | 1 to 3600 (delivery-31). |
 | `catchup_max_age_hours` | 24 | 1 to 8760 (delivery-38). |
 | `catchup_max_messages` | 100 | 1 to 10000 (delivery-41). |
+| `max_subscriptions_per_identity` | 10 | 1 to 100 subscriptions to live channels per identity, excluding its own inbox and the tag feed (delivery-45). Each replica enforces its own value. A client can add subscriptions up to the highest limit among the replicas it can reach. To lower the limit, change it on every replica. Existing subscriptions remain. Raising the limit can make each receive hold the identity lock longer. When the number of queued sessions times the worst-case hold exceeds `LockWait`, inbox sends, credential resets and retirement can time out and need a retry. |
 | `idempotency_retention_hours` | 24 | 1 to 720 (api-51). |
 | `bootstrap_file` | none | The path of the bootstrap file (identity-61). |
 | `public_base_url` | none | The server's public origin and its issuer identifier (identity-29): an `https` URL, or an `http` URL with a loopback host, with a host and no credentials, query or fragment, and an empty path or `/` (stored without the trailing slash). Unset, the issuer is the listener's origin only when `listen` is one loopback TCP address and TLS is off; otherwise the server does not start. It is never taken from a request. |

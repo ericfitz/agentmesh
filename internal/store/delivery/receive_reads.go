@@ -24,7 +24,8 @@ func (q *receiveQuery) bind(v any) string {
 // Use the same statement widths for IN lists and CASE expressions.
 func bindWidth(size int) int {
 	// shortcut: the inbox is the only extra stream at the subscription
-	// ceiling. Extend this width when the tag feed is added.
+	// ceiling. When adding the tag feed, extend this width and
+	// add TestSubscriptionCap_TagFeedNotCounted.
 	if size == 101 {
 		return size
 	}

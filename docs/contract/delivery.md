@@ -30,6 +30,8 @@ cursors, receive, acknowledgement, peek and watch. Message order is
 
 **delivery-11** `subscribe` to a channel needs `read` (access table). It takes `from`: `now` (the default; only messages after the subscription) or `oldest` (everything still retained). Subscribing to a subscribed channel succeeds and changes nothing, `from` included.
 
+**delivery-45** Each replica applies `max_subscriptions_per_identity` (default 10, range 1 to 100) to subscriptions to live channels. The identity's own inbox and tag feed do not count. Losing `read` keeps the subscription and its slot (delivery-15). Deleting a channel frees its slot immediately (channel-12). After checking access, `subscribe` to an already subscribed channel still succeeds (delivery-11). At or above the limit, adding a subscription returns `conflict` and changes nothing. Lowering the limit keeps all subscriptions. The identity can still receive and unsubscribe, and can add a subscription once the count falls below the limit.
+
 **delivery-12** An agent's subscribe to a `memory` channel is refused with `validation`; agents are never delivered memory channels through receive, peek or watch, even when they hold `read` (they search instead). Humans may subscribe to memory channels.
 
 **delivery-13** `unsubscribe` removes the subscription and the cursors of every session of the identity on that channel, so a later `subscribe` with `from: oldest` starts again from the oldest retained message. Unsubscribing an unsubscribed channel the identity may see succeeds and changes nothing; for a channel it may not see, `unsubscribe` answers `not_found` unless the identity holds a subscription to it (access-15). An identity that unsubscribes from its own inbox is refused with `conflict` (channel-09).
@@ -101,6 +103,11 @@ cursors, receive, acknowledgement, peek and watch. Message order is
 **delivery-36** An armed watch counts as session activity (delivery-03) for as long as it is armed.
 
 ## Decisions
+
+### Limit channel subscriptions per identity
+
+- The security and database reviews of receive found that each subscription can add five pages of work while other operations wait for the identity lock (ADR 0005 Decision 48).
+- Eric chose a configurable subscription limit with a default of 10 on 2026-12-16 (delivery-45). A separate row limit per receive would require repeating the access checks in SQL. Leaving subscriptions unbounded would leave the time other operations wait unbounded too.
 
 ### Own messages are the session's, not the identity's
 - Sources: archive Decision 45 (`include_own` defaults to false, own meaning the identity); agentbus (own meaning the registered name, one per subagent); identity-03 (subagents are sessions of one identity).

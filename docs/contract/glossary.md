@@ -168,7 +168,7 @@ The resume token is a secret returned once; only its hash is stored.
 
 ### Subscription
 
-An identity's standing interest in a channel; delivery to the identity's sessions follows it.
+An identity's standing interest in a channel. Delivery to the identity's sessions follows it. Each replica applies `max_subscriptions_per_identity` (default 10, range 1 to 100) when adding subscriptions to live channels, excluding the identity's own inbox and the tag feed (delivery-45).
 
 | Field | Type | Bound | Absent? | Meaning |
 |---|---|---|---|---|

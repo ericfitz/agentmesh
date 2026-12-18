@@ -15,11 +15,12 @@ import (
 
 // Options configures the delivery store.
 type Options struct {
-	Inboxes            bool
-	SessionRetention   time.Duration
-	SessionLease       time.Duration
-	CatchupMaxAge      time.Duration
-	CatchupMaxMessages int
+	Inboxes                     bool
+	SessionRetention            time.Duration
+	SessionLease                time.Duration
+	CatchupMaxAge               time.Duration
+	CatchupMaxMessages          int
+	MaxSubscriptionsPerIdentity int
 }
 
 // Store reads and writes delivery tables.
