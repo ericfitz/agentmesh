@@ -6,6 +6,7 @@ import (
 	"errors"
 	"log/slog"
 	"strings"
+	"time"
 
 	"github.com/ericfitz/agentmesh/internal/access"
 	"github.com/ericfitz/agentmesh/internal/api"
@@ -142,6 +143,12 @@ func (h Handlers) UpdateClient(ctx context.Context, req api.UpdateClientRequestO
 			}
 		}
 		keys = apiJWKsToCredential(body.Jwks)
+	}
+
+	if !middleware.AcquireClient(ctx, target.ID()) {
+		oerr := oauth.TooManyRequests(time.Second)
+		auditOutcome = oerr.Code
+		return oauthErr(ctx, oerr), nil
 	}
 
 	hook.Reach(ctx, "identity.update_client.before_lock")

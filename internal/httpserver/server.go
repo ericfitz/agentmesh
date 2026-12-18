@@ -174,6 +174,7 @@ func New(d Deps) (http.Handler, error) {
 
 	// Wrapped inside out: each line runs before the one above it.
 	var h http.Handler = mux
+	h = middleware.InFlight(d.AuthLookups)(h)
 	h = middleware.Validate(doc, table, unsupported)(h)
 	h = middleware.Idempotency(table)(h)
 	h = chargeCheck(h)

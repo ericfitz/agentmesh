@@ -9,6 +9,7 @@ import (
 
 	"github.com/ericfitz/agentmesh/internal/access"
 	"github.com/ericfitz/agentmesh/internal/credential"
+	"github.com/ericfitz/agentmesh/internal/middleware"
 	"github.com/ericfitz/agentmesh/internal/name"
 	"github.com/ericfitz/agentmesh/internal/secret"
 	"github.com/ericfitz/agentmesh/internal/store"
@@ -73,6 +74,9 @@ func NewAuthenticator(db *store.DB, creds ClientStore, attempts *Attempts, issue
 		a.queryer = func() dialect.Queryer { return db.SQL() }
 		a.clockNow = db.Now
 		a.recordJTI = func(ctx context.Context, identityID int64, jti string, exp time.Time) error {
+			if !middleware.AcquireClient(ctx, identityID) {
+				return TooManyRequests(time.Second)
+			}
 			return db.InTx(ctx, func(tx *sql.Tx) error {
 				if _, err := idrow.LockLive(ctx, tx, db.Dialect(), identityID); err != nil {
 					if errors.Is(err, ports.ErrNotFound) || errors.Is(err, ports.ErrRetired) {

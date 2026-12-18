@@ -178,3 +178,15 @@ type Input struct {
 	Operation, In, Name string
 	Values              []string
 }
+
+// LocksIdentity identifies requests that lock the caller's identity row.
+// The handlers guard verifies this against the lock sites.
+func LocksIdentity(id string) bool {
+	switch id {
+	case "createChannel", "sendMessage", "openSession", "closeSession", "subscribe", "unsubscribe",
+		"createEnrollmentToken", "revokeEnrollmentToken", "createIdentity", "resetCredential",
+		"issueToken", "updateClient", "revokeToken", "registerClient", "touchSession":
+		return true
+	}
+	return false
+}

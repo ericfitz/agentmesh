@@ -83,6 +83,10 @@ func (h Handlers) IssueToken(ctx context.Context, _ api.IssueTokenRequestObject)
 		return nil, problem.New(problem.Internal, problem.DetailInternal)
 	}
 
+	if !middleware.AcquireClient(ctx, client.View.ID()) {
+		return oauthErr(ctx, oauth.TooManyRequests(time.Second)), nil
+	}
+
 	// Best-effort bounded purge of expired assertion JTIs in its own transaction
 	// (only after a private_key_jwt assertion was verified and recorded).
 	if client.Method == authMethodJWT {

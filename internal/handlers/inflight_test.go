@@ -1,0 +1,221 @@
+package handlers
+
+import (
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"go/types"
+	"io/fs"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/ericfitz/agentmesh/internal/opmeta"
+)
+
+// Reject even a reference to a lock in a helper. This keeps lock sites in
+// the operation (including its transaction closure), where they can be
+// checked against dispatch without approximating a dynamic call graph.
+func (g *guard) checkInFlight(f *ast.File) {
+	for _, d := range f.Decls {
+		fd, _ := d.(*ast.FuncDecl)
+		id := ""
+		if fd != nil && fd.Recv != nil && g.ops[fd.Name.Name] && !g.isUnimplemented(fd) {
+			id = strings.ToLower(fd.Name.Name[:1]) + fd.Name.Name[1:]
+		}
+		caller, client, acquire, assertion := false, false, false, false
+		ast.Inspect(d, func(n ast.Node) bool {
+			ident, ok := n.(*ast.Ident)
+			if !ok {
+				return true
+			}
+			fn, ok := g.info.Uses[ident].(*types.Func)
+			if !ok || fn.Pkg() == nil {
+				return true
+			}
+			switch fn.Pkg().Path() + "." + fn.Name() {
+			case "kit.LockCaller", "kit.SessionBeforeError", modPath + "/internal/handlers/kit.LockCaller", modPath + "/internal/handlers/kit.SessionBeforeError", modPath + "/internal/store/delivery.Touch", modPath + "/internal/store/delivery.ResolveSession":
+				caller = true
+			case modPath + "/internal/handlers/kit.Session":
+				if fd == nil || fd.Name.Name != "runSubscription" || g.pkg.Name() != "delivery" {
+					caller = true
+				}
+			case "kit.Session":
+				if fd == nil || fd.Name.Name != "SessionBeforeError" {
+					caller = true
+				}
+			case "delivery.runSubscription":
+				caller = true
+			case modPath + "/internal/oauth.Client":
+				assertion = true
+			case modPath + "/internal/store/identities.Register":
+				client = true
+			case modPath + "/internal/store/ports.ResolveSession":
+				if fd == nil || fd.Name.Name != "Session" || g.pkg.Name() != "kit" {
+					caller = true
+				}
+			case modPath + "/internal/store/identities.AddAdmin", modPath + "/internal/store/identities.RemoveAdmin":
+				caller = true
+			case modPath + "/internal/store/idrow.LockLive":
+				client = true
+			case modPath + "/internal/middleware.AcquireClient":
+				acquire = true
+			case modPath + "/internal/store/idrow.LockAll":
+				if fd == nil || fd.Name.Name != "LockCaller" || g.pkg.Name() != "kit" {
+					g.add(ident, "in-flight", "use kit.LockCaller")
+				}
+			}
+			return true
+		})
+		if (caller || client || assertion) != opmeta.LocksIdentity(id) || client != acquire || (caller && client) {
+			g.add(d, "in-flight", "%q identity lock and admission disagree; locks belong directly in operations", id)
+		}
+	}
+}
+
+// Outside handlers, flag references as well as calls so taking a method
+// value cannot hide a lock behind a helper. Handler references are resolved
+// by type in checkInFlight above.
+func lockHelpers(f *ast.File, dir string) map[string]int {
+	sites := map[string]int{}
+	for _, decl := range f.Decls {
+		owner := dir
+		if fn, ok := decl.(*ast.FuncDecl); ok {
+			owner += "." + fn.Name.Name
+		}
+		ast.Inspect(decl, func(n ast.Node) bool {
+			se, ok := n.(*ast.SelectorExpr)
+			if !ok {
+				return true
+			}
+			switch se.Sel.Name {
+			case "renew":
+				if dir == "store/delivery" {
+					sites[owner+".renew"]++
+				}
+			case "LockCaller", "Session", "SessionBeforeError", "Touch", "ResolveSession", "Register", "AddAdmin", "RemoveAdmin", "registerReplace":
+				sites[owner+"."+se.Sel.Name]++
+			}
+			return true
+		})
+	}
+	return sites
+}
+
+func TestInFlightGuardEscapes(t *testing.T) {
+	vs, errs, _ := checkDir(t, filepath.Join("testdata", "inflight", "kit"))
+	if len(errs) != 0 || len(vs) != 1 || vs[0].rule != "in-flight" {
+		t.Fatalf("kit wrapper violations %v, errors %v", vs, errs)
+	}
+	f, err := parser.ParseFile(token.NewFileSet(), "escape.go", `package middleware
+ func escape(s ports.SessionResolver){_ = s.ResolveSession}`, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if lockHelpers(f, "middleware")["middleware.escape.ResolveSession"] != 1 {
+		t.Fatal("session resolver outside handlers escaped guard")
+	}
+}
+
+// Inventory the lock primitives outside the handler walk as well. A new
+// entry must be traced back to admission or shown to run outside HTTP.
+func TestIdentityLockSites(t *testing.T) {
+	allowed := map[string]bool{
+		"handlers/kit.LockCaller":          true,
+		"handlers/identity.IssueToken":     true,
+		"handlers/identity.UpdateClient":   true,
+		"oauth.NewAuthenticator":           true, // recordJTI
+		"store/delivery.renew":             true, // Touch and ResolveSession
+		"store/identities.registerReplace": true,
+		"store/identities.AddAdmin":        true,
+		"store/identities.RemoveAdmin":     true,
+		// Startup, host tools and test fixtures.
+		"store/bootstrap.lockReferencedIdentities": true,
+		"store/delivery.BackfillInboxesWithLogger": true,
+		"store/channels.SetACLForTest":             true,
+		"store/fixture.NewAgent":                   true,
+		"store/fixture.NewChannel":                 true,
+		"store/fixture.OpenSession":                true,
+	}
+	helpers := map[string]int{
+		"store/delivery.Touch.renew":                1,
+		"store/delivery.ResolveSession.renew":       1,
+		"store/identities.Register.registerReplace": 1,
+		"store/bootstrap.applyAdmins.AddAdmin":      1,
+		"store/fixture.NewAgent.AddAdmin":           1,
+		// Data fields, not calls.
+		"store/messages.stored.Session": 4,
+		"store/messages.Append.Session": 4,
+	}
+	root := filepath.Join("..", "..")
+	fset := token.NewFileSet()
+	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			if path != root && (strings.HasPrefix(d.Name(), ".") || d.Name() == "testdata" || d.Name() == "vendor" || d.Name() == "bin") {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
+			return nil
+		}
+		f, err := parser.ParseFile(fset, path, nil, parser.SkipObjectResolution)
+		if err != nil {
+			return err
+		}
+		dir := filepath.ToSlash(filepath.Dir(path))
+		dir = strings.TrimPrefix(strings.TrimPrefix(dir, "../../"), "internal/")
+		if dir != "handlers" && !strings.HasPrefix(dir, "handlers/") && (dir != "api" || filepath.Base(path) != "api.gen.go") {
+			for site, count := range lockHelpers(f, dir) {
+				helpers[site] -= count
+			}
+		}
+		for _, imp := range f.Imports {
+			if strings.Trim(imp.Path.Value, "`\"") != modPath+"/internal/store/idrow" {
+				continue
+			}
+			alias := "idrow"
+			if imp.Name != nil {
+				alias = imp.Name.Name
+			}
+			if alias == "." {
+				t.Errorf("dot import hides identity locks in %s", path)
+			}
+			for _, decl := range f.Decls {
+				owner := dir
+				if fn, ok := decl.(*ast.FuncDecl); ok {
+					owner += "." + fn.Name.Name
+				}
+				ast.Inspect(decl, func(n ast.Node) bool {
+					se, ok := n.(*ast.SelectorExpr)
+					if !ok {
+						return true
+					}
+					id, ok := se.X.(*ast.Ident)
+					if ok && id.Name == alias && strings.HasPrefix(se.Sel.Name, "Lock") {
+						if !allowed[owner] {
+							t.Errorf("unclassified identity lock in %s at %s", owner, fset.Position(n.Pos()))
+						}
+						delete(allowed, owner)
+					}
+					return true
+				})
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for site, delta := range helpers {
+		if delta != 0 {
+			t.Errorf("review lock helper %s (expected minus observed %d)", site, delta)
+		}
+	}
+	for name := range allowed {
+		t.Errorf("remove stale lock entry %s", name)
+	}
+}

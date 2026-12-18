@@ -210,6 +210,9 @@ func checkDir(t *testing.T, dir string) (vs []violation, typeErrs []error, files
 	g := &guard{fset: fset, info: info, pkg: pkg, principal: principal, ops: operationNames(t), builder: slices.Contains(trustedBuilders, filepath.ToSlash(dir))}
 	for _, f := range parsed {
 		g.file(f)
+		if !strings.HasPrefix(filepath.ToSlash(dir), "testdata/guard/") {
+			g.checkInFlight(f)
+		}
 	}
 	return g.vs, typeErrs, len(parsed)
 }
