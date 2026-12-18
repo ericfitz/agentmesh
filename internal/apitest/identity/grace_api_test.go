@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"sync"
 	"testing"
 	"time"
@@ -106,28 +107,80 @@ func updateClientAuditLines(t *testing.T, in *apitest.Instance, target string) [
 
 type pausedReqResult struct {
 	status int
+	hdr    http.Header
 	raw    []byte
+	err    error
 }
 
 // pauseClientReq launches one request in a goroutine, waits until it reaches
 // hookPoint, and returns a release closure plus a channel carrying its result.
+// The worker always sends its result (including any transport or read error) so
+// the caller fails on its own goroutine rather than hanging on ch.
 func pauseClientReq(t *testing.T, hookPoint string, in *apitest.Instance, method, path, contentType, body string, headers ...string) (release func(), done <-chan pausedReqResult) {
 	t.Helper()
 	reached, rel := hook.Pause(t, hookPoint)
+	ctx := t.Context()
 	ch := make(chan pausedReqResult, 1)
 	go func() {
-		st, _, raw := clientRawReq(t, in, method, path, contentType, body, headers...)
-		ch <- pausedReqResult{status: st, raw: raw}
+		st, hdr, raw, err := tryRawReq(ctx, in, method, path, contentType, body, headers...)
+		ch <- pausedReqResult{status: st, hdr: hdr, raw: raw, err: err}
 	}()
 	select {
 	case <-reached:
 		return rel, ch
 	case r := <-ch:
+		if r.err != nil {
+			t.Fatalf("request failed before hook %s: %v", hookPoint, r.err)
+		}
 		t.Fatalf("request reached completion before hook %s: status %d", hookPoint, r.status)
 		return nil, nil
 	case <-time.After(10 * time.Second):
 		t.Fatalf("timed out waiting for hook %s", hookPoint)
 		return nil, nil
+	}
+}
+
+func awaitPausedReq(t *testing.T, done <-chan pausedReqResult) pausedReqResult {
+	t.Helper()
+	select {
+	case r := <-done:
+		if r.err != nil {
+			t.Fatalf("paused request failed: %v", r.err)
+		}
+		return r
+	case <-time.After(15 * time.Second):
+		t.Fatal("timed out waiting for paused request after release")
+		return pausedReqResult{}
+	}
+}
+
+func TestPauseClientReq_WorkerErrorDoesNotHang(t *testing.T) {
+	const pt = "apitest.pause_client_req.worker_error"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hook.Reach(r.Context(), pt)
+		hj, ok := w.(http.Hijacker)
+		if !ok {
+			http.Error(w, "no hijack", http.StatusInternalServerError)
+			return
+		}
+		conn, _, err := hj.Hijack()
+		if err == nil {
+			_ = conn.Close()
+		}
+	}))
+	t.Cleanup(srv.Close)
+
+	in := &apitest.Instance{URL: srv.URL, Client: srv.Client()}
+	release, ch := pauseClientReq(t, pt, in, http.MethodGet, "/boom", "", "")
+	release()
+
+	select {
+	case r := <-ch:
+		if r.err == nil {
+			t.Fatalf("expected worker transport error, got status %d", r.status)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("pauseClientReq hung after worker transport error")
 	}
 }
 
@@ -282,7 +335,7 @@ func TestRule_identity_72_WindowOff(t *testing.T) {
 
 	rotB := updateClientOK(t, b, conc.ClientID, conc.RegistrationAccessToken, cbody)
 	release()
-	if got := <-resA; got.status != http.StatusUnauthorized {
+	if got := awaitPausedReq(t, resA); got.status != http.StatusUnauthorized {
 		t.Fatalf("window-off replica A after release = %d, want 401", got.status)
 	}
 	_ = issueBasicToken(t, a, conc.ClientID, rotB.ClientSecret)
@@ -408,7 +461,7 @@ func TestGrace_TwoUpdatesOneToken(t *testing.T) {
 
 			first := updateClientOK(t, tc.runner, reg.ClientID, reg.RegistrationAccessToken, body)
 			release()
-			got := <-ch
+			got := awaitPausedReq(t, ch)
 			if got.status != http.StatusOK {
 				t.Fatalf("paused replica after release = %d, want 200", got.status)
 			}
@@ -428,11 +481,17 @@ func TestGrace_TwoUpdatesOneToken(t *testing.T) {
 			// even though its lookup before the lock saw the current token.
 			runnerLines := updateClientAuditLines(t, tc.runner, reg.ClientID)
 			pausedLines := updateClientAuditLines(t, tc.paused, reg.ClientID)
-			if len(runnerLines) != 1 || runnerLines[0]["outcome"] != "ok" || runnerLines[0]["reg_token_source"] != "current" {
-				t.Fatalf("first-commit audit lines = %v, want 1 ok with reg_token_source=current", runnerLines)
+			runnerOK := len(runnerLines) == 1 && runnerLines[0]["outcome"] == "ok"
+			runnerSource := len(runnerLines) == 1 && runnerLines[0]["reg_token_source"] == "current"
+			if !runnerOK || !runnerSource {
+				t.Fatalf("first-commit audit: count=%d outcome_ok=%v source_current=%v, want count=1 outcome_ok=true source_current=true",
+					len(runnerLines), runnerOK, runnerSource)
 			}
-			if len(pausedLines) != 1 || pausedLines[0]["outcome"] != "ok" || pausedLines[0]["reg_token_source"] != "grace" {
-				t.Fatalf("second-commit audit lines = %v, want 1 ok with reg_token_source=grace", pausedLines)
+			pausedOK := len(pausedLines) == 1 && pausedLines[0]["outcome"] == "ok"
+			pausedSource := len(pausedLines) == 1 && pausedLines[0]["reg_token_source"] == "grace"
+			if !pausedOK || !pausedSource {
+				t.Fatalf("second-commit audit: count=%d outcome_ok=%v source_grace=%v, want count=1 outcome_ok=true source_grace=true",
+					len(pausedLines), pausedOK, pausedSource)
 			}
 		})
 	}
@@ -441,29 +500,37 @@ func TestGrace_TwoUpdatesOneToken(t *testing.T) {
 	for round := range 20 {
 		reg := registerSecretAgent(t, a, fmt.Sprintf("grace-two-%02d", round))
 		rbody := fmt.Sprintf(`{"client_id":%q}`, reg.ClientID)
+		ctx := t.Context()
 		var wg sync.WaitGroup
 		statuses := make([]int, 2)
 		resps := make([]updClientRegResp, 2)
+		errs := make([]error, 2)
 		wg.Add(2)
 		go func() {
 			defer wg.Done()
-			st, _, raw := clientRawReq(t, a, http.MethodPut, "/oauth/register/"+reg.ClientID, "application/json",
+			st, _, raw, err := tryRawReq(ctx, a, http.MethodPut, "/oauth/register/"+reg.ClientID, "application/json",
 				rbody, "Authorization", "Bearer "+reg.RegistrationAccessToken)
-			statuses[0] = st
-			if st == http.StatusOK {
+			statuses[0], errs[0] = st, err
+			if err == nil && st == http.StatusOK {
 				_ = json.Unmarshal(raw, &resps[0])
 			}
 		}()
 		go func() {
 			defer wg.Done()
-			st, _, raw := clientRawReq(t, b, http.MethodPut, "/oauth/register/"+reg.ClientID, "application/json",
+			st, _, raw, err := tryRawReq(ctx, b, http.MethodPut, "/oauth/register/"+reg.ClientID, "application/json",
 				rbody, "Authorization", "Bearer "+reg.RegistrationAccessToken)
-			statuses[1] = st
-			if st == http.StatusOK {
+			statuses[1], errs[1] = st, err
+			if err == nil && st == http.StatusOK {
 				_ = json.Unmarshal(raw, &resps[1])
 			}
 		}()
 		wg.Wait()
+
+		for i, err := range errs {
+			if err != nil {
+				t.Fatalf("round %d replica %d: %v", round, i, err)
+			}
+		}
 
 		if statuses[0] != http.StatusOK || statuses[1] != http.StatusOK {
 			t.Fatalf("round %d: statuses = %v, want [200 200]", round, statuses)
@@ -502,7 +569,7 @@ func TestGrace_RepeatRacesTokenIssue(t *testing.T) {
 		_ = issueBasicToken(t, b, reg.ClientID, rot1.ClientSecret)
 		release()
 
-		if got := <-repCh; got.status != http.StatusUnauthorized {
+		if got := awaitPausedReq(t, repCh); got.status != http.StatusUnauthorized {
 			t.Fatalf("repeat after token issue = %d, want 401", got.status)
 		}
 		// Credential is unchanged and still obtains tokens.
@@ -521,7 +588,7 @@ func TestGrace_RepeatRacesTokenIssue(t *testing.T) {
 		rot2 := updateClientOK(t, b, reg.ClientID, reg.RegistrationAccessToken, body)
 		release()
 
-		if got := <-tokCh; got.status != http.StatusUnauthorized {
+		if got := awaitPausedReq(t, tokCh); got.status != http.StatusUnauthorized {
 			t.Fatalf("token issue after repeat = %d, want 401", got.status)
 		}
 		// Losing token request left the repeat's window open.
@@ -556,7 +623,7 @@ func TestGrace_ResetRacesRepeat(t *testing.T) {
 
 		rot2 := updateClientOK(t, b, reg.ClientID, reg.RegistrationAccessToken, body)
 		release()
-		if got := <-rstCh; got.status != http.StatusOK {
+		if got := awaitPausedReq(t, rstCh); got.status != http.StatusOK {
 			t.Fatalf("reset after repeat = %d, want 200", got.status)
 		}
 
@@ -590,7 +657,7 @@ func TestGrace_ResetRacesRepeat(t *testing.T) {
 			t.Fatalf("reset = %d (%s), want 200", st, safeErrCode(raw))
 		}
 		release()
-		if got := <-repCh; got.status != http.StatusUnauthorized {
+		if got := awaitPausedReq(t, repCh); got.status != http.StatusUnauthorized {
 			t.Fatalf("repeat after reset = %d, want 401", got.status)
 		}
 

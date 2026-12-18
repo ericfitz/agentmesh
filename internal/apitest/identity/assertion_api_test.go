@@ -30,7 +30,6 @@ import (
 	"github.com/ericfitz/agentmesh/internal/store"
 	"github.com/ericfitz/agentmesh/internal/store/channels"
 	storedelivery "github.com/ericfitz/agentmesh/internal/store/delivery"
-	"github.com/ericfitz/agentmesh/internal/store/hook"
 	"github.com/ericfitz/agentmesh/internal/store/identities"
 )
 
@@ -406,26 +405,12 @@ func TestRule_api_33_ReplaySharedByReplicas(t *testing.T) {
 	}
 
 	// 1. Forced race via hook.Pause at identity.assertion.before_record.
-	reached, release := hook.Pause(t, "identity.assertion.before_record")
 	forcedForm := makeForm("forced-replay")
-	resA := make(chan int, 1)
-	go func() {
-		st, _, _ := rawReq(t, a, http.MethodPost, "/oauth/token", "application/x-www-form-urlencoded", forcedForm)
-		resA <- st
-	}()
-	select {
-	case <-reached:
-	case <-time.After(10 * time.Second):
-		t.Fatal("timed out waiting for replica A at identity.assertion.before_record")
-	}
+	release, resA := pauseClientReq(t, "identity.assertion.before_record",
+		a, http.MethodPost, "/oauth/token", "application/x-www-form-urlencoded", forcedForm)
 	stB, _, rawB := rawReq(t, b, http.MethodPost, "/oauth/token", "application/x-www-form-urlencoded", forcedForm)
 	release()
-	var stA int
-	select {
-	case stA = <-resA:
-	case <-time.After(15 * time.Second):
-		t.Fatal("timed out waiting for replica A after release")
-	}
+	stA := awaitPausedReq(t, resA).status
 	if stB != http.StatusOK || stA != http.StatusUnauthorized {
 		t.Fatalf("forced replay: stB=%d (%s) stA=%d, want 200 and 401", stB, rawB, stA)
 	}
@@ -437,17 +422,24 @@ func TestRule_api_33_ReplaySharedByReplicas(t *testing.T) {
 	for round := range 20 {
 		form := makeForm(fmt.Sprintf("unsync-%02d", round))
 		before := countTokens()
+		ctx := t.Context()
 		var wg sync.WaitGroup
 		statuses := make([]int, 2)
+		errs := make([]error, 2)
 		wg.Go(func() {
-			st, _, _ := rawReq(t, a, http.MethodPost, "/oauth/token", "application/x-www-form-urlencoded", form)
-			statuses[0] = st
+			st, _, _, err := tryRawReq(ctx, a, http.MethodPost, "/oauth/token", "application/x-www-form-urlencoded", form)
+			statuses[0], errs[0] = st, err
 		})
 		wg.Go(func() {
-			st, _, _ := rawReq(t, b, http.MethodPost, "/oauth/token", "application/x-www-form-urlencoded", form)
-			statuses[1] = st
+			st, _, _, err := tryRawReq(ctx, b, http.MethodPost, "/oauth/token", "application/x-www-form-urlencoded", form)
+			statuses[1], errs[1] = st, err
 		})
 		wg.Wait()
+		for i, err := range errs {
+			if err != nil {
+				t.Fatalf("round %d replica %d: %v", round, i, err)
+			}
+		}
 
 		okCount, failCount := 0, 0
 		for _, st := range statuses {
@@ -486,17 +478,8 @@ func TestAssertion_SpentWhenAccepted(t *testing.T) {
 	}), edK.priv)
 	form := assertionForm("spent-jwt", oauth.AssertionTypeJWTBearer, tok)
 
-	reached, release := hook.Pause(t, "identity.token.before_lock")
-	ch := make(chan int, 1)
-	go func() {
-		st, _, _ := rawReq(t, in, http.MethodPost, "/oauth/token", "application/x-www-form-urlencoded", form)
-		ch <- st
-	}()
-	select {
-	case <-reached:
-	case <-time.After(10 * time.Second):
-		t.Fatal("did not reach identity.token.before_lock")
-	}
+	release, ch := pauseClientReq(t, "identity.token.before_lock",
+		in, http.MethodPost, "/oauth/token", "application/x-www-form-urlencoded", form)
 
 	// Rotate the key (keeping the same key material so a replay would still verify if unspent).
 	chStore := channels.NewStore(in.Store)
@@ -510,13 +493,7 @@ func TestAssertion_SpentWhenAccepted(t *testing.T) {
 	}
 
 	release()
-	var st1 int
-	select {
-	case st1 = <-ch:
-	case <-time.After(15 * time.Second):
-		t.Fatal("timed out waiting for first request")
-	}
-	if st1 != http.StatusUnauthorized {
+	if st1 := awaitPausedReq(t, ch).status; st1 != http.StatusUnauthorized {
 		t.Fatalf("first request after rotation = %d, want 401", st1)
 	}
 
@@ -552,17 +529,8 @@ func TestRule_identity_28_ExpiryEdge_API(t *testing.T) {
 	}
 
 	// 2. Replay sent immediately is verified before exp, then paused at before_record.
-	reached, release := hook.Pause(t, "identity.assertion.before_record")
-	res2 := make(chan int, 1)
-	go func() {
-		st, _, _ := rawReq(t, in, http.MethodPost, "/oauth/token", "application/x-www-form-urlencoded", form)
-		res2 <- st
-	}()
-	select {
-	case <-reached:
-	case <-time.After(10 * time.Second):
-		t.Fatal("replay did not reach identity.assertion.before_record")
-	}
+	release, res2 := pauseClientReq(t, "identity.assertion.before_record",
+		in, http.MethodPost, "/oauth/token", "application/x-www-form-urlencoded", form)
 
 	// Wait until the database clock is strictly past exp, then purge the original row.
 	deadline := time.Now().Add(20 * time.Second)
@@ -592,13 +560,7 @@ func TestRule_identity_28_ExpiryEdge_API(t *testing.T) {
 
 	// Release replay: RecordJTI's post-insert clock check returns ErrAssertionExpired -> 401.
 	release()
-	var st2 int
-	select {
-	case st2 = <-res2:
-	case <-time.After(15 * time.Second):
-		t.Fatal("timed out waiting for replay after release")
-	}
-	if st2 != http.StatusUnauthorized {
+	if st2 := awaitPausedReq(t, res2).status; st2 != http.StatusUnauthorized {
 		t.Fatalf("expiry-edge replay status = %d, want 401", st2)
 	}
 

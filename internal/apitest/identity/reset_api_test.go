@@ -17,7 +17,6 @@ import (
 	"github.com/ericfitz/agentmesh/internal/config"
 	"github.com/ericfitz/agentmesh/internal/store"
 	"github.com/ericfitz/agentmesh/internal/store/fixture"
-	"github.com/ericfitz/agentmesh/internal/store/hook"
 	"github.com/ericfitz/agentmesh/internal/store/identities"
 	"github.com/ericfitz/agentmesh/internal/store/locks"
 )
@@ -513,25 +512,9 @@ func TestRule_identity_52_AdminDemotedOrRetiredAtLock(t *testing.T) {
 		actor := fixture.NewAgent(t, a.Env, fixture.WithAdmin())
 		tid, tname, tsec, ttok := seedTarget(t, actor, "demoted-target")
 
-		reached, release := hook.Pause(t, "identity.reset.before_lock")
-		type result struct {
-			status int
-			body   []byte
-		}
-		resCh := make(chan result, 1)
-		go func() {
-			st, _, raw := resetRawReq(t, a, http.MethodPost, fmt.Sprintf("/v1/identities/%d/reset-credential", tid),
-				"", "", "Authorization", "Bearer "+actor.Token)
-			resCh <- result{status: st, body: raw}
-		}()
-
-		select {
-		case <-reached:
-		case r := <-resCh:
-			t.Fatalf("reset finished before hook: %d %s", r.status, r.body)
-		case <-time.After(10 * time.Second):
-			t.Fatal("timed out waiting for identity.reset.before_lock")
-		}
+		release, resCh := pauseClientReq(t, "identity.reset.before_lock",
+			a, http.MethodPost, fmt.Sprintf("/v1/identities/%d/reset-credential", tid),
+			"", "", "Authorization", "Bearer "+actor.Token)
 
 		ids := newIdentitiesStore(b)
 		if err := b.Store.InTx(t.Context(), func(tx *sql.Tx) error {
@@ -545,9 +528,9 @@ func TestRule_identity_52_AdminDemotedOrRetiredAtLock(t *testing.T) {
 		}
 		release()
 
-		res := <-resCh
-		if res.status != http.StatusForbidden || !strings.Contains(string(res.body), `"forbidden"`) {
-			t.Fatalf("demoted admin reset = %d %s, want 403 forbidden", res.status, res.body)
+		res := awaitPausedReq(t, resCh)
+		if res.status != http.StatusForbidden || !strings.Contains(string(res.raw), `"forbidden"`) {
+			t.Fatalf("demoted admin reset = %d (%s), want 403 forbidden", res.status, safeErrCode(res.raw))
 		}
 		assertUntouched(t, tid, tname, tsec, ttok)
 	})
@@ -556,25 +539,9 @@ func TestRule_identity_52_AdminDemotedOrRetiredAtLock(t *testing.T) {
 		actor := fixture.NewAgent(t, a.Env, fixture.WithAdmin())
 		tid, tname, tsec, ttok := seedTarget(t, actor, "retired-target")
 
-		reached, release := hook.Pause(t, "identity.reset.before_lock")
-		type result struct {
-			status int
-			body   []byte
-		}
-		resCh := make(chan result, 1)
-		go func() {
-			st, _, raw := resetRawReq(t, a, http.MethodPost, fmt.Sprintf("/v1/identities/%d/reset-credential", tid),
-				"", "", "Authorization", "Bearer "+actor.Token)
-			resCh <- result{status: st, body: raw}
-		}()
-
-		select {
-		case <-reached:
-		case r := <-resCh:
-			t.Fatalf("reset finished before hook: %d %s", r.status, r.body)
-		case <-time.After(10 * time.Second):
-			t.Fatal("timed out waiting for identity.reset.before_lock")
-		}
+		release, resCh := pauseClientReq(t, "identity.reset.before_lock",
+			a, http.MethodPost, fmt.Sprintf("/v1/identities/%d/reset-credential", tid),
+			"", "", "Authorization", "Bearer "+actor.Token)
 
 		d := b.Store.Dialect()
 		p := d.Placeholder
@@ -586,9 +553,9 @@ func TestRule_identity_52_AdminDemotedOrRetiredAtLock(t *testing.T) {
 		}
 		release()
 
-		res := <-resCh
-		if res.status != http.StatusUnauthorized || !strings.Contains(string(res.body), `"unauthenticated"`) {
-			t.Fatalf("retired admin reset = %d %s, want 401 unauthenticated", res.status, res.body)
+		res := awaitPausedReq(t, resCh)
+		if res.status != http.StatusUnauthorized || !strings.Contains(string(res.raw), `"unauthenticated"`) {
+			t.Fatalf("retired admin reset = %d (%s), want 401 unauthenticated", res.status, safeErrCode(res.raw))
 		}
 		assertUntouched(t, tid, tname, tsec, ttok)
 	})

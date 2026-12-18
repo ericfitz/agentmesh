@@ -3,8 +3,10 @@
 package identity_test
 
 import (
+	"context"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -19,15 +21,20 @@ import (
 	"github.com/ericfitz/agentmesh/internal/opmeta"
 )
 
-func rawReq(t *testing.T, in *apitest.Instance, method, path, contentType, body string, headers ...string) (int, http.Header, []byte) {
-	t.Helper()
+// tryRawReq sends one HTTP request and returns any build, transport, or read
+// failure as an error so worker goroutines never call t.Fatal off the test's
+// own goroutine.
+func tryRawReq(ctx context.Context, in *apitest.Instance, method, path, contentType, body string, headers ...string) (int, http.Header, []byte, error) {
+	if len(headers)%2 != 0 {
+		return 0, nil, nil, fmt.Errorf("tryRawReq: odd number of header arguments (%d)", len(headers))
+	}
 	var rdr io.Reader
 	if body != "" {
 		rdr = strings.NewReader(body)
 	}
-	req, err := http.NewRequestWithContext(t.Context(), method, in.URL+path, rdr)
+	req, err := http.NewRequestWithContext(ctx, method, in.URL+path, rdr)
 	if err != nil {
-		t.Fatal(err)
+		return 0, nil, nil, err
 	}
 	if contentType != "" {
 		req.Header.Set("Content-Type", contentType)
@@ -41,14 +48,23 @@ func rawReq(t *testing.T, in *apitest.Instance, method, path, contentType, body 
 	}
 	resp, err := in.Client.Do(req)
 	if err != nil {
-		t.Fatal(err)
+		return 0, nil, nil, err
 	}
 	defer func() { _ = resp.Body.Close() }()
 	raw, err := io.ReadAll(resp.Body)
 	if err != nil {
+		return 0, nil, nil, err
+	}
+	return resp.StatusCode, resp.Header, raw, nil
+}
+
+func rawReq(t *testing.T, in *apitest.Instance, method, path, contentType, body string, headers ...string) (int, http.Header, []byte) {
+	t.Helper()
+	st, hdr, raw, err := tryRawReq(t.Context(), in, method, path, contentType, body, headers...)
+	if err != nil {
 		t.Fatal(err)
 	}
-	return resp.StatusCode, resp.Header, raw
+	return st, hdr, raw
 }
 
 func TestRule_identity_29_Metadata(t *testing.T) {

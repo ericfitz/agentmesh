@@ -294,7 +294,7 @@ func (i *Instance) TryDo(ctx context.Context, method, target string, a *fixture.
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	for k := 0; k < len(hdr); k += 2 {
+	for k := 0; k+1 < len(hdr); k += 2 {
 		req.Header.Set(hdr[k], hdr[k+1])
 	}
 	resp, err := i.Client.Do(req)
