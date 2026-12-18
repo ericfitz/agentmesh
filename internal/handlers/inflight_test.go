@@ -23,7 +23,7 @@ func (g *guard) checkInFlight(f *ast.File) {
 		if fd != nil && fd.Recv != nil && g.ops[fd.Name.Name] && !g.isUnimplemented(fd) {
 			id = strings.ToLower(fd.Name.Name[:1]) + fd.Name.Name[1:]
 		}
-		caller, client, acquire, assertion := false, false, false, false
+		caller, client, acquire, assertion, history := false, false, false, false, false
 		ast.Inspect(d, func(n ast.Node) bool {
 			ident, ok := n.(*ast.Ident)
 			if !ok {
@@ -60,6 +60,8 @@ func (g *guard) checkInFlight(f *ast.File) {
 				client = true
 			case modPath + "/internal/middleware.AcquireClient":
 				acquire = true
+			case "messages.History", modPath + "/internal/store/messages.History":
+				history = true
 			case modPath + "/internal/store/idrow.LockAll":
 				if fd == nil || fd.Name.Name != "LockCaller" || g.pkg.Name() != "kit" {
 					g.add(ident, "in-flight", "use kit.LockCaller")
@@ -69,6 +71,8 @@ func (g *guard) checkInFlight(f *ast.File) {
 		})
 		if (caller || client || assertion) != opmeta.LocksIdentity(id) || client != acquire || (caller && client) {
 			g.add(d, "in-flight", "%q identity lock and admission disagree; locks belong directly in operations", id)
+		} else if (caller || client || assertion || history) != opmeta.InFlightLimited(id) {
+			g.add(d, "in-flight", "%q in-flight admission disagrees with identity lock and history sites", id)
 		}
 	}
 }
@@ -93,7 +97,7 @@ func lockHelpers(f *ast.File, dir string) map[string]int {
 				if dir == "store/delivery" {
 					sites[owner+".renew"]++
 				}
-			case "LockCaller", "Session", "SessionBeforeError", "Touch", "ResolveSession", "Register", "AddAdmin", "RemoveAdmin", "registerReplace":
+			case "LockCaller", "Session", "SessionBeforeError", "Touch", "ResolveSession", "Register", "AddAdmin", "RemoveAdmin", "registerReplace", "History":
 				sites[owner+"."+se.Sel.Name]++
 			}
 			return true
@@ -103,17 +107,20 @@ func lockHelpers(f *ast.File, dir string) map[string]int {
 }
 
 func TestInFlightGuardEscapes(t *testing.T) {
-	vs, errs, _ := checkDir(t, filepath.Join("testdata", "inflight", "kit"))
-	if len(errs) != 0 || len(vs) != 1 || vs[0].rule != "in-flight" {
-		t.Fatalf("kit wrapper violations %v, errors %v", vs, errs)
+	for _, fixture := range []string{"kit", "history"} {
+		vs, errs, _ := checkDir(t, filepath.Join("testdata", "inflight", fixture))
+		if len(errs) != 0 || len(vs) != 1 || vs[0].rule != "in-flight" {
+			t.Fatalf("%s wrapper violations %v, errors %v", fixture, vs, errs)
+		}
 	}
 	f, err := parser.ParseFile(token.NewFileSet(), "escape.go", `package middleware
- func escape(s ports.SessionResolver){_ = s.ResolveSession}`, 0)
+ func escape(s ports.SessionResolver, m *messages.Store){_ = s.ResolveSession; _ = m.History}`, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if lockHelpers(f, "middleware")["middleware.escape.ResolveSession"] != 1 {
-		t.Fatal("session resolver outside handlers escaped guard")
+	got := lockHelpers(f, "middleware")
+	if got["middleware.escape.ResolveSession"] != 1 || got["middleware.escape.History"] != 1 {
+		t.Fatalf("outside-handler sites escaped guard: %v", got)
 	}
 }
 

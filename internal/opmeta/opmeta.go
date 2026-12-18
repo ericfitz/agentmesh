@@ -190,3 +190,10 @@ func LocksIdentity(id string) bool {
 	}
 	return false
 }
+
+// InFlightLimited identifies requests counted by the per-identity concurrent
+// request limiter (ADR 0005 Decisions 55 and 59): every operation that locks
+// the caller's identity row, plus getHistory.
+func InFlightLimited(id string) bool {
+	return LocksIdentity(id) || id == "getHistory"
+}
