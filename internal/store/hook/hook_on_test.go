@@ -4,6 +4,7 @@ package hook_test
 
 import (
 	"context"
+	"sync"
 	"testing"
 	"time"
 
@@ -46,4 +47,20 @@ func TestPause_CleanupRemoves(t *testing.T) {
 	t.Run("inner", func(t *testing.T) { hook.Pause(t, "p.four") })
 	// The inner cleanup removed the point, so it can be paused again.
 	hook.Pause(t, "p.four")
+}
+
+func TestCount_ParallelArrivals(t *testing.T) {
+	count := hook.Count(t, "p.count")
+	if count() != 0 {
+		t.Fatal("nonzero before first arrival")
+	}
+	var wg sync.WaitGroup
+	for range 10 {
+		wg.Go(func() { hook.Reach(t.Context(), "p.count") })
+	}
+	wg.Wait()
+	hook.Reach(t.Context(), "p.other")
+	if got := count(); got != 10 {
+		t.Fatalf("count %d, want 10", got)
+	}
 }

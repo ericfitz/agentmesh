@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strconv"
 
 	"github.com/ericfitz/agentmesh/internal/access"
@@ -203,15 +204,24 @@ func (h Handlers) CreateChannel(ctx context.Context, req api.CreateChannelReques
 	if !dec.Allowed() {
 		return nil, problem.New(dec.Code(), "Administrator access is required.")
 	}
-	if _, err := kit.Session(ctx, h.d, p, req.Params.AgentmeshSession); err != nil {
-		return nil, err
-	}
+	header := req.Params.AgentmeshSession
 	if req.Body == nil || req.Body.Kind != "chat" {
-		return nil, invalid("kind", "must be chat")
+		return nil, kit.SessionBeforeError(ctx, h.d, p, header, invalid("kind", "must be chat"))
+	}
+	// Reject a bad header before prepareACL can look up individual grantees.
+	// Only the later, locked renewal can authorize a receipt lookup or write.
+	if header != nil && req.Body.Acl != nil && slices.ContainsFunc(*req.Body.Acl, func(e api.AclEntryInput) bool { return e.Identity != nil }) {
+		if h.d.Sessions == nil {
+			return nil, problem.New(problem.Internal, problem.DetailInternal)
+		}
+		if err := h.d.Sessions.CheckSession(ctx, p.IdentityID(), *header); err != nil {
+			return nil, kit.Problem(h.d, err)
+		}
+		hook.Reach(ctx, "chat.create_channel.after_session_check")
 	}
 	acl, ids, err := h.prepareACL(ctx, p, req.Body.Acl)
 	if err != nil {
-		return nil, kit.Problem(h.d, err)
+		return nil, kit.SessionBeforeError(ctx, h.d, p, header, err)
 	}
 	creator := p.IdentityID()
 	c := ports.NewChannel{Name: req.Body.Name, CreatorID: &creator, DefaultACL: req.Body.Acl == nil, ACL: acl}
@@ -222,7 +232,7 @@ func (h Handlers) CreateChannel(ctx context.Context, req api.CreateChannelReques
 		if err := h.allowCreate(p); err != nil {
 			return err
 		}
-		_, err := kit.Session(ctx, h.d, p, req.Params.AgentmeshSession)
+		_, err := kit.Session(ctx, h.d, p, header)
 		return err
 	}, func(ctx context.Context, tx *sql.Tx) (ports.IdemResult, error) {
 		hook.Reach(ctx, "chat.create_channel.before_lock")

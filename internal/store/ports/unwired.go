@@ -13,6 +13,9 @@ import (
 // NoSessions is a placeholder for tests with no session store.
 type NoSessions struct{}
 
+// CheckSession implements SessionResolver.
+func (NoSessions) CheckSession(context.Context, int64, string) error { return ErrSessionNotFound }
+
 // ResolveSession implements SessionResolver.
 func (NoSessions) ResolveSession(context.Context, int64, string) (access.SessionView, error) {
 	return access.SessionView{}, ErrSessionNotFound

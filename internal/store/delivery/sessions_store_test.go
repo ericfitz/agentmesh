@@ -383,6 +383,37 @@ func TestRule_delivery_07_LapsedAndGone(t *testing.T) {
 	})
 }
 
+// Authentication may have preceded a concurrent retirement. Once a
+// header parses, the caller's retirement takes precedence over the state
+// of their session, including a foreign or unknown ID.
+func TestSession_CheckAfterRetirement(t *testing.T) {
+	storetest.EachEngine(t, func(t *testing.T, env *storetest.Env) {
+		ctx, db := t.Context(), env.DB
+		a, b := fixture.NewAgent(t, env), fixture.NewAgent(t, env)
+		s := sessionStore(db, 100)
+		own := openFor(t, db, s, a.ID, delivery.OpenParams{})
+		foreign := openFor(t, db, s, b.ID, delivery.OpenParams{})
+		d := db.Dialect()
+		if _, err := db.SQL().ExecContext(ctx, "UPDATE identities SET retired_at = "+d.Now()+" WHERE id = "+d.Placeholder(1), a.ID); err != nil {
+			t.Fatal(err)
+		}
+		for _, tc := range []struct {
+			sid  string
+			want error
+		}{
+			{delivery.FormatSessionID(own.View.ID()), ports.ErrRetired},
+			{delivery.FormatSessionID(foreign.View.ID()), ports.ErrRetired},
+			{"invalid", ports.ErrSessionNotFound},
+		} {
+			check := s.CheckSession(ctx, a.ID, tc.sid)
+			_, renew := s.ResolveSession(ctx, a.ID, tc.sid)
+			if !errors.Is(check, tc.want) || !errors.Is(renew, tc.want) {
+				t.Errorf("preflight %v, renewal %v, want both %v", check, renew, tc.want)
+			}
+		}
+	})
+}
+
 func TestRule_delivery_08_Resolver(t *testing.T) {
 	storetest.EachEngine(t, func(t *testing.T, env *storetest.Env) {
 		ctx, db := t.Context(), env.DB
