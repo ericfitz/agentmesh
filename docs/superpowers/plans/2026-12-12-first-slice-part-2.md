@@ -2575,7 +2575,7 @@ The contract is the inventory's section 7 table, steps 1 to 9, unchanged. Stream
 - Create: `internal/store/delivery/retire.go`
 - Test: `internal/store/delivery/retire_store_test.go`
 
-**Interfaces (Produces)** — `func (s *Store) OnRetire(ctx context.Context, tx *sql.Tx, identityID int64) error` implements `ports.Retirer`. The caller holds the identity lock. Under Decision 56, share `endSessions` with `Close`. One conditional update closes all unclosed sessions, clears their pending batch numbers and increments each watch generation. Three set deletes remove cursors, batch items and batch channels. Delete the identity’s subscriptions and use `channels.LockLive` and `Hide` on any live inbox. If any sessions closed, bump `watch` once as the last statement. Never write a message or touch `commit_order`.
+**Interfaces (Produces)** — `func (s *Store) OnRetire(ctx context.Context, tx *sql.Tx, identityID int64) error` implements `ports.Retirer`. The caller holds the identity lock. Under Decision 56, share `endSessions` with `Close`. One conditional update closes all unclosed sessions, clears their pending batch numbers and increments each watch generation. Under Decision 60, read the IDs before closing the sessions and remove cursors, batch items and batch channels in groups of 100 IDs. Delete the identity’s subscriptions and use `channels.LockLive` and `Hide` on any live inbox. If any sessions closed, bump `watch` once as the last statement. Never write a message or touch `commit_order`.
 
 Bound `OnRetire` by the earlier of the caller’s deadline and ten seconds (`store.LockWait` plus five seconds for cleanup). The caller rolls the transaction back on failure. Review every session writer and locker for the identity lock, including maintenance code.
 
@@ -2585,7 +2585,7 @@ Bound `OnRetire` by the earlier of the caller’s deadline and ten seconds (`sto
 - `TestRule_channel_14_HiddenMessagesEverywhere`: `messages.Append` with a `ReplyTo` naming a message of the hidden inbox is `ErrReplyTarget`, and a sender's `History` filtered to its own messages no longer returns those it sent there.
 - `TestOnRetire_BumpsWatch`: with three open sessions, each session's generation moved and the `watch` counter moved exactly once; the statement log shows the counter update last, after the inbox is hidden; `commit_order` and the message count did not move (identity-69).
 - `TestOnRetire_Twice`: a second call changes nothing and returns nil.
-- `TestOnRetire_ExchangeCount` measures one and 4,096 sessions through commit on each engine. Check a fixed exchange count and report elapsed time.
+- `TestOnRetire_ExchangeCount` measures one and 200 sessions through commit on each engine. Check the exchange count for each size and report elapsed time.
 - `TestOnRetire_BlockedSession` checks the native inbox and watch lock timeouts, the operation deadline and a shorter caller deadline. A third pool locks the identity with NOWAIT before the blocker releases its row.
 - `TestSessionLock_ReviewedSites` flags changes to the inventory of session writes and row locks.
 - `TestOnRetire_LockOrder`: `OnRetire` under the identity lock on one pool against `Receive`, `Subscribe` and an inbox `Append` on another, each forced to overlap with `hook.Pause` and then 50 unsynchronized rounds: no error of class `Deadlock`, and the other side either finished first or answers `ports.ErrRetired` or `ports.ErrNotFound`.

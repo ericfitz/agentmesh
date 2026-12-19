@@ -3,6 +3,7 @@ package delivery
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"net/http"
 
 	"github.com/ericfitz/agentmesh/internal/access"
@@ -67,6 +68,9 @@ func (h Handlers) OpenSession(ctx context.Context, req api.OpenSessionRequestObj
 		opened, err = h.s.Delivery.Open(ctx, tx, params)
 		return err
 	})
+	if errors.Is(err, storedelivery.ErrSessionLimit) {
+		return nil, problem.New(problem.Conflict, "Close a session before opening another.")
+	}
 	if err != nil {
 		return nil, kit.Problem(h.d, err)
 	}
@@ -148,8 +152,8 @@ func (h Handlers) CloseSession(ctx context.Context, req api.CloseSessionRequestO
 		if err != nil {
 			return ports.IdemResult{}, err
 		}
-		// A session cannot change owners. Close checks its current lease and
-		// tombstone under the same lock and changes only a live row.
+		// A session cannot change owners. Close checks ownership and the
+		// tombstone under the same lock.
 		current, err := access.DecideSession(&lp, "close_session", v)
 		if err != nil {
 			return ports.IdemResult{}, err

@@ -308,7 +308,7 @@ func TestOra_MissingRowSourceCursor(t *testing.T) {
 		a := env.Admin().(*oraAdmin)
 		// Real SQL ids have 13 characters. A short id leaves the outer join
 		// empty on the right and must still report the admin's instance.
-		_, err := a.cursorInfo(t.Context(), sessionRow{inst: 1, prevSQL: "absent", prevChild: -1}, "before plan")
+		_, err := a.cursorInfo(t.Context(), sessionRow{inst: 1, prevSQL: "absent", prevChild: -1}, "before plan", false)
 		if err == nil || !strings.Contains(err.Error(), "admin_inst_id=") || !strings.Contains(err.Error(), "children=none") {
 			t.Fatalf("missing cursor: %v", DescribeError("diagnostic", err))
 		}

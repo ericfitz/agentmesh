@@ -233,6 +233,38 @@ func TestRule_access_40_SessionVisibility(t *testing.T) {
 	}
 }
 
+func TestSession_UnclosedLimit(t *testing.T) {
+	in := apitest.StartReal(t)
+	a := fixture.NewAgent(t, in.Env)
+	v := openSession(t, in, a, nil, 201)
+	fixture.FillLapsed(t, in.Env, a.ID, 200)
+	status, raw := in.Do(t, "POST", sessionsPath, &a, map[string]string{})
+	expectSubProblem(t, in, status, raw, 409, "conflict")
+	var body struct{ Detail string }
+	if err := json.Unmarshal(raw, &body); err != nil || strings.Contains(body.Detail, "200") {
+		t.Fatal("conflict disclosed limit")
+	}
+	// A retry after losing the resume response uses the old token. It
+	// needs a new slot and must leave the rotated session intact.
+	req := map[string]string{"resume_token": v.ResumeToken}
+	resumed := openSession(t, in, a, req, 200)
+	status, raw = in.Do(t, "POST", sessionsPath, &a, req)
+	expectSubProblem(t, in, status, raw, 409, "conflict")
+	for _, forbidden := range []string{`"id"`, `"session_id"`, `"resume_token"`, v.ResumeToken, resumed.ResumeToken} {
+		if bytes.Contains(raw, []byte(forbidden)) {
+			t.Fatal("retry conflict disclosed a session or token")
+		}
+	}
+	db := in.Store
+	var count int
+	if err := db.SQL().QueryRowContext(t.Context(), "SELECT COUNT(*) FROM sessions WHERE closed_at IS NULL AND identity_id="+db.Dialect().Placeholder(1), a.ID).Scan(&count); err != nil || count != 200 {
+		t.Fatalf("unclosed sessions after retry=%d, want 200, err=%v", count, err)
+	}
+	if got := openSession(t, in, a, map[string]string{"resume_token": resumed.ResumeToken}, 200); got.Id != v.Id {
+		t.Fatal("retry invalidated the rotated session")
+	}
+}
+
 func TestSession_TouchAndClose(t *testing.T) {
 	in := apitest.StartReal(t)
 	a := fixture.NewAgent(t, in.Env)
@@ -244,10 +276,11 @@ func TestSession_TouchAndClose(t *testing.T) {
 	if status, _ := in.Do(t, "DELETE", path, &a, nil); status != 204 {
 		t.Fatalf("lapsed close: %d", status)
 	}
-	v = openSession(t, in, a, map[string]string{"resume_token": v.ResumeToken}, 200)
-	if path != sessionsPath+"/"+v.Id {
-		t.Fatal("lapsed close changed the session")
+	v = openSession(t, in, a, map[string]string{"resume_token": v.ResumeToken}, 201)
+	if path == sessionsPath+"/"+v.Id || v.Resumed {
+		t.Fatal("closed lapsed session resumed")
 	}
+	path = sessionsPath + "/" + v.Id
 	setAPILease(t, in, v, 10*time.Second)
 	old := readAPILease(t, in, v)
 	var touch api.SessionLease

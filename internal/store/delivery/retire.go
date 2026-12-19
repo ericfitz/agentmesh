@@ -31,7 +31,7 @@ func (s *Store) OnRetire(ctx context.Context, tx *sql.Tx, identityID int64) erro
 }
 
 func (s *Store) retire(ctx context.Context, tx *sql.Tx, identityID int64) error {
-	n, err := s.endSessions(ctx, tx, identityID, nil)
+	n, err := s.endSessions(ctx, tx, identityID, nil, nil)
 	if err != nil {
 		return err
 	}

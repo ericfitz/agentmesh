@@ -344,18 +344,30 @@ type retireDriver interface {
 
 type retireTrace struct {
 	retireDriver
-	log []string
+	log     []string
+	observe func(string, []driver.NamedValue)
 }
 
-func (c *retireTrace) record(q string) {
+// Preserve driver-specific binds, including Oracle RETURNING INTO.
+func (c *retireTrace) CheckNamedValue(v *driver.NamedValue) error {
+	if checker, ok := c.retireDriver.(driver.NamedValueChecker); ok {
+		return checker.CheckNamedValue(v)
+	}
+	return driver.ErrSkip
+}
+
+func (c *retireTrace) record(q string, args []driver.NamedValue) {
+	if c.observe != nil {
+		c.observe(q, args)
+	}
 	c.log = append(c.log, strings.ToUpper(strings.Join(strings.Fields(q), " ")))
 }
 func (c *retireTrace) ExecContext(ctx context.Context, q string, args []driver.NamedValue) (driver.Result, error) {
-	c.record(q)
+	c.record(q, args)
 	return c.retireDriver.ExecContext(ctx, q, args)
 }
 func (c *retireTrace) QueryContext(ctx context.Context, q string, args []driver.NamedValue) (driver.Rows, error) {
-	c.record(q)
+	c.record(q, args)
 	return c.retireDriver.QueryContext(ctx, q, args)
 }
 
@@ -377,7 +389,7 @@ func (c *retireConnector) Connect(context.Context) (driver.Conn, error) {
 	return x, nil
 }
 
-func tracedRetire(t *testing.T, env *storetest.Env, who int64) []string {
+func traceSessions(t *testing.T, env *storetest.Env, run func(*store.DB, *sql.Tx, *retireTrace) error) {
 	t.Helper()
 	db := env.SecondPool(t)
 	ctx := t.Context()
@@ -386,7 +398,6 @@ func tracedRetire(t *testing.T, env *storetest.Env, who int64) []string {
 		t.Fatal(db.Describe("test: trace connection", err))
 	}
 	defer func() { _ = conn.Close() }()
-	var log []string
 	err = conn.Raw(func(raw any) error {
 		dc, ok := raw.(retireDriver)
 		if !ok {
@@ -401,6 +412,18 @@ func tracedRetire(t *testing.T, env *storetest.Env, who int64) []string {
 			return err
 		}
 		defer func() { _ = tx.Rollback() }()
+		return run(db, tx, trace)
+	})
+	if err != nil {
+		t.Fatal(db.Describe("test: trace sessions", err))
+	}
+}
+
+func tracedRetire(t *testing.T, env *storetest.Env, who int64) []string {
+	t.Helper()
+	var log []string
+	traceSessions(t, env, func(db *store.DB, tx *sql.Tx, trace *retireTrace) error {
+		ctx := t.Context()
 		if err := markRetired(ctx, db, tx, who); err != nil {
 			return err
 		}
@@ -411,9 +434,6 @@ func tracedRetire(t *testing.T, env *storetest.Env, who int64) []string {
 		log = trace.log
 		return tx.Commit()
 	})
-	if err != nil {
-		t.Fatal(db.Describe("test: trace retirement", err))
-	}
 	return log
 }
 
@@ -431,7 +451,7 @@ func TestOnRetire_BumpsWatch(t *testing.T) {
 		if got := countsForRetire(t, db); got != before {
 			t.Fatalf("retirement changed counts to %+v, want %+v", got, before)
 		}
-		closed, hidden, bump := -1, -1, -1
+		selected, closed, hidden, bump := -1, -1, -1, -1
 		for i, st := range log {
 			switch {
 			case strings.HasPrefix(st, "UPDATE SESSIONS SET "):
@@ -440,7 +460,10 @@ func TestOnRetire_BumpsWatch(t *testing.T) {
 				}
 				closed = i
 			case strings.HasPrefix(st, "SELECT ") && strings.Contains(st, "FROM SESSIONS "):
-				t.Fatal("retirement enumerated sessions")
+				if selected >= 0 || !strings.HasPrefix(st, "SELECT ID FROM SESSIONS ") {
+					t.Fatal("expected one session id read")
+				}
+				selected = i
 			case strings.HasPrefix(st, "UPDATE CHANNELS SET DELETED_AT"):
 				hidden = i
 			case strings.HasPrefix(st, "UPDATE COUNTERS "):
@@ -449,6 +472,9 @@ func TestOnRetire_BumpsWatch(t *testing.T) {
 				}
 				bump = i
 			}
+		}
+		if selected < 0 || selected >= closed {
+			t.Fatalf("session select at %d, close at %d", selected, closed)
 		}
 		if closed < 0 || closed >= hidden {
 			t.Fatalf("session close at %d, inbox at %d", closed, hidden)

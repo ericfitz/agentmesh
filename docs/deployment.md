@@ -528,6 +528,18 @@ A wrong password under a restart loop can lock the runtime user (ORA-28000 on
 Oracle). The local compose stack never restarts the server by itself
 (`restart: "no"`). Under any supervisor, set a restart backoff.
 
+After applying migration 0004, check for identities above the unclosed session limit before starting the server.
+
+```sql
+SELECT identity_id, COUNT(*) AS unclosed
+FROM sessions
+WHERE closed_at IS NULL
+GROUP BY identity_id
+HAVING COUNT(*) > 200
+```
+
+An affected identity cannot open, resume or retire until an operator resolves the excess. With replicas stopped, identify which excess sessions to remove. Delete their cursors, batch items and batch channels before removing those session rows in the same transaction. Repeat the check before restarting.
+
 ## When the database stops answering
 
 On Oracle the server bounds every database call by its context. go-ora

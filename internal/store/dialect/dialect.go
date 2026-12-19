@@ -44,6 +44,22 @@ var ErrBadWait = errors.New("dialect: a lock wait must be positive and at most 2
 // MaxWait is the longest lock wait ForUpdate accepts.
 const MaxWait = 24 * time.Hour
 
+// SessionChild identifies a child table cleaned up when sessions end.
+type SessionChild uint8
+
+// Session children in deletion order. SessionChildCount is the exclusive bound.
+const (
+	SessionCursors SessionChild = iota
+	SessionBatchItems
+	SessionBatchChannels
+	SessionChildCount
+)
+
+// Table returns the fixed deletion target. An invalid key is a programming error.
+func (c SessionChild) Table() string {
+	return [...]string{SessionCursors: "cursors", SessionBatchItems: "batch_items", SessionBatchChannels: "batch_channels"}[c]
+}
+
 // Dialect gives the engine-specific SQL text the shared layer needs.
 type Dialect interface {
 	Engine() Engine
@@ -93,6 +109,9 @@ type Dialect interface {
 	// must be lower-case SQL identifiers written in code; any other name
 	// panics.
 	Upsert(table string, keyCols, setCols []string) string
+	// SessionChildHint follows DELETE on a session child with no table alias.
+	// An unknown child panics.
+	SessionChildHint(child SessionChild) string
 	// Limit ends a query so it returns at most the bound number of rows.
 	Limit(placeholder string) string
 	// KeysetAfter selects the rows after (v1, v2) in (c1, c2) order, without
