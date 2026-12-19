@@ -56,12 +56,24 @@ func TestOnCredentialReset_EndsAllSessions(t *testing.T) {
 		refusedOpen(t, env, s, a.ID, delivery.OpenParams{})
 		gen := generation(t, db, id)
 		before := countsForRetire(t, db)
+		checkPending(t, db, id, 1)
+		subsQ := "SELECT COUNT(*) FROM subscriptions WHERE identity_id=" + db.Dialect().Placeholder(1)
+		subs := countRows(t, db, subsQ, a.ID)
+		if subs == 0 {
+			t.Fatal("fixture has no subscription to preserve")
+		}
 
 		if err := resetDelivery(ctx, db, a.ID); err != nil {
 			t.Fatal(err)
 		}
 		if n := countRows(t, db, "SELECT COUNT(*) FROM sessions WHERE closed_at IS NULL AND identity_id="+db.Dialect().Placeholder(1), a.ID); n != 0 {
 			t.Fatalf("%d sessions left unclosed", n)
+		}
+		// Reset ends sessions and their batch state, but keeps subscriptions
+		// (ports.CredentialResetter).
+		checkPending(t, db, id, 0)
+		if n := countRows(t, db, subsQ, a.ID); n != subs {
+			t.Fatalf("%d subscriptions after reset, want %d", n, subs)
 		}
 		after := countsForRetire(t, db)
 		if after.watch != before.watch+1 || after.seq != before.seq || after.messages != before.messages {
