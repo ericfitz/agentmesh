@@ -163,7 +163,7 @@ func hostAdminStore(ctx context.Context, cfgPath string, env []string, cmd strin
 	del := storedelivery.NewStore(db, ch, storedelivery.Options{
 		Inboxes: cfg.InboxesEnabled,
 	})
-	ids := identities.NewStore(db, identities.Seams{Inbox: del})
+	ids := identities.NewStore(db, identities.Seams{Inbox: del, Reset: del})
 	return db, ids, exitOK
 }
 

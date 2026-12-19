@@ -42,7 +42,7 @@ func generation(t *testing.T, db *store.DB, session int64) int64 {
 	return g
 }
 
-// At the 250 cap a reset frees open_session, and an old session id is not
+// At the 200 cap a reset frees open_session, and an old session id is not
 // resumable.
 func TestOnCredentialReset_EndsAllSessions(t *testing.T) {
 	storetest.EachEngine(t, func(t *testing.T, env *storetest.Env) {
@@ -52,7 +52,7 @@ func TestOnCredentialReset_EndsAllSessions(t *testing.T) {
 		old := openFor(t, db, s, a.ID, delivery.OpenParams{})
 		id := old.View.ID()
 		seedPending(t, db, id)
-		fixture.FillLapsed(t, env, a.ID, 250)
+		fixture.FillLapsed(t, env, a.ID, 200)
 		refusedOpen(t, env, s, a.ID, delivery.OpenParams{})
 		gen := generation(t, db, id)
 		before := countsForRetire(t, db)
@@ -102,13 +102,13 @@ func TestOnCredentialReset_OverflowRollsBack(t *testing.T) {
 		a := fixture.NewAgent(t, env)
 		old := openFor(t, db, sessionStore(db, 100), a.ID, delivery.OpenParams{})
 		seedPending(t, db, old.View.ID())
-		fixture.FillLapsed(t, env, a.ID, 251)
+		fixture.FillLapsed(t, env, a.ID, 201)
 		before := countsForRetire(t, db)
 		if err := resetDelivery(t.Context(), db, a.ID); err == nil {
 			t.Fatal("reset over the cap succeeded")
 		}
-		if n := countRows(t, db, "SELECT COUNT(*) FROM sessions WHERE closed_at IS NULL AND identity_id="+db.Dialect().Placeholder(1), a.ID); n != 251 {
-			t.Fatalf("%d sessions unclosed, want 251", n)
+		if n := countRows(t, db, "SELECT COUNT(*) FROM sessions WHERE closed_at IS NULL AND identity_id="+db.Dialect().Placeholder(1), a.ID); n != 201 {
+			t.Fatalf("%d sessions unclosed, want 201", n)
 		}
 		checkPending(t, db, old.View.ID(), 1)
 		if countsForRetire(t, db) != before {
