@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Sourced by scripts/dev-db.sh, scripts/dev-up.sh, scripts/dev-down.sh,
-# scripts/tests/dev-db.test.sh, scripts/tests/dev-up.smoke.sh and the image
+# scripts/dev-up-smoke.sh and the image
 # target of the Makefile; running it does nothing.
 #
 # pin_docker_endpoint: resolves the Docker endpoint (DOCKER_HOST, else the

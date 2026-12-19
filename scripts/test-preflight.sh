@@ -19,11 +19,7 @@
 # the engines it then runs the local database step, scripts/dev-db.sh up. A run
 # without oracle makes no Oracle check and no oci call.
 #
-# It takes no argument. AGENTMESH_KEYS_DIR and AGENTMESH_LOCAL_DIR override the two
-# directories when AGENTMESH_KEYS_SELFTEST=1. DEV_DB_CMD replaces scripts/dev-db.sh for
-# the self-test only: it is honored only when AGENTMESH_KEYS_SELFTEST=1,
-# AGENTMESH_KEYS_DIR is set and holds the self-test marker .agentmesh-selftest-keys (a
-# regular file, no symlink) and is not $HOME/.keys, and refused by name otherwise.
+# It takes no argument.
 set -euo pipefail
 
 die() {
@@ -38,34 +34,9 @@ say() { echo "test-preflight: $*"; }
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 provision="bash scripts/provision-test-adb.sh"
 
-# The local database step's command. The override is refused, naming it, before
-# any file is read and before any oci call.
-dev_db=("$root/scripts/dev-db.sh")
-if [[ -n ${DEV_DB_CMD+x} ]]; then
-	[[ ${AGENTMESH_KEYS_SELFTEST:-} == 1 && -n ${AGENTMESH_KEYS_DIR:-} ]] ||
-		die "DEV_DB_CMD is set outside a self-test (it needs AGENTMESH_KEYS_SELFTEST=1 and AGENTMESH_KEYS_DIR); refused"
-	marker=$AGENTMESH_KEYS_DIR/.agentmesh-selftest-keys
-	[[ -f $marker && ! -L $marker ]] ||
-		die "DEV_DB_CMD is set but AGENTMESH_KEYS_DIR holds no self-test marker (a regular file .agentmesh-selftest-keys); refused"
-	[[ ! $AGENTMESH_KEYS_DIR -ef ${HOME:-/nonexistent}/.keys ]] ||
-		die "DEV_DB_CMD is set and AGENTMESH_KEYS_DIR is \$HOME/.keys; refused"
-	[[ -n $DEV_DB_CMD ]] || die "DEV_DB_CMD is empty"
-	dev_db=("$DEV_DB_CMD")
-fi
-if [[ -n ${AGENTMESH_KEYS_DIR:-} || -n ${AGENTMESH_LOCAL_DIR:-} ]]; then
-	[[ ${AGENTMESH_KEYS_SELFTEST:-} == 1 ]] ||
-		die "AGENTMESH_KEYS_DIR or AGENTMESH_LOCAL_DIR is set but AGENTMESH_KEYS_SELFTEST is not 1; the overrides are for self-tests only"
-fi
 poll_seconds=15
-# The interval is set by the self-test only.
-if [[ -n ${AGENTMESH_PREFLIGHT_POLL_SECONDS+x} ]]; then
-	[[ ${AGENTMESH_KEYS_SELFTEST:-} == 1 ]] ||
-		die "AGENTMESH_PREFLIGHT_POLL_SECONDS is set but AGENTMESH_KEYS_SELFTEST is not 1; the override is for self-tests only"
-	poll_seconds=$AGENTMESH_PREFLIGHT_POLL_SECONDS
-fi
-[[ $poll_seconds =~ ^[0-9]+$ ]] || die "AGENTMESH_PREFLIGHT_POLL_SECONDS is not a whole number"
-keys_dir=${AGENTMESH_KEYS_DIR:-$HOME/.keys}
-local_dir=${AGENTMESH_LOCAL_DIR:-$root/.local}
+keys_dir=$HOME/.keys
+local_dir=$root/.local
 
 # The engines: each name known, at least one.
 pg=0 ora=0
@@ -84,7 +55,7 @@ done
 
 local_step() {
 	((pg)) || return 0
-	"${dev_db[@]}" up || die "the local database step (scripts/dev-db.sh up) failed"
+	"$root/scripts/dev-db.sh" up || die "the local database step (scripts/dev-db.sh up) failed"
 }
 
 if ((!ora)); then
@@ -177,7 +148,7 @@ settings_ok() {
 }
 
 # The wait is bounded at 10 minutes, counted in reads (at least one per second).
-poll_max=$((600 / (poll_seconds > 0 ? poll_seconds : 1)))
+poll_max=$((600 / poll_seconds))
 
 read_adb
 state=$(field "$reply" '.data."lifecycle-state"' 'lifecycle-state')

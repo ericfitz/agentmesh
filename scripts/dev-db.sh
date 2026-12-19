@@ -40,12 +40,6 @@
 # A run that failed midway is finished by the next: every step is idempotent;
 # a temporary file it left is never read.
 #
-# Self-test overrides, honored only when AGENTMESH_KEYS_SELFTEST=1:
-# AGENTMESH_KEYS_DIR, AGENTMESH_LOCAL_DIR, AGENTMESH_DEV_PROJECT (a compose
-# project named agentmesh-devtest-*), AGENTMESH_DEV_PG_PORT and
-# AGENTMESH_DEV_LOCK_WAIT (seconds, a positive integer, for both lock waits)
-# and AGENTMESH_DEV_CLEANUP_HOLD (seconds, 1 to 60: the exit cleanup waits that
-# long, after saying so, before it releases the locks, so a test can signal it).
 set -euo pipefail
 set +xv
 # No automatic export: an inherited allexport would put the generated values in
@@ -75,42 +69,12 @@ die() {
 
 [[ $# -eq 1 && $1 == up ]] || die "usage: dev-db.sh up"
 
-# Self-test mode is one switch, checked before any key is read or any docker
-# call: with AGENTMESH_KEYS_SELFTEST=1 every self-test setting is required and
-# the project must be agentmesh-devtest-*; without it, none may be set.
-selftest_required=(AGENTMESH_KEYS_DIR AGENTMESH_LOCAL_DIR AGENTMESH_DEV_PROJECT AGENTMESH_DEV_PG_PORT)
-if [[ ${AGENTMESH_KEYS_SELFTEST:-} == 1 ]]; then
-	for v in "${selftest_required[@]}"; do
-		[[ -n ${!v:-} ]] || die "self-test mode (AGENTMESH_KEYS_SELFTEST=1) needs $v"
-	done
-	[[ $AGENTMESH_DEV_PROJECT =~ ^agentmesh-devtest-[a-z0-9]+$ ]] ||
-		die "AGENTMESH_DEV_PROJECT $AGENTMESH_DEV_PROJECT is not of the form agentmesh-devtest-[a-z0-9]+"
-else
-	[[ -z ${AGENTMESH_KEYS_SELFTEST:-} ]] || die "AGENTMESH_KEYS_SELFTEST is set to something other than 1"
-	for v in "${selftest_required[@]}" AGENTMESH_DEV_LOCK_WAIT AGENTMESH_DEV_CLEANUP_HOLD; do
-		[[ -z ${!v:-} ]] || die "$v is set but AGENTMESH_KEYS_SELFTEST is not 1; the self-test settings are for self-tests only"
-	done
-fi
 lock_wait=120
 json_lock_wait=10
-if [[ -n ${AGENTMESH_DEV_LOCK_WAIT:-} ]]; then
-	[[ $AGENTMESH_DEV_LOCK_WAIT =~ ^[1-9][0-9]{0,3}$ ]] || die "AGENTMESH_DEV_LOCK_WAIT $AGENTMESH_DEV_LOCK_WAIT is not a positive integer below 10000"
-	lock_wait=$AGENTMESH_DEV_LOCK_WAIT json_lock_wait=$AGENTMESH_DEV_LOCK_WAIT
-fi
-cleanup_hold=0
-if [[ -n ${AGENTMESH_DEV_CLEANUP_HOLD:-} ]]; then
-	[[ $AGENTMESH_DEV_CLEANUP_HOLD =~ ^[1-9][0-9]?$ ]] || die "AGENTMESH_DEV_CLEANUP_HOLD $AGENTMESH_DEV_CLEANUP_HOLD is not a number of seconds from 1 to 60"
-	((AGENTMESH_DEV_CLEANUP_HOLD <= 60)) ||
-		die "AGENTMESH_DEV_CLEANUP_HOLD $AGENTMESH_DEV_CLEANUP_HOLD is not a number of seconds from 1 to 60"
-	cleanup_hold=$AGENTMESH_DEV_CLEANUP_HOLD
-fi
-keys_dir=${AGENTMESH_KEYS_DIR:-$HOME/.keys}
-local_dir=${AGENTMESH_LOCAL_DIR:-$repo/.local}
-project=${AGENTMESH_DEV_PROJECT:-agentmesh-dev}
-port=${AGENTMESH_DEV_PG_PORT:-55433}
-if ! [[ $port =~ ^[0-9]{4,5}$ ]] || ((10#$port < 1024 || 10#$port > 65535)); then
-	die "port $port is not a number from 1024 to 65535"
-fi
+keys_dir=$HOME/.keys
+local_dir=$repo/.local
+project=agentmesh-dev
+port=55433
 export AGENTMESH_DEV_PG_PORT=$port
 
 # The Docker endpoint: a local unix socket only, resolved before any key is
@@ -136,10 +100,6 @@ cleanup() {
 	# A second INT, TERM or HUP must not abort the cleanup before the locks are
 	# removed.
 	trap '' INT TERM HUP
-	if ((cleanup_hold > 0)); then
-		echo "dev-db: cleanup holding for $cleanup_hold s" >&2
-		sleep "$cleanup_hold"
-	fi
 	for t in ${temps[@]+"${temps[@]}"}; do rm -f "$t"; done
 	if ((own_json_lock)); then rmdir "$json_lock" 2>/dev/null || true; fi
 	if ((own_lock)); then rmdir "$lock_dir" 2>/dev/null || true; fi

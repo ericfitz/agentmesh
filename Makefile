@@ -1,17 +1,11 @@
-# Done gate: make check, which is both halves: check-postgres (lint, generate-check,
-# unit, vuln, then every selected target on Postgres only; the dev-stack lock) and
-# check-oracle (the selected store suites on Oracle only; the test-adb lock).
-# Either half runs alone, in any order, or at the same time as the other.
+# Done gate: make check = lint, generate-check, unit, vuln, then the change-selected
+# suites (see the selection map) on Postgres only. A change to SQL dialect code
+# (DIALECT_PATHS) also runs the store suite on Oracle. The full Oracle store
+# suite, the catalog parity check and the full CATS run belong to make
+# release-check (run at a part merge or before a release).
 #
-# Concurrent runs: check-postgres and check-oracle may run at once in one tree
-# (make check does): each engine writes under its own $(TEST_OUT)/<engine>/, and
-# .local/test-db.json is merged per engine under its lock. generate-check
-# regenerates internal/api/api.gen.go and puts it back, so make check runs it
-# alone first (scripts/check-both.sh) and nothing compiles while it does. Two runs
-# of the same half in one tree are not supported: they share bin/govulncheck,
-# .local/test-out/unit.json, .local/generate-check/ and that file, so one run can
-# read the other's half-written files and fail or report the other's results.
-# Use a separate worktree per run.
+# Two runs of the gate in one tree are not supported: they share bin/govulncheck,
+# .local/test-out/unit.json and .local/generate-check/. Use a worktree per run.
 SHELL := /bin/bash
 TAGS := store,apitest
 TEST_OUT := .local/test-out
@@ -29,29 +23,18 @@ TOOLS := github.com/oapi-codegen/oapi-codegen/v2/cmd/oapi-codegen golang.org/x/v
 CHECK_BASE ?= origin/main
 sq = '$(subst ','\'',$(1))'
 ifeq ($(origin CHANGED),undefined)
-ifneq ($(filter check check-postgres check-oracle check-parity selected selected-print selected-oracle selected-print-oracle,$(or $(MAKECMDGOALS),check)),)
+ifneq ($(filter check selected selected-print selected-print-oracle,$(or $(MAKECMDGOALS),check)),)
 CHECK_BASE_OUT := $(shell scripts/check-base.sh $(call sq,$(value CHECK_BASE)))
 ifneq ($(firstword $(CHECK_BASE_OUT)),OK)
 $(error $(wordlist 2,$(words $(CHECK_BASE_OUT)),$(CHECK_BASE_OUT)))
 endif
 MERGE_BASE := $(word 2,$(CHECK_BASE_OUT))
-# The facts that say which tree a run gated: each half prints them, and the
-# store suite writes them into its catalog snapshot, which make check-parity
-# compares. A change is gated when both halves and check-parity ran on the same
-# head, merge base, tree state and working-state digest, the tree clean.
-export CHECK_HEAD := $(shell git rev-parse HEAD 2>/dev/null)
-export CHECK_MERGE_BASE := $(MERGE_BASE)
-export CHECK_TREE := $(if $(shell git status --porcelain 2>/dev/null),dirty,clean)
-# The digest of the uncommitted changes (scripts/check-state.sh), so two different
-# dirty states of one commit never pass together.
-export CHECK_STATE := $(shell scripts/check-state.sh 2>/dev/null)
 CHANGED_RAW := $(shell { git diff --no-renames --name-only $(MERGE_BASE) && git diff --no-renames --name-only HEAD && git ls-files --others --exclude-standard; } 2>/dev/null && echo CHANGED-OK)
 ifeq ($(filter CHANGED-OK,$(CHANGED_RAW)),)
 $(error cannot compute CHANGED: git diff or git ls-files failed; pass CHANGED=... or fix the repository)
 endif
 CHANGED := $(sort $(filter-out CHANGED-OK,$(CHANGED_RAW)))
-# Handed to the sub-makes and scripts of this run (make check starts both halves),
-# so they do not compute it again, fetching the base twice at once.
+# Handed to the sub-makes of this run, so they do not compute it again.
 export CHANGED
 endif
 endif
@@ -81,7 +64,7 @@ STORE_DIRS_chat := internal/store/channels internal/store/messages
 STORE_DIRS_delivery := internal/store/delivery
 STORE_DIRS_idempotency := internal/store/idempotency
 STORE_AREA_PATHS := $(foreach a,$(STORE_AREAS),$(addsuffix /%,$(STORE_DIRS_$(a))))
-STORE_PATHS := internal/store/% internal/handlers/kit/% internal/handlers/identity/% internal/bootstrapfile/% internal/access/% internal/secret/% internal/credential/% internal/cursor/% internal/name/% tools/dbreset/% tools/adbsetup/% tools/pgscram/% tools/catalogparity/% deploy/compose.yaml scripts/dev-db.sh scripts/test-preflight.sh scripts/db-reset.sh scripts/with-keys.sh Makefile go.mod go.sum
+STORE_PATHS := internal/store/% internal/handlers/kit/% internal/handlers/identity/% internal/bootstrapfile/% internal/access/% internal/secret/% internal/credential/% internal/cursor/% internal/name/% tools/dbreset/% tools/adbsetup/% tools/pgscram/% deploy/compose.yaml scripts/dev-db.sh scripts/test-preflight.sh scripts/db-reset.sh scripts/with-keys.sh Makefile go.mod go.sum
 STORE_CHANGED := $(filter $(STORE_PATHS),$(CODE_CHANGED))
 STORE_AREA_SUITES := $(foreach a,$(STORE_AREAS),$(if $(filter $(addsuffix /%,$(STORE_DIRS_$(a))),$(STORE_CHANGED)),store-test-$(a)))
 STORE_SUITE := $(if $(STORE_CHANGED),$(if $(filter-out $(STORE_AREA_PATHS),$(STORE_CHANGED)),store-test,$(STORE_AREA_SUITES)))
@@ -90,77 +73,45 @@ STORE_SUITE := $(if $(STORE_CHANGED),$(if $(filter-out $(STORE_AREA_PATHS),$(STO
 # AGENTMESH_API_ENGINE says otherwise), then cats (scripts/cats-gate.sh: the
 # server binary on the local Postgres, Postgres only, so it is never in
 # ORACLE_SELECTED). SELECTED is sorted, which puts cats after api-test.
-API_PATHS := api/% internal/store/% internal/api/% internal/middleware/% internal/httpserver/% internal/problem/% internal/opmeta/% internal/ratelimit/% internal/handlers/% internal/oauth/% internal/wire/% internal/bootstrapfile/% internal/access/% internal/secret/% internal/credential/% internal/cursor/% internal/name/% internal/config/% internal/apitest/% cmd/% go.mod go.sum
+API_PATHS := api/% scripts/cats% scripts/api-test-dispatch.sh internal/store/% internal/api/% internal/middleware/% internal/httpserver/% internal/problem/% internal/opmeta/% internal/ratelimit/% internal/handlers/% internal/oauth/% internal/wire/% internal/bootstrapfile/% internal/access/% internal/secret/% internal/credential/% internal/cursor/% internal/name/% internal/config/% internal/apitest/% cmd/% go.mod go.sum
 API_CHANGED := $(filter $(API_PATHS),$(CODE_CHANGED))
 
-# Scripts row and image row.
-SCRIPTS_PATHS := scripts/% Makefile
+# Scripts row (no suite of its own: lint covers them) and image row.
+SCRIPTS_PATHS := scripts/%
 IMAGE_PATHS := deploy/Dockerfile .dockerignore
+
+# SQL dialect code: a change here also runs the store suite on Oracle (the
+# shared dialect seam, both engines' modules and the schema files).
+DIALECT_PATHS := internal/store/ora/% internal/store/pg/% internal/store/dialect% internal/store/schema/%
 
 # Last row: any other %.go, or any path no row names, selects everything.
 UNNAMED_CHANGED := $(filter-out $(STORE_PATHS) $(API_PATHS) $(SCRIPTS_PATHS) $(IMAGE_PATHS),$(CODE_CHANGED))
 
 SELECTED_ALL := $(sort \
-	$(if $(filter $(SCRIPTS_PATHS),$(CODE_CHANGED)),scripts-test) \
 	$(STORE_SUITE) \
 	$(if $(API_CHANGED),api-test cats) \
 	$(if $(filter $(IMAGE_PATHS),$(CODE_CHANGED)),image) \
-	$(if $(UNNAMED_CHANGED),store-test api-test cats scripts-test) \
+	$(if $(UNNAMED_CHANGED),store-test api-test cats) \
 )
 # store-test covers every area target: never both.
 SELECTED := $(if $(filter store-test,$(SELECTED_ALL)),$(filter-out $(addprefix store-test-,$(STORE_AREAS)),$(SELECTED_ALL)),$(SELECTED_ALL))
 
-.PHONY: check check-postgres check-oracle check-parity check-gate-guard check-postgres-facts check-oracle-facts check-parity-facts selected-oracle selected-print-oracle lint generate generate-check unit vuln scripts-test image dev-up dev-down dev-up-test preflight store-test $(addprefix store-test-,$(STORE_AREAS)) api-test api-test-postgres api-test-oracle cats db-reset selected selected-print unit-linux release-check
+.PHONY: check lint generate generate-check unit vuln image dev-up dev-down dev-up-test preflight store-test $(addprefix store-test-,$(STORE_AREAS)) api-test api-test-postgres api-test-oracle cats db-reset selected selected-print selected-print-oracle unit-linux release-check
 
-# The Oracle half: only the store suites ever select Oracle for a gate (the
-# Oracle API run is the explicit make api-test AGENTMESH_API_ENGINE=oracle).
-ORACLE_SELECTED := $(filter store-test store-test-%,$(SELECTED))
+# The one Oracle run of the gate: the full store suite, when SQL dialect code changed.
+ORACLE_SELECTED := $(if $(filter $(DIALECT_PATHS),$(CODE_CHANGED)),store-test)
 
-# make check: both halves at once, a log per half (scripts/check-both.sh).
-check: check-gate-guard
-	@MAKE='$(MAKE)' scripts/check-both.sh
-
-# The Postgres half; it needs the dev-stack lock only. Engines are pinned here,
-# whatever the caller's environment says, so no Oracle key is loaded, no oci
-# call is made and the API suite runs on Postgres. GENERATE_CHECK_STEP is empty
-# only when make check has run generate-check already, alone.
-GENERATE_CHECK_STEP ?= generate-check
-check-postgres: check-gate-guard check-postgres-facts lint $(GENERATE_CHECK_STEP) unit vuln
+# make check. Engines are pinned on the selected run, whatever the caller's
+# environment says, so no Oracle key is loaded and the API suite runs on Postgres.
+check: lint generate-check unit vuln
 	@$(MAKE) --no-print-directory selected AGENTMESH_TEST_ENGINES=postgres AGENTMESH_API_ENGINE=postgres
-
-# The gate runs every self-test: a SCRIPTS_TESTS given on the command line (or
-# anywhere but this file) would narrow it, so make check and check-postgres refuse.
-check-gate-guard:
-	@$(if $(filter file,$(origin SCRIPTS_TESTS)),:,echo "check: SCRIPTS_TESTS is set outside the Makefile (origin: $(origin SCRIPTS_TESTS)); the gate runs every self-test. Remove it; it is only for a direct make scripts-test." >&2; exit 1)
-
-check-postgres-facts:
-	@echo "check-postgres: head=$(or $(CHECK_HEAD),unknown) merge-base=$(or $(CHECK_MERGE_BASE),unknown) tree=$(or $(CHECK_TREE),unknown) state=$(or $(CHECK_STATE),unknown) selected=$(or $(SELECTED),nothing) engines=postgres"
-
-check-parity-facts:
-	@echo "check-parity: head=$(or $(CHECK_HEAD),unknown) merge-base=$(or $(CHECK_MERGE_BASE),unknown) tree=$(or $(CHECK_TREE),unknown) state=$(or $(CHECK_STATE),unknown) selected=$(or $(SELECTED),nothing)"
-
-check-oracle-facts:
-	@echo "check-oracle: head=$(or $(CHECK_HEAD),unknown) merge-base=$(or $(CHECK_MERGE_BASE),unknown) tree=$(or $(CHECK_TREE),unknown) state=$(or $(CHECK_STATE),unknown) selected=$(or $(ORACLE_SELECTED),nothing) engines=oracle"
-
-# The two engines' applied catalogs are equal. The full store suite compares
-# them itself when one process selects both engines; in the split gate each half
-# writes its catalog under its engine's directory, and this step (no database)
-# compares the files. It fails when a file is missing or was taken on another
-# head, merge base or tree state than this one. It runs when the full store
-# suite is selected, and is required for every split run (docs/team/working-agreement.md).
-check-parity: check-parity-facts
-	@$(if $(filter store-test,$(SELECTED)),go run ./tools/catalogparity $(TEST_OUT)/postgres $(TEST_OUT)/oracle,echo "check-parity: the full store suite is not selected; no catalogs to compare")
-
-# The Oracle half; it needs the test-adb lock only: no lint, unit, Docker or
-# local Postgres (check-postgres covers those).
-check-oracle: check-oracle-facts
-	@$(if $(ORACLE_SELECTED),$(MAKE) --no-print-directory selected-oracle AGENTMESH_TEST_ENGINES=oracle,echo "check-oracle: nothing selected needs Oracle (run make api-test AGENTMESH_API_ENGINE=oracle for the Oracle API suite)")
+	@$(if $(ORACLE_SELECTED),$(MAKE) --no-print-directory store-test AGENTMESH_TEST_ENGINES=oracle,echo "check: no SQL dialect change; the Oracle suites run in make release-check")
 
 lint:
 	scripts/check-tools.sh make golangci-lint vacuum shellcheck
 	golangci-lint run --build-tags $(TAGS) ./...
 	vacuum lint -r api/vacuum-ruleset.yaml -n info api/openapi.yaml
-	shellcheck scripts/*.sh scripts/lib/*.sh scripts/tests/*.sh scripts/tests/fake-oci
+	shellcheck scripts/*.sh scripts/lib/*.sh
 	scripts/public-scan.sh
 
 generate:
@@ -196,21 +147,6 @@ unit-linux:
 release-check:
 	scripts/release-check.sh
 
-# Each self-test starts from a clean make environment: nothing a gate half
-# passed down (check-postgres pins AGENTMESH_TEST_ENGINES and AGENTMESH_API_ENGINE
-# as command-line variables, which MAKEFLAGS carries into every nested make and
-# which beat a test's own environment values) or exported for it (CHANGED,
-# CHECK_*) reaches the tests that start make themselves.
-# A plain assignment: the environment cannot narrow or empty the list; only a
-# make command-line SCRIPTS_TESTS=... can, for a direct run of one self-test.
-# A gate half and make check refuse such an override (check-gate-guard); an
-# empty list, or a name that is no file, fails the target.
-SCRIPTS_TESTS := $(wildcard scripts/tests/*.test.sh)
-SCRIPTS_TEST_CLEAN_ENV := -u MAKEFLAGS -u MAKEOVERRIDES -u MFLAGS -u MAKELEVEL -u CHANGED -u CHECK_HEAD -u CHECK_MERGE_BASE -u CHECK_TREE -u CHECK_STATE -u AGENTMESH_TEST_ENGINES -u AGENTMESH_API_ENGINE -u GENERATE_CHECK_STEP
-scripts-test:
-	@$(if $(strip $(SCRIPTS_TESTS)),:,echo "scripts-test: the list of self-tests is empty (SCRIPTS_TESTS); nothing would run" >&2; exit 1)
-	@set -e; for t in $(patsubst %,'%',$(SCRIPTS_TESTS)); do [ -f "$$t" ] || { echo "scripts-test: $$t is not a file" >&2; exit 1; }; echo "== $$t"; env $(SCRIPTS_TEST_CLEAN_ENV) bash "$$t"; done
-
 # The server image, agentmesh-server:dev (deploy/Dockerfile; the context
 # excludes .local/ and .git/ through .dockerignore).
 # Docker is reached through the same endpoint pinning as the scripts: a local
@@ -229,9 +165,9 @@ dev-down:
 	scripts/dev-down.sh
 
 # The smoke test of the real local stack (builds, starts and cycles it, then
-# leaves it up). It is not in scripts-test: release-check calls it.
+# leaves it up). release-check calls it.
 dev-up-test:
-	bash scripts/tests/dev-up.smoke.sh
+	bash scripts/dev-up-smoke.sh
 
 # The store suite on the engines AGENTMESH_TEST_ENGINES selects (default both).
 # Only the selected engines' keys are loaded. The run fails if any file under
@@ -283,7 +219,6 @@ store-test: preflight
 	@$(if $(strip $(STORE_KEYS)),:,echo "store-test: AGENTMESH_TEST_ENGINES selects no known engine" >&2; exit 1)
 	env -u DB_RESET_RUN -u DB_RESET_RUN_GIVEN scripts/db-reset.sh --no-preflight
 	@mkdir -p $(STORE_OUT)
-	@rm -f $(STORE_OUT)/catalog-*.json
 	TZ=Asia/Kolkata AGENTMESH_TEST_OUT='$(CURDIR)/$(STORE_OUT)' scripts/with-keys.sh --scan $(STORE_OUT) $(strip $(STORE_KEYS)) -- \
 		go tool -modfile=tools.mod gotestsum --format pkgname-and-test-fails --jsonfile $(STORE_OUT)/store.json -- \
 		-tags store -count=1 -p 1 -timeout 30m $(STORE_PKGS)
@@ -344,15 +279,12 @@ api-test-oracle:
 # bootstrap file, gets a token for its administrator, runs CATS 15.6.0 or newer
 # over the operations of api/cats-operations.txt (and every other operation for
 # its 501), prints run, passed and failed counts with the failing test names,
-# and removes the run, the server and its temporary directory. It needs the
-# dev-stack lock. The full report is under .local/test-out/cats/ (mode 600,
+# and removes the run, the server and its temporary directory. The full report is under .local/test-out/cats/ (mode 600,
 # ignored). scripts/cats.sh alone fuzzes a server that is already running.
 cats:
 	scripts/cats-gate.sh
 
 selected: $(SELECTED)
-
-selected-oracle: $(ORACLE_SELECTED)
 
 selected-print:
 	@$(if $(SELECTED),echo $(SELECTED),:)

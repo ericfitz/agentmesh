@@ -16,7 +16,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -63,11 +62,6 @@ type Env struct {
 	ownerDB  *store.DB
 	extras   []ExtraOwner
 	extraDBs []*store.DB
-
-	sqlIDChecked bool // Tagged statement probe, guarded by rowStatsMu.
-	rttOnce      sync.Once
-	rtt          time.Duration
-	rttErr       error
 }
 
 // ExtraOwner is an empty owner user of the run, for tests that apply a schema
@@ -465,10 +459,4 @@ func (env *Env) ExtraOwner(t *testing.T, i int) ExtraOwner {
 		t.Fatalf("storetest: ExtraOwner(%d): the run has %d extra owners", i, len(env.extras))
 	}
 	return env.extras[i-1]
-}
-
-// oraAdminFactory makes the Oracle admins of one Env.
-func oraAdminFactory(keysDir, localDir string, dial Dialer) func() (closingAdmin, error) {
-	pin := &targetPin{}
-	return func() (closingAdmin, error) { return newOraAdminFor(keysDir, localDir, dial, pin), nil }
 }

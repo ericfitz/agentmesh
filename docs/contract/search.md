@@ -59,7 +59,7 @@ Within either, flagged memories come after unflagged ones (search-15), and ties 
 
 **search-36** Embeddings and the full-text index are derived data (glossary "Derived data"): rebuildable from the items, never returned as such, and deleted with their item.
 
-**search-37** A committed item is found by `text` search within 2 seconds of the write returning to its caller. Embedding stays asynchronous (search-32).
+**search-37** A committed item is found by `text` search within 2 seconds of the write returning to its caller. Embedding stays asynchronous (search-32). (Target parked by ADR 0007: not gated.)
 
 ## Decisions
 

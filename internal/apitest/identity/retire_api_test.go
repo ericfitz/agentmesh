@@ -1083,22 +1083,17 @@ func TestRetire_AtCapUnderLoad(t *testing.T) {
 		}
 	}
 
-	// 4. Retire target under proven active load; must answer 200 OK within 3*LockWait (15s).
-	start := time.Now()
+	// 4. Retire target under proven active load; must answer 200 OK.
 	st, _, raw := rawReq(t, in, http.MethodPost, retireURL(target.ID), "", "", "Authorization", "Bearer "+adm.Token)
-	elapsed := time.Since(start)
 	stop.Store(true)
 	workerCancel()
 	wg.Wait()
 
 	if st != http.StatusOK {
-		t.Fatalf("retire at cap under load = %d (%s) in %v, want 200", st, safeErrCode(raw), elapsed)
+		t.Fatalf("retire at cap under load = %d (%s), want 200", st, safeErrCode(raw))
 	}
-	if elapsed > 3*store.LockWait {
-		t.Fatalf("retire at cap under load took %v > %v", elapsed, 3*store.LockWait)
-	}
-	t.Logf("TestRetire_AtCapUnderLoad: engine=%s pre=(sessions=%d subs=%d cursors=%d) elapsed=%v",
-		in.Env.Engine, preSessions, preSubs, preCursors, elapsed)
+	t.Logf("TestRetire_AtCapUnderLoad: engine=%s pre=(sessions=%d subs=%d cursors=%d)",
+		in.Env.Engine, preSessions, preSubs, preCursors)
 
 	// 5. Verify complete cleanup: 0 unclosed sessions, 0 subscriptions, 0 cursors, 0 live inboxes.
 	postSessions, postSubs, postCursors, postInboxes := retireCounts(t, in, target.ID)

@@ -13,9 +13,6 @@
 # and is never printed. --no-preflight skips scripts/test-preflight.sh (make
 # store-test has run it already).
 #
-# Self-test only: DB_RESET_PREFLIGHT replaces the preflight command, honored
-# only when AGENTMESH_KEYS_SELFTEST=1 and AGENTMESH_KEYS_DIR holds the
-# self-test marker .agentmesh-selftest-keys.
 set -euo pipefail
 
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
@@ -56,14 +53,8 @@ for e in "${list[@]}"; do
 done
 ((${#engines[@]} > 0)) || refuse "AGENTMESH_TEST_ENGINES selects no engine"
 
-preflight_cmd=("$root/scripts/test-preflight.sh")
-if [[ -n ${DB_RESET_PREFLIGHT:-} ]]; then
-	[[ ${AGENTMESH_KEYS_SELFTEST:-} == 1 && -n ${AGENTMESH_KEYS_DIR:-} && -f ${AGENTMESH_KEYS_DIR}/.agentmesh-selftest-keys ]] ||
-		refuse "DB_RESET_PREFLIGHT is for the self-test only"
-	preflight_cmd=("$DB_RESET_PREFLIGHT")
-fi
 if [[ $preflight == yes ]]; then
-	"${preflight_cmd[@]}"
+	"$root/scripts/test-preflight.sh"
 fi
 
 cd "$root"

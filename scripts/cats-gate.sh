@@ -4,8 +4,7 @@
 #
 #   scripts/cats-gate.sh
 #
-# It takes the dev-stack lock's place only in the sense that it needs it: claim
-# the lock first (docs/team/working-agreement.md). A run does, in order:
+# A run does, in order:
 #   1. checks its inputs (api/cats-operations.txt names only operationIds of
 #      api/openapi.yaml) and tools, before anything starts;
 #   2. scripts/dev-db.sh up, then builds the server and tools/catsrun;
@@ -34,8 +33,7 @@
 # login), temporary directory and port. The trap (EXIT, HUP, INT, QUIT, TERM)
 # stops the server, drops the run (scripts/db-reset.sh with that run id) and
 # removes the temporary directory, in that order; a second signal during it is
-# ignored. Overlapping runs on one machine are kept apart by the dev-stack lock
-# and, if they happen anyway, by the run-scoped schema and a free port each. A
+# ignored. Overlapping runs on one machine are kept apart by the run-scoped schema and a free port each. A
 # run killed outright (SIGKILL) leaves its directory, its server and its run:
 # the next run removes the directory of a dead gate, and make db-reset drops the
 # stale run; stop a leftover server by hand.

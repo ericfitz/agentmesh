@@ -555,16 +555,10 @@ func (l *pageLog) pageSizes(ctx context.Context, stmt string, args ...any) (map[
 
 func (r receiver) logged(t *testing.T, p delivery.ReceiveParams) (delivery.Batch, map[int64][]pageRead) {
 	t.Helper()
-	return r.logBatch(t, p, false)
-}
-
-func (r receiver) logBatch(t *testing.T, p delivery.ReceiveParams, discard bool) (delivery.Batch, map[int64][]pageRead) {
-	t.Helper()
 	db, ctx := r.env.DB, t.Context()
 	d := db.Dialect()
 	var log pageLog
 	var b delivery.Batch
-	errDiscard := errors.New("discard measurement batch")
 	err := db.InTx(ctx, func(tx *sql.Tx) error {
 		if _, err := idrow.LockLive(ctx, tx, d, r.caller.IdentityID()); err != nil {
 			return err
@@ -572,12 +566,9 @@ func (r receiver) logBatch(t *testing.T, p delivery.ReceiveParams, discard bool)
 		log = pageLog{Tx: tx}
 		var err error
 		b, err = delivery.ReceiveOn(sessionStore(db, 100), ctx, &log, p)
-		if discard && err == nil {
-			return errDiscard
-		}
 		return err
 	})
-	if err != nil && !errors.Is(err, errDiscard) {
+	if err != nil {
 		t.Fatal(err)
 	}
 	// Every logged call here builds a new batch. The CASE and IN list

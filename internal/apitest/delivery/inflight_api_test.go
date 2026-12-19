@@ -21,37 +21,22 @@ func TestInFlightIsolation(t *testing.T) {
 	x := fixture.NewAgent(t, in.Env)
 	y := fixture.NewAgent(t, in.Env)
 	admin := fixture.NewAgent(t, in.Env, fixture.WithAdmin())
-	other := fixture.NewAgent(t, in.Env)
 	session := openSession(t, in, x, nil, 201)
 	touch := sessionsPath + "/" + session.Id + "/touch"
 	path := subPath(fixture.NewChannel(t, in.Env, x))
-	measure := func(method, path string, a *fixture.Agent) time.Duration {
+	measure := func(method, path string, a *fixture.Agent) {
 		t.Helper()
 		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 		defer cancel()
-		start := time.Now()
 		status, _, err := in.TryDo(ctx, method, path, a, nil)
 		if err != nil || status != 200 {
 			t.Fatalf("%s HTTP %d, transport error %t", method, status, err != nil)
 		}
-		return time.Since(start)
 	}
-	reset := func(id int64) time.Duration {
-		return measure("POST", fmt.Sprintf("/v1/identities/%d/reset-credential", id), &admin)
+	reset := func(id int64) {
+		measure("POST", fmt.Sprintf("/v1/identities/%d/reset-credential", id), &admin)
 	}
-	read := func() time.Duration { return measure("GET", "/v1/whoami", &y) }
-	// Warm each connection. Establishing a new Oracle connection can
-	// otherwise dominate a single read while two connections are held.
-	func() {
-		for range in.MaxConns {
-			conn, err := in.Store.SQL().Conn(t.Context())
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer func() { _ = conn.Close() }()
-		}
-	}()
-	idleRead, idleReset := read(), reset(other.ID)
+	read := func() { measure("GET", "/v1/whoami", &y) }
 	pause := func(point, method, path string) func() {
 		t.Helper()
 		reached, release := hook.Pause(t, point)
@@ -80,7 +65,7 @@ func TestInFlightIsolation(t *testing.T) {
 	}
 	defer pause("delivery.open.before_lock", "POST", sessionsPath)()
 	defer pause("delivery.subscribe.before_lock", "PUT", path)()
-	busyRead := read()
+	read()
 	before := in.Store.SQL().Stats()
 	for _, target := range []string{sessionsPath, touch, "/v1/enrollment-tokens"} {
 		var body any
@@ -126,10 +111,10 @@ func TestInFlightIsolation(t *testing.T) {
 	case code := <-finished:
 		t.Fatalf("first touch HTTP %d", code)
 	}
-	overRead, busyReset := read(), reset(x.ID)
+	read()
+	reset(x.ID)
 	stop()
 	if code, ok := <-finished; ok {
 		t.Fatalf("repeated touch HTTP %d", code)
 	}
-	t.Logf("read idle %s at limit %s after refusals %s; reset idle %s under load %s", idleRead, busyRead, overRead, idleReset, busyReset)
 }

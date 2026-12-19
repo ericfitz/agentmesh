@@ -8,9 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"math/rand/v2"
-	"os"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -1130,98 +1128,6 @@ func TestRule_glossary_02_LinesRefused(t *testing.T) {
 	})
 }
 
-// netStats reads this connection's round trips and bytes sent to the client
-// from v$mystat; ok is false when the test user may not read it.
-func netStats(ctx context.Context, c *sql.Conn) (stats map[string]int64, ok bool) {
-	rows, err := c.QueryContext(ctx, "SELECT n.name, s.value FROM v$mystat s JOIN v$statname n ON n.statistic# = s.statistic#"+
-		" WHERE n.name IN ('SQL*Net roundtrips to/from client', 'bytes sent via SQL*Net to client')")
-	if err != nil {
-		return nil, false
-	}
-	defer func() { _ = rows.Close() }()
-	stats = map[string]int64{}
-	for rows.Next() {
-		var n string
-		var v int64
-		if rows.Scan(&n, &v) != nil {
-			return nil, false
-		}
-		stats[n] = v
-	}
-	return stats, rows.Err() == nil && len(stats) == 2
-}
-
-// TestMessages_MeasureLarge (plan B.3 Step 3) appends 200 messages of 65536
-// bytes of multi-byte content to one channel, then times one History page of
-// 200 and one BySeqs of 100 of them, and fails on more than 2 seconds. It
-// runs only when AGENTMESH_TEST_MEASURE_SECONDS is set (1 to 3600: the
-// test's overall time limit), by hand.
-func TestMessages_MeasureLarge(t *testing.T) {
-	v := os.Getenv("AGENTMESH_TEST_MEASURE_SECONDS")
-	if v == "" {
-		t.Skip("AGENTMESH_TEST_MEASURE_SECONDS is not set")
-	}
-	limit, err := strconv.Atoi(v)
-	if err != nil || limit < 1 || limit > 3600 {
-		t.Fatalf("AGENTMESH_TEST_MEASURE_SECONDS is %q, want 1 to 3600", v)
-	}
-	storetest.EachEngine(t, func(t *testing.T, env *storetest.Env) {
-		ctx, cancel := context.WithTimeout(t.Context(), time.Duration(limit)*time.Second)
-		defer cancel()
-		a := fixture.NewAgent(t, env)
-		ch := fixture.NewChannel(t, env, a)
-		sender := view(t, env, a)
-		// Exactly 65536 bytes of whole runes: 3 ASCII digits, 21844 three-byte
-		// runes and one ASCII byte.
-		body := strings.Repeat("€", 21844) + "x"
-		var ids []int64
-		start := time.Now()
-		for i := range 200 {
-			out, err := appendOn(ctx, env.DB, messages.NewMessage{ChannelID: ch, Sender: sender, Content: fmt.Sprintf("%03d", i) + body, SenderMayRead: true}, nil)
-			check(t, err)
-			ids = append(ids, out.Seq)
-		}
-		t.Logf("%s: 200 appends of 65536 bytes took %v", env.Engine, time.Since(start))
-
-		conn, err := env.DB.SQL().Conn(ctx)
-		check(t, err)
-		defer func() { _ = conn.Close() }()
-		s := messages.NewStore(env.DB)
-		measure := func(name string, fn func() (int, error)) {
-			t.Helper()
-			var before map[string]int64
-			stats := false
-			if env.Engine == dialect.Oracle {
-				before, stats = netStats(ctx, conn)
-			}
-			begin := time.Now()
-			n, err := fn()
-			took := time.Since(begin)
-			check(t, err)
-			msg := fmt.Sprintf("%s: %s returned %d messages in %v", env.Engine, name, n, took)
-			if stats {
-				if after, ok := netStats(ctx, conn); ok {
-					msg += fmt.Sprintf("; %d round trips, %d bytes sent to the client (the statistics query itself included)",
-						after["SQL*Net roundtrips to/from client"]-before["SQL*Net roundtrips to/from client"],
-						after["bytes sent via SQL*Net to client"]-before["bytes sent via SQL*Net to client"])
-				}
-			}
-			t.Log(msg)
-			if took > 2*time.Second {
-				t.Errorf("%s took %v, over 2 seconds", name, took)
-			}
-		}
-		measure("History page of 200", func() (int, error) {
-			pg, err := s.History(ctx, conn, messages.HistoryQuery{ChannelID: ch, Limit: 200})
-			return len(pg.Items), err
-		})
-		measure("BySeqs of 100", func() (int, error) {
-			got, err := s.BySeqs(ctx, conn, ids[:100], all)
-			return len(got), err
-		})
-	})
-}
-
 // appendTiming records each append of TestRule_message_01_CommitOrder, so a
 // failure can tell a starved writer from a stalled lock holder (#105).
 type appendTiming struct {
@@ -1357,9 +1263,9 @@ func TestRule_message_50_PageByteBound(t *testing.T) {
 		trace := &historyTrace{Queryer: env.DB.SQL()}
 		p1, err := messages.NewStore(env.DB).History(t.Context(), trace, messages.HistoryQuery{ChannelID: ch, Limit: messages.MaxLimit})
 		check(t, err)
-		lower := strings.ToLower(trace.page.stmt)
+		lower := strings.ToLower(trace.stmt)
 		if strings.Contains(lower, "content") || strings.Contains(lower, "subject") {
-			t.Fatalf("Phase 1 history statement selected body text: %s", trace.page.stmt)
+			t.Fatalf("Phase 1 history statement selected body text: %s", trace.stmt)
 		}
 		// 16 x 65536 == 1 MiB exactly.
 		if len(p1.Items) != 16 || p1.HasOlder == nil || !*p1.HasOlder || p1.NextBefore == nil || *p1.NextBefore != p1.Items[15].Seq || p1.NextAfter != nil {

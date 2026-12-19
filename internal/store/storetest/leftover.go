@@ -4,9 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"strings"
-
-	"github.com/ericfitz/agentmesh/internal/store/dialect"
 )
 
 // The run-name queries: every amtest_ name the admin can see, with its kind
@@ -25,9 +22,6 @@ const (
 	oraRunUsersQuery  = `SELECT username, 'u' FROM all_users WHERE username LIKE 'AMTEST\_%' ESCAPE '\'`
 	oraRunRolesQuery  = `SELECT granted_role, 'r' FROM user_role_privs WHERE granted_role LIKE 'AMTEST\_%' ESCAPE '\'`
 	oraDBARolesQuery  = `SELECT role, 'r' FROM dba_roles WHERE role LIKE 'AMTEST\_%' ESCAPE '\'`
-
-	pgLeftoverQuery  = pgRunRolesQuery + ` UNION ALL ` + pgRunSchemasQuery
-	oraLeftoverQuery = oraRunUsersQuery + ` UNION ALL ` + oraRunRolesQuery
 )
 
 // runNameRow is one row of a run-name query.
@@ -78,31 +72,4 @@ func listRunNames(ctx context.Context, p *pinned, q string, upper bool) (users, 
 		}
 	}
 	return users, roles, nil
-}
-
-// otherRunNames lists, on the checked pinned session, every amtest_ name
-// that is not of the run runID.
-func otherRunNames(ctx context.Context, p *pinned, e dialect.Engine, runID string) ([]string, error) {
-	q := pgLeftoverQuery
-	if e == dialect.Oracle {
-		q = oraLeftoverQuery
-	}
-	own := NamePrefix + runID + "_"
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	rows, err := readRunNames(ctx, p, q)
-	var others []string
-	for _, r := range rows {
-		if e == dialect.Oracle {
-			// Only the exact grammar is folded; any other name is reported
-			// as stored.
-			if folded, ok := foldOracleName(r.name); ok {
-				r.name = folded
-			}
-		}
-		if !strings.HasPrefix(r.name, own) {
-			others = append(others, r.name)
-		}
-	}
-	return others, err
 }

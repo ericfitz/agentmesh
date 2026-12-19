@@ -44,13 +44,9 @@ const (
 // session of its one login. Both SELECT grants name the fixed view under
 // SYS, never its public synonym (a grant on the synonym is ORA-02030). The
 // V_$PDBS grant is this plan's addition, so the account can read the cloud
-// id; the two GV_$SQL grants let store tests read the actual row-source
-// statistics of a statement. A refusal of any of these three (optionalGrants)
-// is reported and does not fail the phase. ALTER SYSTEM is the kill of
-// sessions. The two GV_$SQL views show the SQL text and plan statistics of
-// every session on the shared test database, which is why they go to the
-// harness admin only; grants persist until the account is dropped (there is
-// no revoke path). Eric approved them on 2026-12-17. No statement carries a
+// id; a refusal of it (optionalGrants) is reported and does not fail the
+// phase. ALTER SYSTEM is the kill of sessions. Grants persist until the
+// account is dropped (there is no revoke path). No statement carries a
 // password; there is no ALTER USER, no UNLIMITED TABLESPACE, no quota (a quota is given in each
 // owner's CREATE USER) and no DROP ANY ROLE (the account drops the roles it
 // created through the admin option it holds on each).
@@ -64,8 +60,6 @@ var grantStatements = []string{
 	"GRANT CTXAPP TO am_test_admin WITH ADMIN OPTION",
 	"GRANT CREATE ROLE TO am_test_admin",
 	"GRANT SELECT ON SYS.GV_$SESSION TO am_test_admin",
-	"GRANT SELECT ON SYS.GV_$SQL TO am_test_admin",
-	"GRANT SELECT ON SYS.GV_$SQL_PLAN_STATISTICS_ALL TO am_test_admin",
 	"GRANT SELECT ON SYS.V_$PDBS TO am_test_admin",
 	"GRANT ALTER SYSTEM TO am_test_admin",
 }
@@ -73,9 +67,7 @@ var grantStatements = []string{
 // optionalGrants maps each grant whose refusal is only reported to what then
 // stands in for it.
 var optionalGrants = map[string]string{
-	"GRANT SELECT ON SYS.V_$PDBS TO am_test_admin":                     "the account's target check rests on the wallet's provenance",
-	"GRANT SELECT ON SYS.GV_$SQL TO am_test_admin":                     "store tests cannot read row-source statistics",
-	"GRANT SELECT ON SYS.GV_$SQL_PLAN_STATISTICS_ALL TO am_test_admin": "store tests cannot read row-source statistics",
+	"GRANT SELECT ON SYS.V_$PDBS TO am_test_admin": "the account's target check rests on the wallet's provenance",
 }
 
 // accountUpper is the account's name as the catalog stores it.

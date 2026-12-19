@@ -2,7 +2,7 @@
 
 Use these rules when changing the agentmesh server. File and line references
 point to the part 1 baseline at `327be2b`. The [working agreement](working-agreement.md)
-covers reviews, shared database locks and integration.
+covers reviews, gates and integration.
 
 ## Start with the contract
 
@@ -66,8 +66,8 @@ by ID in the plan and explain each engine skip
 For a bug fix, reproduce the failure in a regression test, then show the
 same test passing with the fix.
 
-Run `make selected-print` to see the additional suites and acquire the
-corresponding locks before `make check`. The full check always runs lint,
+Run `make selected-print` to see the additional suites `make check` will
+run. The check always runs lint,
 generation verification, unit checks (including the Linux build) and
 vulnerability scanning (`Makefile:58–99`). For a standalone run
 that must exercise a live engine, set `GOFLAGS=-count=1` so a cached

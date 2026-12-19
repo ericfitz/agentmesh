@@ -7,8 +7,8 @@
 #
 #   scripts/release-check.sh
 #
-# Steps: lint, generate-check, unit, vuln, scripts-test, store-test (both
-# engines), api-test on Postgres, api-test on the ADB, the unit tests in a
+# Steps: lint, generate-check, unit, vuln, store-test (both
+# engines), api-test on Postgres, the CATS gate, api-test on the ADB, the unit tests in a
 # Linux container, the image, and the compose smoke test (make dev-up-test,
 # which leaves the local stack up; make dev-down stops it).
 #
@@ -37,8 +37,7 @@
 # directories you own that group and others cannot write, never symlinks; nothing outside the run directory is
 # written. Old run directories are left in place (remove them by hand).
 # There are no overrides: the script runs the `make` found on PATH, the lock
-# above and the output parent above; its self-test runs a disposable copy of
-# the checkout under a temporary HOME with a `make` shim first on PATH.
+# above and the output parent above.
 # Clearing the proxy variables does not force traffic through a proxy: a site
 # that requires all traffic through one enforces that in its network
 # configuration.
@@ -111,9 +110,9 @@ steps=(
 	"generate-check|generate-check|"
 	"unit|unit|"
 	"vuln|vuln|"
-	"scripts-test|scripts-test|"
 	"store-test|store-test|AGENTMESH_TEST_ENGINES=postgres,oracle"
 	"api-test-postgres|api-test|AGENTMESH_API_ENGINE=postgres"
+	"cats|cats|"
 	"api-test-oracle|api-test|AGENTMESH_API_ENGINE=oracle"
 	"unit-linux|unit-linux|"
 	"image|image|"
