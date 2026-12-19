@@ -38,6 +38,14 @@ type Retirer interface {
 	OnRetire(ctx context.Context, tx *sql.Tx, identityID int64) error
 }
 
+// CredentialResetter is the delivery half of a credential reset.
+type CredentialResetter interface {
+	// OnCredentialReset ends every unclosed session of the identity inside the
+	// reset transaction. The caller holds the identity lock. It touches no
+	// subscription and no inbox.
+	OnCredentialReset(ctx context.Context, tx *sql.Tx, identityID int64) error
+}
+
 // SessionResolver resolves the Agentmesh-Session header.
 type SessionResolver interface {
 	// CheckSession rejects a missing, foreign, closed or lapsed session without

@@ -44,6 +44,21 @@ func (f *Retire) OnRetire(_ context.Context, _ *sql.Tx, identityID int64) error 
 	return f.Err
 }
 
+// Reset fakes ports.CredentialResetter.
+type Reset struct {
+	mu  sync.Mutex
+	Err error
+	IDs []int64
+}
+
+// OnCredentialReset records identityID and answers Err.
+func (f *Reset) OnCredentialReset(_ context.Context, _ *sql.Tx, identityID int64) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.IDs = append(f.IDs, identityID)
+	return f.Err
+}
+
 // ResolvedSession is one recorded ResolveSession call.
 type ResolvedSession struct {
 	IdentityID int64
@@ -140,9 +155,10 @@ func (f *Idem) Run(ctx context.Context, r ports.IdemRequest, authorize func(cont
 }
 
 var (
-	_ ports.InboxProvisioner = (*Inbox)(nil)
-	_ ports.Retirer          = (*Retire)(nil)
-	_ ports.SessionResolver  = (*Sessions)(nil)
-	_ ports.ChannelCreator   = (*Channels)(nil)
-	_ ports.Idempotency      = (*Idem)(nil)
+	_ ports.InboxProvisioner   = (*Inbox)(nil)
+	_ ports.Retirer            = (*Retire)(nil)
+	_ ports.CredentialResetter = (*Reset)(nil)
+	_ ports.SessionResolver    = (*Sessions)(nil)
+	_ ports.ChannelCreator     = (*Channels)(nil)
+	_ ports.Idempotency        = (*Idem)(nil)
 )

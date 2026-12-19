@@ -17,13 +17,18 @@ var _ ports.Retirer = (*Store)(nil)
 // The caller holds the identity lock. Keep the order sessions, inbox, watch.
 // Never write a message or take the commit-order lock here.
 func (s *Store) OnRetire(ctx context.Context, tx *sql.Tx, identityID int64) error {
-	// All session writers hold this identity first. Bound the whole operation
-	// even if an out-of-band writer holds a session row without its owner.
-	// Leave the inbox and watch locks their native wait after cleanup.
+	return bounded(ctx, func(ctx context.Context) error { return s.retire(ctx, tx, identityID) })
+}
+
+// bounded runs fn under the cleanup deadline. All session writers hold the
+// identity first. Bound the whole operation even if an out-of-band writer
+// holds a session row without its owner. Leave the inbox and watch locks
+// their native wait after cleanup.
+func bounded(ctx context.Context, fn func(context.Context) error) error {
 	const workAllowance = 5 * time.Second
 	ctx, cancel := context.WithTimeout(ctx, store.LockWait+workAllowance)
 	defer cancel()
-	err := s.retire(ctx, tx, identityID)
+	err := fn(ctx)
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}

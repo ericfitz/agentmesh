@@ -23,6 +23,7 @@ func identityStores(b *Base) identity.Stores {
 	attempts := oauth.NewAttempts(perMin, time.Now)
 	return identity.Stores{
 		Identities: b.Identities,
+		Reset:      b.Delivery,
 		Tokens:     b.Tokens,
 		Attempts:   attempts,
 		Auth:       oauth.NewAuthenticator(b.DB, b.Identities, attempts, b.Deps.Settings.Issuer),

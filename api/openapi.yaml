@@ -3232,7 +3232,7 @@ paths:
       description: |-
         Access: `reset_credential`: administrator. Rules: identity-52, access-42, delivery-08.
 
-        For an agent: revokes every credential, registration access token and server token and returns a single-use enrollment token, valid 5 minutes by default (1 second to 7 days, ADR 0005 Decision 31), that carries the agent's name and a `replaces` marker (identity-52); issuing it revokes every earlier unspent reset token of the agent in the same transaction, so only the latest is redeemable. For a human: clears the recorded provider subject and revokes the human's server tokens. A retired identity is refused with `conflict` (not retryable).
+        For an agent: revokes every credential, registration access token and server token and returns a single-use enrollment token, valid 5 minutes by default (1 second to 7 days, ADR 0005 Decision 31), that carries the agent's name and a `replaces` marker (identity-52); issuing it revokes every earlier unspent reset token of the agent in the same transaction, so only the latest is redeemable. For a human: clears the recorded provider subject and revokes the human's server tokens. In both cases it ends every unclosed session of the identity in the same transaction: an old session id is no longer resumable, and a watch armed on it ends as on close (delivery-32). Subscriptions and the inbox are unchanged. A retired identity is refused with `conflict` (not retryable).
 
         Refuses an `Idempotency-Key` with `validation` (api-50): the response carries a secret, which a replay would keep.
       parameters:

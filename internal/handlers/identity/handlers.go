@@ -7,6 +7,7 @@ import (
 	"github.com/ericfitz/agentmesh/internal/oauth"
 	"github.com/ericfitz/agentmesh/internal/opmeta"
 	"github.com/ericfitz/agentmesh/internal/store/identities"
+	"github.com/ericfitz/agentmesh/internal/store/ports"
 	"github.com/ericfitz/agentmesh/internal/store/tokens"
 )
 
@@ -20,6 +21,7 @@ type Handlers struct {
 // Stores are the stream's store pointers and seams.
 type Stores struct {
 	Identities *identities.Store
+	Reset      ports.CredentialResetter
 	Tokens     *tokens.Store
 	Attempts   *oauth.Attempts
 	Auth       *oauth.Authenticator

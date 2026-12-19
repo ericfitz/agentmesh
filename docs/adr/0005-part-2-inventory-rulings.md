@@ -66,7 +66,7 @@ The part 2 plan (`docs/superpowers/plans/2026-12-12-first-slice-part-2.md`) rais
     - Each task runs its own API package uncached on the ADB before its PR. That run is mandatory for Joint 3, Joint 4, B.10, C.6 and C.9.
     - The full API suite runs on the ADB after Joint 2, and again after Joint 4 and B.10.
     - `release-check` runs everything on both engines.
-24. **A watch held after a credential reset, revocation, client update or expiry** runs until its timeout, at most `watch_max_seconds` (3600 s), and exposes only wake metadata. This is recorded in the accepted-risks file with that bound.
+24. **A watch held after revocation, client update or expiry** runs until its timeout, at most `watch_max_seconds` (3600 s), and exposes only wake metadata. This is recorded in the accepted-risks file with that bound. Amended (lead decision, 2026-12-18, issue #179, open to Eric to overrule): a credential reset now ends every unclosed session of the identity, so a watch held on such a session ends like a closed session (delivery-32), not at its timeout. The reset leaves subscriptions and the inbox alone.
 
 ### Confirmations of the plan's contract readings
 
