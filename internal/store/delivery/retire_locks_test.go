@@ -2,8 +2,10 @@ package delivery_test
 
 import (
 	"go/ast"
+	"go/build/constraint"
 	"go/parser"
 	"go/token"
+	"os"
 	"regexp"
 	"strings"
 	"testing"
@@ -87,13 +89,15 @@ func TestSessionLock_ReviewedSites(t *testing.T) {
 		"store/delivery/sessions.go:Open":           1, // OpenSession has locked the caller.
 		"store/delivery/sessions.go:rotate":         1, // Open's resume path.
 		"store/delivery/sessions.go:renew":          1, // LockLive before the conditional update.
-		"store/delivery/sessions.go:endSessions":    1, // Close and OnRetire require the identity lock.
+		"store/delivery/sessions.go:endSessions":    1, // Open, Close and OnRetire require the identity lock.
 		"store/delivery/receive.go:lockBatch":       1, // Receive require the caller lock.
 		"store/delivery/receive.go:saveBatch":       1, // Same transaction as lockBatch.
+		"store/fixture/session_limit.go:FillLapsed": 1, // Test owner before concurrent use.
 		"store/fixture/fixture.go:MoveSessionLease": 1, // Test schema owner, never in the server.
 
 		// Ordinary reads. Replacing one with a writer or adding a lock
 		// in its function must also change this inventory.
+		"store/delivery/sessions.go:Open.read":           1,
 		"store/delivery/sessions.go:opened.read":         1,
 		"store/delivery/sessions.go:displayName.read":    1,
 		"store/delivery/sessions.go:readSession.read":    1,
@@ -102,6 +106,26 @@ func TestSessionLock_ReviewedSites(t *testing.T) {
 		"store/delivery/subscriptions.go:Subscribe.read": 1,
 		"store/identities/list.go:List.read":             1,
 		"store/identities/list.go:Describe.read":         1,
+		"store/fixture/session_limit.go:FillLapsed.read": 1,
 		"store/fixture/fixture.go:ReadSessionLease.read": 1,
+	})
+}
+
+// Only Open may grow the production session count. FillLapsed can create
+// deliberately over-limit fixtures, so it must stay out of server builds.
+func TestSession_UnclosedInsertSites(t *testing.T) {
+	data, err := os.ReadFile("../fixture/session_limit.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	line, _, _ := strings.Cut(string(data), "\n")
+	expr, err := constraint.Parse(line)
+	if err != nil || expr.String() != "store || apitest" {
+		t.Fatal("FillLapsed must be restricted to store or apitest builds")
+	}
+	insert := regexp.MustCompile(`(?i)\b(?:insert|merge)\s+into\s+` + sessionTable)
+	checkWriteSites(t, "sessions", insert, map[string]int{
+		"store/delivery/sessions.go:Open":           1,
+		"store/fixture/session_limit.go:FillLapsed": 1,
 	})
 }

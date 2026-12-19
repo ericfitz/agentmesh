@@ -4,7 +4,10 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"log/slog"
+	"slices"
 	"strconv"
+
 	"time"
 
 	"github.com/ericfitz/agentmesh/internal/access"
@@ -54,6 +57,13 @@ func (s *Store) checkLease() error {
 	return nil
 }
 
+// shortcut: revisit this cap when team sizes are defined. At 100 subscriptions,
+// 200 sessions plus one inbox per session allow 20,200 cursors (Decision 60).
+const maxUnclosed = 200
+
+// ErrSessionLimit means creating another session would exceed the unclosed cap.
+var ErrSessionLimit = errors.New("delivery: session limit reached")
+
 // Open requires the live caller's identity lock. It serializes display-name
 // allocation, subscription changes and token rotation for that identity.
 func (s *Store) Open(ctx context.Context, tx *sql.Tx, params OpenParams) (Opened, error) {
@@ -68,14 +78,51 @@ func (s *Store) Open(ctx context.Context, tx *sql.Tx, params OpenParams) (Opened
 		return Opened{}, err
 	}
 	who := params.Identity.ID()
+	d := s.db.Dialect()
+	p := d.Placeholder
+	// Read the clock in this transaction. The identity lock serializes cleanup
+	// and resume, which use complementary predicates at the same millisecond.
+	var now time.Time
+	if err := tx.QueryRowContext(ctx, "SELECT "+d.Now()+" FROM identities WHERE id="+p(1), who).Scan(&now); err != nil {
+		return Opened{}, s.db.Describe("delivery: read session clock", err)
+	}
+	cutoff := now.UTC().Truncate(time.Millisecond).Add(-store.SessionGrace - s.opts.SessionRetention)
+	// Decide even a missed-token refusal without issuing a write. The unique
+	// resume hash can match at most one of the caller's unclosed sessions.
+	var oldHash string
 	if !params.ResumeToken.IsZero() {
-		resumed, err := s.rotate(ctx, tx, who, credential.Hash(params.ResumeToken.Reveal()), hash)
+		oldHash = credential.Hash(params.ResumeToken.Reveal())
+	}
+	var total, expired int64
+	var lease sql.NullTime
+	//nolint:gosec // Only dialect placeholders and the UTC bind expression.
+	counts := "SELECT COUNT(*),COUNT(CASE WHEN lease_expires_at<=" + d.TimeParam(p(1)) + " THEN 1 END),MAX(CASE WHEN resume_hash=" + p(2) + " THEN lease_expires_at END) FROM sessions WHERE identity_id=" + p(3) + " AND closed_at IS NULL"
+	if err := tx.QueryRowContext(ctx, counts, cutoff, oldHash, who).Scan(&total, &expired, &lease); err != nil {
+		return Opened{}, s.db.Describe("delivery: count sessions", err)
+	}
+	if total > maxUnclosed {
+		return Opened{}, s.sessionOverflow(ctx, who, total)
+	}
+	resumed := oldHash != "" && lease.Valid && lease.Time.After(cutoff)
+	if resumed {
+		ok, err := s.rotate(ctx, tx, who, oldHash, hash, cutoff)
 		if err != nil {
 			return Opened{}, err
 		}
-		if resumed {
-			return s.opened(ctx, tx, who, hash, token, true)
+		if !ok {
+			return Opened{}, errors.New("delivery: locked session changed during resume")
 		}
+	} else if total-expired >= maxUnclosed {
+		return Opened{}, ErrSessionLimit
+	}
+	// No expired session can hold a watch. No global wake is needed.
+	if expired > 0 {
+		if _, err := s.endSessions(ctx, tx, who, nil, &cutoff); err != nil {
+			return Opened{}, err
+		}
+	}
+	if resumed {
+		return s.opened(ctx, tx, who, hash, token, true)
 	}
 	base := params.Identity.Name()
 	var hint any
@@ -83,12 +130,10 @@ func (s *Store) Open(ctx context.Context, tx *sql.Tx, params OpenParams) (Opened
 		base += "/" + params.Hint
 		hint = params.Hint
 	}
-	display, err := s.displayName(ctx, tx, who, base)
+	display, err := s.displayName(ctx, tx, who, base, cutoff)
 	if err != nil {
 		return Opened{}, err
 	}
-	d := s.db.Dialect()
-	p := d.Placeholder
 	hook.Reach(ctx, "delivery.open.before_insert")
 	stmt := "INSERT INTO sessions (identity_id,display_name,hint,resume_hash,opened_at,lease_expires_at,next_batch_no,last_acked_batch,watch_generation) VALUES (" +
 		p(1) + "," + p(2) + "," + p(3) + "," + p(4) + "," + d.Now() + "," + d.NowPlusMillis(p(5)) + ",1,0,0)"
@@ -104,12 +149,12 @@ func (s *Store) Open(ctx context.Context, tx *sql.Tx, params OpenParams) (Opened
 
 // A missed token, including one that another open already rotated, falls
 // through to a fresh session. Never look up a token across identities.
-func (s *Store) rotate(ctx context.Context, tx *sql.Tx, who int64, oldHash, newHash string) (bool, error) {
+func (s *Store) rotate(ctx context.Context, tx *sql.Tx, who int64, oldHash, newHash string, cutoff time.Time) (bool, error) {
 	d := s.db.Dialect()
 	p := d.Placeholder
 	stmt := "UPDATE sessions SET resume_hash=" + p(1) + ",lease_expires_at=GREATEST(lease_expires_at," + d.NowPlusMillis(p(2)) + ")" +
-		" WHERE identity_id=" + p(3) + " AND resume_hash=" + p(4) + " AND closed_at IS NULL AND lease_expires_at>" + d.NowPlusMillis(p(5))
-	return s.changeSession(ctx, tx, stmt, newHash, s.opts.SessionLease.Milliseconds(), who, oldHash, -(store.SessionGrace + s.opts.SessionRetention).Milliseconds())
+		" WHERE identity_id=" + p(3) + " AND resume_hash=" + p(4) + " AND closed_at IS NULL AND lease_expires_at>" + d.TimeParam(p(5))
+	return s.changeSession(ctx, tx, stmt, newHash, s.opts.SessionLease.Milliseconds(), who, oldHash, cutoff)
 }
 
 // Both inserts and rotations install a unique hash. Read back the exact
@@ -125,11 +170,11 @@ func (s *Store) opened(ctx context.Context, tx *sql.Tx, who int64, hash string, 
 	return Opened{View: access.NewSessionView(id, who, name, access.SessionLive), LeaseExpiresAt: lease.UTC(), ResumeToken: token, Resumed: resumed}, nil
 }
 
-func (s *Store) displayName(ctx context.Context, tx *sql.Tx, who int64, base string) (string, error) {
+func (s *Store) displayName(ctx context.Context, tx *sql.Tx, who int64, base string, cutoff time.Time) (string, error) {
 	d := s.db.Dialect()
 	p := d.Placeholder
 	//nolint:gosec // Only dialect expressions are composed. Both values are bound.
-	rows, err := tx.QueryContext(ctx, "SELECT display_name FROM sessions WHERE identity_id="+p(1)+" AND closed_at IS NULL AND lease_expires_at>"+d.NowPlusMillis(p(2)), who, -(s.opts.SessionRetention + store.SessionGrace).Milliseconds())
+	rows, err := tx.QueryContext(ctx, "SELECT display_name FROM sessions WHERE identity_id="+p(1)+" AND closed_at IS NULL AND lease_expires_at>"+d.TimeParam(p(2)), who, cutoff)
 	if err != nil {
 		return "", s.db.Describe("delivery: session names", err)
 	}
@@ -195,10 +240,10 @@ func (s *Store) sessionState(lease time.Time, closed bool, now time.Time) access
 	}
 }
 
-// Close requires the identity lock. A lapsed session stays resumable. A
-// successful close discards only this session's delivery state (delivery-05).
+// Close ends a live or lapsed session under the identity lock and discards
+// only that session’s delivery state (delivery-05).
 func (s *Store) Close(ctx context.Context, tx *sql.Tx, identityID, sessionID int64) (bool, error) {
-	n, err := s.endSessions(ctx, tx, identityID, &sessionID)
+	n, err := s.endSessions(ctx, tx, identityID, &sessionID, nil)
 	if err != nil {
 		return false, err
 	}
@@ -212,24 +257,76 @@ func (s *Store) Close(ctx context.Context, tx *sql.Tx, identityID, sessionID int
 	return true, nil
 }
 
-// endSessions closes one live session, or every unclosed session when
-// retiring an identity (only == nil). The caller holds the identity
-// lock, which serializes all session writers. Discard the delivery rows
-// in three set operations and leave the single watch bump to the caller.
-func (s *Store) endSessions(ctx context.Context, tx *sql.Tx, who int64, only *int64) (int64, error) {
+func (s *Store) sessionOverflow(ctx context.Context, who, n int64) error {
+	const message = "delivery: session cleanup exceeds limit"
+	if s.opts.Log != nil {
+		s.opts.Log.LogAttrs(ctx, slog.LevelError, message, slog.Int64("identity_id", who), slog.Int64("count", n))
+	}
+	return errors.New(message)
+}
+
+// endSessions targets one owned session, expired sessions, or all unclosed
+// sessions at retirement. Under the identity lock the same predicate selects
+// the children and their parents until the last statement marks them closed.
+// Every writer of delivery children, including Receive, must hold this
+// identity lock before writing or it could repopulate a closed session.
+func (s *Store) endSessions(ctx context.Context, tx *sql.Tx, who int64, only *int64, cutoff *time.Time) (int64, error) {
 	d := s.db.Dialect()
 	p := d.Placeholder
-	//nolint:gosec // Dialect clock and placeholder only. All identifiers are fixed.
-	stmt := "UPDATE sessions SET closed_at=" + d.Now() + ",pending_batch_no=NULL,watch_generation=watch_generation+1 WHERE identity_id=" + p(1) + " AND closed_at IS NULL"
+	where := " WHERE identity_id=" + p(1) + " AND closed_at IS NULL"
 	args := []any{who}
-	match := " IN (SELECT id FROM sessions WHERE identity_id=" + p(1) + ")"
-	target := who
 	if only != nil {
-		stmt += " AND id=" + p(2) + " AND lease_expires_at>" + d.NowPlusMillis(p(3))
-		args = append(args, *only, -store.SessionGrace.Milliseconds())
-		match = "=" + p(1)
-		target = *only
+		where += " AND id=" + p(2)
+		args = append(args, *only)
+	} else if cutoff != nil {
+		where += " AND lease_expires_at<=" + d.TimeParam(p(2))
+		args = append(args, *cutoff)
 	}
+	// Read one extra id to detect a broken cap before deleting children.
+	//nolint:gosec // Fixed predicates and dialect placeholders.
+	query := "SELECT id FROM sessions" + where + d.Limit(p(len(args)+1))
+	rows, err := tx.QueryContext(ctx, query, append(args, maxUnclosed+1)...)
+	if err != nil {
+		return 0, s.db.Describe("delivery: select ending sessions", err)
+	}
+	defer func() { _ = rows.Close() }()
+	var ids []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return 0, s.db.Describe("delivery: scan ending session", err)
+		}
+		ids = append(ids, id)
+	}
+	if err := rows.Err(); err != nil {
+		return 0, s.db.Describe("delivery: read ending sessions", err)
+	}
+	if len(ids) == 0 {
+		return 0, nil
+	}
+	if len(ids) > maxUnclosed {
+		return 0, s.sessionOverflow(ctx, who, int64(len(ids)))
+	}
+	// Keep one statement shape per child table. Repeating the final
+	// id fills a short IN list without matching any additional rows.
+	const chunkSize = 100
+	for chunk := range slices.Chunk(ids, chunkSize) {
+		var padded [chunkSize]int64
+		for i := range padded {
+			padded[i] = chunk[min(i, len(chunk)-1)]
+		}
+		q := receiveQuery{d: d}
+		match := " IN " + q.ids(padded[:])
+		for child := range dialect.SessionChildCount {
+			//nolint:gosec // Closed set of hints and tables. All ids are bound.
+			del := "DELETE " + d.SessionChildHint(child) + "FROM " + child.Table() + " WHERE session_id" + match
+			if _, err := tx.ExecContext(ctx, del, q.args...); err != nil {
+				return 0, s.db.Describe("delivery: discard session data", err)
+			}
+		}
+	}
+	//nolint:gosec // Dialect clock and fixed predicates with bound values.
+	stmt := "UPDATE sessions SET closed_at=" + d.Now() + ",pending_batch_no=NULL,watch_generation=watch_generation+1" + where
 	result, err := tx.ExecContext(ctx, stmt, args...)
 	if err != nil {
 		return 0, s.db.Describe("delivery: close sessions", err)
@@ -238,17 +335,17 @@ func (s *Store) endSessions(ctx context.Context, tx *sql.Tx, who int64, only *in
 	if err != nil {
 		return 0, s.db.Describe("delivery: count closed sessions", err)
 	}
-	if n < 0 || only != nil && n > 1 {
-		return 0, errors.New("delivery: unexpected closed session count")
+	// A writer outside the lock protocol could violate the cap. Never
+	// commit a truncated child cleanup with a complete parent update.
+	if n > maxUnclosed {
+		return 0, s.sessionOverflow(ctx, who, n)
 	}
-	if n == 0 {
-		return 0, nil
-	}
-	for _, del := range []string{"DELETE FROM cursors WHERE session_id", "DELETE FROM batch_items WHERE session_id", "DELETE FROM batch_channels WHERE session_id"} {
-		//nolint:gosec // Fixed statements and dialect placeholders. The id is bound.
-		if _, err := tx.ExecContext(ctx, del+match, target); err != nil {
-			return 0, s.db.Describe("delivery: discard session data", err)
+	if n != int64(len(ids)) {
+		const message = "delivery: unexpected closed session count"
+		if s.opts.Log != nil {
+			s.opts.Log.LogAttrs(ctx, slog.LevelError, message, slog.Int64("identity_id", who), slog.Int64("count", n))
 		}
+		return 0, errors.New(message)
 	}
 	return n, nil
 }

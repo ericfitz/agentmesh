@@ -118,7 +118,7 @@ Each row is an operation, the object it acts on, what it requires after the scop
 | send | message | channel | `write`; a reply target the sender may read or sent itself (message-30); on behalf of a human also `relay` (access-50), access-51 and access-53; a scoped agent sending to an inbox, access-22 | `forbidden` |
 | history | message | channel | `read` | `forbidden` |
 | receive | delivery | session | own session (access-40); delivers only channels it may `read`; a filter naming a channel it may not see needs a subscription (access-15) | `not_found`, `session_lapsed` |
-| open or resume session | delivery | self | authenticated | `unauthenticated` |
+| open or resume session | delivery | self | authenticated | `unauthenticated`, `conflict` |
 | close session | delivery | session | own session (access-40); a gone or lapsed session succeeds (delivery-07) | `not_found` |
 | touch session | delivery | session | own session (access-40) | `not_found`, `session_lapsed` |
 | peek | delivery | session | own session; counts only channels it may `read` | `not_found`, `session_lapsed` |

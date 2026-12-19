@@ -2,9 +2,11 @@ package storetest
 
 import (
 	"context"
+	"crypto/md5" //nolint:gosec // Oracle SQL identifiers, never credentials.
 	"crypto/rand"
 	"database/sql"
 	"database/sql/driver"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/xml"
 	"errors"
@@ -128,6 +130,39 @@ func (env *Env) RowSourceStats(ctx context.Context, db *sql.DB, fn func(ctx cont
 }
 
 func (env *Env) rowSourceStats(ctx context.Context, db *sql.DB, fn func(ctx context.Context, tx *sql.Tx) error) (lines []PlanLine, trace rowStatsTrace, err error) {
+	return env.measureRows(ctx, db, "", func(ctx context.Context, tx *sql.Tx, _ string) error { return fn(ctx, tx) })
+}
+
+// TaggedRowSourceStats measures a single statement after an explicit stats
+// refresh. A fresh parent cursor keeps invalidation of earlier executions
+// from changing the child whose plan we inspect. fn must execute the supplied
+// text exactly once and close every row before returning. As in RowSourceStats,
+// fn runs once under rollback, even if the cursor disappears.
+func (env *Env) TaggedRowSourceStats(ctx context.Context, db *sql.DB, statement string, fn func(context.Context, *sql.Tx, string) error) ([]PlanLine, error) {
+	q := strings.TrimSpace(statement)
+	if q == "" || strings.HasSuffix(q, ";") || strings.Contains(q[strings.LastIndexByte(q, '\n')+1:], "--") {
+		return nil, errors.New("storetest: expected a statement without a terminator or trailing line comment")
+	}
+	lines, _, err := env.measureRows(ctx, db, statement, fn)
+	return lines, err
+}
+
+// oracleSQLID reproduces Oracle's cursor identifier for the bytes sent by
+// go-ora. The database's format requires MD5, two little-endian words and
+// a database-specific alphabet. Only the ID is compared, never SQL text.
+func oracleSQLID(q string) string {
+	h := md5.Sum([]byte(q + "\x00")) //nolint:gosec // Oracle identifier format only.
+	n := uint64(binary.LittleEndian.Uint32(h[8:12]))<<32 | uint64(binary.LittleEndian.Uint32(h[12:]))
+	const alphabet = "0123456789abcdfghjkmnpqrstuvwxyz"
+	var id [13]byte
+	for i := len(id) - 1; i >= 0; i-- {
+		id[i] = alphabet[n&31]
+		n >>= 5
+	}
+	return string(id[:])
+}
+
+func (env *Env) measureRows(ctx context.Context, db *sql.DB, statement string, fn func(context.Context, *sql.Tx, string) error) (lines []PlanLine, trace rowStatsTrace, err error) {
 	if env.Engine != dialect.Oracle {
 		return nil, trace, errors.New("storetest: row-source statistics are read on Oracle only (use EXPLAIN (ANALYZE) on Postgres)")
 	}
@@ -171,6 +206,11 @@ func (env *Env) rowSourceStats(ctx context.Context, db *sql.DB, fn func(ctx cont
 	if _, err := c.ExecContext(ctx, "ALTER SESSION SET STATISTICS_LEVEL = ALL"); err != nil {
 		return nil, trace, DescribeError("storetest: row-source statistics: ALTER SESSION SET STATISTICS_LEVEL = ALL was refused", err)
 	}
+	if statement != "" {
+		if _, err := c.ExecContext(ctx, "ALTER SESSION SET CURSOR_SHARING = EXACT"); err != nil {
+			return nil, trace, DescribeError("storetest: set exact cursor sharing", err)
+		}
+	}
 	// The transaction's context carries no cancellation and no deadline:
 	// database/sql rolls a transaction back when its context ends, which is
 	// the race with go-ora's own rollback. fn's statements are bounded by the
@@ -186,15 +226,34 @@ func (env *Env) rowSourceStats(ctx context.Context, db *sql.DB, fn func(ctx cont
 			lines, err = nil, errors.Join(err, DescribeError("storetest: row-source statistics: rollback", rerr))
 		}
 	}()
-	// BeginTx makes no round trip in go-ora, so it does not move PREV_SQL_ID;
-	// the read stays after it anyway.
+	// The first tagged measurement in this run checks the identifier
+	// calculation against the probe reported by the same session.
+	var probe, expected string
+	if statement != "" {
+		tag := " /* rs:" + id + " */"
+		if !env.sqlIDChecked {
+			probe = "SELECT 1 FROM dual /* rs:" + id + "-probe */"
+			var n int
+			if err := tx.QueryRowContext(ctx, probe).Scan(&n); err != nil {
+				return nil, trace, DescribeError("storetest: SQL ID probe", err)
+			}
+		}
+		statement += tag
+		expected = oracleSQLID(statement)
+	}
 	if trace.Before, err = a.readSession(ctx, user, id); err != nil {
 		return nil, trace, err
 	}
-	if err := fn(ctx, tx); err != nil {
+	if probe != "" {
+		if trace.Before.prevNull || trace.Before.current.Valid || trace.Before.prevSQL != oracleSQLID(probe) {
+			return nil, trace, trace.Before.mismatch("probe", oracleSQLID(probe))
+		}
+		env.sqlIDChecked = true
+	}
+	if err := fn(ctx, tx, statement); err != nil {
 		return nil, trace, fmt.Errorf("storetest: row-source statistics: fn: %w", err)
 	}
-	lines, err = a.readRowSource(ctx, user, id, &trace)
+	lines, err = a.readRowSource(ctx, user, id, expected, &trace)
 	return lines, trace, err
 }
 
@@ -205,6 +264,17 @@ type sessionRow struct {
 	prevNull        bool
 	current         sql.NullString // SQL_ID: non-NULL while the session executes
 	schema          string         // SCHEMANAME: the current schema (the owner for a runtime session)
+}
+
+func (r sessionRow) mismatch(phase, expected string) error {
+	return &describedError{text: fmt.Sprintf("storetest: %s: SQL ID or session mismatch (inst_id=%d expected=%s prev_sql_id=%s)", phase, r.inst, expected, r.cursorID())}
+}
+
+func (r sessionRow) cursorID() string {
+	if !cursorID.MatchString(r.prevSQL) {
+		return "?"
+	}
+	return r.prevSQL
 }
 
 // readSession reads the one GV$SESSION row of the user's tagged session.
@@ -243,31 +313,45 @@ var cursorID = regexp.MustCompile(`^[a-z0-9]{1,13}$`)
 
 // cursorInfo reads the child cursor's execution count, parsing schema and
 // adaptive-plan state from GV$SQL.
-func (a *oraAdmin) cursorInfo(ctx context.Context, r sessionRow, phase string) (info cursorInfo, err error) {
+func (a *oraAdmin) cursorInfo(ctx context.Context, r sessionRow, phase string, tagged bool) (info cursorInfo, err error) {
+	q := "SELECT executions, parsing_schema_name, is_resolved_adaptive_plan FROM gv$sql WHERE inst_id = :1 AND sql_id = :2 AND child_number = :3"
+	args := []any{r.inst, r.prevSQL, r.prevChild}
+	if tagged {
+		// Inspect every child of the nonce parent. A sibling makes the
+		// result ambiguous even if one child matches PREV_CHILD_NUMBER.
+		q = "SELECT executions, parsing_schema_name, is_resolved_adaptive_plan, child_number, object_status FROM gv$sql WHERE inst_id = :1 AND sql_id = :2"
+		args = args[:2]
+	}
 	rows := 0
-	err = a.admin(ctx, "SELECT executions, parsing_schema_name, is_resolved_adaptive_plan FROM gv$sql WHERE inst_id = :1 AND sql_id = :2 AND child_number = :3",
-		func(rs *sql.Rows) error {
-			rows++
-			var e sql.NullInt64
-			var sc sql.NullString
-			if err := rs.Scan(&e, &sc, &info.adaptive); err != nil {
-				return err
-			}
-			info.execs, info.schema = e.Int64, sc.String
-			return nil
-		}, r.inst, r.prevSQL, r.prevChild)
+	var child sql.NullInt64
+	var status sql.NullString
+	err = a.admin(ctx, q, func(rs *sql.Rows) error {
+		rows++
+		var e sql.NullInt64
+		var sc sql.NullString
+		cols := []any{&e, &sc, &info.adaptive}
+		if tagged {
+			cols = append(cols, &child, &status)
+		}
+		if err := rs.Scan(cols...); err != nil {
+			return err
+		}
+		info.execs, info.schema = e.Int64, sc.String
+		return nil
+	}, args...)
 	if err == nil && rows == 1 {
+		if tagged && (!child.Valid || child.Int64 != r.prevChild || status.String != "VALID" || info.execs != 1 || info.schema == "" || info.schema != r.schema) {
+			return cursorInfo{}, fmt.Errorf("storetest: %s: tagged cursor is not the expected single valid execution", phase)
+		}
 		return info, nil
 	}
-	id := r.prevSQL
-	if !cursorID.MatchString(id) {
-		id = "?"
-	}
+	id := r.cursorID()
 	if err != nil {
 		return cursorInfo{}, rowStatsError(phase+": read the cursor of sql_id "+id, err)
 	}
 	msg := fmt.Sprintf("storetest: row-source statistics: %s: %d GV$SQL rows, want 1 (inst_id=%d prev_sql_id=%s prev_child_number=%d)", phase, rows, r.inst, id, r.prevChild)
 	if rows == 0 {
+		// shortcut: no retry on a lost child. Add one if it recurs with tagged statements.
 		msg += " " + a.cursorDiagnostic(ctx, r)
 	}
 	return cursorInfo{}, &describedError{text: msg}
@@ -342,7 +426,7 @@ func (a *oraAdmin) cursorDiagnostic(ctx context.Context, r sessionRow) string {
 
 // readRowSource checks that fn's last statement is the session's last cursor
 // and reads its plan. The caller holds rowStatsMu.
-func (a *oraAdmin) readRowSource(ctx context.Context, user, id string, trace *rowStatsTrace) ([]PlanLine, error) {
+func (a *oraAdmin) readRowSource(ctx context.Context, user, id, expected string, trace *rowStatsTrace) ([]PlanLine, error) {
 	before := trace.Before
 	after, err := a.readSession(ctx, user, id)
 	if err != nil {
@@ -360,8 +444,12 @@ func (a *oraAdmin) readRowSource(ctx context.Context, user, id string, trace *ro
 	case !before.prevNull && before.inst == after.inst && before.prevSQL == after.prevSQL && before.prevChild == after.prevChild:
 		return nil, errors.New("storetest: row-source statistics: fn ran no statement on the connection")
 	}
+	tagged := expected != ""
+	if tagged && (after.prevSQL != expected || after.inst != before.inst || after.schema != before.schema) {
+		return nil, after.mismatch("measurement", expected)
+	}
 	sqlID := after.prevSQL
-	first, err := a.cursorInfo(ctx, after, "before plan")
+	first, err := a.cursorInfo(ctx, after, "before plan", tagged)
 	if err != nil {
 		return nil, err
 	}
@@ -373,7 +461,7 @@ func (a *oraAdmin) readRowSource(ctx context.Context, user, id string, trace *ro
 		return nil, fmt.Errorf("storetest: row-source statistics: sql_id %s was parsed by schema %s, not the session's schema %s", sqlID, schema, after.schema)
 	}
 	key := cursorKey{after.inst, sqlID, after.prevChild}
-	if seen, ok := rowStatsSeen[key]; ok && execs <= seen {
+	if seen, ok := rowStatsSeen[key]; !tagged && ok && execs <= seen {
 		return nil, fmt.Errorf("storetest: row-source statistics: sql_id %s executions %d, not above %d at its last measurement (its counters would be an earlier execution's)", sqlID, execs, seen)
 	}
 	var lastErr error
@@ -385,7 +473,7 @@ func (a *oraAdmin) readRowSource(ctx context.Context, user, id string, trace *ro
 		trace.Raw = raw
 		// Read after the plan, so an adaptive plan that resolved meanwhile is
 		// seen as resolved.
-		again, err := a.cursorInfo(ctx, after, "after plan")
+		again, err := a.cursorInfo(ctx, after, "after plan", tagged)
 		if err != nil {
 			return nil, err
 		}
@@ -409,7 +497,9 @@ func (a *oraAdmin) readRowSource(ctx context.Context, user, id string, trace *ro
 				lastErr = fmt.Errorf("plan lines of sql_id %s carry no statistics (a counter is NULL): %s", sqlID, strings.Join(incomplete, ", "))
 				break
 			}
-			rowStatsSeen[key] = execs
+			if !tagged {
+				rowStatsSeen[key] = execs
+			}
 			return lines, nil
 		}
 		select {

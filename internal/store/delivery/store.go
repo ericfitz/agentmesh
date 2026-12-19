@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"log/slog"
 	"time"
 
 	"github.com/ericfitz/agentmesh/internal/access"
@@ -15,6 +16,7 @@ import (
 
 // Options configures the delivery store.
 type Options struct {
+	Log                         *slog.Logger
 	Inboxes                     bool
 	SessionRetention            time.Duration
 	SessionLease                time.Duration

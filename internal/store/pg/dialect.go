@@ -116,6 +116,14 @@ func (d Dialect) Upsert(table string, keyCols, setCols []string) string {
 	return b.String()
 }
 
+// SessionChildHint is empty on PostgreSQL.
+func (Dialect) SessionChildHint(child dialect.SessionChild) string {
+	if child >= dialect.SessionChildCount {
+		panic("pg: unknown session child")
+	}
+	return ""
+}
+
 // Limit is LIMIT.
 func (Dialect) Limit(placeholder string) string {
 	dialect.MustPlaceholder(placeholderPattern, placeholder)

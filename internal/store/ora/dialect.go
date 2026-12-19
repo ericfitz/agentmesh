@@ -118,6 +118,17 @@ func (d Dialect) Upsert(table string, keyCols, setCols []string) string {
 	return b.String()
 }
 
+// SessionChildHint keeps a large IN list from scanning unrelated owners' rows.
+// The table and index must match the unaliased DELETE. The plan tests check
+// the actual range scan because Oracle can silently ignore a hint.
+func (Dialect) SessionChildHint(child dialect.SessionChild) string {
+	return [...]string{
+		dialect.SessionCursors:       "/*+ INDEX_RS_ASC(cursors curs_pk) */ ",
+		dialect.SessionBatchItems:    "/*+ INDEX_RS_ASC(batch_items bitm_pk) */ ",
+		dialect.SessionBatchChannels: "/*+ INDEX_RS_ASC(batch_channels bchn_pk) */ ",
+	}[child]
+}
+
 // Limit is FETCH FIRST n ROWS ONLY.
 func (Dialect) Limit(placeholder string) string {
 	dialect.MustPlaceholder(placeholderPattern, placeholder)

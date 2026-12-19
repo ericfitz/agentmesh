@@ -40,7 +40,7 @@ func TestLoad_Product(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	names := []string{"0001_foundation.sql", "0002_part2.sql", "0003_reg_token_grace.sql"}
+	names := []string{"0001_foundation.sql", "0002_part2.sql", "0003_reg_token_grace.sql", "0004_unclosed_sessions.sql"}
 	for _, c := range []struct {
 		engine dialect.Engine
 		files  []File
@@ -57,8 +57,8 @@ func TestLoad_Product(t *testing.T) {
 	if !reflect.DeepEqual(headers(pg), headers(ora)) {
 		t.Fatalf("header sequences differ:\npostgres %+v\noracle   %+v", headers(pg), headers(ora))
 	}
-	if got := Version(); got != 3 {
-		t.Fatalf("Version() = %d, want 3", got)
+	if got := Version(); got != 4 {
+		t.Fatalf("Version() = %d, want 4", got)
 	}
 	for i, f := range pg {
 		kinds := map[dialect.Kind]int{}
@@ -82,6 +82,8 @@ func TestLoad_Product(t *testing.T) {
 			if kinds[dialect.KindIndex] < 1 {
 				t.Fatalf("%s has no index statement", f.Name)
 			}
+		case 3:
+			want = map[dialect.Kind]int{dialect.KindIndex: 1}
 		case 2:
 			// The registration access token's window: the column and its index.
 			want = map[dialect.Kind]int{dialect.KindColumn: 1, dialect.KindIndex: 1}
