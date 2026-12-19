@@ -770,7 +770,7 @@ func TestRetire_ConcurrentIssueAndRevokeNoDeadlock(t *testing.T) {
 func TestRetire_SpendResetTokenRace(t *testing.T) {
 	storetest.EachEngine(t, func(t *testing.T, env *storetest.Env) {
 		ctx := t.Context()
-		s := identities.NewStore(env.DB, identities.Seams{Inbox: &portstest.Inbox{}, Retire: &portstest.Retire{}})
+		s := identities.NewStore(env.DB, identities.Seams{Inbox: &portstest.Inbox{}, Reset: &portstest.Reset{}, Retire: &portstest.Retire{}})
 		other := env.SecondPool(t)
 		sOther := identities.NewStore(other, identities.Seams{Inbox: &portstest.Inbox{}, Retire: &portstest.Retire{}})
 

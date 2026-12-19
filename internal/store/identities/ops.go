@@ -206,11 +206,23 @@ func (s *Store) ResetCredential(ctx context.Context, tx *sql.Tx, target access.I
 	}
 
 	tid := target.ID()
-	return s.IssueEnrollToken(ctx, tx, NewEnrollToken{
+	tok, raw, err := s.IssueEnrollToken(ctx, tx, NewEnrollToken{
 		IdentityName: target.Name(),
 		IdentityID:   &tid,
 		Uses:         1,
 		Lifetime:     ResetTokenLifetime,
 		Replaces:     true,
 	})
+	if err != nil {
+		return EnrollToken{}, secret.String{}, err
+	}
+	// A reset ends every session of the identity (Decision 24 amendment).
+	// Fail closed when the seam is missing: never skip the cleanup.
+	if s.seams.Reset == nil {
+		return EnrollToken{}, secret.String{}, errors.New("identities: no session cleanup seam for credential reset")
+	}
+	if err := s.seams.Reset.OnCredentialReset(ctx, tx, tid); err != nil {
+		return EnrollToken{}, secret.String{}, err
+	}
+	return tok, raw, nil
 }

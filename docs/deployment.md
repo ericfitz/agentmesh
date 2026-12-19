@@ -555,6 +555,8 @@ HAVING COUNT(*) > 200
 
 An affected identity cannot open, resume or retire until an operator resolves the excess. With replicas stopped, identify which excess sessions to remove. Delete their cursors, batch items and batch channels before removing those session rows in the same transaction. Repeat the check before restarting.
 
+A credential reset or retirement that fails with "delivery: session cleanup exceeds limit" means the unclosed-session cap was broken. Escalate it.
+
 ## When the database stops answering
 
 On Oracle the server bounds every database call by its context. go-ora

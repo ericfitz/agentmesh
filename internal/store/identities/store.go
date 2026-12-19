@@ -18,6 +18,7 @@ import (
 type Seams struct {
 	Inbox  ports.InboxProvisioner
 	Retire ports.Retirer
+	Reset  ports.CredentialResetter
 }
 
 // Store reads and writes identities, scopes and admin_refs.
