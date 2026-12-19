@@ -749,3 +749,56 @@ func TestBootstrap_WaitsPastRequestLockWait(t *testing.T) {
 		}
 	})
 }
+
+// TestBootstrap_TokenOnlyLocksAdminsBeforeScopes verifies that a bootstrap file
+// with enrollment tokens and no admins section still acquires lock_rows("admins")
+// before prelockScopes/applyTokens (Joint 2, oracle-db-admin Ruling 1).
+func TestBootstrap_TokenOnlyLocksAdminsBeforeScopes(t *testing.T) {
+	storetest.EachEngine(t, func(t *testing.T, env *storetest.Env) {
+		ctx := t.Context()
+		pool2 := env.SecondPool(t)
+		bs, _, _ := newStores(env.DB)
+
+		holdTx, err := pool2.SQL().BeginTx(ctx, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = holdTx.Rollback() }()
+		if err := locks.Acquire(ctx, holdTx, pool2.Dialect(), "admins", store.LockWait); err != nil {
+			t.Fatalf("hold admins lock: %v", err)
+		}
+
+		scName := env.Unique("toksc")
+		tokLabel := env.Unique("tokonly")
+		f := bootstrapfile.File{
+			Label:  "tokens-only.yaml",
+			Scopes: []string{scName},
+			Tokens: []bootstrapfile.Token{{
+				Label:    tokLabel,
+				Scope:    scName,
+				Uses:     1,
+				Lifetime: time.Hour,
+				Value:    makeSecret(t, "amenr_"),
+			}},
+		}
+
+		applyErr := make(chan error, 1)
+		go func() {
+			_, err := bs.Apply(ctx, f)
+			applyErr <- err
+		}()
+
+		// Apply must block on lock_rows("admins") before proceeding to prelockScopes/applyTokens.
+		env.WaitForLockWaiter(t, applyErr)
+		if err := holdTx.Rollback(); err != nil {
+			t.Fatalf("release admins lock: %v", err)
+		}
+		if err := <-applyErr; err != nil {
+			t.Fatalf("token-only Apply failed after releasing admins lock: %v", err)
+		}
+		p := env.DB.Dialect().Placeholder
+		if got := countQuery(t, env.DB, "SELECT count(*) FROM enroll_tokens WHERE label = "+p(1), tokLabel); got != 1 {
+			t.Fatalf("enroll_tokens count for %q = %d, want 1", tokLabel, got)
+		}
+	})
+}

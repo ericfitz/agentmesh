@@ -36,6 +36,7 @@ var Implemented = []string{
 	"listIdentities",
 	"registerClient",
 	"resetCredential",
+	"retireIdentity",
 	"revokeEnrollmentToken",
 	"revokeToken",
 	"updateClient",

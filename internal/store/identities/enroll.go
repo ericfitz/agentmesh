@@ -16,6 +16,7 @@ import (
 	"github.com/ericfitz/agentmesh/internal/store"
 	"github.com/ericfitz/agentmesh/internal/store/dialect"
 	"github.com/ericfitz/agentmesh/internal/store/hook"
+	"github.com/ericfitz/agentmesh/internal/store/locks"
 	"github.com/ericfitz/agentmesh/internal/store/ports"
 )
 
@@ -488,44 +489,100 @@ func (s *Store) SpendEnrollToken(ctx context.Context, tx *sql.Tx, raw string) (E
 	return tok, nil
 }
 
+// LockForIssue acquires lock_rows("admins") unconditionally before any scope,
+// identity, or enroll_tokens lock on every transaction that calls
+// IssueEnrollToken. Serializing enrollment-token issuance behind "admins"
+// closes any race where a bound token is inserted after LockForReset or
+// LockForRetire scans enroll_tokens (before locking identities), preventing
+// lock-order cycles on both PostgreSQL and Oracle.
+func (s *Store) LockForIssue(ctx context.Context, tx *sql.Tx, wait time.Duration) error {
+	return locks.Acquire(ctx, tx, s.db.Dialect(), "admins", wait)
+}
+
+func (s *Store) boundTokenWhere(identityID int64, identityName string, replacesOnly bool) (where string, args []any) {
+	d := s.db.Dialect()
+	p := d.Placeholder
+	switch {
+	case identityID > 0 && identityName != "":
+		where = "(identity_id = " + p(1) + " OR identity_name = " + p(2) + ")"
+		args = []any{identityID, identityName}
+	case identityID > 0:
+		where = "identity_id = " + p(1)
+		args = []any{identityID}
+	default:
+		where = "identity_name = " + p(1)
+		args = []any{identityName}
+	}
+	where += " AND uses_left > 0 AND revoked_at IS NULL"
+	if replacesOnly {
+		where += " AND replaces = " + p(len(args)+1)
+		args = append(args, d.Bool(true))
+	}
+	return where, args
+}
+
+// lockBoundTokens locks all unspent, unrevoked enrollment tokens bound to
+// identityID or identityName in tx before locking identities. Callers MUST
+// hold lock_rows("admins") first: PostgreSQL honors ORDER BY id, while Oracle
+// FOR UPDATE locks rows in access-path order rather than ORDER BY id, so this
+// multi-row prelock is deadlock-free strictly because "admins" serializes
+// every multi-row token locker (LockForReset and LockForRetire).
+func (s *Store) lockBoundTokens(ctx context.Context, tx *sql.Tx, identityID int64, identityName string, replacesOnly bool) error {
+	if identityID <= 0 && identityName == "" {
+		return nil
+	}
+	d := s.db.Dialect()
+	setup, suffix, reset, err := d.ForUpdate(store.LockWait)
+	if err != nil {
+		return err
+	}
+	if setup != "" {
+		if _, err := tx.ExecContext(ctx, setup); err != nil {
+			return s.db.Describe("identities: lock bound enroll tokens setup", err)
+		}
+	}
+	where, args := s.boundTokenWhere(identityID, identityName, replacesOnly)
+	query := "SELECT id FROM enroll_tokens WHERE " + where + " ORDER BY id" + suffix //nolint:gosec // dialect text and placeholders only; values are bound
+	rows, err := tx.QueryContext(ctx, query, args...)
+	if err != nil {
+		return s.db.Describe("identities: lock bound enroll tokens", err)
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return s.db.Describe("identities: scan locked bound enroll token", err)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return s.db.Describe("identities: lock bound enroll tokens rows", err)
+	}
+	if err := rows.Close(); err != nil {
+		return s.db.Describe("identities: close locked bound enroll tokens", err)
+	}
+	if reset != "" {
+		if _, err := tx.ExecContext(ctx, reset); err != nil {
+			return s.db.Describe("identities: lock bound enroll tokens reset", err)
+		}
+	}
+	return nil
+}
+
 // RevokeBoundTokens revokes all unspent, unrevoked enrollment tokens bound to
 // identityID or identityName inside tx. When replacesOnly is true, only reset
 // tokens (replaces = true) are revoked. Spent tokens are left untouched.
 //
 // Lock precondition: global lock order places enroll_tokens before identities;
-// callers that also hold identity row locks (such as reset_credential in Task
-// A.9 and retirement in Joint 2) must lock bound enroll_tokens rows in
-// ascending id before locking identities so concurrent SpendEnrollToken calls
-// cannot deadlock.
+// callers that also hold identity row locks (reset_credential and retirement)
+// must lock bound enroll_tokens rows before locking identities so concurrent
+// SpendEnrollToken calls cannot deadlock.
 func (s *Store) RevokeBoundTokens(ctx context.Context, tx *sql.Tx, identityID int64, identityName string, replacesOnly bool) (int64, error) {
 	if identityID <= 0 && identityName == "" {
 		return 0, nil
 	}
 	d := s.db.Dialect()
-	p := d.Placeholder
-
-	var (
-		matchCond string
-		args      []any
-	)
-	switch {
-	case identityID > 0 && identityName != "":
-		matchCond = "(identity_id = " + p(1) + " OR identity_name = " + p(2) + ")"
-		args = []any{identityID, identityName}
-	case identityID > 0:
-		matchCond = "identity_id = " + p(1)
-		args = []any{identityID}
-	default:
-		matchCond = "identity_name = " + p(1)
-		args = []any{identityName}
-	}
-
-	query := "UPDATE enroll_tokens SET revoked_at = " + d.Now() + //nolint:gosec // dialect text and placeholders only; values are bound
-		" WHERE " + matchCond + " AND uses_left > 0 AND revoked_at IS NULL"
-	if replacesOnly {
-		query += " AND replaces = " + p(len(args)+1)
-		args = append(args, d.Bool(true))
-	}
+	where, args := s.boundTokenWhere(identityID, identityName, replacesOnly)
+	query := "UPDATE enroll_tokens SET revoked_at = " + d.Now() + " WHERE " + where //nolint:gosec // dialect text and placeholders only; values are bound
 
 	res, err := tx.ExecContext(ctx, query, args...)
 	if err != nil {

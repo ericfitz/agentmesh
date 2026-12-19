@@ -17,7 +17,7 @@ import (
 // Seams holds the cross-stream dependencies of the identities store.
 type Seams struct {
 	Inbox  ports.InboxProvisioner
-	Retire ports.Retirer // nil until Joint 2
+	Retire ports.Retirer
 }
 
 // Store reads and writes identities, scopes and admin_refs.

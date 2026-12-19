@@ -129,8 +129,11 @@ func (h Handlers) CreateEnrollmentToken(ctx context.Context, req api.CreateEnrol
 		raw secret.String
 	)
 	err = h.d.DB.InTx(ctx, func(tx *sql.Tx) error {
-		// Global lock order: lock scopes before identities (kit.LockCaller),
-		// without returning scope existence before caller revalidation.
+		// Global lock order: lock_rows("admins") -> scopes -> identities,
+		// serializing enrollment-token issuance with retirement and reset.
+		if lerr := h.s.Identities.LockForIssue(ctx, tx, store.LockWait); lerr != nil {
+			return lerr
+		}
 		if req.Body.Scope != nil {
 			if serr := h.s.Identities.LockScope(ctx, tx, *req.Body.Scope); serr != nil {
 				return serr
