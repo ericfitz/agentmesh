@@ -111,7 +111,7 @@ func (h Handlers) RegisterClient(ctx context.Context, _ api.RegisterClientReques
 				return oauthErr(ctx, oauth.InvalidClientMetadata()), nil
 			}
 		}
-		keys = apiJWKsToCredential(body.Jwks)
+		keys = APIToCredentialJWKs(body.Jwks)
 	}
 
 	if h.d.DB == nil || h.s.Identities == nil {

@@ -20,7 +20,9 @@ import (
 	"github.com/ericfitz/agentmesh/internal/store/ports"
 )
 
-func apiJWKsToCredential(jwks *api.Jwks) []credential.JWK {
+// APIToCredentialJWKs converts an OpenAPI Jwks payload to credential.JWK
+// entries, filling the default alg for OKP/Ed25519 and EC/P-256 when omitted.
+func APIToCredentialJWKs(jwks *api.Jwks) []credential.JWK {
 	if jwks == nil {
 		return nil
 	}
@@ -50,6 +52,40 @@ func apiJWKsToCredential(jwks *api.Jwks) []credential.JWK {
 		out[i] = j
 	}
 	return out
+}
+
+// ToAPICreatedIdentity converts a created agent record into the API's
+// CreatedIdentity response form (including one-time secrets when present).
+func ToAPICreatedIdentity(created identities.CreatedAgent) api.CreatedIdentity {
+	idObj := api.Identity{
+		Id:        created.View.ID(),
+		Name:      created.View.Name(),
+		Kind:      api.IdentityKind(created.View.Kind()),
+		Admin:     created.View.Admin(),
+		CreatedAt: created.CreatedAt,
+	}
+	if sc, ok := created.View.ScopeID(); ok {
+		idObj.Scope = &sc
+	}
+	body := api.CreatedIdentity{Identity: idObj}
+	if sec := created.Secret.Reveal(); sec != "" {
+		body.ClientSecret = &sec
+	}
+	if reg := created.RegToken.Reveal(); reg != "" {
+		body.RegistrationAccessToken = &reg
+	}
+	return body
+}
+
+// ToAPIResetCredentialResult converts a reset-credential enrollment token into
+// the API's ResetCredentialResult response form.
+func ToAPIResetCredentialResult(tok identities.EnrollToken, raw secret.String) api.ResetCredentialResult {
+	rawStr := raw.Reveal()
+	exp := tok.ExpiresAt
+	return api.ResetCredentialResult{
+		EnrollmentToken: &rawStr,
+		ExpiresAt:       &exp,
+	}
 }
 
 func toAPIIdentitySummary(it identities.Listed) api.IdentitySummary {
@@ -128,7 +164,7 @@ func (h Handlers) CreateIdentity(ctx context.Context, req api.CreateIdentityRequ
 		if req.Body.Jwks == nil {
 			errs = append(errs, problem.MemberError{Member: "jwks", Reason: "required for private_key_jwt"})
 		} else {
-			keys = apiJWKsToCredential(req.Body.Jwks)
+			keys = APIToCredentialJWKs(req.Body.Jwks)
 			if cerr := credential.CheckJWKS(keys); cerr != nil {
 				errs = append(errs, problem.MemberError{Member: "jwks", Reason: "invalid key set"})
 			}
@@ -190,24 +226,7 @@ func (h Handlers) CreateIdentity(ctx context.Context, req api.CreateIdentityRequ
 
 	attempt.Target(created.View.Name())
 
-	idObj := api.Identity{
-		Id:        created.View.ID(),
-		Name:      created.View.Name(),
-		Kind:      api.IdentityKind(created.View.Kind()),
-		Admin:     created.View.Admin(),
-		CreatedAt: created.CreatedAt,
-	}
-	if sc, ok := created.View.ScopeID(); ok {
-		idObj.Scope = &sc
-	}
-	body := api.CreatedIdentity{Identity: idObj}
-	if sec := created.Secret.Reveal(); sec != "" {
-		body.ClientSecret = &sec
-	}
-	if reg := created.RegToken.Reveal(); reg != "" {
-		body.RegistrationAccessToken = &reg
-	}
-	return api.CreateIdentity201JSONResponse{Body: body}, nil
+	return api.CreateIdentity201JSONResponse{Body: ToAPICreatedIdentity(created)}, nil
 }
 
 // Whoami returns the caller's identity and token expiry (identity-27).
@@ -265,7 +284,7 @@ func (h Handlers) ListIdentities(ctx context.Context, req api.ListIdentitiesRequ
 	if req.Params.Limit != nil {
 		limit = *req.Params.Limit
 	}
-	if limit < 1 || limit > maxListLimit {
+	if limit < 1 || limit > MaxListLimit {
 		return nil, problem.Validation(problem.MemberError{Member: "limit", Reason: "must be between 1 and 200"})
 	}
 	var kindFilter *access.Kind
@@ -403,12 +422,7 @@ func (h Handlers) ResetCredential(ctx context.Context, req api.ResetCredentialRe
 
 	attempt.Attr(slog.String("target_name", targetName))
 
-	rawStr := rawTok.Reveal()
-	exp := tok.ExpiresAt
 	return api.ResetCredential200JSONResponse{
-		Body: api.ResetCredentialResult{
-			EnrollmentToken: &rawStr,
-			ExpiresAt:       &exp,
-		},
+		Body: ToAPIResetCredentialResult(tok, rawTok),
 	}, nil
 }

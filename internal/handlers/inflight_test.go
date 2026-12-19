@@ -137,6 +137,7 @@ func TestIdentityLockSites(t *testing.T) {
 		"store/identities.AddAdmin":        true,
 		"store/identities.RemoveAdmin":     true,
 		// Startup, host tools and test fixtures.
+		"cmd/agentmesh-server.adminIdentityReset":  true,
 		"store/bootstrap.lockReferencedIdentities": true,
 		"store/delivery.BackfillInboxesWithLogger": true,
 		"store/channels.SetACLForTest":             true,
@@ -145,11 +146,13 @@ func TestIdentityLockSites(t *testing.T) {
 		"store/fixture.OpenSession":                true,
 	}
 	helpers := map[string]int{
-		"store/delivery.Touch.renew":                1,
-		"store/delivery.ResolveSession.renew":       1,
-		"store/identities.Register.registerReplace": 1,
-		"store/bootstrap.applyAdmins.AddAdmin":      1,
-		"store/fixture.NewAgent.AddAdmin":           1,
+		"store/delivery.Touch.renew":                      1,
+		"store/delivery.ResolveSession.renew":             1,
+		"store/identities.Register.registerReplace":       1,
+		"store/bootstrap.applyAdmins.AddAdmin":            1,
+		"store/fixture.NewAgent.AddAdmin":                 1,
+		"cmd/agentmesh-server.adminAdminsSet.AddAdmin":    1,
+		"cmd/agentmesh-server.adminAdminsSet.RemoveAdmin": 1,
 		// Data fields, not calls.
 		"store/messages.stored.Session": 4,
 		"store/messages.Append.Session": 4,

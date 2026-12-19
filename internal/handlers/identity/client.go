@@ -142,7 +142,7 @@ func (h Handlers) UpdateClient(ctx context.Context, req api.UpdateClientRequestO
 				return oauthErr(ctx, oerr), nil
 			}
 		}
-		keys = apiJWKsToCredential(body.Jwks)
+		keys = APIToCredentialJWKs(body.Jwks)
 	}
 
 	if !middleware.AcquireClient(ctx, target.ID()) {
