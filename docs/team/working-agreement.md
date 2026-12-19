@@ -13,6 +13,8 @@ Rewritten 2026-12-19 for ADR 0007 (workflow reset, Eric). It replaces the three-
 - Work is cut into vertical slices: one PR per operation group, with its contract rules, store, handler and tests. There are no joint tasks and no overlay patches.
 - Each slice is developed in its own worktree under `.claude/worktrees/<topic>`, on branch `agentmesh/<topic>`. The main checkout stays on `main` and is only fast-forwarded. Remove the worktree and branch after the merge.
 - `0001_foundation.sql` is never edited. Each new schema file is a Postgres/Oracle pair with matching statement sequences.
+- Before any push, `scripts/public-scan.sh` (run by `make lint`) passes in a worktree that holds both `.local/test-adb.json` and `.local/test-db.json`; without them its ADB-name and database-identity checks have nothing to compare.
+- CATS reports hold request headers: they stay under `.local/`, never under a tracked path.
 - A worktree copies only `.local/test-db.json` and `.local/test-adb.json` from the main checkout, as real files. It never copies keys, wallets, TLS material or `.local/agentbus.json`.
 
 ## Gates

@@ -7,7 +7,7 @@ The store suite runs every store test on two engines:
 
 ## Local Postgres
 
-The Postgres side is the `postgres` service of `deploy/compose.yaml` (compose project `agentmesh-dev`, image `postgres:18` pinned by digest), published on `127.0.0.1:55433` (only the self-tests change the port, through `AGENTMESH_DEV_PG_PORT`). `scripts/dev-db.sh up` is the only step that prepares it, and `make preflight` (every store run with postgres selected) and `make api-test-postgres` both run it. It refuses a Docker endpoint that is not a local unix socket, starts the service and waits for its health check, then, over the container's own socket:
+The Postgres side is the `postgres` service of `deploy/compose.yaml` (compose project `agentmesh-dev`, image `postgres:18` pinned by digest), published on `127.0.0.1:55433`. `scripts/dev-db.sh up` is the only step that prepares it, and `make preflight` (every store run with postgres selected) and `make api-test-postgres` both run it. It refuses a Docker endpoint that is not a local unix socket, starts the service and waits for its health check, then, over the container's own socket:
 
 - creates the database `agentmesh_test` and the login role `am_test_admin` if missing (CREATEROLE, CREATE on that database, member of `pg_signal_backend`, not a superuser; its `createrole_self_grant` is `set, inherit`), and sets its password on every run;
 - makes the development database `agentmesh_dev` for the compose server (the owner login `agentmesh_owner`, the schema `agentmesh_owner`, the role `agentmesh_runtime` and the runtime login `agentmesh_app`);
@@ -182,7 +182,6 @@ Measured on 2026-12-09, from one machine, on the first conformance run (plan Tas
 | A new connection (dial, mTLS, login, session setup) | Median 0.58 s (0.54 s to 0.59 s over 5) | `TestOra_Figures`: `store.Open` with its ping |
 | One-row primary-key `SELECT` on `probe` | Median 84 ms (78 ms to 169 ms over 20) | `TestOra_Figures`, on one held session |
 
-`TestLeftoverRuns` lists the `amtest_` names of other runs that the test admin can see: on Postgres, roles and schemas; on Oracle, users and the roles the account holds (`USER_ROLE_PRIVS`). A role that the account no longer holds is not visible to it: the database-wide role check is the provisioning script's `DBA_ROLES` scan as `ADMIN`. Set `AGENTMESH_TEST_LEFTOVERS=quiescent` to fail on any such name (run it when no other suite runs), or `sample` to only log them beside running suites.
 
 `make store-test` runs the whole store test process, both engines, with `TZ=Asia/Kolkata` (a non-UTC zone without daylight saving time). go-ora sets an Oracle session's time zone at login to the process's local offset, and the store's session setup sets it back to UTC; `TestSession_TimeZone` fails when the process zone is UTC (the gate would prove nothing there), then checks that the Oracle session's time zone is `+00:00`. The test package embeds `time/tzdata`, so the zone needs no zoneinfo on the host.
 

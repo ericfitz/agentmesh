@@ -22,11 +22,11 @@ At about a third of the API, the rewrite had regrown most of the size the reset 
 3. **One-time triage of the open issues.** Issues that are not a correctness, security or data-loss bug for a listed use case, or a feature the first release needs, are closed and listed in one "after first release" issue.
 4. **Worktree and branch cleanup** uses a repo- and agent-agnostic skill (requested from the skills repository), run once on this repository.
 5. **Gate tiering.**
-   - `make check` is the per-PR gate and the Done gate. It runs lint, generate-check, unit, vuln and the change-selected suites on Postgres. A change to SQL dialect code also runs its store packages on Oracle.
+   - `make check` is the per-PR gate and the Done gate. It runs lint, generate-check, unit, vuln and the change-selected suites on Postgres. A change under the dialect, per-engine (`ora`, `pg`) or schema directories also runs the store suite on Oracle; dialect-specific SQL elsewhere in the store waits for `release-check`.
    - `make release-check` runs everything on both engines (the store suite compares the two applied catalogs) and the curated CATS gate. It runs before a part or release merges to `main`. A full CATS run (`scripts/cats.sh` against a running server) is triaged once before the first release (#117).
 6. **Reviews.**
    - Per PR: one peer code review by a fresh reviewer subagent that did not write the code, and one security review.
-   - Per commit: the author reviews its own diff and runs graybeard on it itself, never through another agent over agentbus. A commit also gets its own security review when it touches trust-boundary code: authentication, tokens and credentials, access decisions, input parsing at the API edge, TLS and secrets handling.
+   - Per commit: the author reviews its own diff and runs graybeard on it itself, never through another agent over agentbus. A commit also gets its own security review when it touches trust-boundary code: authentication, tokens and credentials, access decisions, input parsing at the API edge, TLS and secrets handling, and the access guard tests (`internal/handlers/guard_test.go`), whose fixtures no longer prove each rule fires.
    - Per design (spec or plan): one security review and one graybeard review.
    - An `oracle-db-admin` review is once per PR, and only when the PR changes schema files, dialect-specific SQL or the per-engine modules.
    - Every reviewer blocks only on a finding tied to a listed use case or a trust boundary; anything else is a note. During the moratorium, scale and performance findings are notes, at the API edge too; input-size limits that validate a request are not scale work. At most two rounds per reviewer, then Eric rules on what is left in one batched question. A rebase that leaves `git patch-id --stable` unchanged keeps the earlier verdict.
@@ -51,5 +51,5 @@ The approved recommendations of the retrospective that these rulings do not over
 ## Consequences
 
 - The working agreement (`docs/team/working-agreement.md`) is rewritten to match; the lock tasks and the split gate's facts lines retire.
-- A per-engine bug can reach `main` and be found only at `release-check`; Oracle-specific SQL still runs on Oracle per PR.
+- A per-engine bug can reach `main` and be found only at `release-check`; changes to the dialect, engine and schema directories still run on Oracle per PR.
 - Superseded: ADR 0004 and ADR 0005 decisions that require a review on every commit, a full two-engine gate per PR, or timed judgments (ADR 0005 Decision 53). The rest of those ADRs stand.

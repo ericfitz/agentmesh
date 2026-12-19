@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 // errorsOf returns the errors of a problem as member/reason pairs.
@@ -49,7 +50,13 @@ func TestValidate_Cost(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ts := newTestServer(t, func(d *Deps) { d.MaxRequestBytes = 2 << 20 })
+			start := time.Now()
 			rec := ts.send("POST", tc.target, tc.body, "application/json")
+			// A hang guard, not a latency target (ADR 0007): a quadratic validator
+			// on a hostile 2 MiB body would take far longer.
+			if elapsed := time.Since(start); elapsed > 30*time.Second {
+				t.Errorf("took %v", elapsed)
+			}
 			p := recProblem(t, rec, 400, "validation")
 			if n := len(errorsOf(p)); n == 0 || n > 32 {
 				t.Errorf("%d errors", n)
