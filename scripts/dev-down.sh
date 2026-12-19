@@ -34,9 +34,6 @@ case $# in
 	;;
 *) die "usage: dev-down.sh [--purge]" ;;
 esac
-for v in AGENTMESH_KEYS_SELFTEST AGENTMESH_DEV_PROJECT AGENTMESH_DEV_PG_PORT; do
-	[[ -z ${!v:-} ]] || die "$v is set; dev-down runs on the real stack and takes no such setting"
-done
 
 # shellcheck disable=SC1091 # scripts/docker-endpoint.sh is checked on its own
 . "$repo/scripts/docker-endpoint.sh"

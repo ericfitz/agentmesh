@@ -41,13 +41,6 @@
 # runs the binary through scripts/with-keys.sh; the binary's exit status selects
 # the outcome (0 done; 3, 4 and any other status a failure; 5, 6 and 7 a stop
 # with its manual step). It needs go on PATH.
-#
-# AGENTMESH_KEYS_DIR and AGENTMESH_LOCAL_DIR override the two directories for
-# self-tests only: they are honored only when AGENTMESH_KEYS_SELFTEST=1.
-# ADBSETUP_PKG replaces the package built for the account phase (the self-test's
-# helper); it is honored only when AGENTMESH_KEYS_SELFTEST=1, AGENTMESH_KEYS_DIR
-# is set, that directory holds the self-test marker .agentmesh-selftest-keys (a
-# regular file, no symlink) and is not $HOME/.keys, and refused otherwise.
 set -euo pipefail
 set +xv
 # No automatic export: an inherited allexport would put every value, the generated
@@ -108,29 +101,11 @@ for a in "$@"; do
 	*) die "unknown argument '$a' (accepted: --oci-only)" ;;
 	esac
 done
-# The account phase's package. The override is refused, naming it, before the
-# build, before any credential is loaded and before any file is read or written.
-adbsetup_pkg=./tools/adbsetup
-if [[ -n ${ADBSETUP_PKG+x} ]]; then
-	[[ ${AGENTMESH_KEYS_SELFTEST:-} == 1 && -n ${AGENTMESH_KEYS_DIR:-} ]] ||
-		die "ADBSETUP_PKG is set outside a self-test (it needs AGENTMESH_KEYS_SELFTEST=1 and AGENTMESH_KEYS_DIR); refused"
-	marker=$AGENTMESH_KEYS_DIR/.agentmesh-selftest-keys
-	[[ -f $marker && ! -L $marker ]] ||
-		die "ADBSETUP_PKG is set but AGENTMESH_KEYS_DIR holds no self-test marker (a regular file .agentmesh-selftest-keys); refused"
-	[[ ! $AGENTMESH_KEYS_DIR -ef ${HOME:-/nonexistent}/.keys ]] ||
-		die "ADBSETUP_PKG is set and AGENTMESH_KEYS_DIR is \$HOME/.keys; refused"
-	[[ $ADBSETUP_PKG =~ ^\./[A-Za-z0-9_./-]+$ ]] || die "ADBSETUP_PKG is not a package path of the form ./dir"
-	adbsetup_pkg=$ADBSETUP_PKG
-fi
 [[ $poll_seconds =~ ^[0-9]+$ ]] || die "AGENTMESH_PROVISION_POLL_SECONDS is not a whole number"
 [[ $poll_max =~ ^[1-9][0-9]*$ ]] || die "AGENTMESH_PROVISION_POLL_MAX is not a positive whole number"
 
-if [[ -n ${AGENTMESH_KEYS_DIR:-} || -n ${AGENTMESH_LOCAL_DIR:-} ]]; then
-	[[ ${AGENTMESH_KEYS_SELFTEST:-} == 1 ]] ||
-		die "AGENTMESH_KEYS_DIR or AGENTMESH_LOCAL_DIR is set but AGENTMESH_KEYS_SELFTEST is not 1; the overrides are for self-tests only"
-fi
-keys_dir=${AGENTMESH_KEYS_DIR:-$HOME/.keys}
-local_dir=${AGENTMESH_LOCAL_DIR:-$root/.local}
+keys_dir=$HOME/.keys
+local_dir=$root/.local
 
 bash "$root/scripts/check-tools.sh" oci jq openssl unzip >/dev/null
 if ((!oci_only)); then
@@ -712,7 +687,7 @@ acct_race_step() {
 bin=''
 stagetemp bin
 rm -f "$bin"
-(cd "$root" && go build -o "$bin" "$adbsetup_pkg") || die "the build of $adbsetup_pkg (go build) failed; the account phase loaded nothing and wrote nothing"
+(cd "$root" && go build -o "$bin" ./tools/adbsetup) || die "the build of ./tools/adbsetup (go build) failed; the account phase loaded nothing and wrote nothing"
 
 if exists "$acct_file"; then
 	secure "$acct_file" file
