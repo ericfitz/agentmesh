@@ -6,6 +6,7 @@ import (
 
 	"github.com/ericfitz/agentmesh/internal/access"
 	"github.com/ericfitz/agentmesh/internal/api"
+	"github.com/ericfitz/agentmesh/internal/handlers/kit"
 	"github.com/ericfitz/agentmesh/internal/store/channels"
 	"github.com/ericfitz/agentmesh/internal/store/dialect"
 	"github.com/ericfitz/agentmesh/internal/store/ports"
@@ -42,5 +43,6 @@ func (h Handlers) channelBody(ctx context.Context, q dialect.Queryer, p access.P
 	if !dec.Allowed() {
 		return receipt, nil
 	}
+	kit.NoteChannel(ctx, ch.View)
 	return toChannel(ch), nil
 }

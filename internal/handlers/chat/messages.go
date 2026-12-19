@@ -76,6 +76,7 @@ func (h Handlers) SendMessage(ctx context.Context, req api.SendMessageRequestObj
 		}
 		return nil, problem.New(dec.Code(), "The object was not found.")
 	}
+	kit.NoteChannel(ctx, ch.View)
 	if req.Body == nil {
 		return nil, kit.SessionBeforeError(ctx, h.d, p, req.Params.AgentmeshSession, invalid("content", "required"))
 	}
@@ -201,6 +202,7 @@ func (h Handlers) GetHistory(ctx context.Context, req api.GetHistoryRequestObjec
 		}
 		return nil, problem.New(dec.Code(), "The object was not found.")
 	}
+	kit.NoteChannel(ctx, ch.View)
 	q := req.Params
 	if q.Before != nil && q.After != nil {
 		return nil, invalid("before", "cannot be combined with after")
