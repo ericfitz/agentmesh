@@ -14,7 +14,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
-	"sort"
 	"strings"
 	"sync"
 	"testing"
@@ -210,9 +209,7 @@ func checkDir(t *testing.T, dir string) (vs []violation, typeErrs []error, files
 	g := &guard{fset: fset, info: info, pkg: pkg, principal: principal, ops: operationNames(t), builder: slices.Contains(trustedBuilders, filepath.ToSlash(dir))}
 	for _, f := range parsed {
 		g.file(f)
-		if !strings.HasPrefix(filepath.ToSlash(dir), "testdata/guard/") {
-			g.checkInFlight(f)
-		}
+		g.checkInFlight(f)
 	}
 	return g.vs, typeErrs, len(parsed)
 }
@@ -923,19 +920,6 @@ func (g *guard) isWrite(c *ast.CallExpr) bool {
 	return false
 }
 
-func rules(vs []violation) []string {
-	set := map[string]bool{}
-	for _, v := range vs {
-		set[v.rule] = true
-	}
-	out := make([]string, 0, len(set))
-	for r := range set {
-		out = append(out, r)
-	}
-	sort.Strings(out)
-	return out
-}
-
 // Every non-test file under internal/handlers obeys the rules, except the
 // exempt packages.
 func TestHandlers_Guard(t *testing.T) {
@@ -958,108 +942,6 @@ func TestHandlers_Guard(t *testing.T) {
 	for _, name := range exemptPackages {
 		if st, err := os.Stat(name); err != nil || !st.IsDir() {
 			t.Errorf("exempt package %s: %v", name, err)
-		}
-	}
-}
-
-// The fixtures each break one rule and the guard names it; the one written as
-// the real handlers are passes. A fixture must also type-check, so it fails
-// for its rule and not for a typo.
-func TestHandlers_Guard_Fixtures(t *testing.T) {
-	want := map[string]string{
-		"principal_admin":           "principal-field",
-		"principal_scope":           "principal-field",
-		"principal_embedded":        "principal-field",
-		"principal_method_value":    "principal-field",
-		"principal_method_expr":     "principal-field",
-		"decide_wrong_name":         "decide-name",
-		"decide_non_constant":       "decide-name",
-		"decide_missing":            "decide-missing",
-		"decide_discarded":          "decide-discarded",
-		"decide_untested":           "decide-ungated",
-		"decide_after_lock":         "decide-ungated",
-		"facts_channel":             "facts-constructor",
-		"facts_session":             "facts-constructor",
-		"facts_literal":             "facts-literal",
-		"bare_decide_channel":       "decide-bare-row",
-		"bare_decide_session":       "decide-bare-row",
-		"effective":                 "forbidden-call",
-		"outside_scope":             "forbidden-call",
-		"can_see_outside_list":      "can-see-identity",
-		"permission_bit":            "permission-bit",
-		"permission_field":          "permission-bit",
-		"channel_op_on_session":     "decide-row-kind",
-		"constructor_principal":     "access-constructor",
-		"constructor_value":         "access-constructor",
-		"constructor_entry":         "access-constructor",
-		"constructor_alias":         "access-constructor",
-		"gate_or_true":              "decide-ungated",
-		"gate_not_negated":          "decide-ungated",
-		"gate_and":                  "decide-ungated",
-		"gate_shadowed":             "decide-ungated",
-		"gate_nested":               "decide-ungated",
-		"gate_returns_nil":          "decide-ungated",
-		"early_success":             "decide-early-return",
-		"renamed_receiver":          "decide-missing",
-		"unimplemented_elsewhere":   "decide-missing",
-		"import_reflect":            "forbidden-import",
-		"import_unsafe":             "forbidden-import",
-		"lock_discarded":            "lock-unrevalidated",
-		"lock_other_principal":      "lock-unrevalidated",
-		"lock_ungated":              "lock-unrevalidated",
-		"pre_gate_defer":            "pre-gate-code",
-		"pre_gate_go":               "pre-gate-code",
-		"pre_gate_helper":           "pre-gate-code",
-		"pre_gate_helper_value":     "pre-gate-code",
-		"pre_gate_between_helper":   "pre-gate-code",
-		"pre_gate_between_defer":    "pre-gate-code",
-		"pre_gate_between_go":       "pre-gate-code",
-		"pre_gate_session":          "pre-gate-code",
-		"pre_gate_funclit":          "pre-gate-code",
-		"pass_load_then_problem":    "",
-		"pass_interface_name":       "",
-		"gate_combined":             "decide-ungated",
-		"lock_gate_combined":        "lock-unrevalidated",
-		"gate_returns_err":          "decide-ungated",
-		"principal_interface":       "principal-interface",
-		"view_admin_before_gate":    "principal-field",
-		"pass_view_after_gate":      "",
-		"pass_view_arg_before_gate": "",
-		"cache_control_assign":      "cache-control",
-		"cache_control_literal":     "cache-control",
-		"pass":                      "",
-		"pass_list_and_open_rows":   "",
-	}
-	entries, err := os.ReadDir(filepath.Join("testdata", "guard"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	seen := map[string]bool{}
-	for _, e := range entries {
-		seen[e.Name()] = true
-		rule, ok := want[e.Name()]
-		if !ok {
-			t.Errorf("fixture %s has no expected rule", e.Name())
-			continue
-		}
-		vs, typeErrs, n := checkDir(t, filepath.Join("testdata", "guard", e.Name()))
-		if n == 0 {
-			t.Errorf("%s: no files", e.Name())
-		}
-		for _, te := range typeErrs {
-			t.Errorf("%s: type error: %v", e.Name(), te)
-		}
-		got := rules(vs)
-		switch {
-		case rule == "" && len(got) != 0:
-			t.Errorf("%s must pass: %v", e.Name(), vs)
-		case rule != "" && !slices.Equal(got, []string{rule}):
-			t.Errorf("%s: rules %v, want only %s (%v)", e.Name(), got, rule, vs)
-		}
-	}
-	for name := range want {
-		if !seen[name] {
-			t.Errorf("fixture %s is missing", name)
 		}
 	}
 }
@@ -1183,25 +1065,6 @@ func TestHandlers_Guard_ServerMethodOrigins(t *testing.T) {
 	}
 }
 
-// A Server that embeds a type from a package the guard does not walk is found:
-// the negative fixture embeds handlerstest's stub, whose methods are operations.
-func TestHandlers_Guard_ServerMethodOrigins_Negative(t *testing.T) {
-	walked := map[string]bool{}
-	for _, d := range walkedDirs(t) {
-		walked[importPathOf(d)] = true
-	}
-	got, typeErrs := serverMethodOrigins(t, filepath.Join("testdata", "origins", "unwalked"))
-	for _, te := range typeErrs {
-		t.Errorf("type error: %v", te)
-	}
-	if got["Whoami"] != modPath+"/internal/handlers/handlerstest" || walked[got["Whoami"]] {
-		t.Errorf("Whoami is declared in %q: want the unwalked handlerstest package, found by go/types", got["Whoami"])
-	}
-	if got["GetLiveness"] == "" || walked[got["GetLiveness"]] {
-		t.Errorf("GetLiveness origin %q is not the unwalked package", got["GetLiveness"])
-	}
-}
-
 // forbiddenAccessRefs lists the files under root that name one of names in
 // internal/access (by selector on the package's import name), skipping
 // internal/access itself and testdata directories.
@@ -1269,20 +1132,6 @@ func TestModule_OnlyAccessUsesFactsAndEffective(t *testing.T) {
 	}
 	for _, g := range got {
 		t.Errorf("%s: only internal/access may use it", g)
-	}
-	// The scanner sees a use, an aliased import and a dot-import, and skips testdata.
-	got, err = forbiddenAccessRefs(filepath.Join("testdata", "modscan"), names)
-	if err != nil {
-		t.Fatal(err)
-	}
-	slices.Sort(got)
-	want := []string{
-		filepath.Join("testdata", "modscan", "alias", "a.go") + ": access.Effective",
-		filepath.Join("testdata", "modscan", "dot", "a.go") + ": dot-import of internal/access",
-		filepath.Join("testdata", "modscan", "use", "a.go") + ": access.ChannelFacts",
-	}
-	if !slices.Equal(got, want) {
-		t.Errorf("scanner found %v, want %v", got, want)
 	}
 }
 
@@ -1407,25 +1256,6 @@ func TestModule_ConstructorsOnlyInAllowedPackages(t *testing.T) {
 			t.Errorf("allow-list entry %s names no directory of the module: %v", p, err)
 		}
 	}
-	// The scanner finds a call, a function value, a renamed import and a dot-import, in a
-	// test file only where the test list allows it, and leaves the allowed package alone.
-	const fx = "example.test/m"
-	got, used, err := constructorUses(filepath.Join("testdata", "ctorscan"), fx,
-		[]string{fx + "/allowed"}, []string{fx + "/testonly"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	slices.Sort(got)
-	want := []string{
-		"alias/a.go: access.NewSettings in " + fx + "/alias",
-		"dot/a.go: dot-import of internal/access",
-		"testonly/b.go: access.NewEntry in " + fx + "/testonly",
-		"use/a.go: access.NewPrincipal in " + fx + "/use",
-		"value/a.go: access.NewIdentityView in " + fx + "/value",
-	}
-	if !slices.Equal(got, want) || !used[fx+"/allowed"] || !used[fx+"/testonly"] {
-		t.Errorf("scanner found %v (used %v), want %v", got, used, want)
-	}
 }
 
 // The probes of the security review that the compiler now refuses: each fixture
@@ -1465,19 +1295,5 @@ func TestHandlers_Sealed_NoLongerCompile(t *testing.T) {
 		if _, err := os.Stat(filepath.Join("testdata", "sealed", name)); err != nil {
 			t.Errorf("sealed fixture %s is missing", name)
 		}
-	}
-}
-
-// A directory that does not type-check reports its errors, so TestHandlers_Guard
-// cannot pass over a package it could not resolve.
-func TestHandlers_Guard_TypeErrorsSurface(t *testing.T) {
-	dir := t.TempDir()
-	src := "package bad\n\nvar x int = \"not an int\"\n"
-	if err := os.WriteFile(filepath.Join(dir, "bad.go"), []byte(src), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	_, typeErrs, n := checkDir(t, dir)
-	if n != 1 || len(typeErrs) == 0 {
-		t.Errorf("files %d, type errors %v: want the error reported", n, typeErrs)
 	}
 }

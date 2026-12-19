@@ -466,9 +466,3 @@ func (env *Env) ExtraOwner(t *testing.T, i int) ExtraOwner {
 	}
 	return env.extras[i-1]
 }
-
-// oraAdminFactory makes the Oracle admins of one Env.
-func oraAdminFactory(keysDir, localDir string, dial Dialer) func() (closingAdmin, error) {
-	pin := &targetPin{}
-	return func() (closingAdmin, error) { return newOraAdminFor(keysDir, localDir, dial, pin), nil }
-}

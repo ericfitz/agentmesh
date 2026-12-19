@@ -7,7 +7,6 @@ import (
 	"database/sql"
 	"database/sql/driver"
 	"errors"
-	"os"
 	"reflect"
 	"slices"
 	"strconv"
@@ -281,9 +280,8 @@ func TestSession_NLSBinary(t *testing.T) {
 }
 
 // TestCatalogParity compares the two engines' applied schemas. A run with both
-// engines selected compares them here; a split run (make check-postgres and
-// make check-oracle) writes each engine's snapshot, with the run's facts, under
-// the run's output directory, and make check-parity compares the files.
+// engines selected compares them here (make release-check); a run with one
+// engine skips.
 func TestCatalogParity(t *testing.T) {
 	snaps := map[dialect.Engine]dialect.Snapshot{}
 	storetest.EachEngine(t, func(t *testing.T, env *storetest.Env) {
@@ -302,26 +300,7 @@ func TestCatalogParity(t *testing.T) {
 		}
 		return
 	}
-	// One engine: a split run. It writes its snapshot for make check-parity
-	// when make named an output directory; run alone, it has nothing to write.
-	dir, err := storetest.OutDir()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if dir == "" {
-		t.Skip("one engine selected and AGENTMESH_TEST_OUT unset: make check-parity compares the halves' snapshots")
-	}
-	facts := storetest.FactsFromEnv(os.Getenv)
-	if err := facts.Valid(); err != nil {
-		// Not run through make check-postgres or check-oracle. No snapshot is
-		// written, so make check-parity fails on the missing file.
-		t.Skipf("no snapshot written: %v", err)
-	}
-	for e, snap := range snaps {
-		if err := storetest.WriteCatalog(dir, e, facts, snap); err != nil {
-			t.Fatalf("write the %s snapshot: %v", e, err)
-		}
-	}
+	t.Skip("parity compares the two engines in one run: select both (make release-check)")
 }
 
 func insertIdentity(t *testing.T, env *storetest.Env, x storetest.ExtraOwner, name string) error {

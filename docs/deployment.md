@@ -634,8 +634,8 @@ removes it. The server container cannot reach that file.
 ## The release check
 
 `make release-check` runs every suite once: lint, generate-check, unit, vuln,
-scripts-test, the store suite on both engines, the API suite on Postgres and
-again on the ADB, the unit tests in a Linux container of the pinned Go image,
+the store suite on both engines (which also compares the two applied catalogs),
+the API suite on Postgres, the CATS gate and the API suite again on the ADB, the unit tests in a Linux container of the pinned Go image,
 the image build and the compose smoke test (`make dev-up-test`, which leaves the
 stack up).
 

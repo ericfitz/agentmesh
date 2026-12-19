@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
 # Smoke test for scripts/dev-up.sh and scripts/dev-down.sh (run by
-# `make dev-up-test`, which Task 24's release-check calls; it is not named
-# *.test.sh, so `make check` does not cycle the real stack). Unlike the
+# `make dev-up-test`, which release-check calls; make check does not cycle the real stack). Unlike the
 # dev-db self-test it runs against the real local stack (compose project
 # agentmesh-dev, the real ~/.keys and .local), because that stack is what it
 # checks; local Docker Desktop runs are pre-approved. It leaves the stack up.
@@ -13,17 +12,10 @@
 set -euo pipefail
 set +xv
 
-repo=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
+repo=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 # shellcheck source=scripts/lib/filestat.sh
 . "$repo/scripts/lib/filestat.sh"
-# Self-test of this script's guards only: AGENTMESH_SMOKE_SCRIPTS names a directory
-# holding stand-ins for dev-up.sh, dev-down.sh and dev-db.sh, honored only with
-# AGENTMESH_SMOKE_SELFTEST=1.
 scripts_dir=$repo/scripts
-if [[ -n ${AGENTMESH_SMOKE_SCRIPTS:-} ]]; then
-	[[ ${AGENTMESH_SMOKE_SELFTEST:-} == 1 ]] || { echo "dev-up.smoke: AGENTMESH_SMOKE_SCRIPTS is set but AGENTMESH_SMOKE_SELFTEST is not 1" >&2; exit 1; }
-	scripts_dir=$AGENTMESH_SMOKE_SCRIPTS
-fi
 dev_up=$scripts_dir/dev-up.sh
 dev_down=$scripts_dir/dev-down.sh
 dev_db=$scripts_dir/dev-db.sh
@@ -35,25 +27,25 @@ all_keys=(AGENTMESH_DEV_PG_SUPER_PW AGENTMESH_TEST_PG_PW AGENTMESH_DEV_PG_OWNER_
 
 # shellcheck disable=SC1091 # scripts/docker-endpoint.sh is checked on its own
 . "$repo/scripts/docker-endpoint.sh"
-pin_docker_endpoint || { echo "dev-up.smoke: refused: see the line above" >&2; exit 1; }
+pin_docker_endpoint || { echo "dev-up-smoke: refused: see the line above" >&2; exit 1; }
 "$repo/scripts/check-tools.sh" compose jq >/dev/null
-command -v curl >/dev/null || { echo "dev-up.smoke: curl is not on PATH" >&2; exit 1; }
+command -v curl >/dev/null || { echo "dev-up-smoke: curl is not on PATH" >&2; exit 1; }
 
 # The output directories are checked before anything is written: real
 # directories owned by this user, never symlinks.
 local_dir=$repo/.local
 for d in "$local_dir" "$local_dir/test-out"; do
-	[[ ! -L $d ]] || { echo "dev-up.smoke: refused: $d is a symlink" >&2; exit 1; }
+	[[ ! -L $d ]] || { echo "dev-up-smoke: refused: $d is a symlink" >&2; exit 1; }
 	[[ -e $d ]] || mkdir "$d"
-	[[ -d $d && -O $d ]] || { echo "dev-up.smoke: refused: $d is not a directory owned by you" >&2; exit 1; }
+	[[ -d $d && -O $d ]] || { echo "dev-up-smoke: refused: $d is not a directory owned by you" >&2; exit 1; }
 done
 base_out=$local_dir/test-out/dev-up
-[[ ! -L $base_out ]] || { echo "dev-up.smoke: refused: $base_out is a symlink" >&2; exit 1; }
+[[ ! -L $base_out ]] || { echo "dev-up-smoke: refused: $base_out is a symlink" >&2; exit 1; }
 [[ -e $base_out ]] || mkdir "$base_out"
-[[ -d $base_out && -O $base_out ]] || { echo "dev-up.smoke: refused: $base_out is not a directory owned by you" >&2; exit 1; }
+[[ -d $base_out && -O $base_out ]] || { echo "dev-up-smoke: refused: $base_out is not a directory owned by you" >&2; exit 1; }
 out_dir=$(mktemp -d "$base_out/run.XXXXXX")
 chmod 700 "$out_dir"
-echo "dev-up.smoke: output in $out_dir"
+echo "dev-up-smoke: output in $out_dir"
 tmp=$(mktemp -d)
 # The build-stage image of case 6 has a tag of its own for this run, and its removal is
 # armed only once the build has created it.
@@ -118,7 +110,7 @@ first_rc=$rc
 # stack that started: a failed first start stops the suite here.
 if ((first_rc != 0)); then
 	echo "FAIL livez answers 200 over TLS with the local CA (the initial dev-up failed: exit $first_rc)"
-	echo "dev-up.smoke: the initial startup failed; no further case is run (see $out_dir/dev-up-first.log)" >&2
+	echo "dev-up-smoke: the initial startup failed; no further case is run (see $out_dir/dev-up-first.log)" >&2
 	echo "1 run, 0 passed, 1 failed"
 	exit 1
 fi
@@ -253,9 +245,9 @@ SQL
 		fix_ok=1
 	else
 		current=$(psql_super agentmesh_dev <<<"SELECT coalesce(holder, '(none)') FROM agentmesh_owner.schema_lease WHERE id = 1;" 2>/dev/null || true)
-		echo "dev-up.smoke: case 10: the lease is not idle (holder: ${current:-unreadable}); it was left untouched" >&2
+		echo "dev-up-smoke: case 10: the lease is not idle (holder: ${current:-unreadable}); it was left untouched" >&2
 		if [[ $current == "$fixture" ]]; then
-			echo "dev-up.smoke: a fixture lease from an earlier run is still held; run: scripts/dev-up.sh --take-over $fixture" >&2
+			echo "dev-up-smoke: a fixture lease from an earlier run is still held; run: scripts/dev-up.sh --take-over $fixture" >&2
 		fi
 	fi
 fi
@@ -272,7 +264,7 @@ if ((fix_ok)); then
 		step dev-up-takeover bash "$dev_up" --take-over "$fixture"
 		((rc == 0)) && ok=1
 	else
-		echo "dev-up.smoke: case 10: the plain dev-up did not refuse as expected; no take-over was run. Recover with: scripts/dev-up.sh --take-over $fixture" >&2
+		echo "dev-up-smoke: case 10: the plain dev-up did not refuse as expected; no take-over was run. Recover with: scripts/dev-up.sh --take-over $fixture" >&2
 	fi
 fi
 result "with an idle lease turned into an expired one held by $fixture, dev-up exits nonzero printing the holder line and the take-over command and starts no server, and --take-over $fixture then succeeds; a lease of anyone else is left untouched and fails the case" $ok
