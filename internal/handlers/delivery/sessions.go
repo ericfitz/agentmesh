@@ -78,7 +78,7 @@ func (h Handlers) OpenSession(ctx context.Context, req api.OpenSessionRequestObj
 	body := api.Session{
 		Id:             storedelivery.FormatSessionID(opened.View.ID()),
 		DisplayName:    opened.View.DisplayName(),
-		LeaseExpiresAt: opened.LeaseExpiresAt,
+		LeaseExpiresAt: api.Time(opened.LeaseExpiresAt),
 		ResumeToken:    opened.ResumeToken.Reveal(),
 		Resumed:        opened.Resumed,
 	}
@@ -110,7 +110,7 @@ func (h Handlers) TouchSession(ctx context.Context, req api.TouchSessionRequestO
 	if err != nil {
 		return nil, kit.Problem(h.d, err)
 	}
-	return api.TouchSession200JSONResponse{Body: api.SessionLease{LeaseExpiresAt: lease}}, nil
+	return api.TouchSession200JSONResponse{Body: api.SessionLease{LeaseExpiresAt: api.Time(lease)}}, nil
 }
 
 func mayClose(p access.Principal, v access.SessionView) error {

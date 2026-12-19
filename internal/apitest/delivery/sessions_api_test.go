@@ -32,7 +32,7 @@ func openSession(t *testing.T, in *apitest.Instance, a fixture.Agent, body any, 
 		t.Fatalf("open: HTTP %d, want %d", status, want)
 	}
 	var out api.Session
-	if json.Unmarshal(raw, &out) != nil || out.Id == "" || out.DisplayName == "" || out.LeaseExpiresAt.IsZero() || out.Resumed != (want == 200) ||
+	if json.Unmarshal(raw, &out) != nil || out.Id == "" || out.DisplayName == "" || time.Time(out.LeaseExpiresAt).IsZero() || out.Resumed != (want == 200) ||
 		!credential.WellFormed(credential.ResumeToken, out.ResumeToken) || bytes.Count(raw, []byte(out.ResumeToken)) != 1 || !bytes.Contains(raw, []byte(`"resumed"`)) {
 		t.Fatal("invalid session response")
 	}
@@ -61,7 +61,7 @@ func TestRule_delivery_01_Open(t *testing.T) {
 	if err := db.SQL().QueryRowContext(t.Context(), "SELECT resume_hash,lease_expires_at FROM sessions WHERE id="+db.Dialect().Placeholder(1), sessionRowID(t, v)).Scan(&hash, &expiry); err != nil {
 		t.Fatal(err)
 	}
-	if hash != credential.Hash(v.ResumeToken) || !v.LeaseExpiresAt.Equal(expiry) {
+	if hash != credential.Hash(v.ResumeToken) || !time.Time(v.LeaseExpiresAt).Equal(expiry) {
 		t.Fatal("stored resume hash or expiry mismatch")
 	}
 	status, raw := in.Do(t, "POST", sessionsPath, &a, map[string]any{"context": map[string]string{"tool": "demo"}})
@@ -284,7 +284,7 @@ func TestSession_TouchAndClose(t *testing.T) {
 	setAPILease(t, in, v, 10*time.Second)
 	old := readAPILease(t, in, v)
 	var touch api.SessionLease
-	if status := in.JSON(t, "POST", path+"/touch", &a, nil, &touch); status != 200 || !touch.LeaseExpiresAt.After(old) || !touch.LeaseExpiresAt.Equal(readAPILease(t, in, v)) {
+	if status := in.JSON(t, "POST", path+"/touch", &a, nil, &touch); status != 200 || !time.Time(touch.LeaseExpiresAt).After(old) || !time.Time(touch.LeaseExpiresAt).Equal(readAPILease(t, in, v)) {
 		t.Fatalf("touch: HTTP %d, expiry %v", status, touch.LeaseExpiresAt)
 	}
 	for _, key := range []string{"abc", "abc", "def"} {

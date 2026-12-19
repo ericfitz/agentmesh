@@ -21,7 +21,7 @@ func channelScope(v access.ChannelView) *int64 {
 
 func toChannel(c channels.Channel) api.Channel {
 	v := c.View
-	return api.Channel{Id: v.ID(), Name: v.Name(), Kind: api.ChannelKind(v.Kind()), Scope: channelScope(v), Creator: c.CreatorID, CreatedAt: c.CreatedAt}
+	return api.Channel{Id: v.ID(), Name: v.Name(), Kind: api.ChannelKind(v.Kind()), Scope: channelScope(v), Creator: c.CreatorID, CreatedAt: api.Time(c.CreatedAt)}
 }
 
 // channelBody projects a fresh create in its transaction or a replay

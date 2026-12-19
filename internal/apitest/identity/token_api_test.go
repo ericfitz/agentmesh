@@ -264,7 +264,7 @@ func TestRule_identity_24_AgentLifetime(t *testing.T) {
 			}
 			decodeJSON(t, raw, &me, "whoami")
 			wantExp := before.Add(time.Duration(tc.wantSec) * time.Second)
-			if diff := me.ExpiresAt.Sub(wantExp).Abs(); diff > time.Second {
+			if diff := time.Time(me.ExpiresAt).Sub(wantExp).Abs(); diff > time.Second {
 				t.Fatalf("whoami expires_at = %v, want within 1s of %v (diff=%v)", me.ExpiresAt, wantExp, diff)
 			}
 		})

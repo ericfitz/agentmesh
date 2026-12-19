@@ -95,7 +95,7 @@ func TestRule_identity_52_Reset(t *testing.T) {
 	}
 	minExp := dbBefore.Add(identities.ResetTokenLifetime - 2*time.Second)
 	maxExp := dbAfter.Add(identities.ResetTokenLifetime + 2*time.Second)
-	if rr.ExpiresAt.Before(minExp) || rr.ExpiresAt.After(maxExp) {
+	if time.Time(rr.ExpiresAt).Before(minExp) || time.Time(rr.ExpiresAt).After(maxExp) {
 		t.Fatalf("expires_at = %v, want within [%v, %v] (~5m ahead by DB clock)", rr.ExpiresAt, minExp, maxExp)
 	}
 

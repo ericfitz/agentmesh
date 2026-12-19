@@ -70,8 +70,8 @@ func ToAPIEnrollToken(t identities.EnrollToken) api.EnrollmentToken {
 	out := api.EnrollmentToken{
 		Id:        t.ID,
 		UsesLeft:  t.UsesLeft,
-		ExpiresAt: t.ExpiresAt,
-		CreatedAt: t.CreatedAt,
+		ExpiresAt: api.Time(t.ExpiresAt),
+		CreatedAt: api.Time(t.CreatedAt),
 	}
 	if t.Label != "" {
 		l := t.Label
@@ -91,7 +91,7 @@ func ToAPIEnrollToken(t identities.EnrollToken) api.EnrollmentToken {
 	}
 	if t.RevokedAt != nil {
 		rt := *t.RevokedAt
-		out.RevokedAt = &rt
+		out.RevokedAt = (*api.Time)(&rt)
 	}
 	return out
 }

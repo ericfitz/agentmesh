@@ -143,7 +143,7 @@ func (h Handlers) Subscribe(ctx context.Context, req api.SubscribeRequestObject)
 	if res.Problem != nil {
 		return nil, res.Problem
 	}
-	return api.Subscribe200JSONResponse{Body: api.Subscription{Channel: res.ID, CreatedAt: res.Time}}, nil
+	return api.Subscribe200JSONResponse{Body: api.Subscription{Channel: res.ID, CreatedAt: api.Time(res.Time)}}, nil
 }
 
 // Unsubscribe removes even a now-invisible channel from the caller's own

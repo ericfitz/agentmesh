@@ -78,10 +78,10 @@ func checkCreateChannelAfterCommit(t *testing.T, key string) {
 		t.Fatalf("after commit: ctx=%v response=%T err=%v", ctx.Err(), res, err)
 	}
 	ch, err := created.Body.AsChannel()
-	if err != nil || ch.Id <= 0 || ch.Name != name || ch.CreatedAt.IsZero() {
+	if err != nil || ch.Id <= 0 || ch.Name != name || time.Time(ch.CreatedAt).IsZero() {
 		t.Fatalf("channel %+v: %v", ch, err)
 	}
-	if got := channelGet(t, in, a, ch.Id); got.Name != name || !got.CreatedAt.Equal(ch.CreatedAt) {
+	if got := channelGet(t, in, a, ch.Id); got.Name != name || !time.Time(got.CreatedAt).Equal(time.Time(ch.CreatedAt)) {
 		t.Fatalf("committed channel %+v", got)
 	}
 }
@@ -100,11 +100,11 @@ func checkSendAfterCommit(t *testing.T, key string) {
 		t.Fatalf("after commit: ctx=%v response=%T err=%v", ctx.Err(), res, err)
 	}
 	r := sent.Body
-	if r.Seq <= 0 || r.CreatedAt.IsZero() || r.ThreadRoot == nil || *r.ThreadRoot != r.Seq {
+	if r.Seq <= 0 || time.Time(r.CreatedAt).IsZero() || r.ThreadRoot == nil || *r.ThreadRoot != r.Seq {
 		t.Fatalf("result %+v", r)
 	}
 	page := history(t, in, a, ch, "")
-	if len(page.Items) != 1 || page.Items[0].Seq != r.Seq || !page.Items[0].CreatedAt.Equal(r.CreatedAt) {
+	if len(page.Items) != 1 || page.Items[0].Seq != r.Seq || !time.Time(page.Items[0].CreatedAt).Equal(time.Time(r.CreatedAt)) {
 		t.Fatalf("committed messages %+v", page.Items)
 	}
 }

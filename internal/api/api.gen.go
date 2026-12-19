@@ -18,7 +18,6 @@ import (
 	"net/url"
 	"path"
 	"strings"
-	"time"
 
 	"github.com/getkin/kin-openapi/openapi3"
 	"github.com/oapi-codegen/runtime"
@@ -1685,7 +1684,7 @@ type Channel struct {
 	CatchupMaxMessages *int `json:"catchup_max_messages,omitempty"`
 
 	// CreatedAt Example: 2026-12-06T14:03:07.123Z
-	CreatedAt time.Time `json:"created_at"`
+	CreatedAt Time `json:"created_at"`
 
 	// Creator Immutable identity id assigned by the server, at most 2^53-1 (api-02, glossary-08).
 	//
@@ -1805,7 +1804,7 @@ type ClaimTaskRequest struct {
 	// LeasedUntil The lease to set on the claim; must be in the future (task-14).
 	//
 	// Example: 2026-12-07T14:03:07.123Z
-	LeasedUntil *time.Time `json:"leased_until,omitempty"`
+	LeasedUntil *Time `json:"leased_until,omitempty"`
 }
 
 // ClientRegistration The RFC 7591 registration response (identity-11) and the RFC 7592 update response (identity-25).
@@ -2083,7 +2082,7 @@ type CreateTaskRequest struct {
 	// DeferredUntil Create deferred until a future time (task-50).
 	//
 	// Example: 2026-12-07T14:03:07.123Z
-	DeferredUntil *time.Time `json:"deferred_until,omitempty"`
+	DeferredUntil *Time `json:"deferred_until,omitempty"`
 
 	// Description At most 64 KiB.
 	//
@@ -2173,7 +2172,7 @@ type DeferTaskRequest struct {
 	// DeferredUntil Defer until a future time (task-50).
 	//
 	// Example: 2026-12-07T14:03:07.123Z
-	DeferredUntil *time.Time `json:"deferred_until,omitempty"`
+	DeferredUntil *Time `json:"deferred_until,omitempty"`
 }
 
 // DeletedRevision The final revision of a deleted task or memory (task-24, memory-05).
@@ -2219,7 +2218,7 @@ type DeliveredMessage struct {
 	Content *string `json:"content,omitempty"`
 
 	// CreatedAt Example: 2026-12-06T14:03:07.123Z
-	CreatedAt time.Time `json:"created_at"`
+	CreatedAt Time `json:"created_at"`
 
 	// DisplayName The display name of the session the write named (delivery-08), at send time, at most 200 bytes. Absent when the request named no session.
 	//
@@ -2363,10 +2362,10 @@ type EditMemoryRequest struct {
 // Example: {"created_at":"2026-12-06T14:03:07.123Z","expires_at":"2026-12-07T14:03:07.123Z","id":5,"identity_name":"pai","label":"pai","replaces":true,"revoked_at":"2026-12-07T14:03:07.123Z","scope":3,"uses_left":10}
 type EnrollmentToken struct {
 	// CreatedAt Example: 2026-12-06T14:03:07.123Z
-	CreatedAt time.Time `json:"created_at"`
+	CreatedAt Time `json:"created_at"`
 
 	// ExpiresAt Example: 2026-12-07T14:03:07.123Z
-	ExpiresAt time.Time `json:"expires_at"`
+	ExpiresAt Time `json:"expires_at"`
 
 	// Id Enrollment token id assigned by the server, at most 2^53-1 (api-02).
 	//
@@ -2391,7 +2390,7 @@ type EnrollmentToken struct {
 	// RevokedAt Set by revocation (identity-54); absent while not revoked.
 	//
 	// Example: 2026-12-07T14:03:07.123Z
-	RevokedAt *time.Time `json:"revoked_at,omitempty"`
+	RevokedAt *Time `json:"revoked_at,omitempty"`
 
 	// Scope Scope id assigned by the server, at most 2^53-1 (api-02).
 	//
@@ -2470,7 +2469,7 @@ type Health struct {
 		// CommitTime The commit's time.
 		//
 		// Example: 2026-12-06T14:03:07.123Z
-		CommitTime time.Time `json:"commit_time"`
+		CommitTime Time `json:"commit_time"`
 
 		// GoVersion The Go toolchain that built the server.
 		//
@@ -2515,7 +2514,7 @@ type Health struct {
 		// LastPassAt When the latest embedding pass ran.
 		//
 		// Example: 2026-12-06T14:03:07.123Z
-		LastPassAt *time.Time `json:"last_pass_at,omitempty"`
+		LastPassAt *Time `json:"last_pass_at,omitempty"`
 
 		// LastPassOk Whether the latest embedding pass succeeded.
 		//
@@ -2565,13 +2564,13 @@ type Health struct {
 		// LastRunAt When maintenance last completed on this replica.
 		//
 		// Example: 2026-12-06T14:03:07.123Z
-		LastRunAt *time.Time `json:"last_run_at,omitempty"`
+		LastRunAt *Time `json:"last_run_at,omitempty"`
 	} `json:"maintenance,omitempty"`
 
 	// StartedAt When this replica started. Any identity and up.
 	//
 	// Example: 2026-12-06T14:03:07.123Z
-	StartedAt *time.Time `json:"started_at,omitempty"`
+	StartedAt *Time `json:"started_at,omitempty"`
 
 	// Status ok, or degraded when a condition of health-04 holds.
 	//
@@ -2644,7 +2643,7 @@ type Identity struct {
 	Admin bool `json:"admin"`
 
 	// CreatedAt Example: 2026-12-06T14:03:07.123Z
-	CreatedAt time.Time `json:"created_at"`
+	CreatedAt Time `json:"created_at"`
 
 	// Email A human's address, lowercase (identity-05). At most 254 bytes. Absent for agents.
 	//
@@ -2674,7 +2673,7 @@ type Identity struct {
 	// RetiredAt Set when retired; absent while live. A retired identity belongs to no group and matches no entry or reference (identity-55).
 	//
 	// Example: 2026-12-07T14:03:07.123Z
-	RetiredAt *time.Time `json:"retired_at,omitempty"`
+	RetiredAt *Time `json:"retired_at,omitempty"`
 
 	// Scope Scope id assigned by the server, at most 2^53-1 (api-02).
 	//
@@ -2749,7 +2748,7 @@ type IdentitySummary struct {
 	// RetiredAt Present only when retired identities were asked for.
 	//
 	// Example: 2026-12-07T14:03:07.123Z
-	RetiredAt *time.Time `json:"retired_at,omitempty"`
+	RetiredAt *Time `json:"retired_at,omitempty"`
 
 	// Scope Scope id assigned by the server, at most 2^53-1 (api-02).
 	//
@@ -3052,7 +3051,7 @@ type ListReferencePage struct {
 // Example: {"accessed_at":"2026-12-06T14:03:07.123Z","channel":12,"content":"Tag the release, then publish.","context":{"harness":"claude-code","model":"opus"},"created_at":"2026-12-06T14:03:07.123Z","created_by":7,"id":88,"incorrect":false,"metadata":{"branch":"main","repo":"agentmesh"},"pruned":false,"revision":3,"served_count":0,"subject":"Release steps","tags":["release"],"updated_at":"2026-12-06T14:03:07.123Z","updated_by":7,"used_count":0}
 type Memory struct {
 	// AccessedAt Example: 2026-12-06T14:03:07.123Z
-	AccessedAt time.Time `json:"accessed_at"`
+	AccessedAt Time `json:"accessed_at"`
 
 	// Channel Immutable channel id assigned by the server, at most 2^53-1 (api-02).
 	//
@@ -3070,7 +3069,7 @@ type Memory struct {
 	Context *Context `json:"context,omitempty"`
 
 	// CreatedAt Example: 2026-12-06T14:03:07.123Z
-	CreatedAt time.Time `json:"created_at"`
+	CreatedAt Time `json:"created_at"`
 
 	// CreatedBy Immutable identity id assigned by the server, at most 2^53-1 (api-02, glossary-08).
 	//
@@ -3118,7 +3117,7 @@ type Memory struct {
 	Tags *[]Tag `json:"tags,omitempty"`
 
 	// UpdatedAt Example: 2026-12-06T14:03:07.123Z
-	UpdatedAt time.Time `json:"updated_at"`
+	UpdatedAt Time `json:"updated_at"`
 
 	// UpdatedBy Immutable identity id assigned by the server, at most 2^53-1 (api-02, glossary-08).
 	//
@@ -3206,7 +3205,7 @@ type MemoryRevision struct {
 	Context *Context `json:"context,omitempty"`
 
 	// CreatedAt Example: 2026-12-06T14:03:07.123Z
-	CreatedAt time.Time `json:"created_at"`
+	CreatedAt Time `json:"created_at"`
 
 	// CreatedBy Immutable identity id assigned by the server, at most 2^53-1 (api-02, glossary-08).
 	//
@@ -3239,7 +3238,7 @@ type MemoryRevision struct {
 	Tags *[]Tag `json:"tags,omitempty"`
 
 	// UpdatedAt Example: 2026-12-06T14:03:07.123Z
-	UpdatedAt time.Time `json:"updated_at"`
+	UpdatedAt Time `json:"updated_at"`
 
 	// UpdatedBy Immutable identity id assigned by the server, at most 2^53-1 (api-02, glossary-08).
 	//
@@ -3267,7 +3266,7 @@ type Message struct {
 	Content *string `json:"content,omitempty"`
 
 	// CreatedAt Example: 2026-12-06T14:03:07.123Z
-	CreatedAt time.Time `json:"created_at"`
+	CreatedAt Time `json:"created_at"`
 
 	// DisplayName The display name of the session the write named (delivery-08), at send time, at most 200 bytes. Absent when the request named no session.
 	//
@@ -3698,7 +3697,7 @@ type ResetCredentialResult struct {
 	// ExpiresAt For an agent: when that enrollment token expires (5 minutes by default, 1 second to 7 days; ADR 0005 Decision 31).
 	//
 	// Example: 2026-12-07T14:03:07.123Z
-	ExpiresAt *time.Time `json:"expires_at,omitempty"`
+	ExpiresAt *Time `json:"expires_at,omitempty"`
 }
 
 // Retention Per-channel retention overrides, in days (channel-16). An empty object clears every override.
@@ -3786,12 +3785,12 @@ type RevocationRequestClientAssertionType string
 // Example: {"created_at":"2026-12-06T14:03:07.123Z","done_at":"2026-12-07T14:03:07.123Z","id":3,"name":"pai","retired_at":"2026-12-07T14:03:07.123Z","state":"open"}
 type Scope struct {
 	// CreatedAt Example: 2026-12-06T14:03:07.123Z
-	CreatedAt time.Time `json:"created_at"`
+	CreatedAt Time `json:"created_at"`
 
 	// DoneAt Absent until done.
 	//
 	// Example: 2026-12-07T14:03:07.123Z
-	DoneAt *time.Time `json:"done_at,omitempty"`
+	DoneAt *Time `json:"done_at,omitempty"`
 
 	// Id Scope id assigned by the server, at most 2^53-1 (api-02).
 	//
@@ -3806,7 +3805,7 @@ type Scope struct {
 	// RetiredAt Absent until retired.
 	//
 	// Example: 2026-12-07T14:03:07.123Z
-	RetiredAt *time.Time `json:"retired_at,omitempty"`
+	RetiredAt *Time `json:"retired_at,omitempty"`
 
 	// State The lifecycle state (access-34).
 	//
@@ -3889,7 +3888,7 @@ type SearchHit struct {
 	Task *TaskId `json:"task,omitempty"`
 
 	// Time Example: 2026-12-06T14:03:07.123Z
-	Time time.Time `json:"time"`
+	Time Time `json:"time"`
 }
 
 // SearchHitKind The item kind.
@@ -3979,7 +3978,7 @@ type SearchRequest struct {
 	// Since Only items at or after this time.
 	//
 	// Example: 2026-12-06T14:03:07.123Z
-	Since *time.Time `json:"since,omitempty"`
+	Since *Time `json:"since,omitempty"`
 
 	// Tags Patterns, all of which must match (search-12).
 	//
@@ -3989,7 +3988,7 @@ type SearchRequest struct {
 	// Until Only items at or before this time.
 	//
 	// Example: 2026-12-07T14:03:07.123Z
-	Until *time.Time `json:"until,omitempty"`
+	Until *Time `json:"until,omitempty"`
 }
 
 // SearchRequestKinds Example: chat
@@ -4050,7 +4049,7 @@ type SendRequest struct {
 // Example: {"created_at":"2026-12-06T14:03:07.123Z","seq":1042,"thread_root":1042}
 type SendResult struct {
 	// CreatedAt Example: 2026-12-06T14:03:07.123Z
-	CreatedAt time.Time `json:"created_at"`
+	CreatedAt Time `json:"created_at"`
 
 	// Seq Message order key, assigned at commit and unique across the server, at most 2^53-1 (api-02, message-01).
 	//
@@ -4085,7 +4084,7 @@ type Session struct {
 	// LeaseExpiresAt When the lease runs out unless extended (delivery-03).
 	//
 	// Example: 2026-12-07T14:03:07.123Z
-	LeaseExpiresAt time.Time `json:"lease_expires_at"`
+	LeaseExpiresAt Time `json:"lease_expires_at"`
 
 	// ResumeToken Returned once; a resume issues a new one and the old stops working (delivery-04).
 	//
@@ -4110,7 +4109,7 @@ type SessionLease struct {
 	// LeaseExpiresAt The new lease expiry.
 	//
 	// Example: 2026-12-07T14:03:07.123Z
-	LeaseExpiresAt time.Time `json:"lease_expires_at"`
+	LeaseExpiresAt Time `json:"lease_expires_at"`
 }
 
 // SetCatchupBoundRequest Sets or clears the channel's catch-up bound (delivery-41).
@@ -4185,7 +4184,7 @@ type StatusEntry struct {
 	// Since The time the current or last status was set.
 	//
 	// Example: 2026-12-06T14:03:07.123Z
-	Since time.Time `json:"since"`
+	Since Time `json:"since"`
 
 	// Tag The current tag, or offline when the agent has no live session (status-04).
 	//
@@ -4248,7 +4247,7 @@ type StatusRevision struct {
 	Session SessionId `json:"session"`
 
 	// SetAt Example: 2026-12-06T14:03:07.123Z
-	SetAt time.Time `json:"set_at"`
+	SetAt Time `json:"set_at"`
 
 	// Tag The status tag.
 	//
@@ -4301,7 +4300,7 @@ type Subscription struct {
 	Channel ChannelId `json:"channel"`
 
 	// CreatedAt Example: 2026-12-06T14:03:07.123Z
-	CreatedAt time.Time `json:"created_at"`
+	CreatedAt Time `json:"created_at"`
 }
 
 // Tag A stored tag (glossary Tag): 1 to 32 bytes of a-z, 0-9 and '-', with at most one ':' between other characters. Always lowercase in responses.
@@ -4324,7 +4323,7 @@ type TagPattern = string
 // Example: {"created_at":"2026-12-06T14:03:07.123Z","tags":["review:*","urgent"]}
 type TagSubscription struct {
 	// CreatedAt Example: 2026-12-06T14:03:07.123Z
-	CreatedAt time.Time `json:"created_at"`
+	CreatedAt Time `json:"created_at"`
 
 	// Tags The patterns that must all match.
 	//
@@ -4389,7 +4388,7 @@ type Task struct {
 	// DeferredUntil Deferred until this time (task-50).
 	//
 	// Example: 2026-12-07T14:03:07.123Z
-	DeferredUntil *time.Time `json:"deferred_until,omitempty"`
+	DeferredUntil *Time `json:"deferred_until,omitempty"`
 
 	// Depth Derived: depth in the tree, top level 1 (task-32).
 	//
@@ -4409,7 +4408,7 @@ type Task struct {
 	// LeasedUntil The owner's lease (task-14).
 	//
 	// Example: 2026-12-07T14:03:07.123Z
-	LeasedUntil *time.Time `json:"leased_until,omitempty"`
+	LeasedUntil *Time `json:"leased_until,omitempty"`
 
 	// Metadata A map of lines to lines (message-22). At most 32 entries; a key is 1 to 64 bytes, a value at most 1024 bytes. An entry with an empty value is never stored (glossary-06). The server returns it unchanged and never interprets it.
 	//
@@ -4449,7 +4448,7 @@ type Task struct {
 	// ReclaimedAt Present after a reclaim (task-16).
 	//
 	// Example: 2026-12-06T14:03:07.123Z
-	ReclaimedAt *time.Time `json:"reclaimed_at,omitempty"`
+	ReclaimedAt *Time `json:"reclaimed_at,omitempty"`
 
 	// ReclaimedFrom Immutable identity id assigned by the server, at most 2^53-1 (api-02, glossary-08).
 	//
@@ -4477,7 +4476,7 @@ type Task struct {
 	Subject string `json:"subject"`
 
 	// UpdatedAt Example: 2026-12-06T14:03:07.123Z
-	UpdatedAt time.Time `json:"updated_at"`
+	UpdatedAt Time `json:"updated_at"`
 
 	// UpdatedBy Immutable identity id assigned by the server, at most 2^53-1 (api-02, glossary-08).
 	//
@@ -4535,7 +4534,7 @@ type TaskDetail struct {
 	// DeferredUntil Deferred until this time (task-50).
 	//
 	// Example: 2026-12-07T14:03:07.123Z
-	DeferredUntil *time.Time `json:"deferred_until,omitempty"`
+	DeferredUntil *Time `json:"deferred_until,omitempty"`
 
 	// Depth Derived: depth in the tree, top level 1 (task-32).
 	//
@@ -4555,7 +4554,7 @@ type TaskDetail struct {
 	// LeasedUntil The owner's lease (task-14).
 	//
 	// Example: 2026-12-07T14:03:07.123Z
-	LeasedUntil *time.Time `json:"leased_until,omitempty"`
+	LeasedUntil *Time `json:"leased_until,omitempty"`
 
 	// Metadata A map of lines to lines (message-22). At most 32 entries; a key is 1 to 64 bytes, a value at most 1024 bytes. An entry with an empty value is never stored (glossary-06). The server returns it unchanged and never interprets it.
 	//
@@ -4595,7 +4594,7 @@ type TaskDetail struct {
 	// ReclaimedAt Present after a reclaim (task-16).
 	//
 	// Example: 2026-12-06T14:03:07.123Z
-	ReclaimedAt *time.Time `json:"reclaimed_at,omitempty"`
+	ReclaimedAt *Time `json:"reclaimed_at,omitempty"`
 
 	// ReclaimedFrom Immutable identity id assigned by the server, at most 2^53-1 (api-02, glossary-08).
 	//
@@ -4623,7 +4622,7 @@ type TaskDetail struct {
 	Subject string `json:"subject"`
 
 	// UpdatedAt Example: 2026-12-06T14:03:07.123Z
-	UpdatedAt time.Time `json:"updated_at"`
+	UpdatedAt Time `json:"updated_at"`
 
 	// UpdatedBy Immutable identity id assigned by the server, at most 2^53-1 (api-02, glossary-08).
 	//
@@ -4823,7 +4822,7 @@ type TaskRevision struct {
 	// DeferredUntil Deferred until this time (task-50).
 	//
 	// Example: 2026-12-07T14:03:07.123Z
-	DeferredUntil *time.Time `json:"deferred_until,omitempty"`
+	DeferredUntil *Time `json:"deferred_until,omitempty"`
 
 	// Description At most 64 KiB. Absent when none.
 	//
@@ -4838,7 +4837,7 @@ type TaskRevision struct {
 	// LeasedUntil The owner's lease (task-14).
 	//
 	// Example: 2026-12-07T14:03:07.123Z
-	LeasedUntil *time.Time `json:"leased_until,omitempty"`
+	LeasedUntil *Time `json:"leased_until,omitempty"`
 
 	// Metadata A map of lines to lines (message-22). At most 32 entries; a key is 1 to 64 bytes, a value at most 1024 bytes. An entry with an empty value is never stored (glossary-06). The server returns it unchanged and never interprets it.
 	//
@@ -4868,7 +4867,7 @@ type TaskRevision struct {
 	// ReclaimedAt Present after a reclaim (task-16).
 	//
 	// Example: 2026-12-06T14:03:07.123Z
-	ReclaimedAt *time.Time `json:"reclaimed_at,omitempty"`
+	ReclaimedAt *Time `json:"reclaimed_at,omitempty"`
 
 	// ReclaimedFrom Immutable identity id assigned by the server, at most 2^53-1 (api-02, glossary-08).
 	//
@@ -4896,7 +4895,7 @@ type TaskRevision struct {
 	Subject string `json:"subject"`
 
 	// UpdatedAt Example: 2026-12-06T14:03:07.123Z
-	UpdatedAt time.Time `json:"updated_at"`
+	UpdatedAt Time `json:"updated_at"`
 
 	// UpdatedBy Immutable identity id assigned by the server, at most 2^53-1 (api-02, glossary-08).
 	//
@@ -5036,7 +5035,7 @@ type UpdateTaskRequest struct {
 	// LeasedUntil The owner's lease; must be in the future (task-14). Null removes it.
 	//
 	// Example: 2026-12-07T14:03:07.123Z
-	LeasedUntil *time.Time `json:"leased_until"`
+	LeasedUntil *Time `json:"leased_until"`
 
 	// Metadata Metadata in an update (api-04, JSON Merge Patch): each key named is set, a key set to null or an empty value is removed, and keys not named keep their values. Bounded like Metadata.
 	//
@@ -5122,7 +5121,7 @@ type WhoAmI struct {
 	// ExpiresAt When the presented server token expires.
 	//
 	// Example: 2026-12-07T14:03:07.123Z
-	ExpiresAt time.Time `json:"expires_at"`
+	ExpiresAt Time `json:"expires_at"`
 
 	// Id Immutable identity id assigned by the server, at most 2^53-1 (api-02, glossary-08).
 	//
@@ -5626,10 +5625,10 @@ type GetHistoryParams struct {
 	Sender *IdentityId `form:"sender,omitempty" json:"sender,omitempty"`
 
 	// Since Messages at or after this time.
-	Since *time.Time `form:"since,omitempty" json:"since,omitempty"`
+	Since *Time `form:"since,omitempty" json:"since,omitempty"`
 
 	// Until Messages at or before this time.
-	Until *time.Time `form:"until,omitempty" json:"until,omitempty"`
+	Until *Time `form:"until,omitempty" json:"until,omitempty"`
 
 	// ExcludeOriginSystem Leave out messages of this origin system (message-42).
 	ExcludeOriginSystem *Name `form:"exclude_origin_system,omitempty" json:"exclude_origin_system,omitempty"`

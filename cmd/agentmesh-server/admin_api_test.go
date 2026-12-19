@@ -516,7 +516,7 @@ func TestAdmin_SecondRun(t *testing.T) {
 	if err := json.Unmarshal([]byte(out2), &rev2); err != nil {
 		t.Fatal(err)
 	}
-	if rev1.RevokedAt == nil || rev2.RevokedAt == nil || !rev1.RevokedAt.Equal(*rev2.RevokedAt) {
+	if rev1.RevokedAt == nil || rev2.RevokedAt == nil || !time.Time(*rev1.RevokedAt).Equal(time.Time(*rev2.RevokedAt)) {
 		t.Fatalf("revoked_at changed on second run: %v vs %v", rev1.RevokedAt, rev2.RevokedAt)
 	}
 

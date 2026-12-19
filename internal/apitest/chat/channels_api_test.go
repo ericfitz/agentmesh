@@ -35,7 +35,7 @@ func page(t *testing.T, in *apitest.Instance, a fixture.Agent, query string) api
 func channelGet(t *testing.T, in *apitest.Instance, a fixture.Agent, id int64) api.Channel {
 	t.Helper()
 	var out api.Channel
-	if status := in.JSON(t, "GET", channelURL(id), &a, nil, &out); status != 200 || out.Id != id || out.CreatedAt.IsZero() {
+	if status := in.JSON(t, "GET", channelURL(id), &a, nil, &out); status != 200 || out.Id != id || time.Time(out.CreatedAt).IsZero() {
 		t.Fatalf("get %d: status %d body %+v", id, status, out)
 	}
 	return out
