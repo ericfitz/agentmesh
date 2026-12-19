@@ -17,8 +17,10 @@ Rewritten 2026-12-19 for ADR 0007 (workflow reset, Eric). It replaces the three-
 
 ## Gates
 
+- The scale-work moratorium, the parked latency targets and "no tests for tests" are ADR 0007 Decisions 1, 2 and 7.
+
 - `make check` is the Done gate for every PR. Report the tested SHA, the selected suites, the exit code and a sanitized summary, never raw logs.
-- `make release-check` (both engines, catalog parity, full CATS) runs before `part-2` merges to `main`, and before every release.
+- `make release-check` (both engines, catalog parity, the curated CATS gate) runs before `part-2` merges to `main`, and before every release.
 - With one agent there are no database locks. Run one `make` at a time per worktree.
 
 ## Reviews
@@ -30,7 +32,7 @@ Rewritten 2026-12-19 for ADR 0007 (workflow reset, Eric). It replaces the three-
 
 ## Integration
 
-- `part-2` merges to `main` after one `make release-check` and one whole-branch review. After that, PRs target `main` directly and the lead merges them once their gate and reviews pass. Merges use a merge commit.
+- `part-2` merges to `main` after one `make release-check` and one whole-branch review. After that, PRs target `main` directly and an agent may merge them once their gate and reviews pass. Merges use a merge commit.
 - Follow-ups go into one issue per branch, with a checklist. A bug that a use case hits gets its own issue. When more than 15 follow-up issues are open, feature work stops for a triage pass.
 
 ## Coding standards

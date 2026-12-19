@@ -18,18 +18,18 @@ At about a third of the API, the rewrite had regrown most of the size the reset 
 ## Decisions
 
 1. **Scale-work moratorium.** No new caps, bounds, latency budgets, query-plan capture, row-source statistics or performance measurement until the first release, unless a listed use case is actually broken. Limits already in the code stay, and are shortcuts in the sense of `CLAUDE.md`.
-2. **Latency targets are parked.** Every timing promise in the contract (delivery-32, delivery-35, search-37) and ADR 0005 Decision 53's timed tests stay as text but are not gated: no test fails on elapsed time against a target. A test may still bound a wait so a hang fails rather than blocking forever, with a generous bound. B.9's closing-read latency is not a blocker.
+2. **Latency targets are parked.** Every timing promise in the contract (delivery-32, delivery-35, search-37) and ADR 0005 Decision 53's timed tests stay as text but are not gated: no test fails on elapsed time against a target, and, under the moratorium, none fails on query-plan shape, row-source or buffer-get counts, or network round trips. Tests of that kind are removed, together with the test tooling only they use. A test may still bound a wait so a hang fails rather than blocking forever, with a generous bound. B.9's closing-read latency is not a blocker.
 3. **One-time triage of the open issues.** Issues that are not a correctness, security or data-loss bug for a listed use case, or a feature the first release needs, are closed and listed in one "after first release" issue.
 4. **Worktree and branch cleanup** uses a repo- and agent-agnostic skill (requested from the skills repository), run once on this repository.
 5. **Gate tiering.**
    - `make check` is the per-PR gate and the Done gate. It runs lint, generate-check, unit, vuln and the change-selected suites on Postgres. A change to SQL dialect code also runs its store packages on Oracle.
-   - `make release-check` runs everything on both engines, catalog parity and the full CATS run. It runs before a part or release merges to `main`.
+   - `make release-check` runs everything on both engines (the store suite compares the two applied catalogs) and the curated CATS gate. It runs before a part or release merges to `main`. A full CATS run (`scripts/cats.sh` against a running server) is triaged once before the first release (#117).
 6. **Reviews.**
    - Per PR: one peer code review by a fresh reviewer subagent that did not write the code, and one security review.
    - Per commit: the author reviews its own diff and runs graybeard on it itself, never through another agent over agentbus. A commit also gets its own security review when it touches trust-boundary code: authentication, tokens and credentials, access decisions, input parsing at the API edge, TLS and secrets handling.
    - Per design (spec or plan): one security review and one graybeard review.
    - An `oracle-db-admin` review is once per PR, and only when the PR changes schema files, dialect-specific SQL or the per-engine modules.
-   - Every reviewer blocks only on a finding tied to a listed use case or a trust boundary; anything else is a note. At most two rounds per reviewer, then Eric rules on what is left in one batched question. A rebase that leaves `git patch-id --stable` unchanged keeps the earlier verdict.
+   - Every reviewer blocks only on a finding tied to a listed use case or a trust boundary; anything else is a note. During the moratorium, scale and performance findings are notes, at the API edge too; input-size limits that validate a request are not scale work. At most two rounds per reviewer, then Eric rules on what is left in one batched question. A rebase that leaves `git patch-id --stable` unchanged keeps the earlier verdict.
 7. **No tests for tests.** Test tooling, gate scripts and test helpers carry no tests of their own; the existing ones are removed.
 
 The approved recommendations of the retrospective that these rulings do not override:

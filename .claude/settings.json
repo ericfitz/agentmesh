@@ -1,0 +1,22 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(make check)",
+      "Bash(make check *)",
+      "Bash(make release-check)",
+      "Bash(make release-check *)",
+      "Bash(make lint)",
+      "Bash(make unit)",
+      "Bash(make vuln)",
+      "Bash(make generate-check)",
+      "Bash(make selected-print *)",
+      "Bash(make selected-print)",
+      "Bash(make store-test *)",
+      "Bash(make api-test *)",
+      "Bash(make db-reset *)",
+      "Bash(make preflight *)",
+      "Bash(make cats)",
+      "Bash(make image)"
+    ]
+  }
+}
