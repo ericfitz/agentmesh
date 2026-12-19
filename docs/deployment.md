@@ -444,6 +444,21 @@ agentmesh-server admin admins remove --config <file> --name <name>
   validated with the same strict JWKS rules as the API (`1` to `10` Ed25519 or
   P-256 public keys, no private fields or unknown members).
 
+## Retiring an administrator
+
+Retiring an identity (`POST /v1/identities/{id}/retire`) revokes its
+credentials, registration access tokens, server tokens, and any pending
+enrollment tokens bound to that identity (`identity-57`). It does **not**
+automatically revoke unbound or multi-use enrollment tokens that a retired
+administrator previously created (ADR 0005 Decision 61). After retiring a
+compromised or departing administrator, query the audit log for
+`operation="create_enrollment_token"` lines with that administrator as `actor`
+to list the token IDs it created (each line records the numeric token ID in the
+`target` field), inspect remaining active tokens with
+`GET /v1/enrollment-tokens` (or `agentmesh-server admin enrollment-token list`),
+and revoke any unwanted tokens by hand (`POST /v1/enrollment-tokens/{id}/revoke`
+or `agentmesh-server admin enrollment-token revoke --id <id>`).
+
 ## TLS and the listener rule
 
 The server terminates TLS (1.2 or newer) from `tls_cert_file` and

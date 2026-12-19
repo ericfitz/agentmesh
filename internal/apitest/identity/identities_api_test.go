@@ -446,6 +446,29 @@ func TestRule_identity_27_Whoami(t *testing.T) {
 	}
 }
 
+func listAllIdentities(t *testing.T, in *apitest.Instance, caller fixture.Agent, query string) []identitySummaryBody {
+	t.Helper()
+	var all []identitySummaryBody
+	cursorVal := ""
+	for range 200 {
+		u := "/v1/identities?" + query
+		if cursorVal != "" {
+			u += "&cursor=" + url.QueryEscape(cursorVal)
+		}
+		var page identityPageBody
+		if status := in.JSON(t, "GET", u, &caller, nil, &page); status != 200 {
+			t.Fatalf("GET %s: status %d", u, status)
+		}
+		all = append(all, page.Items...)
+		if page.NextCursor == nil || *page.NextCursor == "" {
+			return all
+		}
+		cursorVal = *page.NextCursor
+	}
+	t.Fatal("list walk did not terminate")
+	return nil
+}
+
 func TestRule_identity_53_List(t *testing.T) {
 	in := apitest.StartReal(t)
 	adm := fixture.NewAgent(t, in.Env, fixture.WithAdmin())
@@ -460,28 +483,7 @@ func TestRule_identity_53_List(t *testing.T) {
 		t.Fatalf("retire retAg: %v", err)
 	}
 
-	walk := func(query string) []identitySummaryBody {
-		t.Helper()
-		var all []identitySummaryBody
-		cursorVal := ""
-		for range 200 {
-			u := "/v1/identities?" + query
-			if cursorVal != "" {
-				u += "&cursor=" + url.QueryEscape(cursorVal)
-			}
-			var page identityPageBody
-			if status := in.JSON(t, "GET", u, &adm, nil, &page); status != 200 {
-				t.Fatalf("GET %s: status %d", u, status)
-			}
-			all = append(all, page.Items...)
-			if page.NextCursor == nil || *page.NextCursor == "" {
-				return all
-			}
-			cursorVal = *page.NextCursor
-		}
-		t.Fatal("list walk did not terminate")
-		return nil
-	}
+	walk := func(query string) []identitySummaryBody { return listAllIdentities(t, in, adm, query) }
 
 	// Default list: live identities only; no server; liveAg has live=false (no session) and inbox set.
 	def := walk("limit=200")

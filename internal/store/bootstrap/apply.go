@@ -195,8 +195,8 @@ func (s *Store) applyTx(ctx context.Context, tx *sql.Tx, f bootstrapfile.File, r
 	if err := locks.Acquire(ctx, tx, d, "bootstrap", bootstrapLockWait); err != nil {
 		return err
 	}
-	if len(f.Admins) > 0 {
-		if err := locks.Acquire(ctx, tx, d, "admins", store.LockWait); err != nil {
+	if len(f.Admins) > 0 || len(f.Tokens) > 0 {
+		if err := s.ids.LockForIssue(ctx, tx, bootstrapLockWait); err != nil {
 			return err
 		}
 	}

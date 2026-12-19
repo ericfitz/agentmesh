@@ -172,50 +172,10 @@ func (s *Store) LockForReset(ctx context.Context, tx *sql.Tx, targetID int64) er
 	if targetID <= 0 {
 		return nil
 	}
-	d := s.db.Dialect()
-	p := d.Placeholder
-	if err := locks.Acquire(ctx, tx, d, "admins", store.LockWait); err != nil {
+	if err := locks.Acquire(ctx, tx, s.db.Dialect(), "admins", store.LockWait); err != nil {
 		return err
 	}
-	setup, suffix, reset, err := d.ForUpdate(store.LockWait)
-	if err != nil {
-		return err
-	}
-	if setup != "" {
-		if _, err := tx.ExecContext(ctx, setup); err != nil {
-			return s.db.Describe("identities: reset enroll lock setup", err)
-		}
-	}
-	qerr := func() error {
-		rows, err := tx.QueryContext(ctx,
-			"SELECT id FROM enroll_tokens"+ //nolint:gosec // dialect text and placeholders only; values are bound
-				" WHERE identity_id = "+p(1)+" AND uses_left > 0 AND revoked_at IS NULL AND replaces = "+p(2)+
-				" ORDER BY id ASC"+suffix,
-			targetID, d.Bool(true))
-		if err != nil {
-			return s.db.Describe("identities: lock bound reset tokens", err)
-		}
-		defer func() { _ = rows.Close() }()
-		for rows.Next() {
-			var id int64
-			if err := rows.Scan(&id); err != nil {
-				return s.db.Describe("identities: scan bound reset tokens", err)
-			}
-		}
-		if err := rows.Err(); err != nil {
-			return s.db.Describe("identities: scan bound reset tokens", err)
-		}
-		return nil
-	}()
-	if qerr != nil {
-		return qerr
-	}
-	if reset != "" {
-		if _, rerr := tx.ExecContext(ctx, reset); rerr != nil {
-			return s.db.Describe("identities: reset enroll lock reset", rerr)
-		}
-	}
-	return nil
+	return s.lockBoundTokens(ctx, tx, targetID, "", true)
 }
 
 // ResetCredential requires LockForReset followed by the target's identity row

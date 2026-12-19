@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"log/slog"
+	"net/http"
 	"strconv"
 
 	"github.com/ericfitz/agentmesh/internal/access"
@@ -12,9 +13,12 @@ import (
 	"github.com/ericfitz/agentmesh/internal/credential"
 	"github.com/ericfitz/agentmesh/internal/cursor"
 	"github.com/ericfitz/agentmesh/internal/handlers/kit"
+	"github.com/ericfitz/agentmesh/internal/middleware"
 	"github.com/ericfitz/agentmesh/internal/name"
 	"github.com/ericfitz/agentmesh/internal/problem"
 	"github.com/ericfitz/agentmesh/internal/secret"
+	"github.com/ericfitz/agentmesh/internal/store"
+	"github.com/ericfitz/agentmesh/internal/store/dialect"
 	"github.com/ericfitz/agentmesh/internal/store/hook"
 	"github.com/ericfitz/agentmesh/internal/store/identities"
 	"github.com/ericfitz/agentmesh/internal/store/ports"
@@ -57,17 +61,9 @@ func APIToCredentialJWKs(jwks *api.Jwks) []credential.JWK {
 // ToAPICreatedIdentity converts a created agent record into the API's
 // CreatedIdentity response form (including one-time secrets when present).
 func ToAPICreatedIdentity(created identities.CreatedAgent) api.CreatedIdentity {
-	idObj := api.Identity{
-		Id:        created.View.ID(),
-		Name:      created.View.Name(),
-		Kind:      api.IdentityKind(created.View.Kind()),
-		Admin:     created.View.Admin(),
-		CreatedAt: api.Time(created.CreatedAt),
+	body := api.CreatedIdentity{
+		Identity: toAPIIdentity(identities.Record{View: created.View, CreatedAt: created.CreatedAt}),
 	}
-	if sc, ok := created.View.ScopeID(); ok {
-		idObj.Scope = &sc
-	}
-	body := api.CreatedIdentity{Identity: idObj}
 	if sec := created.Secret.Reveal(); sec != "" {
 		body.ClientSecret = &sec
 	}
@@ -425,4 +421,156 @@ func (h Handlers) ResetCredential(ctx context.Context, req api.ResetCredentialRe
 	return api.ResetCredential200JSONResponse{
 		Body: ToAPIResetCredentialResult(tok, rawTok),
 	}, nil
+}
+
+func toAPIIdentity(rec identities.Record) api.Identity {
+	id := api.Identity{
+		Id:        rec.View.ID(),
+		Name:      rec.View.Name(),
+		Kind:      api.IdentityKind(rec.View.Kind()),
+		Admin:     rec.View.Admin(),
+		CreatedAt: api.Time(rec.CreatedAt),
+	}
+	if rec.RetiredAt != nil {
+		rt := *rec.RetiredAt
+		id.RetiredAt = (*api.Time)(&rt)
+	}
+	if sc, ok := rec.View.ScopeID(); ok {
+		id.Scope = &sc
+	}
+	return id
+}
+
+// retireError maps retirement failures to API problems, falling back to
+// retryable 503 unavailable when the outer txCtx deadline expired (while
+// reqCtx stayed live) and an unclassified driver error (such as bare Oracle
+// ORA-01013) caused kit.Problem to return internal.
+func retireError(reqCtx, txCtx context.Context, d kit.Deps, err error) error {
+	p := kit.Problem(d, err)
+	if pe, ok := errors.AsType[*problem.Error](p); ok && pe.Code == problem.Internal &&
+		errors.Is(txCtx.Err(), context.DeadlineExceeded) && reqCtx.Err() == nil {
+		return middleware.StoreProblem(dialect.LostConnection, false)
+	}
+	return p
+}
+
+// RetireIdentity retires an identity and revokes all of its credentials,
+// tokens, sessions, subscriptions, and inbox in one transaction (identity-51,
+// identity-55 to identity-59, identity-69, identity-70, identity-43,
+// identity-07, log-05, ADR 0005 Decision 56).
+func (h Handlers) RetireIdentity(ctx context.Context, req api.RetireIdentityRequestObject) (_ api.RetireIdentityResponseObject, err error) {
+	p, err := kit.Principal(ctx)
+	if err != nil {
+		return nil, err
+	}
+	dec, err := access.Decide(&p, "retire_identity", access.ServerFacts("retire_identity"))
+	if err != nil {
+		return nil, kit.Problem(h.d, err)
+	}
+	if !dec.Allowed() {
+		return nil, problem.New(dec.Code(), "Administrator access is required.")
+	}
+	// From here the caller is an administrator: every result is audited (Decision 34).
+	attempt := kit.BeginAttempt(ctx, h.d.Log, "retire_identity")
+	attempt.Target(strconv.FormatInt(req.IdentityId, 10))
+	defer attempt.Finish(&err)
+	if _, err := kit.Session(ctx, h.d, p, req.Params.AgentmeshSession); err != nil {
+		return nil, err
+	}
+
+	hook.Reach(ctx, "identity.retire.before_lock")
+
+	// Bound the total lock-wait + set-based retirement transaction.
+	// 3 * LockWait (15 s) leaves headroom above OnRetire's 10 s inner deadline
+	// (LockWait + 5 s workAllowance, Decision 56).
+	txCtx, cancel := context.WithTimeout(ctx, 3*store.LockWait)
+	defer cancel()
+
+	key, fp := kit.Idem(ctx)
+	var (
+		rec     identities.Record
+		changed bool
+	)
+	res, replayed, err := h.d.Idem.Run(txCtx, ports.IdemRequest{
+		IdentityID:  p.IdentityID(),
+		Operation:   "retire_identity",
+		Key:         key,
+		Fingerprint: fp,
+	}, func(context.Context) error {
+		// Current authorization and session validation already ran above
+		// before Idem.Run, so both fresh runs and replays are authorized
+		// before touching receipts.
+		return nil
+	}, func(txCtx context.Context, tx *sql.Tx) (ports.IdemResult, error) {
+		// Global lock order: lock_rows("admins") -> bound enroll_tokens ->
+		// identities (caller and target in ascending id) -> Stream A/B writes.
+		// When found is false, never lock or adopt a target that commits later
+		// in READ COMMITTED without prelocking its bound tokens; still revalidate
+		// the caller first so 401/403 precede 404.
+		found, lerr := h.s.Identities.LockForRetire(txCtx, tx, req.IdentityId)
+		if lerr != nil {
+			return ports.IdemResult{}, lerr
+		}
+		var others []int64
+		if found {
+			others = []int64{req.IdentityId}
+		}
+		lp, locked, lerr := kit.LockCaller(txCtx, h.d, tx, p, others...)
+		if lerr != nil {
+			return ports.IdemResult{}, lerr
+		}
+		d2, derr := access.Decide(&lp, "retire_identity", access.ServerFacts("retire_identity"))
+		if derr != nil {
+			return ports.IdemResult{}, derr
+		}
+		if !d2.Allowed() {
+			return ports.IdemResult{}, problem.New(d2.Code(), "Administrator access is required.")
+		}
+		if !found {
+			return ports.IdemResult{Problem: problem.New(problem.NotFound, "The identity was not found.")}, nil
+		}
+		target := locked[req.IdentityId]
+		_, chg, rerr := h.s.Identities.Retire(txCtx, tx, target, false)
+		switch {
+		case errors.Is(rerr, identities.ErrReserved):
+			return ports.IdemResult{Problem: problem.New(problem.Conflict, "Cannot retire the server identity.")}, nil
+		case errors.Is(rerr, identities.ErrLastAdmin):
+			return ports.IdemResult{Problem: problem.New(problem.Conflict, "Cannot retire the last live administrator.")}, nil
+		case rerr != nil:
+			return ports.IdemResult{}, rerr
+		}
+		// Read the full record inside tx before commit (avoids #106 read-after-commit).
+		r, rerr := h.s.Identities.RecordByID(txCtx, tx, target.ID())
+		if rerr != nil {
+			return ports.IdemResult{}, rerr
+		}
+		rec = r
+		changed = chg
+		return ports.IdemResult{Status: http.StatusOK, ID: target.ID()}, nil
+	})
+	if err != nil {
+		switch {
+		case errors.Is(ctx.Err(), context.Canceled):
+			attempt.Attr(slog.String("cancel_cause", "client_canceled"))
+		case errors.Is(txCtx.Err(), context.DeadlineExceeded) || errors.Is(err, context.DeadlineExceeded):
+			attempt.Attr(slog.String("cancel_cause", "deadline_exceeded"))
+		}
+		return nil, retireError(ctx, txCtx, h.d, err)
+	}
+	if replayed {
+		attempt.Skip()
+	}
+	if res.Problem != nil {
+		return nil, res.Problem
+	}
+	if replayed {
+		rec, err = h.s.Identities.RecordByID(ctx, h.d.DB.SQL(), res.ID)
+		if err != nil {
+			return nil, kit.Problem(h.d, err)
+		}
+	} else {
+		attempt.Attr(slog.String("target_name", rec.View.Name()))
+		attempt.Attr(slog.Bool("changed", changed))
+	}
+	return api.RetireIdentity200JSONResponse{Body: toAPIIdentity(rec)}, nil
 }

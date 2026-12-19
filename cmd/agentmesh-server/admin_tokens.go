@@ -78,7 +78,7 @@ func runAdminTokens(ctx context.Context, args, env []string, stdout, stderr io.W
 
 // adminEnrollCreate issues an enrollment token (identity-60, identity-54,
 // log-05) using the API's validation rules and lock order:
-// ScopeByName (plain read on tx) -> LockScope -> IssueEnrollToken.
+// LockForIssue -> ScopeByName (plain read on tx) -> LockScope -> IssueEnrollToken.
 func adminEnrollCreate(ctx context.Context, cfgPath string, uses int, expiresIn *int, label, idName *string, scopeName string, env []string, stdout, stderr io.Writer) int {
 	const (
 		cmd = "admin enrollment-token create"
@@ -108,6 +108,10 @@ func adminEnrollCreate(ctx context.Context, cfgPath string, uses int, expiresIn 
 	err := db.InTx(txCtx, func(tx *sql.Tx) error {
 		tok = identities.EnrollToken{}
 		raw = secret.String{}
+		// Global lock order: lock_rows("admins") before resolveScope (which locks scopes).
+		if lerr := ids.LockForIssue(txCtx, tx, store.LockWait); lerr != nil {
+			return lerr
+		}
 		scopePtr, serr := resolveScope(txCtx, tx, ids, scopeName)
 		if serr != nil {
 			return serr
