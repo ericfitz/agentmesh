@@ -15,6 +15,7 @@ import (
 	"github.com/ericfitz/agentmesh/internal/store/hook"
 	"github.com/ericfitz/agentmesh/internal/store/identities"
 	"github.com/ericfitz/agentmesh/internal/store/ports"
+	"github.com/ericfitz/agentmesh/internal/store/ports/portstest"
 	"github.com/ericfitz/agentmesh/internal/store/storetest"
 )
 
@@ -23,7 +24,7 @@ func TestMain(m *testing.M) { storetest.Main(m, storetest.Options{}) }
 func newStore(db *store.DB, inboxes bool) *identities.Store {
 	ch := channels.NewStore(db)
 	del := delivery.NewStore(db, ch, delivery.Options{Inboxes: inboxes})
-	return identities.NewStore(db, identities.Seams{Inbox: del})
+	return identities.NewStore(db, identities.Seams{Inbox: del, Reset: &portstest.Reset{}})
 }
 
 func TestRule_channel_05_InboxAtCreation(t *testing.T) {

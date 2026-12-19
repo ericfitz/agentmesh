@@ -407,10 +407,6 @@ func (h Handlers) ResetCredential(ctx context.Context, req api.ResetCredentialRe
 		case rerr != nil:
 			return rerr
 		}
-		// A reset ends every session of the identity (Decision 24 amendment).
-		if rerr := h.s.Reset.OnCredentialReset(ctx, tx, target.ID()); rerr != nil {
-			return rerr
-		}
 		tok = issued
 		rawTok = raw
 		targetName = target.Name()

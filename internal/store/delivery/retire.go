@@ -15,15 +15,15 @@ var _ ports.Retirer = (*Store)(nil)
 
 // OnRetire runs in the retirement transaction, after credential revocation.
 // The caller holds the identity lock. Keep the order sessions, inbox, watch.
-// Never write a message or take the commit-order lock here.
+// Never write a message or take the commit-order lock here. The inbox and
+// watch locks keep their native wait after cleanup.
 func (s *Store) OnRetire(ctx context.Context, tx *sql.Tx, identityID int64) error {
 	return bounded(ctx, func(ctx context.Context) error { return s.retire(ctx, tx, identityID) })
 }
 
 // bounded runs fn under the cleanup deadline. All session writers hold the
 // identity first. Bound the whole operation even if an out-of-band writer
-// holds a session row without its owner. Leave the inbox and watch locks
-// their native wait after cleanup.
+// holds a session row without its owner.
 func bounded(ctx context.Context, fn func(context.Context) error) error {
 	const workAllowance = 5 * time.Second
 	ctx, cancel := context.WithTimeout(ctx, store.LockWait+workAllowance)

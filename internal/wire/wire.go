@@ -70,7 +70,7 @@ func Build(cfg config.Config, db *store.DB, log *slog.Logger, poller *wake.Polle
 	b.Tokens = tokens.NewStore(db)
 	b.Channels = channels.NewStore(db)
 	b.Delivery = newDeliveryStore(b)
-	b.Identities = identities.NewStore(db, identities.Seams{Inbox: b.Delivery, Retire: b.Delivery})
+	b.Identities = identities.NewStore(db, identities.Seams{Inbox: b.Delivery, Reset: b.Delivery, Retire: b.Delivery})
 	settings := SettingsOf(cfg)
 	settings.Issuer = issuer
 	b.Deps = kit.Deps{DB: db, Log: log, Settings: settings}

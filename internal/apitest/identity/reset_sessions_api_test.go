@@ -42,4 +42,7 @@ func TestRule_identity_52_ResetEndsSessions(t *testing.T) {
 	if n := count(); n != 0 {
 		t.Fatalf("%d unclosed sessions after reset, want 0", n)
 	}
+	if st, _, _ := rawReq(t, in, http.MethodGet, "/v1/whoami", "", "", "Authorization", "Bearer "+target.Token); st != http.StatusUnauthorized {
+		t.Fatalf("old server token after reset = %d, want 401", st)
+	}
 }
