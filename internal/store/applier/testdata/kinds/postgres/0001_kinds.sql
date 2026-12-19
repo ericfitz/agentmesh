@@ -49,3 +49,6 @@ ALTER TABLE k_t DROP COLUMN c
 
 -- +stmt drop-table k_gone
 DROP TABLE k_gone
+
+-- +stmt drop-index k_t.k_t_a_ix
+DROP INDEX k_t_a_ix

@@ -499,9 +499,9 @@ func TestApplier_ResumeAfterDeath(t *testing.T) {
 
 func TestApplier_ResumeEachKind(t *testing.T) {
 	targets := map[int]string{3: "table", 4: "column", 5: "not-null", 6: "null", 7: "index", 8: "constraint-pk",
-		9: "constraint-unique", 10: "constraint-fk", 11: "grant", 12: "drop-constraint", 13: "drop-column", 14: "drop-table"}
+		9: "constraint-unique", 10: "constraint-fk", 11: "grant", 12: "drop-constraint", 13: "drop-column", 14: "drop-table", 15: "drop-index"}
 	storetest.EachEngine(t, func(t *testing.T, env *storetest.Env) {
-		for _, n := range []int{3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14} {
+		for _, n := range []int{3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15} {
 			t.Run(targets[n], func(t *testing.T) {
 				f := newFx(t, env)
 				files := f.load("kinds")

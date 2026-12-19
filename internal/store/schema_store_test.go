@@ -99,6 +99,7 @@ func TestCatalog_Descriptors(t *testing.T) {
 			{dialect.KindDropTable, obj(dialect.Object{Table: "no_such_table"})},
 			{dialect.KindDropColumn, obj(dialect.Object{Table: "identities", Column: "no_such_column"})},
 			{dialect.KindDropConstraint, obj(dialect.Object{Table: "identities", Constraint: "no_such_constraint"})},
+			{dialect.KindDropIndex, obj(dialect.Object{Table: "server_tokens", Index: "no_such_ix"})},
 		}
 		for _, y := range yes {
 			if !has(y.k, y.o) {
@@ -126,6 +127,7 @@ func TestCatalog_Descriptors(t *testing.T) {
 			{"a foreign key to another table", dialect.KindConstraint, fk},
 			{"a table that exists, as dropped", dialect.KindDropTable, obj(dialect.Object{Table: "identities"})},
 			{"a column that exists, as dropped", dialect.KindDropColumn, obj(dialect.Object{Table: "identities", Column: "name"})},
+			{"an index that exists, as dropped", dialect.KindDropIndex, obj(dialect.Object{Table: "server_tokens", Index: "server_tokens_identity_ix"})},
 			{"a constraint that exists, as dropped", dialect.KindDropConstraint, obj(dialect.Object{Table: "identities", Constraint: "identities_pk"})},
 		}
 		for _, n := range no {

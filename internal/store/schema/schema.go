@@ -295,6 +295,10 @@ func parseHeader(h string) (Statement, error) {
 		if err = want(1); err == nil {
 			o.Table, o.Constraint, err = parseDotted(args[0])
 		}
+	case dialect.KindDropIndex:
+		if err = want(1); err == nil {
+			o.Table, o.Index, err = parseDotted(args[0])
+		}
 	default:
 		return Statement{}, fmt.Errorf("unknown kind %q", k)
 	}
