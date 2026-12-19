@@ -82,6 +82,8 @@ func (s *statusWriter) Unwrap() http.ResponseWriter { return s.ResponseWriter }
 type reqInfo struct {
 	op       *opmeta.Op
 	identity string // the authenticated identity's name (log-02)
+	session  string // the validated session's opaque id (log-02)
+	channel  string // the resolved channel's name, after an allowed decision (log-02)
 }
 
 type reqInfoKey struct{}
@@ -91,9 +93,28 @@ func infoFrom(ctx context.Context) *reqInfo {
 	return i
 }
 
+// NoteSession records the request's session id for the access log (log-02).
+// Call it only after the session is resolved as the caller's own. It does
+// nothing when ctx carries no access log.
+func NoteSession(ctx context.Context, id string) {
+	if i := infoFrom(ctx); i != nil {
+		i.session = id
+	}
+}
+
+// NoteChannel records the request's channel name for the access log (log-02).
+// Call it only with the stored name, after the access decision allowed the
+// operation. It does nothing when ctx carries no access log.
+func NoteChannel(ctx context.Context, name string) {
+	if i := infoFrom(ctx); i != nil {
+		i.channel = name
+	}
+}
+
 // AccessLog writes one line per request (log-02): method, the route
 // template (never the raw path or the query string), status, duration, request_id, the operation's name and a
-// problem's code, and the identity's name once authenticated. No header value, query value or body byte is logged
+// problem's code, the identity's name once authenticated, and the session and
+// channel once a handler notes them (NoteSession, NoteChannel). No header value, query value or body byte is logged
 // (log-03). A request whose handler panicked is logged as the 500 internal
 // that Recover answers.
 func AccessLog(log *slog.Logger) func(http.Handler) http.Handler {
@@ -137,6 +158,12 @@ func AccessLog(log *slog.Logger) func(http.Handler) http.Handler {
 				}
 				if info.identity != "" {
 					attrs = append(attrs, slog.String("identity", info.identity))
+				}
+				if info.session != "" {
+					attrs = append(attrs, slog.String("session", info.session))
+				}
+				if info.channel != "" {
+					attrs = append(attrs, slog.String("channel", info.channel))
 				}
 				if code != "" {
 					attrs = append(attrs, slog.String("code", string(code)))

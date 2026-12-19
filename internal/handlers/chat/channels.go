@@ -37,6 +37,7 @@ func (h Handlers) GetChannel(ctx context.Context, req api.GetChannelRequestObjec
 	if !dec.Allowed() {
 		return nil, problem.New(dec.Code(), "The object was not found.")
 	}
+	kit.NoteChannel(ctx, ch.View)
 	return api.GetChannel200JSONResponse{Body: toChannel(ch)}, nil
 }
 

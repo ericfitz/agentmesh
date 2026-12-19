@@ -14,6 +14,7 @@ import (
 	"github.com/ericfitz/agentmesh/internal/middleware"
 	"github.com/ericfitz/agentmesh/internal/problem"
 	"github.com/ericfitz/agentmesh/internal/store"
+	storedelivery "github.com/ericfitz/agentmesh/internal/store/delivery"
 	"github.com/ericfitz/agentmesh/internal/store/dialect"
 	"github.com/ericfitz/agentmesh/internal/store/idrow"
 	"github.com/ericfitz/agentmesh/internal/store/ports"
@@ -71,7 +72,27 @@ func Session(ctx context.Context, d Deps, p access.Principal, header *string) (*
 	if err != nil {
 		return nil, Problem(d, err)
 	}
+	NoteSession(ctx, v)
 	return &v, nil
+}
+
+// NoteSession records a session the caller owns for the access log (log-02).
+// Call it only once the session is resolved as the caller's own and any
+// access decision allowed the operation. A session named in the path
+// (touch, close) is logged even when lapsed, since the decision proved it the
+// caller's; a lapsed Agentmesh-Session header stops at session_lapsed inside
+// Session and is not logged.
+func NoteSession(ctx context.Context, v access.SessionView) {
+	middleware.NoteSession(ctx, storedelivery.FormatSessionID(v.ID()))
+}
+
+// NoteChannel records the stored name of a channel for the access log
+// (log-02). Call it only after an access decision that requires visibility
+// (see, read or write) allowed the operation: a denied or hidden channel is
+// never logged. unsubscribe (access-15) and receive or watch filters can allow
+// a caller who cannot see the channel, so they never call it.
+func NoteChannel(ctx context.Context, ch access.ChannelView) {
+	middleware.NoteChannel(ctx, ch.Name())
 }
 
 // SessionBeforeError handles a validation failure after access was granted

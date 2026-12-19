@@ -104,7 +104,7 @@ func (s *Stub) UpdateTask(_ context.Context, req api.UpdateTaskRequestObject) (a
 // SendMessage answers 201 with a fixed result.
 func (s *Stub) SendMessage(_ context.Context, req api.SendMessageRequestObject) (api.SendMessageResponseObject, error) {
 	s.record("sendMessage", req)
-	return api.SendMessage201JSONResponse{Body: api.SendResult{Seq: 1042, CreatedAt: time.Date(2026, 12, 6, 14, 3, 7, 123e6, time.UTC)}}, nil
+	return api.SendMessage201JSONResponse{Body: api.SendResult{Seq: 1042, CreatedAt: api.Time(time.Date(2026, 12, 6, 14, 3, 7, 123e6, time.UTC))}}, nil
 }
 
 // Whoami answers the principal's name, or unauthenticated when the context holds none.
@@ -115,7 +115,7 @@ func (s *Stub) Whoami(ctx context.Context, req api.WhoamiRequestObject) (api.Who
 		return nil, problem.New(problem.Unauthenticated, "No valid token was presented.")
 	}
 	return api.Whoami200JSONResponse{Body: api.WhoAmI{
-		Id: p.IdentityID(), Name: p.Name(), Kind: api.WhoAmIKind(p.Kind()), Admin: p.Admin(), ExpiresAt: p.TokenExpiresAt(),
+		Id: p.IdentityID(), Name: p.Name(), Kind: api.WhoAmIKind(p.Kind()), Admin: p.Admin(), ExpiresAt: api.Time(p.TokenExpiresAt()),
 	}}, nil
 }
 

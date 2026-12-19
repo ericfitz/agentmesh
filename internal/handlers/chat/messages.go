@@ -27,7 +27,7 @@ func messageDenied(dec access.Decision) error {
 // sendBody projects the receipt for the current reader, including on replay.
 // A write-only sender never learns another message's thread root.
 func (h Handlers) sendBody(ctx context.Context, p access.Principal, res ports.IdemResult) (api.SendResult, error) {
-	out := api.SendResult{Seq: res.Seq, CreatedAt: res.Time}
+	out := api.SendResult{Seq: res.Seq, CreatedAt: api.Time(res.Time)}
 	ch, acl, _, err := h.s.Channels.Load(ctx, h.d.DB.SQL(), p.IdentityID(), res.ID)
 	if errors.Is(err, ports.ErrNotFound) {
 		return out, nil
@@ -76,6 +76,7 @@ func (h Handlers) SendMessage(ctx context.Context, req api.SendMessageRequestObj
 		}
 		return nil, problem.New(dec.Code(), "The object was not found.")
 	}
+	kit.NoteChannel(ctx, ch.View)
 	if req.Body == nil {
 		return nil, kit.SessionBeforeError(ctx, h.d, p, req.Params.AgentmeshSession, invalid("content", "required"))
 	}
@@ -140,7 +141,7 @@ func (h Handlers) SendMessage(ctx context.Context, req api.SendMessageRequestObj
 			return ports.IdemResult{}, err
 		}
 		// Match the message row and the stored receipt on both engines.
-		out = api.SendResult{Seq: r.Seq, CreatedAt: r.CreatedAt.UTC().Truncate(time.Millisecond)}
+		out = api.SendResult{Seq: r.Seq, CreatedAt: api.Time(r.CreatedAt)}
 		if m.SenderMayRead {
 			out.ThreadRoot = &r.ThreadRoot
 		}
@@ -162,7 +163,7 @@ func (h Handlers) SendMessage(ctx context.Context, req api.SendMessageRequestObj
 }
 
 func toMessage(m messages.Message) api.Message {
-	out := api.Message{Channel: m.ChannelID, Seq: m.Seq, CreatedAt: m.CreatedAt, Sender: m.SenderID, SenderKind: api.MessageSenderKind(m.SenderKind), Type: api.MessageType(m.Type), ThreadRoot: m.ThreadRoot, ReplyTo: m.ReplyTo, Redacted: m.Redacted}
+	out := api.Message{Channel: m.ChannelID, Seq: m.Seq, CreatedAt: api.Time(m.CreatedAt), Sender: m.SenderID, SenderKind: api.MessageSenderKind(m.SenderKind), Type: api.MessageType(m.Type), ThreadRoot: m.ThreadRoot, ReplyTo: m.ReplyTo, Redacted: m.Redacted}
 	if m.SessionID != nil {
 		id := strconv.FormatInt(*m.SessionID, 10)
 		out.Session = &id
@@ -201,11 +202,12 @@ func (h Handlers) GetHistory(ctx context.Context, req api.GetHistoryRequestObjec
 		}
 		return nil, problem.New(dec.Code(), "The object was not found.")
 	}
+	kit.NoteChannel(ctx, ch.View)
 	q := req.Params
 	if q.Before != nil && q.After != nil {
 		return nil, invalid("before", "cannot be combined with after")
 	}
-	filter := messages.HistoryQuery{ChannelID: req.ChannelId, Before: q.Before, After: q.After, Limit: 50, SenderID: q.Sender, ThreadRoot: q.ThreadRoot, Since: q.Since, Until: q.Until}
+	filter := messages.HistoryQuery{ChannelID: req.ChannelId, Before: q.Before, After: q.After, Limit: 50, SenderID: q.Sender, ThreadRoot: q.ThreadRoot, Since: (*time.Time)(q.Since), Until: (*time.Time)(q.Until)}
 	if q.Limit != nil {
 		filter.Limit = *q.Limit
 	}

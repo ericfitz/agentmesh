@@ -7,3 +7,10 @@ generate:
   models: true
   embedded-spec: true
 output: api.gen.go
+output-options:
+  # Every date-time is api.Time (internal/api/time.go), which renders api-03.
+  type-mapping:
+    string:
+      formats:
+        date-time:
+          type: Time

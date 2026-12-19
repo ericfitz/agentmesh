@@ -74,10 +74,11 @@ func (h Handlers) OpenSession(ctx context.Context, req api.OpenSessionRequestObj
 	if err != nil {
 		return nil, kit.Problem(h.d, err)
 	}
+	kit.NoteSession(ctx, opened.View)
 	body := api.Session{
 		Id:             storedelivery.FormatSessionID(opened.View.ID()),
 		DisplayName:    opened.View.DisplayName(),
-		LeaseExpiresAt: opened.LeaseExpiresAt,
+		LeaseExpiresAt: api.Time(opened.LeaseExpiresAt),
 		ResumeToken:    opened.ResumeToken.Reveal(),
 		Resumed:        opened.Resumed,
 	}
@@ -104,11 +105,12 @@ func (h Handlers) TouchSession(ctx context.Context, req api.TouchSessionRequestO
 	if !dec.Allowed() {
 		return nil, problem.New(dec.Code(), "The object was not found.")
 	}
+	kit.NoteSession(ctx, v)
 	lease, err := h.s.Delivery.Touch(ctx, p.IdentityID(), v.ID())
 	if err != nil {
 		return nil, kit.Problem(h.d, err)
 	}
-	return api.TouchSession200JSONResponse{Body: api.SessionLease{LeaseExpiresAt: lease}}, nil
+	return api.TouchSession200JSONResponse{Body: api.SessionLease{LeaseExpiresAt: api.Time(lease)}}, nil
 }
 
 func mayClose(p access.Principal, v access.SessionView) error {
@@ -139,6 +141,7 @@ func (h Handlers) CloseSession(ctx context.Context, req api.CloseSessionRequestO
 	if !dec.Allowed() {
 		return nil, problem.New(dec.Code(), "The object was not found.")
 	}
+	kit.NoteSession(ctx, v)
 	key, fp := kit.Idem(ctx)
 	request := ports.IdemRequest{IdentityID: p.IdentityID(), Operation: "close_session", Key: key, Fingerprint: fp}
 	res, _, err := h.d.Idem.Run(ctx, request, func(ctx context.Context) error {

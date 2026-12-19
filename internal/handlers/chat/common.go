@@ -6,6 +6,7 @@ import (
 
 	"github.com/ericfitz/agentmesh/internal/access"
 	"github.com/ericfitz/agentmesh/internal/api"
+	"github.com/ericfitz/agentmesh/internal/handlers/kit"
 	"github.com/ericfitz/agentmesh/internal/store/channels"
 	"github.com/ericfitz/agentmesh/internal/store/dialect"
 	"github.com/ericfitz/agentmesh/internal/store/ports"
@@ -20,7 +21,7 @@ func channelScope(v access.ChannelView) *int64 {
 
 func toChannel(c channels.Channel) api.Channel {
 	v := c.View
-	return api.Channel{Id: v.ID(), Name: v.Name(), Kind: api.ChannelKind(v.Kind()), Scope: channelScope(v), Creator: c.CreatorID, CreatedAt: c.CreatedAt}
+	return api.Channel{Id: v.ID(), Name: v.Name(), Kind: api.ChannelKind(v.Kind()), Scope: channelScope(v), Creator: c.CreatorID, CreatedAt: api.Time(c.CreatedAt)}
 }
 
 // channelBody projects a fresh create in its transaction or a replay
@@ -42,5 +43,6 @@ func (h Handlers) channelBody(ctx context.Context, q dialect.Queryer, p access.P
 	if !dec.Allowed() {
 		return receipt, nil
 	}
+	kit.NoteChannel(ctx, ch.View)
 	return toChannel(ch), nil
 }

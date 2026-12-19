@@ -134,7 +134,7 @@ func TestRule_access_15_Unsubscribe(t *testing.T) {
 	path := subPath(ch)
 	var sub api.Subscription
 	const key = "7ac46ad2-7999-4d84-9cc3-7a401cc8a8de"
-	if status := in.JSON(t, "PUT", path, &a, nil, &sub, "Idempotency-Key", key); status != 200 || sub.Channel != ch || sub.CreatedAt.IsZero() {
+	if status := in.JSON(t, "PUT", path, &a, nil, &sub, "Idempotency-Key", key); status != 200 || sub.Channel != ch || time.Time(sub.CreatedAt).IsZero() {
 		t.Fatalf("subscribe %d %+v", status, sub)
 	}
 	var replay api.Subscription

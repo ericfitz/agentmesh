@@ -7,6 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -356,5 +358,51 @@ func TestAttempt_CommitUnknown(t *testing.T) {
 	a2.Finish(&err2)
 	if !errors.Is(err2, store.ErrCommitUnknown) || wantProblem(t, err2, problem.Unavailable).Detail != problem.DetailCommitUnknown {
 		t.Errorf("logging failure altered error: %v", err2)
+	}
+}
+
+// logged runs fn inside AccessLog and returns the one access-log line.
+func logged(t *testing.T, fn func(ctx context.Context)) map[string]any {
+	t.Helper()
+	var buf bytes.Buffer
+	h := middleware.AccessLog(middleware.NewLogger(&buf, slog.LevelInfo))(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) { fn(r.Context()) }))
+	h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/x", nil))
+	var line map[string]any
+	if err := json.Unmarshal(buf.Bytes(), &line); err != nil {
+		t.Fatalf("log line %q: %v", buf.String(), err)
+	}
+	return line
+}
+
+// log-02: the session is logged only once it resolves as the caller's own,
+// by its id and never the header text.
+func TestSession_LogsOnlyAResolvedSession(t *testing.T) {
+	p := access.NewPrincipal(7, "", access.Agent, false, nil, time.Time{})
+	r := &resolver{view: access.NewSessionView(3, 7, "", access.SessionLive)}
+	d := kit.Deps{Sessions: r}
+	h := "00003"
+	line := logged(t, func(ctx context.Context) { _, _ = kit.Session(ctx, d, p, &h) })
+	if line["session"] != "3" {
+		t.Errorf("session = %v, want the resolved id 3", line["session"])
+	}
+	for _, err := range []error{ports.ErrSessionNotFound, ports.ErrSessionLapsed} {
+		r.err = err
+		line := logged(t, func(ctx context.Context) { _, _ = kit.Session(ctx, d, p, &h) })
+		if s, ok := line["session"]; ok {
+			t.Errorf("%v: session %v logged", err, s)
+		}
+	}
+	r.err = nil
+	line = logged(t, func(ctx context.Context) { _, _ = kit.Session(ctx, d, p, nil) })
+	if _, ok := line["session"]; ok {
+		t.Error("no header: a session was logged")
+	}
+}
+
+func TestNoteChannel_LogsTheStoredName(t *testing.T) {
+	ch := access.NewChannelView(5, "team-a", access.ChannelChat, nil, nil, false)
+	line := logged(t, func(ctx context.Context) { kit.NoteChannel(ctx, ch) })
+	if line["channel"] != "team-a" {
+		t.Errorf("channel = %v, want team-a", line["channel"])
 	}
 }

@@ -41,7 +41,7 @@ func messageSetup(t *testing.T, mods ...func(*config.Config)) (*apitest.Instance
 func send(t *testing.T, in *apitest.Instance, a fixture.Agent, ch int64, body map[string]any, hdr ...string) api.SendResult {
 	t.Helper()
 	var out api.SendResult
-	if status := in.JSON(t, "POST", messagesURL(ch), &a, body, &out, hdr...); status != 201 || out.Seq <= 0 || out.CreatedAt.IsZero() {
+	if status := in.JSON(t, "POST", messagesURL(ch), &a, body, &out, hdr...); status != 201 || out.Seq <= 0 || time.Time(out.CreatedAt).IsZero() {
 		t.Fatalf("send %d %+v", status, out)
 	}
 	return out
@@ -83,7 +83,7 @@ func TestRule_message_04_ServerSetFields(t *testing.T) {
 		t.Fatalf("history %+v", h)
 	}
 	m := h.Items[0]
-	if m.Seq != r.Seq || !m.CreatedAt.Equal(r.CreatedAt) || m.Sender != a.ID || m.SenderKind != "agent" || m.Session != nil || m.DisplayName != nil || m.Type != "chat" || m.Channel != ch {
+	if m.Seq != r.Seq || !time.Time(m.CreatedAt).Equal(time.Time(r.CreatedAt)) || m.Sender != a.ID || m.SenderKind != "agent" || m.Session != nil || m.DisplayName != nil || m.Type != "chat" || m.Channel != ch {
 		t.Fatalf("history %+v, send %+v", m, r)
 	}
 }
@@ -248,7 +248,7 @@ func TestRule_glossary_09_MessageTimes(t *testing.T) {
 	var prev api.SendResult
 	for range 50 {
 		r := send(t, in, a, ch, map[string]any{"content": "clock"})
-		if r.Seq <= prev.Seq || r.CreatedAt.Before(prev.CreatedAt) || r.CreatedAt.Nanosecond()%1_000_000 != 0 {
+		if r.Seq <= prev.Seq || time.Time(r.CreatedAt).Before(time.Time(prev.CreatedAt)) || time.Time(r.CreatedAt).Nanosecond()%1_000_000 != 0 {
 			t.Fatalf("prev %+v next %+v", prev, r)
 		}
 		prev = r
@@ -387,7 +387,7 @@ func TestSend_ReplyTargetAndReplay(t *testing.T) {
 		t.Fatal(err)
 	}
 	replayed := send(t, in, a, ch, body, "Idempotency-Key", key)
-	if replayed.ThreadRoot != nil || replayed.Seq != r.Seq || !replayed.CreatedAt.Equal(r.CreatedAt) {
+	if replayed.ThreadRoot != nil || replayed.Seq != r.Seq || !time.Time(replayed.CreatedAt).Equal(time.Time(r.CreatedAt)) {
 		t.Fatalf("replay %+v", replayed)
 	}
 	if err := channels.SetACLForTest(t.Context(), in.Env.DB, ch, nil); err != nil {

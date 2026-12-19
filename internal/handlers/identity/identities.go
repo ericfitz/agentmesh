@@ -62,7 +62,7 @@ func ToAPICreatedIdentity(created identities.CreatedAgent) api.CreatedIdentity {
 		Name:      created.View.Name(),
 		Kind:      api.IdentityKind(created.View.Kind()),
 		Admin:     created.View.Admin(),
-		CreatedAt: created.CreatedAt,
+		CreatedAt: api.Time(created.CreatedAt),
 	}
 	if sc, ok := created.View.ScopeID(); ok {
 		idObj.Scope = &sc
@@ -84,7 +84,7 @@ func ToAPIResetCredentialResult(tok identities.EnrollToken, raw secret.String) a
 	exp := tok.ExpiresAt
 	return api.ResetCredentialResult{
 		EnrollmentToken: &rawStr,
-		ExpiresAt:       &exp,
+		ExpiresAt:       (*api.Time)(&exp),
 	}
 }
 
@@ -105,7 +105,7 @@ func toAPIIdentitySummary(it identities.Listed) api.IdentitySummary {
 	}
 	if it.RetiredAt != nil {
 		rt := *it.RetiredAt
-		out.RetiredAt = &rt
+		out.RetiredAt = (*api.Time)(&rt)
 	}
 	return out
 }
@@ -254,7 +254,7 @@ func (h Handlers) Whoami(ctx context.Context, _ api.WhoamiRequestObject) (api.Wh
 		Name:      it.View.Name(),
 		Kind:      api.WhoAmIKind(it.View.Kind()),
 		Admin:     it.View.Admin(),
-		ExpiresAt: p.TokenExpiresAt().UTC(),
+		ExpiresAt: api.Time(p.TokenExpiresAt()),
 	}
 	if sc, ok := it.View.ScopeID(); ok {
 		body.Scope = &sc
