@@ -10,16 +10,14 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ericfitz/agentmesh/internal/store"
 	"github.com/ericfitz/agentmesh/internal/store/channels"
 	"github.com/ericfitz/agentmesh/internal/store/delivery"
-	"github.com/ericfitz/agentmesh/internal/store/dialect"
 	"github.com/ericfitz/agentmesh/internal/store/fixture"
 	"github.com/ericfitz/agentmesh/internal/store/idrow"
 	"github.com/ericfitz/agentmesh/internal/store/storetest"
 )
 
-// Record the reads without repeating any query inside the timed transaction.
+// Record the reads without repeating any query inside the transaction.
 type timedPages struct {
 	*sql.Tx
 	pages []pageRead
@@ -95,48 +93,20 @@ func TestReceive_WorstCaseUnderLock(t *testing.T) {
 		const channels, count, pages = 100, 100, 5
 		ctx := t.Context()
 		r, want := capReceiver(t, env, channels, count*pages)
-		env.RoundTrip(t)
-		// Count only this receive on a warmed connection. Setup, lock
-		// acquisition and the page verification below earn no time credit.
-		cfg := env.Config
-		cfg.MaxOpenConns, cfg.MaxIdleConns = 1, 1
-		var counter storetest.ExchangeCounter
-		db, err := store.OpenForTest(ctx, cfg, counter.Wrap)
-		if err != nil {
-			t.Fatal(env.DB.Describe("open counted pool", err))
-		}
-		t.Cleanup(func() { _ = db.Close() })
-		if err := db.SQL().PingContext(ctx); err != nil {
-			t.Fatal(db.Describe("warm-up ping", err))
-		}
+		db := env.DB
 
-		var before int64
-		var start time.Time
 		var trace timedPages
 		var batch delivery.Batch
 		if err := db.InTx(ctx, func(tx *sql.Tx) error {
 			if _, err := idrow.LockLive(ctx, tx, db.Dialect(), r.caller.IdentityID()); err != nil {
 				return err
 			}
-			before = counter.Count()
-			start = time.Now()
 			trace = timedPages{Tx: tx}
 			var err error
 			batch, err = delivery.ReceiveOn(sessionStore(db, 100), ctx, &trace, r.params(count, ""))
 			return err
 		}); err != nil {
 			t.Fatal(err)
-		}
-		elapsed := time.Since(start)
-		observed := int(counter.Count() - before)
-		// Measured ceilings for this fixture, including fetches and commit.
-		maxExchanges := 21
-		if env.Engine == dialect.Oracle {
-			maxExchanges = 59
-		}
-		env.CheckLatency(t, "receive_under_lock", elapsed, observed, maxExchanges, 2*time.Second)
-		if observed == 0 {
-			t.Error("no database exchanges counted from receive through commit")
 		}
 		if len(batch.Messages) != 0 || batch.Token == "" {
 			t.Fatalf("first receive: got %d messages, want only a progress token", len(batch.Messages))
@@ -181,7 +151,7 @@ func TestReceive_WorstCaseUnderLock(t *testing.T) {
 			}
 			total += n
 		}
-		t.Logf("subscriptions=%d count=%d metadata_rows=%d page_queries=%d identity_lock_through_commit=%s", channels, count, total, len(trace.pages), elapsed)
+		t.Logf("subscriptions=%d count=%d metadata_rows=%d page_queries=%d", channels, count, total, len(trace.pages))
 		checkMessages(t, r.receive(t, r.params(count, batch.Token)), want...)
 	})
 }

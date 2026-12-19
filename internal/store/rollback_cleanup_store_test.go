@@ -157,3 +157,17 @@ func checkRollbackCleanup(t *testing.T, env *storetest.Env, mode string) {
 		t.Fatal("did not exercise the delayed cancellation connection")
 	}
 }
+
+// tryLock takes the row's lock without waiting from another session, and
+// releases it.
+func tryLock(ctx context.Context, env *storetest.Env, name string) error {
+	cctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	tx, err := env.DB.SQL().BeginTx(cctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	var n sql.NullString
+	return tx.QueryRowContext(cctx, "SELECT name FROM probe WHERE name = "+env.DB.Dialect().Placeholder(1)+" FOR UPDATE NOWAIT", name).Scan(&n)
+}

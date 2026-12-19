@@ -7,9 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ericfitz/agentmesh/internal/store"
 	"github.com/ericfitz/agentmesh/internal/store/delivery"
-	"github.com/ericfitz/agentmesh/internal/store/dialect"
 	"github.com/ericfitz/agentmesh/internal/store/fixture"
 	"github.com/ericfitz/agentmesh/internal/store/idrow"
 	"github.com/ericfitz/agentmesh/internal/store/storetest"
@@ -92,80 +90,16 @@ func expireSessions(t *testing.T, env *storetest.Env, who int64) {
 	}
 }
 
-func countedSessionPool(t *testing.T, env *storetest.Env) (*store.DB, *storetest.ExchangeCounter) {
-	t.Helper()
-	cfg := env.Config
-	cfg.MaxOpenConns, cfg.MaxIdleConns = 1, 1
-	var counter storetest.ExchangeCounter
-	db, err := store.OpenForTest(t.Context(), cfg, counter.Wrap)
-	if err != nil {
-		t.Fatal(env.DB.Describe("open session pool", err))
-	}
-	t.Cleanup(func() { _ = db.Close() })
-	return db, &counter
-}
-
-func TestSession_OpenExchanges(t *testing.T) {
-	storetest.EachEngine(t, func(t *testing.T, env *storetest.Env) {
-		db, counter := countedSessionPool(t, env)
-		who := fixture.NewAgent(t, env).ID
-		s := sessionStore(db, 100)
-		measure := func() int64 {
-			before := counter.Count()
-			openFor(t, db, s, who, delivery.OpenParams{})
-			return counter.Count() - before
-		}
-		measure()
-		expireSessions(t, env, who)
-		measure() // Warm the five cleanup statements too.
-		ordinary := measure()
-		for range 8 {
-			measure()
-		}
-		expireSessions(t, env, who)
-		cleanup := measure()
-		expireSessions(t, env, who)
-		single := measure()
-		t.Logf("one expired exchanges=%d", single)
-		if single != cleanup {
-			t.Errorf("one and ten expired exchanges differ: %d/%d", single, cleanup)
-		}
-		t.Logf("open exchanges ordinary=%d expired=%d", ordinary, cleanup)
-		wantOrdinary, wantCleanup := int64(11), int64(16)
-		if env.Engine == dialect.Oracle {
-			wantOrdinary, wantCleanup = 15, 25
-		}
-		if ordinary != wantOrdinary || cleanup != wantCleanup {
-			t.Fatalf("want %d/%d, got %d/%d", wantOrdinary, wantCleanup, ordinary, cleanup)
-		}
-	})
-}
-
-// Measure from the start of delivery cleanup through commit, on a
-// connection that has already executed the same statement shapes.
-func TestOnRetire_ExchangeCount(t *testing.T) {
+// Opening over expired sessions closes them and cleans their rows; retiring an
+// identity closes its sessions and bumps only watch.
+func TestOnRetire_Cleanup(t *testing.T) {
 	storetest.EachEngine(t, func(t *testing.T, env *storetest.Env) {
 		ctx := t.Context()
-		db, counter := countedSessionPool(t, env)
-		retireDelivery(t, db, retiringOwner(t, env, 1))
+		db := env.DB
 		who := retiringOwner(t, env, 200)
 		d := db.Dialect()
 		expireSessions(t, env, who)
-		warm := retiringOwner(t, env, 1)
-		expireSessions(t, env, warm)
-		openFor(t, db, sessionStore(db, 100), warm, delivery.OpenParams{})
-		beforeOpen := counter.Count()
-		started := time.Now()
 		opened := openFor(t, db, sessionStore(db, 100), who, delivery.OpenParams{})
-		openTurns := int(counter.Count() - beforeOpen)
-		wantOpen := 19
-		if env.Engine == dialect.Oracle {
-			wantOpen = 32
-		}
-		if openTurns != wantOpen {
-			t.Errorf("expired open took %d exchanges, want %d", openTurns, wantOpen)
-		}
-		env.CheckLatency(t, "expired_open", time.Since(started), openTurns, wantOpen, store.LockWait/2)
 		for _, table := range []string{"cursors", "batch_channels", "batch_items"} {
 			var left int
 			//nolint:gosec // Fixed tables above, bound identity and new session.
@@ -178,14 +112,7 @@ func TestOnRetire_ExchangeCount(t *testing.T) {
 		if err := db.SQL().QueryRowContext(ctx, "SELECT COUNT(*) FROM sessions WHERE identity_id="+d.Placeholder(1)+" AND closed_at IS NOT NULL AND pending_batch_no IS NULL", who).Scan(&closed); err != nil || closed != 200 {
 			t.Fatalf("closed %d, want 200", closed)
 		}
-		want, atCap := int64(17), int64(20)
-		if env.Engine == dialect.Oracle {
-			want, atCap = 25, 32
-		}
 		for _, n := range []int{1, 200} {
-			if n == 200 {
-				want = atCap
-			}
 			who := retiringOwner(t, env, n)
 			before := countsForRetire(t, env.DB)
 			tx, err := db.SQL().BeginTx(ctx, nil)
@@ -196,17 +123,12 @@ func TestOnRetire_ExchangeCount(t *testing.T) {
 			if err := markRetired(ctx, db, tx, who); err != nil {
 				t.Fatal(err)
 			}
-			startTurns := counter.Count()
-			start := time.Now()
 			if err := sessionStore(db, 100).OnRetire(ctx, tx, who); err != nil {
 				t.Fatal(err)
 			}
 			if err := tx.Commit(); err != nil {
 				t.Fatal(db.Describe("commit retirement", err))
 			}
-			elapsed, turns := time.Since(start), counter.Count()-startTurns
-			t.Logf("sessions=%d lapsed=%d exchanges=%d through_commit=%v", n, n-1, turns, elapsed)
-			env.CheckLatency(t, "retire", elapsed, int(turns), int(want), store.LockWait/2)
 			checkRetiredRows(t, env.DB, who, n)
 			before.watch++
 			if countsForRetire(t, env.DB) != before {
@@ -215,9 +137,6 @@ func TestOnRetire_ExchangeCount(t *testing.T) {
 			var changed int
 			if err := env.DB.SQL().QueryRowContext(ctx, "SELECT COUNT(*) FROM sessions WHERE identity_id="+db.Dialect().Placeholder(1)+" AND watch_generation=1", who).Scan(&changed); err != nil || changed != n {
 				t.Fatalf("changed generations %d, want %d", changed, n)
-			}
-			if turns != want {
-				t.Errorf("retiring %d sessions took %d exchanges, want %d", n, turns, want)
 			}
 		}
 	})

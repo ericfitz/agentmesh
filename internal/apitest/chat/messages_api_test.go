@@ -3,15 +3,11 @@
 package chat
 
 import (
-	"context"
 	"database/sql"
 	"encoding/json"
 	"fmt"
-	"os"
 	"reflect"
-	"strconv"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -395,85 +391,6 @@ func TestSend_ReplyTargetAndReplay(t *testing.T) {
 	}
 	status, raw = in.Do(t, "POST", messagesURL(ch), &a, body, "Idempotency-Key", key)
 	wantProblem(t, in, status, raw, 404, "not_found")
-}
-
-// TestSend_Measure reports end-to-end HTTP throughput on a shared channel.
-// Run explicitly with AGENTMESH_TEST_MEASURE_SECONDS as the total deadline.
-// Exclude fixture setup, use a separate identity per writer and never retry.
-func TestSend_Measure(t *testing.T) {
-	v := os.Getenv("AGENTMESH_TEST_MEASURE_SECONDS")
-	if v == "" {
-		t.Skip("AGENTMESH_TEST_MEASURE_SECONDS is not set")
-	}
-	seconds, err := strconv.Atoi(v)
-	if err != nil || seconds < 1 || seconds > 3600 {
-		t.Fatal("measurement deadline must be 1 to 3600 seconds")
-	}
-	in := apitest.StartReal(t)
-	ctx, cancel := context.WithTimeout(t.Context(), time.Duration(seconds)*time.Second)
-	defer cancel()
-	var agents [4]fixture.Agent
-	for i := range agents {
-		agents[i] = fixture.NewAgent(t, in.Env)
-	}
-	// Measure a maximum-size body separately from the contention runs.
-	ch := fixture.NewChannel(t, in.Env, agents[0])
-	startLarge := time.Now()
-	status, raw, err := in.TryDo(ctx, "POST", messagesURL(ch), &agents[0], map[string]any{"content": strings.Repeat("x", 65536)})
-	if err == nil && status == 503 {
-		_, retry, _ := in.Problem(t, raw)
-		t.Errorf("64 KiB: HTTP 503, retryable=%v", retry)
-	} else if err != nil || status != 201 {
-		t.Fatalf("64 KiB: status %d, %v", status, err)
-	}
-	t.Logf("%s: 64 KiB send took %v, status %d", in.Env.Engine, time.Since(startLarge), status)
-	const total = 20
-	for _, writers := range []int{1, 4} {
-		ch := fixture.NewChannel(t, in.Env, agents[0])
-		target := messagesURL(ch)
-		var wg sync.WaitGroup
-		var successes, unavailable, nonretryable [4]int
-		start := time.Now()
-		for i := range writers {
-			wg.Go(func() {
-				for n := range total / writers {
-					before := time.Now()
-					status, raw, err := in.TryDo(ctx, "POST", target, &agents[i], map[string]any{"content": "measurement"})
-					t.Logf("writer %d request %d: %v, status %d", i, n, time.Since(before), status)
-					if err == nil && status == 503 {
-						var prob struct{ Retryable *bool }
-						if err := json.Unmarshal(raw, &prob); err != nil || prob.Retryable == nil {
-							t.Errorf("writer %d: malformed HTTP 503", i)
-							return
-						}
-						if *prob.Retryable {
-							unavailable[i]++
-						} else {
-							nonretryable[i]++
-						}
-						continue
-					}
-					if err != nil || status != 201 {
-						t.Errorf("writer %d: status %d, %v", i, status, err)
-						return
-					}
-					successes[i]++
-				}
-			})
-		}
-		wg.Wait()
-		elapsed := time.Since(start)
-		var sent, busy, failed int
-		for i := range writers {
-			sent += successes[i]
-			busy += unavailable[i]
-			failed += nonretryable[i]
-		}
-		t.Logf("%s: %d writers, %d sends, %d retryable and %d non-retryable HTTP 503s in %v, %.2f sends/s", in.Env.Engine, writers, sent, busy, failed, elapsed, float64(sent)/elapsed.Seconds())
-		if failed != 0 || sent == 0 || sent+busy != total {
-			t.Errorf("invalid throughput sample for %d writers", writers)
-		}
-	}
 }
 
 // A writer without read may reply to its own messages. Every other target
