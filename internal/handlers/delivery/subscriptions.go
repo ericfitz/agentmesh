@@ -164,7 +164,8 @@ func (h Handlers) Unsubscribe(ctx context.Context, req api.UnsubscribeRequestObj
 	if !dec.Allowed() {
 		return nil, problem.New(dec.Code(), "The object was not found.")
 	}
-	kit.NoteChannel(ctx, ch.View)
+	// No kit.NoteChannel: access-15 lets a subscriber that cannot see the
+	// channel unsubscribe, and log-02 never logs a hidden channel's name.
 	res, err := h.runSubscription(ctx, p, "unsubscribe", req.Params.AgentmeshSession, h.checkChannel(p, "unsubscribe", req.ChannelId), func(ctx context.Context, tx *sql.Tx) (ports.IdemResult, error) {
 		hook.Reach(ctx, "delivery.unsubscribe.before_lock")
 		lp, _, err := kit.LockCaller(ctx, h.d, tx, p, ownerIDs(ch)...)

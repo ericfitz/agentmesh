@@ -87,8 +87,10 @@ func NoteSession(ctx context.Context, v access.SessionView) {
 }
 
 // NoteChannel records the stored name of a channel for the access log
-// (log-02). Call it only after the access decision allowed the operation: a
-// denied or hidden channel is never logged.
+// (log-02). Call it only after an access decision that requires visibility
+// (see, read or write) allowed the operation: a denied or hidden channel is
+// never logged. unsubscribe (access-15) and receive or watch filters can allow
+// a caller who cannot see the channel, so they never call it.
 func NoteChannel(ctx context.Context, ch access.ChannelView) {
 	middleware.NoteChannel(ctx, ch.Name())
 }
