@@ -522,7 +522,7 @@ func (st sessionStatement) inspectPlan(t *testing.T, raw []byte, childRows int) 
 	indexed, child := st.child != "", st.child == ""
 	var inspect func(sessionPlan)
 	inspect = func(p sessionPlan) {
-		if p.Relation == "sessions" || p.Index == "sess_identity_id_ix" {
+		if p.Relation == "sessions" {
 			t.Logf("session node=%s index=%s blocks=%d rows=%.0f", p.Kind, p.Index, p.Hits+p.Reads, p.Rows*p.Loops)
 		}
 		if p.Index == "sess_unclosed_ix" {

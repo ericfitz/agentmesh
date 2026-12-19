@@ -74,8 +74,8 @@ func TestSchema_ApplyTwice(t *testing.T) {
 	storetest.EachEngine(t, func(t *testing.T, env *storetest.Env) {
 		f := newFx(t, env)
 		files := f.load("")
-		if len(files) != 4 {
-			t.Fatalf("the product schema has %d files, want 4", len(files))
+		if len(files) != 5 {
+			t.Fatalf("the product schema has %d files, want 5", len(files))
 		}
 
 		first := f.mustApply(f.opts("fresh", files))
@@ -88,8 +88,8 @@ func TestSchema_ApplyTwice(t *testing.T) {
 		secondSeeds := f.seeded()
 
 		t.Run("fresh_result_and_seeds", func(t *testing.T) {
-			if first.FromVersion != 0 || first.ToVersion != 4 || first.ToVersion != schema.Version() {
-				t.Fatalf("fresh apply = %+v, want 0 to 4 (schema.Version %d)", first, schema.Version())
+			if first.FromVersion != 0 || first.ToVersion != schema.Version() {
+				t.Fatalf("fresh apply = %+v, want 0 to schema.Version %d", first, schema.Version())
 			}
 			if got := freshSeeds["lock_rows"]; !slices.Equal(got, []string{"admins", "bootstrap"}) {
 				t.Fatalf("lock rows %q, want admins and bootstrap", got)
@@ -115,7 +115,7 @@ func TestSchema_ApplyTwice(t *testing.T) {
 		})
 
 		t.Run("second_run_applies_nothing", func(t *testing.T) {
-			if second.Statements != 0 || second.FromVersion != 4 || second.ToVersion != 4 || second.ToVersion != schema.Version() {
+			if second.Statements != 0 || second.FromVersion != schema.Version() || second.ToVersion != schema.Version() {
 				t.Fatalf("second apply = %+v, want no statements at version %d", second, schema.Version())
 			}
 			if !reflect.DeepEqual(secondSnap, freshSnap) {
@@ -133,8 +133,8 @@ func TestSchema_ApplyTwice(t *testing.T) {
 				t.Fatalf("0001 alone = %+v, want version 1", one)
 			}
 			up := sf.mustApply(sf.opts("up", files))
-			if want := len(files[1].Statements) + len(files[2].Statements) + len(files[3].Statements); up.FromVersion != 1 || up.ToVersion != 4 || up.Statements != want {
-				t.Fatalf("upgrade = %+v, want 1 to 4 with %d statements", up, want)
+			if want := statementsFrom(files, 1); up.FromVersion != 1 || up.ToVersion != schema.Version() || up.Statements != want {
+				t.Fatalf("upgrade = %+v, want 1 to %d with %d statements", up, schema.Version(), want)
 			}
 			if got := sf.snapshot(); !reflect.DeepEqual(got, freshSnap) {
 				t.Errorf("the upgraded catalog differs from a fresh apply's")
@@ -165,17 +165,17 @@ func TestSchema_ApplyTwice(t *testing.T) {
 				t.Fatalf("at 0002: column %v, index %v, want neither", c, i)
 			}
 			up := sf.mustApply(sf.opts("up", files))
-			if up.FromVersion != 2 || up.ToVersion != 4 || up.Statements != len(files[2].Statements)+len(files[3].Statements) {
-				t.Fatalf("upgrade = %+v, want 2 to 4 with %d statements", up, len(files[2].Statements)+len(files[3].Statements))
+			if want := statementsFrom(files, 2); up.FromVersion != 2 || up.ToVersion != schema.Version() || up.Statements != want {
+				t.Fatalf("upgrade = %+v, want 2 to %d with %d statements", up, schema.Version(), want)
 			}
 			if !reflect.DeepEqual(sf.snapshot(), freshSnap) {
 				t.Errorf("the upgraded catalog differs from a fresh apply's")
 			}
 		})
 
-		// Leftovers: each run stops before statement n of 0003 or 0004, which is then
+		// Leftovers: each run stops before statement n of a file after 0002, which is then
 		// run by hand without being recorded; the next run tolerates it.
-		for _, version := range []int{3, 4} {
+		for version := 3; version <= len(files); version++ {
 			file := files[version-1]
 			for n := 1; n <= len(file.Statements); n++ {
 				t.Run(fmt.Sprintf("%04d_leftover_%d", version, n), func(t *testing.T) {
@@ -193,8 +193,8 @@ func TestSchema_ApplyTwice(t *testing.T) {
 					sf.byHand(file, n)
 					var rec recorder
 					res, err := sf.apply(applier.WithHook(sf.opts("resume", files), rec.hook(nil)))
-					if err != nil || res.ToVersion != 4 {
-						t.Fatalf("statement %d: resume = %+v, %s; want version 4", n, res, sf.safe(err))
+					if err != nil || res.ToVersion != schema.Version() {
+						t.Fatalf("statement %d: resume = %+v, %s; want version %d", n, res, sf.safe(err), schema.Version())
 					}
 					if tol := rec.at(applier.HookTolerated); !reflect.DeepEqual(tol, []int{n}) {
 						t.Errorf("statement %d: tolerated = %v, want [%d]", n, tol, n)
@@ -206,4 +206,13 @@ func TestSchema_ApplyTwice(t *testing.T) {
 			}
 		}
 	})
+}
+
+// statementsFrom counts the statements in files[i:].
+func statementsFrom(files []schema.File, i int) int {
+	n := 0
+	for _, f := range files[i:] {
+		n += len(f.Statements)
+	}
+	return n
 }
