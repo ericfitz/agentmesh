@@ -306,6 +306,22 @@ func grown(files []schema.File, in schema.File, s schema.Statement) bool {
 	return false
 }
 
+// dropped reports whether s is the index statement of an index that a later
+// file drops: the index no longer exists after a full apply.
+func dropped(files []schema.File, in schema.File, s schema.Statement) bool {
+	if s.Kind != dialect.KindIndex {
+		return false
+	}
+	for _, later := range files[in.Version:] {
+		for _, ls := range later.Statements {
+			if ls.Kind == dialect.KindDropIndex && ls.Object.Table == s.Object.Table && ls.Object.Index == s.Object.Index {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func TestApplier_FreshApply(t *testing.T) {
 	storetest.EachEngine(t, func(t *testing.T, env *storetest.Env) {
 		f := newFx(t, env)
@@ -316,7 +332,7 @@ func TestApplier_FreshApply(t *testing.T) {
 		}
 		for _, file := range files {
 			for _, s := range file.Statements {
-				if s.Kind == dialect.KindSeed || s.Kind == dialect.KindGrant || grown(files, file, s) {
+				if s.Kind == dialect.KindSeed || s.Kind == dialect.KindGrant || grown(files, file, s) || dropped(files, file, s) {
 					continue
 				}
 				ok, err := f.c.Has(t.Context(), f.x.Owner, s.Kind, s.Object)
