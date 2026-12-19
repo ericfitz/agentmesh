@@ -24,33 +24,40 @@ func TestSubscriptionCap_InsertSites(t *testing.T) {
 
 func checkWriteSites(t *testing.T, table string, write *regexp.Regexp, want map[string]int) {
 	t.Helper()
+	checkSQLSites(t, table+" writes", func(file *ast.File) []string { return writeSites(file, table, write) }, want)
+}
+
+func checkSQLSites(t *testing.T, label string, scan func(*ast.File) []string, want map[string]int) {
+	t.Helper()
 	found := map[string]int{}
-	root := filepath.Join("..", "..")
-	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		if d.IsDir() || !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
+	root := filepath.Join("..", "..", "..")
+	for _, dir := range []string{"internal", "cmd", "tools"} {
+		err := filepath.WalkDir(filepath.Join(root, dir), func(path string, d fs.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			if d.IsDir() || !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
+				return nil
+			}
+			rel, err := filepath.Rel(root, path)
+			if err != nil {
+				return err
+			}
+			file, err := parser.ParseFile(token.NewFileSet(), path, nil, parser.SkipObjectResolution)
+			if err != nil {
+				return err
+			}
+			for _, name := range scan(file) {
+				found[strings.TrimPrefix(filepath.ToSlash(rel), "internal/")+":"+name]++
+			}
 			return nil
-		}
-		rel, err := filepath.Rel(root, path)
+		})
 		if err != nil {
-			return err
+			t.Fatal(err)
 		}
-		file, err := parser.ParseFile(token.NewFileSet(), path, nil, parser.SkipObjectResolution)
-		if err != nil {
-			return err
-		}
-		for _, name := range writeSites(file, table, write) {
-			found[filepath.ToSlash(rel)+":"+name]++
-		}
-		return nil
-	})
-	if err != nil {
-		t.Fatal(err)
 	}
 	if !maps.Equal(found, want) {
-		t.Fatalf("%s writes %v, want %v", table, found, want)
+		t.Fatalf("%s %v, want %v", label, found, want)
 	}
 }
 
@@ -87,6 +94,7 @@ func writeSites(file *ast.File, table string, write *regexp.Regexp) []string {
 			case *ast.CallExpr:
 				if sel, ok := v.Fun.(*ast.SelectorExpr); ok && sel.Sel.Name == "Upsert" && len(v.Args) > 0 && strings.EqualFold(strings.Trim(writeSQL(v.Args[0]), `"`), table) {
 					sites = append(sites, name)
+					return false // The first argument already identified the table.
 				}
 			case *ast.BinaryExpr, *ast.BasicLit:
 				sql := writeSQL(n.(ast.Expr))

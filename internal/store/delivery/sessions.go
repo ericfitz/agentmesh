@@ -198,27 +198,59 @@ func (s *Store) sessionState(lease time.Time, closed bool, now time.Time) access
 // Close requires the identity lock. A lapsed session stays resumable. A
 // successful close discards only this session's delivery state (delivery-05).
 func (s *Store) Close(ctx context.Context, tx *sql.Tx, identityID, sessionID int64) (bool, error) {
-	d := s.db.Dialect()
-	p := d.Placeholder
-	stmt := "UPDATE sessions SET closed_at=" + d.Now() + ",pending_batch_no=NULL,watch_generation=watch_generation+1" +
-		" WHERE id=" + p(1) + " AND identity_id=" + p(2) + " AND closed_at IS NULL AND lease_expires_at>" + d.NowPlusMillis(p(3))
-	closed, err := s.changeSession(ctx, tx, stmt, sessionID, identityID, -store.SessionGrace.Milliseconds())
+	n, err := s.endSessions(ctx, tx, identityID, &sessionID)
 	if err != nil {
 		return false, err
 	}
-	if !closed {
+	if n == 0 {
 		_, _, err := s.readSession(ctx, tx, identityID, sessionID)
 		return false, err
 	}
-	for _, del := range []string{"DELETE FROM cursors WHERE session_id=", "DELETE FROM batch_items WHERE session_id=", "DELETE FROM batch_channels WHERE session_id="} {
-		if _, err := tx.ExecContext(ctx, del+p(1), sessionID); err != nil {
-			return false, s.db.Describe("delivery: discard session data", err)
-		}
-	}
-	if _, err := counters.Bump(ctx, tx, d, counters.Watch, store.LockWait); err != nil {
+	if _, err := counters.Bump(ctx, tx, s.db.Dialect(), counters.Watch, store.LockWait); err != nil {
 		return false, err
 	}
 	return true, nil
+}
+
+// endSessions closes one live session, or every unclosed session when
+// retiring an identity (only == nil). The caller holds the identity
+// lock, which serializes all session writers. Discard the delivery rows
+// in three set operations and leave the single watch bump to the caller.
+func (s *Store) endSessions(ctx context.Context, tx *sql.Tx, who int64, only *int64) (int64, error) {
+	d := s.db.Dialect()
+	p := d.Placeholder
+	//nolint:gosec // Dialect clock and placeholder only. All identifiers are fixed.
+	stmt := "UPDATE sessions SET closed_at=" + d.Now() + ",pending_batch_no=NULL,watch_generation=watch_generation+1 WHERE identity_id=" + p(1) + " AND closed_at IS NULL"
+	args := []any{who}
+	match := " IN (SELECT id FROM sessions WHERE identity_id=" + p(1) + ")"
+	target := who
+	if only != nil {
+		stmt += " AND id=" + p(2) + " AND lease_expires_at>" + d.NowPlusMillis(p(3))
+		args = append(args, *only, -store.SessionGrace.Milliseconds())
+		match = "=" + p(1)
+		target = *only
+	}
+	result, err := tx.ExecContext(ctx, stmt, args...)
+	if err != nil {
+		return 0, s.db.Describe("delivery: close sessions", err)
+	}
+	n, err := result.RowsAffected()
+	if err != nil {
+		return 0, s.db.Describe("delivery: count closed sessions", err)
+	}
+	if n < 0 || only != nil && n > 1 {
+		return 0, errors.New("delivery: unexpected closed session count")
+	}
+	if n == 0 {
+		return 0, nil
+	}
+	for _, del := range []string{"DELETE FROM cursors WHERE session_id", "DELETE FROM batch_items WHERE session_id", "DELETE FROM batch_channels WHERE session_id"} {
+		//nolint:gosec // Fixed statements and dialect placeholders. The id is bound.
+		if _, err := tx.ExecContext(ctx, del+match, target); err != nil {
+			return 0, s.db.Describe("delivery: discard session data", err)
+		}
+	}
+	return n, nil
 }
 
 // CheckSession is a read-only preflight for operations with expensive
