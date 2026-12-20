@@ -24,7 +24,11 @@ func (g *guard) checkInFlight(f *ast.File) {
 			id = strings.ToLower(fd.Name.Name[:1]) + fd.Name.Name[1:]
 		}
 		caller, client, acquire, assertion, history := false, false, false, false, false
+		var lockEnd token.Pos
 		ast.Inspect(d, func(n ast.Node) bool {
+			if call, ok := n.(*ast.CallExpr); ok && g.isLockCaller(call) {
+				lockEnd = call.End()
+			}
 			ident, ok := n.(*ast.Ident)
 			if !ok {
 				return true
@@ -43,6 +47,11 @@ func (g *guard) checkInFlight(f *ast.File) {
 			case "kit.Session":
 				if fd == nil || fd.Name.Name != "SessionBeforeError" {
 					caller = true
+				}
+			case modPath + "/internal/store/delivery.Receive":
+				// Receive requires the identity lock. It never takes it itself.
+				if id != "receive" || !lockEnd.IsValid() || lockEnd > ident.Pos() {
+					g.add(ident, "in-flight", "store receive belongs in Receive after kit.LockCaller")
 				}
 			case "delivery.runSubscription":
 				caller = true
@@ -97,7 +106,7 @@ func lockHelpers(f *ast.File, dir string) map[string]int {
 				if dir == "store/delivery" {
 					sites[owner+".renew"]++
 				}
-			case "LockCaller", "Session", "SessionBeforeError", "Touch", "ResolveSession", "Register", "AddAdmin", "RemoveAdmin", "registerReplace", "History":
+			case "Receive", "LockCaller", "Session", "SessionBeforeError", "Touch", "ResolveSession", "Register", "AddAdmin", "RemoveAdmin", "registerReplace", "History":
 				sites[owner+"."+se.Sel.Name]++
 			}
 			return true

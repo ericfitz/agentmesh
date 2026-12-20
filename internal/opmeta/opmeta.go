@@ -185,7 +185,7 @@ func LocksIdentity(id string) bool {
 	switch id {
 	case "createChannel", "sendMessage", "openSession", "closeSession", "subscribe", "unsubscribe",
 		"createEnrollmentToken", "revokeEnrollmentToken", "createIdentity", "resetCredential", "retireIdentity",
-		"issueToken", "updateClient", "revokeToken", "registerClient", "touchSession":
+		"issueToken", "updateClient", "revokeToken", "registerClient", "touchSession", "receive":
 		return true
 	}
 	return false

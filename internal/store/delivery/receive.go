@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -15,9 +16,11 @@ import (
 )
 
 // ReceiveParams selects a batch. Caller comes from the locked identity.
+// Settings is the handler's current access configuration.
 // A zero Count uses the default. A nil Filter includes all subscriptions.
 type ReceiveParams struct {
 	Caller     access.Principal
+	Settings   access.Settings
 	SessionID  int64
 	Ack        string
 	Count      int
@@ -170,15 +173,16 @@ func (s *Store) lockBatch(ctx context.Context, tx dialect.Execer, who, id int64)
 	}
 }
 
-// The session is already locked and was live when the call was judged.
+// The session is locked, but its lease may have lapsed since lockBatch.
 // One update publishes the new batch numbers and renews even an idle call.
-// Only EndWatch may shorten a lease. Receive never replaces a held watch.
+// Preserve any armed lease. Receive never replaces a held watch.
 func (s *Store) saveBatch(ctx context.Context, tx dialect.Execer, req ReceiveParams, b batchState) error {
 	d := s.db.Dialect()
 	p := d.Placeholder
 	stmt := "UPDATE sessions SET next_batch_no=" + p(1) + ",last_acked_batch=" + p(2) + ",pending_batch_no=" + p(3) +
-		",lease_expires_at=GREATEST(lease_expires_at," + d.NowPlusMillis(p(4)) + ") WHERE id=" + p(5) + " AND identity_id=" + p(6) + " AND closed_at IS NULL"
-	res, err := tx.ExecContext(ctx, stmt, b.next, b.last, b.pending, s.opts.SessionLease.Milliseconds(), req.SessionID, req.Caller.IdentityID())
+		",lease_expires_at=GREATEST(lease_expires_at," + d.NowPlusMillis(p(4)) + ") WHERE id=" + p(5) + " AND identity_id=" + p(6) +
+		" AND closed_at IS NULL AND lease_expires_at>" + d.NowPlusMillis(p(7))
+	res, err := tx.ExecContext(ctx, stmt, b.next, b.last, b.pending, s.opts.SessionLease.Milliseconds(), req.SessionID, req.Caller.IdentityID(), -store.SessionGrace.Milliseconds())
 	if err != nil {
 		return s.db.Describe("delivery: save batch", err)
 	}
@@ -186,31 +190,58 @@ func (s *Store) saveBatch(ctx context.Context, tx dialect.Execer, req ReceivePar
 	if err != nil {
 		return s.db.Describe("delivery: count updated sessions", err)
 	}
+	if n == 0 {
+		return ports.ErrSessionLapsed
+	}
 	if n != 1 {
-		return errors.New("delivery: locked session disappeared")
+		return errors.New("delivery: unexpected session update count")
 	}
 	return nil
 }
 
-// Advance positions by subscription id, never by channel alone. Unsubscribing
-// removes that cursor, even if the same channel is subscribed again later.
+// Judge access again at acknowledgement, even without an intervening
+// hand-out and even on a channel which only passed over own messages.
 func (s *Store) acknowledge(ctx context.Context, tx dialect.Execer, req ReceiveParams) error {
-	p := s.db.Dialect().Placeholder
-	const same = "b.session_id=c.session_id AND b.subscription_id=c.subscription_id"
-	cursor := "UPDATE cursors c SET seq=GREATEST(c.seq,(SELECT b.end_seq FROM batch_channels b WHERE " + same + ")),gap_from_seq=NULL" +
-		" WHERE c.session_id=" + p(1) + " AND EXISTS (SELECT 1 FROM batch_channels b WHERE " + same + ")"
-	if _, err := tx.ExecContext(ctx, cursor, req.SessionID); err != nil {
-		return s.db.Describe("delivery: advance cursors", err)
+	streams, err := s.readable(ctx, tx, req, 0, true)
+	if err != nil {
+		return err
 	}
-	mark := "UPDATE subscriptions s SET acked_seq=GREATEST(COALESCE(s.acked_seq,0),(SELECT b.end_seq FROM batch_channels b WHERE b.session_id=" + p(1) + " AND b.subscription_id=s.id))" +
-		" WHERE s.identity_id=" + p(2) + " AND EXISTS (SELECT 1 FROM batch_channels b JOIN cursors c ON " + same + " WHERE b.session_id=" + p(3) + " AND b.subscription_id=s.id)"
-	if _, err := tx.ExecContext(ctx, mark, req.SessionID, req.Caller.IdentityID(), req.SessionID); err != nil {
-		return s.db.Describe("delivery: advance acknowledged marks", err)
+	for group := range slices.Chunk(streams, 1000) {
+		ids := make([]int64, len(group))
+		for i, v := range group {
+			ids[i] = v.subscription
+		}
+		if err := s.advance(ctx, tx, req, ids); err != nil {
+			return err
+		}
 	}
 	for _, stmt := range []string{"DELETE FROM batch_items WHERE session_id=", "DELETE FROM batch_channels WHERE session_id="} {
-		if _, err := tx.ExecContext(ctx, stmt+p(1), req.SessionID); err != nil {
+		if _, err := tx.ExecContext(ctx, stmt+s.db.Dialect().Placeholder(1), req.SessionID); err != nil {
 			return s.db.Describe("delivery: clear acknowledged batch", err)
 		}
+	}
+	return nil
+}
+
+// ids are the readable original batch_channels subscription ids. An
+// unsubscribe removes the matching cursor, and a new subscription to the
+// same channel always has a different id. Neither position may go backward.
+func (s *Store) advance(ctx context.Context, tx dialect.Execer, req ReceiveParams, ids []int64) error {
+	const target = "CASE WHEN b.held_below_seq IS NULL THEN b.end_seq ELSE b.held_below_seq-1 END"
+	q := receiveQuery{d: s.db.Dialect()}
+	//nolint:gosec // Fixed SQL and dialect placeholders. All ids are bound.
+	cursor := "UPDATE cursors c SET seq=GREATEST(c.seq,COALESCE((SELECT " + target + " FROM batch_channels b WHERE b.session_id=c.session_id AND b.subscription_id=c.subscription_id),c.seq)),gap_from_seq=NULL" +
+		" WHERE c.session_id=" + q.bind(req.SessionID) + " AND c.subscription_id IN " + q.ids(ids)
+	if _, err := tx.ExecContext(ctx, cursor, q.args...); err != nil {
+		return s.db.Describe("delivery: advance cursors", err)
+	}
+	q.args = nil
+	//nolint:gosec // Fixed SQL and dialect placeholders. All ids are bound.
+	mark := "UPDATE subscriptions s SET acked_seq=GREATEST(COALESCE(s.acked_seq,0),COALESCE((SELECT " + target + " FROM batch_channels b WHERE b.session_id=" + q.bind(req.SessionID) + " AND b.subscription_id=s.id),s.acked_seq,0))" +
+		" WHERE s.identity_id=" + q.bind(req.Caller.IdentityID()) + " AND s.id IN " + q.ids(ids) +
+		" AND EXISTS (SELECT 1 FROM cursors c WHERE c.session_id=" + q.bind(req.SessionID) + " AND c.subscription_id=s.id)"
+	if _, err := tx.ExecContext(ctx, mark, q.args...); err != nil {
+		return s.db.Describe("delivery: advance acknowledged marks", err)
 	}
 	return nil
 }

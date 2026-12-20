@@ -202,23 +202,61 @@ func (s *Store) pendingBatch(ctx context.Context, tx dialect.Execer, p ReceivePa
 	if err != nil {
 		return Batch{}, err
 	}
-	rows, err := tx.QueryContext(ctx, "SELECT seq FROM batch_items WHERE session_id="+s.db.Dialect().Placeholder(1)+" ORDER BY seq", p.SessionID)
+	allowed := make(map[int64]bool, len(streams))
+	for _, v := range streams {
+		allowed[v.channel] = true
+	}
+	// A deleted message is absent for a different reason from a lost
+	// permission. It must not start a hold. Do not fetch denied content.
+	stmt := "SELECT i.seq,i.channel_id FROM batch_items i JOIN messages m ON m.seq=i.seq AND m.channel_id=i.channel_id WHERE i.session_id=" + s.db.Dialect().Placeholder(1) + " ORDER BY i.seq"
+	rows, err := tx.QueryContext(ctx, stmt, p.SessionID)
 	if err != nil {
 		return Batch{}, s.db.Describe("delivery: select pending items", err)
 	}
 	defer func() { _ = rows.Close() }()
 	var seqs []int64
+	var held []int64
+	first := map[int64]int64{}
 	for rows.Next() {
-		var seq int64
-		if err := rows.Scan(&seq); err != nil {
+		var seq, ch int64
+		if err := rows.Scan(&seq, &ch); err != nil {
 			return Batch{}, s.db.Describe("delivery: scan pending item", err)
 		}
-		seqs = append(seqs, seq)
+		if allowed[ch] {
+			seqs = append(seqs, seq)
+		} else if _, seen := first[ch]; !seen {
+			held = append(held, ch)
+			first[ch] = seq
+		}
 	}
 	if err := rows.Err(); err != nil {
 		return Batch{}, s.db.Describe("delivery: read pending items", err)
 	}
+	if len(held) > 0 {
+		if err := s.hold(ctx, tx, p.SessionID, held, first); err != nil {
+			return Batch{}, err
+		}
+	}
 	return s.handOut(ctx, tx, seqs, streams)
+}
+
+// At most 100 items can be omitted. The first withheld seq on a channel
+// keeps holding its cursor even if read returns or that message disappears.
+func (s *Store) hold(ctx context.Context, tx dialect.Execer, session int64, channels []int64, first map[int64]int64) error {
+	q := receiveQuery{d: s.db.Dialect()}
+	var cases strings.Builder
+	// Match the width of the padded IN list, as recordEnds does.
+	for i := range bindWidth(len(channels)) {
+		id := channels[min(i, len(channels)-1)]
+		cases.WriteString(" WHEN " + q.bind(id) + " THEN " + q.bind(first[id]))
+	}
+	//nolint:gosec // Numbered placeholders only. The ids and seqs are bound.
+	stmt := "UPDATE batch_channels SET held_below_seq=LEAST(COALESCE(held_below_seq,end_seq),CASE channel_id" + cases.String() + " ELSE end_seq END)" +
+		" WHERE session_id=" + q.bind(session) + " AND channel_id IN " + q.ids(channels)
+	if _, err := tx.ExecContext(ctx, stmt, q.args...); err != nil {
+		return s.db.Describe("delivery: hold unreadable items", err)
+	}
+	return nil
 }
 
 func (s *Store) handOut(ctx context.Context, tx dialect.Queryer, seqs []int64, streams []*deliveryStream) (Batch, error) {

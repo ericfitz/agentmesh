@@ -21,6 +21,11 @@ all:
 "POST /v1/identities":
   name: cats-identity
 
+# Only a token issued to this session can acknowledge a batch (delivery-24).
+# TestReceive_UnissuedAck checks the boundaries and tokens of other sessions.
+"POST /v1/sessions/{session_id}/receive":
+  ack: cats_remove_field
+
 # jwks belongs to private_key_jwt only; CATS sends it beside
 # client_secret_basic, which the contract refuses (identity-11, identity-20).
 "POST /oauth/register":
