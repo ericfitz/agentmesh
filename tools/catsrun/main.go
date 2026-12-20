@@ -10,8 +10,8 @@
 // creates the run and writes DIR/owner.pw and DIR/runtime.pw (mode 600, one
 // line each), DIR/apply.yaml (for admin schema apply, as the owner) and
 // DIR/serve.yaml (for serve, as the runtime login, with the bootstrap file and
-// limits that let a fuzzer run: the rates are high, a watch is held for 5
-// seconds, and a token lasts a day). The run is dropped with scripts/db-reset.sh
+// higher rates, up to 100 live sessions per identity, a 5-second watch
+// limit and a one-day token). The run is dropped with scripts/db-reset.sh
 // (make db-reset RUN=<run id>); a create that fails partway checks the admin's
 // identity again and drops what it made (the way storetest does), then returns
 // both errors if the drop failed too. It prints "run <run id>" on success.
@@ -56,6 +56,9 @@ var serveSettings = []string{
 	"rate_requests_per_minute: 1000000",
 	"rate_write_bytes_per_minute: 1000000000",
 	"rate_auth_per_minute: 1000000",
+	// CATS reuses one caller for valid opens and leaves the sessions live.
+	// Keep later request-shape checks from testing delivery-47 instead.
+	"max_sessions_per_identity: 100",
 	"watch_max_seconds: 5",
 	"agent_token_lifetime_minutes: 1440",
 	"db_max_open_conns: 10",

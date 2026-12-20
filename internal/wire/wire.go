@@ -47,6 +47,7 @@ func SettingsOf(cfg config.Config) kit.Settings {
 		CatchupMaxAge:               cfg.CatchupMaxAge,
 		CatchupMaxMessages:          cfg.CatchupMaxMessages,
 		MaxSubscriptionsPerIdentity: cfg.MaxSubscriptionsPerIdentity,
+		MaxSessionsPerIdentity:      cfg.MaxSessionsPerIdentity,
 		IdempotencyRetention:        cfg.IdempotencyRetention,
 	}
 }

@@ -9,8 +9,10 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -28,8 +30,13 @@ import (
 )
 
 func sessionStore(db *store.DB, bound int) *delivery.Store {
+	return sessionStoreWithLimit(db, bound, 10)
+}
+
+func sessionStoreWithLimit(db *store.DB, bound, limit int) *delivery.Store {
 	return delivery.NewStore(db, channels.NewStore(db), delivery.Options{
-		Inboxes: true, SessionLease: time.Minute, SessionRetention: time.Hour, CatchupMaxAge: time.Hour, CatchupMaxMessages: bound,
+		MaxSessionsPerIdentity: limit,
+		Inboxes:                true, SessionLease: time.Minute, SessionRetention: time.Hour, CatchupMaxAge: time.Hour, CatchupMaxMessages: bound,
 	})
 }
 
@@ -74,6 +81,143 @@ func closeFor(t *testing.T, db *store.DB, s *delivery.Store, who, id int64) bool
 	return closed
 }
 
+func TestRule_delivery_47_SessionCap(t *testing.T) {
+	storetest.EachEngine(t, func(t *testing.T, env *storetest.Env) {
+		db := env.DB
+		a := fixture.NewAgent(t, env)
+		s := sessionStoreWithLimit(db, 100, 1)
+		first := openFor(t, db, s, a.ID, delivery.OpenParams{})
+		refusedOpen(t, env, s, a.ID, delivery.OpenParams{Hint: "waiting"})
+		// A different identity's live session consumes only its own slot.
+		other := fixture.NewAgent(t, env)
+		foreign := openFor(t, db, s, other.ID, delivery.OpenParams{})
+		refusedOpen(t, env, s, a.ID, delivery.OpenParams{ResumeToken: foreign.ResumeToken})
+		if !closeFor(t, db, s, a.ID, first.View.ID()) {
+			t.Fatal("close did not free the first slot")
+		}
+		next := openFor(t, db, s, a.ID, delivery.OpenParams{Hint: "waiting"})
+		if next.View.DisplayName() != a.Name+"/waiting" {
+			t.Fatal("a refused open consumed a display name")
+		}
+		// An unusable token falls through to a fresh open and counts too.
+		refusedOpen(t, env, s, a.ID, delivery.OpenParams{ResumeToken: first.ResumeToken})
+		fixture.MoveSessionLease(t, env, next.View.ID(), 0)
+		refusedOpen(t, env, s, a.ID, delivery.OpenParams{}) // still live during SessionGrace
+		fixture.MoveSessionLease(t, env, next.View.ID(), -time.Minute)
+		fresh := openFor(t, db, s, a.ID, delivery.OpenParams{ResumeToken: first.ResumeToken})
+		if fresh.Resumed || fresh.View.ID() == first.View.ID() {
+			t.Fatal("expected a new session after lapse")
+		}
+	})
+}
+
+func TestSessionCap_ResumeLive(t *testing.T) {
+	storetest.EachEngine(t, func(t *testing.T, env *storetest.Env) {
+		db := env.DB
+		a := fixture.NewAgent(t, env)
+		s := sessionStoreWithLimit(db, 100, 1)
+		first := openFor(t, db, s, a.ID, delivery.OpenParams{})
+		resumed := openFor(t, db, s, a.ID, delivery.OpenParams{ResumeToken: first.ResumeToken})
+		if !resumed.Resumed || resumed.View.ID() != first.View.ID() || resumed.ResumeToken.Reveal() == first.ResumeToken.Reveal() {
+			t.Fatal("live resume failed to rotate in place")
+		}
+		refusedOpen(t, env, s, a.ID, delivery.OpenParams{ResumeToken: first.ResumeToken})
+	})
+}
+
+func TestSessionCap_ResumeLapsedAtCap(t *testing.T) {
+	storetest.EachEngine(t, func(t *testing.T, env *storetest.Env) {
+		db := env.DB
+		a := fixture.NewAgent(t, env)
+		s := sessionStoreWithLimit(db, 100, 1)
+		first := openFor(t, db, s, a.ID, delivery.OpenParams{Hint: "first"})
+		fixture.MoveSessionLease(t, env, first.View.ID(), -time.Minute)
+		second := openFor(t, db, s, a.ID, delivery.OpenParams{})
+		type sessionState struct {
+			who, next, last, generation int64
+			name, hash                  string
+			hint                        sql.NullString
+			opened, lease               time.Time
+			closed                      sql.NullTime
+			pending                     sql.NullInt64
+		}
+		state := func() (v sessionState) {
+			//nolint:gosec // Only the dialect placeholder is interpolated.
+			err := db.SQL().QueryRowContext(t.Context(), "SELECT identity_id,display_name,hint,resume_hash,opened_at,lease_expires_at,closed_at,next_batch_no,last_acked_batch,pending_batch_no,watch_generation FROM sessions WHERE id="+db.Dialect().Placeholder(1), first.View.ID()).Scan(&v.who, &v.name, &v.hint, &v.hash, &v.opened, &v.lease, &v.closed, &v.next, &v.last, &v.pending, &v.generation)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return
+		}
+		before := state()
+		params := delivery.OpenParams{ResumeToken: first.ResumeToken}
+		refusedOpen(t, env, s, a.ID, params)
+		if state() != before {
+			t.Fatal("refused resume changed the stored session")
+		}
+		if !closeFor(t, db, s, a.ID, second.View.ID()) {
+			t.Fatal("expected live session to close")
+		}
+		resumed := openFor(t, db, s, a.ID, params)
+		if !resumed.Resumed || resumed.View.ID() != first.View.ID() || state().hash == before.hash {
+			t.Fatal("original token did not resume and rotate after a slot opened")
+		}
+	})
+}
+
+func TestSessionCap_Lowered(t *testing.T) {
+	storetest.EachEngine(t, func(t *testing.T, env *storetest.Env) {
+		ctx, db := t.Context(), env.DB
+		r := newReceiver(t, env, 1)
+		who := r.caller.IdentityID()
+		high := sessionStoreWithLimit(db, 100, 13)
+		lapsed := openFor(t, db, high, who, delivery.OpenParams{})
+		fixture.MoveSessionLease(t, env, lapsed.View.ID(), -time.Minute)
+		sessions := []delivery.Opened{r.session}
+		for len(sessions) < 12 {
+			sessions = append(sessions, openFor(t, db, high, who, delivery.OpenParams{}))
+		}
+		seq := r.send(t, 0, nil, "", "before lowering")
+		s := sessionStoreWithLimit(db, 100, 10)
+		refusedOpen(t, env, s, who, delivery.OpenParams{})
+		refusedOpen(t, env, s, who, delivery.OpenParams{ResumeToken: lapsed.ResumeToken})
+		fixture.MoveSessionLease(t, env, lapsed.View.ID(), -2*time.Hour)
+		refusedOpen(t, env, s, who, delivery.OpenParams{ResumeToken: lapsed.ResumeToken})
+		for _, v := range sessions {
+			r.session = openFor(t, db, s, who, delivery.OpenParams{ResumeToken: v.ResumeToken})
+			if !r.session.Resumed || r.session.View.ID() != v.View.ID() {
+				t.Fatal("lowering refused a live resume")
+			}
+			if _, err := s.Touch(ctx, who, v.View.ID()); err != nil {
+				t.Fatal(err)
+			}
+			checkMessages(t, r.receive(t, r.params(100, "")), seq)
+		}
+		for _, v := range sessions {
+			if !closeFor(t, db, s, who, v.View.ID()) {
+				t.Fatal("expected a live session")
+			}
+		}
+		openFor(t, db, s, who, delivery.OpenParams{})
+	})
+}
+
+func TestSessionCap_Concurrent(t *testing.T) {
+	storetest.EachEngine(t, func(t *testing.T, env *storetest.Env) {
+		a := fixture.NewAgent(t, env)
+		openFor(t, env.DB, sessionStoreWithLimit(env.DB, 100, 2), a.ID, delivery.OpenParams{})
+		_, _, err := overlappingFreshOpens(t, env, a.ID, 2, "")
+		if !errors.Is(err, delivery.ErrSessionLimit) {
+			t.Fatalf("second open: %v, want session limit", err)
+		}
+		ctx := t.Context()
+		var n int
+		if err := env.DB.SQL().QueryRowContext(ctx, "SELECT COUNT(*) FROM sessions WHERE identity_id="+env.DB.Dialect().Placeholder(1), a.ID).Scan(&n); err != nil || n != 2 {
+			t.Fatalf("sessions=%d want 2, err=%v", n, err)
+		}
+	})
+}
+
 func TestRule_delivery_02_DisplayNames(t *testing.T) {
 	storetest.EachEngine(t, func(t *testing.T, env *storetest.Env) {
 		a := fixture.NewAgent(t, env)
@@ -101,38 +245,52 @@ func TestRule_delivery_02_DisplayNames(t *testing.T) {
 	})
 }
 
+// Keep the first fresh open at the insert until a second pool is waiting
+// for its identity lock. Only the second open may fail.
+func overlappingFreshOpens(t *testing.T, env *storetest.Env, who int64, limit int, hint string) (delivery.Opened, delivery.Opened, error) {
+	t.Helper()
+	other := env.SecondPool(t)
+	reached, release := hook.Pause(t, "delivery.open.before_insert")
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	var wg sync.WaitGroup
+	defer func() { release(); cancel(); wg.Wait() }()
+	if err := other.SQL().PingContext(ctx); err != nil {
+		t.Fatal(err)
+	}
+	start := func(db *store.DB, out *delivery.Opened) chan error {
+		done := make(chan error, 1)
+		wg.Go(func() {
+			var err error
+			*out, err = doOpen(ctx, db, sessionStoreWithLimit(db, 100, limit), who, delivery.OpenParams{Hint: hint})
+			done <- err
+		})
+		return done
+	}
+	var x, y delivery.Opened
+	first := start(env.DB, &x)
+	select {
+	case <-reached:
+	case err := <-first:
+		t.Fatalf("early open: %v", err)
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	second := start(other, &y)
+	env.WaitForLockWaiter(t, second)
+	release()
+	if err := <-first; err != nil {
+		t.Fatal(err)
+	}
+	err := <-second
+	return x, y, err
+}
+
 func TestOpen_ConcurrentSameHint(t *testing.T) {
 	storetest.EachEngine(t, func(t *testing.T, env *storetest.Env) {
 		a := fixture.NewAgent(t, env)
-		ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
-		defer cancel()
-		other := env.SecondPool(t)
-		if err := other.SQL().PingContext(ctx); err != nil {
-			t.Fatal(err)
-		}
-		reached, release := hook.Pause(t, "delivery.open.before_insert")
-		defer release()
-		first, second := make(chan error, 1), make(chan error, 1)
-		var x, y delivery.Opened
-		start := func(db *store.DB, out *delivery.Opened, done chan error) {
-			var err error
-			*out, err = doOpen(ctx, db, sessionStore(db, 100), a.ID, delivery.OpenParams{Hint: "same"})
-			done <- err
-		}
-		go start(env.DB, &x, first)
-		select {
-		case <-reached:
-		case err := <-first:
-			t.Fatalf("early result %v", err)
-		case <-ctx.Done():
-			t.Fatal(ctx.Err())
-		}
-		go start(other, &y, second)
-		env.WaitForLockWaiter(t, second)
-		release()
-		e1, e2 := <-first, <-second
-		if e1 != nil || e2 != nil || x.View.DisplayName() != a.Name+"/same" || y.View.DisplayName() != a.Name+"/same-2" || x.View.ID() == y.View.ID() {
-			t.Fatalf("overlapping opens: %q, %q: %v, %v", x.View.DisplayName(), y.View.DisplayName(), e1, e2)
+		x, y, err := overlappingFreshOpens(t, env, a.ID, 10, "same")
+		if err != nil || x.View.DisplayName() != a.Name+"/same" || y.View.DisplayName() != a.Name+"/same-2" || x.View.ID() == y.View.ID() {
+			t.Fatalf("overlapping opens: %q, %q: %v", x.View.DisplayName(), y.View.DisplayName(), err)
 		}
 	})
 }
@@ -400,6 +558,11 @@ func refusedOpen(t *testing.T, env *storetest.Env, s *delivery.Store, who int64,
 		if !errors.Is(err, delivery.ErrSessionLimit) || opened.View.ID() != 0 || !opened.ResumeToken.IsZero() {
 			t.Fatal("expected a session refusal without a token")
 		}
+		if !slices.ContainsFunc(trace.log, func(q string) bool {
+			return strings.HasPrefix(q, "SELECT COUNT(*),COUNT(CASE WHEN LEASE_EXPIRES_AT") && strings.Contains(q, " FROM SESSIONS WHERE IDENTITY_ID=")
+		}) {
+			t.Fatal("refusal trace missing session count")
+		}
 		for _, q := range trace.log {
 			if !strings.HasPrefix(q, "SELECT ") {
 				t.Fatal("refusal attempted a write")
@@ -457,7 +620,7 @@ func TestSession_OverLimitRollsBack(t *testing.T) {
 		ctx, db := t.Context(), env.DB
 		a := fixture.NewAgent(t, env)
 		var logs bytes.Buffer
-		s := delivery.NewStore(db, channels.NewStore(db), delivery.Options{Log: slog.New(slog.NewJSONHandler(&logs, nil)), SessionLease: time.Minute, SessionRetention: time.Hour, CatchupMaxAge: time.Hour, CatchupMaxMessages: 100, Inboxes: true})
+		s := delivery.NewStore(db, channels.NewStore(db), delivery.Options{MaxSessionsPerIdentity: 10, Log: slog.New(slog.NewJSONHandler(&logs, nil)), SessionLease: time.Minute, SessionRetention: time.Hour, CatchupMaxAge: time.Hour, CatchupMaxMessages: 100, Inboxes: true})
 		old := openFor(t, db, s, a.ID, delivery.OpenParams{})
 		seedPending(t, db, old.View.ID())
 		fixture.FillLapsed(t, env, a.ID, 201)

@@ -66,6 +66,7 @@ func realConfig(env *storetest.Env) config.Config {
 		CatchupMaxAge:               24 * time.Hour,
 		CatchupMaxMessages:          100,
 		MaxSubscriptionsPerIdentity: 10,
+		MaxSessionsPerIdentity:      10,
 		IdempotencyRetention:        24 * time.Hour,
 		InboxesEnabled:              true,
 		ChannelCreationOpen:         true,

@@ -70,6 +70,46 @@ func TestRule_delivery_01_Open(t *testing.T) {
 	}
 }
 
+func TestRule_delivery_47_SessionCap(t *testing.T) {
+	in := apitest.StartReal(t, func(c *config.Config) {
+		if c.MaxSessionsPerIdentity != 10 {
+			t.Fatalf("session limit default=%d, want 10", c.MaxSessionsPerIdentity)
+		}
+		c.MaxSessionsPerIdentity = 1
+	})
+	a := fixture.NewAgent(t, in.Env)
+	first := openSession(t, in, a, nil, 201)
+	conflict := func(body any) {
+		t.Helper()
+		status, raw := in.Do(t, "POST", sessionsPath, &a, body)
+		var problem struct {
+			Code      string
+			Status    int
+			Retryable *bool
+			RequestID string `json:"request_id"`
+		}
+		if status != 409 || json.Unmarshal(raw, &problem) != nil || problem.Code != "conflict" || problem.Status != 409 || problem.Retryable == nil || *problem.Retryable || problem.RequestID == "" || bytes.Contains(raw, []byte("resume_token")) || bytes.Contains(raw, []byte(first.ResumeToken)) {
+			t.Fatalf("open: HTTP %d, want non-retryable conflict without a token", status)
+		}
+	}
+	conflict(nil)
+	resumed := openSession(t, in, a, map[string]string{"resume_token": first.ResumeToken}, 200)
+	if resumed.Id != first.Id {
+		t.Fatal("live resume returned a different session")
+	}
+	conflict(map[string]string{"resume_token": first.ResumeToken})
+	setAPILease(t, in, resumed, -time.Minute)
+	other := openSession(t, in, a, nil, 201)
+	params := map[string]string{"resume_token": resumed.ResumeToken}
+	conflict(params)
+	if status, _ := in.Do(t, "DELETE", sessionsPath+"/"+other.Id, &a, nil); status != 204 {
+		t.Fatalf("close: HTTP %d", status)
+	}
+	if got := openSession(t, in, a, params, 200); got.Id != resumed.Id {
+		t.Fatal("refused token no longer resumed its session")
+	}
+}
+
 // Exercise the five operation-specific CATS exceptions against the real
 // server. Empty optional strings normalize away, while an undeclared
 // query parameter or a body on touch must fail before any state change.

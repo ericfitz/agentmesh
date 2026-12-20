@@ -3714,14 +3714,14 @@ paths:
       - Session
       summary: Open or resume a session
       description: |-
-        Access: open or resume session: authenticated. Rules: delivery-01 to delivery-04, delivery-37 to delivery-44, delivery-46, api-50, delivery-08, inspect-01, inspect-04, inspect-05.
+        Access: open or resume session: authenticated. Rules: delivery-01 to delivery-04, delivery-37 to delivery-44, delivery-46, delivery-47, api-50, delivery-08, inspect-01, inspect-04, inspect-05.
 
-        Opens a session, or resumes one when `resume_token` belongs to a lapsed or live session of the caller (`resumed` is true); an unusable token is ignored and a new session opens if capacity permits. A new session at the unclosed session limit returns 409 `conflict` (delivery-46). A successful resume invalidates the old token even if the response is lost. Retrying with it opens a new session with `resumed` false only if capacity permits (delivery-04). Refuses an `Idempotency-Key` (api-50). Write-inspected when it carries `context`: a refusal is 422 `inspection_rejected`, an inspector failure 503 `unavailable` (inspect-01).
+        Opens a session, or resumes one when `resume_token` belongs to a lapsed or live session of the caller (`resumed` is true); an unusable token is ignored and a new session opens if capacity permits. A fresh session at either limit or a lapsed resume at the live limit returns 409 `conflict` without consuming the resume token. A live resume needs no additional slot (delivery-46, delivery-47). A successful resume invalidates the old token even if the response is lost. Retrying with it opens a new session with `resumed` false only if capacity permits (delivery-04). Refuses an `Idempotency-Key` (api-50). Write-inspected when it carries `context`: a refusal is 422 `inspection_rejected`, an inspector failure 503 `unavailable` (inspect-01).
       parameters:
       - $ref: '#/components/parameters/RequestId'
       requestBody:
         required: false
-        description: Opens or resumes a session (delivery-01, delivery-04, delivery-37 to delivery-44, delivery-46).
+        description: Opens or resumes a session (delivery-01, delivery-04, delivery-37 to delivery-44, delivery-46, delivery-47).
         content:
           application/json:
             schema:
@@ -7800,7 +7800,7 @@ components:
         lowest_retained_seq: 1010
     OpenSessionRequest:
       type: object
-      description: Opens or resumes a session (delivery-01, delivery-04, delivery-37 to delivery-44, delivery-46).
+      description: Opens or resumes a session (delivery-01, delivery-04, delivery-37 to delivery-44, delivery-46, delivery-47).
       properties:
         hint:
           $ref: '#/components/schemas/Name'

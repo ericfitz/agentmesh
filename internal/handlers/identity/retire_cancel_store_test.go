@@ -371,11 +371,12 @@ func TestRetire_RealMidOnRetireCancellation(t *testing.T) {
 	storetest.EachEngine(t, func(t *testing.T, env *storetest.Env) {
 		chStore := channels.NewStore(env.DB)
 		delStore := storedelivery.NewStore(env.DB, chStore, storedelivery.Options{
-			Inboxes:            true,
-			SessionLease:       time.Minute,
-			SessionRetention:   24 * time.Hour,
-			CatchupMaxAge:      24 * time.Hour,
-			CatchupMaxMessages: 100,
+			Inboxes:                true,
+			SessionLease:           time.Minute,
+			SessionRetention:       24 * time.Hour,
+			CatchupMaxAge:          24 * time.Hour,
+			CatchupMaxMessages:     100,
+			MaxSessionsPerIdentity: 10,
 		})
 		ts := tokens.NewStore(env.DB)
 		idemStore := idempotency.NewStore(env.DB, 24*time.Hour)

@@ -607,6 +607,7 @@ var part2Keys = map[string]string{
 	"registration":                     "enum",
 	"catchup_max_messages":             "count",
 	"max_subscriptions_per_identity":   "count",
+	"max_sessions_per_identity":        "count",
 	"bootstrap_file":                   "file",
 	"public_base_url":                  "url",
 }
@@ -630,6 +631,7 @@ func TestConfig_Part2Settings(t *testing.T) {
 			{"idempotency_retention_hours", c.IdempotencyRetention, 24 * time.Hour},
 			{"catchup_max_messages", c.CatchupMaxMessages, 100},
 			{"max_subscriptions_per_identity", c.MaxSubscriptionsPerIdentity, 10},
+			{"max_sessions_per_identity", c.MaxSessionsPerIdentity, 10},
 			{"inboxes", c.InboxesEnabled, true},
 			{"channel_creation", c.ChannelCreationOpen, true},
 			{"registration", c.Registration, "open"},
@@ -655,6 +657,7 @@ func TestConfig_Part2Settings(t *testing.T) {
 			{"catchup_max_age_hours", 1, 8760},
 			{"catchup_max_messages", 1, 10000},
 			{"max_subscriptions_per_identity", 1, 100},
+			{"max_sessions_per_identity", 1, 100},
 			{"idempotency_retention_hours", 1, 720},
 		}
 		for _, e := range edges {

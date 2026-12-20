@@ -155,6 +155,7 @@ the start, naming the item. Units are in the names.
 | `registration` | by `listen` | `open` or `enrollment` (identity-10). Unset: `enrollment` whenever `trusted_proxies` is set or `public_base_url` names a host other than `localhost` or a loopback address, even on a loopback listener (ADR 0005 Decision 20; a loopback origin does not force it); otherwise `open` for a loopback address or a Unix socket, `enrollment` for any other. |
 | `session_lease_seconds` | 60 | 5 to 3600 (delivery-03). |
 | `session_retention_hours` | 24 | 1 to 720 (delivery-03). |
+| `max_sessions_per_identity` | 10 | 1 to 100 live sessions per identity (delivery-47). Each replica enforces its own value. Lowering it leaves current sessions open. More active sessions can increase contention for the identity lock. Inbox sends, credential resets and retirement may need a retry when queued work exceeds the five-second lock wait. Decision 55 separately bounds concurrent requests on each replica. |
 | `watch_max_seconds` | 50 | 1 to 3600 (delivery-31). |
 | `catchup_max_age_hours` | 24 | 1 to 8760 (delivery-38). |
 | `catchup_max_messages` | 100 | 1 to 10000 (delivery-41). |

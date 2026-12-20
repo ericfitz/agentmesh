@@ -61,7 +61,7 @@ func (s *Store) checkLease() error {
 // 200 sessions plus one inbox per session allow 20,200 cursors (Decision 60).
 const maxUnclosed = 200
 
-// ErrSessionLimit means creating another session would exceed the unclosed cap.
+// ErrSessionLimit means the request needs an unavailable live or unclosed slot.
 var ErrSessionLimit = errors.New("delivery: session limit reached")
 
 // Open requires the live caller's identity lock. It serializes display-name
@@ -72,6 +72,10 @@ func (s *Store) Open(ctx context.Context, tx *sql.Tx, params OpenParams) (Opened
 	}
 	if params.Identity.ID() <= 0 || params.Identity.Retired() {
 		return Opened{}, ports.ErrRetired
+	}
+	limit := s.opts.MaxSessionsPerIdentity
+	if limit < 1 || limit > min(100, maxUnclosed) {
+		return Opened{}, errors.New("delivery: invalid live session limit")
 	}
 	token, hash, err := credential.New(credential.ResumeToken)
 	if err != nil {
@@ -86,7 +90,8 @@ func (s *Store) Open(ctx context.Context, tx *sql.Tx, params OpenParams) (Opened
 	if err := tx.QueryRowContext(ctx, "SELECT "+d.Now()+" FROM identities WHERE id="+p(1), who).Scan(&now); err != nil {
 		return Opened{}, s.db.Describe("delivery: read session clock", err)
 	}
-	cutoff := now.UTC().Truncate(time.Millisecond).Add(-store.SessionGrace - s.opts.SessionRetention)
+	liveCutoff := now.UTC().Truncate(time.Millisecond).Add(-store.SessionGrace)
+	cutoff := liveCutoff.Add(-s.opts.SessionRetention)
 	// Decide even a missed-token refusal without issuing a write. The unique
 	// resume hash can match at most one of the caller's unclosed sessions.
 	var oldHash string
@@ -94,25 +99,31 @@ func (s *Store) Open(ctx context.Context, tx *sql.Tx, params OpenParams) (Opened
 		oldHash = credential.Hash(params.ResumeToken.Reveal())
 	}
 	var total, expired int64
+	var live int
 	var lease sql.NullTime
 	//nolint:gosec // Only dialect placeholders and the UTC bind expression.
-	counts := "SELECT COUNT(*),COUNT(CASE WHEN lease_expires_at<=" + d.TimeParam(p(1)) + " THEN 1 END),MAX(CASE WHEN resume_hash=" + p(2) + " THEN lease_expires_at END) FROM sessions WHERE identity_id=" + p(3) + " AND closed_at IS NULL"
-	if err := tx.QueryRowContext(ctx, counts, cutoff, oldHash, who).Scan(&total, &expired, &lease); err != nil {
+	counts := "SELECT COUNT(*),COUNT(CASE WHEN lease_expires_at<=" + d.TimeParam(p(1)) + " THEN 1 END),COUNT(CASE WHEN lease_expires_at>" + d.TimeParam(p(2)) + " THEN 1 END),MAX(CASE WHEN resume_hash=" + p(3) + " THEN lease_expires_at END) FROM sessions WHERE identity_id=" + p(4) + " AND closed_at IS NULL"
+	if err := tx.QueryRowContext(ctx, counts, cutoff, liveCutoff, oldHash, who).Scan(&total, &expired, &live, &lease); err != nil {
 		return Opened{}, s.db.Describe("delivery: count sessions", err)
 	}
 	if total > maxUnclosed {
 		return Opened{}, s.sessionOverflow(ctx, who, total)
 	}
-	resumed := oldHash != "" && lease.Valid && lease.Time.After(cutoff)
+	// A live resume reuses its slot even after the limit was lowered.
+	resumeCutoff := cutoff
+	if live >= limit {
+		resumeCutoff = liveCutoff
+	}
+	resumed := oldHash != "" && lease.Valid && lease.Time.After(resumeCutoff)
 	if resumed {
-		ok, err := s.rotate(ctx, tx, who, oldHash, hash, cutoff)
+		ok, err := s.rotate(ctx, tx, who, oldHash, hash, resumeCutoff)
 		if err != nil {
 			return Opened{}, err
 		}
 		if !ok {
 			return Opened{}, errors.New("delivery: locked session changed during resume")
 		}
-	} else if total-expired >= maxUnclosed {
+	} else if live >= limit || total-expired >= maxUnclosed {
 		return Opened{}, ErrSessionLimit
 	}
 	// No expired session can hold a watch. No global wake is needed.
