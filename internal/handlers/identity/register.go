@@ -16,6 +16,7 @@ import (
 	"github.com/ericfitz/agentmesh/internal/oauth"
 	"github.com/ericfitz/agentmesh/internal/problem"
 	"github.com/ericfitz/agentmesh/internal/store"
+	"github.com/ericfitz/agentmesh/internal/store/hook"
 	"github.com/ericfitz/agentmesh/internal/store/identities"
 )
 
@@ -136,6 +137,7 @@ func (h Handlers) RegisterClient(ctx context.Context, _ api.RegisterClientReques
 			return oauthErr(ctx, oauth.TooManyRequests(time.Second)), nil
 		}
 	}
+	hook.Reach(ctx, "identity.register.before_lock")
 	var out identities.Registered
 	txErr := h.d.DB.InTx(ctx, func(tx *sql.Tx) error {
 		var rerr error
