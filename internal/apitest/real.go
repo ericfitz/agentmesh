@@ -263,6 +263,9 @@ func (i *Instance) Do(t *testing.T, method, target string, a *fixture.Agent, bod
 	if err != nil {
 		t.Fatal(err)
 	}
+	if len(raw) != 0 {
+		checkShape(t, OperationID(method, target), status, raw)
+	}
 	return status, raw
 }
 

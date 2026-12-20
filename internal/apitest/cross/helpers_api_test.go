@@ -1,0 +1,113 @@
+//go:build apitest
+
+package cross
+
+import (
+	"crypto/sha256"
+	"encoding/json"
+	"testing"
+	"time"
+
+	"github.com/ericfitz/agentmesh/internal/api"
+	"github.com/ericfitz/agentmesh/internal/apitest"
+	"github.com/ericfitz/agentmesh/internal/store/dialect"
+	"github.com/ericfitz/agentmesh/internal/store/fixture"
+	"github.com/ericfitz/agentmesh/internal/store/schema"
+)
+
+// Temporary until B.8 and B.9 wire these operations.
+var pendingOperations = map[string]string{
+	"receive": "needs B.8", "watch": "needs B.9",
+}
+
+// Independent targets keep each write in the sweep from affecting another.
+func sweepWrites(t *testing.T, in *apitest.Instance, admin fixture.Agent) map[string]accessRequest {
+	t.Helper()
+	scope := fixture.NewScope(t, in.Env, in.Env.Unique("scope"))
+	reqs := adminRequests(in, fixture.NewAgent(t, in.Env).ID, createToken(t, in, admin), scope)
+	delete(reqs, "listEnrollmentTokens")
+	reqs["retireIdentity"] = adminRequests(in, fixture.NewAgent(t, in.Env).ID, 0, scope)["retireIdentity"]
+	reqs["createChannel"] = accessRequest{"POST", "/v1/channels", map[string]any{
+		"name": "general/" + in.Env.Unique("empty"), "kind": "chat", "acl": []any{},
+	}}
+	ch := channelRequests(fixture.NewChannel(t, in.Env, admin))
+	reqs["sendMessage"] = ch["sendMessage"]
+	reqs["subscribe"] = ch["subscribe"]
+	sub := channelRequests(fixture.NewChannel(t, in.Env, admin))["subscribe"]
+	if st, _ := sub.do(t, in, &admin); st != 200 {
+		t.Fatalf("subscription setup HTTP %d", st)
+	}
+	reqs["unsubscribe"] = accessRequest{"DELETE", sub.path, nil}
+	return reqs
+}
+
+func rowHashes(t *testing.T, in *apitest.Instance, table string) map[[32]byte]int {
+	t.Helper()
+	//nolint:gosec // Names come only from the embedded migrations and fixed applier tables.
+	rows, err := in.Env.Owner.QueryContext(t.Context(), "SELECT * FROM "+table)
+	if err != nil {
+		t.Fatalf("cannot read %s", table)
+	}
+	defer func() { _ = rows.Close() }()
+	cols, err := rows.Columns()
+	if err != nil {
+		t.Fatalf("cannot read %s columns", table)
+	}
+	values := make([]any, len(cols))
+	dest := make([]any, len(cols))
+	for i := range values {
+		dest[i] = &values[i]
+	}
+	out := make(map[[32]byte]int)
+	for rows.Next() {
+		if err := rows.Scan(dest...); err != nil {
+			t.Fatalf("cannot scan %s", table)
+		}
+		// JSON encodes []byte as base64 and SQL NULL as null.
+		for i, v := range values {
+			if stamp, ok := v.(time.Time); ok {
+				values[i] = stamp.UTC()
+			}
+		}
+		row, err := json.Marshal(values)
+		if err != nil {
+			t.Fatalf("cannot encode %s", table)
+		}
+		out[sha256.Sum256(row)]++
+	}
+	if rows.Err() != nil {
+		t.Fatalf("incomplete read of %s", table)
+	}
+	return out
+}
+
+func snapshotTables(t *testing.T, in *apitest.Instance) map[string]map[[32]byte]int {
+	t.Helper()
+	files, err := schema.Load(in.Env.Engine)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tables := []string{"schema_version", "schema_progress", "schema_lease"}
+	for _, file := range files {
+		for _, st := range file.Statements {
+			if st.Kind == dialect.KindTable {
+				tables = append(tables, st.Object.Table)
+			}
+		}
+	}
+	out := make(map[string]map[[32]byte]int)
+	for _, table := range tables {
+		out[table] = rowHashes(t, in, table)
+	}
+	return out
+}
+
+func registerForExchange(t *testing.T, in *apitest.Instance) api.ClientRegistration {
+	t.Helper()
+	var c api.ClientRegistration
+	st := in.JSON(t, "POST", "/oauth/register", nil, map[string]string{"client_name": in.Env.Unique("exchange")}, &c)
+	if st != 201 || c.ClientId == "" || c.ClientSecret == nil || *c.ClientSecret == "" {
+		t.Fatalf("client setup HTTP %d", st)
+	}
+	return c
+}
