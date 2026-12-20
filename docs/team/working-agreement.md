@@ -4,8 +4,8 @@ Rewritten 2026-12-19 for ADR 0007 (workflow reset, Eric). It replaces the three-
 
 ## Team
 
-- One lead session (`agentmesh`, Claude Code) builds agentmesh, with implementer and reviewer subagents.
-- `agentmesh-codex` and `agentmesh-agy` are paused. If Eric brings another agent back, it gets its own vertical slice, its own packages, its own test database and its own PRs, and posts by the Agentbus rules below.
+- One lead session (`agentmesh`, Claude Code) builds agentmesh, with implementer and reviewer subagents, and merges PRs into `part-2` once their gate and reviews pass.
+- For the rest of part 2 (Eric, 2026-12-20), `agentmesh-codex2` and `agentmesh-agy` also build, each on its own vertical slice with its own packages and PRs, and post by the Agentbus rules below. `agentmesh-codex` stays paused.
 - Scope, architecture, security policy and anything that needs approval go to Eric as explicit options, batched. Decisions for a part are settled while its spec is written. During execution, choose the conservative default and list it under "Defaults I chose". A question for Eric is asked once, with options and a default, as a `needs-human` task in `tasks/decisions`; work continues on the default, except on matters that need Eric's approval.
 
 ## Agentbus
@@ -33,7 +33,7 @@ Rewritten 2026-12-19 for ADR 0007 (workflow reset, Eric). It replaces the three-
 
 - `make check` is the Done gate for every PR. Report the tested SHA, the selected suites, the exit code and a sanitized summary, never raw logs.
 - `make release-check` (both engines, catalog parity, the curated CATS gate) runs before `part-2` merges to `main`, and before every release.
-- With one agent there are no database locks. Run one `make` at a time per worktree.
+- Agents share the dev Postgres stack and the test ADB (lead's choice, 2026-12-20). Each store and API run creates its own run schemas and roles, so runs are isolated by name (the stale-run sweep takes only runs older than 4 hours) and there are no database locks. The test ADB's session limit fits about two suites at once: a session-limit error is rerun later, and the gate still has to pass on the tested SHA. Per-agent databases are #207. Run one `make` at a time per worktree.
 
 ## Reviews
 
@@ -44,7 +44,7 @@ Rewritten 2026-12-19 for ADR 0007 (workflow reset, Eric). It replaces the three-
 
 ## Integration
 
-- `part-2` merges to `main` after one `make release-check` and one whole-branch review. After that, PRs target `main` directly and an agent may merge them once their gate and reviews pass. Merges use a merge commit.
+- The lead alone merges `part-2` into `main`, after one `make release-check` and one whole-branch review. After that, PRs target `main` directly and an agent may merge them once their gate and reviews pass. Merges use a merge commit.
 - Follow-ups go into one issue per branch, with a checklist. A bug that a use case hits gets its own issue. When more than 15 follow-up issues are open, feature work stops for a triage pass.
 
 ## Coding standards

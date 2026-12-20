@@ -53,3 +53,9 @@ The approved recommendations of the retrospective that these rulings do not over
 - The working agreement (`docs/team/working-agreement.md`) is rewritten to match; the lock tasks and the split gate's facts lines retire.
 - A per-engine bug can reach `main` and be found only at `release-check`; changes to the dialect, engine and schema directories still run on Oracle per PR.
 - Superseded: ADR 0004 and ADR 0005 decisions that require a review on every commit, a full two-engine gate per PR, or timed judgments (ADR 0005 Decision 53). The rest of those ADRs stand.
+
+## Amendment (Eric, 2026-12-20)
+
+Decision 8 is amended for the rest of part 2: `agentmesh-codex2` (the delivery chain: B.12, B.8, B.9, B.10, Joint 4) and `agentmesh-agy` (A.13, Joint 3) resume, each on its own vertical slice with its own PRs, as the working agreement allows. `agentmesh-codex` stays paused. The lead merges PRs into `part-2` once their gate and reviews pass, and merges `part-2` into `main` itself once `make release-check` and the whole-branch review pass.
+
+Lead's reading (2026-12-20): the moratorium of Decision 1 does not reach security controls Eric chose over accepting a risk: B.12, the live-session cap of ADR 0005 Decision 49, lands before B.8 serves `receive`. Agents sharing the test databases, isolated by per-run schemas until #207, is the lead's choice, not Eric's.
