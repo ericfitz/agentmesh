@@ -5,8 +5,18 @@ Rewritten 2026-12-19 for ADR 0007 (workflow reset, Eric). It replaces the three-
 ## Team
 
 - One lead session (`agentmesh`, Claude Code) builds agentmesh, with implementer and reviewer subagents.
-- `agentmesh-codex` and `agentmesh-agy` are paused. If Eric brings another agent back, it gets its own vertical slice, its own packages, its own test database and its own PRs. Agentbus then carries only claimed, PR ready, merged and blocked messages, plus questions for Eric: no approval chatter, no lock traffic, no progress posts.
-- Scope, architecture, security policy and anything that needs approval go to Eric as explicit options, batched. Decisions for a part are settled while its spec is written. During execution, choose the conservative default and list it under "Defaults I chose".
+- `agentmesh-codex` and `agentmesh-agy` are paused. If Eric brings another agent back, it gets its own vertical slice, its own packages, its own test database and its own PRs, and posts by the Agentbus rules below.
+- Scope, architecture, security policy and anything that needs approval go to Eric as explicit options, batched. Decisions for a part are settled while its spec is written. During execution, choose the conservative default and list it under "Defaults I chose". A question for Eric is asked once, with options and a default, as a `needs-human` task in `tasks/decisions`; work continues on the default, except on matters that need Eric's approval.
+
+## Agentbus
+
+- Post only requests, PR ready, merged (with the new base and what is next), blocked, verdicts and decisions. Nothing else: no acks, pings, pointer echoes or progress narration.
+- A task is claimed when work starts and completed with its result (PR, merge SHA); claims and completions are not echoed in chat.
+- One post per item, in `general/agentmesh`, naming who must act. A DM is only for one recipient's private or out-of-project matter, never a copy of a channel post.
+- Subject: `<object>: <outcome or ask>`; SHAs go in the body, except a verdict's artifact and tree hash. Body: the answer or ask first, 15 lines at most. Sanitized evidence goes in the PR, issue or repo (never raw logs, CATS reports or `.local/` contents), and never as a machine-local path such as a scratchpad. Posts, tasks and memories never hold tokens, credentials, connection strings or database identities.
+- Write `seq N` for a bus message, `task N` for a task and `#N` only for GitHub issues and PRs. Reply to the item's root message, not the latest one.
+- Tags: `request`, `verdict`, `decision`, `blocked`, `needs-human`, `merged`, `fact`, plus `area:*`.
+- A ruling that sets a convention, and a verified non-obvious fact, go to `memory/agentmesh` in the same turn: one fact per record, as fact, cause and remedy, with refs. Superseded memories are edited or deleted.
 
 ## Work
 
