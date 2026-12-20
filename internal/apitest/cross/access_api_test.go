@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"maps"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -38,9 +39,9 @@ type accessRequest struct {
 }
 
 // The same request ID makes the refusal bodies comparable byte for byte.
-func (r accessRequest) do(t *testing.T, in *apitest.Instance, who *fixture.Agent) (int, []byte) {
+func (r accessRequest) do(t *testing.T, in *apitest.Instance, who *fixture.Agent, headers ...string) (int, []byte) {
 	t.Helper()
-	return in.Do(t, r.method, r.path, who, r.body, "X-Request-Id", accessRequestID)
+	return in.Do(t, r.method, r.path, who, r.body, append([]string{"X-Request-Id", accessRequestID}, headers...)...)
 }
 
 func requireRefusal(t *testing.T, status int, raw []byte, want int, detail string) {
@@ -114,12 +115,18 @@ func skipPending(t *testing.T, id string) {
 
 func TestRule_access_42_ForbiddenBeforeLookup(t *testing.T) {
 	in := apitest.StartReal(t)
-	a := fixture.NewAgent(t, in.Env)
+	a, admin := fixture.NewAgent(t, in.Env), fixture.NewAgent(t, in.Env, fixture.WithAdmin())
+	scope := fixture.NewScope(t, in.Env, in.Env.Unique("existing"))
+	existing := adminRequests(in, fixture.NewAgent(t, in.Env).ID, createToken(t, in, admin), scope)
 	for id, r := range adminRequests(in, absentID, absentID, absentID) {
 		t.Run(id, func(t *testing.T) {
 			skipPending(t, id)
 			st, raw := r.do(t, in, &a)
 			requireRefusal(t, st, raw, 403, "Administrator access is required.")
+			st, present := existing[id].do(t, in, &a)
+			if st != 403 || !bytes.Equal(raw, present) {
+				t.Fatal("an absent target's refusal differs from an existing target's")
+			}
 		})
 	}
 }
@@ -128,7 +135,8 @@ func checkAccessRows(t *testing.T, cases map[string]func(*testing.T)) {
 	t.Helper()
 	// Consult internal/access/table.go through Decide. With no principal
 	// or credential, only the open rows can allow a request.
-	var open, denied int
+	denied := 0
+	var open []string
 	for _, id := range api.OperationIDs() {
 		op := opmeta.SnakeName(id)
 		d, err := access.Decide(nil, op, access.ServerFacts(op))
@@ -139,7 +147,7 @@ func checkAccessRows(t *testing.T, cases map[string]func(*testing.T)) {
 			t.Fatal(err)
 		}
 		if d.Allowed() {
-			open++
+			open = append(open, id)
 			continue
 		}
 		if cases[id] == nil {
@@ -147,8 +155,12 @@ func checkAccessRows(t *testing.T, cases map[string]func(*testing.T)) {
 		}
 		denied++
 	}
-	if open != 5 || denied != 22 || len(cases) != denied {
-		t.Fatalf("access rows: %d open, %d deniable, %d cases", open, denied, len(cases))
+	// Pinned by name so that a denied row turning open fails here.
+	if slices.Sort(open); !slices.Equal(open, []string{"getAuthorizationServerMetadata", "getInfo", "getLiveness", "issueToken", "registerClient"}) {
+		t.Fatalf("open rows %v", open)
+	}
+	if len(cases) != denied {
+		t.Fatalf("access rows: %d deniable, %d cases", denied, len(cases))
 	}
 }
 
@@ -163,6 +175,7 @@ func TestRule_access_01_EveryOperationRefuses(t *testing.T) {
 	target := fixture.NewAgent(t, in.Env)
 	scope := fixture.NewScope(t, in.Env, in.Env.Unique("owned"))
 	enrollment := createToken(t, in, admin)
+	// A non-nil empty slice selects an empty ACL; no argument selects the default.
 	hidden := fixture.NewChannel(t, in.Env, target, []access.Entry{}...)
 	session := fixture.OpenSession(t, in.Env, target)
 	client, other := registerForExchange(t, in), registerForExchange(t, in)
@@ -197,9 +210,16 @@ func TestRule_access_01_EveryOperationRefuses(t *testing.T) {
 	attached := channelRequests(hidden)
 	attached["unsubscribe"] = accessRequest{"DELETE", attached["subscribe"].path, nil}
 	maps.Copy(attached, sessionRequests(session))
+	callerSession := fixture.OpenSession(t, in.Env, caller)
 	for id, r := range attached {
 		cases[id] = func(t *testing.T) {
-			st, raw := r.do(t, in, &caller)
+			var headers []string
+			if id == "sendMessage" || id == "subscribe" || id == "unsubscribe" {
+				// With these headers a write would leave a receipt or move a lease,
+				// which the sweep's table snapshot catches.
+				headers = []string{"Idempotency-Key", in.Env.Unique("denied"), "Agentmesh-Session", callerSession}
+			}
+			st, raw := r.do(t, in, &caller, headers...)
 			requireRefusal(t, st, raw, 404, "The object was not found.")
 		}
 	}
@@ -248,6 +268,7 @@ func TestRule_access_40_NotFoundBeforeLapsed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	live := sessionRequests(fixture.OpenSession(t, in.Env, owner))
 	fixture.MoveSessionLease(t, in.Env, id, -time.Minute)
 	ops := sessionRequests(sid)
 	missing := sessionRequests(strconv.FormatInt(absentID, 10))
@@ -259,6 +280,9 @@ func TestRule_access_40_NotFoundBeforeLapsed(t *testing.T) {
 			st, absent := missing[name].do(t, in, &other)
 			if st != 404 || !bytes.Equal(raw, absent) {
 				t.Fatal("another identity's lapsed session differs from a missing session")
+			}
+			if st, raw := live[name].do(t, in, &other); st != 404 || !bytes.Equal(raw, absent) {
+				t.Fatal("another identity's live session differs from a missing session")
 			}
 		})
 	}
@@ -277,30 +301,42 @@ func TestRule_access_01_Order(t *testing.T) {
 	// Everyone has read and write outside the scope. An admin-only ACL
 	// entry inside it confers visibility but neither message permission.
 	outside := fixture.NewChannel(t, in.Env, admin)
+	// Another team's channel, in a different scope, with the default ACL
+	// that includes everyone, answers like a missing one.
+	otherScope := fixture.NewScope(t, in.Env, in.Env.Unique("otherteam"))
+	otherTeam := fixture.NewChannel(t, in.Env, fixture.NewAgent(t, in.Env, fixture.WithScope(otherScope)))
+	// A non-nil empty slice selects an empty ACL; no argument selects the default.
 	unseen := fixture.NewChannel(t, in.Env, peer, []access.Entry{}...)
 	entry, err := channels.CreationEntry(a.ID, "", []string{"admin"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	seen := fixture.NewChannel(t, in.Env, peer, entry)
-	for name, r := range channelRequests(absentID) {
+	session := fixture.OpenSession(t, in.Env, a)
+	for name := range channelRequests(absentID) {
 		t.Run(name, func(t *testing.T) {
-			st, missing := r.do(t, in, &a)
-			requireRefusal(t, st, missing, 404, "The object was not found.")
-			for _, id := range []int64{outside, unseen, admin.InboxID} {
-				st, raw := channelRequests(id)[name].do(t, in, &a)
-				if id == admin.InboxID && name == "sendMessage" {
-					// access-22: only send crosses the scope gate for a visible owner's inbox.
-					if st != 201 {
-						t.Fatalf("send to administrator inbox HTTP %d", st)
-					}
-					continue
+			// Send and subscribe also name a session and carry a key, so a refusal
+			// that wrote a receipt or moved the lease shows in the snapshot.
+			do := func(id int64) (int, []byte) {
+				var headers []string
+				if name == "sendMessage" || name == "subscribe" {
+					headers = []string{"Idempotency-Key", in.Env.Unique("order"), "Agentmesh-Session", session}
 				}
+				return channelRequests(id)[name].do(t, in, &a, headers...)
+			}
+			before := snapshotTables(t, in)
+			st, missing := do(absentID)
+			requireRefusal(t, st, missing, 404, "The object was not found.")
+			for _, id := range []int64{outside, otherTeam, unseen, admin.InboxID} {
+				if id == admin.InboxID && name == "sendMessage" {
+					continue // access-22 allows it; checked after the snapshot.
+				}
+				st, raw := do(id)
 				if st != 404 || !bytes.Equal(raw, missing) {
 					t.Fatalf("channel %d: expected the missing-channel refusal, got HTTP %d", id, st)
 				}
 			}
-			st, raw := channelRequests(seen)[name].do(t, in, &a)
+			st, raw := do(seen)
 			if name == "getChannel" {
 				if st != 200 {
 					t.Fatalf("visible channel HTTP %d", st)
@@ -312,6 +348,15 @@ func TestRule_access_01_Order(t *testing.T) {
 				permission = "write"
 			}
 			requireRefusal(t, st, raw, 403, "The channel requires the "+permission+" permission.")
+			if name == "sendMessage" || name == "subscribe" {
+				assertTablesUnchanged(t, in, before)
+			}
+			if name == "sendMessage" {
+				// access-22: only send crosses the scope gate for a visible owner's inbox.
+				if st, _ := do(admin.InboxID); st != 201 {
+					t.Fatalf("send to administrator inbox HTTP %d", st)
+				}
+			}
 		})
 	}
 }
