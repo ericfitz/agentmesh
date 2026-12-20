@@ -6,13 +6,13 @@ cursors, receive, acknowledgement, peek and watch. Message order is
 
 ## Sessions
 
-**delivery-01** `open_session` creates a session for the calling identity and returns its id, display name, a resume token (returned once, stored as a hash) and its lease expiry. It takes an optional `hint` (a name), an optional resume token, and an optional `context` (a map of lines, bounded like message `metadata`): the session's default context for the revisions it writes (task-62).
+**delivery-01** Subject to delivery-46 and delivery-47, `open_session` creates a session for the calling identity and returns its id, display name, a resume token (returned once, stored as a hash) and its lease expiry. It takes an optional `hint` (a name), an optional resume token, and an optional `context` (a map of lines, bounded like message `metadata`): the session's default context for the revisions it writes (task-62).
 
 **delivery-02** A session's display name is the identity's name for its first open session, then `<name>-2`, `<name>-3` and so on; with a hint, `<name>/<hint>`, then `<name>/<hint>-2` and so on. The server picks the first that no open or resumable session of the identity holds. The hint never affects access. A display name is unique only among the identity's own open and resumable sessions: it may equal another identity's display name (identity `bob`'s second session `bob-2` and the first session of an identity named `bob-2`), so a client identifies a sender by `sender` (and, on a relayed message, `origin.relayed_by`), never by `display_name` (Eric, 2026-12-18).
 
 **delivery-03** A session's lease runs `session_lease_seconds` (default 60) from its last activity: open, receive, peek, an armed watch, `touch_session`, or a write that names the session (delivery-08). A session whose lease has run out (plus a 5 second skew allowance) is *lapsed*: it is no longer live (`operations.md` shows it offline) but it can be resumed for `session_retention_hours` (default 24) after the lapse. After that, or after `close_session`, it is gone.
 
-**delivery-04** `open_session` with a valid resume token of a lapsed or live session of the caller resumes it: same id, display name, cursors and pending batch. A resume issues a new resume token and the old one stops working. A token of another identity, a closed or expired session, or an unknown token is ignored. If capacity permits (delivery-46), a new session opens and the response says the resume did not happen.
+**delivery-04** A valid resume token lets the caller resume its live session or, subject to delivery-47, its lapsed session. The session keeps its id, display name, cursors and pending batch. A successful resume issues a new token and invalidates the old one. A token belonging to another identity or to a closed, expired or unknown session is ignored. The request then follows the rules for opening a new session. If it succeeds, the response reports `resumed` false.
 
 **delivery-05** `close_session` ends the session at once: its cursors and pending batch are discarded (the identity's acked marks, delivery-21, stay), and its watch, if armed, ends with `replaced`. Closing the caller's lapsed session ends it and prevents resume. Closing an already closed or gone session succeeds (delivery-07).
 
@@ -25,6 +25,8 @@ cursors, receive, acknowledgement, peek and watch. Message order is
 **delivery-09** A `receive` racing an `open_session` resume of the same session is serialized with it (api-72) and the resume wins: if the resume commits first, the `receive` proceeds on the resumed session (same id, cursors and pending batch, delivery-04); if the `receive` is evaluated first against a lapsed session, it answers `session_lapsed` (delivery-07), and the client resumes and retries. A `receive` never undoes a resume.
 
 **delivery-46** Each identity can have at most 200 unclosed sessions. Under the identity lock, `open_session` excludes sessions whose retention has ended from the count. A successful request closes them and discards their delivery state. A new session that would exceed the limit is refused with `conflict` (409). No session is evicted. A valid resume uses its existing slot. A client that knows a session id can close that live or lapsed session to free a slot.
+
+**delivery-47** Each replica applies `max_sessions_per_identity` (default 10, range 1 to 100) to the identity's live sessions. The database clock determines when a session lapses, including the allowance in delivery-03. At or above the limit, a fresh open or a resume of a lapsed session returns `conflict` and changes nothing. The refused token stays usable while the session remains resumable. A live session can still resume. Closing a live session or letting it lapse frees a slot. Lowering the setting closes nothing.
 
 ## Subscriptions
 

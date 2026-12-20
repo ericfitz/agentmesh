@@ -69,7 +69,7 @@ func (h Handlers) OpenSession(ctx context.Context, req api.OpenSessionRequestObj
 		return err
 	})
 	if errors.Is(err, storedelivery.ErrSessionLimit) {
-		return nil, problem.New(problem.Conflict, "Close a session before opening another.")
+		return nil, problem.New(problem.Conflict, "Close a session before opening or resuming another.")
 	}
 	if err != nil {
 		return nil, kit.Problem(h.d, err)

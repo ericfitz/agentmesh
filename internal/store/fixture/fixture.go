@@ -212,7 +212,7 @@ func OpenSession(t *testing.T, env *storetest.Env, a Agent) string {
 	t.Helper()
 	db := env.DB
 	s := delivery.NewStore(db, channels.NewStore(db), delivery.Options{
-		Inboxes: true, SessionLease: time.Minute, SessionRetention: 24 * time.Hour,
+		Inboxes: true, SessionLease: time.Minute, SessionRetention: 24 * time.Hour, MaxSessionsPerIdentity: 10,
 		CatchupMaxAge: 24 * time.Hour, CatchupMaxMessages: 100,
 	})
 	var out delivery.Opened

@@ -151,7 +151,7 @@ A grant of permissions on one channel to one identity or group.
 
 ### Session
 
-One running instance of an identity (one agent process, one TUI window), with its own delivery state.
+One running instance of an identity (one agent process, one TUI window), with its own delivery state. Each replica applies `max_sessions_per_identity` (default 10, range 1 to 100) to live sessions (delivery-47).
 
 | Field | Type | Bound | Absent? | Meaning |
 |---|---|---|---|---|

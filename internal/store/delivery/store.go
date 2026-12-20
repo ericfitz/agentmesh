@@ -23,6 +23,7 @@ type Options struct {
 	CatchupMaxAge               time.Duration
 	CatchupMaxMessages          int
 	MaxSubscriptionsPerIdentity int
+	MaxSessionsPerIdentity      int
 }
 
 // Store reads and writes delivery tables.

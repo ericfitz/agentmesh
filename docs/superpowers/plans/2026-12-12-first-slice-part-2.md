@@ -2534,10 +2534,10 @@ func (r *Registry) Stop(ctx context.Context)
 
 **Why:** ADR 0005 Decision 49 (human decision by Eric, 2026-12-16). Each session's `receive` takes the identity's lock in turn, so the subscription cap bounds one `receive` and this cap bounds how many queue. A design change to the frozen contract: post it as a `change` first.
 
-**Proves:** delivery-46 (new), delivery-01, delivery-04.
+**Proves:** delivery-47 (new), delivery-01, delivery-04.
 
 **Files:**
-- Modify: `docs/contract/delivery.md` (delivery-46, with the session rules), `docs/contract/access.md` (the "open or resume session" row gains `conflict`), `docs/contract/glossary.md` and `docs/deployment.md` (the setting's row; the deployment row says that raising the value lengthens the wait of everything that queues behind that identity's receives: sends to its inbox, an administrator's credential reset of it and its retirement, which can time out and need retries once sessions times the worst-case hold passes `LockWait`), `api/openapi.yaml` (`openSession`: the 409 and its sentence; then `make generate`)
+- Modify: `docs/contract/delivery.md` (delivery-47, with the session rules), `docs/contract/access.md` (the "open or resume session" row gains `conflict`), `docs/contract/glossary.md` and `docs/deployment.md` (the setting's row; the deployment row says that raising the value lengthens the wait of everything that queues behind that identity's receives: sends to its inbox, an administrator's credential reset of it and its retirement, which can time out and need retries once sessions times the worst-case hold passes `LockWait`), `api/openapi.yaml` (`openSession`: the 409 and its sentence; then `make generate`)
 - Modify: `internal/config/config.go` (`max_sessions_per_identity`, default 10, 1 to 100), the `kit` settings, `internal/store/delivery/sessions.go`, the session handler, `internal/apitest/real.go`
 - Test: `internal/config/config_test.go`, `internal/store/delivery/sessions_store_test.go`, the delivery API suite
 
@@ -2546,13 +2546,13 @@ func (r *Registry) Stop(ctx context.Context)
 **Every write that makes a session live counts.** The PR lists each write that creates a session or turns a lapsed one live (open, resume, the fresh open after an unusable resume token, and any renewal that revives a session, if one exists) and says that each is counted under the identity's lock; a source test fails when such a write is added outside that list. A refused resume does not consume the resume token: the stored token hash is unchanged, and the same token resumes once a slot is free.
 
 **Tests** (store tag on both engines, then the API suite)
-- `TestRule_delivery_46_SessionCap`: at the cap an open is `conflict` and no session, cursor or display-name row is written; after one `close` an open succeeds; after one session lapses an open succeeds.
+- `TestRule_delivery_47_SessionCap`: at the cap an open is `conflict` and no session, cursor or display-name row is written; after one `close` an open succeeds; after one session lapses an open succeeds.
 - `TestSessionCap_ResumeLive`, `TestSessionCap_ResumeLapsedAtCap`: the two resume cases above; the refused resume leaves the session's row unchanged, its resume token hash included, and the same token resumes after another session is closed.
-- `TestSessionCap_LiveWrites`: the source test above.
+- `TestSessionLock_ReviewedSites`: the source test above.
 - `TestSessionCap_Concurrent`: two pools, one below the cap, two opens forced to overlap with `hook.Pause`: exactly one succeeds.
 - `TestSessionCap_Lowered`: with live sessions above the value, `receive`, `touch` and `close` work on each, and an open is `conflict`.
 - `TestConfig_Part2Settings` and `TestConfig_Bounds` (`internal/config/config_test.go`) gain the setting: the default, and 0 and 101 refused, naming the key.
-- `TestReceive_QueueUnderLock` (after Task B.11, in whichever of the two tasks merges second), at the shipped defaults only (10 sessions, 10 subscriptions, 50,000 message rows made by set-based SQL from one template, each session's cursors just before its range): every session runs its worst-case `receive` at once on the suite's bounded pool while another identity sends to the inbox. It fails when the sender times out or waits longer than `LockWait` on either engine, and reports the sender's wait from submitting the append to acquiring the owner's lock, with pool wait reported separately; a comment says the pool bound changes who waits where, not the total, because one identity's receives serialize on its lock. No fixture is built at the ceilings (it would need five million rows; the lead's ruling, with the security reviewer's agreement): the PR states them by arithmetic from the figure `TestReceive_WorstCaseUnderLock` measures on each engine, as that figure times the number of live sessions, and names the settings at which the product passes `LockWait`. A fixture on the shared test database holds at most 100,000 message rows.
+- ADR 0007 parks timing measurements. Verify the live-session limit through functional tests, including concurrent opens.
 - API: an open at the cap answers 409 `conflict` with the standard error body; the default of 10 is in `realConfig`.
 
 - [ ] **Step 1:** Post the `change`; write the contract and OpenAPI text; `make generate`.

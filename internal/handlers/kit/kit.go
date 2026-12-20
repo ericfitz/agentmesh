@@ -34,6 +34,7 @@ type Settings struct {
 	CatchupMaxAge               time.Duration
 	CatchupMaxMessages          int
 	MaxSubscriptionsPerIdentity int
+	MaxSessionsPerIdentity      int
 	IdempotencyRetention        time.Duration
 }
 
