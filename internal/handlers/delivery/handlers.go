@@ -23,11 +23,14 @@ type Stores struct {
 }
 
 // Implemented names, by exact operationId, the operations Handlers implements.
-var Implemented = []string{"subscribe", "unsubscribe", "openSession", "closeSession", "touchSession"}
+var Implemented = []string{"subscribe", "unsubscribe", "openSession", "closeSession", "touchSession", "receive"}
 
 // Unsupported lists the inputs of those operations that the server does not
 // implement (api-13).
-var Unsupported = []opmeta.Input{{Operation: "openSession", In: "body", Name: "context"}}
+var Unsupported = []opmeta.Input{
+	{Operation: "openSession", In: "body", Name: "context"},
+	{Operation: "receive", In: "body", Name: "exclude_origin_system"},
+}
 
 // New builds the stream's handlers.
 func New(d kit.Deps, s Stores) Handlers { return Handlers{d: d, s: s} }

@@ -64,14 +64,7 @@ func (s *Store) readable(ctx context.Context, tx dialect.Queryer, p ReceiveParam
 		from = "batch_channels r JOIN channels ch ON ch.id=r.channel_id"
 	}
 	//nolint:gosec // Fixed projections and joins. Every input is a bind.
-	stmt := "SELECT " + source + ",ch.live_name,ch.kind,ch.scope_id,o.id,o.name,o.kind," +
-		"CASE WHEN o.admin=" + q.bind(q.d.Bool(true)) + " THEN 1 ELSE 0 END,o.scope_id,o.retired_at," +
-		"COALESCE(ai.permissions,0),COALESCE(ge.permissions,0),COALESCE(ga.permissions,0),COALESCE(gh.permissions,0) FROM " + from +
-		" LEFT JOIN identities o ON o.id=ch.owner_id" +
-		" LEFT JOIN acl_identities ai ON ai.channel_id=ch.id AND ai.identity_id=" + q.bind(p.Caller.IdentityID()) +
-		" LEFT JOIN acl_groups ge ON ge.channel_id=ch.id AND ge.group_name='everyone'" +
-		" LEFT JOIN acl_groups ga ON ga.channel_id=ch.id AND ga.group_name='admins'" +
-		" LEFT JOIN acl_groups gh ON gh.channel_id=ch.id AND gh.group_name='humans'" +
+	stmt := "SELECT " + source + q.permissionColumns() + " FROM " + from + permissionJoins(q.bind(p.Caller.IdentityID())) +
 		" WHERE r.session_id=" + q.bind(p.SessionID) + " AND ch.live_name IS NOT NULL"
 	if !pending {
 		stmt += " AND sub.identity_id=" + q.bind(p.Caller.IdentityID()) +
@@ -85,33 +78,14 @@ func (s *Store) readable(ctx context.Context, tx dialect.Queryer, p ReceiveParam
 		return nil, s.db.Describe("delivery: select receiving channels", err)
 	}
 	defer func() { _ = rows.Close() }()
-	settings := access.NewSettings(s.opts.Inboxes, false)
 	var out []*deliveryStream
 	for rows.Next() {
 		var stream deliveryStream
-		var name, kind string
-		var scope, owner, ownerScope sql.NullInt64
-		var ownerName, ownerKind sql.NullString
-		var admin int
-		var retired sql.NullTime
-		var mine, everyone, admins, humans access.Permissions
-		if err := rows.Scan(&stream.subscription, &stream.channel, &stream.end, &stream.from, &stream.to,
-			&name, &kind, &scope, &owner, &ownerName, &ownerKind, &admin, &ownerScope, &retired,
-			&mine, &everyone, &admins, &humans); err != nil {
+		var permission channelPermission
+		if err := permission.scan(rows, &stream.subscription, &stream.channel, &stream.end, &stream.from, &stream.to); err != nil {
 			return nil, s.db.Describe("delivery: scan receiving channel", err)
 		}
-		var o *access.IdentityView
-		if owner.Valid {
-			v := access.NewIdentityView(owner.Int64, ownerName.String, access.Kind(ownerKind.String), admin == 1, nullableID(ownerScope), retired.Valid)
-			o = &v
-		}
-		channel := access.NewChannelView(stream.channel, name, access.ChannelKind(kind), nullableID(scope), o, false)
-		acl := []access.Entry{access.NewEntry(p.Caller.IdentityID(), "", mine), access.NewEntry(0, "everyone", everyone),
-			access.NewEntry(0, "admins", admins), access.NewEntry(0, "humans", humans)}
-		if channel.Kind() == access.ChannelMemory && p.Caller.Kind() != access.Human {
-			continue
-		}
-		if access.MayRead(p.Caller, channel, acl, settings) {
+		if permission.readable(p.Caller, stream.channel, p.Settings) {
 			out = append(out, &stream)
 		}
 	}
@@ -119,6 +93,54 @@ func (s *Store) readable(ctx context.Context, tx dialect.Queryer, p ReceiveParam
 		return nil, s.db.Describe("delivery: read receiving channels", err)
 	}
 	return out, nil
+}
+
+// Filtering, receive and watch use the same channel owner and four
+// possible grants. Keep visibility, scope and admin policy in access.
+func (q *receiveQuery) permissionColumns() string {
+	return ",ch.live_name,ch.kind,ch.scope_id,o.id,o.name,o.kind," +
+		"CASE WHEN o.admin=" + q.bind(q.d.Bool(true)) + " THEN 1 ELSE 0 END,o.scope_id,o.retired_at," +
+		"COALESCE(ai.permissions,0),COALESCE(ge.permissions,0),COALESCE(ga.permissions,0),COALESCE(gh.permissions,0)"
+}
+
+// The identity expression is a placeholder or a fixed column reference.
+func permissionJoins(identity string) string {
+	return " LEFT JOIN identities o ON o.id=ch.owner_id" +
+		" LEFT JOIN acl_identities ai ON ai.channel_id=ch.id AND ai.identity_id=" + identity +
+		" LEFT JOIN acl_groups ge ON ge.channel_id=ch.id AND ge.group_name='everyone'" +
+		" LEFT JOIN acl_groups ga ON ga.channel_id=ch.id AND ga.group_name='admins'" +
+		" LEFT JOIN acl_groups gh ON gh.channel_id=ch.id AND gh.group_name='humans'"
+}
+
+type channelPermission struct {
+	name, kind                     string
+	scope, owner, ownerScope       sql.NullInt64
+	ownerName, ownerKind           sql.NullString
+	admin                          int
+	retired                        sql.NullTime
+	mine, everyone, admins, humans access.Permissions
+}
+
+func (c *channelPermission) scan(rows *sql.Rows, prefix ...any) error {
+	return rows.Scan(append(prefix, &c.name, &c.kind, &c.scope, &c.owner, &c.ownerName, &c.ownerKind, &c.admin, &c.ownerScope, &c.retired, &c.mine, &c.everyone, &c.admins, &c.humans)...)
+}
+
+func (c *channelPermission) inputs(p access.Principal, channelID int64) (access.ChannelView, []access.Entry) {
+	var o *access.IdentityView
+	if c.owner.Valid {
+		v := access.NewIdentityView(c.owner.Int64, c.ownerName.String, access.Kind(c.ownerKind.String), c.admin == 1, nullableID(c.ownerScope), c.retired.Valid)
+		o = &v
+	}
+	channel := access.NewChannelView(channelID, c.name, access.ChannelKind(c.kind), nullableID(c.scope), o, false)
+	acl := []access.Entry{access.NewEntry(p.IdentityID(), "", c.mine), access.NewEntry(0, "everyone", c.everyone), access.NewEntry(0, "admins", c.admins), access.NewEntry(0, "humans", c.humans)}
+	return channel, acl
+}
+func (c *channelPermission) readable(p access.Principal, channelID int64, settings access.Settings) bool {
+	channel, acl := c.inputs(p, channelID)
+	if channel.Kind() == access.ChannelMemory && p.Kind() != access.Human {
+		return false
+	}
+	return access.MayRead(p, channel, acl, settings)
 }
 
 func nullableID(n sql.NullInt64) *int64 {

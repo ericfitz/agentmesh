@@ -60,7 +60,7 @@ func newReceiver(t *testing.T, env *storetest.Env, n int) receiver {
 }
 
 func (r receiver) params(count int, ack string) delivery.ReceiveParams {
-	return delivery.ReceiveParams{Caller: r.caller, SessionID: r.session.View.ID(), Count: count, Ack: ack}
+	return delivery.ReceiveParams{Caller: r.caller, Settings: access.NewSettings(true, false), SessionID: r.session.View.ID(), Count: count, Ack: ack}
 }
 
 func doReceive(ctx context.Context, db *store.DB, p delivery.ReceiveParams) (out delivery.Batch, err error) {
@@ -936,7 +936,7 @@ func TestRule_delivery_09_ReceiveRacesResume(t *testing.T) {
 	})
 }
 
-// Another session writer (for example EndWatch) need not own the identity.
+// Simulate an out-of-band session writer without the identity lock.
 // The receive must take the session lock before judging its lease. Hold only
 // that row, change the expiry, and force a real lock wait on a second pool.
 func TestReceive_QueuedBehindSessionWriter(t *testing.T) {
@@ -985,6 +985,50 @@ func TestReceive_QueuedBehindSessionWriter(t *testing.T) {
 	})
 }
 
+// Move the locked lease past grace just before the final write. This models
+// expiry during batch construction without sleeping or racing the clock.
+type expireBeforeSave struct {
+	*sql.Tx
+	d  dialect.Dialect
+	id int64
+}
+
+func (x expireBeforeSave) ExecContext(ctx context.Context, stmt string, args ...any) (sql.Result, error) {
+	if strings.HasPrefix(stmt, "UPDATE sessions SET") {
+		p := x.d.Placeholder
+		//nolint:gosec // Dialect clock and placeholders only.
+		if _, err := x.Tx.ExecContext(ctx, "UPDATE sessions SET lease_expires_at="+x.d.NowPlusMillis(p(1))+" WHERE id="+p(2), (-time.Minute).Milliseconds(), x.id); err != nil {
+			return nil, err
+		}
+	}
+	return x.Tx.ExecContext(ctx, stmt, args...)
+}
+
+func TestReceive_LapsedDuringAck(t *testing.T) {
+	storetest.EachEngine(t, func(t *testing.T, env *storetest.Env) {
+		db, ctx := env.DB, t.Context()
+		r := newReceiver(t, env, 1)
+		seq := r.send(t, 0, nil, "", "pending")
+		first := r.receive(t, r.params(1, ""))
+		err := db.InTx(ctx, func(tx *sql.Tx) error {
+			if _, err := idrow.LockLive(ctx, tx, db.Dialect(), r.caller.IdentityID()); err != nil {
+				return err
+			}
+			x := expireBeforeSave{tx, db.Dialect(), r.session.View.ID()}
+			_, err := delivery.ReceiveOn(sessionStore(db, 100), ctx, x, r.params(1, first.Token))
+			return err
+		})
+		if !errors.Is(err, ports.ErrSessionLapsed) {
+			t.Fatalf("receive at expiry returned %v, want session lapsed", err)
+		}
+		again := r.receive(t, r.params(1, ""))
+		checkMessages(t, again, seq)
+		if again.Token != first.Token {
+			t.Fatal("failed acknowledgement changed the pending token")
+		}
+	})
+}
+
 func (r receiver) inbox(t *testing.T) delivery.Subscription {
 	t.Helper()
 	db, ctx := r.env.DB, t.Context()
@@ -1022,7 +1066,9 @@ func TestReceive_InboxSettingsAndDirectGrant(t *testing.T) {
 				return err
 			}
 			var e error
-			first, e = off.Receive(ctx, tx, r.params(20, ""))
+			p := r.params(20, "")
+			p.Settings = access.NewSettings(false, false)
+			first, e = off.Receive(ctx, tx, p)
 			return e
 		}); err != nil {
 			t.Fatal(err)
