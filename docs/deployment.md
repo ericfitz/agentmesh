@@ -388,6 +388,7 @@ holds the server's runtime configuration file, without needing a server token
 
 ```
 agentmesh-server admin identity create --config <file> --name <name> [--scope <scope>] [--jwks-file <file>]
+agentmesh-server admin identity retire --config <file> --name <name>
 agentmesh-server admin identity reset-credential --config <file> --name <name>
 agentmesh-server admin enrollment-token create --config <file> --uses <n> [--expires-in <seconds>] [--label <label>] [--identity-name <name>] [--scope <scope>]
 agentmesh-server admin enrollment-token list --config <file>
@@ -422,20 +423,25 @@ agentmesh-server admin admins remove --config <file> --name <name>
   standard error reports that the change committed and the secret cannot be
   recovered (run `admin identity reset-credential`, or revoke the token ID from
   the audit log and create a new token).
-- **Audit durability on standard error:** Every changing host command writes
-  one JSON audit line (`level: "info"`, `audit: true`, `actor: "host"`,
-  `os_uid`, `operation`, `target`, `outcome`) to standard error on both success
-  and failure/refusal, regardless of `log_level` (`enrollment-token list` is
-  read-only and writes no audit line). Because the server has no durable audit
-  table (`log-05`), capture and ship standard error (for example via a wrapper
-  or system journal) when running host commands so host actions remain in your
-  audit trail.
-- **Last-administrator exemption and zero-admin recovery:** `admin admins
-  remove` is exempt from the last-administrator guard (`identity-43`) and may
-  remove the last live administrator. If no live administrator exists (for
-  example after removing or retiring the last one), restore administrator
-  access from the host without any API token using `agentmesh-server admin
-  admins add --config <file> --name <name>`.
+- **Audit durability on standard error:** Every changing host command that
+  passes argument parsing writes one JSON audit line (`level: "info"`,
+  `audit: true`, `actor: "host"`, `os_uid`, `operation`, `target`, `outcome`,
+  plus `target_id` once resolved for identity retirement) to standard error on
+  both success and failure/refusal, regardless of `log_level`
+  (`enrollment-token list` is read-only and writes no audit line; failures
+  during configuration load, store open, or `CheckStartup` exit before the
+  command runs and write no audit line). Standard error also carries non-audit
+  diagnostics such as plaintext warnings and problem summaries, so audit
+  consumers must filter on `"audit": true`. Because the server has no durable
+  audit table (`log-05`), capture and ship standard error (for example via a
+  wrapper or system journal) when running host commands so host actions remain
+  in your audit trail.
+- **Last-administrator exemption and zero-admin recovery:** `admin identity
+  retire` and `admin admins remove` are exempt from the last-administrator
+  guard (`identity-43`) and may retire or demote the last live administrator.
+  If no live administrator exists (for example after removing or retiring the
+  last one), restore administrator access from the host without any API token
+  using `agentmesh-server admin admins add --config <file> --name <name>`.
 - **Paged enrollment-token listing:** `admin enrollment-token list` walks all
   pages across separate `READ COMMITTED` queries rather than a single snapshot
   transaction. A token committed concurrently with an ID lower than the current
@@ -447,11 +453,13 @@ agentmesh-server admin admins remove --config <file> --name <name>
 
 ## Retiring an administrator
 
-Retiring an identity (`POST /v1/identities/{id}/retire`) revokes its
+Retiring an identity (`POST /v1/identities/{id}/retire` or `agentmesh-server
+admin identity retire --config <file> --name <name>`) revokes its
 credentials, registration access tokens, server tokens, and any pending
 enrollment tokens bound to that identity (`identity-57`). It does **not**
-automatically revoke unbound or multi-use enrollment tokens that a retired
-administrator previously created (ADR 0005 Decision 61). After retiring a
+automatically revoke unbound enrollment tokens, or tokens bound to other
+identities, that a retired administrator previously created (ADR 0005 Decision
+61). After retiring a
 compromised or departing administrator, query the audit log for
 `operation="create_enrollment_token"` lines with that administrator as `actor`
 to list the token IDs it created (each line records the numeric token ID in the

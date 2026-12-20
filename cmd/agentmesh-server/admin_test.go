@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sijms/go-ora/v2/network"
 
@@ -39,9 +40,8 @@ func TestAdmin_Parse(t *testing.T) {
 		{[]string{"admin", "bogus", "create"}, "bogus"},
 		{[]string{"admin", argSentinel, "create"}, "(argument 2)"},
 
-		// Missing / unknown verb per group (including unimplemented retire).
+		// Missing / unknown verb per group.
 		{[]string{"admin", "identity"}, "identity"},
-		{[]string{"admin", "identity", "retire", "--config", cfg, "--name", "a"}, "retire"},
 		{[]string{"admin", "identity", "drop"}, "drop"},
 		{[]string{"admin", "identity", argSentinel}, "(argument 3)"},
 		{[]string{"admin", "enrollment-token"}, "enrollment-token"},
@@ -55,6 +55,7 @@ func TestAdmin_Parse(t *testing.T) {
 		{[]string{"admin", "identity", "create", "--config", cfg, "--name", "a", "--force"}, "--force"},
 		{[]string{"admin", "identity", "create", "--config", cfg, "--name", "a", "--force=" + argSentinel}, "--force"},
 		{[]string{"admin", "identity", "create", "--config", cfg, "--name", "a", "--" + argSentinel + "=x"}, "(argument 8)"},
+		{[]string{"admin", "identity", "retire", "--config", cfg, "--name", "a", "--force"}, "--force"},
 		{[]string{"admin", "identity", "reset-credential", "--config", cfg, "--name", "a", "--scope", "s"}, "--scope"},
 		{[]string{"admin", "enrollment-token", "create", "--config", cfg, "--uses", "1", "--replaces", "true"}, "--replaces"},
 		{[]string{"admin", "enrollment-token", "list", "--config", cfg, "--limit", "10"}, "--limit"},
@@ -65,6 +66,8 @@ func TestAdmin_Parse(t *testing.T) {
 		// Missing required flags.
 		{[]string{"admin", "identity", "create", "--name", "a"}, "--config"},
 		{[]string{"admin", "identity", "create", "--config", cfg}, "--name"},
+		{[]string{"admin", "identity", "retire", "--name", "a"}, "--config"},
+		{[]string{"admin", "identity", "retire", "--config", cfg}, "--name"},
 		{[]string{"admin", "identity", "reset-credential", "--config", cfg}, "--name"},
 		{[]string{"admin", "enrollment-token", "create", "--config", cfg}, "--uses"},
 		{[]string{"admin", "enrollment-token", "list"}, "--config"},
@@ -76,6 +79,7 @@ func TestAdmin_Parse(t *testing.T) {
 		{[]string{"admin", "identity", "create", "--config", cfg, "--config", cfg, "--name", "a"}, "--config"},
 		{[]string{"admin", "identity", "create", "--config", cfg, "--name", "a", "--name", "b"}, "--name"},
 		{[]string{"admin", "identity", "create", "--config", cfg, "--name", "a", "--scope", "s1", "--scope", "s2"}, "--scope"},
+		{[]string{"admin", "identity", "retire", "--config", cfg, "--name", "a", "--name", "b"}, "--name"},
 		{[]string{"admin", "identity", "reset-credential", "--config", cfg, "--name", "a", "--name", "b"}, "--name"},
 		{[]string{"admin", "enrollment-token", "create", "--config", cfg, "--uses", "1", "--uses", "2"}, "--uses"},
 		{[]string{"admin", "enrollment-token", "create", "--config", cfg, "--uses", "1", "--label", "a", "--label", "b"}, "--label"},
@@ -93,6 +97,8 @@ func TestAdmin_Parse(t *testing.T) {
 		{[]string{"admin", "enrollment-token", "revoke", "--config", cfg, "--id="}, "--id"},
 
 		// Unexpected positional arguments.
+		{[]string{"admin", "identity", "retire", "--config", cfg, "--name="}, "--name"},
+		{[]string{"admin", "identity", "retire", "--config", cfg, "--name", "a", argSentinel}, "unexpected argument 8"},
 		{[]string{"admin", "enrollment-token", "list", "--config", cfg, argSentinel}, "unexpected argument 6"},
 		{[]string{"admin", "admins", "add", "--config", cfg, "--name", "a", argSentinel}, "unexpected argument 8"},
 
@@ -241,6 +247,8 @@ func TestAdmin_HostProblemMapping(t *testing.T) {
 		{"scope not open -> conflict", identities.ErrScopeNotOpen, false, problem.Conflict, false},
 		{"not found -> not_found", ports.ErrNotFound, false, problem.NotFound, false},
 		{"deadline -> unavailable retryable", context.DeadlineExceeded, true, problem.Unavailable, true},
+		{"inner deadline with live txCtx -> unavailable retryable", context.DeadlineExceeded, false, problem.Unavailable, true},
+		{"inner deadline joined with ORA-01013 and ErrNotRetried -> unavailable retryable", errors.Join(context.DeadlineExceeded, &network.OracleError{ErrCode: 1013}, store.ErrNotRetried), false, problem.Unavailable, true},
 		{"oracle ORA-01013 with ended txCtx -> unavailable retryable", &network.OracleError{ErrCode: 1013}, true, problem.Unavailable, true},
 		{"oracle conn reset with ended txCtx -> unavailable retryable", network.ErrConnReset, true, problem.Unavailable, true},
 		{"oracle ORA-01013 without ended ctx -> internal", &network.OracleError{ErrCode: 1013}, false, problem.Internal, true},
@@ -294,6 +302,58 @@ func TestAdmin_HostProblemMapping(t *testing.T) {
 		t.Fatalf("commit_unknown must not be marked retryable: %q", msgLine)
 	}
 
+	// Ended txCtx (non-commit_unknown) records cancel_cause in audit line and marks retryable.
+	for _, tc := range []struct {
+		name      string
+		err       error
+		makeCtx   func() (context.Context, context.CancelFunc)
+		wantCause string
+	}{
+		{
+			name: "deadline_exceeded",
+			err:  &network.OracleError{ErrCode: 1013},
+			makeCtx: func() (context.Context, context.CancelFunc) {
+				return context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+			},
+			wantCause: "deadline_exceeded",
+		},
+		{
+			name: "inner_deadline_exceeded",
+			err:  errors.Join(context.DeadlineExceeded, &network.OracleError{ErrCode: 1013}, store.ErrNotRetried),
+			makeCtx: func() (context.Context, context.CancelFunc) {
+				return context.Background(), func() {}
+			},
+			wantCause: "deadline_exceeded",
+		},
+		{
+			name: "canceled",
+			err:  network.ErrConnReset,
+			makeCtx: func() (context.Context, context.CancelFunc) {
+				c, cancel := context.WithCancel(context.Background())
+				cancel()
+				return c, cancel
+			},
+			wantCause: "canceled",
+		},
+	} {
+		t.Run("cancel_cause/"+tc.name, func(t *testing.T) {
+			cctx, cancel := tc.makeCtx()
+			defer cancel()
+			var buf bytes.Buffer
+			code := failHostProblem(cctx, &buf, "admin identity retire", "retire_identity", "alice", nil, tc.err, 0)
+			if code != exitFailure {
+				t.Fatalf("code = %d, want %d", code, exitFailure)
+			}
+			if !strings.Contains(buf.String(), "(retryable)") {
+				t.Fatalf("expected retryable stderr, got %q", buf.String())
+			}
+			audits := parseAuditLines(t, buf.String())
+			if len(audits) != 1 || audits[0]["outcome"] != "unavailable" || audits[0]["cancel_cause"] != tc.wantCause {
+				t.Fatalf("unexpected cancel audit line: %v", audits)
+			}
+		})
+	}
+
 	// Config-load failure before reaching the store exits 1 with no audit line.
 	missingCfg := filepath.Join(t.TempDir(), "missing.yaml")
 	c2, out2, err2 := runCLISplit("admin", "admins", "add", "--config", missingCfg, "--name", "alice")
@@ -315,6 +375,7 @@ func TestAdmin_ValidationBeforeDB(t *testing.T) {
 		{"invalid name", []string{"admin", "identity", "create", "--config", cfg, "--name", "BAD_NAME_" + argSentinel}, "create_identity"},
 		{"reserved name", []string{"admin", "identity", "create", "--config", cfg, "--name", "server"}, "create_identity"},
 		{"invalid scope", []string{"admin", "identity", "create", "--config", cfg, "--name", "ok-agent", "--scope", "BAD_" + argSentinel}, "create_identity"},
+		{"retire invalid name", []string{"admin", "identity", "retire", "--config", cfg, "--name", "BAD_" + argSentinel}, "retire_identity"},
 		{"reset invalid name", []string{"admin", "identity", "reset-credential", "--config", cfg, "--name", "BAD_" + argSentinel}, "reset_credential"},
 		{"uses zero", []string{"admin", "enrollment-token", "create", "--config", cfg, "--uses", "0"}, "create_enrollment_token"},
 		{"uses over max", []string{"admin", "enrollment-token", "create", "--config", cfg, "--uses", "1001"}, "create_enrollment_token"},
