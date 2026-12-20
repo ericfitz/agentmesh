@@ -6,15 +6,20 @@ package apitest
 
 import (
 	"bytes"
+	"encoding/json"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/ericfitz/agentmesh/internal/api"
 	"github.com/ericfitz/agentmesh/internal/handlers/handlerstest"
 	"github.com/ericfitz/agentmesh/internal/httpserver"
 	"github.com/ericfitz/agentmesh/internal/middleware"
@@ -150,4 +155,125 @@ func (i *Instance) Get(t *testing.T, target, tok string) (int, []byte) {
 		t.Fatal(err)
 	}
 	return resp.StatusCode, b.Bytes()
+}
+
+// Match the generated route without serving it. A request target can contain
+// secrets, so only its contract name may be used in shape diagnostics.
+var shapeRoutes = func() *http.ServeMux {
+	mux := http.NewServeMux()
+	api.HandlerFromMux(nil, mux)
+	return mux
+}()
+
+// OperationID gives the contract name for a concrete request, or "unknown".
+func OperationID(method, target string) string {
+	u, err := url.ParseRequestURI(target)
+	if err == nil {
+		_, pattern := shapeRoutes.Handler(&http.Request{Method: method, URL: u})
+		_, path, _ := strings.Cut(pattern, " ")
+		if id, ok := api.OperationID(method, path); ok {
+			return id
+		}
+	}
+	return "unknown"
+}
+
+// checkShape checks api-02 through api-04 without including response data,
+// dynamic keys or decoder errors in the report. Even success bodies carry secrets.
+func checkShape(t *testing.T, operationID string, status int, body []byte) {
+	t.Helper()
+	if reason := shapeProblem(operationID, status, body); reason != "" {
+		t.Errorf("%s HTTP %d: response violates %s", operationID, status, reason)
+	}
+}
+
+func shapeProblem(op string, status int, body []byte) string {
+	d := json.NewDecoder(bytes.NewReader(body))
+	d.UseNumber()
+	var obj map[string]any
+	if d.Decode(&obj) != nil || d.Decode(new(any)) != io.EOF {
+		return "invalid JSON"
+	}
+	if obj == nil {
+		return "api-04"
+	}
+	if status != 200 && (status != 201 || op != "openSession") {
+		op = ""
+	}
+	for k, v := range obj {
+		if reason := checkValue(v, k, op); reason != "" {
+			return reason
+		}
+	}
+	return ""
+}
+
+// Only a successful response's immediate members have a nonempty operation.
+// Names in metadata and context belong to the caller, not to the schema.
+func checkValue(v any, key, op string) string {
+	if v == nil || v == "" {
+		return "api-04"
+	}
+	switch key {
+	case "id", "seq", "revision", "channel", "sender", "creator", "scope", "inbox",
+		"reply_to", "thread_root", "from_seq", "to_seq", "lowest_retained_seq", "next_before", "next_after":
+		if key == "id" && op == "openSession" {
+			if _, ok := v.(string); !ok {
+				return "api-02"
+			}
+		} else if _, ok := v.(json.Number); !ok {
+			return "api-02"
+		}
+	case "accessed_at", "commit_time", "created_at", "deferred_until", "done_at", "expires_at",
+		"last_pass_at", "last_run_at", "lease_expires_at", "leased_until", "reclaimed_at",
+		"retired_at", "revoked_at", "set_at", "since", "started_at", "time", "until", "updated_at":
+		const layout = api.TimeLayout
+		s, _ := v.(string)
+		if stamp, err := time.Parse(layout, s); err != nil || stamp.Format(layout) != s {
+			return "api-03"
+		}
+	}
+	switch value := v.(type) {
+	case json.Number:
+		// A search score is fractional. Other numeric members are integers.
+		if key != "score" || !strings.ContainsAny(value.String(), ".eE") {
+			const maxInteger = 1<<53 - 1
+			if n, err := value.Int64(); err != nil || n > maxInteger || n < -maxInteger {
+				return "api-02"
+			}
+		}
+	case []any:
+		if len(value) == 0 && !emptyArrayAllowed(op, key) {
+			return "api-04"
+		}
+		for _, item := range value {
+			if reason := checkValue(item, "", ""); reason != "" {
+				return reason
+			}
+		}
+	case map[string]any:
+		for k, item := range value {
+			if key == "metadata" || key == "context" {
+				k = ""
+			}
+			if reason := checkValue(item, k, ""); reason != "" {
+				return reason
+			}
+		}
+	}
+	return ""
+}
+
+func emptyArrayAllowed(op, key string) bool {
+	switch op {
+	case "getAcl":
+		return key == "entries"
+	case "receive":
+		return key == "messages"
+	case "listAdmins", "listChannels", "listEnrollmentTokens", "listIdentities", "listScopes",
+		"listTagSubscriptions", "listTasks", "listUsers", "getHistory", "getMemoryHistory",
+		"getTaskHistory", "getStatusHistory", "search":
+		return key == "items"
+	}
+	return false
 }
