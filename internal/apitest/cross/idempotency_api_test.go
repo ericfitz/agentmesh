@@ -1,0 +1,551 @@
+//go:build apitest
+
+package cross
+
+import (
+	"bytes"
+	"context"
+	"database/sql"
+	"encoding/json"
+	"fmt"
+	"reflect"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/ericfitz/agentmesh/internal/access"
+	"github.com/ericfitz/agentmesh/internal/api"
+	"github.com/ericfitz/agentmesh/internal/apitest"
+	"github.com/ericfitz/agentmesh/internal/store/channels"
+	"github.com/ericfitz/agentmesh/internal/store/fixture"
+	"github.com/ericfitz/agentmesh/internal/store/hook"
+	"github.com/ericfitz/agentmesh/internal/store/idempotency"
+	"github.com/ericfitz/agentmesh/internal/store/identities"
+)
+
+const idemHeader = "Idempotency-Key"
+
+func messagesPath(ch int64) string     { return fmt.Sprintf("/v1/channels/%d/messages", ch) }
+func subscriptionPath(ch int64) string { return fmt.Sprintf("/v1/channels/%d/subscription", ch) }
+func revokePath(id int64) string       { return fmt.Sprintf("/v1/enrollment-tokens/%d/revoke", id) }
+func retirePath(id int64) string       { return fmt.Sprintf("/v1/identities/%d/retire", id) }
+
+func setReplayPermission(t *testing.T, in *apitest.Instance, ch, identity int64, permission string) {
+	t.Helper()
+	entry, err := channels.CreationEntry(identity, "", []string{permission})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := channels.SetACLForTest(t.Context(), in.Env.DB, ch, []access.Entry{entry}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func checkCount(t *testing.T, in *apitest.Instance, want int, query string, args ...any) {
+	t.Helper()
+	var n int
+	if err := in.Env.DB.SQL().QueryRowContext(t.Context(), query, args...).Scan(&n); err != nil {
+		t.Fatal(in.Env.DB.Describe("check replay state", err))
+	}
+	if n != want {
+		t.Fatalf("row count = %d, want %d", n, want)
+	}
+}
+
+// Check the problem envelope too. A denial must never carry the stored
+// success fields (such as seq, created_at or the target identity).
+func replayProblem(t *testing.T, status int, raw []byte, want int, code string, retry bool) map[string]any {
+	t.Helper()
+	var fields map[string]any
+	if status != want || json.Unmarshal(raw, &fields) != nil || fields["code"] != code ||
+		fields["status"] != float64(want) || fields["retryable"] != retry {
+		t.Fatalf("HTTP %d, want %d %s retryable=%t", status, want, code, retry)
+	}
+	for key := range fields {
+		switch key {
+		case "type", "title", "status", "code", "detail", "retryable", "request_id", "errors":
+		default:
+			t.Fatal("unexpected field on replay refusal")
+		}
+	}
+	return fields
+}
+
+// api-50 excludes secret-issuing operations. Revocation returns only the
+// token's public record. Count commits even for naturally idempotent writes.
+func repeatWrite(t *testing.T, in *apitest.Instance, a fixture.Agent, method, path string, body any, want int) {
+	t.Helper()
+	key := in.Env.Unique("repeat")
+	commits := hook.Count(t, "idempotency.before_commit")
+	status, first := in.Do(t, method, path, &a, body, idemHeader, key)
+	if status != want {
+		t.Fatalf("first HTTP %d, want %d", status, want)
+	}
+	status, replay := in.Do(t, method, path, &a, body, idemHeader, key)
+	if status != want || !bytes.Equal(first, replay) || commits() != 1 {
+		t.Fatalf("replay HTTP %d, equal bodies=%t, commits=%d, want %d, true, 1", status, bytes.Equal(first, replay), commits(), want)
+	}
+}
+
+func oneAudit(t *testing.T, in *apitest.Instance, actor fixture.Agent, operation string) {
+	t.Helper()
+	var n int
+	for _, rec := range logRecords(t, in.LogText()) {
+		if rec["audit"] == true && rec["operation"] == operation && rec["actor"] == actor.Name {
+			if rec["outcome"] != "ok" {
+				t.Fatal("unexpected audit outcome")
+			}
+			n++
+		}
+	}
+	if n != 1 {
+		t.Fatalf("%s audit lines = %d, want 1", operation, n)
+	}
+}
+
+func TestRule_api_50_AcceptedOnSeven(t *testing.T) {
+	in := apitest.StartReal(t)
+	a := fixture.NewAgent(t, in.Env)
+	p := in.Env.DB.Dialect().Placeholder
+	t.Run("createChannel", func(t *testing.T) {
+		name := in.Env.Unique("once")
+		repeatWrite(t, in, a, "POST", "/v1/channels", map[string]string{"name": name, "kind": "chat"}, 201)
+		checkCount(t, in, 1, "SELECT COUNT(*) FROM channels WHERE name="+p(1), name)
+	})
+	t.Run("sendMessage", func(t *testing.T) {
+		ch := fixture.NewChannel(t, in.Env, a)
+		repeatWrite(t, in, a, "POST", messagesPath(ch), map[string]string{"content": "once"}, 201)
+		checkCount(t, in, 1, "SELECT COUNT(*) FROM messages WHERE channel_id="+p(1), ch)
+	})
+	t.Run("subscribe", func(t *testing.T) {
+		ch := fixture.NewChannel(t, in.Env, a)
+		repeatWrite(t, in, a, "PUT", subscriptionPath(ch), nil, 200)
+		checkCount(t, in, 1, "SELECT COUNT(*) FROM subscriptions WHERE identity_id="+p(1)+" AND channel_id="+p(2), a.ID, ch)
+	})
+	t.Run("unsubscribe", func(t *testing.T) {
+		ch := fixture.NewChannel(t, in.Env, a)
+		path := subscriptionPath(ch)
+		if st, _ := in.Do(t, "PUT", path, &a, nil); st != 200 {
+			t.Fatalf("subscribe HTTP %d", st)
+		}
+		repeatWrite(t, in, a, "DELETE", path, nil, 204)
+		checkCount(t, in, 0, "SELECT COUNT(*) FROM subscriptions WHERE identity_id="+p(1)+" AND channel_id="+p(2), a.ID, ch)
+	})
+	t.Run("closeSession", func(t *testing.T) {
+		id := fixture.OpenSession(t, in.Env, a)
+		repeatWrite(t, in, a, "DELETE", "/v1/sessions/"+id, nil, 204)
+		checkCount(t, in, 1, "SELECT COUNT(*) FROM sessions WHERE identity_id="+p(1)+" AND closed_at IS NOT NULL AND watch_generation=1", a.ID)
+	})
+	t.Run("revokeEnrollmentToken", func(t *testing.T) {
+		admin := fixture.NewAgent(t, in.Env, fixture.WithAdmin())
+		id := createToken(t, in, admin)
+		repeatWrite(t, in, admin, "POST", revokePath(id), nil, 200)
+		checkCount(t, in, 1, "SELECT COUNT(*) FROM enroll_tokens WHERE id="+p(1)+" AND revoked_at IS NOT NULL", id)
+		oneAudit(t, in, admin, "revoke_enrollment_token")
+	})
+	t.Run("retireIdentity", func(t *testing.T) {
+		admin := fixture.NewAgent(t, in.Env, fixture.WithAdmin())
+		target := fixture.NewAgent(t, in.Env)
+		repeatWrite(t, in, admin, "POST", retirePath(target.ID), nil, 200)
+		checkCount(t, in, 1, "SELECT COUNT(*) FROM identities WHERE id="+p(1)+" AND retired_at IS NOT NULL", target.ID)
+		oneAudit(t, in, admin, "retire_identity")
+	})
+}
+
+func TestRule_api_51_FingerprintParts(t *testing.T) {
+	in := apitest.StartReal(t)
+	a := fixture.NewAgent(t, in.Env)
+	path := messagesPath(fixture.NewChannel(t, in.Env, a))
+	other := messagesPath(fixture.NewChannel(t, in.Env, a))
+	first, second := fixture.OpenSession(t, in.Env, a), fixture.OpenSession(t, in.Env, a)
+	key := in.Env.Unique("fingerprint")
+	send := func(t *testing.T, path, content, session string) (int, []byte) {
+		t.Helper()
+		return in.Do(t, "POST", path, &a, map[string]string{"content": content}, idemHeader, key, "Agentmesh-Session", session)
+	}
+	if st, _ := send(t, path, "one", first); st != 201 {
+		t.Fatalf("initial send HTTP %d", st)
+	}
+	for _, tc := range []struct{ name, path, content, session string }{
+		{"body", path, "two", first},
+		// The fingerprint includes RawQuery. An empty component changes it
+		// without adding an undeclared parameter (api-05).
+		{"query", path + "?&", "one", first},
+		{"path", other, "one", first},
+		{"session", path, "one", second},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st, raw := send(t, tc.path, tc.content, tc.session)
+			replayProblem(t, st, raw, 409, "conflict", false)
+		})
+	}
+}
+
+func TestRule_api_51_ReplayForCurrentAccess_CreateChannel(t *testing.T) {
+	in := apitest.StartReal(t)
+	a := fixture.NewAgent(t, in.Env)
+	name, key := in.Env.Unique("visible"), in.Env.Unique("create")
+	create := func() []byte {
+		t.Helper()
+		st, raw := in.Do(t, "POST", "/v1/channels", &a, map[string]string{"name": name, "kind": "chat"}, idemHeader, key)
+		if st != 201 {
+			t.Fatalf("create HTTP %d", st)
+		}
+		return raw
+	}
+	var first api.Channel
+	if json.Unmarshal(create(), &first) != nil || first.Id <= 0 || first.Name != name {
+		t.Fatal("expected the full channel")
+	}
+	db := in.Env.DB
+	if err := channels.SetACLForTest(t.Context(), db, first.Id, nil); err != nil {
+		t.Fatal(err)
+	}
+	receipt := create()
+	var ids map[string]int64
+	if json.Unmarshal(receipt, &ids) != nil || len(ids) != 1 || ids["id"] != first.Id {
+		t.Fatal("expected only the original channel id")
+	}
+	ctx := t.Context()
+	if err := db.InTx(ctx, func(tx *sql.Tx) error {
+		s := channels.NewStore(db)
+		if _, err := s.LockLive(ctx, tx, first.Id); err != nil {
+			return err
+		}
+		return s.Hide(ctx, tx, first.Id)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(create(), receipt) {
+		t.Fatal("ACL-removed and hidden channel receipts differ")
+	}
+}
+
+func sentResult(t *testing.T, st int, raw []byte) api.SendResult {
+	t.Helper()
+	var result api.SendResult
+	if st != 201 || json.Unmarshal(raw, &result) != nil || result.Seq <= 0 || time.Time(result.CreatedAt).IsZero() {
+		t.Fatalf("expected 201 with seq and created_at, got HTTP %d", st)
+	}
+	return result
+}
+
+func TestRule_api_51_ReplayForCurrentAccess_Send(t *testing.T) {
+	in := apitest.StartReal(t)
+	a := fixture.NewAgent(t, in.Env)
+	ch := fixture.NewChannel(t, in.Env, a)
+	path := messagesPath(ch)
+	st, raw := in.Do(t, "POST", path, &a, map[string]string{"content": "root"})
+	root := sentResult(t, st, raw)
+	key := in.Env.Unique("reply")
+	send := func() api.SendResult {
+		t.Helper()
+		st, raw := in.Do(t, "POST", path, &a, map[string]any{"content": "reply", "reply_to": root.Seq}, idemHeader, key)
+		r := sentResult(t, st, raw)
+		if r.ThreadRoot == nil && bytes.Contains(raw, []byte(`"thread_root"`)) {
+			t.Fatal("unreadable thread_root must be omitted")
+		}
+		return r
+	}
+	first := send()
+	if first.ThreadRoot == nil || *first.ThreadRoot != root.Seq || first.Seq == root.Seq {
+		t.Fatal("missing thread root on reply")
+	}
+	check := func(read bool) {
+		t.Helper()
+		r := send()
+		if r.Seq != first.Seq || !time.Time(r.CreatedAt).Equal(time.Time(first.CreatedAt)) || (r.ThreadRoot != nil) != read || (r.ThreadRoot != nil && *r.ThreadRoot != root.Seq) {
+			t.Fatalf("replayed receipt changed or thread_root visibility wrong (read=%t)", read)
+		}
+	}
+	check(true)
+	// api-51 and message-30 permit a write-only sender to replay the
+	// receipt, but withhold the root even if the sender once saw it.
+	db := in.Env.DB
+	setReplayPermission(t, in, ch, a.ID, "write")
+	check(false)
+	//nolint:gosec // Only the dialect placeholder is interpolated. The sequence is bound.
+	res, err := db.SQL().ExecContext(t.Context(), "DELETE FROM messages WHERE seq="+db.Dialect().Placeholder(1), first.Seq)
+	if err != nil {
+		t.Fatal(db.Describe("remove reply", err))
+	}
+	if n, err := res.RowsAffected(); err != nil || n != 1 {
+		t.Fatal("expected to remove one reply")
+	}
+	check(false)
+	checkCount(t, in, 1, "SELECT COUNT(*) FROM messages WHERE channel_id="+db.Dialect().Placeholder(1), ch)
+}
+
+func TestRule_api_51_KeyScopedToIdentity(t *testing.T) {
+	in := apitest.StartReal(t)
+	a, b := fixture.NewAgent(t, in.Env), fixture.NewAgent(t, in.Env)
+	ch := fixture.NewChannel(t, in.Env, a)
+	key := in.Env.Unique("shared")
+	send := func(who fixture.Agent) int64 {
+		t.Helper()
+		st, raw := in.Do(t, "POST", messagesPath(ch), &who, map[string]string{"content": "same"}, idemHeader, key)
+		return sentResult(t, st, raw).Seq
+	}
+	first, second := send(a), send(b)
+	if first == second || send(a) != first || send(b) != second {
+		t.Fatal("api-51 replay crossed identity boundaries")
+	}
+	p := in.Env.DB.Dialect().Placeholder
+	checkCount(t, in, 1, "SELECT COUNT(*) FROM messages WHERE seq="+p(1)+" AND sender_id="+p(2), second, b.ID)
+}
+
+func TestRule_api_51_ReplayAfterAuthorizationLost(t *testing.T) {
+	in := apitest.StartReal(t)
+	for _, tc := range []struct {
+		name   string
+		status int
+		code   string
+	}{
+		{"read_only", 403, "forbidden"},
+		{"lapsed", 409, "session_lapsed"},
+		{"closed", 404, "not_found"},
+		{"retired", 401, "unauthenticated"},
+		{"retired_http", 401, "unauthenticated"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := fixture.NewAgent(t, in.Env)
+			ch := fixture.NewChannel(t, in.Env, a)
+			key := in.Env.Unique("denied")
+			hdr := []string{idemHeader, key}
+			var session string
+			if tc.name == "lapsed" || tc.name == "closed" {
+				session = fixture.OpenSession(t, in.Env, a)
+				hdr = append(hdr, "Agentmesh-Session", session)
+			}
+			send := func() (int, []byte) {
+				return in.Do(t, "POST", messagesPath(ch), &a, map[string]string{"content": "before"}, hdr...)
+			}
+			st, raw := send()
+			sentResult(t, st, raw)
+			// api-51 rechecks the caller, session and write permission.
+			switch tc.name {
+			case "read_only":
+				setReplayPermission(t, in, ch, a.ID, "read")
+			case "lapsed":
+				id, err := strconv.ParseInt(session, 10, 64)
+				if err != nil {
+					t.Fatal(err)
+				}
+				fixture.MoveSessionLease(t, in.Env, id, -time.Minute)
+			case "closed":
+				if st, _ := in.Do(t, "DELETE", "/v1/sessions/"+session, &a, nil); st != 204 {
+					t.Fatalf("close HTTP %d", st)
+				}
+			case "retired":
+				retire(t, in, a.ID)
+			case "retired_http":
+				admin := fixture.NewAgent(t, in.Env, fixture.WithAdmin())
+				if st, _ := in.Do(t, "POST", retirePath(a.ID), &admin, nil); st != 200 {
+					t.Fatalf("retire HTTP %d", st)
+				}
+			}
+			st, raw = send()
+			replayProblem(t, st, raw, tc.status, tc.code, false)
+			checkCount(t, in, 1, "SELECT COUNT(*) FROM messages WHERE channel_id="+in.Env.DB.Dialect().Placeholder(1), ch)
+		})
+	}
+}
+
+type replayResponse struct {
+	status int
+	raw    []byte
+	err    error
+}
+
+func TestRule_api_51_ConcurrentSameKeyAPI(t *testing.T) {
+	left, right := apitest.StartRealPair(t)
+	a := fixture.NewAgent(t, left.Env)
+	ch := fixture.NewChannel(t, left.Env, a)
+	key := left.Env.Unique("concurrent")
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	ready, start := make(chan struct{}, 2), make(chan struct{})
+	replies := make(chan replayResponse, 2)
+	for _, in := range []*apitest.Instance{left, right} {
+		go func() {
+			ready <- struct{}{}
+			<-start
+			st, raw, err := in.TryDo(ctx, "POST", messagesPath(ch), &a, map[string]string{"content": "together"}, idemHeader, key)
+			replies <- replayResponse{st, raw, err}
+		}()
+	}
+	<-ready
+	<-ready
+	close(start)
+	var winner []byte
+	for range 2 {
+		select {
+		case r := <-replies:
+			if r.err != nil {
+				t.Fatal("send request failed")
+			}
+			if r.status == 409 {
+				replayProblem(t, r.status, r.raw, 409, "conflict", true)
+				continue
+			}
+			sentResult(t, r.status, r.raw)
+			if winner != nil && !bytes.Equal(winner, r.raw) {
+				t.Fatal("replicas returned different successes")
+			}
+			winner = r.raw
+		case <-ctx.Done():
+			t.Fatal("concurrent send timed out")
+		}
+	}
+	if winner == nil {
+		t.Fatal("neither send succeeded")
+	}
+	checkCount(t, left, 1, "SELECT COUNT(*) FROM messages WHERE channel_id="+left.Env.DB.Dialect().Placeholder(1), ch)
+}
+
+func storedConflict(t *testing.T, in *apitest.Instance, a fixture.Agent, method, path string, body any) {
+	t.Helper()
+	// api-52 stores the code and member errors. Fix the request ID so
+	// that the generic replay detail is the only expected difference.
+	const rid = "bcb49db1-a403-444e-a158-28d5b258e19a"
+	key := in.Env.Unique("conflict")
+	call := func() map[string]any {
+		t.Helper()
+		st, raw := in.Do(t, method, path, &a, body, idemHeader, key, "X-Request-Id", rid)
+		return replayProblem(t, st, raw, 409, "conflict", false)
+	}
+	first := call()
+	p := in.Env.DB.Dialect().Placeholder
+	check := func() {
+		t.Helper()
+		checkCount(t, in, 1, "SELECT COUNT(*) FROM idem_receipts WHERE identity_id="+p(1)+" AND idem_key="+p(2)+" AND completed_at IS NOT NULL AND problem_code='conflict'", a.ID, key)
+	}
+	check()
+	replay := call()
+	if first["request_id"] != rid || replay["detail"] != idempotency.ReplayDetail {
+		t.Fatal("missing fixed request id or replay detail")
+	}
+	delete(first, "detail")
+	delete(replay, "detail")
+	if !reflect.DeepEqual(first, replay) {
+		t.Fatal("stored conflict changed on replay")
+	}
+	check()
+}
+
+func TestRule_api_52_StoredErrorReplayed(t *testing.T) {
+	in := apitest.StartReal(t)
+	a := fixture.NewAgent(t, in.Env)
+	storedConflict(t, in, a, "DELETE", subscriptionPath(a.InboxID), nil)
+	p := in.Env.DB.Dialect().Placeholder
+	checkCount(t, in, 1, "SELECT COUNT(*) FROM subscriptions WHERE identity_id="+p(1)+" AND channel_id="+p(2), a.ID, a.InboxID)
+}
+
+func TestRule_api_52_NameConflictReplayed(t *testing.T) {
+	in := apitest.StartReal(t)
+	a := fixture.NewAgent(t, in.Env)
+	name := in.Env.Unique("taken")
+	createChat(t, in, a, name)
+	storedConflict(t, in, a, "POST", "/v1/channels", map[string]string{"name": name, "kind": "chat"})
+	checkCount(t, in, 1, "SELECT COUNT(*) FROM channels WHERE name="+in.Env.DB.Dialect().Placeholder(1), name)
+}
+
+func changeAdmin(t *testing.T, in *apitest.Instance, actor fixture.Agent, grant bool) {
+	t.Helper()
+	db, ctx := in.Env.DB, t.Context()
+	ids := identities.NewStore(db, identities.Seams{})
+	if err := db.InTx(ctx, func(tx *sql.Tx) error {
+		if grant {
+			return ids.AddAdmin(ctx, tx, actor.ID)
+		}
+		return ids.RemoveAdmin(ctx, tx, actor.ID, false)
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestRule_api_51_ReplayByDemotedAdmin(t *testing.T) {
+	in := apitest.StartReal(t)
+	fixture.NewAgent(t, in.Env, fixture.WithAdmin()) // preserve a live administrator
+	for _, op := range []string{"revokeEnrollmentToken", "retireIdentity"} {
+		t.Run(op, func(t *testing.T) {
+			admin := fixture.NewAgent(t, in.Env, fixture.WithAdmin())
+			var path string
+			if op == "retireIdentity" {
+				path = retirePath(fixture.NewAgent(t, in.Env).ID)
+			} else {
+				path = revokePath(createToken(t, in, admin))
+			}
+			key := in.Env.Unique("demote")
+			if st, _ := in.Do(t, "POST", path, &admin, nil, idemHeader, key); st != 200 {
+				t.Fatalf("first HTTP %d", st)
+			}
+			changeAdmin(t, in, admin, false)
+			st, raw := in.Do(t, "POST", path, &admin, nil, idemHeader, key)
+			replayProblem(t, st, raw, 403, "forbidden", false)
+		})
+	}
+}
+
+func TestRule_api_52_DenialNotStoredAPI(t *testing.T) {
+	in := apitest.StartReal(t)
+	fixture.NewAgent(t, in.Env, fixture.WithAdmin())
+	admin := fixture.NewAgent(t, in.Env, fixture.WithAdmin())
+	target := fixture.NewAgent(t, in.Env)
+	path, key := retirePath(target.ID), in.Env.Unique("denial")
+	reached, release := hook.Pause(t, "identity.retire.before_lock")
+	defer release()
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	replied := make(chan replayResponse, 1)
+	go func() {
+		st, raw, err := in.TryDo(ctx, "POST", path, &admin, nil, idemHeader, key)
+		replied <- replayResponse{st, raw, err}
+	}()
+	select {
+	case <-reached:
+	case r := <-replied:
+		t.Fatalf("retire returned HTTP %d before the lock hook", r.status)
+	case <-ctx.Done():
+		t.Fatal("retire missed the lock hook")
+	}
+	changeAdmin(t, in, admin, false)
+	release()
+	select {
+	case r := <-replied:
+		if r.err != nil {
+			t.Fatal("retire request failed")
+		}
+		replayProblem(t, r.status, r.raw, 403, "forbidden", false)
+	case <-ctx.Done():
+		t.Fatal("retire did not complete")
+	}
+	p := in.Env.DB.Dialect().Placeholder
+	checkCount(t, in, 0, "SELECT COUNT(*) FROM idem_receipts WHERE identity_id="+p(1)+" AND idem_key="+p(2), admin.ID, key)
+	retired := "SELECT COUNT(*) FROM identities WHERE retired_at IS NOT NULL AND id=" + p(1)
+	checkCount(t, in, 0, retired, target.ID)
+	changeAdmin(t, in, admin, true)
+	if st, _ := in.Do(t, "POST", path, &admin, nil, idemHeader, key); st != 200 {
+		t.Fatalf("restored admin HTTP %d", st)
+	}
+	checkCount(t, in, 1, retired, target.ID)
+}
+
+func TestRule_api_50_HeaderForm(t *testing.T) {
+	in := apitest.StartReal(t)
+	a := fixture.NewAgent(t, in.Env)
+	ch := fixture.NewChannel(t, in.Env, a)
+	// An interior tab reaches the application through net/http but is
+	// outside api-50's printable ASCII range.
+	for _, key := range []string{strings.Repeat("k", 129), "probe\tcontrol"} {
+		st, raw := in.Do(t, "POST", messagesPath(ch), &a, map[string]string{"content": "invalid key"}, idemHeader, key)
+		fields := replayProblem(t, st, raw, 400, "validation", false)
+		// A tab in a JSON string is escaped, including inside errors.
+		encodedKey := strings.ReplaceAll(key, "\t", `\t`)
+		if detail, ok := fields["detail"].(string); !ok || strings.Contains(detail, key) || bytes.Contains(raw, []byte(encodedKey)) {
+			t.Fatal("missing detail or idempotency key echoed")
+		}
+	}
+	checkCount(t, in, 0, "SELECT COUNT(*) FROM messages WHERE channel_id="+in.Env.DB.Dialect().Placeholder(1), ch)
+}
