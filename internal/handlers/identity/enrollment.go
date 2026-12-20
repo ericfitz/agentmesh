@@ -16,6 +16,7 @@ import (
 	"github.com/ericfitz/agentmesh/internal/problem"
 	"github.com/ericfitz/agentmesh/internal/secret"
 	"github.com/ericfitz/agentmesh/internal/store"
+	"github.com/ericfitz/agentmesh/internal/store/hook"
 	"github.com/ericfitz/agentmesh/internal/store/identities"
 	"github.com/ericfitz/agentmesh/internal/store/ports"
 )
@@ -128,6 +129,7 @@ func (h Handlers) CreateEnrollmentToken(ctx context.Context, req api.CreateEnrol
 		tok identities.EnrollToken
 		raw secret.String
 	)
+	hook.Reach(ctx, "identity.create_enrollment_token.before_lock")
 	err = h.d.DB.InTx(ctx, func(tx *sql.Tx) error {
 		// Global lock order: lock_rows("admins") -> scopes -> identities,
 		// serializing enrollment-token issuance with retirement and reset.
@@ -264,6 +266,7 @@ func (h Handlers) RevokeEnrollmentToken(ctx context.Context, req api.RevokeEnrol
 	}
 	key, fp := kit.Idem(ctx)
 	var tok identities.EnrollToken
+	hook.Reach(ctx, "identity.revoke_enrollment_token.before_lock")
 	res, replayed, err := h.d.Idem.Run(ctx, ports.IdemRequest{
 		IdentityID:  p.IdentityID(),
 		Operation:   "revoke_enrollment_token",
