@@ -2,17 +2,23 @@
 
 How to run `agentmesh-server`: the database accounts, the schema apply, the
 configuration, TLS, rate limits, and the sizing and failure behavior an
-operator needs. Every statement here is checked against the code of part 1.
+operator needs. Every statement here is checked against the code.
 
 The server is a Linux binary (`CGO_ENABLED=0 GOOS=linux`). `serve` runs the
-API; `admin schema apply` applies the schema; `version` prints the version.
-Part 1 implements the liveness operation (`/livez`) only; every other
-operation answers `not_implemented` if it reaches dispatch (bearer
-authentication, size checks and rate limits can answer first); see
-[`internal/handlers/server.go`](../internal/handlers/server.go) (`Implemented`).
-Rules
-below that concern request bodies describe the server's behavior for the
-operations that take a body, once they are implemented.
+API; `admin schema apply` applies the schema; `admin identity`,
+`admin enrollment-token`, and `admin admins` run host-level administrative
+commands; `version` prints the version. The implemented operations are those
+listed by [`internal/handlers/server.go`](../internal/handlers/server.go)
+(`Implemented`, assembled from
+[`internal/handlers/identity/handlers.go`](../internal/handlers/identity/handlers.go),
+[`internal/handlers/chat/handlers.go`](../internal/handlers/chat/handlers.go),
+and [`internal/handlers/delivery/handlers.go`](../internal/handlers/delivery/handlers.go)):
+liveness (`/livez`), agent identity/OAuth/enrollment/credential operations,
+core chat channels/messages/history, and the implemented delivery operations
+(subscriptions, sessions, and `receive`). Every other operation in the contract
+(including `watch`, `peek`, and later slices such as tasks, memories, and
+search) answers `not_implemented` if it reaches dispatch (the `Host` check,
+bearer authentication, declared size checks, and rate limits can answer first).
 
 ## Database accounts
 
@@ -131,9 +137,9 @@ the start, naming the item. Units are in the names.
 | `tls_cert_file`, `tls_key_file` | none | Both or neither. |
 | `log_level` | `info` | `debug`, `info`, `warn` or `error`. Logs are JSON on standard output and carry no token, secret or content. |
 | `max_request_bytes` | 1048576 | 1024 to 16777216. |
-| `rate_requests_per_minute` | 600 | Per identity (api-30). |
-| `rate_write_bytes_per_minute` | 8388608 | Per identity; at least `max_request_bytes`. |
-| `rate_auth_per_minute` | 30 | Per source address, on the authentication endpoints (api-32). |
+| `rate_requests_per_minute` | 600 | 1 to 2147483647; per identity (api-30). |
+| `rate_write_bytes_per_minute` | 8388608 | `max_request_bytes` to 2147483647; per identity. |
+| `rate_auth_per_minute` | 30 | 1 to 2147483647; per source address, on the authentication endpoints (api-32). |
 | `trusted_proxies` | empty | CIDR prefixes of proxies whose `X-Forwarded-For` is believed. |
 | `db_engine` | required | `postgres` or `oracle`. |
 | `db_connect` | required | See below. |
@@ -145,8 +151,8 @@ the start, naming the item. Units are in the names.
 | `db_runtime_role` | none | Required by `admin schema apply`. |
 | `db_max_open_conns` | 10 | 2 to 100. |
 | `db_max_idle_conns` | 2 | 1 to `db_max_open_conns`. |
-| `db_conn_max_lifetime_seconds` | 1800 | |
-| `db_conn_max_idle_seconds` | 300 | |
+| `db_conn_max_lifetime_seconds` | 1800 | 1 to 1073741824. |
+| `db_conn_max_idle_seconds` | 300 | 1 to 1073741824. |
 | `wake_poll_interval_milliseconds` | 250 | 1 to 500. |
 | `agent_token_lifetime_minutes` | 60 | 1 to 1440. The lifetime of a server token issued to an agent (identity-24). |
 | `registration_token_grace_minutes` | 10 | 0 to 15; 0 turns it off. How long the registration access token that authorized a client update stays valid for repeating that update (identity-72). Set the same value on every replica: a replica at 0 still honors a window another replica wrote, so the overlap is off only when every replica is at 0 and the windows already written have run out, at most 15 minutes later. To end an agent's window at once, reset its credential. |
@@ -241,9 +247,9 @@ or a Unix socket then load); the key allow-list and the credential rules still
 apply. It is refused with `db_engine: oracle`, where TCPS is always required.
 `AGENTMESH_SERVER_DB_ALLOW_PLAINTEXT=true` in the environment can turn it on
 like any other key, so it relaxes the TLS rule from the environment too. `serve` and
-`admin schema apply` each write one warn record before their first database
-connection, whatever `log_level` is: `serve` to standard output, `admin schema
-apply` to standard error. The local compose stack sets it because its Postgres
+the `admin` commands each write one warn record before their first database
+connection, whatever `log_level` is: `serve` to standard output, `admin`
+commands to standard error. The local compose stack sets it because its Postgres
 image has no TLS; a deployment never does.
 
 **libpq environment variables** (`PGSSLMODE`, `PGHOST`, `PGPORT`,
@@ -365,12 +371,19 @@ and stops the start, naming the failing entry.
   renamed without updating the file, or if a bound identity's scope or
   credential kind no longer matches the file.
 - **Administrator references:** `admins` entries may name only unscoped
-  identities declared in the file. If an administrator reference is removed
-  later, the next start re-adds it and writes an audit warning; if the
-  referenced identity has been retired, the start writes an audit warning,
-  skips the reference, and continues. When no live administrator exists after
-  start steps complete, the server logs `no administrator exists` at `warn` on
-  every start until one exists.
+  identities declared in the file. Every start re-adds any listed administrator
+  reference that was removed (writing an audit warning); removing a bootstrap
+  administrator therefore does not survive the next start of any replica. To
+  make an administrator removal stick, either remove the entry from `admins` in
+  every replica's bootstrap file (or unset `bootstrap_file`), or retire the
+  identity (a later start writes an audit warning, skips the reference, and
+  continues). To revoke active access immediately without retiring the identity
+  or editing files first, run `reset_credential` (which revokes active
+  credentials and server tokens while leaving the administrator flag intact and
+  issuing a single-use 5-minute reset enrollment token that must be discarded
+  or revoked if access should stay revoked). When no live administrator exists
+  after start steps complete, the server logs `no administrator exists` at
+  `warn` on every start until one exists.
 - **Secret and token files:** `secret_file` (`amsec_`) and `token_file`
   (`amenr_`) must point to regular files (or symlinks to regular files)
   containing a single line (one trailing newline trimmed); keep them at mode
@@ -498,7 +511,8 @@ listener can choose its own api-32 source address through `X-Forwarded-For`.
 Limits are counted by each replica in memory (api-33): with N replicas the
 effective limit is up to N times the setting, and a restart clears the counts.
 
-- The authentication endpoints (token, revocation, registration) limit every
+- The authentication endpoints (token, revocation, registration, and client
+  update) limit every
   attempt per source address (`rate_auth_per_minute`). The source address is
   the TCP peer unless the peer is in `trusted_proxies`, in which case it is the
   rightmost `X-Forwarded-For` entry that is not itself a trusted proxy
@@ -509,13 +523,14 @@ effective limit is up to N times the setting, and a restart clears the counts.
   gateway does for the local stack, which therefore never trusts the gateway.
   Bearer authentication has no api-32 bucket: nobody is locked out of a server
   token by earlier failures.
-- For the operations that take a body (none is implemented in part 1): no
-  body is read before authentication on an operation that takes a bearer. The
-  token and registration endpoints cannot know the client before they read, so
-  they read up to `max_request_bytes` first, under api-32's limit per address
-  and a 30-second body read deadline
+- For operations that take a body: no body is read before authentication on an
+  operation that takes a bearer. The OAuth endpoints (`issueToken`,
+  `revokeToken`, `registerClient`, and `updateClient`) read at most
+  `min(65536, max_request_bytes)` bytes (`OAuthBodyBytes`, api-20), under
+  api-32's limit per address and a 30-second body read deadline
   ([`internal/middleware/bounds.go`](../internal/middleware/bounds.go),
-  `DefaultBodyReadTimeout`).
+  `BodyLimit` and `DefaultBodyReadTimeout`); other body-taking operations read
+  up to `max_request_bytes`.
 - `max_request_bytes` bounds the payload admitted for a request, not the
   memory it takes: the reader can hold one byte more, and a growing buffer has
   spare capacity. Size the process with headroom.
