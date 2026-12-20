@@ -157,13 +157,20 @@ func hostAdminStore(ctx context.Context, cfgPath string, env []string, cmd strin
 		}
 		return nil, nil, fail(stderr, cmd, "start check", err)
 	}
-	// Mirrors internal/wire/delivery.go's inbox option for CreateAgent; Part 2
-	// (identity retire) will pass the full delivery options when adding OnRetire.
+	// Mirrors internal/wire/delivery.go so CreateAgent (Inbox) and Retire
+	// (OnRetire) share the same delivery store configuration as the serving
+	// binary (including Log for endSessions diagnostics).
 	ch := channels.NewStore(db)
 	del := storedelivery.NewStore(db, ch, storedelivery.Options{
-		Inboxes: cfg.InboxesEnabled,
+		Log:                         middleware.NewLogger(stderr, cfg.LogLevel),
+		Inboxes:                     cfg.InboxesEnabled,
+		SessionRetention:            cfg.SessionRetention,
+		SessionLease:                cfg.SessionLease,
+		CatchupMaxAge:               cfg.CatchupMaxAge,
+		CatchupMaxMessages:          cfg.CatchupMaxMessages,
+		MaxSubscriptionsPerIdentity: cfg.MaxSubscriptionsPerIdentity,
 	})
-	ids := identities.NewStore(db, identities.Seams{Inbox: del, Reset: del})
+	ids := identities.NewStore(db, identities.Seams{Inbox: del, Retire: del, Reset: del})
 	return db, ids, exitOK
 }
 
@@ -235,7 +242,7 @@ func hostProblem(db *store.DB, err error, ctxEnded bool) *problem.Error {
 	} else if c, ok := dialect.ClassifyGo(err); ok {
 		class = c
 	}
-	if !commitUnknown && class == dialect.Other && ctxEnded {
+	if !commitUnknown && class == dialect.Other && (ctxEnded || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)) {
 		class = dialect.LostConnection
 	}
 	return middleware.StoreProblem(class, commitUnknown)
@@ -248,15 +255,21 @@ func hostProblem(db *store.DB, err error, ctxEnded bool) *problem.Error {
 // up without ever printing a secret. Pass txCtx for transaction failures so
 // ctx.Err() detects ended deadlines/signals on Oracle; hostAudit detaches
 // cancellation via context.WithoutCancel.
-func failHostProblem(ctx context.Context, stderr io.Writer, cmd, operation, target string, db *store.DB, err error, allocatedID int64) int {
+func failHostProblem(ctx context.Context, stderr io.Writer, cmd, operation, target string, db *store.DB, err error, allocatedID int64, extraAttrs ...slog.Attr) int {
 	pe := hostProblem(db, err, ctx != nil && ctx.Err() != nil)
 	commitUnknown := errors.Is(err, store.ErrCommitUnknown)
-	var attrs []slog.Attr
+	attrs := append([]slog.Attr(nil), extraAttrs...)
 	if commitUnknown {
 		attrs = append(attrs, slog.Bool("commit_unknown", true))
 		if allocatedID > 0 {
 			attrs = append(attrs, slog.Int64("allocated_id", allocatedID))
 		}
+	} else if pe.Code == problem.Unavailable && ((ctx != nil && ctx.Err() != nil) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)) {
+		cause := "canceled"
+		if (ctx != nil && errors.Is(ctx.Err(), context.DeadlineExceeded)) || errors.Is(err, context.DeadlineExceeded) {
+			cause = "deadline_exceeded"
+		}
+		attrs = append(attrs, slog.String("cancel_cause", cause))
 	}
 	if operation != "" {
 		hostAudit(ctx, stderr, operation, target, string(pe.Code), attrs...)

@@ -138,6 +138,7 @@ func TestIdentityLockSites(t *testing.T) {
 		"store/identities.RemoveAdmin":     true,
 		// Startup, host tools and test fixtures.
 		"cmd/agentmesh-server.adminIdentityReset":  true,
+		"cmd/agentmesh-server.adminIdentityRetire": true,
 		"store/bootstrap.lockReferencedIdentities": true,
 		"store/delivery.BackfillInboxesWithLogger": true,
 		"store/channels.SetACLForTest":             true,

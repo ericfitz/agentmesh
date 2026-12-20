@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"io"
+	"log/slog"
 
 	"github.com/ericfitz/agentmesh/internal/api"
 	"github.com/ericfitz/agentmesh/internal/credential"
@@ -21,7 +22,7 @@ import (
 
 func runAdminIdentity(ctx context.Context, args, env []string, stdout, stderr io.Writer) int {
 	if len(args) < 3 {
-		return usageError(stderr, "missing admin verb for group: identity (want create, reset-credential)")
+		return usageError(stderr, "missing admin verb for group: identity (want create, retire, reset-credential)")
 	}
 	switch args[2] {
 	case "create":
@@ -33,6 +34,14 @@ func runAdminIdentity(ctx context.Context, args, env []string, stdout, stderr io
 			return usageError(stderr, msg)
 		}
 		return adminIdentityCreate(ctx, vals["config"], vals["name"], vals["scope"], vals["jwks-file"], env, stdout, stderr)
+	case "retire":
+		vals, msg := parseFlagSet("admin identity retire", args, 3, flagSpec{
+			required: []string{"name"},
+		})
+		if msg != "" {
+			return usageError(stderr, msg)
+		}
+		return adminIdentityRetire(ctx, vals["config"], vals["name"], env, stdout, stderr)
 	case "reset-credential":
 		vals, msg := parseFlagSet("admin identity reset-credential", args, 3, flagSpec{
 			required: []string{"name"},
@@ -42,7 +51,7 @@ func runAdminIdentity(ctx context.Context, args, env []string, stdout, stderr io
 		}
 		return adminIdentityReset(ctx, vals["config"], vals["name"], env, stdout, stderr)
 	default:
-		return usageError(stderr, "unknown admin verb: "+nameOr(args[2], 3)+" (want create, reset-credential)")
+		return usageError(stderr, "unknown admin verb: "+nameOr(args[2], 3)+" (want create, retire, reset-credential)")
 	}
 }
 
@@ -194,4 +203,88 @@ func adminIdentityReset(ctx context.Context, cfgPath, idName string, env []strin
 	hostAudit(ctx, stderr, op, targetName, "ok")
 	const secretLost = "committed, but failed writing enrollment token to stdout; the token was not printed and cannot be recovered (run 'agentmesh-server admin identity reset-credential' again to issue a replacement)"
 	return writeJSON(stdout, stderr, cmd, identity.ToAPIResetCredentialResult(tok, rawTok), secretLost)
+}
+
+// adminIdentityRetire permanently retires an identity and revokes all of its
+// credentials, registration access tokens, server tokens, bound enrollment
+// tokens, sessions, subscriptions, and inbox in one transaction (identity-60,
+// identity-51, identity-57, identity-07, identity-43 host exemption, log-05).
+//
+// Global lock order: lock_rows("admins") -> ViewByName (on tx) ->
+// LockForRetire (admins no-op + bound enroll_tokens; refuses if !found) ->
+// idrow.Lock(target) -> Retire(tx, locked, host=true) -> RecordByID (on tx).
+func adminIdentityRetire(ctx context.Context, cfgPath, idName string, env []string, stdout, stderr io.Writer) int {
+	const (
+		cmd = "admin identity retire"
+		op  = "retire_identity"
+	)
+	if !name.ValidComponent(idName) {
+		return failHostProblem(ctx, stderr, cmd, op, "", nil,
+			problem.Validation(problem.MemberError{Member: "name", Reason: "invalid name"}), 0)
+	}
+
+	db, ids, code := hostAdminStore(ctx, cfgPath, env, cmd, stderr)
+	if db == nil {
+		return code
+	}
+	defer func() { _ = db.Close() }()
+
+	txCtx, cancel := context.WithTimeout(ctx, hostAdminTxTimeout)
+	defer cancel()
+
+	var (
+		rec        identities.Record
+		targetName string
+		resolvedID int64
+	)
+	err := db.InTx(txCtx, func(tx *sql.Tx) error {
+		rec = identities.Record{}
+		targetName = ""
+		resolvedID = 0
+		if lerr := locks.Acquire(txCtx, tx, db.Dialect(), "admins", store.LockWait); lerr != nil {
+			return lerr
+		}
+		v, verr := idrow.ViewByName(txCtx, tx, db.Dialect(), idName)
+		if errors.Is(verr, ports.ErrNotFound) {
+			return problem.New(problem.NotFound, "identity "+idName+" not found")
+		}
+		if verr != nil {
+			return verr
+		}
+		resolvedID = v.ID()
+		found, lerr := ids.LockForRetire(txCtx, tx, v.ID())
+		if lerr != nil {
+			return lerr
+		}
+		if !found {
+			return problem.New(problem.NotFound, "identity "+idName+" not found")
+		}
+		locked, lerr := idrow.Lock(txCtx, tx, db.Dialect(), v.ID())
+		if errors.Is(lerr, ports.ErrNotFound) {
+			return problem.New(problem.NotFound, "identity "+idName+" not found")
+		}
+		if lerr != nil {
+			return lerr
+		}
+		if _, _, rerr := ids.Retire(txCtx, tx, locked, true); rerr != nil {
+			return rerr
+		}
+		r, rerr := ids.RecordByID(txCtx, tx, locked.ID())
+		if rerr != nil {
+			return rerr
+		}
+		rec = r
+		targetName = locked.Name()
+		return nil
+	})
+	if err != nil {
+		var extra []slog.Attr
+		if resolvedID > 0 {
+			extra = append(extra, slog.Int64("target_id", resolvedID))
+		}
+		return failHostProblem(txCtx, stderr, cmd, op, idName, db, err, 0, extra...)
+	}
+
+	hostAudit(ctx, stderr, op, targetName, "ok", slog.Int64("target_id", rec.View.ID()))
+	return writeJSON(stdout, stderr, cmd, identity.ToAPIIdentity(rec), "")
 }

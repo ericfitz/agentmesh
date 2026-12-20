@@ -62,7 +62,7 @@ func APIToCredentialJWKs(jwks *api.Jwks) []credential.JWK {
 // CreatedIdentity response form (including one-time secrets when present).
 func ToAPICreatedIdentity(created identities.CreatedAgent) api.CreatedIdentity {
 	body := api.CreatedIdentity{
-		Identity: toAPIIdentity(identities.Record{View: created.View, CreatedAt: created.CreatedAt}),
+		Identity: ToAPIIdentity(identities.Record{View: created.View, CreatedAt: created.CreatedAt}),
 	}
 	if sec := created.Secret.Reveal(); sec != "" {
 		body.ClientSecret = &sec
@@ -423,7 +423,8 @@ func (h Handlers) ResetCredential(ctx context.Context, req api.ResetCredentialRe
 	}, nil
 }
 
-func toAPIIdentity(rec identities.Record) api.Identity {
+// ToAPIIdentity converts a stored identity record into the API's Identity form.
+func ToAPIIdentity(rec identities.Record) api.Identity {
 	id := api.Identity{
 		Id:        rec.View.ID(),
 		Name:      rec.View.Name(),
@@ -572,5 +573,5 @@ func (h Handlers) RetireIdentity(ctx context.Context, req api.RetireIdentityRequ
 		attempt.Attr(slog.String("target_name", rec.View.Name()))
 		attempt.Attr(slog.Bool("changed", changed))
 	}
-	return api.RetireIdentity200JSONResponse{Body: toAPIIdentity(rec)}, nil
+	return api.RetireIdentity200JSONResponse{Body: ToAPIIdentity(rec)}, nil
 }
