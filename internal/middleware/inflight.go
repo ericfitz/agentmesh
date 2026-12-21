@@ -56,11 +56,33 @@ func (a *admission) enter(id int64) bool {
 	return ok
 }
 
+// leave and the middleware defer run on the same request goroutine.
+// Clearing the release prevents a second decrement at handler return.
+func (a *admission) leave() {
+	if a.release != nil {
+		a.release()
+		a.release = nil
+	}
+}
+
+// ReleaseWatch returns only a watch's admission after arming commits.
+// The separate registry reservation remains held until the watch ends.
+func ReleaseWatch(ctx context.Context) {
+	op := OpFrom(ctx)
+	if op == nil || op.ID != "watch" || op.OAuth {
+		return
+	}
+	if a, ok := ctx.Value(inflightKey{}).(*admission); ok {
+		a.leave()
+	}
+}
+
 // AcquireClient admits a verified OAuth client before it starts a locking
 // transaction. InFlight owns the slot until the handler returns.
 func AcquireClient(ctx context.Context, id int64) bool {
 	a, ok := ctx.Value(inflightKey{}).(*admission)
-	return ok && a.enter(id)
+	op := OpFrom(ctx)
+	return ok && op != nil && op.OAuth && a.enter(id)
 }
 
 // InFlight bounds concurrent requests per authenticated caller for operations
@@ -74,14 +96,11 @@ func InFlight(authLookups int) func(http.Handler) http.Handler {
 			ctx := r.Context()
 			if op := OpFrom(ctx); op != nil && opmeta.InFlightLimited(op.ID) {
 				a := admission{limiter: l}
-				defer func() {
-					if a.release != nil {
-						a.release()
-					}
-				}()
-				if op.OAuth {
+				defer a.leave()
+				if op.OAuth || op.ID == "watch" {
 					r = r.WithContext(context.WithValue(ctx, inflightKey{}, &a))
-				} else {
+				}
+				if !op.OAuth {
 					p, ok := access.PrincipalFrom(ctx)
 					if !ok {
 						problem.Write(w, r, problem.New(problem.Unauthenticated, "Authentication required."))

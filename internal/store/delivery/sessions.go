@@ -133,7 +133,18 @@ func (s *Store) Open(ctx context.Context, tx *sql.Tx, params OpenParams) (Opened
 		}
 	}
 	if resumed {
-		return s.opened(ctx, tx, who, hash, token, true)
+		// The rotation replaces every hold on this session (delivery-32).
+		// Read the result before taking the shared counter lock last.
+		// shortcut: revisit the shared watch counter if the re-arm burst
+		// in #226 causes a lock timeout on a concurrent resume.
+		out, err := s.opened(ctx, tx, who, hash, token, true)
+		if err != nil {
+			return Opened{}, err
+		}
+		if _, err := counters.Bump(ctx, tx, d, counters.Watch, store.LockWait); err != nil {
+			return Opened{}, err
+		}
+		return out, nil
 	}
 	base := params.Identity.Name()
 	var hint any
@@ -163,7 +174,7 @@ func (s *Store) Open(ctx context.Context, tx *sql.Tx, params OpenParams) (Opened
 func (s *Store) rotate(ctx context.Context, tx *sql.Tx, who int64, oldHash, newHash string, cutoff time.Time) (bool, error) {
 	d := s.db.Dialect()
 	p := d.Placeholder
-	stmt := "UPDATE sessions SET resume_hash=" + p(1) + ",lease_expires_at=GREATEST(lease_expires_at," + d.NowPlusMillis(p(2)) + ")" +
+	stmt := "UPDATE sessions SET watch_generation=watch_generation+1,resume_hash=" + p(1) + ",lease_expires_at=GREATEST(lease_expires_at," + d.NowPlusMillis(p(2)) + ")" +
 		" WHERE identity_id=" + p(3) + " AND resume_hash=" + p(4) + " AND closed_at IS NULL AND lease_expires_at>" + d.TimeParam(p(5))
 	return s.changeSession(ctx, tx, stmt, newHash, s.opts.SessionLease.Milliseconds(), who, oldHash, cutoff)
 }
@@ -456,7 +467,7 @@ func (s *Store) renew(ctx context.Context, who, id int64) (access.SessionView, t
 
 // changeSession applies a single-row conditional update. A failed statement
 // ends the transaction; zero rows means only that the predicate missed.
-func (s *Store) changeSession(ctx context.Context, tx *sql.Tx, stmt string, args ...any) (bool, error) {
+func (s *Store) changeSession(ctx context.Context, tx dialect.Execer, stmt string, args ...any) (bool, error) {
 	result, err := tx.ExecContext(ctx, stmt, args...)
 	if err != nil {
 		return false, s.db.Describe("delivery: update session", err)

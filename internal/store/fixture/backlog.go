@@ -1,6 +1,6 @@
-//go:build store
+//go:build store || apitest
 
-package delivery_test
+package fixture
 
 import (
 	"database/sql"
@@ -16,10 +16,10 @@ import (
 	"github.com/ericfitz/agentmesh/internal/store/storetest"
 )
 
-// Grow a contiguous run of real, metadata-free appends in this isolated
+// GrowBacklog grows a contiguous run of real, metadata-free appends in this isolated
 // schema. Doubling the run keeps large fixtures logarithmic in
 // database round trips. Reserve the seqs and copy the rows in one transaction.
-func growBacklog(t *testing.T, env *storetest.Env, who int64, subs []delivery.Subscription, first int64, existing, total int) {
+func GrowBacklog(t *testing.T, env *storetest.Env, who int64, subs []delivery.Subscription, first int64, existing, total int) {
 	t.Helper()
 	db, ctx := env.DB, t.Context()
 	d := db.Dialect()

@@ -17,6 +17,8 @@ import (
 	"time"
 
 	"github.com/ericfitz/agentmesh/internal/config"
+	"github.com/ericfitz/agentmesh/internal/handlers"
+	"github.com/ericfitz/agentmesh/internal/handlers/delivery"
 	"github.com/ericfitz/agentmesh/internal/httpserver"
 	"github.com/ericfitz/agentmesh/internal/middleware"
 	"github.com/ericfitz/agentmesh/internal/store"
@@ -213,6 +215,8 @@ func tryStartReal(t *testing.T, env *storetest.Env, addrLimitOverride int, mods 
 		srv.Close()
 		return nil, err
 	}
+	registry := delivery.RegistryForTest(handlers.DeliveryForTest(app.Server))
+	in.Stop, in.WatchIdle, in.ReserveWatch = app.Stop, registry.IdleForTest, registry.Reserve
 	t.Cleanup(func() {
 		if app.Stop != nil {
 			sctx, scancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -264,7 +268,7 @@ func (i *Instance) Do(t *testing.T, method, target string, a *fixture.Agent, bod
 		t.Fatal(err)
 	}
 	if len(raw) != 0 {
-		checkShape(t, OperationID(method, target), status, raw)
+		CheckShape(t, OperationID(method, target), status, raw)
 	}
 	return status, raw
 }

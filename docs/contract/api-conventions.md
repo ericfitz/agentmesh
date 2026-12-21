@@ -44,7 +44,7 @@ An input that steers such a field is a separate, named input and stays allowed: 
 | `not_found` | 404 | no | The target does not exist or the caller may not see it (access-01) |
 | `conflict` | 409 | no, except api-73 | The target's state forbids the change |
 | `session_lapsed` | 409 | no | The session has lapsed; resume it (delivery-07) |
-| `replaced` | 409 | no | A newer watch on the session ended this one (delivery-32); do not retry |
+| `replaced` | 409 | no | A newer watch, a successful resume or closing the session ended this watch (delivery-32). Do not retry |
 | `payload_too_large` | 413 | no | The request body exceeds `max_request_bytes` (api-20) |
 | `inspection_rejected` | 422 | no | The write-inspection webhook refused the write (inspect-04) |
 | `rate_limited` | 429 | yes | Over a rate limit; carries `Retry-After` (api-31) |

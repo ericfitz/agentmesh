@@ -85,7 +85,6 @@ type Poller struct {
 	// Used by the poller's goroutine only (and by Start before it runs).
 	conn     *sql.Conn
 	fresh    bool // no read has run on conn yet
-	last     Event
 	outage   bool
 	fails    int       // consecutive failed polls
 	outageAt time.Time // when the outage began (its first failed poll)
@@ -94,6 +93,7 @@ type Poller struct {
 	retryAt  time.Time // no poll before it while backing off
 
 	mu     sync.Mutex
+	last   Event // published baseline, protected by mu
 	subs   map[chan Event]struct{}
 	closed bool
 }
@@ -140,15 +140,23 @@ func Start(ctx context.Context, cfg store.Config, interval time.Duration, log *s
 // never blocks the poller or other subscribers. After Stop the channel is
 // closed.
 func (p *Poller) Subscribe() (events <-chan Event, cancel func()) {
+	_, events, cancel = p.SubscribeFromCurrent()
+	return events, cancel
+}
+
+// SubscribeFromCurrent returns the most recent published counters along
+// with a subscription to subsequent changes. Register and snapshot under
+// the same mutex so no publication can fall between the two.
+func (p *Poller) SubscribeFromCurrent() (last Event, events <-chan Event, cancel func()) {
 	ch := make(chan Event, 1)
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.closed {
 		close(ch)
-		return ch, func() {}
+		return p.last, ch, func() {}
 	}
 	p.subs[ch] = struct{}{}
-	return ch, func() {
+	return p.last, ch, func() {
 		p.mu.Lock()
 		defer p.mu.Unlock()
 		if _, ok := p.subs[ch]; ok {
@@ -263,10 +271,7 @@ func (p *Poller) poll(ctx context.Context) {
 		p.outage, p.lastErr = false, nil
 	}
 	p.fails, p.retryAt = 0, time.Time{}
-	if e != p.last {
-		p.last = e
-		p.publish(e)
-	}
+	p.publish(e)
 }
 
 // connect takes the pool's one connection under ConnectTimeout
@@ -396,9 +401,10 @@ func (p *Poller) warnOutage() {
 func (p *Poller) publish(e Event) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.closed {
+	if p.closed || e == p.last {
 		return
 	}
+	p.last = e
 	for ch := range p.subs {
 		select {
 		case ch <- e:

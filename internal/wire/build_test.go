@@ -24,6 +24,10 @@ func TestBuild_NoStore(t *testing.T) {
 	if len(app.Implemented) != len(want) || !app.Implemented["getLiveness"] {
 		t.Errorf("Implemented = %v, want %v", app.Implemented, want)
 	}
+	if !app.Implemented["watch"] || app.Stop == nil {
+		t.Fatal("watch or its shutdown hook missing from Build")
+	}
+	app.Stop(t.Context())
 	if app.Auth == nil {
 		t.Error("no authenticator")
 	}

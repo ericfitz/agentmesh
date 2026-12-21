@@ -29,6 +29,10 @@ func bindWidth(size int) int {
 	if size == 101 {
 		return size
 	}
+	return decimalWidth(size)
+}
+
+func decimalWidth(size int) int {
 	n := 1
 	for n < size {
 		n *= 10
@@ -39,7 +43,11 @@ func bindWidth(size int) int {
 // ids builds a nonempty IN list in one of five sizes. Repeating the last
 // value avoids a different statement for every filter or page length.
 func (q *receiveQuery) ids(ids []int64) string {
-	fields := make([]string, bindWidth(len(ids)))
+	return q.paddedIDs(ids, bindWidth(len(ids)))
+}
+
+func (q *receiveQuery) paddedIDs(ids []int64, width int) string {
+	fields := make([]string, width)
 	for i := range fields {
 		fields[i] = q.bind(ids[min(i, len(ids)-1)])
 	}

@@ -3716,7 +3716,7 @@ paths:
       description: |-
         Access: open or resume session: authenticated. Rules: delivery-01 to delivery-04, delivery-37 to delivery-44, delivery-46, delivery-47, api-50, delivery-08, inspect-01, inspect-04, inspect-05.
 
-        Opens a session, or resumes one when `resume_token` belongs to a lapsed or live session of the caller (`resumed` is true); an unusable token is ignored and a new session opens if capacity permits. A fresh session at either limit or a lapsed resume at the live limit returns 409 `conflict` without consuming the resume token. A live resume needs no additional slot (delivery-46, delivery-47). A successful resume invalidates the old token even if the response is lost. Retrying with it opens a new session with `resumed` false only if capacity permits (delivery-04). Refuses an `Idempotency-Key` (api-50). Write-inspected when it carries `context`: a refusal is 422 `inspection_rejected`, an inspector failure 503 `unavailable` (inspect-01).
+        Opens a session, or resumes one when `resume_token` belongs to a lapsed or live session of the caller (`resumed` is true); an unusable token is ignored and a new session opens if capacity permits. A fresh session at either limit or a lapsed resume at the live limit returns 409 `conflict` without consuming the resume token. A live resume needs no additional slot (delivery-46, delivery-47). A successful resume ends any armed watch on the session with `replaced` on every replica within 3 seconds (delivery-32). A successful resume invalidates the old token even if the response is lost. Retrying with it opens a new session with `resumed` false only if capacity permits (delivery-04). Refuses an `Idempotency-Key` (api-50). Write-inspected when it carries `context`: a refusal is 422 `inspection_rejected`, an inspector failure 503 `unavailable` (inspect-01).
       parameters:
       - $ref: '#/components/parameters/RequestId'
       requestBody:
@@ -3999,7 +3999,7 @@ paths:
       description: |-
         Access: watch: own session; wakes only for channels it may `read`; a filter as for receive (access-15). Rules: delivery-31 to delivery-36, delivery-07, message-42, access-40.
 
-        Returns as soon as a deliverable message is committed above `after` (without `after` the watch starts at the session's cursors, delivery-31), or when `timeout` passes (at most `watch_max_seconds`, default 50; a larger `timeout` is `validation` naming `timeout`). A timeout may come early: a stopping replica answers one, and the client arms again. A replica that holds too many watches refuses another with a retryable `unavailable`. A newer watch on the session ends this one with `replaced` (409, do not retry).
+        Returns as soon as a deliverable message is committed above `after` (without `after` the watch starts at the session's cursors, delivery-31), or when `timeout` passes (at most `watch_max_seconds`, default 50; a larger `timeout` is `validation` naming `timeout`). A timeout may come early: a stopping replica answers one, and the client arms again. A replica refuses a watch with retryable `unavailable` (503) if it already holds 16 for that identity or 4096 in total. A half-open connection keeps its slot until the watch ends or the server detects the disconnect. A newer watch or a successful resume of the session ends this watch with `replaced` on every replica within 3 seconds (409, do not retry). The watch counts as session activity through its requested timeout, even after an early answer.
       parameters:
       - $ref: '#/components/parameters/RequestId'
       - $ref: '#/components/parameters/PathSessionId'
@@ -4030,6 +4030,7 @@ paths:
           items:
             $ref: '#/components/schemas/ChannelId'
           maxItems: 100
+          uniqueItems: true
           example:
           - 12
         style: form
@@ -4059,6 +4060,7 @@ paths:
                 outcome: wake
                 highest_seq: 1042
                 count: 2
+                count_capped: false
                 channels:
                 - 12
         '400':
@@ -4995,7 +4997,7 @@ components:
             retryable: false
             request_id: 3f2a9c1e-7b4d-4e8a-9c2f-5d6e7f8a9b0c
     SessionLapsedOrReplaced:
-      description: The session has lapsed (session_lapsed, delivery-07) or a newer watch ended this one (replaced,
+      description: The session has lapsed (session_lapsed, delivery-07) or a new watch, successful resume or close ended the watch (replaced,
         delivery-32; do not retry). Both are 409.
       headers:
         X-Request-Id:
@@ -5008,11 +5010,11 @@ components:
             $ref: '#/components/schemas/Problem'
           example:
             type: urn:agentmesh:problem:replaced
-            title: The session has lapsed (session_lapsed, delivery-07) or a newer watch ended this one (replaced,
+            title: The session has lapsed (session_lapsed, delivery-07) or a new watch, successful resume or close ended the watch (replaced,
               delivery-32; do not retry). Both are 409.
             status: 409
             code: replaced
-            detail: A newer watch on the session ended this one.
+            detail: A new watch, a successful resume or closing the session ended this watch.
             retryable: false
             request_id: 3f2a9c1e-7b4d-4e8a-9c2f-5d6e7f8a9b0c
     ConflictOrSessionLapsed:
@@ -8094,10 +8096,14 @@ components:
           $ref: '#/components/schemas/Seq'
         count:
           type: integer
-          description: Messages waiting. Present on a wake.
+          description: Messages waiting, up to 100. Present on a wake.
           minimum: 1
-          maximum: 9007199254740991
+          maximum: 100
           example: 2
+        count_capped:
+          type: boolean
+          description: True when at least 100 messages are waiting. Present on every wake.
+          example: false
         channels:
           type: array
           description: The channels with waiting messages. Present on a wake.
@@ -8112,6 +8118,7 @@ components:
         outcome: wake
         highest_seq: 1042
         count: 2
+        count_capped: false
         channels:
         - 12
     SubscribeRequest:

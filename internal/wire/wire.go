@@ -87,5 +87,5 @@ func Build(cfg config.Config, db *store.DB, log *slog.Logger, poller *wake.Polle
 	if err := checkSteps(steps); err != nil {
 		return App{}, err
 	}
-	return App{Server: srv, Implemented: impl, Unsupported: handlers.Unsupported(), Auth: b.Tokens, Steps: steps, Settings: settings}, nil
+	return App{Server: srv, Implemented: impl, Unsupported: handlers.Unsupported(), Auth: b.Tokens, Steps: steps, Stop: ds.Watches.Stop, Settings: settings}, nil
 }

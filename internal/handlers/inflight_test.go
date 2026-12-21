@@ -25,6 +25,8 @@ func (g *guard) checkInFlight(f *ast.File) {
 		}
 		caller, client, acquire, assertion, history := false, false, false, false, false
 		var lockEnd token.Pos
+		var arm *ast.Ident
+		released := false
 		ast.Inspect(d, func(n ast.Node) bool {
 			if call, ok := n.(*ast.CallExpr); ok && g.isLockCaller(call) {
 				lockEnd = call.End()
@@ -48,6 +50,17 @@ func (g *guard) checkInFlight(f *ast.File) {
 				if fd == nil || fd.Name.Name != "SessionBeforeError" {
 					caller = true
 				}
+			case modPath + "/internal/store/delivery.ArmWatch":
+				caller = true
+				if id != "watch" || arm != nil {
+					g.add(ident, "in-flight", "ArmWatch belongs directly in Watch")
+				}
+				arm = ident
+			case modPath + "/internal/middleware.ReleaseWatch":
+				if id != "watch" || !g.watchRelease(fd, arm, ident) {
+					g.add(ident, "in-flight", "ReleaseWatch belongs on the request goroutine after a successful arm in Watch")
+				}
+				released = true
 			case modPath + "/internal/store/delivery.Receive":
 				// Receive requires the identity lock. It never takes it itself.
 				if id != "receive" || !lockEnd.IsValid() || lockEnd > ident.Pos() {
@@ -78,12 +91,54 @@ func (g *guard) checkInFlight(f *ast.File) {
 			}
 			return true
 		})
+		if id == "watch" && !released {
+			g.add(d, "in-flight", "watch must return admission before waiting")
+		}
 		if (caller || client || assertion) != opmeta.LocksIdentity(id) || client != acquire || (caller && client) {
 			g.add(d, "in-flight", "%q identity lock and admission disagree; locks belong directly in operations", id)
 		} else if (caller || client || assertion || history) != opmeta.InFlightLimited(id) {
 			g.add(d, "in-flight", "%q in-flight admission disagrees with identity lock and history sites", id)
 		}
 	}
+}
+
+// Require the three top-level statements in order. A function value, a
+// deferred release or a goroutine would escape the request's lifetime.
+func (g *guard) watchRelease(fd *ast.FuncDecl, arm, release *ast.Ident) bool {
+	if arm == nil {
+		return false
+	}
+	body := fd.Body.List
+	for i, st := range body {
+		expr, ok := st.(*ast.ExprStmt)
+		if !ok || i < 2 {
+			continue
+		}
+		call, ok := expr.X.(*ast.CallExpr)
+		if !ok || call.Fun.End() != release.End() {
+			continue
+		}
+		as, ok := body[i-2].(*ast.AssignStmt)
+		if !ok || len(as.Rhs) != 1 || len(as.Lhs) != 2 {
+			return false
+		}
+		start, ok := as.Rhs[0].(*ast.CallExpr)
+		if !ok || start.Fun.End() != arm.End() {
+			return false
+		}
+		gate, ok := body[i-1].(*ast.IfStmt)
+		if !ok || gate.Init != nil || gate.Else != nil || !g.returnsError(gate.Body) {
+			return false
+		}
+		cond, ok := gate.Cond.(*ast.BinaryExpr)
+		if !ok || cond.Op != token.NEQ || !g.info.Types[cond.Y].IsNil() {
+			return false
+		}
+		lhs, ok := as.Lhs[1].(*ast.Ident)
+		checked, named := cond.X.(*ast.Ident)
+		return ok && named && g.objOf(lhs) != nil && g.info.Uses[checked] == g.objOf(lhs)
+	}
+	return false
 }
 
 // Outside handlers, flag references as well as calls so taking a method
@@ -97,6 +152,12 @@ func lockHelpers(f *ast.File, dir string) map[string]int {
 			owner += "." + fn.Name.Name
 		}
 		ast.Inspect(decl, func(n ast.Node) bool {
+			// Include unqualified references from middleware and dot imports.
+			if id, ok := n.(*ast.Ident); ok && id.Name == "ReleaseWatch" {
+				if fn, ok := decl.(*ast.FuncDecl); !ok || fn.Name != id {
+					sites[owner+".ReleaseWatch"]++
+				}
+			}
 			se, ok := n.(*ast.SelectorExpr)
 			if !ok {
 				return true
@@ -106,13 +167,36 @@ func lockHelpers(f *ast.File, dir string) map[string]int {
 				if dir == "store/delivery" {
 					sites[owner+".renew"]++
 				}
-			case "Receive", "LockCaller", "Session", "SessionBeforeError", "Touch", "ResolveSession", "Register", "AddAdmin", "RemoveAdmin", "registerReplace", "History":
+			case "ArmWatch", "Receive", "LockCaller", "Session", "SessionBeforeError", "Touch", "ResolveSession", "Register", "AddAdmin", "RemoveAdmin", "registerReplace", "History":
 				sites[owner+"."+se.Sel.Name]++
 			}
 			return true
 		})
 	}
 	return sites
+}
+
+func TestWatchAdmissionGuard(t *testing.T) {
+	vs, errs, _ := checkDir(t, filepath.Join("testdata", "inflight", "watch"))
+	if len(errs) != 0 {
+		t.Fatal(errs)
+	}
+	var releases, arms int
+	for _, v := range vs {
+		if v.rule != "in-flight" {
+			continue
+		}
+		if strings.Contains(v.msg, "ReleaseWatch") {
+			releases++
+		}
+		if strings.Contains(v.msg, "ArmWatch") {
+			arms++
+		}
+	}
+	// Reject both escaped references, the early release and the goroutine.
+	if releases != 3 || arms != 1 {
+		t.Fatalf("unexpected watch violations: %v", vs)
+	}
 }
 
 func TestInFlightGuardEscapes(t *testing.T) {
@@ -123,12 +207,12 @@ func TestInFlightGuardEscapes(t *testing.T) {
 		}
 	}
 	f, err := parser.ParseFile(token.NewFileSet(), "escape.go", `package middleware
- func escape(s ports.SessionResolver, m *messages.Store){_ = s.ResolveSession; _ = m.History}`, 0)
+ func escape(s ports.SessionResolver, m *messages.Store, d *delivery.Store){_ = s.ResolveSession; _ = m.History; _ = d.Receive; _ = d.ArmWatch; _ = middleware.ReleaseWatch; _ = ReleaseWatch}`, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
 	got := lockHelpers(f, "middleware")
-	if got["middleware.escape.ResolveSession"] != 1 || got["middleware.escape.History"] != 1 {
+	if got["middleware.escape.ResolveSession"] != 1 || got["middleware.escape.History"] != 1 || got["middleware.escape.Receive"] != 1 || got["middleware.escape.ArmWatch"] != 1 || got["middleware.escape.ReleaseWatch"] != 2 {
 		t.Fatalf("outside-handler sites escaped guard: %v", got)
 	}
 }
@@ -141,6 +225,7 @@ func TestIdentityLockSites(t *testing.T) {
 		"handlers/identity.IssueToken":     true,
 		"handlers/identity.UpdateClient":   true,
 		"oauth.NewAuthenticator":           true, // recordJTI
+		"store/delivery.ArmWatch":          true, // watch only, before the passive wait.
 		"store/delivery.renew":             true, // Touch and ResolveSession
 		"store/identities.registerReplace": true,
 		"store/identities.AddAdmin":        true,
@@ -151,6 +236,7 @@ func TestIdentityLockSites(t *testing.T) {
 		"store/bootstrap.lockReferencedIdentities": true,
 		"store/delivery.BackfillInboxesWithLogger": true,
 		"store/channels.SetACLForTest":             true,
+		"store/fixture.GrowBacklog":                true,
 		"store/fixture.NewAgent":                   true,
 		"store/fixture.NewChannel":                 true,
 		"store/fixture.OpenSession":                true,

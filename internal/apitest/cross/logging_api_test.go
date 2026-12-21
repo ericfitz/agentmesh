@@ -3,6 +3,7 @@
 package cross
 
 import (
+	"context"
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/base64"
@@ -20,6 +21,7 @@ import (
 	"github.com/ericfitz/agentmesh/internal/config"
 	"github.com/ericfitz/agentmesh/internal/problem"
 	"github.com/ericfitz/agentmesh/internal/store/fixture"
+	"github.com/ericfitz/agentmesh/internal/store/hook"
 )
 
 const authMethodJWT = "private_key_jwt" //nolint:gosec // OAuth 2.0 auth method name, not a secret
@@ -158,12 +160,55 @@ func TestRule_api_11_NewCodes(t *testing.T) {
 		t.Fatalf("lapsed touchSession = HTTP %d code=%q retryable=%v, want 409 session_lapsed retryable=false", st, code, retryable)
 	}
 
-	// 3. replaced (409, retryable=false): watch (Task B.9) is the sole HTTP
-	// producer and lands in C.9 piece 2; pin api-11's problem table entry here.
+	// 3. replaced (409, retryable=false): watch is the sole HTTP producer. Pin
+	// api-11's problem table entry, then close a held watch's session.
 	rp := problem.New(problem.Replaced, "A newer watch on the session ended this one.")
 	if problem.Status(rp.Code) != http.StatusConflict || rp.Code != problem.Replaced || rp.Retryable {
 		t.Fatalf("problem.Replaced = (%d, %q, retryable=%v), want (409, replaced, false)", problem.Status(rp.Code), rp.Code, rp.Retryable)
 	}
+
+	t.Run("replaced", func(t *testing.T) {
+		sid := fixture.OpenSession(t, in.Env, ag)
+		path := "/v1/sessions/" + sid
+		held, release := hook.Pause(t, "delivery.watch.held")
+		ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+		done := make(chan struct{})
+		var result raceOutcome
+		go func() {
+			defer close(done)
+			result.status, result.raw, result.err = in.TryDo(ctx, "GET", path+"/watch?timeout=9", &ag, nil)
+		}()
+		defer func() {
+			release()
+			cancel()
+			select {
+			case <-done:
+			case <-time.After(5 * time.Second):
+				t.Error("failed to drain watch")
+			}
+		}()
+		select {
+		case <-held:
+		case <-done:
+			t.Fatalf("watch returned early, HTTP %d", result.status)
+		case <-ctx.Done():
+			t.Fatal("watch did not arm")
+		}
+		release()
+		if st, _, err := in.TryDo(ctx, "DELETE", path, &ag, nil); err != nil || st != 204 {
+			t.Fatalf("close HTTP %d", st)
+		}
+		select {
+		case <-done:
+		case <-ctx.Done():
+			t.Fatal("watch did not end after close")
+		}
+		if result.err != nil {
+			t.Fatal("watch transport failed")
+		}
+		apitest.CheckShape(t, "watch", result.status, result.raw)
+		requireProblem(t, result.status, result.raw, 409, "replaced")
+	})
 }
 
 func TestRule_api_06_OperationNames(t *testing.T) {

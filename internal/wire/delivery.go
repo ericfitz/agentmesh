@@ -21,7 +21,10 @@ func newDeliveryStore(b *Base) *storedelivery.Store {
 }
 
 func deliveryStores(b *Base) delivery.Stores {
-	return delivery.Stores{Delivery: b.Delivery, Channels: b.Channels}
+	// The fan-out bound in the Part 2 plan limits concurrent reads to a
+	// quarter of the pool. NewRegistry keeps at least one slot.
+	watches := delivery.NewRegistry(b.Poller, b.Delivery, b.Cfg.DBMaxOpenConns/4)
+	return delivery.Stores{Watches: watches, Delivery: b.Delivery, Channels: b.Channels}
 }
 
 func deliveryHandlers(b *Base, s delivery.Stores) delivery.Handlers { return delivery.New(b.Deps, s) }

@@ -6,6 +6,7 @@ package apitest
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -35,15 +36,18 @@ const EnvEngine = "AGENTMESH_API_ENGINE"
 // Instance is one server over the run's schema; Proxy gates its own pool's
 // sockets. Logs is written while the server runs: read it through LogText.
 type Instance struct {
-	URL    string
-	Issuer string // the settings' issuer (real instances; "" on a stub)
-	Client *http.Client
-	Env    *storetest.Env
-	Store  *store.DB // the instance's own runtime pool
-	Logs   *bytes.Buffer
-	Proxy  *Proxy
-	Stub   *handlerstest.Stub // nil on a real instance
-	logMu  *sync.Mutex
+	Stop         func(context.Context)
+	WatchIdle    func() bool
+	ReserveWatch func(int64) (func(), error)
+	URL          string
+	Issuer       string // the settings' issuer (real instances; "" on a stub)
+	Client       *http.Client
+	Env          *storetest.Env
+	Store        *store.DB // the instance's own runtime pool
+	Logs         *bytes.Buffer
+	Proxy        *Proxy
+	Stub         *handlerstest.Stub // nil on a real instance
+	logMu        *sync.Mutex
 	// MaxConns is the instance pool's configured size (the pair budget counts it).
 	MaxConns int
 }
@@ -178,9 +182,9 @@ func OperationID(method, target string) string {
 	return "unknown"
 }
 
-// checkShape checks api-02 through api-04 without including response data,
+// CheckShape checks api-02 through api-04 without including response data,
 // dynamic keys or decoder errors in the report. Even success bodies carry secrets.
-func checkShape(t *testing.T, operationID string, status int, body []byte) {
+func CheckShape(t *testing.T, operationID string, status int, body []byte) {
 	t.Helper()
 	if reason := shapeProblem(operationID, status, body); reason != "" {
 		t.Errorf("%s HTTP %d: response violates %s", operationID, status, reason)

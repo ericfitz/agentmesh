@@ -22,7 +22,7 @@ func TestInFlight(t *testing.T) {
 			ctx = access.WithPrincipal(ctx, access.Principal{})
 			return httptest.NewRequestWithContext(ctx, "POST", "/", nil)
 		}
-		for _, holder := range []string{"openSession", "getHistory"} {
+		for _, holder := range []string{"openSession", "getHistory", "watch"} {
 			entered := make(chan struct{}, limit)
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()

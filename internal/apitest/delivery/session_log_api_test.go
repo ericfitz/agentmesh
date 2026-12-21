@@ -3,6 +3,7 @@
 package delivery
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"reflect"
@@ -16,7 +17,15 @@ import (
 )
 
 func TestRule_log_02_ReceiveSession(t *testing.T) {
-	const operation = "receive"
+	checkSessionLog(t, "receive")
+}
+
+func TestRule_log_02_WatchSession(t *testing.T) {
+	checkSessionLog(t, "watch")
+}
+
+func checkSessionLog(t *testing.T, operation string) {
+	t.Helper()
 	in := apitest.StartReal(t)
 	owner, other := fixture.NewAgent(t, in.Env), fixture.NewAgent(t, in.Env)
 	v := openSession(t, in, owner, nil, 201)
@@ -26,31 +35,56 @@ func TestRule_log_02_ReceiveSession(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	body := map[string][]int64{"channels": {ch}}
 	const absent = "9007199254740991"
-	n := 0
+	// Keep the problem's request ID fixed for byte comparisons. Each log
+	// assertion looks only at the lines emitted by its own request.
+	const rid = "da000001-0000-4000-8000-000000000001"
+	var invalidTimeout []byte
 	request := func(a fixture.Agent, id string, want int, code string) map[string]any {
 		t.Helper()
-		n++
-		rid := fmt.Sprintf("da000001-0000-4000-8000-%012d", n)
+		method := "POST"
 		path := sessionsPath + "/" + id + "/" + operation
-		status, raw := in.Do(t, "POST", path, &a, body, "X-Request-Id", rid)
+		var body any = map[string][]int64{"channels": {ch}}
+		if operation == "watch" {
+			timeout := 1
+			if want == 400 {
+				timeout = 51 // Valid in the schema, above StartReal's 50.
+			}
+			method, body = "GET", nil
+			path += fmt.Sprintf("?channels=%d&timeout=%d", ch, timeout)
+		}
+		start := len(in.LogText())
+		status, raw := in.Do(t, method, path, &a, body, "X-Request-Id", rid)
 		if want != 200 {
 			expectSubProblem(t, in, status, raw, want, code)
 		} else if status != want {
 			t.Fatalf("%s HTTP %d, want 200", operation, status)
 		}
-		line := sessionAccessLine(t, in.LogText(), rid)
+		if operation == "watch" && want == 200 {
+			watchAnswer{status: status, raw: raw}.checkTimeout(t)
+		}
+		if want == 400 {
+			_, _, errs := in.Problem(t, raw)
+			if len(errs) != 1 || errs[0]["member"] != "timeout" {
+				t.Fatal("validation must identify timeout")
+			}
+			if invalidTimeout == nil {
+				invalidTimeout = raw
+			} else if !bytes.Equal(invalidTimeout, raw) {
+				t.Fatal("invalid timeout distinguishes sessions")
+			}
+		}
+		line := sessionAccessLine(t, in.LogText()[start:], rid)
 		if line["operation"] != operation || line["path"] != sessionsPath+"/{session_id}/"+operation || line["status"] != float64(want) {
-			t.Fatalf("%s access log does not match request %d", operation, n)
+			t.Fatalf("%s access log does not match HTTP %d", operation, want)
 		}
 		if _, ok := line["channel"]; ok {
 			t.Fatal("session request logged a filter channel")
 		}
 		session, ok := line["session"]
-		if want == 404 {
+		if want == 404 || want == 400 {
 			if ok {
-				t.Fatal("refused session lookup logged a session")
+				t.Fatal("refusal before authorization logged a session")
 			}
 		} else if session != v.Id {
 			t.Fatal("own session missing from access log")
@@ -63,7 +97,15 @@ func TestRule_log_02_ReceiveSession(t *testing.T) {
 	if !reflect.DeepEqual(foreign, missing) {
 		t.Error("access log distinguishes foreign and missing sessions")
 	}
+	if operation == "watch" {
+		request(owner, v.Id, 400, "validation")
+		request(other, v.Id, 400, "validation")
+		request(other, absent, 400, "validation")
+	}
 	setAPILease(t, in, v, -time.Minute)
+	if operation == "watch" {
+		request(owner, v.Id, 400, "validation")
+	}
 	request(owner, v.Id, 409, "session_lapsed")
 	log := in.LogText()
 	for _, private := range []string{row.View.Name(), v.ResumeToken, owner.Token, other.Token, sessionsPath + "/" + v.Id + "/", sessionsPath + "/" + absent + "/"} {
