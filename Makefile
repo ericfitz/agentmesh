@@ -252,9 +252,12 @@ api-test:
 
 # API_PKGS narrows the run, for a task's own package before its PR, for example
 # make api-test API_PKGS=./internal/apitest/chat/...
+# -timeout 60m: on the ADB the delivery package alone takes about 30 minutes
+# (TestWatch_FanOutUnderLoad is about 8 of them); this is a hang bound, not a
+# target (ADR 0007 Decision 2).
 API_PKGS ?= ./internal/apitest/... ./cmd/...
 API_GOTEST = go tool -modfile=tools.mod gotestsum --format pkgname-and-test-fails --jsonfile $(API_OUT)/api.json -- \
-	-tags apitest -count=1 -p 1 -timeout 30m $(API_PKGS)
+	-tags apitest -count=1 -p 1 -timeout 60m $(API_PKGS)
 
 api-test-postgres: API_OUT := $(TEST_OUT)/postgres
 api-test-postgres:
@@ -276,7 +279,7 @@ api-test-oracle:
 
 # CATS OpenAPI fuzzing (Task C.10): scripts/cats-gate.sh builds and starts the
 # server on the local Postgres with a run-scoped schema and a generated
-# bootstrap file, gets a token for its administrator, runs CATS 15.6.0 or newer
+# bootstrap file, gets a token for its administrator, runs CATS 16.0.0 or newer
 # over the operations of api/cats-operations.txt (and every other operation for
 # its 501), prints run, passed and failed counts with the failing test names,
 # and removes the run, the server and its temporary directory. The full report is under .local/test-out/cats/ (mode 600,

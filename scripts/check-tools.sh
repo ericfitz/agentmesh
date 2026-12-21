@@ -120,7 +120,7 @@ for t in "$@"; do
 	cats)
 		if have cats; then
 			out=$(cats --version 2>&1)
-			check cats 15.6.0 "$(grep -m 1 'CATS version' <<<"$out" || true)"
+			check cats 16.0.0 "$(grep -m 1 'CATS version' <<<"$out" || true)"
 		fi
 		;;
 	esac

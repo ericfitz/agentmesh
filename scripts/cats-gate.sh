@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# make cats: fuzzes the API with CATS (15.6.0 or newer) against the server
+# make cats: fuzzes the API with CATS (16.0.0 or newer) against the server
 # binary on the local Postgres, with nothing for the caller to set up.
 #
 #   scripts/cats-gate.sh
@@ -94,7 +94,11 @@ fuzzers_csv=$(IFS=,; echo "${fuzzers[*]}")
 
 "$repo/scripts/check-tools.sh" cats jq >/dev/null
 # Every fuzzer of the file must be one this CATS knows (it ignores a wrong name).
-known=$(cats list --fuzzers 2>/dev/null | perl -pe 's/\e\[[0-9;]*m//g' | sed -n 's/^[^A-Za-z]*\([A-Za-z0-9]*\) - .*$/\1/p')
+# The JSON listing names each fuzzer with a "Fuzzer" suffix that --fuzzers omits.
+# CATS 16 changed the text listing's layout, so read the JSON one.
+known=$(cats list --fuzzers -j 2>/dev/null | jq -r '.[].fuzzers[].name | sub("Fuzzer$"; "")') ||
+	die "cats list --fuzzers -j: no JSON fuzzer list from this CATS"
+[[ -n $known ]] || die "cats list --fuzzers -j: listed no fuzzers"
 unknown=()
 for f in "${fuzzers[@]}"; do
 	grep -qxF -- "$f" <<<"$known" || unknown+=("$f")

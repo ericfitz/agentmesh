@@ -408,7 +408,7 @@ fi
 command -v curl >/dev/null 2>&1 || die "curl: not found on PATH"
 
 contract=$repo/api/openapi.yaml
-config_file=$repo/api/cats.properties
+config_file=$repo/api/cats.yml
 [[ -f $contract ]] || die "OpenAPI contract not found at $contract"
 [[ -f $config_file ]] || die "CATS config not found at $config_file"
 
@@ -486,10 +486,6 @@ fi
 if [[ -n $fuzzers ]]; then
 	cmd+=(--fuzzers="$fuzzers")
 fi
-# The expected codes of fuzzers: CATS reads them from a file of their own.
-if [[ -f $repo/api/cats-fuzzers.properties ]]; then
-	cmd+=(--fuzzersConfig="$repo/api/cats-fuzzers.properties")
-fi
 if [[ -n $max_rpm ]]; then
 	cmd+=(--maxRequestsPerMinute="$max_rpm")
 fi
@@ -521,8 +517,9 @@ if [[ ! -f $summary_json ]]; then
 fi
 
 # CATS writes its counts as strings; ioErrors counts requests that never got an
-# answer, runStatus is COMPLETED only when every selected fuzzer finished.
-counts=$(jq -r '[(.totalTests // 0 | tonumber), (.success // 0 | tonumber), (.warnings // 0 | tonumber), (.errors // 0 | tonumber), (.ioErrors // 0 | tonumber), (.runStatus // "COMPLETED")] | @tsv' "$summary_json" 2>/dev/null) ||
+# answer, runStatus is COMPLETED only when every selected fuzzer finished; a
+# missing runStatus fails the run.
+counts=$(jq -r '[(.totalTestsExecuted // .totalTests // 0 | tonumber), (.success // 0 | tonumber), (.warnings // 0 | tonumber), (.errors // 0 | tonumber), (.ioErrors // 0 | tonumber), (.runStatus // "MISSING")] | @tsv' "$summary_json" 2>/dev/null) ||
 	die "could not parse $summary_json; see $log_file"
 IFS=$'\t' read -r total passed warnings errors io_errors run_status <<<"$counts"
 
