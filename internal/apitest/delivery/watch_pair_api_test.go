@@ -22,6 +22,7 @@ import (
 	"github.com/ericfitz/agentmesh/internal/store/delivery"
 	"github.com/ericfitz/agentmesh/internal/store/fixture"
 	"github.com/ericfitz/agentmesh/internal/store/hook"
+	"github.com/ericfitz/agentmesh/internal/store/idrow"
 	"github.com/ericfitz/agentmesh/internal/store/wake"
 )
 
@@ -338,6 +339,53 @@ func TestRule_glossary_13_ReplicasShareState(t *testing.T) {
 	b.requireLive(t)
 }
 
+// access-01 rejects an out-of-scope HTTP subscription. Seed the stale row
+// through the store as in TestReceive_ScopeGate, then use HTTP throughout.
+func scopedWatchReader(t *testing.T, in *apitest.Instance, channel int64) receiving {
+	t.Helper()
+	scope := fixture.NewScope(t, in.Env, in.Env.Unique("scope"))
+	a := fixture.NewAgent(t, in.Env, fixture.WithScope(scope))
+	ctx, db := t.Context(), in.Env.DB
+	s := delivery.NewStore(db, channels.NewStore(db), delivery.Options{
+		Inboxes: true, SessionRetention: time.Hour, MaxSubscriptionsPerIdentity: 10,
+	})
+	if err := db.InTx(ctx, func(tx *sql.Tx) error {
+		if _, err := idrow.LockLive(ctx, tx, db.Dialect(), a.ID); err != nil {
+			return err
+		}
+		_, _, err := s.Subscribe(ctx, tx, a.ID, channel, true)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return receiving{in: in, agent: a, session: openSession(t, in, a, nil, 201), channel: channel}
+}
+
+type watchPosition struct {
+	subscription, start int64
+	receivePosition
+}
+
+// Require the original subscription and cursor even when neither can deliver.
+func (r receiving) fanOutState(t *testing.T) watchPosition {
+	t.Helper()
+	db := r.in.Env.DB
+	p := db.Dialect().Placeholder
+	row := watchPosition{receivePosition: r.position(t)}
+	var pending int
+	//nolint:gosec // Only dialect placeholders are interpolated.
+	q := "SELECT id,start_seq,(SELECT COUNT(*) FROM batch_items WHERE session_id=" + p(1) + ") FROM subscriptions WHERE identity_id=" + p(2) + " AND channel_id=" + p(3)
+	if err := db.SQL().QueryRowContext(t.Context(), q, sessionRowID(t, r.session), r.agent.ID, r.channel).Scan(&row.subscription, &row.start, &pending); err != nil {
+		t.Fatal(db.Describe("read fan-out position", err))
+	}
+	if !row.seq.Valid || pending != 0 {
+		t.Fatalf("denied watch: cursor present=%t, batch items=%d", row.seq.Valid, pending)
+	}
+	return row
+}
+
+// The 192 matching watches fit in one group. This exercises cross-replica
+// fan-out within delivery-35's unsaturated slot budget.
 func TestWatch_FanOutUnderLoad(t *testing.T) {
 	const (
 		perIdentity = 16 // Fill exactly the registry cap, even if a default changes.
@@ -367,12 +415,41 @@ func TestWatch_FanOutUnderLoad(t *testing.T) {
 		}
 	}
 
+	// Subscribe while readable. Keep the row when the ACL changes. The scoped
+	// reader has an explicit grant that cannot override access-01 (access-20).
+	denied := receiving{in: right, agent: fixture.NewAgent(t, right.Env), channel: writer.channel}
+	if status, _ := right.Do(t, "PUT", subPath(writer.channel), &denied.agent, nil); status != 200 {
+		t.Fatalf("subscribe before revoking access: HTTP %d", status)
+	}
+	denied.session = openSession(t, right, denied.agent, nil, 201)
+	scoped := scopedWatchReader(t, right, writer.channel)
+	var grants []access.Entry
+	grant := func(id int64, perm string) {
+		t.Helper()
+		e, err := channels.CreationEntry(id, "", []string{perm})
+		if err != nil {
+			t.Fatal(err)
+		}
+		grants = append(grants, e)
+	}
+	grant(writer.agent.ID, "write")
+	grant(scoped.agent.ID, "read")
+	for i := 0; i < total; i += perIdentity {
+		grant(readers[i].agent.ID, "read")
+	}
+	if err := channels.SetACLForTest(t.Context(), right.Env.DB, writer.channel, grants); err != nil {
+		t.Fatal(err)
+	}
+	beforeDenied, beforeScoped := denied.fanOutState(t), scoped.fanOutState(t)
+	controls := [...]receiving{other, denied, scoped}
+	const all = int64(total + len(controls))
+
 	// A pair may have just one authentication slot. Stage one arm at a time.
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Minute)
 	var workers sync.WaitGroup
 	defer func() { cancel(); workers.Wait() }()
 	answers := make(chan observedWatch, total)
-	negative := make(chan observedWatch, 1)
+	negative := make(chan observedWatch, len(controls))
 	held := hook.Count(t, "delivery.watch.held")
 	ended := hook.Count(t, "delivery.watch.after_hold")
 	tick := time.NewTicker(5 * time.Millisecond)
@@ -384,7 +461,7 @@ func TestWatch_FanOutUnderLoad(t *testing.T) {
 			case a := <-answers:
 				t.Fatalf("early answer during setup, HTTP %d", a.status)
 			case a := <-negative:
-				t.Fatalf("early unrelated answer, HTTP %d", a.status)
+				t.Fatalf("early unrelated or denied answer, HTTP %d", a.status)
 			case <-ctx.Done():
 				t.Fatal("watch setup deadline")
 			case <-tick.C:
@@ -397,9 +474,11 @@ func TestWatch_FanOutUnderLoad(t *testing.T) {
 	}
 	// Reservation must fail before the extra request can replace a held watch.
 	checkWatchBusy(t, right, readers[0].watch(ctx, "timeout=1"))
-	workers.Go(func() { other.observe(ctx, "timeout=10", negative) })
-	awaitHeld(total + 1)
-	if held() != total+1 || ended() != 0 || right.WatchIdle() || !left.WatchIdle() {
+	for i, r := range controls {
+		workers.Go(func() { r.observe(ctx, "timeout=10", negative) })
+		awaitHeld(int64(total + i + 1))
+	}
+	if held() != all || ended() != 0 || right.WatchIdle() || !left.WatchIdle() {
 		t.Fatal("watchers were not held on B alone")
 	}
 
@@ -442,6 +521,7 @@ func TestWatch_FanOutUnderLoad(t *testing.T) {
 	for range total {
 		select {
 		case a := <-answers:
+			apitest.CheckShape(t, "watch", a.status, a.raw)
 			a.checkWake(t, seq, 1, writer.channel)
 			elapsed := a.at.Sub(sent)
 			if elapsed < 0 {
@@ -455,16 +535,20 @@ func TestWatch_FanOutUnderLoad(t *testing.T) {
 	<-checked
 	// All requests overlap. No pool-wide exchange count belongs to one clock.
 	t.Logf("wakes=%d slowest=%v whoami=%v", total, slowest, probe)
-	select {
-	case a := <-negative:
-		a.checkTimeout(t)
-		if a.at.Sub(sent) < slowest {
-			t.Fatal("unrelated watch ended before fan-out completed")
+	for range controls {
+		select {
+		case a := <-negative:
+			// The exact timeout shape proves the control never woke; no
+			// ordering against the fan-out's elapsed time (ADR 0007 Decision 2).
+			a.checkTimeout(t)
+		case <-probeCtx.Done():
+			t.Fatal("unrelated or denied watch did not time out")
 		}
-	case <-probeCtx.Done():
-		t.Fatal("unrelated watch did not time out")
 	}
-	if ended() != total+1 || !right.WatchIdle() {
+	if ended() != all || !right.WatchIdle() || !left.WatchIdle() {
 		t.Fatal("watch slot leaked after fan-out")
+	}
+	if denied.fanOutState(t) != beforeDenied || scoped.fanOutState(t) != beforeScoped {
+		t.Fatal("denied watch changed subscription or cursor")
 	}
 }
