@@ -82,7 +82,6 @@ func TestRule_api_04_Responses(t *testing.T) {
 		seen[id] = true
 		t.Run(id, func(t *testing.T) {
 			if !implemented[id] {
-				skipPending(t, id)
 				t.Fatal("unexpected unimplemented operation")
 			}
 			st, raw := in.Do(t, r.method, r.path, a, r.body, headers...)
