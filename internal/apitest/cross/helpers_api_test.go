@@ -15,9 +15,9 @@ import (
 	"github.com/ericfitz/agentmesh/internal/store/schema"
 )
 
-// Temporary until B.8 and B.9 wire these operations.
+// Temporary until B.8 wires this operation.
 var pendingOperations = map[string]string{
-	"receive": "needs B.8", "watch": "needs B.9",
+	"receive": "needs B.8",
 }
 
 // Independent targets keep each write in the sweep from affecting another.

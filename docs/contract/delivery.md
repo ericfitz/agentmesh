@@ -12,7 +12,7 @@ cursors, receive, acknowledgement, peek and watch. Message order is
 
 **delivery-03** A session's lease runs `session_lease_seconds` (default 60) from its last activity: open, receive, peek, an armed watch, `touch_session`, or a write that names the session (delivery-08). A session whose lease has run out (plus a 5 second skew allowance) is *lapsed*: it is no longer live (`operations.md` shows it offline) but it can be resumed for `session_retention_hours` (default 24) after the lapse. After that, or after `close_session`, it is gone.
 
-**delivery-04** A valid resume token lets the caller resume its live session or, subject to delivery-47, its lapsed session. The session keeps its id, display name, cursors and pending batch. A successful resume issues a new token and invalidates the old one. A token belonging to another identity or to a closed, expired or unknown session is ignored. The request then follows the rules for opening a new session. If it succeeds, the response reports `resumed` false.
+**delivery-04** A valid resume token lets the caller resume its live session or, subject to delivery-47, its lapsed session. The session keeps its id, display name, cursors and pending batch. A successful resume issues a new token and invalidates the old one. It ends any armed watch with `replaced` on every replica within 3 seconds (delivery-32). A token belonging to another identity or to a closed, expired or unknown session is ignored. The request then follows the rules for opening a new session. If it succeeds, the response reports `resumed` false.
 
 **delivery-05** `close_session` ends the session at once: its cursors and pending batch are discarded (the identity's acked marks, delivery-21, stay), and its watch, if armed, ends with `replaced`. Closing the caller's lapsed session ends it and prevents resume. Closing an already closed or gone session succeeds (delivery-07).
 
@@ -94,9 +94,9 @@ cursors, receive, acknowledgement, peek and watch. Message order is
 
 **delivery-30** `peek` returns, per channel and for the tag feed, how many messages are waiting above the session's cursors, without handing out a batch or moving a cursor. Messages of the pending batch are not counted.
 
-**delivery-31** `watch` is a long poll on one session: it returns as soon as a message the session would be delivered (delivery-22, delivery-25, delivery-26) is committed above `after` (a seq; without `after` the watch starts at the session's cursors), or when `timeout` passes (at most `watch_max_seconds`, default 50). It answers a wake (the highest seq, a count and the channels), a timeout (no content), or `replaced`. A timeout may come early: a stopping replica answers one, and the client arms again. A `timeout` above `watch_max_seconds` is `validation` naming `timeout`, and a replica that holds too many watches refuses another with a retryable `unavailable` (ADR 0005 Decision 5).
+**delivery-31** `watch` is a long poll on one session: it returns as soon as a message the session would be delivered (delivery-22, delivery-25, delivery-26) is committed above `after` (a seq; without `after` the watch starts at the session's cursors), or when `timeout` passes (at most `watch_max_seconds`, default 50). It answers a wake (the highest seq, a count and the channels), a timeout (no content), or `replaced`. A wake reports the exact highest seq and channels. Its `count` stops at 100 and `count_capped` is true when at least 100 messages are waiting. A stopping replica can answer with an early timeout, and the client arms again. A `timeout` above `watch_max_seconds` is `validation` naming `timeout`, and a replica that holds too many watches refuses another with a retryable `unavailable` (ADR 0005 Decision 5).
 
-**delivery-32** A session has at most one armed watch. A new watch on the session ends the earlier one with `replaced`, on every replica within 3 seconds; a replaced watcher must not retry. (Target parked by ADR 0007: not gated.)
+**delivery-32** A session has at most one armed watch. A new watch on the session ends the earlier one with `replaced`, on every replica within 3 seconds; a replaced watcher must not retry. Resuming a session also ends its armed watch with `replaced` on every replica within 3 seconds. (Target parked by ADR 0007: not gated.)
 
 **delivery-33** The pending batch never wakes a watch. Wakes that arrive within 2 seconds of each other are merged into one answer.
 
@@ -104,7 +104,7 @@ cursors, receive, acknowledgement, peek and watch. Message order is
 
 **delivery-35** A message committed on any replica wakes a matching watch on any replica: the answer is sent within 3 seconds of the commit, merge window included (delivery-33). Correctness never depends on the wake: `receive` and `peek` read committed state. (Target parked by ADR 0007: not gated.)
 
-**delivery-36** An armed watch counts as session activity (delivery-03) for as long as it is armed.
+**delivery-36** An armed watch counts as session activity (delivery-03) until its requested timeout, even when it is answered sooner.
 
 ## Decisions
 

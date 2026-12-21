@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -154,6 +155,23 @@ func (c *captureChain) serve(t *testing.T, r *http.Request) (*httptest.ResponseR
 		return rec, nil
 	}
 	return rec, c.got[len(c.got)-1]
+}
+
+func TestWatch_FilterShape(t *testing.T) {
+	chain := newCaptureChain(t, 1<<20)
+	const watch = "/v1/sessions/1/watch?"
+	var ids []string
+	for i := range 101 {
+		ids = append(ids, "channels="+strconv.Itoa(i+1))
+	}
+	for _, query := range []string{"channels=1&channels=1", strings.Join(ids, "&")} {
+		rec, _ := chain.serve(t, httptest.NewRequestWithContext(t.Context(), "GET", watch+query, nil))
+		wantValidation(t, rec, "channels")
+	}
+	rec, _ := chain.serve(t, httptest.NewRequestWithContext(t.Context(), "GET", watch+strings.Join(ids[:100], "&"), nil))
+	if rec.Code != 299 || len(chain.got) != 1 {
+		t.Fatalf("100 distinct channels: HTTP %d, calls %d", rec.Code, len(chain.got))
+	}
 }
 
 func TestRule_api_04(t *testing.T) {

@@ -19,7 +19,7 @@ func TestCatchup_SparseTail(t *testing.T) {
 		w, noise := newWindowFor(t, env, a, 1), newWindowFor(t, env, a, 1)
 		first := w.seq[0]
 		const n = 5000
-		growBacklog(t, env, a.ID, []delivery.Subscription{w.sub, noise.sub}, first, 2, 2*n)
+		fixture.GrowBacklog(t, env, a.ID, []delivery.Subscription{w.sub, noise.sub}, first, 2, 2*n)
 		if ok, err := unsubscribe(ctx, db, a.ID, noise.sub.ChannelID); err != nil || !ok {
 			t.Fatalf("unsubscribe extra channel: removed=%t err=%v", ok, err)
 		}

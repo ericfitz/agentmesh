@@ -162,13 +162,36 @@ the start, naming the item. Units are in the names.
 | `session_lease_seconds` | 60 | 5 to 3600 (delivery-03). |
 | `session_retention_hours` | 24 | 1 to 720 (delivery-03). |
 | `max_sessions_per_identity` | 10 | 1 to 100 live sessions per identity (delivery-47). Each replica enforces its own value. Lowering it leaves current sessions open. More active sessions can increase contention for the identity lock. Inbox sends, credential resets and retirement may need a retry when queued work exceeds the five-second lock wait. Decision 55 separately bounds concurrent requests on each replica. |
-| `watch_max_seconds` | 50 | 1 to 3600 (delivery-31). |
+| `watch_max_seconds` | 50 | 1 to 3600 (delivery-31). Arming extends the session lease through the requested timeout plus the session lease period. After an early answer, the session can stay live up to this many extra seconds (delivery-36). |
 | `catchup_max_age_hours` | 24 | 1 to 8760 (delivery-38). |
 | `catchup_max_messages` | 100 | 1 to 10000 (delivery-41). |
 | `max_subscriptions_per_identity` | 10 | 1 to 100 subscriptions to live channels per identity, excluding its own inbox and the tag feed (delivery-45). Each replica enforces its own value. A client can add subscriptions up to the highest limit among the replicas it can reach. To lower the limit, change it on every replica. Existing subscriptions remain. Raising the limit can make each receive hold the identity lock longer. When the number of queued sessions times the worst-case hold exceeds `LockWait`, inbox sends, credential resets and retirement can time out and need a retry. |
 | `idempotency_retention_hours` | 24 | 1 to 720 (api-51). |
 | `bootstrap_file` | none | The path of the bootstrap file (identity-61). |
 | `public_base_url` | none | The server's public origin and its issuer identifier (identity-29): an `https` URL, or an `http` URL with a loopback host, with a host and no credentials, query or fragment, and an empty path or `/` (stored without the trailing slash). Unset, the issuer is the listener's origin only when `listen` is one loopback TCP address and TLS is off; otherwise the server does not start. It is never taken from a request. |
+
+A replica holds up to 16 watches per identity and 4096 in total. At either
+limit it refuses another affected watch with a retryable 503 `unavailable`
+(`server busy`). A half-open connection keeps its slot until the watch
+ends or the server detects the disconnect. During arming, the usual
+per-identity request limits also apply (one or two concurrent requests,
+with 429 on refusal). A watch releases its request slot once arming
+commits.
+
+**shortcut:** The 3-second wake bound (delivery-35) requires unsaturated
+fan-out slots. Each replica runs at most one group per slot, with
+`max(1, db_max_open_conns / 4)` slots. At the maximum poll interval the
+500 ms interval, 250 ms poll read and 2-second merge window leave 250 ms
+for queueing, any overrun in detection, final reads and the response.
+Revisit scheduling if a deployment measures more than 250 ms waiting
+for a slot (calibration #226).
+
+**shortcut:** Arming a watch and successfully resuming a session both
+update one shared watch counter across all replicas. A burst of clients
+rearming after a broadcast can exceed the five-second lock wait. The
+4096 limit bounds outstanding watches, with no guarantee that all of
+them can rearm at once. Revisit the counter if bursts cause lock timeouts
+for arms, resumes, closes or retirements (measurement #226).
 
 The replicas of one deployment are expected to share `inboxes`,
 `channel_creation` and `registration` (identity-10). Each replica records its

@@ -117,7 +117,7 @@ func (r receiver) send(t *testing.T, i int, session *access.SessionView, subject
 
 func (r receiver) grow(t *testing.T, first int64, existing, total int) {
 	t.Helper()
-	growBacklog(t, r.env, r.caller.IdentityID(), r.subs, first, existing, total)
+	fixture.GrowBacklog(t, r.env, r.caller.IdentityID(), r.subs, first, existing, total)
 }
 
 func (r receiver) checkCursor(t *testing.T, i int, seq, gap int64) {

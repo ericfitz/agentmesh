@@ -90,24 +90,28 @@ func TestSessionLock_ReviewedSites(t *testing.T) {
 		"store/delivery/sessions.go:rotate":         1, // Open's resume path.
 		"store/delivery/sessions.go:renew":          1, // LockLive before the conditional update.
 		"store/delivery/sessions.go:endSessions":    1, // Open, Close and OnRetire require the identity lock.
-		"store/delivery/receive.go:lockBatch":       1, // Receive require the caller lock.
+		"store/delivery/watch.go:armSession":        1, // Caller locks the identity first (ArmWatch).
+		"store/delivery/receive.go:lockBatch":       1, // Receive and ArmWatch require the caller lock.
 		"store/delivery/receive.go:saveBatch":       1, // Same transaction as lockBatch.
 		"store/fixture/session_limit.go:FillLapsed": 1, // Test owner before concurrent use.
 		"store/fixture/fixture.go:MoveSessionLease": 1, // Test schema owner, never in the server.
 
 		// Ordinary reads. Replacing one with a writer or adding a lock
 		// in its function must also change this inventory.
-		"store/delivery/sessions.go:Open.read":           1,
-		"store/delivery/sessions.go:opened.read":         1,
-		"store/delivery/sessions.go:displayName.read":    1,
-		"store/delivery/sessions.go:readSession.read":    1,
-		"store/delivery/sessions.go:CheckSession.read":   1,
-		"store/delivery/sessions.go:endSessions.read":    1,
-		"store/delivery/subscriptions.go:Subscribe.read": 1,
-		"store/identities/list.go:List.read":             1,
-		"store/identities/list.go:Describe.read":         1,
-		"store/fixture/session_limit.go:FillLapsed.read": 1,
-		"store/fixture/fixture.go:ReadSessionLease.read": 1,
+		"store/delivery/watch.go:ArmWatch.read":             1,
+		"store/delivery/watch.go:Generations.read":          1,
+		"store/delivery/watch_reads.go:watchStatement.read": 2,
+		"store/delivery/sessions.go:Open.read":              1,
+		"store/delivery/sessions.go:opened.read":            1,
+		"store/delivery/sessions.go:displayName.read":       1,
+		"store/delivery/sessions.go:readSession.read":       1,
+		"store/delivery/sessions.go:CheckSession.read":      1,
+		"store/delivery/sessions.go:endSessions.read":       1,
+		"store/delivery/subscriptions.go:Subscribe.read":    1,
+		"store/identities/list.go:List.read":                1,
+		"store/identities/list.go:Describe.read":            1,
+		"store/fixture/session_limit.go:FillLapsed.read":    1,
+		"store/fixture/fixture.go:ReadSessionLease.read":    1,
 	})
 }
 
