@@ -191,6 +191,22 @@ func CheckShape(t *testing.T, operationID string, status int, body []byte) {
 	}
 }
 
+// CheckReplaced verifies that a watch response is a non-retryable 409 replaced
+// problem conforming to api-02..04 and carrying none of the wake fields.
+func CheckReplaced(t *testing.T, status int, raw []byte) {
+	t.Helper()
+	var fields map[string]json.RawMessage
+	if status != 409 || json.Unmarshal(raw, &fields) != nil || string(fields["code"]) != `"replaced"` || string(fields["retryable"]) != "false" {
+		t.Fatalf("held watch HTTP %d, want non-retryable 409 replaced", status)
+	}
+	CheckShape(t, "watch", status, raw)
+	for _, key := range []string{"outcome", "count", "count_capped", "channels", "highest_seq"} {
+		if _, ok := fields[key]; ok {
+			t.Fatalf("replaced carried %s", key)
+		}
+	}
+}
+
 func shapeProblem(op string, status int, body []byte) string {
 	d := json.NewDecoder(bytes.NewReader(body))
 	d.UseNumber()

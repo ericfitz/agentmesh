@@ -106,6 +106,7 @@ func (h Handlers) TouchSession(ctx context.Context, req api.TouchSessionRequestO
 		return nil, problem.New(dec.Code(), "The object was not found.")
 	}
 	kit.NoteSession(ctx, v)
+	hook.Reach(ctx, "delivery.touch.before_lock")
 	lease, err := h.s.Delivery.Touch(ctx, p.IdentityID(), v.ID())
 	if err != nil {
 		return nil, kit.Problem(h.d, err)

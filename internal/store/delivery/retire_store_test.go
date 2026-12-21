@@ -70,31 +70,7 @@ func inboxOf(t *testing.T, r receiver) int64 {
 
 func checkRetiredRows(t *testing.T, db *store.DB, who int64, total int) {
 	t.Helper()
-	p := db.Dialect().Placeholder(1)
-	sessions := "(SELECT id FROM sessions WHERE identity_id=" + p + ")"
-	for _, q := range []string{
-		"SELECT COUNT(*) FROM sessions WHERE identity_id=" + p + " AND (closed_at IS NULL OR pending_batch_no IS NOT NULL)",
-		"SELECT COUNT(*) FROM cursors WHERE session_id IN " + sessions,
-		"SELECT COUNT(*) FROM batch_items WHERE session_id IN " + sessions,
-		"SELECT COUNT(*) FROM batch_channels WHERE session_id IN " + sessions,
-		"SELECT COUNT(*) FROM subscriptions WHERE identity_id=" + p,
-		"SELECT COUNT(*) FROM channels WHERE owner_id=" + p + " AND live_name IS NOT NULL",
-	} {
-		var n int
-		if err := db.SQL().QueryRowContext(t.Context(), q, who).Scan(&n); err != nil {
-			t.Fatal(db.Describe("test: count retirement state", err))
-		}
-		if n != 0 {
-			t.Fatalf("%s matched %d leftover rows", q, n)
-		}
-	}
-	var n int
-	if err := db.SQL().QueryRowContext(t.Context(), "SELECT COUNT(*) FROM sessions WHERE identity_id="+p, who).Scan(&n); err != nil {
-		t.Fatal(db.Describe("test: count tombstones", err))
-	}
-	if n != total {
-		t.Fatalf("retained %d session rows, want %d", n, total)
-	}
+	fixture.AssertDeliveryRetired(t, db, who, total)
 }
 
 func TestRule_identity_58_SessionsAndSubscriptions(t *testing.T) {
