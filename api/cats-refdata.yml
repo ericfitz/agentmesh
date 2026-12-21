@@ -16,6 +16,10 @@ all:
 # create would fail on the example name "pai" depending on the order of the run.
 "POST /v1/channels":
   name: cats-channel
+  # CATS 16 sends the example "agent" of another schema for this enum; the
+  # server answers 400 (kind not_allowed) and no channel exists for the
+  # operations that need one.
+  kind: chat
   acl[0].group: everyone
 
 "POST /v1/identities":
@@ -38,6 +42,14 @@ all:
 # the optional client-authentication fields exercises possession-only RFC 7009
 # revocation.
 "POST /oauth/revoke":
+  client_id: cats_remove_field
+  client_assertion_type: cats_remove_field
+  client_assertion: cats_remove_field
+
+# Token request by Basic auth: CATS 16 HappyPath also sends the example
+# client_id, client_assertion_type and client_assertion beside the Basic header;
+# two client-authentication methods answer 400 invalid_request.
+"POST /oauth/token":
   client_id: cats_remove_field
   client_assertion_type: cats_remove_field
   client_assertion: cats_remove_field

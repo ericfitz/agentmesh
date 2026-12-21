@@ -1,16 +1,18 @@
 # CATS configuration for local agentmesh server fuzzing (scripts/cats.sh).
-# Loaded via --configFile. CATS 15.6.0 ignores noEnvFile, checkUpdate and color
-# in --configFile, so scripts/cats.sh passes --noEnvFile, --no-checkUpdate and
-# --no-color as CLI flags instead.
-maxRequestsPerMinute=500
-callTimeout=20
-connectionTimeout=10
-readTimeout=10
-writeTimeout=10
-verbosity=SUMMARY
+# Loaded via --configFile (CATS 16 reads cats.yml; .properties is refused).
+# scripts/cats.sh passes --noEnvFile, --no-checkUpdate and --no-color as CLI
+# flags. The old verbosity=SUMMARY has no key: SUMMARY is the CATS 16 default
+# (-v raises it).
+
+options:
+  maxRequestsPerMinute: 500
+  callTimeout: 20
+  connectionTimeout: 10
+  readTimeout: 10
+  writeTimeout: 10
 
 # Ignored findings. Each line carries its reason; a fuzzer's expected code is
-# in api/cats-fuzzers.properties, the request data in api/cats-refdata.yml.
+# in the fuzzersConfig block below, the request data in api/cats-refdata.yml.
 #
 # No global ignore of 409. A create whose name is already taken answers 409
 # (the contract's answer): CATS sends the same example name in every test and
@@ -72,6 +74,12 @@ verbosity=SUMMARY
 # whereas InvalidValuesInEnumsFields expects 400. StringFieldsLeftBoundary and
 # StringFieldsRightBoundary fuzz the optional client-auth fields stripped by
 # api/cats-refdata.yml, leaving a valid request that rightly answers 200.
+# POST touch, retire and reset-credential take no body: a Content-Type alone
+# leaves the 200 unchanged, as for DELETE below (CATS 16 DummyContentTypeHeaders).
+# POST /v1/identities OnlyRequiredFields (CATS 16 runs it after HappyPath
+# created the example name): the 409 of a taken name is right.
+# NewFields adds an undeclared query parameter to these bodyless POSTs; the server
+# refuses it with 400 (api-05), the fuzzer expects 2xx.
 # POST touch takes no body. HappyPath and OnlyRequiredFields send a JSON
 # value on this bodyless operation, refused with 400 (api-05).
 # DELETE session takes no body either. A Content-Type alone leaves its 204
@@ -83,4 +91,33 @@ verbosity=SUMMARY
 # fuzzers send {} and expect 4xx. An absent ack is valid (api-04, delivery-24).
 # TestReceive_UnissuedAck/{min_length,max_length} checks 1 and 256 bytes and
 # empty-ack replay. TestReceive_InputValidation checks 257 bytes before dispatch.
-skipFuzzers=POST /v1/enrollment-tokens/*=HappyPath;OnlyRequiredFields;DummyContentTypeHeaders,POST /v1/enrollment-tokens=StringFieldsLeftBoundary,GET /v1/info=BypassAuthentication,POST /oauth/token=ExamplesFields;NullValuesInFields;MinLengthExactValuesInStringFields;MaxLengthExactValuesInStringFields,POST /v1/channels=OnlyRequiredFields;ExamplesFields;RemoveFields,POST /oauth/register=ExamplesFields;OnlyRequiredFields;RemoveFields;NullValuesInFields;MinLengthExactValuesInStringFields,PUT /oauth/register/*=ExamplesFields,POST /v1/identities=ExamplesFields;RemoveFields;NullValuesInFields;EmptyStringsInFields,PUT /v1/channels/{channel_id}/subscription=EmptyJsonBody;RemoveFields;NullValuesInFields,PUT /oauth/register/{client_id}=HappyPath;OnlyRequiredFields;EmptyJsonBody;InvalidValuesInEnumsFields;MaxLengthExactValuesInStringFields;MinLengthExactValuesInStringFields;NullValuesInFields;RandomResources;RemoveFields;StringFieldsLeftBoundary;StringFieldsRightBoundary,POST /v1/sessions=StringFieldsLeftBoundary,POST /v1/sessions/{session_id}/touch=HappyPath;OnlyRequiredFields,DELETE /v1/sessions/{session_id}=DummyContentTypeHeaders;NewFields,POST /v1/sessions/{session_id}/receive=StringFieldsLeftBoundary;StringFieldsRightBoundary,POST /oauth/revoke=InvalidValuesInEnumsFields;StringFieldsLeftBoundary;StringFieldsRightBoundary,DELETE /v1/channels/{channel_id}/subscription=DummyContentTypeHeaders;NewFields;InvalidReferencesFields,POST /v1/identities/{identity_id}/retire=InvalidReferencesFields;HappyPath;OnlyRequiredFields,GET /v1/sessions/{session_id}/watch=InvalidReferencesFields,POST /v1/identities/{identity_id}/reset-credential=HappyPath;OnlyRequiredFields,GET=DummyContentTypeHeaders;NewFields
+  skipFuzzers:
+    - "POST /v1/enrollment-tokens/*=HappyPath;OnlyRequiredFields;DummyContentTypeHeaders;NewFields"
+    - "POST /v1/enrollment-tokens=StringFieldsLeftBoundary"
+    - "GET /v1/info=BypassAuthentication"
+    - "POST /oauth/token=ExamplesFields;NullValuesInFields;MinLengthExactValuesInStringFields;MaxLengthExactValuesInStringFields"
+    - "POST /v1/channels=OnlyRequiredFields;ExamplesFields;RemoveFields"
+    - "POST /oauth/register=ExamplesFields;OnlyRequiredFields;RemoveFields;NullValuesInFields;MinLengthExactValuesInStringFields"
+    - "PUT /oauth/register/*=ExamplesFields"
+    - "POST /v1/identities=OnlyRequiredFields;ExamplesFields;RemoveFields;NullValuesInFields;EmptyStringsInFields"
+    - "PUT /v1/channels/{channel_id}/subscription=EmptyJsonBody;RemoveFields;NullValuesInFields"
+    - "PUT /oauth/register/{client_id}=HappyPath;OnlyRequiredFields;EmptyJsonBody;InvalidValuesInEnumsFields;MaxLengthExactValuesInStringFields;MinLengthExactValuesInStringFields;NullValuesInFields;RandomResources;RemoveFields;StringFieldsLeftBoundary;StringFieldsRightBoundary"
+    - "POST /v1/sessions=StringFieldsLeftBoundary"
+    - "POST /v1/sessions/{session_id}/touch=HappyPath;OnlyRequiredFields;DummyContentTypeHeaders;NewFields"
+    - "DELETE /v1/sessions/{session_id}=DummyContentTypeHeaders;NewFields"
+    - "POST /v1/sessions/{session_id}/receive=StringFieldsLeftBoundary;StringFieldsRightBoundary"
+    - "POST /oauth/revoke=InvalidValuesInEnumsFields;StringFieldsLeftBoundary;StringFieldsRightBoundary"
+    - "DELETE /v1/channels/{channel_id}/subscription=DummyContentTypeHeaders;NewFields;InvalidReferencesFields"
+    - "POST /v1/identities/{identity_id}/retire=InvalidReferencesFields;HappyPath;OnlyRequiredFields;DummyContentTypeHeaders;NewFields"
+    - "GET /v1/sessions/{session_id}/watch=InvalidReferencesFields"
+    - "POST /v1/identities/{identity_id}/reset-credential=HappyPath;OnlyRequiredFields;DummyContentTypeHeaders;NewFields"
+    - "GET=DummyContentTypeHeaders;NewFields"
+
+# Expected response codes of CATS fuzzers (CATS 16 reads them from this file).
+# A request whose Content-Type the operation does not accept is refused with
+# 400 validation (api-01, api-13), and the OAuth endpoints answer
+# invalid_request; CATS expects 415 by default.
+fuzzersConfig:
+  DummyContentTypeHeaders.expectedResponseCode: 400
+  # The same refusal for a media type the operation does not list.
+  UnsupportedContentTypesHeaders.expectedResponseCode: 400
