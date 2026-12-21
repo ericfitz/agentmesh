@@ -20,7 +20,6 @@ import (
 	"github.com/ericfitz/agentmesh/internal/api"
 	"github.com/ericfitz/agentmesh/internal/apitest"
 	"github.com/ericfitz/agentmesh/internal/config"
-	"github.com/ericfitz/agentmesh/internal/handlers"
 	"github.com/ericfitz/agentmesh/internal/opmeta"
 	"github.com/ericfitz/agentmesh/internal/problem"
 	"github.com/ericfitz/agentmesh/internal/store/channels"
@@ -100,19 +99,6 @@ func sessionRequests(id string) map[string]accessRequest {
 	}
 }
 
-// skipPending skips a listed operation only while the server does not
-// implement it, so its rows run as soon as it is wired.
-func skipPending(t *testing.T, id string) {
-	t.Helper()
-	implemented, err := handlers.Implemented()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if reason := pendingOperations[id]; reason != "" && !implemented[id] {
-		t.Skip(reason)
-	}
-}
-
 func TestRule_access_42_ForbiddenBeforeLookup(t *testing.T) {
 	in := apitest.StartReal(t)
 	a, admin := fixture.NewAgent(t, in.Env), fixture.NewAgent(t, in.Env, fixture.WithAdmin())
@@ -120,7 +106,6 @@ func TestRule_access_42_ForbiddenBeforeLookup(t *testing.T) {
 	existing := adminRequests(in, fixture.NewAgent(t, in.Env).ID, createToken(t, in, admin), scope)
 	for id, r := range adminRequests(in, absentID, absentID, absentID) {
 		t.Run(id, func(t *testing.T) {
-			skipPending(t, id)
 			st, raw := r.do(t, in, &a)
 			requireRefusal(t, st, raw, 403, "Administrator access is required.")
 			st, present := existing[id].do(t, in, &a)
@@ -248,7 +233,6 @@ func TestRule_access_01_EveryOperationRefuses(t *testing.T) {
 	before := snapshotTables(t, in)
 	for id, run := range cases {
 		t.Run(id, func(t *testing.T) {
-			skipPending(t, id)
 			run(t)
 		})
 	}
@@ -274,7 +258,6 @@ func TestRule_access_40_NotFoundBeforeLapsed(t *testing.T) {
 	missing := sessionRequests(strconv.FormatInt(absentID, 10))
 	for name, r := range ops {
 		t.Run(name, func(t *testing.T) {
-			skipPending(t, name)
 			st, raw := r.do(t, in, &other)
 			requireRefusal(t, st, raw, 404, "The object was not found.")
 			st, absent := missing[name].do(t, in, &other)
@@ -390,7 +373,6 @@ func TestRule_access_01_ScopeGateOnAdminRows(t *testing.T) {
 	var first []byte
 	for id, r := range requests {
 		t.Run(id, func(t *testing.T) {
-			skipPending(t, id)
 			st, raw := r.do(t, in, &a)
 			requireRefusal(t, st, raw, 500, problem.DetailInternal)
 			if first == nil {
