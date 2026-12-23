@@ -112,6 +112,9 @@ func TestSessionLock_ReviewedSites(t *testing.T) {
 		"store/identities/list.go:Describe.read":            1,
 		"store/fixture/session_limit.go:FillLapsed.read":    1,
 		"store/fixture/fixture.go:ReadSessionLease.read":    1,
+
+		"store/fixture/retire_delivery.go:AssertDeliveryRetired.read": 3,
+		"store/fixture/retire_delivery.go:ReadRetirementSession.read": 1,
 	})
 }
 
