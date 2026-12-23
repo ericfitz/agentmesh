@@ -10,6 +10,11 @@ options:
   connectionTimeout: 10
   readTimeout: 10
   writeTimeout: 10
+  # CATS 16 bypasses property walking when schema-level or request-body-level
+  # examples are enabled (leaving field fuzzers with an empty field list).
+  # Disabling them keeps property-level examples while restoring field fuzzing.
+  useSchemaExamples: false
+  useRequestBodyExamples: false
 
 # Ignored findings. Each line carries its reason; a fuzzer's expected code is
 # in the fuzzersConfig block below, the request data in api/cats-refdata.yml.
@@ -108,7 +113,7 @@ options:
     - "POST /v1/sessions/{session_id}/receive=StringFieldsLeftBoundary;StringFieldsRightBoundary"
     - "POST /oauth/revoke=InvalidValuesInEnumsFields;StringFieldsLeftBoundary;StringFieldsRightBoundary"
     - "DELETE /v1/channels/{channel_id}/subscription=DummyContentTypeHeaders;NewFields;InvalidReferencesFields"
-    - "POST /v1/identities/{identity_id}/retire=InvalidReferencesFields;HappyPath;OnlyRequiredFields;DummyContentTypeHeaders;NewFields"
+    - "POST /v1/identities/{identity_id}/retire=HappyPath;OnlyRequiredFields;DummyContentTypeHeaders;NewFields"
     - "GET /v1/sessions/{session_id}/watch=InvalidReferencesFields"
     - "POST /v1/identities/{identity_id}/reset-credential=HappyPath;OnlyRequiredFields;DummyContentTypeHeaders;NewFields"
     - "GET=DummyContentTypeHeaders;NewFields"

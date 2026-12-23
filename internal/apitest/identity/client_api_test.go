@@ -372,25 +372,32 @@ func TestUpdateClient_FailuresAreAlike(t *testing.T) {
 	}
 
 	cases := []struct {
-		name     string
-		clientID string
-		bearer   string
+		name       string
+		clientID   string
+		authHeader string // empty sends no Authorization header
 	}{
-		{"unknown client_id", "no-such-client-xyz", liveA.RegistrationAccessToken},
-		{"invalid client_id with NUL", "pai%00", liveA.RegistrationAccessToken},
-		{"retired identity", retired.ClientID, retired.RegistrationAccessToken},
-		{"another agent token", liveA.ClientID, liveB.RegistrationAccessToken},
-		{"another agent in-window token", liveA.ClientID, liveBGrace.RegistrationAccessToken},
-		{"revoked token", revoked.ClientID, revoked.RegistrationAccessToken},
-		{"expired grace window", expired.ClientID, expired.RegistrationAccessToken},
+		{"missing authorization header", liveA.ClientID, ""},
+		{"empty bearer token", liveA.ClientID, "Bearer "},
+		{"wrong scheme Basic", liveA.ClientID, "Basic dXNlcjpwYXNz"},
+		{"unknown client_id", "no-such-client-xyz", "Bearer " + liveA.RegistrationAccessToken},
+		{"invalid client_id with NUL", "pai%00", "Bearer " + liveA.RegistrationAccessToken},
+		{"retired identity", retired.ClientID, "Bearer " + retired.RegistrationAccessToken},
+		{"another agent token", liveA.ClientID, "Bearer " + liveB.RegistrationAccessToken},
+		{"another agent in-window token", liveA.ClientID, "Bearer " + liveBGrace.RegistrationAccessToken},
+		{"revoked token", revoked.ClientID, "Bearer " + revoked.RegistrationAccessToken},
+		{"expired grace window", expired.ClientID, "Bearer " + expired.RegistrationAccessToken},
 	}
 
 	var baseSt int
 	var baseHdr http.Header
 	var baseBody []byte
 	for i, tc := range cases {
+		var hdrs []string
+		if tc.authHeader != "" {
+			hdrs = []string{"Authorization", tc.authHeader}
+		}
 		st, hdr, raw := rawReq(t, in, http.MethodPut, "/oauth/register/"+tc.clientID, "application/json",
-			fmt.Sprintf(`{"client_id":%q}`, tc.clientID), "Authorization", "Bearer "+tc.bearer)
+			fmt.Sprintf(`{"client_id":%q}`, tc.clientID), hdrs...)
 		if st != http.StatusUnauthorized || !strings.Contains(string(raw), `"invalid_client"`) {
 			t.Fatalf("%s: got %d (%s), want 401 invalid_client", tc.name, st, safeErrCode(raw))
 		}
