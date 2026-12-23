@@ -525,9 +525,8 @@ func (h Handlers) RetireIdentity(ctx context.Context, req api.RetireIdentityRequ
 		Key:         key,
 		Fingerprint: fp,
 	}, func(context.Context) error {
-		// Current authorization and session validation already ran above
-		// before Idem.Run, so both fresh runs and replays are authorized
-		// before touching receipts.
+		// The caller and session were checked above, before any receipt is
+		// touched. authorizeAdminReplay checks them again after a replay.
 		return nil
 	}, func(txCtx context.Context, tx *sql.Tx) (ports.IdemResult, error) {
 		// Global lock order: lock_rows("admins") -> bound enroll_tokens ->
