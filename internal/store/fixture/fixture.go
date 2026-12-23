@@ -174,7 +174,7 @@ func NewChannel(t *testing.T, env *storetest.Env, creator Agent, acl ...access.E
 		t.Fatal(err)
 	}
 	if v.IdentityID() != creator.ID {
-		t.Fatal("fixture: token does not name creator")
+		t.Fatal("token does not name creator")
 	}
 	n := "general/" + env.Unique("chat")
 	if sid, ok := v.ScopeID(); ok {
