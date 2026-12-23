@@ -15,8 +15,8 @@ listed by [`internal/handlers/server.go`](../internal/handlers/server.go)
 and [`internal/handlers/delivery/handlers.go`](../internal/handlers/delivery/handlers.go)):
 liveness (`/livez`), agent identity/OAuth/enrollment/credential operations,
 core chat channels/messages/history, and the implemented delivery operations
-(subscriptions, sessions, and `receive`). Every other operation in the contract
-(including `watch`, `peek`, and later slices such as tasks, memories, and
+(subscriptions, sessions, `receive`, and `watch`). Every other operation in the contract
+(including `peek`, and later slices such as tasks, memories, and
 search) answers `not_implemented` if it reaches dispatch (the `Host` check,
 bearer authentication, declared size checks, and rate limits can answer first).
 
@@ -213,6 +213,12 @@ the same host that rewrites `Host` to a loopback name, with neither
 `public_base_url` nor `trusted_proxies` set, looks purely local, so the default
 stays `open`. Such a deployment sets `registration: enrollment`, or one of
 those two settings, itself.
+
+An agent that registers without a token, or with an enrollment token that names
+no scope, is unscoped: it can list every identity and reach every channel whose
+ACL admits it, whichever team the channel belongs to. On a server that several
+teams share, set `registration: enrollment` and create each team's enrollment
+tokens with `--scope`.
 
 The default `listen` address, 127.0.0.1:8420, is the product's default. On a
 machine where another local service already holds that port, set `listen` to
