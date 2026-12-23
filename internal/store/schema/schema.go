@@ -295,6 +295,10 @@ func parseHeader(h string) (Statement, error) {
 		if err = want(1); err == nil {
 			o.Table, o.Constraint, err = parseDotted(args[0])
 		}
+	case dialect.KindDropIndex:
+		if err = want(1); err == nil {
+			o.Table, o.Index, err = parseDotted(args[0])
+		}
 	default:
 		return Statement{}, fmt.Errorf("unknown kind %q", k)
 	}
@@ -466,7 +470,7 @@ func parseList(s string) ([]string, error) {
 
 func parseType(s string) (string, error) {
 	switch s {
-	case "id", "integer", "boolean", "time":
+	case "id", "integer", "boolean", "time", "text":
 		return s, nil
 	}
 	if m := stringT.FindStringSubmatch(s); m != nil {
@@ -474,5 +478,5 @@ func parseType(s string) (string, error) {
 			return s, nil
 		}
 	}
-	return "", fmt.Errorf("%q is not a logical type (id, integer, boolean, string(1..4000), time)", s)
+	return "", fmt.Errorf("%q is not a logical type (id, integer, boolean, string(1..4000), time, text)", s)
 }

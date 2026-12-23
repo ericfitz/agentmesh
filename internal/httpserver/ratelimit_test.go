@@ -28,7 +28,7 @@ func TestRule_api_30(t *testing.T) {
 		second := tokenN(2)
 		ts.Auth.Add(second, alice)
 		bob := tokenN(3)
-		ts.Auth.Add(bob, access.Principal{IdentityID: 2, Name: "bob", Kind: access.Agent})
+		ts.Auth.Add(bob, access.NewPrincipal(2, "bob", access.Agent, false, nil, time.Time{}))
 		for i, tok := range []string{validToken, second, validToken} {
 			if rec := ts.ServeDirect(ts.NewRequest("", "GET", pathChannels, nil, withHeader("Authorization", "Bearer "+tok))); rec.Code != 200 {
 				t.Fatalf("request %d: %d", i+1, rec.Code)
@@ -155,7 +155,7 @@ func TestRule_api_30(t *testing.T) {
 			d.Now = fixedNow
 		})
 		srv, _ := ts.Serve(h1)
-		head := "POST " + pathMessages + " HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer " + validToken + "\r\nContent-Type: application/json\r\nContent-Length: 2000"
+		head := "POST " + pathMessages + " HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer " + validToken + "\r\nContent-Type: application/json\r\nContent-Length: 2000"
 		a, b, _ := rawH1(t, srv, head, xs(600))
 		checkProblem(t, a, b, 400, "validation")
 		// 2048 - 600 = 1448 left.
@@ -306,7 +306,7 @@ func TestNew_DefaultLimits(t *testing.T) {
 		t.Errorf("auth attempt 31: %d, want 429", rec.Code)
 	}
 	bob := tokenN(4)
-	ts.Auth.Add(bob, access.Principal{IdentityID: 2, Name: "bob", Kind: access.Agent})
+	ts.Auth.Add(bob, access.NewPrincipal(2, "bob", access.Agent, false, nil, time.Time{}))
 	as := withHeader("Authorization", "Bearer "+bob)
 	if rec := ts.ServeDirect(ts.NewRequest("", "POST", pathMessages, xs(8<<20), as)); rec.Code == 429 {
 		t.Error("8 MiB refused")

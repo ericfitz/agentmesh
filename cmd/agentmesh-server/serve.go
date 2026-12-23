@@ -8,7 +8,6 @@ import (
 	"log/slog"
 	"time"
 
-	"github.com/ericfitz/agentmesh/internal/api"
 	"github.com/ericfitz/agentmesh/internal/config"
 	"github.com/ericfitz/agentmesh/internal/handlers"
 	"github.com/ericfitz/agentmesh/internal/httpserver"
@@ -17,8 +16,8 @@ import (
 	"github.com/ericfitz/agentmesh/internal/store/dialect"
 	"github.com/ericfitz/agentmesh/internal/store/ora"
 	"github.com/ericfitz/agentmesh/internal/store/pg"
-	"github.com/ericfitz/agentmesh/internal/store/tokens"
 	"github.com/ericfitz/agentmesh/internal/store/wake"
+	"github.com/ericfitz/agentmesh/internal/wire"
 )
 
 // Server-token lookups (api-34): a request waits up to authLookupWait for
@@ -37,15 +36,29 @@ func checkImplemented(m map[string]bool) error {
 	return nil
 }
 
-// deps builds the chain's dependencies from cfg.
-func deps(cfg config.Config, log *slog.Logger, impl api.StrictServerInterface, implemented map[string]bool,
-	auth middleware.Authenticator, class func(error) dialect.Class) httpserver.Deps {
+// implemented is the set of implemented operations, computed from the stream
+// packages; tests replace it.
+var implemented = handlers.Implemented
+
+// buildApp composes the app from the open store and the wake poller; tests
+// replace it. The poller is nil when a test's startWake returns a fake.
+var buildApp = func(cfg config.Config, db *store.DB, log *slog.Logger, poller wakePoller) (wire.App, error) {
+	p, _ := poller.(*wake.Poller)
+	return wire.Build(cfg, db, log, p)
+}
+
+// deps builds the chain's dependencies from cfg and the app.
+func deps(cfg config.Config, log *slog.Logger, app wire.App, class func(error) dialect.Class) httpserver.Deps {
+	// Load has checked the issuer; one that fails here leaves the host empty,
+	// which allows loopback literals and localhost only.
+	issuer, _ := cfg.Issuer()
 	return httpserver.Deps{
+		IssuerHost:        middleware.IssuerHost(issuer),
 		Log:               log,
-		Impl:              impl,
-		Implemented:       implemented,
-		Unsupported:       handlers.Unsupported,
-		Auth:              auth,
+		Impl:              app.Server,
+		Implemented:       app.Implemented,
+		Unsupported:       app.Unsupported,
+		Auth:              app.Auth,
 		StoreClass:        class,
 		AuthLookups:       cfg.AuthLookups(),
 		AuthLookupWait:    authLookupWait,
@@ -121,9 +134,34 @@ func warnPlaintext(w io.Writer, cfg config.Config) {
 	}
 }
 
+type wakePoller interface {
+	Stop()
+	StopContext(context.Context) error
+}
+
+// startWake and wakeStopTimeout are overridden in tests to exercise serve()'s
+// bounded poller-stop wiring. Tests that mutate these package globals must not
+// run with t.Parallel().
+var (
+	startWake = func(ctx context.Context, cfg store.Config, interval time.Duration, log *slog.Logger) (wakePoller, error) {
+		return wake.Start(ctx, cfg, interval, log)
+	}
+	wakeStopTimeout = pollerStopTimeout
+)
+
+// stopPoller stops the wake poller within timeout, logging at error level if
+// an in-flight driver connect outlasts the bound (visible even at log_level error).
+func stopPoller(p interface{ StopContext(context.Context) error }, timeout time.Duration, log *slog.Logger) {
+	pctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	if err := p.StopContext(pctx); err != nil && log != nil {
+		log.Error("wake poller stop timed out")
+	}
+}
+
 // serve starts in order, stopping at the first failure: configuration, the
-// listener rule, the store, the start checks, the wake poller, the listener.
-// It serves until ctx ends.
+// listener rule, the store, the start checks, the wake poller, the app, the
+// start steps, the listener. It serves until ctx ends.
 func serve(ctx context.Context, cfgPath string, env []string, stdout, stderr io.Writer) int {
 	const cmd = "serve"
 	cfg, err := config.Load(cfgPath, env)
@@ -133,7 +171,11 @@ func serve(ctx context.Context, cfgPath string, env []string, stdout, stderr io.
 	if err := checkListenRule(cfg.Listen, cfg.TLS()); err != nil {
 		return fail(stderr, cmd, "listener rule", err)
 	}
-	if err := checkImplemented(handlers.Implemented); err != nil {
+	impl, err := implemented()
+	if err != nil {
+		return fail(stderr, cmd, "start check", err)
+	}
+	if err := checkImplemented(impl); err != nil {
 		return fail(stderr, cmd, "start check", err)
 	}
 	log := middleware.NewLogger(stdout, cfg.LogLevel)
@@ -149,15 +191,42 @@ func serve(ctx context.Context, cfgPath string, env []string, stdout, stderr io.
 		}
 		return fail(stderr, cmd, "start check", err)
 	}
-	poller, err := wake.Start(ctx, cfg.Store(), cfg.WakePollInterval, log)
+	poller, err := startWake(ctx, cfg.Store(), cfg.WakePollInterval, log)
 	if err != nil {
 		if unreachable(cfg.DBEngine, err) {
 			return fail(stderr, cmd, "wake poller: store unreachable", nil)
 		}
 		return fail(stderr, cmd, "wake poller", err)
 	}
-	defer poller.Stop()
-	h, err := httpserver.New(deps(cfg, log, handlers.Server{}, handlers.Implemented, tokens.NewStore(db), db.Class))
+	var pollerStopped bool
+	defer func() {
+		if !pollerStopped {
+			stopPoller(poller, wakeStopTimeout, log)
+		}
+	}()
+	app, err := buildApp(cfg, db, log, poller)
+	if err != nil {
+		return fail(stderr, cmd, "handler", err)
+	}
+	if code := serveApp(ctx, cfg, log, app, db.Class, stderr); code != exitOK {
+		return code
+	}
+	pollerStopped = true
+	stopPoller(poller, wakeStopTimeout, log)
+	log.Info("stopped")
+	return exitOK
+}
+
+// serveApp runs the app's start steps in order, then opens the listener and
+// serves until ctx ends. A failing step stops the start with its name in the
+// message and the listener never opens. When the drain begins it calls
+// app.Stop (held watches end) and waits for it before returning.
+func serveApp(ctx context.Context, cfg config.Config, log *slog.Logger, app wire.App, class func(error) dialect.Class, stderr io.Writer) int {
+	const cmd = "serve"
+	if err := wire.RunSteps(ctx, app.Steps); err != nil {
+		return fail(stderr, cmd, "start", err)
+	}
+	h, err := httpserver.New(deps(cfg, log, app, class))
 	if err != nil {
 		return fail(stderr, cmd, "handler", err)
 	}
@@ -166,9 +235,20 @@ func serve(ctx context.Context, cfgPath string, env []string, stdout, stderr io.
 		return fail(stderr, cmd, "listener", err)
 	}
 	log.Info("serving", slog.String("address", s.Addr().String()), slog.Bool("tls", cfg.TLS()))
-	if err := s.Run(ctx); err != nil {
+	stopped := make(chan struct{})
+	go func() { //nolint:gosec // ctx has ended when the drain begins; Stop gets its own bounded context
+		defer close(stopped)
+		<-s.draining
+		if app.Stop != nil {
+			sctx, cancel := context.WithTimeout(context.Background(), httpDrainTimeout)
+			defer cancel()
+			app.Stop(sctx)
+		}
+	}()
+	err = s.Run(ctx)
+	<-stopped
+	if err != nil {
 		return fail(stderr, cmd, "server", err)
 	}
-	log.Info("stopped")
 	return exitOK
 }

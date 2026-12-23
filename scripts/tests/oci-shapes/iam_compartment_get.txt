@@ -1,4 +1,0 @@
-# oci iam compartment get (OCI CLI 3.97.1); names only, recorded offline
-flag --compartment-id
-flag --from-json
-json compartmentId

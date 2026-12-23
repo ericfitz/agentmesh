@@ -46,6 +46,15 @@ type Config struct {
 	DBPassword                                                        secret.String
 	DBMaxOpenConns, DBMaxIdleConns                                    int
 	DBConnMaxLifetime, DBConnMaxIdle, WakePollInterval                time.Duration
+
+	// Part 2 settings (api-03: a duration carries its unit in its key).
+	AgentTokenLifetime, SessionLease, SessionRetention                      time.Duration
+	RegistrationTokenGrace                                                  time.Duration // 0 turns the overlap off (identity-72)
+	WatchMax, CatchupMaxAge, IdempotencyRetention                           time.Duration
+	CatchupMaxMessages, MaxSubscriptionsPerIdentity, MaxSessionsPerIdentity int
+	InboxesEnabled, ChannelCreationOpen                                     bool   // inboxes enabled; channel_creation open
+	Registration                                                            string // "open" or "enrollment" (identity-10)
+	BootstrapFile, PublicBaseURL                                            string // "" when unset
 }
 
 // AuthLookups is the bound on server-token lookups at once (api-34): half
@@ -74,6 +83,13 @@ var keys = map[string]string{
 	"db_allow_plaintext": "false", "db_owner": "", "db_runtime_role": "", "db_max_open_conns": "10", "db_max_idle_conns": "2",
 	"db_conn_max_lifetime_seconds": "1800", "db_conn_max_idle_seconds": "300",
 	"wake_poll_interval_milliseconds": "250",
+	// Part 2. registration, bootstrap_file and public_base_url default to unset.
+	"agent_token_lifetime_minutes": "60", "registration_token_grace_minutes": "10", "inboxes": "enabled", "channel_creation": "open", "registration": "",
+	"session_lease_seconds": "60", "session_retention_hours": "24", "watch_max_seconds": "50",
+	"catchup_max_age_hours": "24", "catchup_max_messages": "100", "idempotency_retention_hours": "24",
+	"max_subscriptions_per_identity": "10",
+	"max_sessions_per_identity":      "10",
+	"bootstrap_file":                 "", "public_base_url": "",
 }
 
 const listKey = "trusted_proxies"
@@ -306,8 +322,39 @@ func build(get func(string) string, list []string) (Config, error) {
 	c.DBConnMaxLifetime = time.Duration(num("db_conn_max_lifetime_seconds", 1, maxSeconds)) * time.Second
 	c.DBConnMaxIdle = time.Duration(num("db_conn_max_idle_seconds", 1, maxSeconds)) * time.Second
 	c.WakePollInterval = time.Duration(num("wake_poll_interval_milliseconds", 1, 500)) * time.Millisecond
+	c.AgentTokenLifetime = time.Duration(num("agent_token_lifetime_minutes", 1, 1440)) * time.Minute
+	c.RegistrationTokenGrace = time.Duration(num("registration_token_grace_minutes", 0, 15)) * time.Minute
+	c.SessionLease = time.Duration(num("session_lease_seconds", 5, 3600)) * time.Second
+	c.SessionRetention = time.Duration(num("session_retention_hours", 1, 720)) * time.Hour
+	c.WatchMax = time.Duration(num("watch_max_seconds", 1, 3600)) * time.Second
+	c.CatchupMaxAge = time.Duration(num("catchup_max_age_hours", 1, 8760)) * time.Hour
+	c.CatchupMaxMessages = int(num("catchup_max_messages", 1, 10000))
+	c.MaxSubscriptionsPerIdentity = int(num("max_subscriptions_per_identity", 1, 100))
+	c.MaxSessionsPerIdentity = int(num("max_sessions_per_identity", 1, 100))
+	c.IdempotencyRetention = time.Duration(num("idempotency_retention_hours", 1, 720)) * time.Hour
 	if err != nil {
 		return Config{}, err
+	}
+	var e error
+	if c.InboxesEnabled, e = enumBool(get, "inboxes", "enabled", "disabled"); e != nil {
+		return Config{}, e
+	}
+	if c.ChannelCreationOpen, e = enumBool(get, "channel_creation", "open", "admins"); e != nil {
+		return Config{}, e
+	}
+	c.Registration = get("registration")
+	switch c.Registration {
+	case "", RegistrationOpen, RegistrationEnrollment:
+	default:
+		return Config{}, errors.New("config: registration must be open or enrollment")
+	}
+	c.BootstrapFile = get("bootstrap_file")
+	if c.PublicBaseURL = get("public_base_url"); c.PublicBaseURL != "" {
+		u, e := checkBaseURL(c.PublicBaseURL)
+		if e != nil {
+			return Config{}, e
+		}
+		c.PublicBaseURL = u
 	}
 	for _, s := range list {
 		p, perr := netip.ParsePrefix(s)
@@ -315,6 +362,9 @@ func build(get func(string) string, list []string) (Config, error) {
 			return Config{}, errors.New("config: trusted_proxies holds an item that is not a CIDR prefix")
 		}
 		c.TrustedProxies = append(c.TrustedProxies, p)
+	}
+	if c.Registration == "" {
+		c.Registration = c.DefaultRegistration()
 	}
 
 	for _, k := range []string{"db_engine", "db_connect", "db_user", "db_password_file", "db_owner"} {
@@ -362,6 +412,135 @@ func build(get func(string) string, list []string) (Config, error) {
 	}
 	c.DBPassword = pw
 	return c, nil
+}
+
+// The registration modes (identity-10).
+const (
+	RegistrationOpen       = "open"
+	RegistrationEnrollment = "enrollment"
+)
+
+// enumBool reads an enum key of two values: the first is true.
+func enumBool(get func(string) string, key, yes, no string) (bool, error) {
+	switch get(key) {
+	case yes:
+		return true, nil
+	case no:
+		return false, nil
+	}
+	return false, fmt.Errorf("config: %s must be %s or %s", key, yes, no)
+}
+
+// loopbackOrigin reports a base URL whose host is localhost or a loopback IP
+// literal: such an origin does not by itself make the server public.
+func loopbackOrigin(s string) bool {
+	u, err := url.Parse(s)
+	if err != nil {
+		return false
+	}
+	h := u.Hostname()
+	if strings.EqualFold(h, "localhost") {
+		return true
+	}
+	a, err := netip.ParseAddr(h)
+	return err == nil && a.Unmap().IsLoopback()
+}
+
+// DefaultRegistration is the registration mode c gets when none is configured
+// (identity-10): see defaultRegistration. Load applies it; a test that builds a
+// Config by hand calls it to get the same resolution.
+func (c Config) DefaultRegistration() string {
+	return defaultRegistration(c.Listen, len(c.TrustedProxies) > 0 || (c.PublicBaseURL != "" && !loopbackOrigin(c.PublicBaseURL)))
+}
+
+// defaultRegistration is identity-10's default when registration is unset:
+// enrollment whenever trusted_proxies is set or public_base_url names a host
+// other than localhost or a loopback address (the server sits behind a proxy
+// or has a public name, ADR 0005 Decision 20), even on a loopback listener; otherwise open for a loopback address or a Unix socket and
+// enrollment for any other.
+func defaultRegistration(listen string, exposed bool) string {
+	if exposed {
+		return RegistrationEnrollment
+	}
+	if strings.HasPrefix(listen, "unix:") {
+		return RegistrationOpen
+	}
+	if ap, err := netip.ParseAddrPort(listen); err == nil && ap.Addr().IsLoopback() {
+		return RegistrationOpen
+	}
+	return RegistrationEnrollment
+}
+
+// checkBaseURL refuses a public_base_url that is not an origin: https, or
+// http with a loopback host; a host, no credentials, query or fragment (any
+// '#' in the text, an empty fragment too); the path empty or "/". It returns
+// the origin without a trailing slash, which is what is stored. Its text is
+// never echoed: it could hold a credential.
+func checkBaseURL(s string) (string, error) {
+	bad := errors.New("config: public_base_url must be an https URL, or an http URL with a loopback host, " +
+		"with a host and no credentials, query, fragment or path")
+	u, err := url.Parse(s)
+	if err != nil || strings.Contains(s, "#") || u.Hostname() == "" || u.Opaque != "" ||
+		u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || (u.Path != "" && u.Path != "/") {
+		return "", bad
+	}
+	if u.Scheme != "https" && (u.Scheme != "http" || !loopbackOrigin(s)) {
+		return "", bad
+	}
+	// Normalized: lower-case host, no empty or out-of-range port, no IPv6 zone.
+	host := strings.ToLower(u.Hostname())
+	if strings.Contains(host, "%") || strings.HasSuffix(u.Host, ":") {
+		return "", bad
+	}
+	if strings.Contains(host, ":") {
+		host = "[" + host + "]"
+	}
+	if port := u.Port(); port != "" {
+		n, perr := strconv.Atoi(port)
+		if perr != nil || n < 1 || n > 65535 {
+			return "", bad
+		}
+		host += ":" + strconv.Itoa(n)
+	}
+	return u.Scheme + "://" + host, nil
+}
+
+// Issuer is the authorization server's issuer identifier (identity-29): the
+// public_base_url when set; otherwise the origin of the listener when it is
+// plain TCP HTTP on a loopback IP address (listen takes IP literals only, so
+// a host name such as localhost is never a listener; NotLocal agrees). It is never taken from a request.
+// Load reads one listen key, so "exactly one listener" always holds.
+func (c Config) Issuer() (string, error) {
+	if c.PublicBaseURL != "" {
+		return c.PublicBaseURL, nil
+	}
+	// The port is judged and written as the number the listener binds, so
+	// 127.0.0.1:00 is refused like :0 and 127.0.0.1:08420 gives :8420.
+	ap, err := netip.ParseAddrPort(c.Listen)
+	if err == nil && ap.Port() != 0 && ap.Addr().Zone() == "" && !c.TLS() && ap.Addr().Unmap().IsLoopback() {
+		return "http://" + netip.AddrPortFrom(ap.Addr(), ap.Port()).String(), nil
+	}
+	return "", errors.New("config: public_base_url is required unless the server listens on one loopback TCP address without TLS")
+}
+
+// NotLocal names the respects in which the server is not purely local
+// (identity-10, ADR 0005 Decision 20), in the order listen, public_base_url,
+// trusted_proxies: a listen address that is not loopback or a Unix socket, a
+// public_base_url that is not a loopback origin, trusted proxies set.
+func (c Config) NotLocal() []string {
+	var out []string
+	if !strings.HasPrefix(c.Listen, "unix:") {
+		if ap, err := netip.ParseAddrPort(c.Listen); err != nil || !ap.Addr().IsLoopback() {
+			out = append(out, "listen")
+		}
+	}
+	if c.PublicBaseURL != "" && !loopbackOrigin(c.PublicBaseURL) {
+		out = append(out, "public_base_url")
+	}
+	if len(c.TrustedProxies) > 0 {
+		out = append(out, "trusted_proxies")
+	}
+	return out
 }
 
 const (
@@ -480,17 +659,16 @@ func asciiEqualFold(a, b string) bool {
 
 // readPassword reads the one-line password file; no error holds its content.
 func readPassword(path string) (secret.String, error) {
-	b, err := os.ReadFile(path) //nolint:gosec // the operator names the file
+	pw, err := secret.ReadLine(path)
 	if err != nil {
-		return secret.String{}, errors.New("config: db_password_file cannot be read")
+		switch {
+		case errors.Is(err, secret.ErrEmpty):
+			return secret.String{}, errors.New("config: db_password_file is empty")
+		case errors.Is(err, secret.ErrMultiLine):
+			return secret.String{}, errors.New("config: db_password_file must hold one line")
+		default:
+			return secret.String{}, errors.New("config: db_password_file cannot be read")
+		}
 	}
-	s := strings.TrimSuffix(string(b), "\n")
-	s = strings.TrimSuffix(s, "\r")
-	switch {
-	case s == "":
-		return secret.String{}, errors.New("config: db_password_file is empty")
-	case strings.ContainsAny(s, "\r\n"):
-		return secret.String{}, errors.New("config: db_password_file must hold one line")
-	}
-	return secret.New(s), nil
+	return pw, nil
 }

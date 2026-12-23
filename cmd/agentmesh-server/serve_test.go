@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"go/build/constraint"
 	"io"
 	"log/slog"
 	"os"
@@ -20,6 +21,7 @@ import (
 	"github.com/ericfitz/agentmesh/internal/store"
 	"github.com/ericfitz/agentmesh/internal/store/dialect"
 	"github.com/ericfitz/agentmesh/internal/store/pg"
+	"github.com/ericfitz/agentmesh/internal/wire"
 )
 
 func runCLI(args ...string) (code int, out string) {
@@ -96,8 +98,13 @@ func TestTakeOverCommand(t *testing.T) {
 
 // Without getLiveness the start fails before the store is reached.
 func TestServe_LivenessRemoved(t *testing.T) {
-	delete(handlers.Implemented, "getLiveness")
-	t.Cleanup(func() { handlers.Implemented["getLiveness"] = true })
+	orig := implemented
+	implemented = func() (map[string]bool, error) {
+		m, err := orig()
+		delete(m, "getLiveness")
+		return m, err
+	}
+	t.Cleanup(func() { implemented = orig })
 	code, out := runCLI("serve", "--config", writeConfig(t, ""))
 	if code != 1 || !strings.Contains(out, "getLiveness") || strings.Contains(out, "store") {
 		t.Errorf("exit %d, %q; want 1 naming getLiveness before the store", code, out)
@@ -140,8 +147,12 @@ func TestAdmin_RuntimeRoleRequired(t *testing.T) {
 
 // Ruling 4: production must implement getLiveness.
 func TestServe_LivenessImplemented(t *testing.T) {
-	if err := checkImplemented(handlers.Implemented); err != nil {
-		t.Errorf("handlers.Implemented: %v", err)
+	impl, err := handlers.Implemented()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := checkImplemented(impl); err != nil {
+		t.Errorf("handlers.Implemented(): %v", err)
 	}
 	if err := checkImplemented(map[string]bool{"whoami": true}); err == nil || !strings.Contains(err.Error(), "getLiveness") {
 		t.Errorf("err = %v, want one naming getLiveness", err)
@@ -151,7 +162,12 @@ func TestServe_LivenessImplemented(t *testing.T) {
 // Ruling 1: half the pool, rounded down, and the named constants.
 func TestServe_Deps(t *testing.T) {
 	cfg := config.Config{DBMaxOpenConns: 2, MaxRequestBytes: 4096, RateRequestsPerMinute: 7, RateWriteBytesPerMinute: 8192, RateAuthPerMinute: 3}
-	d := deps(cfg, slog.New(slog.DiscardHandler), handlers.Server{}, handlers.Implemented, fakeAuth{}, pg.Dialect{}.Classify)
+	impl, err := handlers.Implemented()
+	if err != nil {
+		t.Fatal(err)
+	}
+	app := wire.App{Server: handlers.Server{}, Implemented: impl, Unsupported: handlers.Unsupported(), Auth: fakeAuth{}}
+	d := deps(cfg, slog.New(slog.DiscardHandler), app, pg.Dialect{}.Classify)
 	if d.AuthLookups != 1 || d.AuthLookupWait != 500*time.Millisecond || d.AuthLookupTimeout != 5*time.Second ||
 		d.MaxRequestBytes != 4096 || d.Limits.RequestsPerMinute != 7 || d.Limits.WriteBytesPerMinute != 8192 || d.Limits.AuthPerMinute != 3 ||
 		d.Implemented["getLiveness"] != true || d.Now == nil || d.BodyReadTimeout != middleware.DefaultBodyReadTimeout {
@@ -182,7 +198,7 @@ func TestBinary_NoTestCode(t *testing.T) {
 		f := strings.Fields(sc.Text())
 		pkg := f[0]
 		const mod = "github.com/ericfitz/agentmesh/"
-		for _, bad := range []string{"/storetest", "/apitest", "/handlerstest"} {
+		for _, bad := range []string{"/storetest", "/fixture", "/portstest", "/apitest", "/handlerstest"} {
 			if strings.Contains(pkg, bad) {
 				t.Errorf("the binary links %s", pkg)
 			}
@@ -202,7 +218,49 @@ func TestBinary_NoTestCode(t *testing.T) {
 	}
 }
 
-// tagOnlyFiles lists the non-test Go files whose build line names store or apitest.
+// requiresTestTag reports whether a //go:build line holds only when the store
+// or apitest tag is set: it is false without them and true with either. A
+// line that only negates the tags (hook.go's !store && !apitest) is not one.
+func requiresTestTag(line string) bool {
+	if !strings.HasPrefix(line, "//go:build ") {
+		return false
+	}
+	expr, err := constraint.Parse(strings.TrimSpace(line))
+	if err != nil {
+		return false
+	}
+	eval := func(tags ...string) bool {
+		return expr.Eval(func(tag string) bool {
+			for _, x := range tags {
+				if tag == x {
+					return true
+				}
+			}
+			return tag == "linux" || tag == "unix"
+		})
+	}
+	return !eval() && (eval("store") || eval("apitest"))
+}
+
+func TestRequiresTestTag(t *testing.T) {
+	for line, want := range map[string]bool{
+		"//go:build store":                     true,
+		"//go:build apitest":                   true,
+		"//go:build store || apitest":          true,
+		"//go:build !store && !apitest":        false,
+		"//go:build !store":                    false,
+		"//go:build linux":                     false,
+		"//go:build linux && !apitest":         false,
+		"//go:build store && linux":            true,
+		"// not a build line mentioning store": false,
+	} {
+		if got := requiresTestTag(line); got != want {
+			t.Errorf("requiresTestTag(%q) = %v, want %v", line, got, want)
+		}
+	}
+}
+
+// tagOnlyFiles lists the non-test Go files built only under the store or apitest tag.
 func tagOnlyFiles(t *testing.T, root string) map[string]bool {
 	t.Helper()
 	out := map[string]bool{}
@@ -217,7 +275,7 @@ func tagOnlyFiles(t *testing.T, root string) map[string]bool {
 		defer func() { _ = f.Close() }()
 		head, _ := io.ReadAll(io.LimitReader(f, 512))
 		for _, l := range strings.Split(string(head), "\n") {
-			if strings.HasPrefix(l, "//go:build ") && (strings.Contains(l, "store") || strings.Contains(l, "apitest")) {
+			if requiresTestTag(l) {
 				rel, _ := filepath.Rel(root, p)
 				out[rel] = true
 			}
@@ -247,4 +305,46 @@ func TestFail_NotTLSPrintsSentinel(t *testing.T) {
 			t.Errorf("%v counted as unreachable", sentinel)
 		}
 	}
+}
+
+type fakePollerStopper struct {
+	block chan struct{}
+}
+
+func (f fakePollerStopper) StopContext(ctx context.Context) error {
+	if f.block == nil {
+		return nil
+	}
+	select {
+	case <-f.block:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// Regression test for #45: stopPoller returns within its timeout and logs at
+// error level (visible even at log_level error) instead of blocking shutdown
+// for up to wake.ConnectTimeout (10 s).
+func TestStopPoller_Bounded(t *testing.T) {
+	t.Run("fast", func(t *testing.T) {
+		var logs lockedBuf
+		stopPoller(fakePollerStopper{}, time.Second, middleware.NewLogger(&logs, slog.LevelError))
+		if strings.Contains(logs.String(), "timed out") {
+			t.Errorf("unexpected timeout log: %s", logs.String())
+		}
+	})
+	t.Run("stuck", func(t *testing.T) {
+		block := make(chan struct{})
+		defer close(block)
+		var logs lockedBuf
+		begun := time.Now()
+		stopPoller(fakePollerStopper{block: block}, 80*time.Millisecond, middleware.NewLogger(&logs, slog.LevelError))
+		if elapsed := time.Since(begun); elapsed > time.Second {
+			t.Errorf("stopPoller took %v with 80 ms bound", elapsed)
+		}
+		if !strings.Contains(logs.String(), "wake poller stop timed out") {
+			t.Errorf("error-level logs lack wake poller timeout message: %s", logs.String())
+		}
+	})
 }

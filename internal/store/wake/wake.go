@@ -24,9 +24,9 @@ import (
 	"encoding/binary"
 	"errors"
 	"log/slog"
+	"net"
 	"strconv"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/ericfitz/agentmesh/internal/store"
@@ -48,10 +48,9 @@ const (
 	// can take longer than a query, and a bound that cut it would loop
 	// through connect and cancel forever.
 	ConnectTimeout = 10 * time.Second
-	// AbortGrace is how long a read may outlast its ended context before the
-	// poller closes the session's sockets (store.SessionAbort): go-ora's
-	// break reads the reply with no deadline.
-	AbortGrace = 1500 * time.Millisecond
+	// OutageRepeat is how often the warning of a lasting outage is logged
+	// again, with the number of failed polls and the outage's age.
+	OutageRepeat = 60 * time.Second
 	// MaxBackoff caps the wait between retries after consecutive failed polls.
 	MaxBackoff = 2 * time.Second
 )
@@ -71,6 +70,9 @@ var (
 	readHook    func(ctx context.Context) error
 )
 
+// outageRepeat is OutageRepeat; a test shortens it (export_test.go).
+var outageRepeat = OutageRepeat
+
 // Poller polls the counters. Its goroutine stops on Stop or when Start's
 // context ends; either closes every subscription.
 type Poller struct {
@@ -81,15 +83,17 @@ type Poller struct {
 	done     chan struct{}
 
 	// Used by the poller's goroutine only (and by Start before it runs).
-	conn    *sql.Conn
-	abort   func() bool // closes conn's sockets; see read
-	fresh   bool        // no read has run on conn yet
-	last    Event
-	outage  bool
-	fails   int       // consecutive failed polls
-	retryAt time.Time // no poll before it while backing off
+	conn     *sql.Conn
+	fresh    bool // no read has run on conn yet
+	outage   bool
+	fails    int       // consecutive failed polls
+	outageAt time.Time // when the outage began (its first failed poll)
+	warnAt   time.Time // when the outage was last logged
+	lastErr  error     // the latest failed poll's error, for the repeated line
+	retryAt  time.Time // no poll before it while backing off
 
 	mu     sync.Mutex
+	last   Event // published baseline, protected by mu
 	subs   map[chan Event]struct{}
 	closed bool
 }
@@ -125,7 +129,8 @@ func Start(ctx context.Context, cfg store.Config, interval time.Duration, log *s
 	p.last = first
 	rctx, cancel := context.WithCancel(ctx)
 	p.cancel = cancel
-	go p.run(rctx)
+	stopAfter := context.AfterFunc(rctx, p.closeSubs)
+	go p.run(rctx, stopAfter)
 	return p, nil
 }
 
@@ -135,15 +140,23 @@ func Start(ctx context.Context, cfg store.Config, interval time.Duration, log *s
 // never blocks the poller or other subscribers. After Stop the channel is
 // closed.
 func (p *Poller) Subscribe() (events <-chan Event, cancel func()) {
+	_, events, cancel = p.SubscribeFromCurrent()
+	return events, cancel
+}
+
+// SubscribeFromCurrent returns the most recent published counters along
+// with a subscription to subsequent changes. Register and snapshot under
+// the same mutex so no publication can fall between the two.
+func (p *Poller) SubscribeFromCurrent() (last Event, events <-chan Event, cancel func()) {
 	ch := make(chan Event, 1)
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.closed {
 		close(ch)
-		return ch, func() {}
+		return p.last, ch, func() {}
 	}
 	p.subs[ch] = struct{}{}
-	return ch, func() {
+	return p.last, ch, func() {
 		p.mu.Lock()
 		defer p.mu.Unlock()
 		if _, ok := p.subs[ch]; ok {
@@ -153,18 +166,39 @@ func (p *Poller) Subscribe() (events <-chan Event, cancel func()) {
 	}
 }
 
-// Stop stops the poller and waits for its goroutine, which closes the
-// connection, the pool and every subscription. It may be called again. A
-// read in flight ends at once, or AbortGrace later on a silent peer; a
-// connect in flight is waited for (at most ConnectTimeout).
+// Stop stops the poller, closes every subscription immediately and waits for
+// its goroutine, which closes the connection and the pool. It may be called
+// again. A read in flight ends at once, or store.AbortGrace later on a silent peer;
+// a connect in flight is waited for (at most ConnectTimeout).
 func (p *Poller) Stop() {
-	p.cancel()
-	<-p.done
+	_ = p.StopContext(context.Background())
 }
 
-func (p *Poller) run(ctx context.Context) {
+// StopContext stops the poller, closes every subscription immediately and waits
+// for its goroutine to finish or for ctx to end. If ctx ends while a connect or
+// frozen read is still unwinding, StopContext returns ctx.Err(); the goroutine
+// finishes closing its connection and pool once the driver call returns (never
+// canceling a go-ora connect mid-flight).
+func (p *Poller) StopContext(ctx context.Context) error {
+	p.cancel()
+	p.closeSubs()
+	select {
+	case <-p.done:
+		return nil
+	default:
+	}
+	select {
+	case <-p.done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (p *Poller) run(ctx context.Context, stopAfter func() bool) {
 	defer close(p.done)
 	defer p.shutdown()
+	defer stopAfter()
 	t := time.NewTicker(p.interval)
 	defer t.Stop()
 	for {
@@ -182,11 +216,12 @@ func (p *Poller) run(ctx context.Context) {
 	}
 }
 
-func (p *Poller) shutdown() {
-	p.closeConn(false)
-	_ = p.db.Close()
+func (p *Poller) closeSubs() {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	if p.closed {
+		return
+	}
 	p.closed = true
 	for ch := range p.subs {
 		close(ch)
@@ -194,10 +229,18 @@ func (p *Poller) shutdown() {
 	clear(p.subs)
 }
 
+func (p *Poller) shutdown() {
+	p.closeSubs()
+	p.closeConn(false)
+	_ = p.db.Close()
+}
+
 // poll reads the counters, taking a new connection first when the last was
-// discarded, and publishes a change. A failure is logged once per outage;
-// the retry follows the backoff in the package doc.
+// discarded, and publishes a change. The first failure of an outage is logged
+// at once and a lasting outage again every outageRepeat; the retry follows the
+// backoff in the package doc.
 func (p *Poller) poll(ctx context.Context) {
+	p.repeatOutage(ctx)
 	if !p.retryAt.IsZero() && time.Now().Before(p.retryAt) {
 		return
 	}
@@ -221,21 +264,19 @@ func (p *Poller) poll(ctx context.Context) {
 		p.fail(ctx, err)
 		return
 	}
-	p.fails, p.retryAt = 0, time.Time{}
 	if p.outage {
-		p.outage = false
-		p.log.Info("wake: poll recovered")
+		p.log.Info("wake: poll recovered",
+			"failed_polls", p.fails,
+			"outage_age_milliseconds", time.Since(p.outageAt).Milliseconds())
+		p.outage, p.lastErr = false, nil
 	}
-	if e != p.last {
-		p.last = e
-		p.publish(e)
-	}
+	p.fails, p.retryAt = 0, time.Time{}
+	p.publish(e)
 }
 
 // connect takes the pool's one connection under ConnectTimeout
 // (database/sql dials under the context of whatever asks for the connection,
-// so a query's bound would cut the dial too), and captures its abort before
-// any statement runs on it.
+// so a query's bound would cut the dial too).
 func (p *Poller) connect(ctx context.Context) error {
 	// Not cut by Stop: go-ora v2.9.0 races with itself (a data race in its
 	// own Session) when a connect's context ends mid-connect. A Stop that
@@ -252,25 +293,22 @@ func (p *Poller) connect(ctx context.Context) error {
 	if err != nil {
 		return p.db.Describe("wake: connect", err)
 	}
-	abort, err := store.SessionAbort(conn)
-	if err != nil {
-		p.conn = conn
-		p.closeConn(true)
-		return p.db.Describe("wake: connect", err)
-	}
-	p.conn, p.abort, p.fresh = conn, abort, true
+	p.conn, p.fresh = conn, true
 	return nil
 }
 
 // read runs counters.Read on the connection under QueryTimeout, or under
 // ConnectTimeout for the first read on a new session (it can be slower: a
 // hard parse on the ADB), so a slow first read is not discarded and redialed
-// in a loop. If the read outlasts its ended context (the timeout or Stop) by
-// AbortGrace, a timer closes the session's sockets, so the read fails
-// rather than waiting on a silent peer. The session is discarded whenever
-// the read's context ended or the abort fired, whatever the read returned,
-// and after a lost connection or a closed conn: an interrupted session is
-// never reused (a pinned conn skips ResetSession).
+// in a loop. A read that outlasts its ended context (the timeout or Stop) by
+// store.AbortGrace is ended by the session's own guard (oraSession.guard in
+// the store package), which closes the sockets and fails the read with a
+// timeout-class lost-connection error; the poller sets no timer of its own,
+// because a second timer could close the sockets first and hide the guard's
+// log line and error. The session is discarded whenever the read's context
+// ended, whatever the read returned, and after a lost connection or a closed
+// conn: an interrupted session is never reused (a pinned conn skips
+// ResetSession).
 func (p *Poller) read(ctx context.Context) (Event, error) {
 	bound := QueryTimeout
 	if p.fresh {
@@ -278,19 +316,6 @@ func (p *Poller) read(ctx context.Context) (Event, error) {
 	}
 	qctx, cancel := context.WithTimeout(ctx, bound)
 	defer cancel()
-	done := make(chan struct{})
-	var aborted atomic.Bool
-	abort := p.abort
-	stop := context.AfterFunc(qctx, func() {
-		t := time.NewTimer(AbortGrace)
-		defer t.Stop()
-		select {
-		case <-done:
-		case <-t.C:
-			aborted.Store(true)
-			abort()
-		}
-	})
 	var c, w int64
 	var err error
 	if readHook != nil {
@@ -299,9 +324,7 @@ func (p *Poller) read(ctx context.Context) (Event, error) {
 	if err == nil {
 		c, w, err = counters.Read(qctx, p.conn, p.db.Dialect())
 	}
-	close(done)
-	stop()
-	interrupted := qctx.Err() != nil || aborted.Load()
+	interrupted := qctx.Err() != nil
 	if interrupted || (err != nil && (errors.Is(err, sql.ErrConnDone) || p.db.Class(err) == dialect.LostConnection)) {
 		p.closeConn(true)
 	}
@@ -327,12 +350,13 @@ func (p *Poller) closeConn(discard bool) {
 		}()
 	}
 	_ = p.conn.Close()
-	p.conn, p.abort = nil, nil
+	p.conn = nil
 }
 
 // fail counts a failed poll and sets the backoff, and logs the first failure
 // of an outage with the error's class only (never a store error's text),
-// unless the poller is stopping.
+// unless the poller is stopping. A lasting outage is logged again every
+// outageRepeat (repeatOutage).
 func (p *Poller) fail(ctx context.Context, err error) {
 	if ctx.Err() != nil {
 		return
@@ -343,13 +367,33 @@ func (p *Poller) fail(ctx context.Context, err error) {
 		d = d/2 + jitter(d/2)
 		p.retryAt = time.Now().Add(d)
 	}
+	p.lastErr = err
 	if p.outage {
 		return
 	}
-	p.outage = true
+	p.outage, p.outageAt = true, time.Now()
+	p.warnOutage()
+}
+
+// repeatOutage logs a lasting outage again once outageRepeat has passed since
+// the last line. It runs on every tick, so a long backoff between polls does
+// not delay it.
+func (p *Poller) repeatOutage(ctx context.Context) {
+	if !p.outage || ctx.Err() != nil || time.Since(p.warnAt) < outageRepeat {
+		return
+	}
+	p.warnOutage()
+}
+
+// warnOutage logs the outage: the latest error's class only (never a store
+// error's text), the number of consecutive failed polls and the outage's age.
+func (p *Poller) warnOutage() {
+	p.warnAt = time.Now()
 	p.log.Warn("wake: poll failed",
-		"class", p.db.Class(err).String(),
-		"timeout", errors.Is(err, context.DeadlineExceeded))
+		"class", p.db.Class(p.lastErr).String(),
+		"timeout", timedOut(p.lastErr),
+		"failed_polls", p.fails,
+		"outage_age_milliseconds", time.Since(p.outageAt).Milliseconds())
 }
 
 // publish hands e to every subscriber without blocking: a full channel's
@@ -357,6 +401,10 @@ func (p *Poller) fail(ctx context.Context, err error) {
 func (p *Poller) publish(e Event) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	if p.closed || e == p.last {
+		return
+	}
+	p.last = e
 	for ch := range p.subs {
 		select {
 		case ch <- e:
@@ -382,4 +430,11 @@ func jitter(n time.Duration) time.Duration {
 	var b [8]byte
 	_, _ = crand.Read(b[:])
 	return time.Duration(binary.LittleEndian.Uint64(b[:]) % uint64(n+1)) //nolint:gosec // n is positive and small
+}
+
+// timedOut reports whether err is a timeout: a deadline, or a network error
+// that says so (the store's abort of a call past its grace).
+func timedOut(err error) bool {
+	var ne net.Error
+	return errors.Is(err, context.DeadlineExceeded) || (errors.As(err, &ne) && ne.Timeout())
 }

@@ -16,7 +16,7 @@ sessions is in `delivery.md`; tasks and memories in their own files.
 
 **channel-05** An `inbox` channel is one identity's direct-message inbox. The server creates it when the identity is created, named `dm/<identity name>`; nobody else can create a channel whose first name component is `dm`.
 
-**channel-07** An inbox's ACL is fixed: the owner holds `read`, and every identity that may see the owner (access-30) holds `write`, so a scoped agent may send to the inbox of any identity it may see (access-22).
+**channel-07** An inbox's ACL is fixed: the owner holds `read`, and every identity that may see the owner (access-30) holds `write`, so a scoped agent may send to the inbox of any identity it may see (access-22). An inbox has no stored ACL entries: its ACL is computed (ADR 0005 Ambiguity 4).
 
 **channel-08** `get_acl` on an inbox returns the owner with `read` and one synthetic entry `{group: visible_to_owner, permissions: [write]}` (access-21).
 
@@ -26,7 +26,7 @@ sessions is in `delivery.md`; tasks and memories in their own files.
 
 **channel-20** An inbox is deleted when its owner is retired (identity-59), with the messages in it, as `delete_channel` does (channel-12).
 
-**channel-06** The server setting `inboxes` is `enabled` (the default) or `disabled`. When it is disabled, inbox channels and their messages do not exist for any API: they appear in no list, history, receive, search or count; naming one is refused with `not_found`; no inbox is created for a new identity. The stored inboxes are kept, and enabling the setting again exposes them as they were and creates at once every missing inbox of a live identity.
+**channel-06** The server setting `inboxes` is `enabled` (the default) or `disabled`. When it is disabled, inbox channels and their messages do not exist for any API: they appear in no list, history, receive, search or count; naming one is refused with `not_found`; no inbox is created for a new identity. The stored inboxes are kept, and enabling the setting again exposes them as they were and creates at once every missing inbox of a live identity. The replicas of a deployment are expected to share this setting; a difference is logged (identity-10; ADR 0005 Ambiguity 12).
 
 ## Channel lifecycle
 
@@ -110,9 +110,9 @@ sessions is in `delivery.md`; tasks and memories in their own files.
 
 ## History
 
-**message-50** `history` returns a channel's messages in seq order with a page size (1 to 200, default 50) and a cursor (`before` or `after` a seq, not both). Without `after` a page is newest first and carries `has_older`; with `after` a page is oldest first, ascending from `after`, and carries `has_newer`. Filters: `tags` (all of them must match), `thread_root`, `sender`, `since` and `until` (times), and `exclude_origin_system`.
+**message-50** `history` returns a channel's messages in seq order with a page size (1 to 200, default 50), a content bound of at most 1 MiB of `size_bytes` (the first matching message is always included whatever its size, matching delivery-22), and a cursor (`before` or `after` a seq, not both). Without `after` a page is newest first and carries `has_older`; with `after` a page is oldest first, ascending from `after`, and carries `has_newer`. Filters: `tags` (all of them must match), `thread_root`, `sender`, `since` and `until` (times, both inclusive), and `exclude_origin_system`. A filtered read examines at most 1,000 messages per page (ADR 0005 Decision 58) and returns whatever matches it found before hitting `limit`, 1 MiB, or that scan budget. A short or empty page is not the end of history; only `has_older` or `has_newer` being `false` is. Whenever `has_older` is `true`, `next_before` gives the seq to pass as `before` to continue; whenever `has_newer` is `true`, `next_after` gives the seq to pass as `after` to continue. `history` shares the per-identity concurrent request limit (api-30, api-31; ADR 0005 Decision 59) with `receive`, `send`, and other counted operations: a client reading history while another counted request is in flight can receive HTTP 429 `rate_limited` with `Retry-After: 1` and should retry.
 
-**message-51** `history` returns, with each page, whether older messages exist (`has_older`, without `after`) or newer ones (`has_newer`, with `after`) and the lowest seq retained on the channel, so a reader can tell retention from the channel's start.
+**message-51** `history` returns, with each page, whether unexamined older messages remain (`has_older`, without `after`) or unexamined newer ones remain (`has_newer`, with `after`), the corresponding continuation seq (`next_before` or `next_after`) whenever that flag is `true`, and the lowest seq retained on the channel, so a reader can tell retention from the channel's start.
 
 ## Decisions
 

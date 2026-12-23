@@ -5,8 +5,7 @@
 # from outside the container uses scram-sha-256 (the image's default); nothing
 # here sets a trust method. The image keeps trust on the container's own local
 # socket and loopback, reachable only through Docker's control (docker exec).
-# AGENTMESH_DEV_PG_PORT is set by dev-db.sh (55433; another port only in its
-# self-test, with another project name).
+# AGENTMESH_DEV_PG_PORT is set by dev-db.sh (55433).
 #
 # The server (agentmesh-server:dev, built from deploy/Dockerfile) and its
 # one-shot schema-apply run only through scripts/dev-up.sh, which sets

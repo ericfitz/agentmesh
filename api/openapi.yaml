@@ -70,7 +70,7 @@ paths:
       description: |-
         Access: server metadata (RFC 8414): open. Rules: identity-29, api-01.
 
-        Publishes the RFC 8414 document: issuer, token, registration and revocation endpoints, supported grants (client_credentials and token exchange) and client authentication methods.
+        Publishes the RFC 8414 document: issuer, token, registration and revocation endpoints, supported grants (client_credentials only until human sign-in lands) and client authentication methods.
       parameters:
       - $ref: '#/components/parameters/RequestId'
       responses:
@@ -79,6 +79,8 @@ paths:
           headers:
             X-Request-Id:
               $ref: '#/components/headers/XRequestId'
+            Cache-Control:
+              $ref: '#/components/headers/CacheControl'
           content:
             application/json:
               schema:
@@ -90,7 +92,6 @@ paths:
                 revocation_endpoint: http://localhost:8420/oauth/revoke
                 grant_types_supported:
                 - client_credentials
-                - urn:ietf:params:oauth:grant-type:token-exchange
                 token_endpoint_auth_methods_supported:
                 - client_secret_basic
                 - private_key_jwt
@@ -113,9 +114,9 @@ paths:
       - Health
       summary: Liveness probe
       description: |-
-        Access: liveness (`/livez`): none. Rules: health-01, api-60.
+        Access: liveness (`/livez`): none. Rules: health-01, api-35, api-60.
 
-        Answers 200 with no body while the process runs. No authentication; never touches the database; not rate limited (api-30).
+        Answers 200 with no body while the process runs. No authentication; never touches the database; not rate limited (api-30). On a plain-HTTP loopback listener a request whose `Host` is not a loopback literal, `localhost` or the issuer's host is refused with `validation` (400) and a fixed detail (api-35).
       parameters:
       - $ref: '#/components/parameters/RequestId'
       responses:
@@ -124,6 +125,10 @@ paths:
           headers:
             X-Request-Id:
               $ref: '#/components/headers/XRequestId'
+            Cache-Control:
+              $ref: '#/components/headers/CacheControl'
+        '400':
+          $ref: '#/components/responses/ValidationError'
       security: []
   /oauth/register:
     post:
@@ -132,9 +137,9 @@ paths:
       - OAuth
       summary: Register an agent (RFC 7591)
       description: |-
-        Access: `register`: open, by registration mode (identity-11); the enrollment token is the RFC 7591 initial access token in `enrollment` mode. Rules: identity-11 to identity-15, identity-20, identity-12, api-32.
+        Access: `register`: open, by registration mode (identity-11); the enrollment token is the RFC 7591 initial access token in `enrollment` mode. Rules: identity-11 to identity-15, identity-20, identity-12, identity-72, api-32.
 
-        Creates an agent identity named `client_name` with one credential. Refusals are OAuth error bodies: invalid_client_metadata with 409 for a taken name (identity-12) or 400 for a reserved one; invalid_client with 401 for a bad enrollment token (identity-13). Limits (api-32): every attempt per source address, failed attempts per (`client_id`, source address), no bucket per `client_id` alone; the source address is the TCP peer, or the rightmost untrusted `X-Forwarded-For` entry for a peer in `trusted_proxies` (IPv6 per /64); several `X-Forwarded-For` lines are combined in order, and an unparseable entry reached from the right makes the TCP peer the source address, never skipped. Refuses an `Idempotency-Key` (api-50).
+        Creates an agent identity named `client_name` with one credential. Refusals are OAuth error bodies: invalid_client_metadata with 409 for a taken name (identity-12) or 400 for a reserved one; invalid_client with 401 for a bad enrollment token (identity-13). A 503 `temporarily_unavailable` does not mean that nothing happened: the name may now be held by an agent whose secret nobody holds, and an enrollment token's use may be spent; an administrator then resets the credential or issues a new token (identity-72). Limits (api-32): every attempt per source address, failed attempts per (`client_id`, source address), no bucket per `client_id` alone; the source address is the TCP peer, or the rightmost untrusted `X-Forwarded-For` entry for a peer in `trusted_proxies` (IPv6 per /64); several `X-Forwarded-For` lines are combined in order, and an unparseable entry reached from the right makes the TCP peer the source address, never skipped. Refuses an `Idempotency-Key` (api-50).
       parameters:
       - $ref: '#/components/parameters/RequestId'
       requestBody:
@@ -154,6 +159,8 @@ paths:
           headers:
             X-Request-Id:
               $ref: '#/components/headers/XRequestId'
+            Cache-Control:
+              $ref: '#/components/headers/CacheControl'
           content:
             application/json:
               schema:
@@ -201,9 +208,9 @@ paths:
       - OAuth
       summary: Rotate an agent's credential (RFC 7592)
       description: |-
-        Access: client update (RFC 7592): the registration access token. Rules: identity-25, identity-67, identity-20, api-32.
+        Access: client update (RFC 7592): a valid registration access token of the agent (identity-67, identity-72). Rules: identity-25, identity-67, identity-72, identity-20, api-32.
 
-        Rotates the credential: for client_secret_basic the server generates a new secret, for private_key_jwt the request supplies a new `jwks`. A request that names another `token_endpoint_auth_method` than the credential's is refused with invalid_client_metadata (identity-25). The old credential and every server token issued from it are revoked in the same transaction, and the response carries a new registration access token; the old one stops working. Limits (api-32): every attempt per source address, failed attempts per (`client_id`, source address), no bucket per `client_id` alone; the source address is the TCP peer, or the rightmost untrusted `X-Forwarded-For` entry for a peer in `trusted_proxies` (IPv6 per /64); several `X-Forwarded-For` lines are combined in order, and an unparseable entry reached from the right makes the TCP peer the source address, never skipped. Refuses an `Idempotency-Key` (api-50).
+        Rotates the credential: for client_secret_basic the server generates a new secret, for private_key_jwt the request supplies a new `jwks`. A request that names another `token_endpoint_auth_method` than the credential's is refused with invalid_client_metadata (identity-25). The old credential and every server token issued from it are revoked in the same transaction, and the response carries a new registration access token. The token that authorized the request stays valid for a limited time (identity-72) so that the request can be repeated: keep the token you sent until the new credential has worked once, and repeat the request with it when the request fails, is not answered (503 `temporarily_unavailable` included, which is also the answer when the outcome is unknown), or returns a credential that is then refused. Each repeat that succeeds returns a new credential and a new token and revokes those of the one before. If you rotate because the registration access token may be stolen, the request alone does not end that token while the server's setting is above 0: with client_secret_basic, request a server token with the new secret; with private_key_jwt, send the request a second time with the new token; or ask an administrator to reset the credential. The second request leaves the token it presented valid for the same window, so it does not help against someone who can read your update requests: ask an administrator to reset the credential. Limits (api-32): every attempt per source address, failed attempts per (`client_id`, source address), no bucket per `client_id` alone; the source address is the TCP peer, or the rightmost untrusted `X-Forwarded-For` entry for a peer in `trusted_proxies` (IPv6 per /64); several `X-Forwarded-For` lines are combined in order, and an unparseable entry reached from the right makes the TCP peer the source address, never skipped. Refuses an `Idempotency-Key` (api-50).
       parameters:
       - $ref: '#/components/parameters/RequestId'
       - $ref: '#/components/parameters/PathClientId'
@@ -225,6 +232,8 @@ paths:
           headers:
             X-Request-Id:
               $ref: '#/components/headers/XRequestId'
+            Cache-Control:
+              $ref: '#/components/headers/CacheControl'
           content:
             application/json:
               schema:
@@ -269,15 +278,16 @@ paths:
       - OAuth
       summary: Revoke a server token (RFC 7009)
       description: |-
-        Access: token revocation: the token's holder (possession of the server token, or client authentication). Rules: identity-26, identity-23, api-32.
+        Access: token revocation: the token's holder (possession of the server token). Rules: identity-26, identity-23, api-32.
 
-        Revokes a server token the client holds. A request that presents a server token needs no client authentication: possession is enough (RFC 7009 section 2.1), which is how a human logs out. Revoking credentials or registration access tokens needs client authentication. Revoking an unknown or already revoked token succeeds and changes nothing. A failed client authentication, where it is required, is invalid_client; a malformed request is invalid_request. Form-encoded request. Limits (api-32): every attempt per source address, failed attempts per (`client_id`, source address), no bucket per `client_id` alone; the source address is the TCP peer, or the rightmost untrusted `X-Forwarded-For` entry for a peer in `trusted_proxies` (IPv6 per /64); several `X-Forwarded-For` lines are combined in order, and an unparseable entry reached from the right makes the TCP peer the source address, never skipped. Refuses an `Idempotency-Key` (api-50).
+        Revokes a server token. Only a server token is revoked: any other value (an unknown or expired token, an agent secret, a registration access token) answers 200 and changes nothing, whoever presents it and whoever owns it. Any `token_type_hint` within the 64-byte bound, empty included, is ignored and the token is looked up as an access token (RFC 7009 section 2.2, identity-26). A request that presents a server token needs no client authentication: possession is enough to revoke it, whichever client authenticated (RFC 7009 section 2.1), which is how a human logs out; that answer is no oracle for another client's tokens. Client authentication that is presented and fails is invalid_client and revokes nothing. A client assertion presented here is spent as at the token endpoint (identity-28). A malformed request is invalid_request. A credential is replaced through updateClient or resetCredential (identity-25, identity-52). Form-encoded request. Limits (api-32): every attempt per source address, failed attempts per (`client_id`, source address), no bucket per `client_id` alone; the source address is the TCP peer, or the rightmost untrusted `X-Forwarded-For` entry for a peer in `trusted_proxies` (IPv6 per /64); several `X-Forwarded-For` lines are combined in order, and an unparseable entry reached from the right makes the TCP peer the source address, never skipped. Refuses an `Idempotency-Key` (api-50).
       parameters:
       - $ref: '#/components/parameters/RequestId'
       requestBody:
         required: true
         description: A form-encoded RFC 7009 revocation request (identity-26). Presenting a server token needs no client
-          authentication; otherwise the client authenticates by HTTP Basic or by client_assertion.
+          authentication. Any other value answers 200 and changes nothing. Client authentication is optional; it is refused
+          with invalid_client only when it is presented and fails (identity-26).
         content:
           application/x-www-form-urlencoded:
             schema:
@@ -291,6 +301,8 @@ paths:
           headers:
             X-Request-Id:
               $ref: '#/components/headers/XRequestId'
+            Cache-Control:
+              $ref: '#/components/headers/CacheControl'
         '400':
           $ref: '#/components/responses/OAuthBadRequest'
         '401':
@@ -315,9 +327,9 @@ paths:
       - OAuth
       summary: Obtain a server token (client_credentials and RFC 8693 token exchange)
       description: |-
-        Access: token endpoint: open; the grant's own authentication. Rules: identity-21, identity-22, identity-24, identity-28, identity-30 to identity-35, api-01, api-32.
+        Access: token endpoint: open; the grant's own authentication. Rules: identity-21, identity-22, identity-24, identity-28, identity-30 to identity-35, identity-72, api-01, api-32.
 
-        grant_type client_credentials authenticates an agent by HTTP Basic or by client assertion (identity-21, identity-28). grant_type token-exchange (RFC 8693) exchanges a provider ID token for a human's server token (identity-31). A failed client authentication is invalid_client without saying why; an exchange with no provider configured is invalid_request (identity-30); a bad provider token, one whose `email_verified` is anything but the JSON boolean `true`, a retired human, an unlisted person, or a sign-in whose (issuer, subject) matches no identity but whose email a live identity bound to another issuer holds is invalid_grant (identity-31, identity-32, identity-33, identity-34, identity-56). The administrator flag is set exactly when an admins reference matches (identity-35). Form-encoded request. Limits (api-32): every attempt per source address, failed attempts per (`client_id`, source address), no bucket per `client_id` alone; the source address is the TCP peer, or the rightmost untrusted `X-Forwarded-For` entry for a peer in `trusted_proxies` (IPv6 per /64); several `X-Forwarded-For` lines are combined in order, and an unparseable entry reached from the right makes the TCP peer the source address, never skipped. Refuses an `Idempotency-Key` (api-50).
+        grant_type client_credentials authenticates an agent by HTTP Basic or by client assertion (identity-21, identity-28). grant_type token-exchange (RFC 8693) exchanges a provider ID token for a human's server token (identity-31). A failed client authentication is invalid_client without saying why; a server without token exchange answers it not_implemented, and one that implements it with no provider configured, invalid_request (identity-30); a bad provider token, one whose `email_verified` is anything but the JSON boolean `true`, a retired human, an unlisted person, or a sign-in whose (issuer, subject) matches no identity but whose email a live identity bound to another issuer holds is invalid_grant (identity-31, identity-32, identity-33, identity-34, identity-56). The administrator flag is set exactly when an admins reference matches (identity-35). A server token issued to a `client_secret_basic` secret ends the time in which the registration access token that authorized the agent's latest client update is still accepted (identity-72). A client assertion is spent when it is accepted, even when the endpoint's own transaction then fails: a client that retries after a 503 signs a new assertion, because the earlier one is refused as a replay (identity-28). Form-encoded request. Limits (api-32): every attempt per source address, failed attempts per (`client_id`, source address), no bucket per `client_id` alone; the source address is the TCP peer, or the rightmost untrusted `X-Forwarded-For` entry for a peer in `trusted_proxies` (IPv6 per /64); several `X-Forwarded-For` lines are combined in order, and an unparseable entry reached from the right makes the TCP peer the source address, never skipped. Refuses an `Idempotency-Key` (api-50).
       parameters:
       - $ref: '#/components/parameters/RequestId'
       requestBody:
@@ -339,6 +351,8 @@ paths:
           headers:
             X-Request-Id:
               $ref: '#/components/headers/XRequestId'
+            Cache-Control:
+              $ref: '#/components/headers/CacheControl'
           content:
             application/json:
               schema:
@@ -385,6 +399,8 @@ paths:
           headers:
             X-Request-Id:
               $ref: '#/components/headers/XRequestId'
+            Cache-Control:
+              $ref: '#/components/headers/CacheControl'
           content:
             application/json:
               schema:
@@ -438,6 +454,8 @@ paths:
           headers:
             X-Request-Id:
               $ref: '#/components/headers/XRequestId'
+            Cache-Control:
+              $ref: '#/components/headers/CacheControl'
           content:
             application/json:
               schema:
@@ -450,6 +468,8 @@ paths:
           headers:
             X-Request-Id:
               $ref: '#/components/headers/XRequestId'
+            Cache-Control:
+              $ref: '#/components/headers/CacheControl'
           content:
             application/json:
               schema:
@@ -547,6 +567,8 @@ paths:
           headers:
             X-Request-Id:
               $ref: '#/components/headers/XRequestId'
+            Cache-Control:
+              $ref: '#/components/headers/CacheControl'
         '400':
           $ref: '#/components/responses/ValidationError'
         '401':
@@ -600,6 +622,8 @@ paths:
           headers:
             X-Request-Id:
               $ref: '#/components/headers/XRequestId'
+            Cache-Control:
+              $ref: '#/components/headers/CacheControl'
           content:
             application/json:
               schema:
@@ -683,6 +707,8 @@ paths:
           headers:
             X-Request-Id:
               $ref: '#/components/headers/XRequestId'
+            Cache-Control:
+              $ref: '#/components/headers/CacheControl'
           content:
             application/json:
               schema:
@@ -726,6 +752,8 @@ paths:
           headers:
             X-Request-Id:
               $ref: '#/components/headers/XRequestId'
+            Cache-Control:
+              $ref: '#/components/headers/CacheControl'
           content:
             application/json:
               schema:
@@ -783,6 +811,8 @@ paths:
           headers:
             X-Request-Id:
               $ref: '#/components/headers/XRequestId'
+            Cache-Control:
+              $ref: '#/components/headers/CacheControl'
           content:
             application/json:
               schema:
@@ -837,6 +867,8 @@ paths:
           headers:
             X-Request-Id:
               $ref: '#/components/headers/XRequestId'
+            Cache-Control:
+              $ref: '#/components/headers/CacheControl'
         '400':
           $ref: '#/components/responses/ValidationError'
         '401':
@@ -874,6 +906,8 @@ paths:
           headers:
             X-Request-Id:
               $ref: '#/components/headers/XRequestId'
+            Cache-Control:
+              $ref: '#/components/headers/CacheControl'
           content:
             application/json:
               schema:
@@ -933,6 +967,8 @@ paths:
           headers:
             X-Request-Id:
               $ref: '#/components/headers/XRequestId'
+            Cache-Control:
+              $ref: '#/components/headers/CacheControl'
         '400':
           $ref: '#/components/responses/ValidationError'
         '401':
@@ -983,6 +1019,8 @@ paths:
           headers:
             X-Request-Id:
               $ref: '#/components/headers/XRequestId'
+            Cache-Control:
+              $ref: '#/components/headers/CacheControl'
           content:
             application/json:
               schema:
@@ -1058,6 +1096,8 @@ paths:
           headers:
             X-Request-Id:
               $ref: '#/components/headers/XRequestId'
+            Cache-Control:
+              $ref: '#/components/headers/CacheControl'
           content:
             application/json:
               schema:
@@ -1129,6 +1169,8 @@ paths:
           headers:
             X-Request-Id:
               $ref: '#/components/headers/XRequestId'
+            Cache-Control:
+              $ref: '#/components/headers/CacheControl'
           content:
             application/json:
               schema:
@@ -1212,6 +1254,8 @@ paths:
           headers:
             X-Request-Id:
               $ref: '#/components/headers/XRequestId'
+            Cache-Control:
+              $ref: '#/components/headers/CacheControl'
           content:
             application/json:
               schema:
@@ -1284,6 +1328,8 @@ paths:
           headers:
             X-Request-Id:
               $ref: '#/components/headers/XRequestId'
+            Cache-Control:
+              $ref: '#/components/headers/CacheControl'
         '400':
           $ref: '#/components/responses/ValidationError'
         '401':
@@ -1326,6 +1372,8 @@ paths:
           headers:
             X-Request-Id:
               $ref: '#/components/headers/XRequestId'
+            Cache-Control:
+              $ref: '#/components/headers/CacheControl'
           content:
             application/json:
               schema:
@@ -1395,6 +1443,8 @@ paths:
           headers:
             X-Request-Id:
               $ref: '#/components/headers/XRequestId'
+            Cache-Control:
+              $ref: '#/components/headers/CacheControl'
           content:
             application/json:
               schema:
@@ -1464,6 +1514,8 @@ paths:
           headers:
             X-Request-Id:
               $ref: '#/components/headers/XRequestId'
+            Cache-Control:
+              $ref: '#/components/headers/CacheControl'
           content:
             application/json:
               schema:
@@ -1545,6 +1597,8 @@ paths:
           headers:
             X-Request-Id:
               $ref: '#/components/headers/XRequestId'
+            Cache-Control:
+              $ref: '#/components/headers/CacheControl'
           content:
             application/json:
               schema:
@@ -1558,6 +1612,8 @@ paths:
           headers:
             X-Request-Id:
               $ref: '#/components/headers/XRequestId'
+            Cache-Control:
+              $ref: '#/components/headers/CacheControl'
           content:
             application/json:
               schema:
@@ -1594,9 +1650,9 @@ paths:
       - Message
       summary: Read a channel's history
       description: |-
-        Access: history: channel `read`. Rules: message-50, message-51, message-33, message-42, message-02.
+        Access: history: channel `read`. Rules: message-50, message-51, message-33, message-42, message-02, api-30, api-31.
 
-        Returns messages in seq order, paged by seq. Without `after` a page is newest first (pass the page's lowest seq as `before` to continue) and carries `has_older`; with `after` a page is oldest first, ascending from `after`, and carries `has_newer` (pass the page's highest seq as `after` to continue). Every page carries `lowest_retained_seq`. `before` and `after` together are refused with `validation`. `thread_root` returns that root and its replies. No cursor.
+        Returns messages in seq order, paged by seq, bounded to at most `limit` items and 1 MiB of `size_bytes` (the first matching message is always included; message-50). Without `after` a page is newest first and carries `has_older` (and `next_before` when `has_older` is `true`); with `after` a page is oldest first, ascending from `after`, and carries `has_newer` (and `next_after` when `has_newer` is `true`). Filtered reads examine at most 1,000 messages per page; a short or empty page is not the end—continue with `next_before` or `next_after` until the flag is `false`. Every non-empty channel carries `lowest_retained_seq`. `before` and `after` together are refused with `validation`. `thread_root` returns that root and its replies. Shares the per-identity concurrent request limit with `receive`, `send`, and other counted operations (`429 rate_limited` with `Retry-After: 1` when over limit).
       parameters:
       - $ref: '#/components/parameters/RequestId'
       - $ref: '#/components/parameters/PathChannelId'
@@ -1685,6 +1741,8 @@ paths:
           headers:
             X-Request-Id:
               $ref: '#/components/headers/XRequestId'
+            Cache-Control:
+              $ref: '#/components/headers/CacheControl'
           content:
             application/json:
               schema:
@@ -1716,7 +1774,8 @@ paths:
                     external_user: U42
                     relayed_by: 7
                 has_older: true
-                lowest_retained_seq: 1042
+                next_before: 1042
+                lowest_retained_seq: 1010
         '400':
           $ref: '#/components/responses/ValidationError'
         '401':
@@ -1755,6 +1814,8 @@ paths:
           headers:
             X-Request-Id:
               $ref: '#/components/headers/XRequestId'
+            Cache-Control:
+              $ref: '#/components/headers/CacheControl'
         '400':
           $ref: '#/components/responses/ValidationError'
         '401':
@@ -1803,6 +1864,8 @@ paths:
           headers:
             X-Request-Id:
               $ref: '#/components/headers/XRequestId'
+            Cache-Control:
+              $ref: '#/components/headers/CacheControl'
           content:
             application/json:
               schema:
@@ -1844,9 +1907,9 @@ paths:
       - Delivery
       summary: Subscribe to a channel
       description: |-
-        Access: subscribe: channel `read`. Rules: delivery-10, delivery-11, delivery-12, delivery-14, delivery-08.
+        Access: subscribe: channel `read`. Rules: delivery-10, delivery-11, delivery-12, delivery-14, delivery-45, delivery-08.
 
-        Subscribes the identity (every session of it is delivered the channel). `from` is now (default) or oldest. Subscribing again succeeds and changes nothing. An agent subscribing to a memory channel is refused with `validation` (delivery-12).
+        Subscribes the identity (every session of it is delivered the channel). `from` is now (default) or oldest. Subscribing again succeeds and changes nothing. At or above `max_subscriptions_per_identity` (default 10), a new subscription returns 409 `conflict` (delivery-45). Only live channels count, excluding the identity's own inbox and the tag feed. An agent subscribing to a memory channel is refused with `validation` (delivery-12).
       parameters:
       - $ref: '#/components/parameters/RequestId'
       - $ref: '#/components/parameters/IdempotencyKey'
@@ -1867,6 +1930,8 @@ paths:
           headers:
             X-Request-Id:
               $ref: '#/components/headers/XRequestId'
+            Cache-Control:
+              $ref: '#/components/headers/CacheControl'
           content:
             application/json:
               schema:
@@ -1914,6 +1979,8 @@ paths:
           headers:
             X-Request-Id:
               $ref: '#/components/headers/XRequestId'
+            Cache-Control:
+              $ref: '#/components/headers/CacheControl'
         '400':
           $ref: '#/components/responses/ValidationError'
         '401':
@@ -1966,6 +2033,8 @@ paths:
           headers:
             X-Request-Id:
               $ref: '#/components/headers/XRequestId'
+            Cache-Control:
+              $ref: '#/components/headers/CacheControl'
           content:
             application/json:
               schema:
@@ -2074,6 +2143,8 @@ paths:
           headers:
             X-Request-Id:
               $ref: '#/components/headers/XRequestId'
+            Cache-Control:
+              $ref: '#/components/headers/CacheControl'
           content:
             application/json:
               schema:
@@ -2152,6 +2223,8 @@ paths:
           headers:
             X-Request-Id:
               $ref: '#/components/headers/XRequestId'
+            Cache-Control:
+              $ref: '#/components/headers/CacheControl'
           content:
             application/json:
               schema:
@@ -2242,6 +2315,8 @@ paths:
           headers:
             X-Request-Id:
               $ref: '#/components/headers/XRequestId'
+            Cache-Control:
+              $ref: '#/components/headers/CacheControl'
           content:
             application/json:
               schema:
@@ -2317,6 +2392,8 @@ paths:
           headers:
             X-Request-Id:
               $ref: '#/components/headers/XRequestId'
+            Cache-Control:
+              $ref: '#/components/headers/CacheControl'
         '400':
           $ref: '#/components/responses/ValidationError'
         '401':
@@ -2369,6 +2446,8 @@ paths:
           headers:
             X-Request-Id:
               $ref: '#/components/headers/XRequestId'
+            Cache-Control:
+              $ref: '#/components/headers/CacheControl'
           content:
             application/json:
               schema:
@@ -2456,6 +2535,8 @@ paths:
           headers:
             X-Request-Id:
               $ref: '#/components/headers/XRequestId'
+            Cache-Control:
+              $ref: '#/components/headers/CacheControl'
           content:
             application/json:
               schema:
@@ -2532,6 +2613,8 @@ paths:
           headers:
             X-Request-Id:
               $ref: '#/components/headers/XRequestId'
+            Cache-Control:
+              $ref: '#/components/headers/CacheControl'
           content:
             application/json:
               schema:
@@ -2615,6 +2698,8 @@ paths:
           headers:
             X-Request-Id:
               $ref: '#/components/headers/XRequestId'
+            Cache-Control:
+              $ref: '#/components/headers/CacheControl'
           content:
             application/json:
               schema:
@@ -2704,6 +2789,8 @@ paths:
           headers:
             X-Request-Id:
               $ref: '#/components/headers/XRequestId'
+            Cache-Control:
+              $ref: '#/components/headers/CacheControl'
           content:
             application/json:
               schema:
@@ -2782,7 +2869,7 @@ paths:
               $ref: '#/components/schemas/CreateEnrollmentTokenRequest'
             example:
               uses: 10
-              expires_at: '2026-12-07T14:03:07.123Z'
+              expires_in: 300
               label: ci-agents
       responses:
         '201':
@@ -2790,6 +2877,8 @@ paths:
           headers:
             X-Request-Id:
               $ref: '#/components/headers/XRequestId'
+            Cache-Control:
+              $ref: '#/components/headers/CacheControl'
           content:
             application/json:
               schema:
@@ -2844,6 +2933,8 @@ paths:
           headers:
             X-Request-Id:
               $ref: '#/components/headers/XRequestId'
+            Cache-Control:
+              $ref: '#/components/headers/CacheControl'
           content:
             application/json:
               schema:
@@ -2894,6 +2985,8 @@ paths:
           headers:
             X-Request-Id:
               $ref: '#/components/headers/XRequestId'
+            Cache-Control:
+              $ref: '#/components/headers/CacheControl'
           content:
             application/json:
               schema:
@@ -2943,6 +3036,8 @@ paths:
           headers:
             X-Request-Id:
               $ref: '#/components/headers/XRequestId'
+            Cache-Control:
+              $ref: '#/components/headers/CacheControl'
           content:
             application/json:
               schema:
@@ -3030,6 +3125,8 @@ paths:
           headers:
             X-Request-Id:
               $ref: '#/components/headers/XRequestId'
+            Cache-Control:
+              $ref: '#/components/headers/CacheControl'
           content:
             application/json:
               schema:
@@ -3087,6 +3184,8 @@ paths:
           headers:
             X-Request-Id:
               $ref: '#/components/headers/XRequestId'
+            Cache-Control:
+              $ref: '#/components/headers/CacheControl'
           content:
             application/json:
               schema:
@@ -3133,7 +3232,7 @@ paths:
       description: |-
         Access: `reset_credential`: administrator. Rules: identity-52, access-42, delivery-08.
 
-        For an agent: revokes every credential, registration access token and server token and returns a single-use enrollment token, valid 24 hours, that carries the agent's name and a `replaces` marker (identity-52); issuing it revokes every earlier unspent reset token of the agent in the same transaction, so only the latest is redeemable. For a human: clears the recorded provider subject and revokes the human's server tokens. A retired identity is refused with `conflict` (not retryable).
+        For an agent: revokes every credential, registration access token and server token and returns a single-use enrollment token, valid 5 minutes by default (1 second to 7 days, ADR 0005 Decision 31), that carries the agent's name and a `replaces` marker (identity-52); issuing it revokes every earlier unspent reset token of the agent in the same transaction, so only the latest is redeemable. For a human: clears the recorded provider subject and revokes the human's server tokens. In both cases it ends every session of the identity unclosed at the time of the reset in the same transaction: an old session id is no longer resumable, and a watch armed on it ends as on close (delivery-32). Subscriptions and the inbox are unchanged. A retired identity is refused with `conflict` (not retryable).
 
         Refuses an `Idempotency-Key` with `validation` (api-50): the response carries a secret, which a replay would keep.
       parameters:
@@ -3146,6 +3245,8 @@ paths:
           headers:
             X-Request-Id:
               $ref: '#/components/headers/XRequestId'
+            Cache-Control:
+              $ref: '#/components/headers/CacheControl'
           content:
             application/json:
               schema:
@@ -3192,6 +3293,8 @@ paths:
           headers:
             X-Request-Id:
               $ref: '#/components/headers/XRequestId'
+            Cache-Control:
+              $ref: '#/components/headers/CacheControl'
           content:
             application/json:
               schema:
@@ -3243,6 +3346,8 @@ paths:
           headers:
             X-Request-Id:
               $ref: '#/components/headers/XRequestId'
+            Cache-Control:
+              $ref: '#/components/headers/CacheControl'
           content:
             application/json:
               schema:
@@ -3295,6 +3400,8 @@ paths:
           headers:
             X-Request-Id:
               $ref: '#/components/headers/XRequestId'
+            Cache-Control:
+              $ref: '#/components/headers/CacheControl'
           content:
             application/json:
               schema:
@@ -3348,6 +3455,8 @@ paths:
           headers:
             X-Request-Id:
               $ref: '#/components/headers/XRequestId'
+            Cache-Control:
+              $ref: '#/components/headers/CacheControl'
           content:
             application/json:
               schema:
@@ -3398,6 +3507,8 @@ paths:
           headers:
             X-Request-Id:
               $ref: '#/components/headers/XRequestId'
+            Cache-Control:
+              $ref: '#/components/headers/CacheControl'
           content:
             application/json:
               schema:
@@ -3446,6 +3557,8 @@ paths:
           headers:
             X-Request-Id:
               $ref: '#/components/headers/XRequestId'
+            Cache-Control:
+              $ref: '#/components/headers/CacheControl'
           content:
             application/json:
               schema:
@@ -3496,6 +3609,8 @@ paths:
           headers:
             X-Request-Id:
               $ref: '#/components/headers/XRequestId'
+            Cache-Control:
+              $ref: '#/components/headers/CacheControl'
           content:
             application/json:
               schema:
@@ -3557,6 +3672,8 @@ paths:
           headers:
             X-Request-Id:
               $ref: '#/components/headers/XRequestId'
+            Cache-Control:
+              $ref: '#/components/headers/CacheControl'
           content:
             application/json:
               schema:
@@ -3597,14 +3714,14 @@ paths:
       - Session
       summary: Open or resume a session
       description: |-
-        Access: open or resume session: authenticated. Rules: delivery-01 to delivery-04, delivery-37 to delivery-44, api-50, delivery-08, inspect-01, inspect-04, inspect-05.
+        Access: open or resume session: authenticated. Rules: delivery-01 to delivery-04, delivery-37 to delivery-44, delivery-46, delivery-47, api-50, delivery-08, inspect-01, inspect-04, inspect-05.
 
-        Opens a session, or resumes one when `resume_token` belongs to a lapsed or live session of the caller (`resumed` is true); an unusable token is ignored and a new session opens. Refuses an `Idempotency-Key` (api-50). Write-inspected when it carries `context`: a refusal is 422 `inspection_rejected`, an inspector failure 503 `unavailable` (inspect-01).
+        Opens a session, or resumes one when `resume_token` belongs to a lapsed or live session of the caller (`resumed` is true); an unusable token is ignored and a new session opens if capacity permits. A fresh session at either limit or a lapsed resume at the live limit returns 409 `conflict` without consuming the resume token. A live resume needs no additional slot (delivery-46, delivery-47). A successful resume ends any armed watch on the session with `replaced` on every replica within 3 seconds (delivery-32). A successful resume invalidates the old token even if the response is lost. Retrying with it opens a new session with `resumed` false only if capacity permits (delivery-04). Refuses an `Idempotency-Key` (api-50). Write-inspected when it carries `context`: a refusal is 422 `inspection_rejected`, an inspector failure 503 `unavailable` (inspect-01).
       parameters:
       - $ref: '#/components/parameters/RequestId'
       requestBody:
         required: false
-        description: Opens or resumes a session (delivery-01, delivery-04, delivery-37 to delivery-44).
+        description: Opens or resumes a session (delivery-01, delivery-04, delivery-37 to delivery-44, delivery-46, delivery-47).
         content:
           application/json:
             schema:
@@ -3618,6 +3735,8 @@ paths:
           headers:
             X-Request-Id:
               $ref: '#/components/headers/XRequestId'
+            Cache-Control:
+              $ref: '#/components/headers/CacheControl'
           content:
             application/json:
               schema:
@@ -3625,7 +3744,7 @@ paths:
               example:
                 id: s_01HXYZ
                 display_name: orchestrator
-                resume_token: rsm_Zm9vYmFy
+                resume_token: amres_Zm9vYmFy
                 lease_expires_at: '2026-12-07T14:03:07.123Z'
                 resumed: false
         '201':
@@ -3633,6 +3752,8 @@ paths:
           headers:
             X-Request-Id:
               $ref: '#/components/headers/XRequestId'
+            Cache-Control:
+              $ref: '#/components/headers/CacheControl'
           content:
             application/json:
               schema:
@@ -3640,13 +3761,15 @@ paths:
               example:
                 id: s_01HXYZ
                 display_name: orchestrator
-                resume_token: rsm_Zm9vYmFy
+                resume_token: amres_Zm9vYmFy
                 lease_expires_at: '2026-12-07T14:03:07.123Z'
                 resumed: false
         '400':
           $ref: '#/components/responses/ValidationError'
         '401':
           $ref: '#/components/responses/Unauthenticated'
+        '409':
+          $ref: '#/components/responses/Conflict'
         '413':
           $ref: '#/components/responses/PayloadTooLarge'
         '422':
@@ -3668,7 +3791,7 @@ paths:
       description: |-
         Access: close session: own session (access-40); a gone or lapsed session succeeds (delivery-07). Rules: delivery-05, delivery-07, access-40.
 
-        Ends the session at once and discards its cursors and pending batch; an armed watch ends with `replaced`. Closing a closed, lapsed or gone session of the caller succeeds.
+        Ends the session at once and discards its cursors and pending batch; an armed watch ends with `replaced`. Closing the caller's lapsed session ends it. Closing an already closed or gone session succeeds.
       parameters:
       - $ref: '#/components/parameters/RequestId'
       - $ref: '#/components/parameters/IdempotencyKey'
@@ -3679,6 +3802,8 @@ paths:
           headers:
             X-Request-Id:
               $ref: '#/components/headers/XRequestId'
+            Cache-Control:
+              $ref: '#/components/headers/CacheControl'
         '400':
           $ref: '#/components/responses/ValidationError'
         '401':
@@ -3714,6 +3839,8 @@ paths:
           headers:
             X-Request-Id:
               $ref: '#/components/headers/XRequestId'
+            Cache-Control:
+              $ref: '#/components/headers/CacheControl'
           content:
             application/json:
               schema:
@@ -3767,6 +3894,8 @@ paths:
           headers:
             X-Request-Id:
               $ref: '#/components/headers/XRequestId'
+            Cache-Control:
+              $ref: '#/components/headers/CacheControl'
           content:
             application/json:
               schema:
@@ -3837,6 +3966,8 @@ paths:
           headers:
             X-Request-Id:
               $ref: '#/components/headers/XRequestId'
+            Cache-Control:
+              $ref: '#/components/headers/CacheControl'
           content:
             application/json:
               schema:
@@ -3868,7 +3999,7 @@ paths:
       description: |-
         Access: watch: own session; wakes only for channels it may `read`; a filter as for receive (access-15). Rules: delivery-31 to delivery-36, delivery-07, message-42, access-40.
 
-        Returns as soon as a deliverable message is committed above `after` (without `after` the watch starts at the session's cursors, delivery-31), or when `timeout` passes (at most `watch_max_seconds`, default 50). A newer watch on the session ends this one with `replaced` (409, do not retry).
+        Returns as soon as a deliverable message is committed above `after` (without `after` the watch starts at the session's cursors, delivery-31), or when `timeout` passes (at most `watch_max_seconds`, default 50; a larger `timeout` is `validation` naming `timeout`). A timeout may come early: a stopping replica answers one, and the client arms again. A replica refuses a watch with retryable `unavailable` (503) if it already holds 16 for that identity or 4096 in total. A half-open connection keeps its slot until the watch ends or the server detects the disconnect. A newer watch or a successful resume of the session ends this watch with `replaced` on every replica within 3 seconds (409, do not retry). The watch counts as session activity through its requested timeout, even after an early answer.
       parameters:
       - $ref: '#/components/parameters/RequestId'
       - $ref: '#/components/parameters/PathSessionId'
@@ -3899,6 +4030,7 @@ paths:
           items:
             $ref: '#/components/schemas/ChannelId'
           maxItems: 100
+          uniqueItems: true
           example:
           - 12
         style: form
@@ -3918,6 +4050,8 @@ paths:
           headers:
             X-Request-Id:
               $ref: '#/components/headers/XRequestId'
+            Cache-Control:
+              $ref: '#/components/headers/CacheControl'
           content:
             application/json:
               schema:
@@ -3926,6 +4060,7 @@ paths:
                 outcome: wake
                 highest_seq: 1042
                 count: 2
+                count_capped: false
                 channels:
                 - 12
         '400':
@@ -3974,6 +4109,8 @@ paths:
           headers:
             X-Request-Id:
               $ref: '#/components/headers/XRequestId'
+            Cache-Control:
+              $ref: '#/components/headers/CacheControl'
           content:
             application/json:
               schema:
@@ -4031,6 +4168,8 @@ paths:
           headers:
             X-Request-Id:
               $ref: '#/components/headers/XRequestId'
+            Cache-Control:
+              $ref: '#/components/headers/CacheControl'
           content:
             application/json:
               schema:
@@ -4092,6 +4231,8 @@ paths:
           headers:
             X-Request-Id:
               $ref: '#/components/headers/XRequestId'
+            Cache-Control:
+              $ref: '#/components/headers/CacheControl'
           content:
             application/json:
               schema:
@@ -4106,6 +4247,8 @@ paths:
           headers:
             X-Request-Id:
               $ref: '#/components/headers/XRequestId'
+            Cache-Control:
+              $ref: '#/components/headers/CacheControl'
           content:
             application/json:
               schema:
@@ -4170,6 +4313,8 @@ paths:
           headers:
             X-Request-Id:
               $ref: '#/components/headers/XRequestId'
+            Cache-Control:
+              $ref: '#/components/headers/CacheControl'
         '400':
           $ref: '#/components/responses/ValidationError'
         '401':
@@ -4205,6 +4350,8 @@ paths:
           headers:
             X-Request-Id:
               $ref: '#/components/headers/XRequestId'
+            Cache-Control:
+              $ref: '#/components/headers/CacheControl'
           content:
             application/json:
               schema:
@@ -4248,6 +4395,8 @@ paths:
           headers:
             X-Request-Id:
               $ref: '#/components/headers/XRequestId'
+            Cache-Control:
+              $ref: '#/components/headers/CacheControl'
           content:
             application/json:
               schema:
@@ -4301,6 +4450,8 @@ paths:
           headers:
             X-Request-Id:
               $ref: '#/components/headers/XRequestId'
+            Cache-Control:
+              $ref: '#/components/headers/CacheControl'
           content:
             application/json:
               schema:
@@ -4313,6 +4464,8 @@ paths:
           headers:
             X-Request-Id:
               $ref: '#/components/headers/XRequestId'
+            Cache-Control:
+              $ref: '#/components/headers/CacheControl'
           content:
             application/json:
               schema:
@@ -4410,6 +4563,8 @@ paths:
           headers:
             X-Request-Id:
               $ref: '#/components/headers/XRequestId'
+            Cache-Control:
+              $ref: '#/components/headers/CacheControl'
         '400':
           $ref: '#/components/responses/ValidationError'
         '401':
@@ -4448,6 +4603,8 @@ paths:
           headers:
             X-Request-Id:
               $ref: '#/components/headers/XRequestId'
+            Cache-Control:
+              $ref: '#/components/headers/CacheControl'
           content:
             application/json:
               schema:
@@ -4548,7 +4705,7 @@ components:
       type: http
       scheme: bearer
       bearerFormat: amreg_ opaque registration access token
-      description: The RFC 7592 registration access token (identity-67).
+      description: 'The RFC 7592 registration access token: the agent''s current one, or the one that authorized its latest client update while identity-72 allows (identity-67, identity-72).'
     inspectorKey:
       type: http
       scheme: bearer
@@ -4699,6 +4856,13 @@ components:
         $ref: '#/components/schemas/Name'
       example: orchestrator
   headers:
+    CacheControl:
+      description: no-store on every response (api-74; RFC 6749 requires it of the OAuth responses).
+      schema:
+        type: string
+        maxLength: 32
+        example: no-store
+      example: no-store
     XRequestId:
       description: 'The request id: the caller''s, or the one the server assigned (api-60).'
       schema:
@@ -4723,6 +4887,8 @@ components:
       headers:
         X-Request-Id:
           $ref: '#/components/headers/XRequestId'
+        Cache-Control:
+          $ref: '#/components/headers/CacheControl'
       content:
         application/problem+json:
           schema:
@@ -4740,6 +4906,8 @@ components:
       headers:
         X-Request-Id:
           $ref: '#/components/headers/XRequestId'
+        Cache-Control:
+          $ref: '#/components/headers/CacheControl'
       content:
         application/problem+json:
           schema:
@@ -4757,6 +4925,8 @@ components:
       headers:
         X-Request-Id:
           $ref: '#/components/headers/XRequestId'
+        Cache-Control:
+          $ref: '#/components/headers/CacheControl'
       content:
         application/problem+json:
           schema:
@@ -4774,6 +4944,8 @@ components:
       headers:
         X-Request-Id:
           $ref: '#/components/headers/XRequestId'
+        Cache-Control:
+          $ref: '#/components/headers/CacheControl'
       content:
         application/problem+json:
           schema:
@@ -4791,6 +4963,8 @@ components:
       headers:
         X-Request-Id:
           $ref: '#/components/headers/XRequestId'
+        Cache-Control:
+          $ref: '#/components/headers/CacheControl'
       content:
         application/problem+json:
           schema:
@@ -4808,6 +4982,8 @@ components:
       headers:
         X-Request-Id:
           $ref: '#/components/headers/XRequestId'
+        Cache-Control:
+          $ref: '#/components/headers/CacheControl'
       content:
         application/problem+json:
           schema:
@@ -4821,22 +4997,24 @@ components:
             retryable: false
             request_id: 3f2a9c1e-7b4d-4e8a-9c2f-5d6e7f8a9b0c
     SessionLapsedOrReplaced:
-      description: The session has lapsed (session_lapsed, delivery-07) or a newer watch ended this one (replaced,
+      description: The session has lapsed (session_lapsed, delivery-07) or a new watch, successful resume or close ended the watch (replaced,
         delivery-32; do not retry). Both are 409.
       headers:
         X-Request-Id:
           $ref: '#/components/headers/XRequestId'
+        Cache-Control:
+          $ref: '#/components/headers/CacheControl'
       content:
         application/problem+json:
           schema:
             $ref: '#/components/schemas/Problem'
           example:
             type: urn:agentmesh:problem:replaced
-            title: The session has lapsed (session_lapsed, delivery-07) or a newer watch ended this one (replaced,
+            title: The session has lapsed (session_lapsed, delivery-07) or a new watch, successful resume or close ended the watch (replaced,
               delivery-32; do not retry). Both are 409.
             status: 409
             code: replaced
-            detail: A newer watch on the session ended this one.
+            detail: A new watch, a successful resume or closing the session ended this watch.
             retryable: false
             request_id: 3f2a9c1e-7b4d-4e8a-9c2f-5d6e7f8a9b0c
     ConflictOrSessionLapsed:
@@ -4845,6 +5023,8 @@ components:
       headers:
         X-Request-Id:
           $ref: '#/components/headers/XRequestId'
+        Cache-Control:
+          $ref: '#/components/headers/CacheControl'
       content:
         application/problem+json:
           schema:
@@ -4863,6 +5043,8 @@ components:
       headers:
         X-Request-Id:
           $ref: '#/components/headers/XRequestId'
+        Cache-Control:
+          $ref: '#/components/headers/CacheControl'
       content:
         application/problem+json:
           schema:
@@ -4880,6 +5062,8 @@ components:
       headers:
         X-Request-Id:
           $ref: '#/components/headers/XRequestId'
+        Cache-Control:
+          $ref: '#/components/headers/CacheControl'
       content:
         application/problem+json:
           schema:
@@ -4897,6 +5081,8 @@ components:
       headers:
         X-Request-Id:
           $ref: '#/components/headers/XRequestId'
+        Cache-Control:
+          $ref: '#/components/headers/CacheControl'
         Retry-After:
           $ref: '#/components/headers/RetryAfter'
       content:
@@ -4916,6 +5102,8 @@ components:
       headers:
         X-Request-Id:
           $ref: '#/components/headers/XRequestId'
+        Cache-Control:
+          $ref: '#/components/headers/CacheControl'
       content:
         application/problem+json:
           schema:
@@ -4933,6 +5121,8 @@ components:
       headers:
         X-Request-Id:
           $ref: '#/components/headers/XRequestId'
+        Cache-Control:
+          $ref: '#/components/headers/CacheControl'
       content:
         application/problem+json:
           schema:
@@ -4950,6 +5140,8 @@ components:
       headers:
         X-Request-Id:
           $ref: '#/components/headers/XRequestId'
+        Cache-Control:
+          $ref: '#/components/headers/CacheControl'
       content:
         application/problem+json:
           schema:
@@ -4963,18 +5155,13 @@ components:
             retryable: true
             request_id: 3f2a9c1e-7b4d-4e8a-9c2f-5d6e7f8a9b0c
     OAuthBadRequest:
-      description: The request is malformed or refused (invalid_request, invalid_grant or invalid_client_metadata;
-        HTTP 400).
+      description: The request is malformed or refused (invalid_request, invalid_grant,
+        invalid_client_metadata or unsupported_grant_type; HTTP 400).
       headers:
         X-Request-Id:
           $ref: '#/components/headers/XRequestId'
         Cache-Control:
-          description: no-store, as RFC 6749 requires for these responses.
-          schema:
-            type: string
-            maxLength: 32
-            example: no-store
-          example: no-store
+          $ref: '#/components/headers/CacheControl'
       content:
         application/json:
           schema:
@@ -4989,12 +5176,7 @@ components:
         X-Request-Id:
           $ref: '#/components/headers/XRequestId'
         Cache-Control:
-          description: no-store, as RFC 6749 requires for these responses.
-          schema:
-            type: string
-            maxLength: 32
-            example: no-store
-          example: no-store
+          $ref: '#/components/headers/CacheControl'
       content:
         application/json:
           schema:
@@ -5009,12 +5191,7 @@ components:
         X-Request-Id:
           $ref: '#/components/headers/XRequestId'
         Cache-Control:
-          description: no-store, as RFC 6749 requires for these responses.
-          schema:
-            type: string
-            maxLength: 32
-            example: no-store
-          example: no-store
+          $ref: '#/components/headers/CacheControl'
       content:
         application/json:
           schema:
@@ -5028,12 +5205,7 @@ components:
         X-Request-Id:
           $ref: '#/components/headers/XRequestId'
         Cache-Control:
-          description: no-store, as RFC 6749 requires for these responses.
-          schema:
-            type: string
-            maxLength: 32
-            example: no-store
-          example: no-store
+          $ref: '#/components/headers/CacheControl'
         Retry-After:
           $ref: '#/components/headers/RetryAfter'
       content:
@@ -5045,17 +5217,12 @@ components:
             error_description: Over the authentication rate limit (temporarily_unavailable; HTTP 429, api-32); carries
               Retry-After.
     OAuthUnavailable:
-      description: A dependency is unavailable (temporarily_unavailable; HTTP 503, identity-31).
+      description: A dependency is unavailable, or the outcome of the request is unknown (temporarily_unavailable; HTTP 503, identity-25, identity-31).
       headers:
         X-Request-Id:
           $ref: '#/components/headers/XRequestId'
         Cache-Control:
-          description: no-store, as RFC 6749 requires for these responses.
-          schema:
-            type: string
-            maxLength: 32
-            example: no-store
-          example: no-store
+          $ref: '#/components/headers/CacheControl'
       content:
         application/json:
           schema:
@@ -5223,8 +5390,9 @@ components:
         model: opus
     OpaqueCursor:
       type: string
-      description: An opaque cursor (api-40). Valid only for the same operation, caller and filters, and for one
-        hour; anything else is refused with validation.
+      description: An opaque, unsigned cursor that encodes a position only (api-40). Its binding to the operation, caller and
+        filters and its one-hour expiry are advisory; the filters and the caller always come from the request, and every
+        page is filtered for the caller. One that does not decode is refused with validation.
       minLength: 1
       maxLength: 2048
       pattern: ^[A-Za-z0-9._~+/=-]+$
@@ -5350,6 +5518,7 @@ components:
           - invalid_grant
           - invalid_request
           - invalid_client_metadata
+          - unsupported_grant_type
           - temporarily_unavailable
           example: invalid_client
         error_description:
@@ -5538,7 +5707,8 @@ components:
               example: open
             sign_in_issuers:
               type: array
-              description: The issuers of the configured human sign-in providers (identity-30).
+              description: The issuers of the configured human sign-in providers (identity-30). Absent when none is configured
+                (api-71).
               items:
                 type: string
                 format: uri
@@ -5551,7 +5721,6 @@ components:
           - inboxes
           - semantic_search
           - registration
-          - sign_in_issuers
           example:
             inboxes: true
             semantic_search: false
@@ -5599,7 +5768,8 @@ components:
           example: http://localhost:8420/oauth/revoke
         grant_types_supported:
           type: array
-          description: The supported grants.
+          description: The grants the server supports (identity-29). Part 2 lists client_credentials only; the token exchange
+            grant is listed when human sign-in lands (ADR 0005 Decision 9).
           items:
             type: string
             enum:
@@ -5609,7 +5779,6 @@ components:
           maxItems: 2
           example:
           - client_credentials
-          - urn:ietf:params:oauth:grant-type:token-exchange
         token_endpoint_auth_methods_supported:
           type: array
           description: The supported client authentication methods (identity-20).
@@ -5650,7 +5819,6 @@ components:
         revocation_endpoint: http://localhost:8420/oauth/revoke
         grant_types_supported:
         - client_credentials
-        - urn:ietf:params:oauth:grant-type:token-exchange
         token_endpoint_auth_methods_supported:
         - client_secret_basic
         - private_key_jwt
@@ -6025,6 +6193,7 @@ components:
           minLength: 1
           maxLength: 512
           example: amsec_Zm9vYmFyYmF6cXV4
+          x-secret: true
         client_secret_expires_at:
           type: integer
           description: 'Always 0: the secret has no expiry (RFC 7591). Present when client_secret is.'
@@ -6035,11 +6204,12 @@ components:
           $ref: '#/components/schemas/Jwks'
         registration_access_token:
           type: string
-          description: The RFC 7592 registration access token, prefixed amreg_, returned once; replaced by every
-            management call (identity-67).
+          description: The RFC 7592 registration access token, prefixed amreg_, returned once; the agent's current
+            token from this response on. Every management call replaces it, and the replaced token stays valid only as identity-72 allows (identity-67).
           minLength: 1
           maxLength: 512
           example: amreg_Zm9vYmFyYmF6cXV4
+          x-secret: true
         registration_client_uri:
           type: string
           format: uri
@@ -6097,6 +6267,7 @@ components:
           maxLength: 8192
           pattern: ^[A-Za-z0-9._-]+$
           example: eyJhbGciOiJFZERTQSJ9.eyJpc3MiOiJvcmNoZXN0cmF0b3IifQ.c2ln
+          x-secret: true
         subject_token:
           type: string
           description: The provider ID token, for token exchange (identity-31).
@@ -6104,6 +6275,7 @@ components:
           maxLength: 16384
           pattern: ^[A-Za-z0-9._-]+$
           example: eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiIxMjMifQ.c2ln
+          x-secret: true
         subject_token_type:
           type: string
           description: The type of subject_token, for token exchange.
@@ -6128,6 +6300,7 @@ components:
           minLength: 1
           maxLength: 512
           example: amtok_Zm9vYmFyYmF6cXV4
+          x-secret: true
         token_type:
           type: string
           description: Always Bearer.
@@ -6158,7 +6331,8 @@ components:
     RevocationRequest:
       type: object
       description: A form-encoded RFC 7009 revocation request (identity-26). A request that presents a server token needs
-        no client authentication; otherwise the client authenticates by HTTP Basic or by client_assertion.
+        no client authentication. Any other value answers 200 and changes nothing. Client authentication is optional; it
+        is refused with invalid_client only when it is presented and fails (identity-26).
       properties:
         token:
           type: string
@@ -6166,11 +6340,11 @@ components:
           minLength: 1
           maxLength: 512
           example: amtok_Zm9vYmFyYmF6cXV4
+          x-secret: true
         token_type_hint:
           type: string
-          description: Optional hint.
-          enum:
-          - access_token
+          description: Optional hint. Any value the server does not recognize is ignored and does not influence the response (RFC 7009 section 2.2, identity-26).
+          maxLength: 64
           example: access_token
         client_id:
           $ref: '#/components/schemas/Name'
@@ -6187,6 +6361,7 @@ components:
           maxLength: 8192
           pattern: ^[A-Za-z0-9._-]+$
           example: eyJhbGciOiJFZERTQSJ9.eyJpc3MiOiJvcmNoZXN0cmF0b3IifQ.c2ln
+          x-secret: true
       required:
       - token
       additionalProperties: false
@@ -6462,6 +6637,7 @@ components:
           minLength: 1
           maxLength: 512
           example: amsec_Zm9vYmFyYmF6cXV4
+          x-secret: true
         registration_access_token:
           type: string
           description: The RFC 7592 registration access token of a created agent, returned once (identity-50, identity-67).
@@ -6469,6 +6645,7 @@ components:
           minLength: 1
           maxLength: 512
           example: amreg_Zm9vYmFyYmF6cXV4
+          x-secret: true
       required:
       - identity
       example:
@@ -6497,10 +6674,11 @@ components:
           minLength: 1
           maxLength: 512
           example: amenr_Zm9vYmFyYmF6cXV4
+          x-secret: true
         expires_at:
           type: string
           format: date-time
-          description: 'For an agent: when that enrollment token expires (24 hours).'
+          description: 'For an agent: when that enrollment token expires (5 minutes by default, 1 second to 7 days; ADR 0005 Decision 31).'
           example: '2026-12-07T14:03:07.123Z'
       example:
         enrollment_token: amenr_Zm9vYmFyYmF6cXV4
@@ -6599,11 +6777,13 @@ components:
           minimum: 1
           maximum: 1000
           example: 10
-        expires_at:
-          type: string
-          format: date-time
-          description: Must be in the future.
-          example: '2026-12-07T14:03:07.123Z'
+        expires_in:
+          type: integer
+          description: Token lifetime in seconds, computed from the database clock (1 to 604800, default 300; identity-54, ADR 0005 Decision 31).
+          minimum: 1
+          maximum: 604800
+          default: 300
+          example: 300
         label:
           $ref: '#/components/schemas/Name'
         identity_name:
@@ -6612,11 +6792,10 @@ components:
           $ref: '#/components/schemas/ScopeId'
       required:
       - uses
-      - expires_at
       additionalProperties: false
       example:
         uses: 10
-        expires_at: '2026-12-07T14:03:07.123Z'
+        expires_in: 300
         label: ci-agents
     CreatedEnrollmentToken:
       type: object
@@ -6628,6 +6807,7 @@ components:
           minLength: 1
           maxLength: 512
           example: amenr_Zm9vYmFyYmF6cXV4
+          x-secret: true
         enrollment_token:
           $ref: '#/components/schemas/EnrollmentToken'
       required:
@@ -7542,8 +7722,7 @@ components:
         thread_root: 1042
     HistoryPage:
       type: object
-      description: 'A history page (message-50, message-51). Pages by seq: without `after` pass the page''s lowest seq as
-        `before` to continue, with `after` pass its highest seq as `after`; no cursor exists.'
+      description: 'A history page (message-50, message-51). Pages by seq, bounded to at most `limit` items, 1 MiB of `size_bytes` (first matching message always included), and 1,000 examined messages per filtered page. A short or empty page is not the end; only `has_older` or `has_newer` being `false` is. Without `after`, pass `next_before` (present whenever `has_older` is `true`) as `before` to continue; with `after`, pass `next_after` (present whenever `has_newer` is `true`) as `after`.'
       properties:
         items:
           type: array
@@ -7578,12 +7757,16 @@ components:
               relayed_by: 7
         has_older:
           type: boolean
-          description: Present without `after`. Whether older messages exist than the page's lowest seq (message-51).
+          description: Present without `after`. Whether unexamined older messages remain (message-51).
           example: true
         has_newer:
           type: boolean
-          description: Present with `after`. Whether newer messages exist than the page's highest seq (message-51).
+          description: Present with `after`. Whether unexamined newer messages remain (message-51).
           example: false
+        next_before:
+          $ref: '#/components/schemas/Seq'
+        next_after:
+          $ref: '#/components/schemas/Seq'
         lowest_retained_seq:
           $ref: '#/components/schemas/Seq'
       required:
@@ -7615,10 +7798,11 @@ components:
             external_user: U42
             relayed_by: 7
         has_older: true
-        lowest_retained_seq: 1042
+        next_before: 1042
+        lowest_retained_seq: 1010
     OpenSessionRequest:
       type: object
-      description: Opens or resumes a session (delivery-01, delivery-04, delivery-37 to delivery-44).
+      description: Opens or resumes a session (delivery-01, delivery-04, delivery-37 to delivery-44, delivery-46, delivery-47).
       properties:
         hint:
           $ref: '#/components/schemas/Name'
@@ -7628,7 +7812,8 @@ components:
           minLength: 1
           maxLength: 512
           pattern: ^[A-Za-z0-9._~+/=-]+$
-          example: rsm_Zm9vYmFy
+          example: amres_Zm9vYmFy
+          x-secret: true
         context:
           $ref: '#/components/schemas/Context'
         backlog:
@@ -7668,7 +7853,8 @@ components:
           description: Returned once; a resume issues a new one and the old stops working (delivery-04).
           minLength: 1
           maxLength: 512
-          example: rsm_Zm9vYmFy
+          example: amres_Zm9vYmFy
+          x-secret: true
         lease_expires_at:
           type: string
           format: date-time
@@ -7688,7 +7874,7 @@ components:
       example:
         id: s_01HXYZ
         display_name: orchestrator
-        resume_token: rsm_Zm9vYmFy
+        resume_token: amres_Zm9vYmFy
         lease_expires_at: '2026-12-07T14:03:07.123Z'
         resumed: false
     SessionLease:
@@ -7910,10 +8096,14 @@ components:
           $ref: '#/components/schemas/Seq'
         count:
           type: integer
-          description: Messages waiting. Present on a wake.
+          description: Messages waiting, up to 100. Present on a wake.
           minimum: 1
-          maximum: 9007199254740991
+          maximum: 100
           example: 2
+        count_capped:
+          type: boolean
+          description: True when at least 100 messages are waiting. Present on every wake.
+          example: false
         channels:
           type: array
           description: The channels with waiting messages. Present on a wake.
@@ -7928,6 +8118,7 @@ components:
         outcome: wake
         highest_seq: 1042
         count: 2
+        count_capped: false
         channels:
         - 12
     SubscribeRequest:

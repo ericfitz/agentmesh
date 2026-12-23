@@ -171,7 +171,7 @@ func TestRule_api_10(t *testing.T) {
 			{"GET", "//v1/info"}, {"GET", "/v1/../v1/info"}, {"HEAD", "/livez"},
 		} {
 			// Raw request lines, so the client does not clean the path.
-			resp, body, _ := rawH1(t, srv, tc.method+" "+tc.path+" HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer "+validToken, nil)
+			resp, body, _ := rawH1(t, srv, tc.method+" "+tc.path+" HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer "+validToken, nil)
 			if tc.method == "HEAD" {
 				if resp.StatusCode != 404 || resp.Header.Get("Content-Type") != "application/problem+json" {
 					t.Errorf("HEAD /livez: %d %v", resp.StatusCode, resp.Header)
@@ -255,7 +255,7 @@ func TestRule_api_20(t *testing.T) {
 
 			// Declared 1025: refused at once.
 			if p == h1 {
-				resp, b, _ := rawH1(t, srv, "POST /v1/channels HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer "+validToken+"\r\nContent-Type: application/json\r\nContent-Length: 1025", nil)
+				resp, b, _ := rawH1(t, srv, "POST /v1/channels HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer "+validToken+"\r\nContent-Type: application/json\r\nContent-Length: 1025", nil)
 				checkProblem(t, resp, b, 413, "payload_too_large")
 			} else {
 				resp, b := do(bytes.NewReader(channelBody(bound+1)), bound+1)
@@ -264,7 +264,7 @@ func TestRule_api_20(t *testing.T) {
 			// Undeclared 1025 and 10 MiB: 413, the handler never ran.
 			for _, n := range []int64{bound + 1, 10 << 20} {
 				if p == h1 {
-					head := "POST /v1/channels HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer " + validToken + "\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked"
+					head := "POST /v1/channels HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer " + validToken + "\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked"
 					resp, b, _ := rawH1(t, srv, head, chunked(&countingReader{n: n}))
 					checkProblem(t, resp, b, 413, "payload_too_large")
 				} else {
@@ -350,7 +350,7 @@ func TestBounds_SlowBody(t *testing.T) {
 			srv, c := ts.Serve(p)
 			start := time.Now()
 			if p == h1 {
-				head := "POST /v1/channels HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer " + validToken + "\r\nContent-Type: application/json\r\nContent-Length: 100"
+				head := "POST /v1/channels HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer " + validToken + "\r\nContent-Type: application/json\r\nContent-Length: 100"
 				resp, b, conn := rawH1(t, srv, head, strings.NewReader("{\"n"))
 				pr := checkProblem(t, resp, b, 400, "validation")
 				if pr["detail"] != "request body could not be read" {
@@ -428,7 +428,7 @@ func TestBounds_DeadlineCleared(t *testing.T) {
 func TestBounds_UnreadBodyCloses(t *testing.T) {
 	ts := newTestServer(t, func(d *Deps) { d.MaxRequestBytes = 1024 })
 	srv, _ := ts.Serve(h1)
-	resp, _, conn := rawH1(t, srv, "POST /v1/channels HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer "+validToken+"\r\nContent-Type: application/json\r\nContent-Length: 1025", nil)
+	resp, _, conn := rawH1(t, srv, "POST /v1/channels HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer "+validToken+"\r\nContent-Type: application/json\r\nContent-Length: 1025", nil)
 	if resp.StatusCode != 413 || !resp.Close {
 		t.Errorf("declared oversize: status %d, Connection %q", resp.StatusCode, resp.Header.Get("Connection"))
 	}
@@ -437,11 +437,11 @@ func TestBounds_UnreadBodyCloses(t *testing.T) {
 		t.Errorf("declared oversize: connection not closed within 1 second: %v", err)
 	}
 	body := channelBody(64)
-	resp, _, _ = rawH1(t, srv, "POST /v1/channels HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer "+validToken+"\r\nContent-Type: application/json\r\nContent-Length: 64", bytes.NewReader(body))
+	resp, _, _ = rawH1(t, srv, "POST /v1/channels HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer "+validToken+"\r\nContent-Type: application/json\r\nContent-Length: 64", bytes.NewReader(body))
 	if resp.StatusCode != 201 || resp.Close {
 		t.Errorf("read body: status %d, Connection %q", resp.StatusCode, resp.Header.Get("Connection"))
 	}
-	resp, _, _ = rawH1(t, srv, "GET /v1/channels HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer "+validToken, nil)
+	resp, _, _ = rawH1(t, srv, "GET /v1/channels HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer "+validToken, nil)
 	if resp.StatusCode != 200 || resp.Close {
 		t.Errorf("no body: status %d, Connection %q", resp.StatusCode, resp.Header.Get("Connection"))
 	}
@@ -589,11 +589,11 @@ func TestBounds_BodylessOperation(t *testing.T) {
 	pr, pw := io.Pipe()
 	t.Cleanup(func() { _ = pw.Close() })
 	go func() { _, _ = io.WriteString(pw, "5\r\nhello\r\n") }()
-	resp, _, _ := rawH1(t, srv, "GET /livez HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked", pr)
+	resp, _, _ := rawH1(t, srv, "GET /livez HTTP/1.1\r\nHost: 127.0.0.1\r\nTransfer-Encoding: chunked", pr)
 	if resp.StatusCode != 400 || !resp.Close || time.Since(start) > time.Second {
 		t.Errorf("h1 chunked: status %d Connection %q after %v", resp.StatusCode, resp.Header.Get("Connection"), time.Since(start))
 	}
-	resp, _, _ = rawH1(t, srv, "GET /livez HTTP/1.1\r\nHost: x\r\nContent-Length: 4096", nil)
+	resp, _, _ = rawH1(t, srv, "GET /livez HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 4096", nil)
 	if resp.StatusCode != 400 || !resp.Close {
 		t.Errorf("h1 declared over the bound: status %d", resp.StatusCode)
 	}

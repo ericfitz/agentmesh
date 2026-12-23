@@ -12,6 +12,8 @@ import (
 	"testing"
 	"time"
 
+	goora "github.com/sijms/go-ora/v2"
+
 	"github.com/ericfitz/agentmesh/internal/store/dialect"
 )
 
@@ -184,5 +186,20 @@ func TestNewConnector_DialerGuardsSockets(t *testing.T) {
 				got <- len(b)
 			}()
 		}
+	}
+}
+
+// TestDialect_TextValue: a text column is a CLOB, bound as go-ora's Clob
+// (a plain string over 32767 bytes does not bind to one); an empty string is
+// NULL, as Oracle stores it. The live proof is TestText_RoundTrip.
+func TestDialect_TextValue(t *testing.T) {
+	d := Dialect{}
+	long := strings.Repeat("x", 65536)
+	got, ok := d.Text(long).(goora.Clob)
+	if !ok || !got.Valid || got.String != long {
+		t.Errorf("Text(long) = %#v, want a valid Clob holding the string", d.Text(long))
+	}
+	if got := d.Text(""); got != nil {
+		t.Errorf("Text(\"\") = %#v, want nil", got)
 	}
 }

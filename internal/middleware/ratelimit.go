@@ -19,7 +19,7 @@ func rateLimited(retryAfter time.Duration) *problem.Error {
 }
 
 // identityKey is a principal's limiter key: its id, bounded.
-func identityKey(p access.Principal) string { return strconv.FormatInt(p.IdentityID, 10) }
+func identityKey(p access.Principal) string { return strconv.FormatInt(p.IdentityID(), 10) }
 
 // RequestLimit is api-30's limit on requests per identity, judged on headers
 // after authentication: an authenticated request to an operation that is
@@ -41,6 +41,16 @@ func RequestLimit(l *ratelimit.Limiter) func(http.Handler) http.Handler {
 	}
 }
 
+type sourceAddrKey struct{}
+
+// SourceAddressFrom returns the api-32 source address resolved by AddressLimit
+// for ctx (including trusted_proxies X-Forwarded-For resolution, IPv6 /64
+// bucketing, and "unix" for Unix-socket peers), or "" when none was recorded.
+func SourceAddressFrom(ctx context.Context) string {
+	s, _ := ctx.Value(sourceAddrKey{}).(string)
+	return s
+}
+
 // AddressLimit is api-32's limit on every attempt per source address at the
 // four authentication endpoints, judged on headers. A refusal is HTTP 429
 // with the OAuth error temporarily_unavailable and Retry-After.
@@ -48,10 +58,12 @@ func AddressLimit(l *ratelimit.Limiter, trusted []netip.Prefix) func(http.Handle
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if op := OpFrom(r.Context()); op != nil && op.AuthEndpoint {
-				if allowed, ra := l.Allow(ratelimit.SourceAddress(r, trusted), 1); !allowed {
+				addr := ratelimit.SourceAddress(r, trusted)
+				if allowed, ra := l.Allow(addr, 1); !allowed {
 					problem.WriteOAuth(w, r, http.StatusTooManyRequests, "temporarily_unavailable", ra)
 					return
 				}
+				r = r.WithContext(context.WithValue(r.Context(), sourceAddrKey{}, addr))
 			}
 			next.ServeHTTP(w, r)
 		})

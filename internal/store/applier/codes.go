@@ -17,7 +17,8 @@ import (
 // from the design, plus two additions of the plan: 42704, which Postgres
 // answers for a constraint that is already gone, and 42P16, which it answers
 // for a primary key added again (Catalog.Has checks the key's name, kind and
-// columns as for any other). IF NOT EXISTS is never used.
+// columns as for any other). ORA-01418 (no such index) is Oracle's answer to a
+// drop-index that is already done. IF NOT EXISTS is never used.
 var (
 	createCodes = map[dialect.Engine][]string{
 		dialect.Oracle: {"ORA-00955", "ORA-01430", "ORA-01408", "ORA-02260", "ORA-02261", "ORA-02264",
@@ -25,7 +26,7 @@ var (
 		dialect.Postgres: {"42P07", "42701", "42710", "42P16"},
 	}
 	dropCodes = map[dialect.Engine][]string{
-		dialect.Oracle:   {"ORA-00942", "ORA-00904", "ORA-02443"},
+		dialect.Oracle:   {"ORA-00942", "ORA-00904", "ORA-02443", "ORA-01418"},
 		dialect.Postgres: {"42P01", "42703", "42704"},
 	}
 )
@@ -37,7 +38,7 @@ func tolerated(e dialect.Engine, k dialect.Kind) []string {
 	case dialect.KindTable, dialect.KindColumn, dialect.KindNotNull, dialect.KindNull,
 		dialect.KindIndex, dialect.KindConstraint:
 		return createCodes[e]
-	case dialect.KindDropTable, dialect.KindDropColumn, dialect.KindDropConstraint:
+	case dialect.KindDropTable, dialect.KindDropColumn, dialect.KindDropConstraint, dialect.KindDropIndex:
 		return dropCodes[e]
 	}
 	return nil

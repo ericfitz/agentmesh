@@ -32,7 +32,7 @@ func TestForUpdate_RefusesNonPositiveWait(t *testing.T) {
 		{24 * time.Hour, setupFor("86400000ms")},
 	} {
 		s, x, r, err := (Dialect{}).ForUpdate(c.w)
-		if err != nil || s != c.want || x != " FOR UPDATE" || r != "SELECT set_config('lock_timeout', current_setting('agentmesh.saved_lock_timeout'), true)" {
+		if err != nil || s != c.want || x != " FOR NO KEY UPDATE" || r != "SELECT set_config('lock_timeout', current_setting('agentmesh.saved_lock_timeout'), true)" {
 			t.Errorf("ForUpdate(%v) = %q %q %q %v", c.w, s, x, r, err)
 		}
 	}
@@ -42,6 +42,7 @@ func TestDialect_Text(t *testing.T) {
 	d := Dialect{}
 	for _, c := range []struct{ got, want string }{
 		{d.NowPlusMillis("$2"), "(SELECT clock_timestamp()) + $2::double precision * interval '1 millisecond'"},
+		{d.TimeParam("$2"), "$2"},
 		{d.Limit("$3"), " LIMIT $3"},
 		{d.KeysetAfter("n", "id", "$1", "$2", "$3"), "n >= $1 AND (n > $2 OR id > $3)"},
 		{d.Upsert("probe", []string{"name"}, []string{"n", "flag"}),
@@ -84,6 +85,8 @@ func TestDialect_RefusesBadText(t *testing.T) {
 		"Limit :1":                func() { d.Limit(":1") },
 		"Limit injected":          func() { d.Limit("$1; DROP") },
 		"NowPlusMillis literal":   func() { d.NowPlusMillis("1500") },
+		"TimeParam literal":       func() { d.TimeParam("now()") },
+		"TimeParam oracle form":   func() { d.TimeParam(":1") },
 		"KeysetAfter column":      func() { d.KeysetAfter("n) OR (1=1", "id", "$1", "$2", "$3") },
 		"KeysetAfter placeholder": func() { d.KeysetAfter("n", "id", "$1", "$0", "$3") },
 		"KeysetAfter reused":      func() { d.KeysetAfter("n", "id", "$1", "$1", "$2") },
@@ -105,4 +108,17 @@ func setupFor(ms string) string {
 	return "SELECT set_config('lock_timeout', '" + ms + "', true)" +
 		" FROM (SELECT set_config('agentmesh.saved_lock_timeout', current_setting('lock_timeout'), true) AS saved) s" +
 		" WHERE s.saved IS NOT NULL"
+}
+
+// TestDialect_TextValue: the value bound for a text column is the string
+// itself, and an empty string is NULL (Oracle stores "" as NULL, so both
+// engines treat it alike).
+func TestDialect_TextValue(t *testing.T) {
+	d := Dialect{}
+	if got := d.Text("a\nb"); got != "a\nb" {
+		t.Errorf("Text = %#v, want the string", got)
+	}
+	if got := d.Text(""); got != nil {
+		t.Errorf("Text(\"\") = %#v, want nil", got)
+	}
 }

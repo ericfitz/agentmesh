@@ -6,6 +6,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
+	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -21,7 +23,9 @@ import (
 	"github.com/ericfitz/agentmesh/internal/apitest"
 	"github.com/ericfitz/agentmesh/internal/store"
 	"github.com/ericfitz/agentmesh/internal/store/dialect"
+	"github.com/ericfitz/agentmesh/internal/store/schema"
 	"github.com/ericfitz/agentmesh/internal/store/storetest"
+	"github.com/ericfitz/agentmesh/internal/store/wake"
 )
 
 // Extra owner 1 holds an applied schema whose version is lowered; extra
@@ -51,7 +55,7 @@ func writeStoreConfig(t *testing.T, sc store.Config, extra map[string]any) strin
 		t.Fatal(err)
 	}
 	m := map[string]any{
-		"listen": "127.0.0.1:0", "db_engine": string(sc.Engine), "db_connect": sc.Connect, "db_user": sc.User,
+		"listen": freeAddr(t), "db_engine": string(sc.Engine), "db_connect": sc.Connect, "db_user": sc.User,
 		"db_password_file": pw, "db_owner": sc.Owner, "db_max_open_conns": 2, "db_max_idle_conns": 1,
 	}
 	if sc.WalletDir != "" {
@@ -132,8 +136,8 @@ func TestServe_Starts(t *testing.T) {
 	}
 	id := storetest.SeedIdentity(t, x, x.Unique("srv"), access.Agent, false)
 	tok := storetest.SeedToken(t, x, id, time.Hour)
-	if c := get("/v1/whoami", tok); c != http.StatusNotImplemented {
-		t.Errorf("whoami = %d, want 501", c)
+	if c := get("/v1/whoami", tok); c != http.StatusOK {
+		t.Errorf("whoami = %d, want 200", c)
 	}
 	cancel()
 	select {
@@ -165,8 +169,8 @@ func TestServe_VersionMismatch(t *testing.T) {
 		t.Fatal(storetest.DescribeError("lower the version", err))
 	}
 	code, out := runOut(t, "serve", "--config", writeStoreConfig(t, x.ExtraOwner(t, 1).Config, nil))
-	if code != 1 || !strings.Contains(out, "schema version 0") || !strings.Contains(out, "needs 1") {
-		t.Errorf("exit %d: %s; want 1 naming versions 0 and 1", code, out)
+	if code != 1 || !strings.Contains(out, fmt.Sprintf("schema version %d", schema.Version()-1)) || !strings.Contains(out, fmt.Sprintf("needs %d", schema.Version())) {
+		t.Errorf("exit %d: %s; want 1 naming versions %d and %d", code, out, schema.Version()-1, schema.Version())
 	}
 }
 
@@ -232,7 +236,7 @@ func TestAdminSchemaApply(t *testing.T) {
 	holderLine := regexp.MustCompile(`(?m)^holder apply-[0-9a-f]{16}$`)
 
 	code, out := apply()
-	if code != 0 || !holderLine.MatchString(out) || !strings.Contains(out, "applied 0 -> 1") {
+	if code != 0 || !holderLine.MatchString(out) || !strings.Contains(out, fmt.Sprintf("applied 0 -> %d", schema.Version())) {
 		t.Fatalf("first: exit %d: %s", code, out)
 	}
 	if strings.Contains(out, `"level":"info"`) {
@@ -241,7 +245,7 @@ func TestAdminSchemaApply(t *testing.T) {
 	if strings.Index(out, "holder ") > strings.Index(out, "applied") {
 		t.Errorf("the holder is printed after the run: %s", out)
 	}
-	if code, out := apply(); code != 0 || !strings.Contains(out, "applied 1 -> 1, 0 statements") {
+	if code, out := apply(); code != 0 || !strings.Contains(out, fmt.Sprintf("applied %d -> %d, 0 statements", schema.Version(), schema.Version())) {
 		t.Fatalf("second: exit %d: %s", code, out)
 	}
 	setLease("other-holder", 600000)
@@ -264,10 +268,109 @@ func TestAdminSchemaApply(t *testing.T) {
 		t.Errorf("take-over of a live lease: exit %d: %s", code, out)
 	}
 	setLease("other-holder", -1000)
-	if code, out := apply("--take-over", "other-holder"); code != 0 || !strings.Contains(out, "applied 1 -> 1") {
+	if code, out := apply("--take-over", "other-holder"); code != 0 || !strings.Contains(out, fmt.Sprintf("applied %d -> %d", schema.Version(), schema.Version())) {
 		t.Errorf("take-over of the expired lease: exit %d: %s", code, out)
 	}
 	if h := leaseHolder(); h != "" {
 		t.Errorf("the lease is still held by %q", h)
+	}
+}
+
+type stuckPoller struct {
+	real  *wake.Poller
+	block chan struct{}
+}
+
+func (s *stuckPoller) Stop() {
+	<-s.block
+	s.real.Stop()
+}
+
+func (s *stuckPoller) StopContext(ctx context.Context) error {
+	select {
+	case <-s.block:
+		return s.real.StopContext(ctx)
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// Regression test for #45: serve() uses a bounded StopContext rather than an
+// unbounded defer poller.Stop(). Reverting serve() to defer poller.Stop()
+// hangs this test until the 2 s assertion fails.
+func TestServe_PollerStopBounded(t *testing.T) {
+	x := env(t)
+	path := writeStoreConfig(t, x.Config, nil)
+
+	block := make(chan struct{})
+	var realPoller *wake.Poller
+	var mu sync.Mutex
+	origStart := startWake
+	origTimeout := wakeStopTimeout
+	startWake = func(ctx context.Context, cfg store.Config, interval time.Duration, log *slog.Logger) (wakePoller, error) {
+		p, err := wake.Start(ctx, cfg, interval, log)
+		if err != nil {
+			return nil, err
+		}
+		mu.Lock()
+		realPoller = p
+		mu.Unlock()
+		return &stuckPoller{real: p, block: block}, nil
+	}
+	wakeStopTimeout = 100 * time.Millisecond
+	t.Cleanup(func() {
+		startWake = origStart
+		wakeStopTimeout = origTimeout
+		close(block)
+		mu.Lock()
+		p := realPoller
+		mu.Unlock()
+		if p != nil {
+			p.Stop()
+		}
+	})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var out syncBuf
+	done := make(chan int, 1)
+	go func() { done <- run(ctx, []string{"serve", "--config", path}, nil, &out, &out) }()
+
+	deadline := time.Now().Add(30 * time.Second)
+	for !strings.Contains(out.String(), `"msg":"serving"`) {
+		select {
+		case code := <-done:
+			t.Fatalf("serve exited %d before serving: %s", code, out.String())
+		case <-time.After(20 * time.Millisecond):
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("serve did not start: %s", out.String())
+		}
+	}
+
+	begun := time.Now()
+	cancel()
+	select {
+	case code := <-done:
+		if code != 0 {
+			t.Fatalf("serve exited %d: %s", code, out.String())
+		}
+		if elapsed := time.Since(begun); elapsed > 3*time.Second {
+			t.Errorf("serve shutdown took %v with 100 ms wakeStopTimeout", elapsed)
+		}
+	case <-time.After(4 * time.Second):
+		t.Fatal("serve hung on poller stop (want bounded StopContext, not unbounded Stop)")
+	}
+	logged := false
+	for _, line := range strings.Split(out.String(), "\n") {
+		var m map[string]any
+		if json.Unmarshal([]byte(line), &m) == nil && m["msg"] == "wake poller stop timed out" {
+			if lvl, _ := m["level"].(string); strings.EqualFold(lvl, "error") {
+				logged = true
+			}
+		}
+	}
+	if !logged {
+		t.Errorf("output lacks error-level wake poller timeout record: %s", out.String())
 	}
 }

@@ -4,6 +4,8 @@ A network server for coordinating AI agents and the humans who work with them: c
 
 This repository was re-initialized on 2026-12-05 for a clean rebuild. The design is in [docs/superpowers/specs/2026-12-05-agentmesh-reset-design.md](docs/superpowers/specs/2026-12-05-agentmesh-reset-design.md). The original implementation is preserved, for reference only, at [ericfitz/agentmesh-archive](https://github.com/ericfitz/agentmesh-archive).
 
-Deployment and configuration: [docs/deployment.md](docs/deployment.md). The done gate is `make check`; run `make release-check` before a merge.
+The server currently implements the operations listed by [`Implemented`](internal/handlers/server.go) (liveness, agent identity/OAuth/enrollment/credential operations, core chat channels/messages/history, and the implemented delivery operations — subscriptions, sessions, `receive`, and `watch`; operations outside `Implemented`, including `peek`, tasks, memories, and search, answer `not_implemented`), plus the host `admin` commands (`schema`, `identity`, `enrollment-token`, `admins`).
+
+Deployment and configuration: [docs/deployment.md](docs/deployment.md). The done gate is `make check`: lint, generate-check, unit, vuln and the change-selected suites on Postgres (plus the Oracle store suite for SQL dialect changes). Run `make release-check`, the full run on both engines, at a part merge or before a release.
 
 Licensed under the Apache License 2.0.

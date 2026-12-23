@@ -27,11 +27,11 @@ precision, `name` and `line` follow the text rules below.
 
 **glossary-08** Every entity that can be renamed or referenced from another entity has an immutable `id` assigned by the server. References between entities use the `id`; names are labels that may change where an area allows it.
 
-**glossary-09** Every time the server records (created, updated, expires, set) is the database server's clock at the moment of the write (one clock for every replica). The times a client supplies in a request are `leased_until`, `deferred_until` and an enrollment token's requested `expires_at`; a server token's expiry is set by the server. A client-supplied time is converted to UTC and truncated to milliseconds before it is stored (finer precision is accepted and truncated), and compared with the database clock. A message's `created_at` is taken after its `seq` is assigned and never decreases in seq order: the server takes the greater of the database clock and the previous message's `created_at`.
+**glossary-09** Every time the server records (created, updated, expires, set) is the database server's clock at the moment of the write (one clock for every replica). The times a client supplies in a request are `leased_until` and `deferred_until`; a server token's and an enrollment token's expiry are set by the server (ADR 0005 Decision 31). A client-supplied time is converted to UTC and truncated to milliseconds before it is stored (finer precision is accepted and truncated), and compared with the database clock. A message's `created_at` is taken after its `seq` is assigned and never decreases in seq order: the server takes the greater of the database clock and the previous message's `created_at`.
 
 **glossary-10** An `id` is never reused, even after the entity is deleted.
 
-**glossary-11** The names `everyone`, `admins`, `humans`, `server`, `general` and `dm` are reserved: an identity or a scope with one of them is refused with `validation`. A human name derived from an email (identity-33) that is reserved gets the suffix rule of identity-33.
+**glossary-11** The names `everyone`, `admins`, `humans`, `visible_to_owner` (ADR 0005 Decision 29), `server`, `general` and `dm` are reserved: an identity or a scope with one of them is refused with `validation`. A human name derived from an email (identity-33) that is reserved gets the suffix rule of identity-33.
 
 **glossary-12** Every stored string compares and orders by its bytes (byte order), never by a locale or collation. This covers names, `rank`, tie-breaks (api-41) and every list order.
 
@@ -75,9 +75,10 @@ The RFC 7592 bearer an agent uses to manage its own registration. Defined in `id
 | Field | Type | Bound | Absent? | Meaning |
 |---|---|---|---|---|
 | `id` | id | at most 2^53-1 | never | n/a |
-| `identity` | id of an identity | n/a | never | An agent; at most one valid token per agent |
+| `identity` | id of an identity | n/a | never | An agent; at most one current token per agent |
 | `created_at` | time | n/a | never | n/a |
-| `revoked_at` | time | n/a | absent while valid | n/a |
+| `revoked_at` | time | n/a | absent while current | n/a |
+| `grace_until` | time | n/a | absent unless the token authorized the agent's latest client update | Until when the token is still accepted for client update (identity-72) |
 
 ### Enrollment token
 
@@ -150,13 +151,13 @@ A grant of permissions on one channel to one identity or group.
 
 ### Session
 
-One running instance of an identity (one agent process, one TUI window), with its own delivery state.
+One running instance of an identity (one agent process, one TUI window), with its own delivery state. Each replica applies `max_sessions_per_identity` (default 10, range 1 to 100) to live sessions (delivery-47).
 
 | Field | Type | Bound | Absent? | Meaning |
 |---|---|---|---|---|
 | `id` | opaque string | 1024 bytes | never | Server-assigned |
 | `identity` | id of an identity | n/a | never | n/a |
-| `display_name` | line | 200 bytes | never | Unique among the identity's open sessions (`delivery.md`) |
+| `display_name` | line | 200 bytes | never | Unique among the identity's open and resumable sessions, not across identities (`delivery.md`) |
 | `hint` | name | glossary-03 | absent when none given | Suggests the display name |
 | `context` | map of line to line | as message `metadata` | absent when none | The session's default context for the revisions it writes (delivery-01) |
 | `opened_at` | time | n/a | never | n/a |
@@ -167,7 +168,7 @@ The resume token is a secret returned once; only its hash is stored.
 
 ### Subscription
 
-An identity's standing interest in a channel; delivery to the identity's sessions follows it.
+An identity's standing interest in a channel. Delivery to the identity's sessions follows it. Each replica applies `max_subscriptions_per_identity` (default 10, range 1 to 100) when adding subscriptions to live channels, excluding the identity's own inbox and the tag feed (delivery-45).
 
 | Field | Type | Bound | Absent? | Meaning |
 |---|---|---|---|---|
@@ -250,7 +251,7 @@ Data the server computes from messages and can always rebuild: the full-text ind
 
 ### Reserved names
 - Sources: access-02 (group names can never be identity names) with no rule that refused them; the `server` identity (identity-07); channels `general` and `dm/...` (channel-05, channel-15).
-- Choice: glossary-11 reserves `everyone`, `admins`, `humans`, `server`, `general` and `dm` for identities and scopes, refused with `validation`; a derived human name that hits one takes the suffix rule of identity-33.
+- Choice: glossary-11 reserves `everyone`, `admins`, `humans`, `visible_to_owner` (ADR 0005 Decision 29), `server`, `general` and `dm` for identities and scopes, refused with `validation`; a derived human name that hits one takes the suffix rule of identity-33.
 - Call: proposal
 
 ### seq is an integer, bounded

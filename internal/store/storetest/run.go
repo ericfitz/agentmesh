@@ -41,6 +41,9 @@ func (o Options) validate() error {
 // runtimePoolCap is the runtime pool's cap per run.
 const runtimePoolCap = 4
 
+// ownerPoolCap is the run's owner pool.
+const ownerPoolCap = 2
+
 // Env is one engine's run: the runtime store, the owner's pool and the names.
 type Env struct {
 	Engine      dialect.Engine
@@ -219,7 +222,7 @@ func setupEngine(tg targets, e dialect.Engine, opts Options) (*Env, error) {
 func (env *Env) open(ctx context.Context, tg targets) error {
 	var err error
 	n := env.names
-	env.ownerDB, err = store.Open(ctx, storeConfig(tg, env.ora, env.Engine, n.Owner, n.Owner.Name, 2))
+	env.ownerDB, err = store.Open(ctx, storeConfig(tg, env.ora, env.Engine, n.Owner, n.Owner.Name, ownerPoolCap))
 	if err != nil {
 		return err
 	}
@@ -456,10 +459,4 @@ func (env *Env) ExtraOwner(t *testing.T, i int) ExtraOwner {
 		t.Fatalf("storetest: ExtraOwner(%d): the run has %d extra owners", i, len(env.extras))
 	}
 	return env.extras[i-1]
-}
-
-// oraAdminFactory makes the Oracle admins of one Env.
-func oraAdminFactory(keysDir, localDir string, dial Dialer) func() (closingAdmin, error) {
-	pin := &targetPin{}
-	return func() (closingAdmin, error) { return newOraAdminFor(keysDir, localDir, dial, pin), nil }
 }

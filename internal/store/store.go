@@ -9,12 +9,14 @@ import (
 	"database/sql/driver"
 	"errors"
 	"fmt"
+	"log/slog"
 	"math/big"
 	"net"
 	"regexp"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/stdlib"
 	"github.com/sijms/go-ora/v2/network"
 
 	"github.com/ericfitz/agentmesh/internal/secret"
@@ -157,6 +159,27 @@ var ErrCommitUnknown = errors.New("store: the commit's outcome is unknown")
 // already ended, whatever the classes of fn's error and the rollback's.
 var ErrNotRetried = errors.New("store: the attempt was not retried")
 
+// LockWait is the wait of every row lock (Dialect.ForUpdate) in the server.
+const LockWait = 5 * time.Second
+
+// SessionGrace is how long past its lease a session still counts as live
+// (delivery-03). Tasks A.2 and B.6 share it.
+const SessionGrace = 5 * time.Second
+
+// Now is the database clock in UTC, truncated to milliseconds so it can be
+// bound as it is.
+func (d *DB) Now(ctx context.Context) (time.Time, error) {
+	q := "SELECT " + d.d.Now()
+	if d.d.Engine() == dialect.Oracle {
+		q += " FROM dual"
+	}
+	var t time.Time
+	if err := d.db.QueryRowContext(ctx, q).Scan(&t); err != nil {
+		return time.Time{}, d.Describe("store: now", err)
+	}
+	return t.UTC().Truncate(time.Millisecond), nil
+}
+
 // maxAttempts bounds InTx.
 const maxAttempts = 3
 
@@ -195,6 +218,17 @@ func retryable(c dialect.Class) bool {
 	return c == dialect.Serialization || c == dialect.Deadlock || c == dialect.LostConnection
 }
 
+// definiteAtCommit reports whether a COMMIT that fails with class c has
+// certainly rolled the transaction back: the server refused it for a reason
+// of its own. A lost connection or any other error leaves the outcome unknown.
+func definiteAtCommit(c dialect.Class) bool {
+	switch c {
+	case dialect.Serialization, dialect.Deadlock, dialect.Constraint, dialect.UniqueViolation:
+		return true
+	}
+	return false
+}
+
 // InTx runs fn in a transaction and commits it.
 //
 // fn must do database work only through tx, be safe to run again, never call
@@ -226,8 +260,11 @@ func retryable(c dialect.Class) bool {
 // the retries this way wraps ErrNotRetried, whatever the classes of fn's
 // error and the rollback's. A panic in fn rolls back (by the same rule) and goes on.
 //
-// A failed commit is never retried: it returns ErrCommitUnknown wrapping the
-// described cause.
+// A failed commit whose class says the server rolled the transaction back
+// (Serialization, Deadlock, Constraint, UniqueViolation) keeps that class and
+// is retried like a statement error of the same class. Any other failed
+// commit is never retried: it returns ErrCommitUnknown wrapping the described
+// cause.
 func (d *DB) InTx(ctx context.Context, fn func(tx *sql.Tx) error) error {
 	return d.run(ctx, "", fn)
 }
@@ -245,8 +282,8 @@ const serializable = "SET TRANSACTION ISOLATION LEVEL SERIALIZABLE"
 // transaction".
 //
 // Postgres's serializable isolation (SSI) often reports a serialization
-// failure at COMMIT: that is ErrCommitUnknown and is not retried. Oracle
-// reports ORA-08177 at the statement, inside fn: that is retried.
+// failure at COMMIT: it keeps its Serialization class and is retried like
+// Oracle's ORA-08177, which arrives at the statement, inside fn.
 func (d *DB) InSerializableTx(ctx context.Context, fn func(tx *sql.Tx) error) error {
 	return d.run(ctx, serializable, fn)
 }
@@ -281,6 +318,19 @@ func (d *DB) attempt(ctx context.Context, setup string, fn func(tx *sql.Tx) erro
 		}
 		_ = conn.Close()
 	}()
+	// A canceled statement can make pgx close the session asynchronously.
+	// Capture only the completion signal while this connection is usable.
+	var cleanup <-chan struct{}
+	if d.d.Engine() == dialect.Postgres {
+		if err := conn.Raw(func(raw any) error {
+			if c, ok := raw.(*stdlib.Conn); ok {
+				cleanup = c.Conn().PgConn().CleanupDone()
+			}
+			return nil
+		}); err != nil {
+			return retryable(d.Class(err)), describe(d.d, "store: transaction", err)
+		}
+	}
 	tx, err := conn.BeginTx(ctx, nil)
 	if err != nil {
 		if d.Class(err) == dialect.LostConnection {
@@ -313,6 +363,9 @@ func (d *DB) attempt(ctx context.Context, setup string, fn func(tx *sql.Tx) erro
 		if lost || rerr != nil {
 			discard(conn)
 		}
+		if rerr != nil {
+			waitForCleanup(cleanup)
+		}
 		causes := []error{ferr, rerr, ErrNotRetried}
 		label := "store: transaction: "
 		if own {
@@ -337,10 +390,43 @@ func (d *DB) attempt(ctx context.Context, setup string, fn func(tx *sql.Tx) erro
 		return retryable(c), ferr
 	}
 	if cerr := tx.Commit(); cerr != nil {
+		// The discard stays unconditional: go-ora does not mark a session bad
+		// after a read reset, so a reused session would hide an unknown commit.
 		discard(conn)
+		// A server error that says the transaction was rolled back (a
+		// serialization failure at COMMIT, a deferred constraint) is a
+		// definite outcome, not an unknown one: the error keeps its class
+		// and is retried when the class is retryable.
+		if c := d.Class(cerr); definiteAtCommit(c) {
+			return retryable(c), describe(d.d, "store: commit", cerr)
+		}
+		waitForCleanup(cleanup)
 		return false, fmt.Errorf("%w: %w", ErrCommitUnknown, describe(d.d, "store: commit", cerr))
 	}
 	return false, nil
+}
+
+// waitForCleanup gives pgx time to release locks after discard. On a canceled
+// statement asyncClose drains the server response. A synchronous close after
+// rollback on an expired transaction context signals only local socket closure.
+// Neither path resolves an unknown commit. Discard frees the pool slot first,
+// so max_connections needs headroom for backends still shutting down.
+//
+// Oracle has no completion signal. When the transaction context ends,
+// Oracle may still be rolling back the disconnected session when we return.
+// An immediate NOWAIT can then see ORA-00054 (transient LockTimeout).
+//
+// Wait independently of the caller, at most AbortGrace per attempt (up to
+// three attempts). A stall leaves the original failure and retry policy intact.
+func waitForCleanup(done <-chan struct{}) {
+	if done == nil {
+		return
+	}
+	select {
+	case <-done:
+	case <-time.After(AbortGrace):
+		slog.Warn("store: PostgreSQL connection cleanup exceeded its grace")
+	}
 }
 
 // attemptError is InTx's error when an attempt's rollback failed or found the

@@ -10,10 +10,10 @@ import (
 	"time"
 
 	"github.com/ericfitz/agentmesh/internal/access"
+	"github.com/ericfitz/agentmesh/internal/credential"
 	"github.com/ericfitz/agentmesh/internal/opmeta"
 	"github.com/ericfitz/agentmesh/internal/problem"
 	"github.com/ericfitz/agentmesh/internal/store/dialect"
-	"github.com/ericfitz/agentmesh/internal/store/tokens"
 )
 
 // The defaults of the bound on token lookups (api-34).
@@ -34,7 +34,7 @@ type LookupBound struct {
 }
 
 // Authenticator looks a server token's hash up as a principal; a hash that
-// names no valid token is tokens.ErrNotFound. *tokens.Store satisfies it.
+// names no valid token is credential.ErrNotFound. *tokens.Store satisfies it.
 type Authenticator interface {
 	Lookup(ctx context.Context, hash string) (access.Principal, error)
 }
@@ -79,7 +79,7 @@ func Bearer(auth Authenticator, b LookupBound) func(http.Handler) http.Handler {
 				return
 			}
 			raw := values[0][len(bearerScheme):]
-			if !tokens.WellFormed(raw) {
+			if !credential.WellFormed(credential.ServerToken, raw) {
 				problem.Write(w, r, unauthenticated())
 				return
 			}
@@ -89,7 +89,7 @@ func Bearer(auth Authenticator, b LookupBound) func(http.Handler) http.Handler {
 				problem.Write(w, r, busy)
 				return
 			}
-			p, timedOut, err := lookup(r.Context(), auth, tokens.Hash(raw), b.Timeout, slots)
+			p, timedOut, err := lookup(r.Context(), auth, credential.Hash(raw), b.Timeout, slots)
 			if timedOut && r.Context().Err() == nil {
 				// The lookup's own deadline, whatever the driver returned:
 				// go-ora gives a connection break or ORA-01013 (both Other),
@@ -98,7 +98,7 @@ func Bearer(auth Authenticator, b LookupBound) func(http.Handler) http.Handler {
 				problem.Write(w, r, StoreProblem(dialect.LostConnection, false))
 				return
 			}
-			if errors.Is(err, tokens.ErrNotFound) {
+			if errors.Is(err, credential.ErrNotFound) {
 				problem.Write(w, r, unauthenticated())
 				return
 			}
@@ -107,7 +107,7 @@ func Bearer(auth Authenticator, b LookupBound) func(http.Handler) http.Handler {
 				return
 			}
 			if info := infoFrom(r.Context()); info != nil {
-				info.identity = p.Name
+				info.identity = p.Name()
 			}
 			next.ServeHTTP(w, r.WithContext(access.WithPrincipal(r.Context(), p)))
 		})

@@ -36,30 +36,11 @@ func Bump(ctx context.Context, tx *sql.Tx, d dialect.Dialect, name string, wait 
 	if name != CommitOrder && name != Watch {
 		return 0, ErrUnknownCounter
 	}
-	setup, suffix, reset, err := d.ForUpdate(wait)
+	v, err := lock(ctx, tx, d, name, wait)
 	if err != nil {
 		return 0, err
 	}
-	if setup != "" {
-		if _, err := tx.ExecContext(ctx, setup); err != nil {
-			return 0, describe(d, "bump", err)
-		}
-	}
 	p := d.Placeholder(1)
-	var v int64
-	serr := tx.QueryRowContext(ctx, "SELECT value FROM counters WHERE name = "+p+suffix, name).Scan(&v)
-	if serr != nil && !errors.Is(serr, sql.ErrNoRows) {
-		// On Postgres tx is aborted and the reset would fail too.
-		return 0, describe(d, "bump", serr)
-	}
-	if reset != "" {
-		if _, err := tx.ExecContext(ctx, reset); err != nil {
-			return 0, describe(d, "bump", err)
-		}
-	}
-	if serr != nil {
-		return 0, errors.New("counters: the " + name + " row is missing")
-	}
 	res, err := tx.ExecContext(ctx, "UPDATE counters SET value = value + 1 WHERE name = "+p, name) //nolint:gosec // a dialect placeholder only; the name is bound
 	if err != nil {
 		return 0, describe(d, "bump", err)
@@ -72,6 +53,63 @@ func Bump(ctx context.Context, tx *sql.Tx, d dialect.Dialect, name string, wait 
 		return 0, errors.New("counters: the " + name + " update changed no row")
 	}
 	return v + 1, nil
+}
+
+// lock locks the counter's row with ForUpdate(wait) and returns its value.
+func lock(ctx context.Context, tx *sql.Tx, d dialect.Dialect, name string, wait time.Duration) (int64, error) {
+	setup, suffix, reset, err := d.ForUpdate(wait)
+	if err != nil {
+		return 0, err
+	}
+	if setup != "" {
+		if _, err := tx.ExecContext(ctx, setup); err != nil {
+			return 0, describe(d, "bump", err)
+		}
+	}
+	var v int64
+	serr := tx.QueryRowContext(ctx, "SELECT value FROM counters WHERE name = "+d.Placeholder(1)+suffix, name).Scan(&v)
+	if serr != nil && !errors.Is(serr, sql.ErrNoRows) {
+		// On Postgres tx is aborted and the reset would fail too.
+		return 0, describe(d, "bump", serr)
+	}
+	if reset != "" {
+		if _, err := tx.ExecContext(ctx, reset); err != nil {
+			return 0, describe(d, "bump", err)
+		}
+	}
+	if serr != nil {
+		return 0, errors.New("counters: the " + name + " row is missing")
+	}
+	return v, nil
+}
+
+// NextSeq bumps commit_order and returns the message's seq and created_at.
+// created_at is the greater of the database clock and last_created_at;
+// NextSeq stores it and returns it as stored, at millisecond precision. The
+// row is locked first (as Bump does, with ForUpdate(wait)) and stays locked
+// until tx ends. On Postgres the UPDATE returns both values. On Oracle the
+// UPDATE is followed by a read of the row under the same lock: go-ora's
+// RETURNING INTO a time.Time out bind may lose the fraction, and the read is
+// the stored value by construction, at the cost of one more round trip while
+// the row is held.
+func NextSeq(ctx context.Context, tx *sql.Tx, d dialect.Dialect, wait time.Duration) (seq int64, createdAt time.Time, err error) {
+	if _, err := lock(ctx, tx, d, CommitOrder, wait); err != nil {
+		return 0, time.Time{}, err
+	}
+	p := d.Placeholder(1)
+	upd := "UPDATE counters SET value = value + 1, last_created_at = GREATEST(" + d.Now() + ", last_created_at) WHERE name = " + p //nolint:gosec // dialect text only; the name is bound
+	if d.Engine() == dialect.Oracle {
+		if _, err := tx.ExecContext(ctx, upd, CommitOrder); err != nil {
+			return 0, time.Time{}, describe(d, "next seq", err)
+		}
+		err = tx.QueryRowContext(ctx, "SELECT value, last_created_at FROM counters WHERE name = "+p, CommitOrder).Scan(&seq, &createdAt)
+	} else {
+		err = tx.QueryRowContext(ctx, upd+" RETURNING value, last_created_at", CommitOrder).Scan(&seq, &createdAt)
+	}
+	if err != nil {
+		return 0, time.Time{}, describe(d, "next seq", err)
+	}
+	return seq, createdAt.UTC(), nil
 }
 
 // Read returns both counters' values visible to q, in one query: read

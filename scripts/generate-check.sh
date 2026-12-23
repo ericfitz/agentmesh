@@ -13,16 +13,17 @@
 # directory. Preconditions (checked first, each failure names the item): go on
 # the PATH, and every generated file present.
 #
-# State: a second run overwrites the saved copies and ends the same way. Two
-# overlapping runs in one tree are not supported (they share the saved copies
-# and the generated files; see the Makefile header). A run that died between the
-# regeneration and the restore leaves the regenerated files in the tree: the
-# next run saves them as its baseline, so restore them by hand (git checkout, or
-# make generate) after such a death.
+# State: HUP, INT and TERM restore both files. If a restore fails or the
+# check is killed during generation, pending/ protects the backups on the
+# next run. Once the check has stopped, compare the backups with the working
+# files, recover local edits, then run rmdir .local/generate-check/pending.
+# A kill during backup or near marker creation/removal can leave a stale
+# marker. Backups may predate the working files, so compare before recovery.
+# Overlapping runs in one tree remain unsupported (see the Makefile header).
 set -euo pipefail
 
 die() {
-	echo "generate-check: $*" >&2
+	echo "generate-check: $*" >&2 || true
 	exit 1
 }
 
@@ -39,22 +40,52 @@ for f in "${GEN[@]}"; do
 done
 
 mkdir -p "$saved"
-for f in "${GEN[@]}"; do cp "$root/$f" "$saved/$(basename "$f")"; done
+pending=$saved/pending
+if ! mkdir "$pending"; then
+	die "check for an active run, compare working files with $saved and recover any lost edits, then rmdir $pending"
+fi
+# During backup the working files are authoritative. Only remove our
+# marker on exit until every backup is complete.
+trap '' PIPE
+trap 'rmdir "$pending"' EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
+for f in "${GEN[@]}"; do
+	if ! cp "$root/$f" "$saved/${f##*/}"; then
+		die "could not back up $f"
+	fi
+done
 restore() {
-	for f in "${GEN[@]}"; do cp "$saved/$(basename "$f")" "$root/$f"; done
+	trap '' HUP INT TERM
+	local f backup failed=0
+	for f in "${GEN[@]}"; do
+		backup=$saved/${f##*/}
+		if ! cp "$backup" "$root/$f"; then
+			echo "generate-check: could not restore $f; recover it from $backup before running again" >&2 || true
+			failed=1
+		fi
+	done
+	if ((failed)); then exit 1; fi
+	rmdir "$pending"
 }
+# Switch to restoration only after both backups exist. Bash waits for the foreground
+# generator before running a signal trap, so it cannot race the restore.
+# Even Bash's own diagnostic for a signaled child can hit a closed pipe
+# before the signal trap runs. Keep the generator's normal PIPE handling.
+trap restore EXIT
 
-if ! go generate ./internal/api/...; then
-	restore
-	die "go generate failed; the generated files are as they were"
+if ! (trap - PIPE; exec go generate ./internal/api/...); then
+	die "go generate failed"
 fi
 stale=""
 for f in "${GEN[@]}"; do
 	cmp -s "$saved/$(basename "$f")" "$root/$f" || stale="$stale $f"
 done
 if [[ -z $stale ]]; then
-	echo "generate-check: generated files are up to date"
+	trap - EXIT HUP INT TERM
+	rmdir "$pending"
+	echo "generate-check: generated files are up to date" || true
 else
-	restore
 	die "stale:$stale; run make generate"
 fi

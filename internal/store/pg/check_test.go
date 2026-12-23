@@ -300,16 +300,99 @@ func TestCheckConnect_URLQueryReadLikePgx(t *testing.T) {
 	}
 }
 
-func TestCheckConnect_BracketedHostInKeyValue(t *testing.T) {
+func TestCheckConnect_BracketedHost(t *testing.T) {
 	hermetic(t)
-	const want = "config: db_connect host must not be bracketed in key=value form; write host=::1"
-	for _, s := range []string{"host=[::1] sslmode=verify-full", "host=a.example.com,[::1] sslmode=verify-full"} {
-		if err := CheckConnect(s, true); err == nil || err.Error() != want {
-			t.Errorf("CheckConnect(%q) = %v", s, err)
+	const want = "config: db_connect host must not be bracketed outside URL authority; write host=::1"
+	for _, s := range []string{
+		"host=[::1] sslmode=verify-full",
+		"host=a.example.com,[::1] sslmode=verify-full",
+		"host=' [::1] ' sslmode=verify-full",
+		"host=[::1]:5432 sslmode=verify-full",
+		"postgres:///x?host=[::1]&sslmode=verify-full",
+		"postgres:///x?host=%5B::1%5D&sslmode=verify-full",
+		"postgres:///x?host=%5b::1%5d&sslmode=verify-full",
+		"postgres:///x?host=a.example.com,[::1]&sslmode=verify-full",
+		"postgres:///x?host=a.example.com,%5B::1%5D&sslmode=verify-full",
+		"postgres:///x?host=[::1]:5432&sslmode=verify-full",
+		"postgres://%5Bdb.example.com%5D/x?sslmode=verify-full",
+		"postgres://[%5B::1%5D]:5432/x?sslmode=verify-full",
+		"postgres://[[::1]/x?sslmode=verify-full",
+		"host=[::1 sslmode=verify-full",
+		"host=::1] sslmode=verify-full",
+	} {
+		for _, plain := range []bool{false, true} {
+			if err := CheckConnect(s, plain); err == nil || err.Error() != want {
+				t.Errorf("CheckConnect(%q, %v) = %v; want %q", s, plain, err, want)
+			}
+		}
+		if c, err := NewConnector(s, "u", "p", time.Second, nil); err == nil || c != nil || err.Error() != want {
+			t.Errorf("NewConnector(%q) = %v, %v; want %q", s, c, err, want)
 		}
 	}
-	if err := CheckConnect("postgres://[::1]:5432/x?sslmode=verify-full", false); err != nil {
-		t.Errorf("URL form brackets: %v", err)
+	for _, s := range []string{
+		"host=::1 sslmode=verify-full",
+		"host=a.example.com,::1 sslmode=verify-full",
+		"postgres://[::1]:5432/x?sslmode=verify-full",
+		"postgres://[::1]:5432,[::2]:5432/x?sslmode=verify-full",
+		"postgres:///x?host=::1&sslmode=verify-full",
+		"postgres:///x?host=a.example.com,::1&sslmode=verify-full",
+	} {
+		if err := CheckConnect(s, false); err != nil {
+			t.Errorf("CheckConnect(%q, false) = %v; want nil", s, err)
+		}
+	}
+	// A Unix socket path containing brackets is still allowed in development mode
+	// and still refused as a Unix socket when allowPlaintext is false.
+	if err := CheckConnect("host=/tmp/pg[1] sslmode=disable", true); err != nil {
+		t.Errorf("Unix socket with brackets (allowPlaintext=true) = %v", err)
+	}
+	if err := CheckConnect("host=/tmp/pg[1] sslmode=verify-full", false); err == nil || !strings.Contains(err.Error(), "Unix-socket") {
+		t.Errorf("Unix socket with brackets (allowPlaintext=false) = %v; want Unix-socket refusal", err)
+	}
+}
+
+func TestCheckConnect_EmptyHostMessage(t *testing.T) {
+	hermetic(t)
+	const want = "config: db_connect value must not contain an unquoted '=' (quote the value, or check for an empty key=)"
+	for _, s := range []string{
+		"host= sslmode=verify-full",
+		"host= dbname=x sslmode=verify-full",
+		"host= MARKER=1 sslmode=verify-full",
+		"host==x sslmode=verify-full",
+		"host=db.example.com,sslmode=verify-full",
+		"host=db.example.com sslmode=verify-full application_name= sslrootcert=/nonexistent/ca.pem",
+		"host=db.example.com sslmode=verify-full dbname= sslrootcert=/nonexistent/ca.pem",
+		"host=db.example.com sslmode=verify-full dbname= port=6432",
+		"host=db.example.com sslmode=verify-full application_name=a=b",
+	} {
+		for _, plain := range []bool{false, true} {
+			err := CheckConnect(s, plain)
+			if err == nil || err.Error() != want {
+				t.Errorf("CheckConnect(%q, %v) = %v; want %q", s, plain, err, want)
+			} else if strings.Contains(err.Error(), "MARKER") {
+				t.Errorf("CheckConnect(%q, %v) leaked value: %v", s, plain, err)
+			}
+		}
+		if c, err := NewConnector(s, "u", "p", time.Second, nil); err == nil || c != nil || err.Error() != want {
+			t.Errorf("NewConnector(%q) = %v, %v; want %q", s, c, err, want)
+		}
+	}
+	// Spaces around '=' with a real value remain valid libpq syntax, as do
+	// single-quoted and backslash-escaped '=' values.
+	for _, s := range []string{
+		"host = db.example.com sslmode = verify-full",
+		"host=db.example.com dbname='a=b' sslmode=verify-full",
+		`host=db.example.com application_name=a\=b sslmode=verify-full`,
+	} {
+		if err := CheckConnect(s, false); err != nil {
+			t.Errorf("CheckConnect(%q, false) = %v; want nil", s, err)
+		}
+	}
+	if err := CheckConnect("host='/tmp/pg=1' sslmode=disable", true); err != nil {
+		t.Errorf("quoted Unix socket with '=' (allowPlaintext=true) = %v; want nil", err)
+	}
+	if err := CheckConnect("host='/tmp/pg=1' sslmode=verify-full", false); err == nil || !strings.Contains(err.Error(), "Unix-socket") {
+		t.Errorf("quoted Unix socket with '=' (allowPlaintext=false) = %v; want Unix-socket refusal", err)
 	}
 }
 

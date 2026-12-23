@@ -2,17 +2,23 @@
 
 How to run `agentmesh-server`: the database accounts, the schema apply, the
 configuration, TLS, rate limits, and the sizing and failure behavior an
-operator needs. Every statement here is checked against the code of part 1.
+operator needs. Every statement here is checked against the code.
 
 The server is a Linux binary (`CGO_ENABLED=0 GOOS=linux`). `serve` runs the
-API; `admin schema apply` applies the schema; `version` prints the version.
-Part 1 implements the liveness operation (`/livez`) only; every other
-operation answers `not_implemented` if it reaches dispatch (bearer
-authentication, size checks and rate limits can answer first); see
-[`internal/handlers/server.go`](../internal/handlers/server.go) (`Implemented`).
-Rules
-below that concern request bodies describe the server's behavior for the
-operations that take a body, once they are implemented.
+API; `admin schema apply` applies the schema; `admin identity`,
+`admin enrollment-token`, and `admin admins` run host-level administrative
+commands; `version` prints the version. The implemented operations are those
+listed by [`internal/handlers/server.go`](../internal/handlers/server.go)
+(`Implemented`, assembled from
+[`internal/handlers/identity/handlers.go`](../internal/handlers/identity/handlers.go),
+[`internal/handlers/chat/handlers.go`](../internal/handlers/chat/handlers.go),
+and [`internal/handlers/delivery/handlers.go`](../internal/handlers/delivery/handlers.go)):
+liveness (`/livez`), agent identity/OAuth/enrollment/credential operations,
+core chat channels/messages/history, and the implemented delivery operations
+(subscriptions, sessions, `receive`, and `watch`). Every other operation in the contract
+(including `peek`, and later slices such as tasks, memories, and
+search) answers `not_implemented` if it reaches dispatch (the `Host` check,
+bearer authentication, declared size checks, and rate limits can answer first).
 
 ## Database accounts
 
@@ -131,9 +137,9 @@ the start, naming the item. Units are in the names.
 | `tls_cert_file`, `tls_key_file` | none | Both or neither. |
 | `log_level` | `info` | `debug`, `info`, `warn` or `error`. Logs are JSON on standard output and carry no token, secret or content. |
 | `max_request_bytes` | 1048576 | 1024 to 16777216. |
-| `rate_requests_per_minute` | 600 | Per identity (api-30). |
-| `rate_write_bytes_per_minute` | 8388608 | Per identity; at least `max_request_bytes`. |
-| `rate_auth_per_minute` | 30 | Per source address, on the authentication endpoints (api-32). |
+| `rate_requests_per_minute` | 600 | 1 to 2147483647; per identity (api-30). |
+| `rate_write_bytes_per_minute` | 8388608 | `max_request_bytes` to 2147483647; per identity. |
+| `rate_auth_per_minute` | 30 | 1 to 2147483647; per source address, on the authentication endpoints (api-32). |
 | `trusted_proxies` | empty | CIDR prefixes of proxies whose `X-Forwarded-For` is believed. |
 | `db_engine` | required | `postgres` or `oracle`. |
 | `db_connect` | required | See below. |
@@ -145,9 +151,74 @@ the start, naming the item. Units are in the names.
 | `db_runtime_role` | none | Required by `admin schema apply`. |
 | `db_max_open_conns` | 10 | 2 to 100. |
 | `db_max_idle_conns` | 2 | 1 to `db_max_open_conns`. |
-| `db_conn_max_lifetime_seconds` | 1800 | |
-| `db_conn_max_idle_seconds` | 300 | |
+| `db_conn_max_lifetime_seconds` | 1800 | 1 to 1073741824. |
+| `db_conn_max_idle_seconds` | 300 | 1 to 1073741824. |
 | `wake_poll_interval_milliseconds` | 250 | 1 to 500. |
+| `agent_token_lifetime_minutes` | 60 | 1 to 1440. The lifetime of a server token issued to an agent (identity-24). |
+| `registration_token_grace_minutes` | 10 | 0 to 15; 0 turns it off. How long the registration access token that authorized a client update stays valid for repeating that update (identity-72). Set the same value on every replica: a replica at 0 still honors a window another replica wrote, so the overlap is off only when every replica is at 0 and the windows already written have run out, at most 15 minutes later. To end an agent's window at once, reset its credential. |
+| `inboxes` | `enabled` | `enabled` or `disabled` (channel-06). |
+| `channel_creation` | `open` | `open` or `admins` (access-16). |
+| `registration` | by `listen` | `open` or `enrollment` (identity-10). Unset: `enrollment` whenever `trusted_proxies` is set or `public_base_url` names a host other than `localhost` or a loopback address, even on a loopback listener (ADR 0005 Decision 20; a loopback origin does not force it); otherwise `open` for a loopback address or a Unix socket, `enrollment` for any other. |
+| `session_lease_seconds` | 60 | 5 to 3600 (delivery-03). |
+| `session_retention_hours` | 24 | 1 to 720 (delivery-03). |
+| `max_sessions_per_identity` | 10 | 1 to 100 live sessions per identity (delivery-47). Each replica enforces its own value. Lowering it leaves current sessions open. More active sessions can increase contention for the identity lock. Inbox sends, credential resets and retirement may need a retry when queued work exceeds the five-second lock wait. Decision 55 separately bounds concurrent requests on each replica. |
+| `watch_max_seconds` | 50 | 1 to 3600 (delivery-31). Arming extends the session lease through the requested timeout plus the session lease period. After an early answer, the session can stay live up to this many extra seconds (delivery-36). |
+| `catchup_max_age_hours` | 24 | 1 to 8760 (delivery-38). |
+| `catchup_max_messages` | 100 | 1 to 10000 (delivery-41). |
+| `max_subscriptions_per_identity` | 10 | 1 to 100 subscriptions to live channels per identity, excluding its own inbox and the tag feed (delivery-45). Each replica enforces its own value. A client can add subscriptions up to the highest limit among the replicas it can reach. To lower the limit, change it on every replica. Existing subscriptions remain. Raising the limit can make each receive hold the identity lock longer. When the number of queued sessions times the worst-case hold exceeds `LockWait`, inbox sends, credential resets and retirement can time out and need a retry. |
+| `idempotency_retention_hours` | 24 | 1 to 720 (api-51). |
+| `bootstrap_file` | none | The path of the bootstrap file (identity-61). |
+| `public_base_url` | none | The server's public origin and its issuer identifier (identity-29): an `https` URL, or an `http` URL with a loopback host, with a host and no credentials, query or fragment, and an empty path or `/` (stored without the trailing slash). Unset, the issuer is the listener's origin only when `listen` is one loopback TCP address and TLS is off; otherwise the server does not start. It is never taken from a request. |
+
+A replica holds up to 16 watches per identity and 4096 in total. At either
+limit it refuses another affected watch with a retryable 503 `unavailable`
+(`server busy`). A half-open connection keeps its slot until the watch
+ends or the server detects the disconnect. During arming, the usual
+per-identity request limits also apply (one or two concurrent requests,
+with 429 on refusal). A watch releases its request slot once arming
+commits.
+
+**shortcut:** The 3-second wake bound (delivery-35) requires unsaturated
+fan-out slots. Each replica runs at most one group per slot, with
+`max(1, db_max_open_conns / 4)` slots. At the maximum poll interval the
+500 ms interval, 250 ms poll read and 2-second merge window leave 250 ms
+for queueing, any overrun in detection, final reads and the response.
+Revisit scheduling if a deployment measures more than 250 ms waiting
+for a slot (calibration #226).
+
+**shortcut:** Arming a watch and successfully resuming a session both
+update one shared watch counter across all replicas. A burst of clients
+rearming after a broadcast can exceed the five-second lock wait. The
+4096 limit bounds outstanding watches, with no guarantee that all of
+them can rearm at once. Revisit the counter if bursts cause lock timeouts
+for arms, resumes, closes or retirements (measurement #226).
+
+The replicas of one deployment are expected to share `inboxes`,
+`channel_creation` and `registration` (identity-10). Each replica records its
+values in the database at start. A replica whose value differs from the
+recorded one logs one line per setting at error level with `audit` true,
+naming the setting, the recorded value (`recorded`) and its own (`mine`); it
+keeps running, and its value becomes the recorded one, so a rolling change
+logs once. Alert on that line (error level, `audit` true, a `setting` and
+`recorded` and `mine` attributes): a replica whose `registration` differs
+serves its own mode until its configuration is fixed, so the replicas of one
+deployment accept registrations under different rules meanwhile.
+
+A configured `registration: open` is honored on any server, but a server that
+is not purely local (a `listen` address that is not loopback or a Unix socket,
+a `public_base_url` that is not a loopback origin, or `trusted_proxies` set)
+logs one `warn` line at start naming `registration` and the respects
+(`not_local`) that are not local. The default cannot see one case: a proxy on
+the same host that rewrites `Host` to a loopback name, with neither
+`public_base_url` nor `trusted_proxies` set, looks purely local, so the default
+stays `open`. Such a deployment sets `registration: enrollment`, or one of
+those two settings, itself.
+
+An agent that registers without a token, or with an enrollment token that names
+no scope, is unscoped: it can list every identity and reach every channel whose
+ACL admits it, whichever team the channel belongs to. On a server that several
+teams share, set `registration: enrollment` and create each team's enrollment
+tokens with `--scope`.
 
 The default `listen` address, 127.0.0.1:8420, is the product's default. On a
 machine where another local service already holds that port, set `listen` to
@@ -191,8 +262,9 @@ exactly. Any other key is refused, in the URL form as well as key=value form:
 and `sslkey` (no client certificates), `options` (set per-role settings with
 `ALTER ROLE ... SET`), `target_session_attrs`, `hostaddr`, `connect_timeout`
 and `default_query_exec_mode`. Connect directly or through a session-mode
-pooler, never a transaction-mode one. Write an IPv6 host bare in key=value form
-(`host=::1`), not bracketed. Name a writer endpoint, not a host list: without
+pooler, never a transaction-mode one. Write an IPv6 host bare in key=value and
+URL query form (`host=::1`), not bracketed (brackets belong only in the URL
+authority, `postgres://[::1]`). Name a writer endpoint, not a host list: without
 `target_session_attrs` the driver takes the first host that accepts a login,
 which can be a standby. A plaintext sidecar (the Cloud SQL Auth Proxy, a local
 PgBouncer) does not meet the rule; `db_allow_plaintext` is not the way to make
@@ -204,9 +276,9 @@ or a Unix socket then load); the key allow-list and the credential rules still
 apply. It is refused with `db_engine: oracle`, where TCPS is always required.
 `AGENTMESH_SERVER_DB_ALLOW_PLAINTEXT=true` in the environment can turn it on
 like any other key, so it relaxes the TLS rule from the environment too. `serve` and
-`admin schema apply` each write one warn record before their first database
-connection, whatever `log_level` is: `serve` to standard output, `admin schema
-apply` to standard error. The local compose stack sets it because its Postgres
+the `admin` commands each write one warn record before their first database
+connection, whatever `log_level` is: `serve` to standard output, `admin`
+commands to standard error. The local compose stack sets it because its Postgres
 image has no TLS; a deployment never does.
 
 **libpq environment variables** (`PGSSLMODE`, `PGHOST`, `PGPORT`,
@@ -217,12 +289,238 @@ user's home directory. The allow-list constrains the connection string only,
 not these (issue #30). The service environment must set none of the variables,
 and the service user's home must hold no such files.
 
+## The registration access token's window
+
+The setting `registration_token_grace_minutes` (see Configuration) governs the window in which the registration access token that authorized a client update stays valid for repeating it (identity-72). The text below is the design's own, with the owner's remedy, the accepted risks of the two configurations and the recovery sentence ("The owner sees its credential refused and asks an administrator for a reset.").
+
+**Rotating because the token may be stolen.** With the window on, one
+update no longer ends the old registration access token at once: the
+token that authorized the update stays valid for its window, in a
+thief's hands as in the owner's. The mechanism already gives the owner
+the way to end it without an administrator, once the update's response
+has arrived:
+
+- A secret client makes one token request with the new secret. That
+  ends every window of the agent at once.
+- A key client updates a second time, with the new registration access
+  token from the first response. An update authorized by the current
+  token ends the old token's window at once (identity-72).
+- Either kind, and whenever the response did not arrive: an
+  administrator's `reset_credential`.
+
+The second update opens a window of its own, on the token it presented.
+That token was delivered only in the first response, so this evicts
+someone who held the old token. It does not help against someone who can
+read the client's update requests: for a key client, the token in its
+latest update request is valid for the full window whatever the client
+does, and only the deadline, `reset_credential` or retirement ends it.
+With the setting at 0, one update ends the old token, as today.
+
+**Window on (the default, 10 minutes; at most 15).** Two risks are
+accepted. Both are new with the window. Without it, a registration
+access token is dead when the update it authorized commits.
+
+1. **A captured client-update request is a takeover credential for the
+   window.** The request carries the registration access token. Today a
+   copy of the request taken after the commit is worthless: from a
+   reverse proxy or gateway that logs the `Authorization` header, a
+   trace, a crash dump, a client's debug log. With the window on, that
+   copy is a full takeover credential for up to the window. Its holder
+   repeats the update, receives a secret (or installs keys of their
+   own) and a new registration access token, and the owner's credential,
+   registration access token and server tokens are revoked. For a secret
+   client this lasts until the client's first server token with the new
+   secret, which a client normally requests right after the update. For
+   a key client nothing ends it early: it is always the full window,
+   after every update. Nobody could do this before: no completed update
+   request held anything worth stealing.
+   Clarification (the lead's ruling when the plan was written, not part of
+   the design's text): for a `private_key_jwt` client, "always the full window"
+   means the token presented in the agent's latest update, and it holds
+   absent a reset, a retirement or a later update authorized by the current
+   token.
+2. **Rotating no longer evicts a token thief at once.** Today an owner
+   who suspects that its registration access token has leaked rotates,
+   and the thief's copy is dead at the commit. With the window on, the
+   thief's copy stays valid after that one update: for a secret client
+   until its first server token with the new secret, for a key client
+   for the whole window. The owner's remedy is "Rotating because the token may be
+   stolen" above:
+   one token request (secret), a second update with the new token
+   (keys), or a reset.
+
+In both cases a thief who acts inside the window takes the agent over
+and cuts the owner off. When a thief who took a secret client over then
+uses the new secret, the owner's old token stops working too. The owner
+sees its credential refused and asks an administrator for a reset.
+
+What the window does not change: a thief who held the token before the
+rotation could do all of this at any time before it, so that thief
+gains no new power, only the minutes after the rotation that risk 2
+describes. The holder of a captured request (risk 1) had nothing before.
+And a stolen secret, as opposed to a stolen token, still dies at the
+rotation's commit.
+
+Why at most 15 minutes (Eric, 2026-12-16): the window only has to cover
+a client repeating a lost update, and a captured update request is a
+takeover credential for the length of the window.
+
+**Window off (0 on every replica).** Today's behavior. Accepted risk:
+the lockout of issue #123 remains, and an administrator resets the
+credential. "Off" holds for a deployment only when every replica is at
+0: a replica at 0 honors a window another replica wrote, and windows
+already written run on to their deadlines, at most 15 minutes (the
+Configuration row). Until then the two risks above apply.
+
+Accepted in both:
+
+- A client that does not repeat the update within the window is locked
+  out (secret) or cannot rotate again (keys), as today.
+- A key client that reads the earlier of two landed responses holds a
+  revoked registration access token and finds out only at its next
+  rotation; its key works either way.
+- Between a lost response and the repeat, a secret client cannot get a
+  server token. It had lost its server tokens to the rotation anyway.
+- An attacker who can write to the database is an administrator and out
+  of scope.
+
+## Bootstrap file
+
+When `bootstrap_file` is set, the server reads the YAML file and applies it in
+one database transaction under a database-wide lock before opening the
+listener. Multiple replicas starting together serialize on the lock and apply
+the file once; any invalid entry or conflict rolls back the entire transaction
+and stops the start, naming the failing entry.
+
+- **Idempotency and ownership:** Entries created by the bootstrap file are
+  recorded in `bootstrap_bindings` and left untouched on later starts, even if
+  their values in the file change. The file never adopts an existing scope,
+  identity (live or retired), or channel that it did not create: any such name
+  collision fails the start. A later start also stops if a bound channel was
+  renamed without updating the file, or if a bound identity's scope or
+  credential kind no longer matches the file.
+- **Administrator references:** `admins` entries may name only unscoped
+  identities declared in the file. Every start re-adds any listed administrator
+  reference that was removed (writing an audit warning); removing a bootstrap
+  administrator therefore does not survive the next start of any replica. To
+  make an administrator removal stick, either remove the entry from `admins` in
+  every replica's bootstrap file (or unset `bootstrap_file`), or retire the
+  identity (a later start writes an audit warning, skips the reference, and
+  continues). To revoke active access immediately without retiring the identity
+  or editing files first, run `reset_credential` (which revokes active
+  credentials and server tokens while leaving the administrator flag intact and
+  issuing a single-use 5-minute reset enrollment token that must be discarded
+  or revoked if access should stay revoked). When no live administrator exists
+  after start steps complete, the server logs `no administrator exists` at
+  `warn` on every start until one exists.
+- **Secret and token files:** `secret_file` (`amsec_`) and `token_file`
+  (`amenr_`) must point to regular files (or symlinks to regular files)
+  containing a single line (one trailing newline trimmed); keep them at mode
+  0600. Agents created by the bootstrap file have no registration access token
+  and rotate credentials through `reset_credential`. An agent declared with
+  neither `secret_file` nor `jwks` receives a server-generated secret that is
+  never returned or logged, so it cannot authenticate until an administrator
+  runs `reset_credential`.
+
+## Host administration
+
+The `admin` subcommands run administrative operations directly from a host that
+holds the server's runtime configuration file, without needing a server token
+(`identity-60`):
+
+```
+agentmesh-server admin identity create --config <file> --name <name> [--scope <scope>] [--jwks-file <file>]
+agentmesh-server admin identity retire --config <file> --name <name>
+agentmesh-server admin identity reset-credential --config <file> --name <name>
+agentmesh-server admin enrollment-token create --config <file> --uses <n> [--expires-in <seconds>] [--label <label>] [--identity-name <name>] [--scope <scope>]
+agentmesh-server admin enrollment-token list --config <file>
+agentmesh-server admin enrollment-token revoke --config <file> --id <id>
+agentmesh-server admin admins add --config <file> --name <name>
+agentmesh-server admin admins remove --config <file> --name <name>
+```
+
+- **Database account, startup check, and pool size:** Unlike `admin schema apply`,
+  these commands connect as the runtime user (`db_user` for `serve`) and run
+  the same startup checks as `serve` before doing any work. They refuse to run
+  if the login owns the schema or if the stored schema version does not match
+  the binary, and they never run DDL, bootstrap apply, or backfill. Each
+  invocation caps its pool to at most 2 open connections (1 idle) and bounds
+  mutating transactions to 15 seconds (also canceled promptly on
+  `SIGINT`/`SIGTERM`).
+- **Running alongside live replicas:** Replicas do not cache server tokens,
+  credentials, or administrator flags: each request reads the current state
+  from the database. Changes committed by host commands take effect on the next
+  request handled by every running replica without a restart.
+- **Output, secrets, and exit status:** Commands that return a record write one
+  JSON document in the API's response form to standard output (`admins add` and
+  `admins remove` write nothing to standard output). Exit status is `0` when
+  done, `1` when refused or failed (with the API problem code on standard
+  error), and `2` on usage error. One-time secrets (`client_secret`,
+  `registration_access_token`, enrollment token values) are printed only to
+  standard output after commit and never to standard error or audit lines. If
+  the commit outcome is unknown (for example after a lost connection during
+  commit), no secret is printed; standard error reports that the commit outcome
+  is unknown along with the allocated numeric ID when available so you can
+  inspect state before retrying. If writing standard output fails after commit,
+  standard error reports that the change committed and the secret cannot be
+  recovered (run `admin identity reset-credential`, or revoke the token ID from
+  the audit log and create a new token).
+- **Audit durability on standard error:** Every changing host command that
+  passes argument parsing writes one JSON audit line (`level: "info"`,
+  `audit: true`, `actor: "host"`, `os_uid`, `operation`, `target`, `outcome`,
+  plus `target_id` once resolved for identity retirement) to standard error on
+  both success and failure/refusal, regardless of `log_level`
+  (`enrollment-token list` is read-only and writes no audit line; failures
+  during configuration load, store open, or `CheckStartup` exit before the
+  command runs and write no audit line). Standard error also carries non-audit
+  diagnostics such as plaintext warnings and problem summaries, so audit
+  consumers must filter on `"audit": true`. Because the server has no durable
+  audit table (`log-05`), capture and ship standard error (for example via a
+  wrapper or system journal) when running host commands so host actions remain
+  in your audit trail.
+- **Last-administrator exemption and zero-admin recovery:** `admin identity
+  retire` and `admin admins remove` are exempt from the last-administrator
+  guard (`identity-43`) and may retire or demote the last live administrator.
+  If no live administrator exists (for example after removing or retiring the
+  last one), restore administrator access from the host without any API token
+  using `agentmesh-server admin admins add --config <file> --name <name>`.
+- **Paged enrollment-token listing:** `admin enrollment-token list` walks all
+  pages across separate `READ COMMITTED` queries rather than a single snapshot
+  transaction. A token committed concurrently with an ID lower than the current
+  page cursor may not appear in that run, and mutable fields (`uses_left`,
+  `revoked_at`) may reflect slightly different points in time across pages.
+- **JWKS files:** `--jwks-file` is capped at 64 KiB before JSON parsing and is
+  validated with the same strict JWKS rules as the API (`1` to `10` Ed25519 or
+  P-256 public keys, no private fields or unknown members).
+
+## Retiring an administrator
+
+Retiring an identity (`POST /v1/identities/{id}/retire` or `agentmesh-server
+admin identity retire --config <file> --name <name>`) revokes its
+credentials, registration access tokens, server tokens, and any pending
+enrollment tokens bound to that identity (`identity-57`). It does **not**
+automatically revoke unbound enrollment tokens, or tokens bound to other
+identities, that a retired administrator previously created (ADR 0005 Decision
+61). After retiring a
+compromised or departing administrator, query the audit log for
+`operation="create_enrollment_token"` lines with that administrator as `actor`
+to list the token IDs it created (each line records the numeric token ID in the
+`target` field), inspect remaining active tokens with
+`GET /v1/enrollment-tokens` (or `agentmesh-server admin enrollment-token list`),
+and revoke any unwanted tokens by hand (`POST /v1/enrollment-tokens/{id}/revoke`
+or `agentmesh-server admin enrollment-token revoke --id <id>`).
+
 ## TLS and the listener rule
 
 The server terminates TLS (1.2 or newer) from `tls_cert_file` and
 `tls_key_file`. Plain HTTP is allowed only on a listener bound to a loopback
 IP (`127.0.0.0/8`, `::1`, judged on the parsed address) or on a Unix socket;
 any other plain listener fails the start. The rule has no exception.
+
+The Host check (api-35, ADR 0005 Decision 8) covers plain-HTTP loopback
+listeners only. A listener with TLS, including one on a wildcard address such
+as `0.0.0.0` (a plain listener there does not start), does not check `Host`, so
+a connection that reaches `127.0.0.1` through it is not covered.
 
 A Unix socket is created with mode 0600 and guarded by a lock file next to it
 (`<path>.lock`), so two servers cannot take the same path. A socket nothing
@@ -242,7 +540,8 @@ listener can choose its own api-32 source address through `X-Forwarded-For`.
 Limits are counted by each replica in memory (api-33): with N replicas the
 effective limit is up to N times the setting, and a restart clears the counts.
 
-- The authentication endpoints (token, revocation, registration) limit every
+- The authentication endpoints (token, revocation, registration, and client
+  update) limit every
   attempt per source address (`rate_auth_per_minute`). The source address is
   the TCP peer unless the peer is in `trusted_proxies`, in which case it is the
   rightmost `X-Forwarded-For` entry that is not itself a trusted proxy
@@ -253,13 +552,14 @@ effective limit is up to N times the setting, and a restart clears the counts.
   gateway does for the local stack, which therefore never trusts the gateway.
   Bearer authentication has no api-32 bucket: nobody is locked out of a server
   token by earlier failures.
-- For the operations that take a body (none is implemented in part 1): no
-  body is read before authentication on an operation that takes a bearer. The
-  token and registration endpoints cannot know the client before they read, so
-  they read up to `max_request_bytes` first, under api-32's limit per address
-  and a 30-second body read deadline
+- For operations that take a body: no body is read before authentication on an
+  operation that takes a bearer. The OAuth endpoints (`issueToken`,
+  `revokeToken`, `registerClient`, and `updateClient`) read at most
+  `min(65536, max_request_bytes)` bytes (`OAuthBodyBytes`, api-20), under
+  api-32's limit per address and a 30-second body read deadline
   ([`internal/middleware/bounds.go`](../internal/middleware/bounds.go),
-  `DefaultBodyReadTimeout`).
+  `BodyLimit` and `DefaultBodyReadTimeout`); other body-taking operations read
+  up to `max_request_bytes`.
 - `max_request_bytes` bounds the payload admitted for a request, not the
   memory it takes: the reader can hold one byte more, and a growing buffer has
   spare capacity. Size the process with headroom.
@@ -282,6 +582,9 @@ those reserved for roles with `pg_use_reserved_connections`
 (`reserved_connections`). `docs/test-databases.md` has the sessions the test
 suites use.
 
+Leave room in Postgres `max_connections` for sessions still shutting down.
+The pool can reuse a discarded connection's slot before its backend exits.
+
 Server-token lookups (api-34) are bounded to half the pool, rounded down
 (`db_max_open_conns / 2`). A request that cannot get a lookup slot within 500
 ms is answered 503 `server busy` (retryable), and nobody is locked out. With
@@ -292,6 +595,62 @@ lookup then waits for one.
 A wrong password under a restart loop can lock the runtime user (ORA-28000 on
 Oracle). The local compose stack never restarts the server by itself
 (`restart: "no"`). Under any supervisor, set a restart backoff.
+
+After applying migration 0004, check for identities above the unclosed session limit before starting the server.
+
+```sql
+SELECT identity_id, COUNT(*) AS unclosed
+FROM sessions
+WHERE closed_at IS NULL
+GROUP BY identity_id
+HAVING COUNT(*) > 200
+```
+
+An affected identity cannot open, resume or retire until an operator resolves the excess. With replicas stopped, identify which excess sessions to remove. Delete their cursors, batch items and batch channels before removing those session rows in the same transaction. Repeat the check before restarting.
+
+A credential reset or retirement that fails with "delivery: session cleanup exceeds limit" means the unclosed-session cap was broken. Escalate it.
+
+## When the database stops answering
+
+On Oracle the server bounds every database call by its context. go-ora
+answers an ended context with a break and then reads the reply with no
+deadline, so on a database that has gone silent a call would outlive its
+deadline by minutes. The server therefore ends a call that is still running
+`store.AbortGrace` (1.5 s) after its context ended: it closes that session's
+sockets, the call fails as a lost connection, and the pool discards the
+session. Each abort logs one `warn` line, `store: aborted a call past its
+grace`, with the engine and the kind of call (never SQL or error text); the
+poller's outage line repeats every minute while the outage lasts, with the
+number of failed polls and the outage's age. The cost: a database that is
+only slow turns each canceled call that outlasts the grace into a discarded
+session and a fresh login. A burst of these lines means the database is
+answering too slowly, not that the server is misbehaving. On Postgres, pgx
+sets a socket deadline when a context ends. After a failed rollback or an
+unknown commit outcome, the store waits up to 1.5 seconds per attempt for
+pgx cleanup after discarding the connection.
+
+Closing the client's sockets does not end the Oracle server session by
+itself. Measured on the Oracle test database (one sample per case): once the
+client had closed its sockets, another session could lock a row the orphaned
+session held within about 0.1 to 0.6 seconds, whether the client had first
+been frozen and then aborted or had closed its sockets cleanly; in a timed
+20-cancellation repeat, 19 probes succeeded immediately and the slowest release
+confirmed in 364 ms (well below the 5-second `store.LockWait` bound). A
+client-side `EXPIRE_TIME` in the connect descriptor made no difference (133 ms
+against 135 ms).
+
+Not measured: a peer that sends nothing at all, with no FIN or reset reaching
+the server. There the orphaned server session keeps its locks, and counts
+against the database's session limit, until the server's own dead-connection
+detection finds it. If a proxy or firewall can silently drop a connection,
+enable Oracle server-side dead connection detection with a short probe
+interval. On a self-managed Oracle Database the
+server's `sqlnet.ora` parameter `SQLNET.EXPIRE_TIME` (minutes; 0, off, is the
+default; Oracle's documentation recommends 10 and describes it as intended
+primarily for the database server) sets how often the server probes its
+connections. A client-side setting does not shorten the server's wait. What
+Autonomous Database does with this setting was not checked; see its
+documentation.
 
 ## Kubernetes
 
@@ -328,8 +687,8 @@ removes it. The server container cannot reach that file.
 ## The release check
 
 `make release-check` runs every suite once: lint, generate-check, unit, vuln,
-scripts-test, the store suite on both engines, the API suite on Postgres and
-again on the ADB, the unit tests in a Linux container of the pinned Go image,
+the store suite on both engines (which also compares the two applied catalogs),
+the API suite on Postgres, the CATS gate and the API suite again on the ADB, the unit tests in a Linux container of the pinned Go image,
 the image build and the compose smoke test (`make dev-up-test`, which leaves the
 stack up).
 

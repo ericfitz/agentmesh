@@ -1,0 +1,73 @@
+# Request data for CATS (scripts/cats-gate.sh passes this file as --refData).
+# Each entry carries its reason.
+
+# The example cursor of the OpenAPI document is no cursor the server issued
+# (it answers 400 validation); a list request without one is the valid first page.
+all:
+  cursor: cats_remove_field
+  # The scope the bootstrap file declares (scripts/cats-gate.sh): the first
+  # scope of a fresh schema, so id 1. The example id 3 does not exist (404).
+  scope: 1
+
+# An ACL entry names one identity or group (access-23); the example entry
+# names neither.
+# Each create has a name of its own: the run is one database, and a name taken
+# by another operation's request answers 409 (identity-12), so HappyPath of each
+# create would fail on the example name "pai" depending on the order of the run.
+"POST /v1/channels":
+  name: cats-channel
+  # CATS 16 sends the example "agent" of another schema for this enum; the
+  # server answers 400 (kind not_allowed) and no channel exists for the
+  # operations that need one.
+  kind: chat
+  acl[0].group: everyone
+
+"POST /v1/identities":
+  name: cats-identity
+  # With useSchemaExamples=false, CATS populates every optional property.
+  # issuer and email belong to human creation (501 in part 2, api-13), and jwks
+  # belongs to private_key_jwt (refused beside the default client_secret_basic).
+  issuer: cats_remove_field
+  email: cats_remove_field
+  jwks: cats_remove_field
+
+# context is not implemented in part 2 (501, api-13).
+"POST /v1/sessions":
+  context: cats_remove_field
+
+# Only a token issued to this session can acknowledge a batch (delivery-24).
+# TestReceive_UnissuedAck checks the boundaries and tokens of other sessions.
+# exclude_origin_system is not implemented in part 2 (501, api-13), and the
+# example channel id 12 does not exist in a fresh database (404, access-15).
+"POST /v1/sessions/{session_id}/receive":
+  ack: cats_remove_field
+  channels: cats_remove_field
+  exclude_origin_system: cats_remove_field
+
+# jwks belongs to private_key_jwt only; CATS sends it beside
+# client_secret_basic, which the contract refuses (identity-11, identity-20).
+"POST /oauth/register":
+  client_name: cats-client
+  jwks: cats_remove_field
+  token_endpoint_auth_method: client_secret_basic
+
+# The example client_assertion in the OpenAPI document is not a signed JWT, so
+# sending it triggers 401 invalid_client (identity-21, identity-26). Removing
+# the optional client-authentication fields exercises possession-only RFC 7009
+# revocation.
+"POST /oauth/revoke":
+  client_id: cats_remove_field
+  client_assertion_type: cats_remove_field
+  client_assertion: cats_remove_field
+
+# Token request by Basic auth: CATS 16 HappyPath also sends the example
+# client_id, client_assertion_type and client_assertion beside the Basic header;
+# two client-authentication methods answer 400 invalid_request.
+# subject_token and subject_token_type belong to RFC 8693 token exchange
+# (501 in part 2, api-13).
+"POST /oauth/token":
+  client_id: cats_remove_field
+  client_assertion_type: cats_remove_field
+  client_assertion: cats_remove_field
+  subject_token: cats_remove_field
+  subject_token_type: cats_remove_field

@@ -122,14 +122,14 @@ func TestRule_identity_23(t *testing.T) {
 			"SELECT expires_at FROM server_tokens WHERE token_hash = "+env.DB.Dialect().Placeholder(1), tokens.Hash(raw)).Scan(&stored); err != nil {
 			t.Fatal(safe(env.DB, err))
 		}
-		if got.IdentityID != id || got.Name != name || got.Kind != access.Human || !got.Admin || got.ScopeID != nil ||
-			!got.TokenExpiresAt.Equal(stored) || got.TokenExpiresAt.Location() != time.UTC {
+		if _, scoped := got.ScopeID(); got.IdentityID() != id || got.Name() != name || got.Kind() != access.Human || !got.Admin() || scoped ||
+			!got.TokenExpiresAt().Equal(stored) || got.TokenExpiresAt().Location() != time.UTC {
 			t.Errorf("Lookup = %+v; want identity %d %q human admin, expiring %v UTC", got, id, name, stored)
 		}
 
 		// A non-admin agent's flag and kind come back too.
 		aid := storetest.SeedIdentity(t, env, env.Unique("tok23a"), access.Agent, false)
-		if a, err := s.Lookup(t.Context(), tokens.Hash(storetest.SeedToken(t, env, aid, time.Hour))); err != nil || a.Admin || a.Kind != access.Agent {
+		if a, err := s.Lookup(t.Context(), tokens.Hash(storetest.SeedToken(t, env, aid, time.Hour))); err != nil || a.Admin() || a.Kind() != access.Agent {
 			t.Errorf("Lookup of an agent's token = %+v, %s", a, safe(env.DB, err))
 		}
 
@@ -228,17 +228,41 @@ func setScope(t *testing.T, env *storetest.Env, id, scope int64) {
 	}
 }
 
+// insertScope inserts a scope (identities.scope_id references scopes).
+func insertScope(t *testing.T, env *storetest.Env) int64 {
+	t.Helper()
+	d := env.DB.Dialect()
+	id, err := d.InsertReturningID(t.Context(), env.DB.SQL(),
+		"INSERT INTO scopes (name, state, created_at) VALUES ("+d.Placeholder(1)+", 'open', "+d.Now()+")", env.Unique("tokscope")) //nolint:gosec // dialect text only; the name is bound
+	if err != nil {
+		t.Fatal(safe(env.DB, err))
+	}
+	t.Cleanup(func() {
+		ctx := context.WithoutCancel(t.Context()) // t.Context() is canceled before cleanups run
+		p := d.Placeholder(1)
+		for _, q := range []string{
+			"DELETE FROM server_tokens WHERE identity_id IN (SELECT id FROM identities WHERE scope_id = " + p + ")",
+			"DELETE FROM identities WHERE scope_id = " + p,
+			"DELETE FROM scopes WHERE id = " + p,
+		} {
+			_, _ = env.DB.SQL().ExecContext(ctx, q, id) //nolint:gosec // fixed text and a dialect placeholder; the id is bound
+		}
+	})
+	return id
+}
+
 // TestTokens_ScopedAgent: Lookup returns the identity's exact scope.
 func TestTokens_ScopedAgent(t *testing.T) {
 	storetest.EachEngine(t, func(t *testing.T, env *storetest.Env) {
 		id := storetest.SeedIdentity(t, env, env.Unique("tokscope"), access.Agent, false)
-		setScope(t, env, id, 4242)
+		scope := insertScope(t, env)
+		setScope(t, env, id, scope)
 		p, err := tokens.NewStore(env.DB).Lookup(t.Context(), tokens.Hash(storetest.SeedToken(t, env, id, time.Hour)))
 		if err != nil {
 			t.Fatal(safe(env.DB, err))
 		}
-		if p.ScopeID == nil || *p.ScopeID != 4242 {
-			t.Errorf("ScopeID = %v, want 4242", p.ScopeID)
+		if got, ok := p.ScopeID(); !ok || got != scope {
+			t.Errorf("ScopeID = %v, %v, want %d", got, ok, scope)
 		}
 	})
 }
@@ -298,6 +322,68 @@ func TestRule_identity_08(t *testing.T) {
 		}
 		if n := countTokens(t, env, ret); n != 0 {
 			t.Errorf("%d token rows for the retired identity, want 0", n)
+		}
+	})
+}
+
+func TestRule_identity_24_LifetimeBound(t *testing.T) {
+	storetest.EachEngine(t, func(t *testing.T, env *storetest.Env) {
+		id := storetest.SeedIdentity(t, env, env.Unique("tok24"), access.Agent, false)
+		_, h1, _ := tokens.New()
+		if _, _, err := insert(t.Context(), env.DB, id, h1, tokens.MaxLifetime); err != nil {
+			t.Fatalf("Insert at MaxLifetime: %s", safe(env.DB, err))
+		}
+		_, h2, _ := tokens.New()
+		if _, _, err := insert(t.Context(), env.DB, id, h2, tokens.MaxLifetime+time.Millisecond); !errors.Is(err, tokens.ErrBadInput) {
+			t.Fatalf("Insert above MaxLifetime = %s, want ErrBadInput", safe(env.DB, err))
+		}
+		var n int
+		if err := env.DB.SQL().QueryRowContext(t.Context(), "SELECT count(*) FROM server_tokens WHERE token_hash = "+env.DB.Dialect().Placeholder(1), h2).Scan(&n); err != nil {
+			t.Fatal(safe(env.DB, err))
+		}
+		if n != 0 {
+			t.Errorf("the refused Insert stored %d rows", n)
+		}
+	})
+}
+
+func TestTokens_DeleteByIdentity(t *testing.T) {
+	storetest.EachEngine(t, func(t *testing.T, env *storetest.Env) {
+		a := storetest.SeedIdentity(t, env, env.Unique("dba"), access.Agent, false)
+		b := storetest.SeedIdentity(t, env, env.Unique("dbb"), access.Agent, false)
+		for _, id := range []int64{a, a, b} {
+			_, h, _ := tokens.New()
+			if _, _, err := insert(t.Context(), env.DB, id, h, time.Hour); err != nil {
+				t.Fatal(safe(env.DB, err))
+			}
+		}
+		del := func(id int64) int64 {
+			var n int64
+			err := env.DB.InTx(t.Context(), func(tx *sql.Tx) error {
+				var err error
+				n, err = tokens.NewStore(env.DB).DeleteByIdentity(t.Context(), tx, id)
+				return err
+			})
+			if err != nil {
+				t.Fatal(safe(env.DB, err))
+			}
+			return n
+		}
+		count := func(id int64) int {
+			var n int
+			if err := env.DB.SQL().QueryRowContext(t.Context(), "SELECT count(*) FROM server_tokens WHERE identity_id = "+env.DB.Dialect().Placeholder(1), id).Scan(&n); err != nil {
+				t.Fatal(safe(env.DB, err))
+			}
+			return n
+		}
+		if n := del(a); n != 2 {
+			t.Fatalf("first call deleted %d, want 2", n)
+		}
+		if count(a) != 0 || count(b) != 1 {
+			t.Fatalf("rows left: a %d, b %d; want 0 and 1", count(a), count(b))
+		}
+		if n := del(a); n != 0 {
+			t.Fatalf("second call deleted %d, want 0", n)
 		}
 	})
 }

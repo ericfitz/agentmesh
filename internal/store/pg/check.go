@@ -22,6 +22,8 @@ var plainKey = regexp.MustCompile(`^[a-z_]{1,32}$`)
 
 const errNoParse = "config: db_connect does not parse"
 
+var errUnquotedEquals = errors.New("unquoted '=' in value")
+
 // kv is one key and its decoded value, in the order written.
 type kv struct{ key, val string }
 
@@ -56,6 +58,9 @@ func checkKeys(connect string) (map[string]string, error) {
 		pairs, err = keyValuePairs(connect)
 	}
 	if err != nil {
+		if errors.Is(err, errUnquotedEquals) {
+			return nil, errors.New("config: db_connect value must not contain an unquoted '=' (quote the value, or check for an empty key=)")
+		}
 		return nil, errors.New(errNoParse)
 	}
 
@@ -93,13 +98,16 @@ func checkKeys(connect string) (map[string]string, error) {
 	if !ok || host == "" {
 		return nil, errors.New("config: db_connect must name host")
 	}
-	_, isURL := urlRest(connect)
+	// urlPairs already stripped valid URL-authority brackets; any remaining
+	// bracket on a non-socket host comes from key=value, a URL query host=,
+	// percent-encoded authority brackets, or malformed nesting, which pgx
+	// keeps verbatim and fails to dial.
 	for _, h := range strings.Split(host, ",") {
 		if strings.Trim(h, wsChars) == "" {
 			return nil, errors.New("config: db_connect must name host")
 		}
-		if !isURL && strings.HasPrefix(h, "[") && strings.HasSuffix(h, "]") {
-			return nil, errors.New("config: db_connect host must not be bracketed in key=value form; write host=::1")
+		if !strings.HasPrefix(h, "/") && strings.ContainsAny(h, "[]") {
+			return nil, errors.New("config: db_connect host must not be bracketed outside URL authority; write host=::1")
 		}
 	}
 	return keys, nil
@@ -200,6 +208,10 @@ func keyValuePairs(s string) ([]kv, error) {
 					if end == len(s) {
 						break
 					}
+					continue
+				}
+				if s[end] == '=' {
+					return nil, errUnquotedEquals
 				}
 			}
 			val = unescape(s[:end])

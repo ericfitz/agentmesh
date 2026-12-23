@@ -10,8 +10,8 @@
 # `git ls-files -s` (one per index entry), then continue through
 # `git ls-files --others --exclude-standard`; run those two commands in the
 # repository root to map entry N back to its path locally. Any read, match or enumeration failure fails the
-# scan. This script and its self-test hold the patterns and are the only
-# exempt paths; a false positive is fixed by rewording the file.
+# scan. This script holds the patterns and is the only
+# exempt path; a false positive is fixed by rewording the file.
 set -euo pipefail
 # Never trace: fixture values, file names and matched text pass through here.
 set +xv
@@ -25,7 +25,7 @@ command -v git >/dev/null 2>&1 || die "git not found on PATH"
 root=$(git rev-parse --show-toplevel 2>/dev/null) || die "not inside a git repository"
 cd "$root"
 
-exempt=("scripts/public-scan.sh" "scripts/tests/public-scan.test.sh")
+exempt=("scripts/public-scan.sh")
 
 # Pattern flags: "i" matches case-insensitively.
 patterns=(

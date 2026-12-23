@@ -56,7 +56,7 @@ const runTimeout = 10 * time.Minute
 const adminKey = "AGENTMESH_TEST_ADB_ADMIN_PW" //nolint:gosec // a variable name, not a credential
 
 // Config is one run's inputs. AdminConnector makes ADMIN's connector for a
-// wallet snapshot and descriptor (the tests' seam); the tool's own Dialer
+// wallet snapshot and descriptor; the tool's own Dialer
 // wraps it in storetest.OnceConnector. OpenAdmin makes the account's admin.
 type Config struct {
 	WorkDir, KeysDir string
@@ -68,9 +68,6 @@ type Config struct {
 	OpenOracleAccount func(t storetest.OracleTarget) (storetest.Admin, func() error, error)
 	Now               func() time.Time
 	Out, Err          io.Writer
-
-	// afterRecord, in tests, runs after the record and the target are read.
-	afterRecord func()
 }
 
 func main() {
@@ -399,9 +396,6 @@ func (r *runner) acceptance() int {
 	}
 	if r.o.asAdmin && !rec.resetAsAdmin {
 		return r.fail(exitFail, "oracle.reset_as_admin in .local/test-db.json is no longer true"+nothing)
-	}
-	if r.cfg.afterRecord != nil {
-		r.cfg.afterRecord()
 	}
 	if code := r.dropListed(names, rec.t); code != 0 {
 		return code

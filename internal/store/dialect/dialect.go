@@ -44,6 +44,22 @@ var ErrBadWait = errors.New("dialect: a lock wait must be positive and at most 2
 // MaxWait is the longest lock wait ForUpdate accepts.
 const MaxWait = 24 * time.Hour
 
+// SessionChild identifies a child table cleaned up when sessions end.
+type SessionChild uint8
+
+// Session children in deletion order. SessionChildCount is the exclusive bound.
+const (
+	SessionCursors SessionChild = iota
+	SessionBatchItems
+	SessionBatchChannels
+	SessionChildCount
+)
+
+// Table returns the fixed deletion target. An invalid key is a programming error.
+func (c SessionChild) Table() string {
+	return [...]string{SessionCursors: "cursors", SessionBatchItems: "batch_items", SessionBatchChannels: "batch_channels"}[c]
+}
+
 // Dialect gives the engine-specific SQL text the shared layer needs.
 type Dialect interface {
 	Engine() Engine
@@ -57,10 +73,23 @@ type Dialect interface {
 	SessionSetup(owner string) string
 	// Bool is the value bound for a boolean column.
 	Bool(b bool) any
+	// Text is the value bound for a text column (up to 65536 bytes: a CLOB
+	// on Oracle): s itself on Postgres, go-ora's Clob on Oracle, where a
+	// plain string over 32767 bytes does not bind. "" is nil (NULL), as
+	// Oracle stores it; the caller refuses it first (store.CheckText).
+	Text(s string) any
 	// NowPlusMillis is the database clock plus the number of milliseconds
 	// bound at placeholder. Every placeholder argument of a Dialect method
 	// must be the engine's form ($n or :n); any other text panics.
 	NowPlusMillis(placeholder string) string
+	// TimeParam is the bound time at placeholder, as a bare TIMESTAMP in UTC.
+	// Every time bound to a statement goes through it, after the caller has
+	// made the value UTC and truncated it to milliseconds: go-ora binds every
+	// time.Time as TIMESTAMP WITH TIME ZONE, which Oracle compares by
+	// converting the TIMESTAMP column (no index range scan) and which stores a
+	// non-UTC value's wall clock. On Oracle it is SYS_EXTRACT_UTC(:n); on
+	// Postgres the placeholder itself.
+	TimeParam(placeholder string) string
 	// ForUpdate locks the selected rows, waiting at most wait. setup, the
 	// SELECT ending in suffix, and reset run inside one transaction, in that
 	// order; reset always runs after the SELECT (either of setup and reset may
@@ -80,6 +109,9 @@ type Dialect interface {
 	// must be lower-case SQL identifiers written in code; any other name
 	// panics.
 	Upsert(table string, keyCols, setCols []string) string
+	// SessionChildHint follows DELETE on a session child with no table alias.
+	// An unknown child panics.
+	SessionChildHint(child SessionChild) string
 	// Limit ends a query so it returns at most the bound number of rows.
 	Limit(placeholder string) string
 	// KeysetAfter selects the rows after (v1, v2) in (c1, c2) order, without

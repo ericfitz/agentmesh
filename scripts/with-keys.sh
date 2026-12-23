@@ -8,8 +8,6 @@
 # command is run, and afterwards every regular file under <dir> is searched
 # for each loaded value; a hit fails the run naming the file and the NAME.
 # No value is ever printed or passed as an argument.
-# AGENTMESH_KEYS_DIR overrides the keys directory for self-tests only: it is
-# honored only when AGENTMESH_KEYS_SELFTEST=1, and refused otherwise.
 # The scan finds literal copies of a value only: encoded copies, the command's
 # own output and files outside <dir> are not covered, so a clean scan is not
 # proof that nothing leaked.
@@ -47,13 +45,7 @@ shift
 [[ ${#names[@]} -gt 0 ]] || usage
 [[ $# -gt 0 ]] || usage
 
-if [[ -n ${AGENTMESH_KEYS_DIR:-} ]]; then
-	[[ ${AGENTMESH_KEYS_SELFTEST:-} == 1 ]] ||
-		die "AGENTMESH_KEYS_DIR is set but AGENTMESH_KEYS_SELFTEST is not 1; the override is for self-tests only"
-	keys_dir=$AGENTMESH_KEYS_DIR
-else
-	keys_dir=$HOME/.keys
-fi
+keys_dir=$HOME/.keys
 uid=$(id -u)
 
 [[ ! -L $keys_dir ]] || die "keys directory $keys_dir is a symlink"

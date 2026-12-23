@@ -64,6 +64,9 @@ func TestCatalog_Descriptors(t *testing.T) {
 				continue
 			}
 			named++
+			if s.Kind == dialect.KindTable && s.Object.Table == "counters" {
+				continue // 0002 appends last_created_at: the 0001 header no longer lists every column
+			}
 			if !has(s.Kind, s.Object) {
 				t.Errorf("statement %d (%s %+v): Has is false", s.Index, s.Kind, s.Object)
 			}
@@ -95,6 +98,7 @@ func TestCatalog_Descriptors(t *testing.T) {
 			{dialect.KindDropTable, obj(dialect.Object{Table: "no_such_table"})},
 			{dialect.KindDropColumn, obj(dialect.Object{Table: "identities", Column: "no_such_column"})},
 			{dialect.KindDropConstraint, obj(dialect.Object{Table: "identities", Constraint: "no_such_constraint"})},
+			{dialect.KindDropIndex, obj(dialect.Object{Table: "server_tokens", Index: "no_such_ix"})},
 		}
 		for _, y := range yes {
 			if !has(y.k, y.o) {
@@ -122,6 +126,7 @@ func TestCatalog_Descriptors(t *testing.T) {
 			{"a foreign key to another table", dialect.KindConstraint, fk},
 			{"a table that exists, as dropped", dialect.KindDropTable, obj(dialect.Object{Table: "identities"})},
 			{"a column that exists, as dropped", dialect.KindDropColumn, obj(dialect.Object{Table: "identities", Column: "name"})},
+			{"an index that exists, as dropped", dialect.KindDropIndex, obj(dialect.Object{Table: "server_tokens", Index: "server_tokens_identity_ix"})},
 			{"a constraint that exists, as dropped", dialect.KindDropConstraint, obj(dialect.Object{Table: "identities", Constraint: "identities_pk"})},
 		}
 		for _, n := range no {
@@ -201,7 +206,7 @@ func TestCatalog_OwnerSession(t *testing.T) {
 			if err != nil {
 				t.Fatal(safe(env.DB, err))
 			}
-			if len(applied(got).Tables) != 7 || !reflect.DeepEqual(got, want) {
+			if len(applied(got).Tables) != 28 || !reflect.DeepEqual(got, want) {
 				t.Fatalf("snapshot with search_path public:\n got %+v\nwant %+v", got, want)
 			}
 		}
@@ -274,11 +279,10 @@ func TestSession_NLSBinary(t *testing.T) {
 	})
 }
 
+// TestCatalogParity compares the two engines' applied schemas. A run with both
+// engines selected compares them here (make release-check); a run with one
+// engine skips.
 func TestCatalogParity(t *testing.T) {
-	engines := storetest.Engines()
-	if !slices.Contains(engines, dialect.Postgres) || !slices.Contains(engines, dialect.Oracle) {
-		t.Skip("needs both engines")
-	}
 	snaps := map[dialect.Engine]dialect.Snapshot{}
 	storetest.EachEngine(t, func(t *testing.T, env *storetest.Env) {
 		x := productOwner(t, env)
@@ -290,15 +294,13 @@ func TestCatalogParity(t *testing.T) {
 	})
 	pg, okPg := snaps[dialect.Postgres]
 	ora, okOra := snaps[dialect.Oracle]
-	if !okPg || !okOra {
-		t.Fatal("a snapshot is missing")
+	if okPg && okOra {
+		if err := storetest.CompareCatalogs(pg, ora); err != nil {
+			t.Fatal(err)
+		}
+		return
 	}
-	if len(pg.Tables) != 7 {
-		t.Fatalf("postgres snapshot has %d tables, want 7: %+v", len(pg.Tables), pg)
-	}
-	if !reflect.DeepEqual(pg, ora) {
-		t.Fatalf("snapshots differ:\npostgres %+v\noracle   %+v", pg, ora)
-	}
+	t.Skip("parity compares the two engines in one run: select both (make release-check)")
 }
 
 func insertIdentity(t *testing.T, env *storetest.Env, x storetest.ExtraOwner, name string) error {
@@ -429,7 +431,13 @@ func TestSchema_IDMax(t *testing.T) {
 		if err := rows.Err(); err != nil {
 			t.Fatal(safe(env.DB, err))
 		}
-		want := []string{"identities.id=9007199254740991", "probe.id=9007199254740991", "probe_parent.id=9007199254740991", "server_tokens.id=9007199254740991"}
+		var want []string
+		for _, tb := range []string{"admin_refs", "bootstrap_bindings", "channels", "credential_keys", "credentials", "enroll_tokens",
+			"identities", "idem_receipts", "probe", "probe_parent", "reg_tokens", "scopes", "server_tokens", "sessions", "subscriptions"} {
+			want = append(want, tb+".id=9007199254740991")
+		}
+		slices.Sort(want) // the query's ORDER BY follows each engine's collation
+		slices.Sort(got)
 		if !slices.Equal(got, want) {
 			t.Fatalf("identity maxima %q, want %q", got, want)
 		}

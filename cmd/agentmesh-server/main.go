@@ -1,5 +1,5 @@
-// Command agentmesh-server is the agentmesh API server: serve, admin schema
-// apply and version. Exit status 0 is success, 1 failure, 2 usage.
+// Command agentmesh-server is the agentmesh API server: serve, admin
+// subcommands and version. Exit status 0 is success, 1 failure, 2 usage.
 package main
 
 import (
@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/signal"
 	"regexp"
+	"strconv"
 	"strings"
 	"syscall"
 )
@@ -29,7 +30,7 @@ func main() {
 	os.Exit(code)
 }
 
-const usageText = "usage: agentmesh-server serve --config <file> | admin schema apply --config <file> [--take-over <holder>] | version"
+const usageText = "usage: agentmesh-server serve --config <file> | admin <group> <verb> --config <file> [flags] | version"
 
 // commandName and flagName are the forms an unknown command or flag must
 // have to be named in a message; anything else is reported by its position,
@@ -47,93 +48,125 @@ func nameOr(s string, pos int) string {
 	return fmt.Sprintf("(argument %d)", pos)
 }
 
+func usageError(stderr io.Writer, msg string) int {
+	_, _ = fmt.Fprintf(stderr, "agentmesh-server: %s\n%s\n", msg, usageText)
+	return exitUsage
+}
+
 // run is the command line: args without the program name, env as
 // KEY=VALUE entries.
 func run(ctx context.Context, args, env []string, stdout, stderr io.Writer) int {
-	usage := func(msg string) int {
-		_, _ = fmt.Fprintf(stderr, "agentmesh-server: %s\n%s\n", msg, usageText)
-		return exitUsage
-	}
 	if len(args) == 0 {
-		return usage("missing command")
+		return usageError(stderr, "missing command")
 	}
 	switch args[0] {
 	case "version":
 		if len(args) > 1 {
-			return usage("version: unexpected argument 2")
+			return usageError(stderr, "version: unexpected argument 2")
 		}
 		_, _ = fmt.Fprintf(stdout, "agentmesh-server %s\n", version)
 		return exitOK
 	case "serve":
-		cfg, _, msg := parseFlags("serve", args, 1, false)
+		vals, msg := parseFlagSet("serve", args, 1, flagSpec{})
 		if msg != "" {
-			return usage(msg)
+			return usageError(stderr, msg)
 		}
-		return serve(ctx, cfg, env, stdout, stderr)
+		return serve(ctx, vals["config"], env, stdout, stderr)
 	case "admin":
-		switch {
-		case len(args) < 2:
-			return usage("unknown admin command: admin (want admin schema apply)")
-		case args[1] != "schema":
-			return usage("unknown admin command: " + nameOr(args[1], 2) + " (want admin schema apply)")
-		case len(args) < 3:
-			return usage("unknown admin command: admin schema (want admin schema apply)")
-		case args[2] != "apply":
-			return usage("unknown admin command: " + nameOr(args[2], 3) + " (want admin schema apply)")
-		}
-		cfg, takeOver, msg := parseFlags("admin schema apply", args, 3, true)
-		if msg != "" {
-			return usage(msg)
-		}
-		return adminApply(ctx, cfg, takeOver, env, stdout, stderr)
+		return runAdmin(ctx, args, env, stdout, stderr)
 	}
 	if commandName.MatchString(args[0]) {
-		return usage("unknown command: " + args[0])
+		return usageError(stderr, "unknown command: "+args[0])
 	}
-	return usage("unknown command (argument 1)")
+	return usageError(stderr, "unknown command (argument 1)")
 }
 
-// parseFlags parses args[from:]: --config <file> (required) and, when
-// allowed, --take-over <holder>, each also as -name and name=value. msg
-// names what is wrong without printing a value.
-func parseFlags(cmd string, args []string, from int, allowTakeOver bool) (cfg, takeOver, msg string) {
-	seen := map[string]bool{}
+type flagSpec struct {
+	required []string
+	optional []string
+}
+
+func emptyFlagMsg(cmd, flag string) string {
+	if flag == "take-over" {
+		return cmd + ": --take-over needs a non-empty holder"
+	}
+	return fmt.Sprintf("%s: --%s needs a non-empty value", cmd, flag)
+}
+
+// parseFlagSet parses args[from:]: --config <file> (always required) plus any
+// flags in spec, each accepted as --name, -name, or name=value. msg names the
+// offending flag or position without ever printing a value.
+func parseFlagSet(cmd string, args []string, from int, spec flagSpec) (map[string]string, string) {
+	allowed := make(map[string]bool, 1+len(spec.required)+len(spec.optional))
+	allowed["config"] = true
+	for _, f := range spec.required {
+		allowed[f] = true
+	}
+	for _, f := range spec.optional {
+		allowed[f] = true
+	}
+
+	seen := make(map[string]bool, len(allowed))
+	vals := make(map[string]string, len(allowed))
 	for i := from; i < len(args); i++ {
 		a, pos := args[i], i+1
 		if !strings.HasPrefix(a, "-") || a == "-" || a == "--" {
-			return "", "", fmt.Sprintf("%s: unexpected argument %d", cmd, pos)
+			return nil, fmt.Sprintf("%s: unexpected argument %d", cmd, pos)
 		}
 		name, value, hasValue := strings.Cut(a, "=")
 		bare := strings.TrimLeft(name, "-")
-		known := bare == "config" || (bare == "take-over" && allowTakeOver)
-		if !known || !flagName.MatchString(name) {
+		if !allowed[bare] || !flagName.MatchString(name) {
 			if flagName.MatchString(name) {
-				return "", "", fmt.Sprintf("%s: unknown flag %s", cmd, name)
+				return nil, fmt.Sprintf("%s: unknown flag %s", cmd, name)
 			}
-			return "", "", fmt.Sprintf("%s: unknown flag (argument %d)", cmd, pos)
+			return nil, fmt.Sprintf("%s: unknown flag (argument %d)", cmd, pos)
 		}
 		if seen[bare] {
-			return "", "", fmt.Sprintf("%s: --%s is given twice", cmd, bare)
+			return nil, fmt.Sprintf("%s: --%s is given twice", cmd, bare)
 		}
 		seen[bare] = true
 		if !hasValue {
 			if i+1 >= len(args) {
-				return "", "", fmt.Sprintf("%s: --%s needs a value", cmd, bare)
+				return nil, fmt.Sprintf("%s: --%s needs a value", cmd, bare)
 			}
 			i++
 			value = args[i]
 		}
-		if bare == "config" {
-			cfg = value
-		} else {
-			takeOver = value
+		vals[bare] = value
+	}
+	if vals["config"] == "" {
+		return nil, cmd + ": --config <file> is required"
+	}
+	for _, req := range spec.required {
+		if !seen[req] {
+			return nil, fmt.Sprintf("%s: --%s is required", cmd, req)
+		}
+		if vals[req] == "" {
+			return nil, emptyFlagMsg(cmd, req)
 		}
 	}
-	if cfg == "" {
-		return "", "", cmd + ": --config <file> is required"
+	for _, opt := range spec.optional {
+		if seen[opt] && vals[opt] == "" {
+			return nil, emptyFlagMsg(cmd, opt)
+		}
 	}
-	if seen["take-over"] && takeOver == "" {
-		return "", "", cmd + ": --take-over needs a non-empty holder"
+	return vals, ""
+}
+
+// parseIntFlag parses a base-10 integer flag value without echoing the value on error.
+func parseIntFlag(cmd, flag, raw string) (int, string) {
+	n, err := strconv.Atoi(raw)
+	if err != nil {
+		return 0, fmt.Sprintf("%s: --%s must be an integer", cmd, flag)
 	}
-	return cfg, takeOver, ""
+	return n, ""
+}
+
+// parseInt64Flag parses a base-10 int64 flag value without echoing the value on error.
+func parseInt64Flag(cmd, flag, raw string) (int64, string) {
+	n, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil {
+		return 0, fmt.Sprintf("%s: --%s must be an integer", cmd, flag)
+	}
+	return n, ""
 }

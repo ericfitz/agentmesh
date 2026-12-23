@@ -45,6 +45,35 @@ func TestLogicalType(t *testing.T) {
 	}
 }
 
+// TestCatalog_TextMapping: a "C"-collated text column is "text" only with
+// the byte bound of exactly 65536, string(n) with a bound of at most 4000,
+// and "other:" with any other bound or none.
+func TestCatalog_TextMapping(t *testing.T) {
+	lengths := map[string]int{"big": 65536, "max": 4000, "small": 63, "gap": 4001, "short": 65535, "over": 65537, "dup": -1}
+	for col, want := range map[string]string{
+		"big":   "text",
+		"max":   "string(4000)",
+		"small": "string(63)",
+		"gap":   "other:text",
+		"short": "other:text",
+		"over":  "other:text",
+		"dup":   "other:text",
+		"none":  "other:text",
+	} {
+		if got := logicalType("text", false, "C", lengths, col); got != want {
+			t.Errorf("text bounded %d (%s) = %q, want %q", lengths[col], col, got, want)
+		}
+	}
+	// Another collation is never the logical type, bound or not.
+	if got := logicalType("text", false, "default", lengths, "big"); got != "other:text" {
+		t.Errorf("text with the default collation = %q, want other:text", got)
+	}
+	// The inline check Postgres gives back for a 65536 bound is the form the reader accepts.
+	if !lengthCheck.MatchString("CHECK ((octet_length(content) <= 65536))") {
+		t.Error("the 65536-byte check is not read as a length check")
+	}
+}
+
 // TestHas_NoObjectBeforeRead: seed and grant answer ErrNoObject without a
 // catalog read (the Queryer is nil).
 func TestHas_NoObjectBeforeRead(t *testing.T) {

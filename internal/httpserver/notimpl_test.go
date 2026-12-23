@@ -7,7 +7,10 @@ import (
 
 	"github.com/ericfitz/agentmesh/internal/api"
 	"github.com/ericfitz/agentmesh/internal/handlers"
+	"github.com/ericfitz/agentmesh/internal/handlers/chat"
+	"github.com/ericfitz/agentmesh/internal/handlers/delivery"
 	"github.com/ericfitz/agentmesh/internal/handlers/handlerstest"
+	"github.com/ericfitz/agentmesh/internal/handlers/identity"
 	"github.com/ericfitz/agentmesh/internal/opmeta"
 )
 
@@ -71,16 +74,28 @@ func TestRule_api_13(t *testing.T) {
 	})
 }
 
+// TestImplementedSet: every operation handlers.Implemented() names answers
+// something other than 501 through the production Server.
 func TestImplementedSet(t *testing.T) {
-	ts := newTestServer(t, func(d *Deps) { d.Impl = handlers.Server{}; d.Implemented = handlers.Implemented })
+	impl, err := handlers.Implemented()
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := handlers.New(identity.Handlers{}, chat.Handlers{}, delivery.Handlers{})
+	ts := newTestServer(t, func(d *Deps) { d.Impl = srv; d.Implemented = impl; d.Unsupported = handlers.Unsupported() })
+	n := 0
 	for _, op := range operations(t) {
-		if !handlers.Implemented[op.ID] {
+		if !impl[op.ID] {
 			continue
 		}
+		n++
 		rec := ts.ServeDirect(ts.NewRequest("", op.Method, concretePath(op), nil))
 		if rec.Code == 501 {
 			t.Errorf("%s answered 501", op.ID)
 		}
+	}
+	if n == 0 {
+		t.Error("no implemented operation was checked")
 	}
 }
 

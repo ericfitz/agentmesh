@@ -178,3 +178,22 @@ type Input struct {
 	Operation, In, Name string
 	Values              []string
 }
+
+// LocksIdentity identifies requests that lock the caller's identity row.
+// The handlers guard verifies this against the lock sites.
+func LocksIdentity(id string) bool {
+	switch id {
+	case "createChannel", "sendMessage", "openSession", "closeSession", "subscribe", "unsubscribe",
+		"createEnrollmentToken", "revokeEnrollmentToken", "createIdentity", "resetCredential", "retireIdentity",
+		"issueToken", "updateClient", "revokeToken", "registerClient", "touchSession", "receive", "watch":
+		return true
+	}
+	return false
+}
+
+// InFlightLimited identifies requests counted by the per-identity concurrent
+// request limiter (ADR 0005 Decisions 55 and 59): every operation that locks
+// the caller's identity row, plus getHistory.
+func InFlightLimited(id string) bool {
+	return LocksIdentity(id) || id == "getHistory"
+}

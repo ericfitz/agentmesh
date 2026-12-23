@@ -8,6 +8,8 @@ import (
 	"strings"
 	"time"
 
+	goora "github.com/sijms/go-ora/v2"
+
 	"github.com/ericfitz/agentmesh/internal/store/dialect"
 )
 
@@ -41,6 +43,24 @@ func (Dialect) Bool(b bool) any {
 		return 1
 	}
 	return 0
+}
+
+// Text returns go-ora's Clob holding s: the column is a CLOB, and go-ora does
+// not bind a plain string over 32767 bytes to one. "" is nil (NULL), as Oracle
+// stores it.
+func (Dialect) Text(s string) any {
+	if s == "" {
+		return nil
+	}
+	return goora.Clob{String: s, Valid: true}
+}
+
+// TimeParam is SYS_EXTRACT_UTC(placeholder): go-ora binds a time.Time as
+// TIMESTAMP WITH TIME ZONE, and this makes it a bare UTC TIMESTAMP, so the
+// TIMESTAMP(3) column it meets stays bare and indexable.
+func (Dialect) TimeParam(placeholder string) string {
+	dialect.MustPlaceholder(placeholderPattern, placeholder)
+	return "SYS_EXTRACT_UTC(" + placeholder + ")"
 }
 
 // NowPlusMillis is Now plus the bound number of milliseconds.
@@ -96,6 +116,17 @@ func (d Dialect) Upsert(table string, keyCols, setCols []string) string {
 	}
 	b.WriteString(" WHEN NOT MATCHED THEN INSERT (" + strings.Join(cols, ", ") + ") VALUES (" + strings.Join(vals, ", ") + ")")
 	return b.String()
+}
+
+// SessionChildHint keeps a large IN list from scanning unrelated owners' rows.
+// The table and index must match the unaliased DELETE. The plan tests check
+// the actual range scan because Oracle can silently ignore a hint.
+func (Dialect) SessionChildHint(child dialect.SessionChild) string {
+	return [...]string{
+		dialect.SessionCursors:       "/*+ INDEX_RS_ASC(cursors curs_pk) */ ",
+		dialect.SessionBatchItems:    "/*+ INDEX_RS_ASC(batch_items bitm_pk) */ ",
+		dialect.SessionBatchChannels: "/*+ INDEX_RS_ASC(batch_channels bchn_pk) */ ",
+	}[child]
 }
 
 // Limit is FETCH FIRST n ROWS ONLY.

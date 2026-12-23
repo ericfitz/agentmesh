@@ -40,7 +40,7 @@ golang-migrate v4.20.1:
 
 Neither tool meets all five criteria. goose meets (e) and fails (b), (c) and (d), and meets (a) only through a store we would write; golang-migrate fails all five. The applier is written by hand (plan Tasks 10 and 11), as the plan expected.
 
-- The schema files carry one header per statement (`-- +stmt <kind> <object>`, eleven kinds), and `${RUNTIME_ROLE}` is their only substitution (`internal/store/schema`).
+- The schema files carry one header per statement (`-- +stmt <kind> <object>`, twelve kinds), and `${RUNTIME_ROLE}` is their only substitution (`internal/store/schema`).
 - `dialect.Catalog` (`Has`, `Snapshot`) reads each engine's catalog for one owner. Oracle reads the `USER_*` views and refuses (`ErrNotOwnerSession`) unless both the session's `SESSION_USER` and its `CURRENT_SCHEMA` are the owner. Postgres filters by the owner's schema as a bound value.
 
 ## Changes to the reset design

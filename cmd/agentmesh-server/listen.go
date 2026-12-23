@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/ericfitz/agentmesh/internal/config"
+	"github.com/ericfitz/agentmesh/internal/middleware"
 	"github.com/ericfitz/agentmesh/internal/ratelimit"
 )
 
@@ -31,8 +32,14 @@ const (
 	// h2MaxStreams caps the streams of one HTTP/2 connection: each stream may
 	// buffer up to max_request_bytes while its body is read under the body
 	// timeout, so the cap bounds what one connection can hold.
-	h2MaxStreams    = 32
-	shutdownTimeout = 10 * time.Second
+	h2MaxStreams = 32
+	// Shutdown budget: httpDrainTimeout (6.5 s, clear of net/http's 5 s + 500 ms
+	// idle-new-connection close edge) + pollerStopTimeout (2.5 s, 1 s above
+	// store.AbortGrace = 1.5 s) = 9 s, leaving 1 s margin for db.Close and exit
+	// inside shutdownTimeout (10 s).
+	shutdownTimeout   = 10 * time.Second
+	httpDrainTimeout  = 6500 * time.Millisecond
+	pollerStopTimeout = 2500 * time.Millisecond
 )
 
 // checkListenRule is the design's TLS rule: with TLS any IP literal; without
@@ -54,9 +61,15 @@ func checkListenRule(listen string, withTLS bool) error {
 
 // server is the http.Server on its open listener.
 type server struct {
-	srv *http.Server
-	ln  net.Listener
-	tls *tls.Config
+	srv          *http.Server
+	ln           net.Listener
+	tls          *tls.Config
+	log          *slog.Logger
+	draining     chan struct{}
+	drainOnce    sync.Once
+	drainTimeout time.Duration
+	connMu       sync.Mutex
+	conns        map[net.Conn]struct{}
 }
 
 // newServer checks the listener rule, opens the listener and builds the
@@ -96,9 +109,22 @@ func newServer(cfg config.Config, h http.Handler, log *slog.Logger, header time.
 			inner.ServeHTTP(w, r)
 		})
 	}
+	if log == nil {
+		log = slog.New(slog.DiscardHandler)
+	}
+	kind := listenerKind(ln.Addr(), tlsCfg != nil)
+	draining := make(chan struct{})
+	s := &server{
+		ln:           ln,
+		tls:          tlsCfg,
+		log:          log,
+		draining:     draining,
+		drainTimeout: httpDrainTimeout,
+		conns:        map[net.Conn]struct{}{},
+	}
 	// net/http answers OPTIONS * and malformed request lines itself, outside
 	// the handler chain (no problem body, no request id): accepted, not wrapped.
-	srv := &http.Server{
+	s.srv = &http.Server{
 		Handler:           h,
 		ReadHeaderTimeout: header,
 		IdleTimeout:       idleTimeout,
@@ -106,8 +132,25 @@ func newServer(cfg config.Config, h http.Handler, log *slog.Logger, header time.
 		HTTP2:             &http.HTTP2Config{MaxConcurrentStreams: h2MaxStreams},
 		ErrorLog:          stdlog.New(transportLog{log: log}, "", 0),
 		TLSConfig:         tlsCfg,
+		// Each connection carries its listener's kind for the Host check (api-35).
+		ConnContext: func(ctx context.Context, _ net.Conn) context.Context {
+			return middleware.WithListenerKind(ctx, kind)
+		},
+		BaseContext: func(net.Listener) context.Context {
+			return middleware.WithDraining(context.Background(), draining)
+		},
+		ConnState: func(c net.Conn, st http.ConnState) {
+			s.connMu.Lock()
+			switch st {
+			case http.StateNew:
+				s.conns[c] = struct{}{}
+			case http.StateHijacked, http.StateClosed:
+				delete(s.conns, c)
+			}
+			s.connMu.Unlock()
+		},
 	}
-	return &server{srv: srv, ln: ln, tls: tlsCfg}, nil
+	return s, nil
 }
 
 // umaskMu serializes the umask change: it is process-wide.
@@ -245,7 +288,21 @@ func (t transportLog) Write(p []byte) (int, error) {
 // Addr is the listener's address.
 func (s *server) Addr() net.Addr { return s.ln.Addr() }
 
-// Run serves until ctx ends, then shuts down within shutdownTimeout.
+func (s *server) closeDraining() {
+	s.drainOnce.Do(func() { close(s.draining) })
+}
+
+func (s *server) openConns() int {
+	s.connMu.Lock()
+	defer s.connMu.Unlock()
+	return len(s.conns)
+}
+
+// Run serves until ctx ends, then closes the drain signal so held responses
+// (such as watch) can finish cleanly and shuts down within drainTimeout. A
+// drain timeout forces remaining connections closed, logs an error with the
+// count of closed connections and returns nil so SIGTERM with a lingering
+// client exits 0 rather than looking like a crash.
 func (s *server) Run(ctx context.Context) error {
 	errc := make(chan error, 1)
 	go func() {
@@ -257,18 +314,41 @@ func (s *server) Run(ctx context.Context) error {
 	}()
 	select {
 	case err := <-errc:
+		s.closeDraining()
 		return fmt.Errorf("serve: %w", err)
 	case <-ctx.Done():
 	}
-	sctx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
+	s.closeDraining()
+	sctx, cancel := context.WithTimeout(context.Background(), s.drainTimeout)
 	defer cancel()
 	err := s.srv.Shutdown(sctx)
+	remaining := 0
 	if err != nil {
+		remaining = s.openConns()
 		_ = s.srv.Close()
 	}
 	<-errc
+	if errors.Is(err, context.DeadlineExceeded) {
+		s.log.Error("shutdown timed out; closed remaining connections", slog.Int("closed_connections", remaining))
+		return nil
+	}
 	if err != nil {
 		return fmt.Errorf("shutdown: %w", err)
 	}
 	return nil
+}
+
+// listenerKind is the kind of the listener bound at addr (api-35): a TCP
+// listener without TLS on a loopback IP address is PlainLoopback; a wildcard
+// address, any other address, TLS and a Unix socket are Other.
+func listenerKind(addr net.Addr, useTLS bool) middleware.ListenerKind {
+	tcp, ok := addr.(*net.TCPAddr)
+	if !ok || useTLS {
+		return middleware.Other
+	}
+	ip, ok := netip.AddrFromSlice(tcp.IP)
+	if !ok || ip.Zone() != "" || !ip.IsLoopback() {
+		return middleware.Other
+	}
+	return middleware.PlainLoopback
 }

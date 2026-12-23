@@ -233,3 +233,133 @@ func TestCounters_MissingRowResets(t *testing.T) {
 		}
 	})
 }
+
+type seqAt struct {
+	seq int64
+	at  time.Time
+}
+
+func nextSeqIn(ctx context.Context, db *store.DB) (seqAt, error) {
+	var r seqAt
+	err := db.InTx(ctx, func(tx *sql.Tx) error {
+		var err error
+		r.seq, r.at, err = counters.NextSeq(ctx, tx, db.Dialect(), 30*time.Second)
+		return err
+	})
+	return r, err
+}
+
+// TestRule_glossary_09_CreatedAtMonotonic: with last_created_at set 2 seconds
+// ahead of the clock by the owner connection, 200 NextSeq calls from two pools
+// give, ordered by seq, a created_at that never decreases and is never NULL
+// (a zero time).
+func TestRule_glossary_09_CreatedAtMonotonic(t *testing.T) {
+	storetest.EachEngine(t, func(t *testing.T, env *storetest.Env) {
+		ahead := time.Now().UTC().Add(2 * time.Second).Truncate(time.Millisecond)
+		set := func(v string) {
+			t.Helper()
+			if _, err := env.Owner.ExecContext(context.WithoutCancel(t.Context()),
+				"UPDATE counters SET last_created_at = "+v+" WHERE name = 'commit_order'"); err != nil { //nolint:gosec // test-built literal
+				t.Fatal(safe(env.DB, err))
+			}
+		}
+		set(timeLiteral(env, ahead))
+		t.Cleanup(func() { set(env.DB.Dialect().Now()) })
+		pools := []*store.DB{pool(t, env), pool(t, env)}
+		var mu sync.Mutex
+		var got []seqAt
+		var wg sync.WaitGroup
+		errs := make(chan error, 200)
+		for _, p := range pools {
+			for range 100 {
+				wg.Go(func() {
+					r, err := nextSeqIn(t.Context(), p)
+					if err != nil {
+						errs <- err
+						return
+					}
+					mu.Lock()
+					got = append(got, r)
+					mu.Unlock()
+				})
+			}
+		}
+		wg.Wait()
+		close(errs)
+		for err := range errs {
+			t.Error(safe(env.DB, err))
+		}
+		if len(got) != 200 {
+			t.Fatalf("%d calls succeeded, want 200", len(got))
+		}
+		slices.SortFunc(got, func(a, b seqAt) int { return int(a.seq - b.seq) })
+		for i, r := range got {
+			if r.at.IsZero() {
+				t.Fatalf("seq %d has no created_at", r.seq)
+			}
+			if r.at.Before(ahead) {
+				t.Fatalf("seq %d created_at %v is before the 2 s lead %v", r.seq, r.at, ahead)
+			}
+			if i > 0 && (r.at.Before(got[i-1].at) || r.seq != got[i-1].seq+1) {
+				t.Fatalf("seq %d (%v) after seq %d (%v): created_at decreased or seq skipped", r.seq, r.at, got[i-1].seq, got[i-1].at)
+			}
+		}
+	})
+}
+
+// timeLiteral is a UTC time as an SQL literal of the engine.
+func timeLiteral(env *storetest.Env, t time.Time) string {
+	s := t.Format("2006-01-02 15:04:05.000")
+	if env.Engine == dialect.Oracle {
+		return "TIMESTAMP '" + s + "'"
+	}
+	return "TIMESTAMPTZ '" + s + "+00'"
+}
+
+// TestCounters_NextSeqReturnsStored: the created_at NextSeq returns equals,
+// to the millisecond, the last_created_at then read from the row, and has no
+// finer precision.
+func TestCounters_NextSeqReturnsStored(t *testing.T) {
+	storetest.EachEngine(t, func(t *testing.T, env *storetest.Env) {
+		for range 20 {
+			tx := begin(t, env.DB)
+			seq, at, err := counters.NextSeq(t.Context(), tx, env.DB.Dialect(), time.Second)
+			if err != nil {
+				t.Fatal(safe(env.DB, err))
+			}
+			var stored time.Time
+			var value int64
+			if err := tx.QueryRowContext(t.Context(), "SELECT last_created_at, value FROM counters WHERE name = 'commit_order'").Scan(&stored, &value); err != nil {
+				t.Fatal(safe(env.DB, err))
+			}
+			if !at.Equal(stored) || at.Nanosecond()%int(time.Millisecond) != 0 || at.Location() != time.UTC {
+				t.Fatalf("returned %v, stored %v: want equal, millisecond precision, UTC", at.Format(time.RFC3339Nano), stored.Format(time.RFC3339Nano))
+			}
+			if seq != value {
+				t.Fatalf("returned seq %d, stored %d", seq, value)
+			}
+			_ = tx.Rollback()
+		}
+	})
+}
+
+// TestCounters_NextSeqLockTimeout: a second transaction waiting behind a held
+// commit_order row gets a LockTimeout class error within wait plus 2 seconds.
+func TestCounters_NextSeqLockTimeout(t *testing.T) {
+	storetest.EachEngine(t, func(t *testing.T, env *storetest.Env) {
+		d := env.DB.Dialect()
+		a := begin(t, env.DB)
+		if _, _, err := counters.NextSeq(t.Context(), a, d, time.Second); err != nil {
+			t.Fatal(safe(env.DB, err))
+		}
+		b := begin(t, env.DB)
+		start := time.Now()
+		_, _, err := counters.NextSeq(t.Context(), b, d, time.Second)
+		if el := time.Since(start); el > 3*time.Second {
+			t.Errorf("the lock wait took %v, want within 3s", el)
+		}
+		if got := env.DB.Class(err); got != dialect.LockTimeout {
+			t.Fatalf("class %v, want LockTimeout (%s)", got, safe(env.DB, err))
+		}
+	})
+}

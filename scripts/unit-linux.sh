@@ -31,10 +31,7 @@
 # Docker is reached through the local-socket pinning of docker-endpoint.sh. Any
 # failing git command stops the run before docker is called.
 #
-#   scripts/unit-linux.sh [--print-image | --snapshot <new directory>]
-#
-# --snapshot DIR only builds the snapshot into DIR (which must not exist), for
-# the self-test.
+#   scripts/unit-linux.sh [--print-image]
 #
 # State: nothing is written to the repository (no object, no index change);
 # the only leftover is a temporary directory in the OS temp area when the
@@ -62,12 +59,10 @@ die() {
 }
 
 mode=run
-snapdir=
-usage="usage: unit-linux.sh [--print-image | --snapshot <new directory>]"
+usage="usage: unit-linux.sh [--print-image]"
 case $# in
 0) ;;
 1) [[ $1 == --print-image ]] || die "unknown argument '$1' ($usage)"; mode=print ;;
-2) [[ $1 == --snapshot ]] || die "unknown argument '$1' ($usage)"; mode=snapshot; snapdir=$2 ;;
 *) die "$usage" ;;
 esac
 
@@ -178,11 +173,6 @@ snapshot() {
 	fi
 	unset GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_INDEX_FILE
 }
-
-if [[ $mode == snapshot ]]; then
-	snapshot "$snapdir"
-	exit 0
-fi
 
 snapshot "$tmp/src"
 

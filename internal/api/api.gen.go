@@ -18,7 +18,6 @@ import (
 	"net/url"
 	"path"
 	"strings"
-	"time"
 
 	"github.com/getkin/kin-openapi/openapi3"
 	"github.com/oapi-codegen/runtime"
@@ -784,6 +783,7 @@ const (
 	InvalidGrant           OAuthErrorError = "invalid_grant"
 	InvalidRequest         OAuthErrorError = "invalid_request"
 	TemporarilyUnavailable OAuthErrorError = "temporarily_unavailable"
+	UnsupportedGrantType   OAuthErrorError = "unsupported_grant_type"
 )
 
 // Valid indicates whether the value is a known member of the OAuthErrorError enum.
@@ -798,6 +798,8 @@ func (e OAuthErrorError) Valid() bool {
 	case InvalidRequest:
 		return true
 	case TemporarilyUnavailable:
+		return true
+	case UnsupportedGrantType:
 		return true
 	default:
 		return false
@@ -903,21 +905,6 @@ const (
 func (e RevocationRequestClientAssertionType) Valid() bool {
 	switch e {
 	case RevocationRequestClientAssertionTypeUrnIetfParamsOauthClientAssertionTypeJwtBearer:
-		return true
-	default:
-		return false
-	}
-}
-
-// Defines values for RevocationRequestTokenTypeHint.
-const (
-	AccessToken RevocationRequestTokenTypeHint = "access_token"
-)
-
-// Valid indicates whether the value is a known member of the RevocationRequestTokenTypeHint enum.
-func (e RevocationRequestTokenTypeHint) Valid() bool {
-	switch e {
-	case AccessToken:
 		return true
 	default:
 		return false
@@ -1610,11 +1597,11 @@ type AclEntryInputPermissions string
 
 // AuthorizationServerMetadata RFC 8414 authorization server metadata (identity-29).
 //
-// Example: {"grant_types_supported":["client_credentials","urn:ietf:params:oauth:grant-type:token-exchange"],"issuer":"http://localhost:8420","registration_endpoint":"http://localhost:8420/oauth/register","revocation_endpoint":"http://localhost:8420/oauth/revoke","token_endpoint":"http://localhost:8420/oauth/token","token_endpoint_auth_methods_supported":["client_secret_basic","private_key_jwt"],"token_endpoint_auth_signing_alg_values_supported":["EdDSA","ES256"]}
+// Example: {"grant_types_supported":["client_credentials"],"issuer":"http://localhost:8420","registration_endpoint":"http://localhost:8420/oauth/register","revocation_endpoint":"http://localhost:8420/oauth/revoke","token_endpoint":"http://localhost:8420/oauth/token","token_endpoint_auth_methods_supported":["client_secret_basic","private_key_jwt"],"token_endpoint_auth_signing_alg_values_supported":["EdDSA","ES256"]}
 type AuthorizationServerMetadata struct {
-	// GrantTypesSupported The supported grants.
+	// GrantTypesSupported The grants the server supports (identity-29). Part 2 lists client_credentials only; the token exchange grant is listed when human sign-in lands (ADR 0005 Decision 9).
 	//
-	// Example: ["client_credentials","urn:ietf:params:oauth:grant-type:token-exchange"]
+	// Example: ["client_credentials"]
 	GrantTypesSupported []AuthorizationServerMetadataGrantTypesSupported `json:"grant_types_supported"`
 
 	// Issuer The issuer identifier.
@@ -1697,7 +1684,7 @@ type Channel struct {
 	CatchupMaxMessages *int `json:"catchup_max_messages,omitempty"`
 
 	// CreatedAt Example: 2026-12-06T14:03:07.123Z
-	CreatedAt time.Time `json:"created_at"`
+	CreatedAt Time `json:"created_at"`
 
 	// Creator Immutable identity id assigned by the server, at most 2^53-1 (api-02, glossary-08).
 	//
@@ -1754,7 +1741,7 @@ type ChannelPage struct {
 	// Example: [{"id":12,"kind":"chat","name":"general/agentmesh","scope":3,"subscribed":true}]
 	Items []ChannelSummary `json:"items"`
 
-	// NextCursor An opaque cursor (api-40). Valid only for the same operation, caller and filters, and for one hour; anything else is refused with validation.
+	// NextCursor An opaque, unsigned cursor that encodes a position only (api-40). Its binding to the operation, caller and filters and its one-hour expiry are advisory; the filters and the caller always come from the request, and every page is filtered for the caller. One that does not decode is refused with validation.
 	//
 	// Example: eyJvIjoxMH0
 	NextCursor *OpaqueCursor `json:"next_cursor,omitempty"`
@@ -1817,7 +1804,7 @@ type ClaimTaskRequest struct {
 	// LeasedUntil The lease to set on the claim; must be in the future (task-14).
 	//
 	// Example: 2026-12-07T14:03:07.123Z
-	LeasedUntil *time.Time `json:"leased_until,omitempty"`
+	LeasedUntil *Time `json:"leased_until,omitempty"`
 }
 
 // ClientRegistration The RFC 7591 registration response (identity-11) and the RFC 7592 update response (identity-25).
@@ -1854,7 +1841,7 @@ type ClientRegistration struct {
 	// Example: {"keys":[{"alg":"EdDSA","crv":"Ed25519","kid":"key-1","kty":"OKP","x":"11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo"}]}
 	Jwks *Jwks `json:"jwks,omitempty"`
 
-	// RegistrationAccessToken The RFC 7592 registration access token, prefixed amreg_, returned once; replaced by every management call (identity-67).
+	// RegistrationAccessToken The RFC 7592 registration access token, prefixed amreg_, returned once; the agent's current token from this response on. Every management call replaces it, and the replaced token stays valid only as identity-72 allows (identity-67).
 	//
 	// Example: amreg_Zm9vYmFyYmF6cXV4
 	RegistrationAccessToken string `json:"registration_access_token"`
@@ -1940,12 +1927,12 @@ type CreateChannelRequestKind string
 
 // CreateEnrollmentTokenRequest Creates an enrollment token (identity-54).
 //
-// Example: {"expires_at":"2026-12-07T14:03:07.123Z","label":"ci-agents","uses":10}
+// Example: {"expires_in":300,"label":"ci-agents","uses":10}
 type CreateEnrollmentTokenRequest struct {
-	// ExpiresAt Must be in the future.
+	// ExpiresIn Token lifetime in seconds, computed from the database clock (1 to 604800, default 300; identity-54, ADR 0005 Decision 31).
 	//
-	// Example: 2026-12-07T14:03:07.123Z
-	ExpiresAt time.Time `json:"expires_at"`
+	// Example: 300
+	ExpiresIn *int `json:"expires_in,omitempty"`
 
 	// IdentityName A name (glossary-03): 1 to 63 bytes of lowercase ASCII letters, digits, '.', '_' and '-', starting with a letter or digit. Compared byte for byte.
 	//
@@ -2095,7 +2082,7 @@ type CreateTaskRequest struct {
 	// DeferredUntil Create deferred until a future time (task-50).
 	//
 	// Example: 2026-12-07T14:03:07.123Z
-	DeferredUntil *time.Time `json:"deferred_until,omitempty"`
+	DeferredUntil *Time `json:"deferred_until,omitempty"`
 
 	// Description At most 64 KiB.
 	//
@@ -2185,7 +2172,7 @@ type DeferTaskRequest struct {
 	// DeferredUntil Defer until a future time (task-50).
 	//
 	// Example: 2026-12-07T14:03:07.123Z
-	DeferredUntil *time.Time `json:"deferred_until,omitempty"`
+	DeferredUntil *Time `json:"deferred_until,omitempty"`
 }
 
 // DeletedRevision The final revision of a deleted task or memory (task-24, memory-05).
@@ -2231,7 +2218,7 @@ type DeliveredMessage struct {
 	Content *string `json:"content,omitempty"`
 
 	// CreatedAt Example: 2026-12-06T14:03:07.123Z
-	CreatedAt time.Time `json:"created_at"`
+	CreatedAt Time `json:"created_at"`
 
 	// DisplayName The display name of the session the write named (delivery-08), at send time, at most 200 bytes. Absent when the request named no session.
 	//
@@ -2375,10 +2362,10 @@ type EditMemoryRequest struct {
 // Example: {"created_at":"2026-12-06T14:03:07.123Z","expires_at":"2026-12-07T14:03:07.123Z","id":5,"identity_name":"pai","label":"pai","replaces":true,"revoked_at":"2026-12-07T14:03:07.123Z","scope":3,"uses_left":10}
 type EnrollmentToken struct {
 	// CreatedAt Example: 2026-12-06T14:03:07.123Z
-	CreatedAt time.Time `json:"created_at"`
+	CreatedAt Time `json:"created_at"`
 
 	// ExpiresAt Example: 2026-12-07T14:03:07.123Z
-	ExpiresAt time.Time `json:"expires_at"`
+	ExpiresAt Time `json:"expires_at"`
 
 	// Id Enrollment token id assigned by the server, at most 2^53-1 (api-02).
 	//
@@ -2403,7 +2390,7 @@ type EnrollmentToken struct {
 	// RevokedAt Set by revocation (identity-54); absent while not revoked.
 	//
 	// Example: 2026-12-07T14:03:07.123Z
-	RevokedAt *time.Time `json:"revoked_at,omitempty"`
+	RevokedAt *Time `json:"revoked_at,omitempty"`
 
 	// Scope Scope id assigned by the server, at most 2^53-1 (api-02).
 	//
@@ -2430,7 +2417,7 @@ type EnrollmentTokenPage struct {
 	// Example: [{"created_at":"2026-12-06T14:03:07.123Z","expires_at":"2026-12-07T14:03:07.123Z","id":5,"identity_name":"pai","label":"pai","revoked_at":"2026-12-07T14:03:07.123Z","scope":3,"uses_left":10}]
 	Items []EnrollmentToken `json:"items"`
 
-	// NextCursor An opaque cursor (api-40). Valid only for the same operation, caller and filters, and for one hour; anything else is refused with validation.
+	// NextCursor An opaque, unsigned cursor that encodes a position only (api-40). Its binding to the operation, caller and filters and its one-hour expiry are advisory; the filters and the caller always come from the request, and every page is filtered for the caller. One that does not decode is refused with validation.
 	//
 	// Example: eyJvIjoxMH0
 	NextCursor *OpaqueCursor `json:"next_cursor,omitempty"`
@@ -2482,7 +2469,7 @@ type Health struct {
 		// CommitTime The commit's time.
 		//
 		// Example: 2026-12-06T14:03:07.123Z
-		CommitTime time.Time `json:"commit_time"`
+		CommitTime Time `json:"commit_time"`
 
 		// GoVersion The Go toolchain that built the server.
 		//
@@ -2527,7 +2514,7 @@ type Health struct {
 		// LastPassAt When the latest embedding pass ran.
 		//
 		// Example: 2026-12-06T14:03:07.123Z
-		LastPassAt *time.Time `json:"last_pass_at,omitempty"`
+		LastPassAt *Time `json:"last_pass_at,omitempty"`
 
 		// LastPassOk Whether the latest embedding pass succeeded.
 		//
@@ -2577,13 +2564,13 @@ type Health struct {
 		// LastRunAt When maintenance last completed on this replica.
 		//
 		// Example: 2026-12-06T14:03:07.123Z
-		LastRunAt *time.Time `json:"last_run_at,omitempty"`
+		LastRunAt *Time `json:"last_run_at,omitempty"`
 	} `json:"maintenance,omitempty"`
 
 	// StartedAt When this replica started. Any identity and up.
 	//
 	// Example: 2026-12-06T14:03:07.123Z
-	StartedAt *time.Time `json:"started_at,omitempty"`
+	StartedAt *Time `json:"started_at,omitempty"`
 
 	// Status ok, or degraded when a condition of health-04 holds.
 	//
@@ -2611,16 +2598,16 @@ type HealthMaintenanceLastOutcome string
 // Example: ok
 type HealthStatus string
 
-// HistoryPage A history page (message-50, message-51). Pages by seq: without `after` pass the page's lowest seq as `before` to continue, with `after` pass its highest seq as `after`; no cursor exists.
+// HistoryPage A history page (message-50, message-51). Pages by seq, bounded to at most `limit` items, 1 MiB of `size_bytes` (first matching message always included), and 1,000 examined messages per filtered page. A short or empty page is not the end; only `has_older` or `has_newer` being `false` is. Without `after`, pass `next_before` (present whenever `has_older` is `true`) as `before` to continue; with `after`, pass `next_after` (present whenever `has_newer` is `true`) as `after`.
 //
-// Example: {"has_older":true,"items":[{"channel":12,"content":"Ship the release on Friday.","created_at":"2026-12-06T14:03:07.123Z","display_name":"orchestrator/review","metadata":{"branch":"main","repo":"agentmesh"},"origin":{"external_id":"C123.456","external_thread_id":"C123.400","external_user":"U42","relayed_by":7,"system":"pai"},"redacted":false,"reply_to":1042,"sender":7,"sender_kind":"agent","seq":1042,"session":"s_01HXYZ","subject":"Release plan","tags":["release"],"thread_root":1042,"type":"chat"}],"lowest_retained_seq":1042}
+// Example: {"has_older":true,"items":[{"channel":12,"content":"Ship the release on Friday.","created_at":"2026-12-06T14:03:07.123Z","display_name":"orchestrator/review","metadata":{"branch":"main","repo":"agentmesh"},"origin":{"external_id":"C123.456","external_thread_id":"C123.400","external_user":"U42","relayed_by":7,"system":"pai"},"redacted":false,"reply_to":1042,"sender":7,"sender_kind":"agent","seq":1042,"session":"s_01HXYZ","subject":"Release plan","tags":["release"],"thread_root":1042,"type":"chat"}],"lowest_retained_seq":1010,"next_before":1042}
 type HistoryPage struct {
-	// HasNewer Present with `after`. Whether newer messages exist than the page's highest seq (message-51).
+	// HasNewer Present with `after`. Whether unexamined newer messages remain (message-51).
 	//
 	// Example: false
 	HasNewer *bool `json:"has_newer,omitempty"`
 
-	// HasOlder Present without `after`. Whether older messages exist than the page's lowest seq (message-51).
+	// HasOlder Present without `after`. Whether unexamined older messages remain (message-51).
 	//
 	// Example: true
 	HasOlder *bool `json:"has_older,omitempty"`
@@ -2634,6 +2621,16 @@ type HistoryPage struct {
 	//
 	// Example: 1042
 	LowestRetainedSeq *Seq `json:"lowest_retained_seq,omitempty"`
+
+	// NextAfter Message order key, assigned at commit and unique across the server, at most 2^53-1 (api-02, message-01).
+	//
+	// Example: 1042
+	NextAfter *Seq `json:"next_after,omitempty"`
+
+	// NextBefore Message order key, assigned at commit and unique across the server, at most 2^53-1 (api-02, message-01).
+	//
+	// Example: 1042
+	NextBefore *Seq `json:"next_before,omitempty"`
 }
 
 // Identity An identity (glossary Identity).
@@ -2646,7 +2643,7 @@ type Identity struct {
 	Admin bool `json:"admin"`
 
 	// CreatedAt Example: 2026-12-06T14:03:07.123Z
-	CreatedAt time.Time `json:"created_at"`
+	CreatedAt Time `json:"created_at"`
 
 	// Email A human's address, lowercase (identity-05). At most 254 bytes. Absent for agents.
 	//
@@ -2676,7 +2673,7 @@ type Identity struct {
 	// RetiredAt Set when retired; absent while live. A retired identity belongs to no group and matches no entry or reference (identity-55).
 	//
 	// Example: 2026-12-07T14:03:07.123Z
-	RetiredAt *time.Time `json:"retired_at,omitempty"`
+	RetiredAt *Time `json:"retired_at,omitempty"`
 
 	// Scope Scope id assigned by the server, at most 2^53-1 (api-02).
 	//
@@ -2708,7 +2705,7 @@ type IdentityPage struct {
 	// Example: [{"admin":false,"id":7,"kind":"agent","live":true,"name":"pai","retired_at":"2026-12-07T14:03:07.123Z","scope":3}]
 	Items []IdentitySummary `json:"items"`
 
-	// NextCursor An opaque cursor (api-40). Valid only for the same operation, caller and filters, and for one hour; anything else is refused with validation.
+	// NextCursor An opaque, unsigned cursor that encodes a position only (api-40). Its binding to the operation, caller and filters and its one-hour expiry are advisory; the filters and the caller always come from the request, and every page is filtered for the caller. One that does not decode is refused with validation.
 	//
 	// Example: eyJvIjoxMH0
 	NextCursor *OpaqueCursor `json:"next_cursor,omitempty"`
@@ -2751,7 +2748,7 @@ type IdentitySummary struct {
 	// RetiredAt Present only when retired identities were asked for.
 	//
 	// Example: 2026-12-07T14:03:07.123Z
-	RetiredAt *time.Time `json:"retired_at,omitempty"`
+	RetiredAt *Time `json:"retired_at,omitempty"`
 
 	// Scope Scope id assigned by the server, at most 2^53-1 (api-02).
 	//
@@ -2797,10 +2794,10 @@ type Info struct {
 		// Example: false
 		SemanticSearch bool `json:"semantic_search"`
 
-		// SignInIssuers The issuers of the configured human sign-in providers (identity-30).
+		// SignInIssuers The issuers of the configured human sign-in providers (identity-30). Absent when none is configured (api-71).
 		//
 		// Example: ["https://idp.example.com"]
-		SignInIssuers []string `json:"sign_in_issuers"`
+		SignInIssuers *[]string `json:"sign_in_issuers,omitempty"`
 	} `json:"features"`
 }
 
@@ -3043,7 +3040,7 @@ type ListReferencePage struct {
 	// Example: [{"group":"agentmesh-users","issuer":"https://idp.example.com"}]
 	Items []ListReference `json:"items"`
 
-	// NextCursor An opaque cursor (api-40). Valid only for the same operation, caller and filters, and for one hour; anything else is refused with validation.
+	// NextCursor An opaque, unsigned cursor that encodes a position only (api-40). Its binding to the operation, caller and filters and its one-hour expiry are advisory; the filters and the caller always come from the request, and every page is filtered for the caller. One that does not decode is refused with validation.
 	//
 	// Example: eyJvIjoxMH0
 	NextCursor *OpaqueCursor `json:"next_cursor,omitempty"`
@@ -3054,7 +3051,7 @@ type ListReferencePage struct {
 // Example: {"accessed_at":"2026-12-06T14:03:07.123Z","channel":12,"content":"Tag the release, then publish.","context":{"harness":"claude-code","model":"opus"},"created_at":"2026-12-06T14:03:07.123Z","created_by":7,"id":88,"incorrect":false,"metadata":{"branch":"main","repo":"agentmesh"},"pruned":false,"revision":3,"served_count":0,"subject":"Release steps","tags":["release"],"updated_at":"2026-12-06T14:03:07.123Z","updated_by":7,"used_count":0}
 type Memory struct {
 	// AccessedAt Example: 2026-12-06T14:03:07.123Z
-	AccessedAt time.Time `json:"accessed_at"`
+	AccessedAt Time `json:"accessed_at"`
 
 	// Channel Immutable channel id assigned by the server, at most 2^53-1 (api-02).
 	//
@@ -3072,7 +3069,7 @@ type Memory struct {
 	Context *Context `json:"context,omitempty"`
 
 	// CreatedAt Example: 2026-12-06T14:03:07.123Z
-	CreatedAt time.Time `json:"created_at"`
+	CreatedAt Time `json:"created_at"`
 
 	// CreatedBy Immutable identity id assigned by the server, at most 2^53-1 (api-02, glossary-08).
 	//
@@ -3120,7 +3117,7 @@ type Memory struct {
 	Tags *[]Tag `json:"tags,omitempty"`
 
 	// UpdatedAt Example: 2026-12-06T14:03:07.123Z
-	UpdatedAt time.Time `json:"updated_at"`
+	UpdatedAt Time `json:"updated_at"`
 
 	// UpdatedBy Immutable identity id assigned by the server, at most 2^53-1 (api-02, glossary-08).
 	//
@@ -3177,7 +3174,7 @@ type MemoryHistoryPage struct {
 	// Example: [{"accessed_at":"2026-12-06T14:03:07.123Z","channel":12,"content":"Tag the release, then publish.","context":{"harness":"claude-code","model":"opus"},"created_at":"2026-12-06T14:03:07.123Z","created_by":7,"id":88,"incorrect":false,"metadata":{"branch":"main","repo":"agentmesh"},"pruned":false,"revision":3,"served_count":0,"subject":"Release steps","tags":["release"],"updated_at":"2026-12-06T14:03:07.123Z","updated_by":7,"used_count":0}]
 	Items []Memory `json:"items"`
 
-	// NextCursor An opaque cursor (api-40). Valid only for the same operation, caller and filters, and for one hour; anything else is refused with validation.
+	// NextCursor An opaque, unsigned cursor that encodes a position only (api-40). Its binding to the operation, caller and filters and its one-hour expiry are advisory; the filters and the caller always come from the request, and every page is filtered for the caller. One that does not decode is refused with validation.
 	//
 	// Example: eyJvIjoxMH0
 	NextCursor *OpaqueCursor `json:"next_cursor,omitempty"`
@@ -3208,7 +3205,7 @@ type MemoryRevision struct {
 	Context *Context `json:"context,omitempty"`
 
 	// CreatedAt Example: 2026-12-06T14:03:07.123Z
-	CreatedAt time.Time `json:"created_at"`
+	CreatedAt Time `json:"created_at"`
 
 	// CreatedBy Immutable identity id assigned by the server, at most 2^53-1 (api-02, glossary-08).
 	//
@@ -3241,7 +3238,7 @@ type MemoryRevision struct {
 	Tags *[]Tag `json:"tags,omitempty"`
 
 	// UpdatedAt Example: 2026-12-06T14:03:07.123Z
-	UpdatedAt time.Time `json:"updated_at"`
+	UpdatedAt Time `json:"updated_at"`
 
 	// UpdatedBy Immutable identity id assigned by the server, at most 2^53-1 (api-02, glossary-08).
 	//
@@ -3269,7 +3266,7 @@ type Message struct {
 	Content *string `json:"content,omitempty"`
 
 	// CreatedAt Example: 2026-12-06T14:03:07.123Z
-	CreatedAt time.Time `json:"created_at"`
+	CreatedAt Time `json:"created_at"`
 
 	// DisplayName The display name of the session the write named (delivery-08), at send time, at most 200 bytes. Absent when the request named no session.
 	//
@@ -3433,12 +3430,12 @@ type OAuthError struct {
 // Example: invalid_client
 type OAuthErrorError string
 
-// OpaqueCursor An opaque cursor (api-40). Valid only for the same operation, caller and filters, and for one hour; anything else is refused with validation.
+// OpaqueCursor An opaque, unsigned cursor that encodes a position only (api-40). Its binding to the operation, caller and filters and its one-hour expiry are advisory; the filters and the caller always come from the request, and every page is filtered for the caller. One that does not decode is refused with validation.
 //
 // Example: eyJvIjoxMH0
 type OpaqueCursor = string
 
-// OpenSessionRequest Opens or resumes a session (delivery-01, delivery-04, delivery-37 to delivery-44).
+// OpenSessionRequest Opens or resumes a session (delivery-01, delivery-04, delivery-37 to delivery-44, delivery-46, delivery-47).
 //
 // Example: {"backlog":"recent","hint":"review"}
 type OpenSessionRequest struct {
@@ -3464,7 +3461,7 @@ type OpenSessionRequest struct {
 
 	// ResumeToken The resume token of a lapsed or live session of the caller (delivery-04).
 	//
-	// Example: rsm_Zm9vYmFy
+	// Example: amres_Zm9vYmFy
 	ResumeToken *string `json:"resume_token,omitempty"`
 }
 
@@ -3697,10 +3694,10 @@ type ResetCredentialResult struct {
 	// Example: amenr_Zm9vYmFyYmF6cXV4
 	EnrollmentToken *string `json:"enrollment_token,omitempty"`
 
-	// ExpiresAt For an agent: when that enrollment token expires (24 hours).
+	// ExpiresAt For an agent: when that enrollment token expires (5 minutes by default, 1 second to 7 days; ADR 0005 Decision 31).
 	//
 	// Example: 2026-12-07T14:03:07.123Z
-	ExpiresAt *time.Time `json:"expires_at,omitempty"`
+	ExpiresAt *Time `json:"expires_at,omitempty"`
 }
 
 // Retention Per-channel retention overrides, in days (channel-16). An empty object clears every override.
@@ -3748,7 +3745,7 @@ type RevisionReceipt struct {
 	Revision Revision `json:"revision"`
 }
 
-// RevocationRequest A form-encoded RFC 7009 revocation request (identity-26). A request that presents a server token needs no client authentication; otherwise the client authenticates by HTTP Basic or by client_assertion.
+// RevocationRequest A form-encoded RFC 7009 revocation request (identity-26). A request that presents a server token needs no client authentication. Any other value answers 200 and changes nothing. Client authentication is optional; it is refused with invalid_client only when it is presented and fails (identity-26).
 //
 // Example: {"token":"amtok_Zm9vYmFyYmF6cXV4","token_type_hint":"access_token"}
 type RevocationRequest struct {
@@ -3772,10 +3769,10 @@ type RevocationRequest struct {
 	// Example: amtok_Zm9vYmFyYmF6cXV4
 	Token string `json:"token"`
 
-	// TokenTypeHint Optional hint.
+	// TokenTypeHint Optional hint. Any value the server does not recognize is ignored and does not influence the response (RFC 7009 section 2.2, identity-26).
 	//
 	// Example: access_token
-	TokenTypeHint *RevocationRequestTokenTypeHint `json:"token_type_hint,omitempty"`
+	TokenTypeHint *string `json:"token_type_hint,omitempty"`
 }
 
 // RevocationRequestClientAssertionType RFC 7523 assertion type, for private_key_jwt.
@@ -3783,22 +3780,17 @@ type RevocationRequest struct {
 // Example: urn:ietf:params:oauth:client-assertion-type:jwt-bearer
 type RevocationRequestClientAssertionType string
 
-// RevocationRequestTokenTypeHint Optional hint.
-//
-// Example: access_token
-type RevocationRequestTokenTypeHint string
-
 // Scope A scope (glossary Scope).
 //
 // Example: {"created_at":"2026-12-06T14:03:07.123Z","done_at":"2026-12-07T14:03:07.123Z","id":3,"name":"pai","retired_at":"2026-12-07T14:03:07.123Z","state":"open"}
 type Scope struct {
 	// CreatedAt Example: 2026-12-06T14:03:07.123Z
-	CreatedAt time.Time `json:"created_at"`
+	CreatedAt Time `json:"created_at"`
 
 	// DoneAt Absent until done.
 	//
 	// Example: 2026-12-07T14:03:07.123Z
-	DoneAt *time.Time `json:"done_at,omitempty"`
+	DoneAt *Time `json:"done_at,omitempty"`
 
 	// Id Scope id assigned by the server, at most 2^53-1 (api-02).
 	//
@@ -3813,7 +3805,7 @@ type Scope struct {
 	// RetiredAt Absent until retired.
 	//
 	// Example: 2026-12-07T14:03:07.123Z
-	RetiredAt *time.Time `json:"retired_at,omitempty"`
+	RetiredAt *Time `json:"retired_at,omitempty"`
 
 	// State The lifecycle state (access-34).
 	//
@@ -3840,7 +3832,7 @@ type ScopePage struct {
 	// Example: [{"created_at":"2026-12-06T14:03:07.123Z","done_at":"2026-12-07T14:03:07.123Z","id":3,"name":"pai","retired_at":"2026-12-07T14:03:07.123Z","state":"open"}]
 	Items []Scope `json:"items"`
 
-	// NextCursor An opaque cursor (api-40). Valid only for the same operation, caller and filters, and for one hour; anything else is refused with validation.
+	// NextCursor An opaque, unsigned cursor that encodes a position only (api-40). Its binding to the operation, caller and filters and its one-hour expiry are advisory; the filters and the caller always come from the request, and every page is filtered for the caller. One that does not decode is refused with validation.
 	//
 	// Example: eyJvIjoxMH0
 	NextCursor *OpaqueCursor `json:"next_cursor,omitempty"`
@@ -3896,7 +3888,7 @@ type SearchHit struct {
 	Task *TaskId `json:"task,omitempty"`
 
 	// Time Example: 2026-12-06T14:03:07.123Z
-	Time time.Time `json:"time"`
+	Time Time `json:"time"`
 }
 
 // SearchHitKind The item kind.
@@ -3918,7 +3910,7 @@ type SearchPage struct {
 	// Example: [{"channel":12,"incorrect":false,"kind":"memory","memory":88,"score":0.82,"sender":7,"seq":1042,"snippet":"Tag the release, then publish.","task":301,"time":"2026-12-06T14:03:07.123Z"}]
 	Items []SearchHit `json:"items"`
 
-	// NextCursor An opaque cursor (api-40). Valid only for the same operation, caller and filters, and for one hour; anything else is refused with validation.
+	// NextCursor An opaque, unsigned cursor that encodes a position only (api-40). Its binding to the operation, caller and filters and its one-hour expiry are advisory; the filters and the caller always come from the request, and every page is filtered for the caller. One that does not decode is refused with validation.
 	//
 	// Example: eyJvIjoxMH0
 	NextCursor *OpaqueCursor `json:"next_cursor,omitempty"`
@@ -3938,7 +3930,7 @@ type SearchRequest struct {
 	// Example: [12]
 	Channels *[]ChannelId `json:"channels,omitempty"`
 
-	// Cursor An opaque cursor (api-40). Valid only for the same operation, caller and filters, and for one hour; anything else is refused with validation.
+	// Cursor An opaque, unsigned cursor that encodes a position only (api-40). Its binding to the operation, caller and filters and its one-hour expiry are advisory; the filters and the caller always come from the request, and every page is filtered for the caller. One that does not decode is refused with validation.
 	//
 	// Example: eyJvIjoxMH0
 	Cursor *OpaqueCursor `json:"cursor,omitempty"`
@@ -3986,7 +3978,7 @@ type SearchRequest struct {
 	// Since Only items at or after this time.
 	//
 	// Example: 2026-12-06T14:03:07.123Z
-	Since *time.Time `json:"since,omitempty"`
+	Since *Time `json:"since,omitempty"`
 
 	// Tags Patterns, all of which must match (search-12).
 	//
@@ -3996,7 +3988,7 @@ type SearchRequest struct {
 	// Until Only items at or before this time.
 	//
 	// Example: 2026-12-07T14:03:07.123Z
-	Until *time.Time `json:"until,omitempty"`
+	Until *Time `json:"until,omitempty"`
 }
 
 // SearchRequestKinds Example: chat
@@ -4057,7 +4049,7 @@ type SendRequest struct {
 // Example: {"created_at":"2026-12-06T14:03:07.123Z","seq":1042,"thread_root":1042}
 type SendResult struct {
 	// CreatedAt Example: 2026-12-06T14:03:07.123Z
-	CreatedAt time.Time `json:"created_at"`
+	CreatedAt Time `json:"created_at"`
 
 	// Seq Message order key, assigned at commit and unique across the server, at most 2^53-1 (api-02, message-01).
 	//
@@ -4077,7 +4069,7 @@ type Seq = int64
 
 // Session An open session (delivery-01).
 //
-// Example: {"display_name":"orchestrator","id":"s_01HXYZ","lease_expires_at":"2026-12-07T14:03:07.123Z","resume_token":"rsm_Zm9vYmFy","resumed":false}
+// Example: {"display_name":"orchestrator","id":"s_01HXYZ","lease_expires_at":"2026-12-07T14:03:07.123Z","resume_token":"amres_Zm9vYmFy","resumed":false}
 type Session struct {
 	// DisplayName At most 200 bytes (delivery-02).
 	//
@@ -4092,11 +4084,11 @@ type Session struct {
 	// LeaseExpiresAt When the lease runs out unless extended (delivery-03).
 	//
 	// Example: 2026-12-07T14:03:07.123Z
-	LeaseExpiresAt time.Time `json:"lease_expires_at"`
+	LeaseExpiresAt Time `json:"lease_expires_at"`
 
 	// ResumeToken Returned once; a resume issues a new one and the old stops working (delivery-04).
 	//
-	// Example: rsm_Zm9vYmFy
+	// Example: amres_Zm9vYmFy
 	ResumeToken string `json:"resume_token"`
 
 	// Resumed True when the presented resume token resumed the session; false when a new session opened (delivery-04).
@@ -4117,7 +4109,7 @@ type SessionLease struct {
 	// LeaseExpiresAt The new lease expiry.
 	//
 	// Example: 2026-12-07T14:03:07.123Z
-	LeaseExpiresAt time.Time `json:"lease_expires_at"`
+	LeaseExpiresAt Time `json:"lease_expires_at"`
 }
 
 // SetCatchupBoundRequest Sets or clears the channel's catch-up bound (delivery-41).
@@ -4192,7 +4184,7 @@ type StatusEntry struct {
 	// Since The time the current or last status was set.
 	//
 	// Example: 2026-12-06T14:03:07.123Z
-	Since time.Time `json:"since"`
+	Since Time `json:"since"`
 
 	// Tag The current tag, or offline when the agent has no live session (status-04).
 	//
@@ -4224,7 +4216,7 @@ type StatusHistoryPage struct {
 	// Example: [{"context":{"harness":"claude-code","model":"opus"},"problem":"waiting on a review","revision":3,"session":"s_01HXYZ","set_at":"2026-12-06T14:03:07.123Z","tag":"implementing","text":"writing the OpenAPI document"}]
 	Items []StatusRevision `json:"items"`
 
-	// NextCursor An opaque cursor (api-40). Valid only for the same operation, caller and filters, and for one hour; anything else is refused with validation.
+	// NextCursor An opaque, unsigned cursor that encodes a position only (api-40). Its binding to the operation, caller and filters and its one-hour expiry are advisory; the filters and the caller always come from the request, and every page is filtered for the caller. One that does not decode is refused with validation.
 	//
 	// Example: eyJvIjoxMH0
 	NextCursor *OpaqueCursor `json:"next_cursor,omitempty"`
@@ -4255,7 +4247,7 @@ type StatusRevision struct {
 	Session SessionId `json:"session"`
 
 	// SetAt Example: 2026-12-06T14:03:07.123Z
-	SetAt time.Time `json:"set_at"`
+	SetAt Time `json:"set_at"`
 
 	// Tag The status tag.
 	//
@@ -4308,7 +4300,7 @@ type Subscription struct {
 	Channel ChannelId `json:"channel"`
 
 	// CreatedAt Example: 2026-12-06T14:03:07.123Z
-	CreatedAt time.Time `json:"created_at"`
+	CreatedAt Time `json:"created_at"`
 }
 
 // Tag A stored tag (glossary Tag): 1 to 32 bytes of a-z, 0-9 and '-', with at most one ':' between other characters. Always lowercase in responses.
@@ -4331,7 +4323,7 @@ type TagPattern = string
 // Example: {"created_at":"2026-12-06T14:03:07.123Z","tags":["review:*","urgent"]}
 type TagSubscription struct {
 	// CreatedAt Example: 2026-12-06T14:03:07.123Z
-	CreatedAt time.Time `json:"created_at"`
+	CreatedAt Time `json:"created_at"`
 
 	// Tags The patterns that must all match.
 	//
@@ -4348,7 +4340,7 @@ type TagSubscriptionPage struct {
 	// Example: [{"created_at":"2026-12-06T14:03:07.123Z","tags":["review:*","urgent"]}]
 	Items []TagSubscription `json:"items"`
 
-	// NextCursor An opaque cursor (api-40). Valid only for the same operation, caller and filters, and for one hour; anything else is refused with validation.
+	// NextCursor An opaque, unsigned cursor that encodes a position only (api-40). Its binding to the operation, caller and filters and its one-hour expiry are advisory; the filters and the caller always come from the request, and every page is filtered for the caller. One that does not decode is refused with validation.
 	//
 	// Example: eyJvIjoxMH0
 	NextCursor *OpaqueCursor `json:"next_cursor,omitempty"`
@@ -4396,7 +4388,7 @@ type Task struct {
 	// DeferredUntil Deferred until this time (task-50).
 	//
 	// Example: 2026-12-07T14:03:07.123Z
-	DeferredUntil *time.Time `json:"deferred_until,omitempty"`
+	DeferredUntil *Time `json:"deferred_until,omitempty"`
 
 	// Depth Derived: depth in the tree, top level 1 (task-32).
 	//
@@ -4416,7 +4408,7 @@ type Task struct {
 	// LeasedUntil The owner's lease (task-14).
 	//
 	// Example: 2026-12-07T14:03:07.123Z
-	LeasedUntil *time.Time `json:"leased_until,omitempty"`
+	LeasedUntil *Time `json:"leased_until,omitempty"`
 
 	// Metadata A map of lines to lines (message-22). At most 32 entries; a key is 1 to 64 bytes, a value at most 1024 bytes. An entry with an empty value is never stored (glossary-06). The server returns it unchanged and never interprets it.
 	//
@@ -4456,7 +4448,7 @@ type Task struct {
 	// ReclaimedAt Present after a reclaim (task-16).
 	//
 	// Example: 2026-12-06T14:03:07.123Z
-	ReclaimedAt *time.Time `json:"reclaimed_at,omitempty"`
+	ReclaimedAt *Time `json:"reclaimed_at,omitempty"`
 
 	// ReclaimedFrom Immutable identity id assigned by the server, at most 2^53-1 (api-02, glossary-08).
 	//
@@ -4484,7 +4476,7 @@ type Task struct {
 	Subject string `json:"subject"`
 
 	// UpdatedAt Example: 2026-12-06T14:03:07.123Z
-	UpdatedAt time.Time `json:"updated_at"`
+	UpdatedAt Time `json:"updated_at"`
 
 	// UpdatedBy Immutable identity id assigned by the server, at most 2^53-1 (api-02, glossary-08).
 	//
@@ -4542,7 +4534,7 @@ type TaskDetail struct {
 	// DeferredUntil Deferred until this time (task-50).
 	//
 	// Example: 2026-12-07T14:03:07.123Z
-	DeferredUntil *time.Time `json:"deferred_until,omitempty"`
+	DeferredUntil *Time `json:"deferred_until,omitempty"`
 
 	// Depth Derived: depth in the tree, top level 1 (task-32).
 	//
@@ -4562,7 +4554,7 @@ type TaskDetail struct {
 	// LeasedUntil The owner's lease (task-14).
 	//
 	// Example: 2026-12-07T14:03:07.123Z
-	LeasedUntil *time.Time `json:"leased_until,omitempty"`
+	LeasedUntil *Time `json:"leased_until,omitempty"`
 
 	// Metadata A map of lines to lines (message-22). At most 32 entries; a key is 1 to 64 bytes, a value at most 1024 bytes. An entry with an empty value is never stored (glossary-06). The server returns it unchanged and never interprets it.
 	//
@@ -4602,7 +4594,7 @@ type TaskDetail struct {
 	// ReclaimedAt Present after a reclaim (task-16).
 	//
 	// Example: 2026-12-06T14:03:07.123Z
-	ReclaimedAt *time.Time `json:"reclaimed_at,omitempty"`
+	ReclaimedAt *Time `json:"reclaimed_at,omitempty"`
 
 	// ReclaimedFrom Immutable identity id assigned by the server, at most 2^53-1 (api-02, glossary-08).
 	//
@@ -4630,7 +4622,7 @@ type TaskDetail struct {
 	Subject string `json:"subject"`
 
 	// UpdatedAt Example: 2026-12-06T14:03:07.123Z
-	UpdatedAt time.Time `json:"updated_at"`
+	UpdatedAt Time `json:"updated_at"`
 
 	// UpdatedBy Immutable identity id assigned by the server, at most 2^53-1 (api-02, glossary-08).
 	//
@@ -4652,7 +4644,7 @@ type TaskHistoryPage struct {
 	// Example: [{"blocked":false,"channel":12,"comment":false,"comment_count":0,"context":{"harness":"claude-code"},"deferred":false,"depth":1,"description":"Derive the OpenAPI document.","id":301,"leased_until":"2026-12-07T14:03:07.123Z","metadata":{"pr":"12"},"owner":7,"priority":1,"rank":"0|hzzzzz:","ready":false,"references":[{"task":300,"type":"relates_to"}],"revision":3,"status":"in_progress","subject":"Write the contract","updated_at":"2026-12-06T14:03:07.123Z","updated_by":7}]
 	Items []Task `json:"items"`
 
-	// NextCursor An opaque cursor (api-40). Valid only for the same operation, caller and filters, and for one hour; anything else is refused with validation.
+	// NextCursor An opaque, unsigned cursor that encodes a position only (api-40). Its binding to the operation, caller and filters and its one-hour expiry are advisory; the filters and the caller always come from the request, and every page is filtered for the caller. One that does not decode is refused with validation.
 	//
 	// Example: eyJvIjoxMH0
 	NextCursor *OpaqueCursor `json:"next_cursor,omitempty"`
@@ -4707,7 +4699,7 @@ type TaskPage struct {
 	// Example: [{"blocked":false,"channel":12,"comment":false,"comment_count":0,"context":{"harness":"claude-code"},"deferred":false,"depth":1,"description":"Derive the OpenAPI document.","id":301,"leased_until":"2026-12-07T14:03:07.123Z","metadata":{"pr":"12"},"owner":7,"priority":1,"rank":"0|hzzzzz:","ready":false,"references":[{"task":300,"type":"relates_to"}],"revision":3,"status":"in_progress","subject":"Write the contract","updated_at":"2026-12-06T14:03:07.123Z","updated_by":7}]
 	Items []Task `json:"items"`
 
-	// NextCursor An opaque cursor (api-40). Valid only for the same operation, caller and filters, and for one hour; anything else is refused with validation.
+	// NextCursor An opaque, unsigned cursor that encodes a position only (api-40). Its binding to the operation, caller and filters and its one-hour expiry are advisory; the filters and the caller always come from the request, and every page is filtered for the caller. One that does not decode is refused with validation.
 	//
 	// Example: eyJvIjoxMH0
 	NextCursor *OpaqueCursor `json:"next_cursor,omitempty"`
@@ -4830,7 +4822,7 @@ type TaskRevision struct {
 	// DeferredUntil Deferred until this time (task-50).
 	//
 	// Example: 2026-12-07T14:03:07.123Z
-	DeferredUntil *time.Time `json:"deferred_until,omitempty"`
+	DeferredUntil *Time `json:"deferred_until,omitempty"`
 
 	// Description At most 64 KiB. Absent when none.
 	//
@@ -4845,7 +4837,7 @@ type TaskRevision struct {
 	// LeasedUntil The owner's lease (task-14).
 	//
 	// Example: 2026-12-07T14:03:07.123Z
-	LeasedUntil *time.Time `json:"leased_until,omitempty"`
+	LeasedUntil *Time `json:"leased_until,omitempty"`
 
 	// Metadata A map of lines to lines (message-22). At most 32 entries; a key is 1 to 64 bytes, a value at most 1024 bytes. An entry with an empty value is never stored (glossary-06). The server returns it unchanged and never interprets it.
 	//
@@ -4875,7 +4867,7 @@ type TaskRevision struct {
 	// ReclaimedAt Present after a reclaim (task-16).
 	//
 	// Example: 2026-12-06T14:03:07.123Z
-	ReclaimedAt *time.Time `json:"reclaimed_at,omitempty"`
+	ReclaimedAt *Time `json:"reclaimed_at,omitempty"`
 
 	// ReclaimedFrom Immutable identity id assigned by the server, at most 2^53-1 (api-02, glossary-08).
 	//
@@ -4903,7 +4895,7 @@ type TaskRevision struct {
 	Subject string `json:"subject"`
 
 	// UpdatedAt Example: 2026-12-06T14:03:07.123Z
-	UpdatedAt time.Time `json:"updated_at"`
+	UpdatedAt Time `json:"updated_at"`
 
 	// UpdatedBy Immutable identity id assigned by the server, at most 2^53-1 (api-02, glossary-08).
 	//
@@ -5043,7 +5035,7 @@ type UpdateTaskRequest struct {
 	// LeasedUntil The owner's lease; must be in the future (task-14). Null removes it.
 	//
 	// Example: 2026-12-07T14:03:07.123Z
-	LeasedUntil *time.Time `json:"leased_until"`
+	LeasedUntil *Time `json:"leased_until"`
 
 	// Metadata Metadata in an update (api-04, JSON Merge Patch): each key named is set, a key set to null or an empty value is removed, and keys not named keep their values. Bounded like Metadata.
 	//
@@ -5084,17 +5076,22 @@ type UpdateTaskRequestStatus string
 
 // WatchResult The answer of a watch (delivery-31).
 //
-// Example: {"channels":[12],"count":2,"highest_seq":1042,"outcome":"wake"}
+// Example: {"channels":[12],"count":2,"count_capped":false,"highest_seq":1042,"outcome":"wake"}
 type WatchResult struct {
 	// Channels The channels with waiting messages. Present on a wake.
 	//
 	// Example: [12]
 	Channels *[]ChannelId `json:"channels,omitempty"`
 
-	// Count Messages waiting. Present on a wake.
+	// Count Messages waiting, up to 100. Present on a wake.
 	//
 	// Example: 2
 	Count *int `json:"count,omitempty"`
+
+	// CountCapped True when at least 100 messages are waiting. Present on every wake.
+	//
+	// Example: false
+	CountCapped *bool `json:"count_capped,omitempty"`
 
 	// HighestSeq Message order key, assigned at commit and unique across the server, at most 2^53-1 (api-02, message-01).
 	//
@@ -5129,7 +5126,7 @@ type WhoAmI struct {
 	// ExpiresAt When the presented server token expires.
 	//
 	// Example: 2026-12-07T14:03:07.123Z
-	ExpiresAt time.Time `json:"expires_at"`
+	ExpiresAt Time `json:"expires_at"`
 
 	// Id Immutable identity id assigned by the server, at most 2^53-1 (api-02, glossary-08).
 	//
@@ -5172,7 +5169,7 @@ type AgentmeshSession = SessionId
 // Example: s_01HXYZ
 type AgentmeshSessionRequired = SessionId
 
-// Cursor An opaque cursor (api-40). Valid only for the same operation, caller and filters, and for one hour; anything else is refused with validation.
+// Cursor An opaque, unsigned cursor that encodes a position only (api-40). Its binding to the operation, caller and filters and its one-hour expiry are advisory; the filters and the caller always come from the request, and every page is filtered for the caller. One that does not decode is refused with validation.
 //
 // Example: eyJvIjoxMH0
 type Cursor = OpaqueCursor
@@ -5633,10 +5630,10 @@ type GetHistoryParams struct {
 	Sender *IdentityId `form:"sender,omitempty" json:"sender,omitempty"`
 
 	// Since Messages at or after this time.
-	Since *time.Time `form:"since,omitempty" json:"since,omitempty"`
+	Since *Time `form:"since,omitempty" json:"since,omitempty"`
 
 	// Until Messages at or before this time.
-	Until *time.Time `form:"until,omitempty" json:"until,omitempty"`
+	Until *Time `form:"until,omitempty" json:"until,omitempty"`
 
 	// ExcludeOriginSystem Leave out messages of this origin system (message-42).
 	ExcludeOriginSystem *Name `form:"exclude_origin_system,omitempty" json:"exclude_origin_system,omitempty"`
@@ -13191,7 +13188,8 @@ func InspectWriteWebhookHandler(si WebhookReceiverInterface, errHandler func(w h
 }
 
 type ConflictResponseHeaders struct {
-	XRequestId *string
+	CacheControl *string
+	XRequestId   *string
 }
 type ConflictApplicationProblemPlusJSONResponse struct {
 	Body Problem
@@ -13200,7 +13198,8 @@ type ConflictApplicationProblemPlusJSONResponse struct {
 }
 
 type ConflictOrSessionLapsedResponseHeaders struct {
-	XRequestId *string
+	CacheControl *string
+	XRequestId   *string
 }
 type ConflictOrSessionLapsedApplicationProblemPlusJSONResponse struct {
 	Body Problem
@@ -13209,7 +13208,8 @@ type ConflictOrSessionLapsedApplicationProblemPlusJSONResponse struct {
 }
 
 type ForbiddenResponseHeaders struct {
-	XRequestId *string
+	CacheControl *string
+	XRequestId   *string
 }
 type ForbiddenApplicationProblemPlusJSONResponse struct {
 	Body Problem
@@ -13218,7 +13218,8 @@ type ForbiddenApplicationProblemPlusJSONResponse struct {
 }
 
 type InspectionRejectedResponseHeaders struct {
-	XRequestId *string
+	CacheControl *string
+	XRequestId   *string
 }
 type InspectionRejectedApplicationProblemPlusJSONResponse struct {
 	Body Problem
@@ -13227,7 +13228,8 @@ type InspectionRejectedApplicationProblemPlusJSONResponse struct {
 }
 
 type InternalErrorResponseHeaders struct {
-	XRequestId *string
+	CacheControl *string
+	XRequestId   *string
 }
 type InternalErrorApplicationProblemPlusJSONResponse struct {
 	Body Problem
@@ -13236,7 +13238,8 @@ type InternalErrorApplicationProblemPlusJSONResponse struct {
 }
 
 type NotFoundResponseHeaders struct {
-	XRequestId *string
+	CacheControl *string
+	XRequestId   *string
 }
 type NotFoundApplicationProblemPlusJSONResponse struct {
 	Body Problem
@@ -13245,7 +13248,8 @@ type NotFoundApplicationProblemPlusJSONResponse struct {
 }
 
 type NotImplementedResponseHeaders struct {
-	XRequestId *string
+	CacheControl *string
+	XRequestId   *string
 }
 type NotImplementedApplicationProblemPlusJSONResponse struct {
 	Body Problem
@@ -13305,7 +13309,8 @@ type OAuthUnavailableJSONResponse struct {
 }
 
 type PayloadTooLargeResponseHeaders struct {
-	XRequestId *string
+	CacheControl *string
+	XRequestId   *string
 }
 type PayloadTooLargeApplicationProblemPlusJSONResponse struct {
 	Body Problem
@@ -13314,8 +13319,9 @@ type PayloadTooLargeApplicationProblemPlusJSONResponse struct {
 }
 
 type RateLimitedResponseHeaders struct {
-	RetryAfter int
-	XRequestId *string
+	CacheControl *string
+	RetryAfter   int
+	XRequestId   *string
 }
 type RateLimitedApplicationProblemPlusJSONResponse struct {
 	Body Problem
@@ -13324,7 +13330,8 @@ type RateLimitedApplicationProblemPlusJSONResponse struct {
 }
 
 type SessionLapsedResponseHeaders struct {
-	XRequestId *string
+	CacheControl *string
+	XRequestId   *string
 }
 type SessionLapsedApplicationProblemPlusJSONResponse struct {
 	Body Problem
@@ -13333,7 +13340,8 @@ type SessionLapsedApplicationProblemPlusJSONResponse struct {
 }
 
 type SessionLapsedOrReplacedResponseHeaders struct {
-	XRequestId *string
+	CacheControl *string
+	XRequestId   *string
 }
 type SessionLapsedOrReplacedApplicationProblemPlusJSONResponse struct {
 	Body Problem
@@ -13342,7 +13350,8 @@ type SessionLapsedOrReplacedApplicationProblemPlusJSONResponse struct {
 }
 
 type UnauthenticatedResponseHeaders struct {
-	XRequestId *string
+	CacheControl *string
+	XRequestId   *string
 }
 type UnauthenticatedApplicationProblemPlusJSONResponse struct {
 	Body Problem
@@ -13351,7 +13360,8 @@ type UnauthenticatedApplicationProblemPlusJSONResponse struct {
 }
 
 type UnavailableResponseHeaders struct {
-	XRequestId *string
+	CacheControl *string
+	XRequestId   *string
 }
 type UnavailableApplicationProblemPlusJSONResponse struct {
 	Body Problem
@@ -13360,7 +13370,8 @@ type UnavailableApplicationProblemPlusJSONResponse struct {
 }
 
 type ValidationErrorResponseHeaders struct {
-	XRequestId *string
+	CacheControl *string
+	XRequestId   *string
 }
 type ValidationErrorApplicationProblemPlusJSONResponse struct {
 	Body Problem
@@ -13377,7 +13388,8 @@ type GetAuthorizationServerMetadataResponseObject interface {
 }
 
 type GetAuthorizationServerMetadata200ResponseHeaders struct {
-	XRequestId *string
+	CacheControl *string
+	XRequestId   *string
 }
 
 type GetAuthorizationServerMetadata200JSONResponse struct {
@@ -13392,6 +13404,15 @@ func (response GetAuthorizationServerMetadata200JSONResponse) VisitGetAuthorizat
 		return err
 	}
 	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -13417,6 +13438,15 @@ func (response GetAuthorizationServerMetadata400ApplicationProblemPlusJSONRespon
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -13442,6 +13472,15 @@ func (response GetAuthorizationServerMetadata500ApplicationProblemPlusJSONRespon
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -13467,6 +13506,15 @@ func (response GetAuthorizationServerMetadata501ApplicationProblemPlusJSONRespon
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -13492,6 +13540,15 @@ func (response GetAuthorizationServerMetadata503ApplicationProblemPlusJSONRespon
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -13515,7 +13572,8 @@ type GetLivenessResponseObject interface {
 }
 
 type GetLiveness200ResponseHeaders struct {
-	XRequestId *string
+	CacheControl *string
+	XRequestId   *string
 }
 
 type GetLiveness200Response struct {
@@ -13523,6 +13581,15 @@ type GetLiveness200Response struct {
 }
 
 func (response GetLiveness200Response) VisitGetLivenessResponse(w http.ResponseWriter) error {
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -13536,6 +13603,40 @@ func (response GetLiveness200Response) VisitGetLivenessResponse(w http.ResponseW
 	return nil
 }
 
+type GetLiveness400ApplicationProblemPlusJSONResponse struct {
+	ValidationErrorApplicationProblemPlusJSONResponse
+}
+
+func (response GetLiveness400ApplicationProblemPlusJSONResponse) VisitGetLivenessResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
+	if response.Headers.XRequestId != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-Request-Id: %w", err)
+			}
+			w.Header().Set("X-Request-Id", v)
+		}
+	}
+	w.WriteHeader(400)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
 type RegisterClientRequestObject struct {
 	Params RegisterClientParams
 	Body   *RegisterClientJSONRequestBody
@@ -13546,7 +13647,8 @@ type RegisterClientResponseObject interface {
 }
 
 type RegisterClient201ResponseHeaders struct {
-	XRequestId *string
+	CacheControl *string
+	XRequestId   *string
 }
 
 type RegisterClient201JSONResponse struct {
@@ -13561,6 +13663,15 @@ func (response RegisterClient201JSONResponse) VisitRegisterClientResponse(w http
 		return err
 	}
 	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -13682,6 +13793,15 @@ func (response RegisterClient413ApplicationProblemPlusJSONResponse) VisitRegiste
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -13746,6 +13866,15 @@ func (response RegisterClient500ApplicationProblemPlusJSONResponse) VisitRegiste
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -13771,6 +13900,15 @@ func (response RegisterClient501ApplicationProblemPlusJSONResponse) VisitRegiste
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -13828,7 +13966,8 @@ type UpdateClientResponseObject interface {
 }
 
 type UpdateClient200ResponseHeaders struct {
-	XRequestId *string
+	CacheControl *string
+	XRequestId   *string
 }
 
 type UpdateClient200JSONResponse struct {
@@ -13843,6 +13982,15 @@ func (response UpdateClient200JSONResponse) VisitUpdateClientResponse(w http.Res
 		return err
 	}
 	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -13932,6 +14080,15 @@ func (response UpdateClient413ApplicationProblemPlusJSONResponse) VisitUpdateCli
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -13996,6 +14153,15 @@ func (response UpdateClient500ApplicationProblemPlusJSONResponse) VisitUpdateCli
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -14021,6 +14187,15 @@ func (response UpdateClient501ApplicationProblemPlusJSONResponse) VisitUpdateCli
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -14077,7 +14252,8 @@ type RevokeTokenResponseObject interface {
 }
 
 type RevokeToken200ResponseHeaders struct {
-	XRequestId *string
+	CacheControl *string
+	XRequestId   *string
 }
 
 type RevokeToken200Response struct {
@@ -14085,6 +14261,15 @@ type RevokeToken200Response struct {
 }
 
 func (response RevokeToken200Response) VisitRevokeTokenResponse(w http.ResponseWriter) error {
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -14173,6 +14358,15 @@ func (response RevokeToken413ApplicationProblemPlusJSONResponse) VisitRevokeToke
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -14237,6 +14431,15 @@ func (response RevokeToken500ApplicationProblemPlusJSONResponse) VisitRevokeToke
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -14262,6 +14465,15 @@ func (response RevokeToken501ApplicationProblemPlusJSONResponse) VisitRevokeToke
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -14318,7 +14530,8 @@ type IssueTokenResponseObject interface {
 }
 
 type IssueToken200ResponseHeaders struct {
-	XRequestId *string
+	CacheControl *string
+	XRequestId   *string
 }
 
 type IssueToken200JSONResponse struct {
@@ -14333,6 +14546,15 @@ func (response IssueToken200JSONResponse) VisitIssueTokenResponse(w http.Respons
 		return err
 	}
 	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -14422,6 +14644,15 @@ func (response IssueToken413ApplicationProblemPlusJSONResponse) VisitIssueTokenR
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -14486,6 +14717,15 @@ func (response IssueToken500ApplicationProblemPlusJSONResponse) VisitIssueTokenR
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -14511,6 +14751,15 @@ func (response IssueToken501ApplicationProblemPlusJSONResponse) VisitIssueTokenR
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -14566,7 +14815,8 @@ type RemoveAdminResponseObject interface {
 }
 
 type RemoveAdmin204ResponseHeaders struct {
-	XRequestId *string
+	CacheControl *string
+	XRequestId   *string
 }
 
 type RemoveAdmin204Response struct {
@@ -14574,6 +14824,15 @@ type RemoveAdmin204Response struct {
 }
 
 func (response RemoveAdmin204Response) VisitRemoveAdminResponse(w http.ResponseWriter) error {
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -14598,6 +14857,15 @@ func (response RemoveAdmin400ApplicationProblemPlusJSONResponse) VisitRemoveAdmi
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -14623,6 +14891,15 @@ func (response RemoveAdmin401ApplicationProblemPlusJSONResponse) VisitRemoveAdmi
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -14648,6 +14925,15 @@ func (response RemoveAdmin403ApplicationProblemPlusJSONResponse) VisitRemoveAdmi
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -14673,6 +14959,15 @@ func (response RemoveAdmin404ApplicationProblemPlusJSONResponse) VisitRemoveAdmi
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -14698,6 +14993,15 @@ func (response RemoveAdmin409ApplicationProblemPlusJSONResponse) VisitRemoveAdmi
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -14723,6 +15027,15 @@ func (response RemoveAdmin429ApplicationProblemPlusJSONResponse) VisitRemoveAdmi
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	{
 		v, err := runtime.StyleParamWithOptions("simple", false, "Retry-After", response.Headers.RetryAfter, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "integer", Format: ""})
 		if err != nil {
@@ -14755,6 +15068,15 @@ func (response RemoveAdmin500ApplicationProblemPlusJSONResponse) VisitRemoveAdmi
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -14780,6 +15102,15 @@ func (response RemoveAdmin501ApplicationProblemPlusJSONResponse) VisitRemoveAdmi
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -14805,6 +15136,15 @@ func (response RemoveAdmin503ApplicationProblemPlusJSONResponse) VisitRemoveAdmi
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -14828,7 +15168,8 @@ type ListAdminsResponseObject interface {
 }
 
 type ListAdmins200ResponseHeaders struct {
-	XRequestId *string
+	CacheControl *string
+	XRequestId   *string
 }
 
 type ListAdmins200JSONResponse struct {
@@ -14843,6 +15184,15 @@ func (response ListAdmins200JSONResponse) VisitListAdminsResponse(w http.Respons
 		return err
 	}
 	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -14868,6 +15218,15 @@ func (response ListAdmins400ApplicationProblemPlusJSONResponse) VisitListAdminsR
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -14893,6 +15252,15 @@ func (response ListAdmins401ApplicationProblemPlusJSONResponse) VisitListAdminsR
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -14918,6 +15286,15 @@ func (response ListAdmins403ApplicationProblemPlusJSONResponse) VisitListAdminsR
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -14943,6 +15320,15 @@ func (response ListAdmins429ApplicationProblemPlusJSONResponse) VisitListAdminsR
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	{
 		v, err := runtime.StyleParamWithOptions("simple", false, "Retry-After", response.Headers.RetryAfter, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "integer", Format: ""})
 		if err != nil {
@@ -14975,6 +15361,15 @@ func (response ListAdmins500ApplicationProblemPlusJSONResponse) VisitListAdminsR
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -15000,6 +15395,15 @@ func (response ListAdmins501ApplicationProblemPlusJSONResponse) VisitListAdminsR
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -15025,6 +15429,15 @@ func (response ListAdmins503ApplicationProblemPlusJSONResponse) VisitListAdminsR
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -15049,7 +15462,8 @@ type AddAdminResponseObject interface {
 }
 
 type AddAdmin200ResponseHeaders struct {
-	XRequestId *string
+	CacheControl *string
+	XRequestId   *string
 }
 
 type AddAdmin200JSONResponse struct {
@@ -15064,6 +15478,15 @@ func (response AddAdmin200JSONResponse) VisitAddAdminResponse(w http.ResponseWri
 		return err
 	}
 	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -15079,7 +15502,8 @@ func (response AddAdmin200JSONResponse) VisitAddAdminResponse(w http.ResponseWri
 }
 
 type AddAdmin201ResponseHeaders struct {
-	XRequestId *string
+	CacheControl *string
+	XRequestId   *string
 }
 
 type AddAdmin201JSONResponse struct {
@@ -15094,6 +15518,15 @@ func (response AddAdmin201JSONResponse) VisitAddAdminResponse(w http.ResponseWri
 		return err
 	}
 	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -15119,6 +15552,15 @@ func (response AddAdmin400ApplicationProblemPlusJSONResponse) VisitAddAdminRespo
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -15144,6 +15586,15 @@ func (response AddAdmin401ApplicationProblemPlusJSONResponse) VisitAddAdminRespo
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -15169,6 +15620,15 @@ func (response AddAdmin403ApplicationProblemPlusJSONResponse) VisitAddAdminRespo
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -15194,6 +15654,15 @@ func (response AddAdmin404ApplicationProblemPlusJSONResponse) VisitAddAdminRespo
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -15219,6 +15688,15 @@ func (response AddAdmin409ApplicationProblemPlusJSONResponse) VisitAddAdminRespo
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -15244,6 +15722,15 @@ func (response AddAdmin413ApplicationProblemPlusJSONResponse) VisitAddAdminRespo
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -15269,6 +15756,15 @@ func (response AddAdmin429ApplicationProblemPlusJSONResponse) VisitAddAdminRespo
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	{
 		v, err := runtime.StyleParamWithOptions("simple", false, "Retry-After", response.Headers.RetryAfter, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "integer", Format: ""})
 		if err != nil {
@@ -15301,6 +15797,15 @@ func (response AddAdmin500ApplicationProblemPlusJSONResponse) VisitAddAdminRespo
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -15326,6 +15831,15 @@ func (response AddAdmin501ApplicationProblemPlusJSONResponse) VisitAddAdminRespo
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -15351,6 +15865,15 @@ func (response AddAdmin503ApplicationProblemPlusJSONResponse) VisitAddAdminRespo
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -15374,7 +15897,8 @@ type ListChannelsResponseObject interface {
 }
 
 type ListChannels200ResponseHeaders struct {
-	XRequestId *string
+	CacheControl *string
+	XRequestId   *string
 }
 
 type ListChannels200JSONResponse struct {
@@ -15389,6 +15913,15 @@ func (response ListChannels200JSONResponse) VisitListChannelsResponse(w http.Res
 		return err
 	}
 	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -15414,6 +15947,15 @@ func (response ListChannels400ApplicationProblemPlusJSONResponse) VisitListChann
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -15439,6 +15981,15 @@ func (response ListChannels401ApplicationProblemPlusJSONResponse) VisitListChann
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -15464,6 +16015,15 @@ func (response ListChannels429ApplicationProblemPlusJSONResponse) VisitListChann
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	{
 		v, err := runtime.StyleParamWithOptions("simple", false, "Retry-After", response.Headers.RetryAfter, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "integer", Format: ""})
 		if err != nil {
@@ -15496,6 +16056,15 @@ func (response ListChannels500ApplicationProblemPlusJSONResponse) VisitListChann
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -15521,6 +16090,15 @@ func (response ListChannels501ApplicationProblemPlusJSONResponse) VisitListChann
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -15546,6 +16124,15 @@ func (response ListChannels503ApplicationProblemPlusJSONResponse) VisitListChann
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -15570,7 +16157,8 @@ type CreateChannelResponseObject interface {
 }
 
 type CreateChannel201ResponseHeaders struct {
-	XRequestId *string
+	CacheControl *string
+	XRequestId   *string
 }
 
 type CreateChannel201JSONResponse struct {
@@ -15585,6 +16173,15 @@ func (response CreateChannel201JSONResponse) VisitCreateChannelResponse(w http.R
 		return err
 	}
 	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -15610,6 +16207,15 @@ func (response CreateChannel400ApplicationProblemPlusJSONResponse) VisitCreateCh
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -15635,6 +16241,15 @@ func (response CreateChannel401ApplicationProblemPlusJSONResponse) VisitCreateCh
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -15660,6 +16275,15 @@ func (response CreateChannel403ApplicationProblemPlusJSONResponse) VisitCreateCh
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -15685,6 +16309,15 @@ func (response CreateChannel404ApplicationProblemPlusJSONResponse) VisitCreateCh
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -15710,6 +16343,15 @@ func (response CreateChannel409ApplicationProblemPlusJSONResponse) VisitCreateCh
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -15735,6 +16377,15 @@ func (response CreateChannel413ApplicationProblemPlusJSONResponse) VisitCreateCh
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -15760,6 +16411,15 @@ func (response CreateChannel429ApplicationProblemPlusJSONResponse) VisitCreateCh
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	{
 		v, err := runtime.StyleParamWithOptions("simple", false, "Retry-After", response.Headers.RetryAfter, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "integer", Format: ""})
 		if err != nil {
@@ -15792,6 +16452,15 @@ func (response CreateChannel500ApplicationProblemPlusJSONResponse) VisitCreateCh
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -15817,6 +16486,15 @@ func (response CreateChannel501ApplicationProblemPlusJSONResponse) VisitCreateCh
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -15842,6 +16520,15 @@ func (response CreateChannel503ApplicationProblemPlusJSONResponse) VisitCreateCh
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -15866,7 +16553,8 @@ type DeleteChannelResponseObject interface {
 }
 
 type DeleteChannel204ResponseHeaders struct {
-	XRequestId *string
+	CacheControl *string
+	XRequestId   *string
 }
 
 type DeleteChannel204Response struct {
@@ -15874,6 +16562,15 @@ type DeleteChannel204Response struct {
 }
 
 func (response DeleteChannel204Response) VisitDeleteChannelResponse(w http.ResponseWriter) error {
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -15898,6 +16595,15 @@ func (response DeleteChannel400ApplicationProblemPlusJSONResponse) VisitDeleteCh
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -15923,6 +16629,15 @@ func (response DeleteChannel401ApplicationProblemPlusJSONResponse) VisitDeleteCh
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -15948,6 +16663,15 @@ func (response DeleteChannel403ApplicationProblemPlusJSONResponse) VisitDeleteCh
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -15973,6 +16697,15 @@ func (response DeleteChannel404ApplicationProblemPlusJSONResponse) VisitDeleteCh
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -15998,6 +16731,15 @@ func (response DeleteChannel409ApplicationProblemPlusJSONResponse) VisitDeleteCh
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -16023,6 +16765,15 @@ func (response DeleteChannel429ApplicationProblemPlusJSONResponse) VisitDeleteCh
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	{
 		v, err := runtime.StyleParamWithOptions("simple", false, "Retry-After", response.Headers.RetryAfter, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "integer", Format: ""})
 		if err != nil {
@@ -16055,6 +16806,15 @@ func (response DeleteChannel500ApplicationProblemPlusJSONResponse) VisitDeleteCh
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -16080,6 +16840,15 @@ func (response DeleteChannel501ApplicationProblemPlusJSONResponse) VisitDeleteCh
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -16105,6 +16874,15 @@ func (response DeleteChannel503ApplicationProblemPlusJSONResponse) VisitDeleteCh
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -16129,7 +16907,8 @@ type GetChannelResponseObject interface {
 }
 
 type GetChannel200ResponseHeaders struct {
-	XRequestId *string
+	CacheControl *string
+	XRequestId   *string
 }
 
 type GetChannel200JSONResponse struct {
@@ -16144,6 +16923,15 @@ func (response GetChannel200JSONResponse) VisitGetChannelResponse(w http.Respons
 		return err
 	}
 	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -16169,6 +16957,15 @@ func (response GetChannel400ApplicationProblemPlusJSONResponse) VisitGetChannelR
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -16194,6 +16991,15 @@ func (response GetChannel401ApplicationProblemPlusJSONResponse) VisitGetChannelR
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -16219,6 +17025,15 @@ func (response GetChannel404ApplicationProblemPlusJSONResponse) VisitGetChannelR
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -16244,6 +17059,15 @@ func (response GetChannel429ApplicationProblemPlusJSONResponse) VisitGetChannelR
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	{
 		v, err := runtime.StyleParamWithOptions("simple", false, "Retry-After", response.Headers.RetryAfter, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "integer", Format: ""})
 		if err != nil {
@@ -16276,6 +17100,15 @@ func (response GetChannel500ApplicationProblemPlusJSONResponse) VisitGetChannelR
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -16301,6 +17134,15 @@ func (response GetChannel501ApplicationProblemPlusJSONResponse) VisitGetChannelR
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -16326,6 +17168,15 @@ func (response GetChannel503ApplicationProblemPlusJSONResponse) VisitGetChannelR
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -16351,7 +17202,8 @@ type RenameChannelResponseObject interface {
 }
 
 type RenameChannel200ResponseHeaders struct {
-	XRequestId *string
+	CacheControl *string
+	XRequestId   *string
 }
 
 type RenameChannel200JSONResponse struct {
@@ -16366,6 +17218,15 @@ func (response RenameChannel200JSONResponse) VisitRenameChannelResponse(w http.R
 		return err
 	}
 	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -16391,6 +17252,15 @@ func (response RenameChannel400ApplicationProblemPlusJSONResponse) VisitRenameCh
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -16416,6 +17286,15 @@ func (response RenameChannel401ApplicationProblemPlusJSONResponse) VisitRenameCh
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -16441,6 +17320,15 @@ func (response RenameChannel403ApplicationProblemPlusJSONResponse) VisitRenameCh
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -16466,6 +17354,15 @@ func (response RenameChannel404ApplicationProblemPlusJSONResponse) VisitRenameCh
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -16491,6 +17388,15 @@ func (response RenameChannel409ApplicationProblemPlusJSONResponse) VisitRenameCh
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -16516,6 +17422,15 @@ func (response RenameChannel413ApplicationProblemPlusJSONResponse) VisitRenameCh
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -16541,6 +17456,15 @@ func (response RenameChannel429ApplicationProblemPlusJSONResponse) VisitRenameCh
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	{
 		v, err := runtime.StyleParamWithOptions("simple", false, "Retry-After", response.Headers.RetryAfter, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "integer", Format: ""})
 		if err != nil {
@@ -16573,6 +17497,15 @@ func (response RenameChannel500ApplicationProblemPlusJSONResponse) VisitRenameCh
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -16598,6 +17531,15 @@ func (response RenameChannel501ApplicationProblemPlusJSONResponse) VisitRenameCh
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -16623,6 +17565,15 @@ func (response RenameChannel503ApplicationProblemPlusJSONResponse) VisitRenameCh
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -16647,7 +17598,8 @@ type GetAclResponseObject interface {
 }
 
 type GetAcl200ResponseHeaders struct {
-	XRequestId *string
+	CacheControl *string
+	XRequestId   *string
 }
 
 type GetAcl200JSONResponse struct {
@@ -16662,6 +17614,15 @@ func (response GetAcl200JSONResponse) VisitGetAclResponse(w http.ResponseWriter)
 		return err
 	}
 	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -16687,6 +17648,15 @@ func (response GetAcl400ApplicationProblemPlusJSONResponse) VisitGetAclResponse(
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -16712,6 +17682,15 @@ func (response GetAcl401ApplicationProblemPlusJSONResponse) VisitGetAclResponse(
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -16737,6 +17716,15 @@ func (response GetAcl403ApplicationProblemPlusJSONResponse) VisitGetAclResponse(
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -16762,6 +17750,15 @@ func (response GetAcl404ApplicationProblemPlusJSONResponse) VisitGetAclResponse(
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -16787,6 +17784,15 @@ func (response GetAcl429ApplicationProblemPlusJSONResponse) VisitGetAclResponse(
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	{
 		v, err := runtime.StyleParamWithOptions("simple", false, "Retry-After", response.Headers.RetryAfter, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "integer", Format: ""})
 		if err != nil {
@@ -16819,6 +17825,15 @@ func (response GetAcl500ApplicationProblemPlusJSONResponse) VisitGetAclResponse(
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -16844,6 +17859,15 @@ func (response GetAcl501ApplicationProblemPlusJSONResponse) VisitGetAclResponse(
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -16869,6 +17893,15 @@ func (response GetAcl503ApplicationProblemPlusJSONResponse) VisitGetAclResponse(
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -16894,7 +17927,8 @@ type ChangeAclResponseObject interface {
 }
 
 type ChangeAcl204ResponseHeaders struct {
-	XRequestId *string
+	CacheControl *string
+	XRequestId   *string
 }
 
 type ChangeAcl204Response struct {
@@ -16902,6 +17936,15 @@ type ChangeAcl204Response struct {
 }
 
 func (response ChangeAcl204Response) VisitChangeAclResponse(w http.ResponseWriter) error {
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -16926,6 +17969,15 @@ func (response ChangeAcl400ApplicationProblemPlusJSONResponse) VisitChangeAclRes
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -16951,6 +18003,15 @@ func (response ChangeAcl401ApplicationProblemPlusJSONResponse) VisitChangeAclRes
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -16976,6 +18037,15 @@ func (response ChangeAcl403ApplicationProblemPlusJSONResponse) VisitChangeAclRes
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -17001,6 +18071,15 @@ func (response ChangeAcl404ApplicationProblemPlusJSONResponse) VisitChangeAclRes
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -17026,6 +18105,15 @@ func (response ChangeAcl409ApplicationProblemPlusJSONResponse) VisitChangeAclRes
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -17051,6 +18139,15 @@ func (response ChangeAcl413ApplicationProblemPlusJSONResponse) VisitChangeAclRes
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -17076,6 +18173,15 @@ func (response ChangeAcl429ApplicationProblemPlusJSONResponse) VisitChangeAclRes
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	{
 		v, err := runtime.StyleParamWithOptions("simple", false, "Retry-After", response.Headers.RetryAfter, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "integer", Format: ""})
 		if err != nil {
@@ -17108,6 +18214,15 @@ func (response ChangeAcl500ApplicationProblemPlusJSONResponse) VisitChangeAclRes
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -17133,6 +18248,15 @@ func (response ChangeAcl501ApplicationProblemPlusJSONResponse) VisitChangeAclRes
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -17158,6 +18282,15 @@ func (response ChangeAcl503ApplicationProblemPlusJSONResponse) VisitChangeAclRes
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -17183,7 +18316,8 @@ type SetChannelCatchupBoundResponseObject interface {
 }
 
 type SetChannelCatchupBound200ResponseHeaders struct {
-	XRequestId *string
+	CacheControl *string
+	XRequestId   *string
 }
 
 type SetChannelCatchupBound200JSONResponse struct {
@@ -17198,6 +18332,15 @@ func (response SetChannelCatchupBound200JSONResponse) VisitSetChannelCatchupBoun
 		return err
 	}
 	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -17223,6 +18366,15 @@ func (response SetChannelCatchupBound400ApplicationProblemPlusJSONResponse) Visi
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -17248,6 +18400,15 @@ func (response SetChannelCatchupBound401ApplicationProblemPlusJSONResponse) Visi
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -17273,6 +18434,15 @@ func (response SetChannelCatchupBound403ApplicationProblemPlusJSONResponse) Visi
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -17298,6 +18468,15 @@ func (response SetChannelCatchupBound404ApplicationProblemPlusJSONResponse) Visi
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -17323,6 +18502,15 @@ func (response SetChannelCatchupBound409ApplicationProblemPlusJSONResponse) Visi
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -17348,6 +18536,15 @@ func (response SetChannelCatchupBound413ApplicationProblemPlusJSONResponse) Visi
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -17373,6 +18570,15 @@ func (response SetChannelCatchupBound429ApplicationProblemPlusJSONResponse) Visi
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	{
 		v, err := runtime.StyleParamWithOptions("simple", false, "Retry-After", response.Headers.RetryAfter, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "integer", Format: ""})
 		if err != nil {
@@ -17405,6 +18611,15 @@ func (response SetChannelCatchupBound500ApplicationProblemPlusJSONResponse) Visi
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -17430,6 +18645,15 @@ func (response SetChannelCatchupBound501ApplicationProblemPlusJSONResponse) Visi
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -17455,6 +18679,15 @@ func (response SetChannelCatchupBound503ApplicationProblemPlusJSONResponse) Visi
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -17480,7 +18713,8 @@ type CreateMemoryResponseObject interface {
 }
 
 type CreateMemory201ResponseHeaders struct {
-	XRequestId *string
+	CacheControl *string
+	XRequestId   *string
 }
 
 type CreateMemory201JSONResponse struct {
@@ -17495,6 +18729,15 @@ func (response CreateMemory201JSONResponse) VisitCreateMemoryResponse(w http.Res
 		return err
 	}
 	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -17520,6 +18763,15 @@ func (response CreateMemory400ApplicationProblemPlusJSONResponse) VisitCreateMem
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -17545,6 +18797,15 @@ func (response CreateMemory401ApplicationProblemPlusJSONResponse) VisitCreateMem
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -17570,6 +18831,15 @@ func (response CreateMemory403ApplicationProblemPlusJSONResponse) VisitCreateMem
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -17595,6 +18865,15 @@ func (response CreateMemory404ApplicationProblemPlusJSONResponse) VisitCreateMem
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -17620,6 +18899,15 @@ func (response CreateMemory409ApplicationProblemPlusJSONResponse) VisitCreateMem
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -17645,6 +18933,15 @@ func (response CreateMemory413ApplicationProblemPlusJSONResponse) VisitCreateMem
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -17670,6 +18967,15 @@ func (response CreateMemory422ApplicationProblemPlusJSONResponse) VisitCreateMem
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -17695,6 +19001,15 @@ func (response CreateMemory429ApplicationProblemPlusJSONResponse) VisitCreateMem
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	{
 		v, err := runtime.StyleParamWithOptions("simple", false, "Retry-After", response.Headers.RetryAfter, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "integer", Format: ""})
 		if err != nil {
@@ -17727,6 +19042,15 @@ func (response CreateMemory500ApplicationProblemPlusJSONResponse) VisitCreateMem
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -17752,6 +19076,15 @@ func (response CreateMemory501ApplicationProblemPlusJSONResponse) VisitCreateMem
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -17777,6 +19110,15 @@ func (response CreateMemory503ApplicationProblemPlusJSONResponse) VisitCreateMem
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -17802,7 +19144,8 @@ type DeleteMemoryResponseObject interface {
 }
 
 type DeleteMemory204ResponseHeaders struct {
-	XRequestId *string
+	CacheControl *string
+	XRequestId   *string
 }
 
 type DeleteMemory204Response struct {
@@ -17810,6 +19153,15 @@ type DeleteMemory204Response struct {
 }
 
 func (response DeleteMemory204Response) VisitDeleteMemoryResponse(w http.ResponseWriter) error {
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -17834,6 +19186,15 @@ func (response DeleteMemory400ApplicationProblemPlusJSONResponse) VisitDeleteMem
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -17859,6 +19220,15 @@ func (response DeleteMemory401ApplicationProblemPlusJSONResponse) VisitDeleteMem
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -17884,6 +19254,15 @@ func (response DeleteMemory403ApplicationProblemPlusJSONResponse) VisitDeleteMem
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -17909,6 +19288,15 @@ func (response DeleteMemory404ApplicationProblemPlusJSONResponse) VisitDeleteMem
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -17934,6 +19322,15 @@ func (response DeleteMemory409ApplicationProblemPlusJSONResponse) VisitDeleteMem
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -17959,6 +19356,15 @@ func (response DeleteMemory429ApplicationProblemPlusJSONResponse) VisitDeleteMem
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	{
 		v, err := runtime.StyleParamWithOptions("simple", false, "Retry-After", response.Headers.RetryAfter, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "integer", Format: ""})
 		if err != nil {
@@ -17991,6 +19397,15 @@ func (response DeleteMemory500ApplicationProblemPlusJSONResponse) VisitDeleteMem
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -18016,6 +19431,15 @@ func (response DeleteMemory501ApplicationProblemPlusJSONResponse) VisitDeleteMem
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -18041,6 +19465,15 @@ func (response DeleteMemory503ApplicationProblemPlusJSONResponse) VisitDeleteMem
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -18066,7 +19499,8 @@ type GetMemoryResponseObject interface {
 }
 
 type GetMemory200ResponseHeaders struct {
-	XRequestId *string
+	CacheControl *string
+	XRequestId   *string
 }
 
 type GetMemory200JSONResponse struct {
@@ -18081,6 +19515,15 @@ func (response GetMemory200JSONResponse) VisitGetMemoryResponse(w http.ResponseW
 		return err
 	}
 	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -18106,6 +19549,15 @@ func (response GetMemory400ApplicationProblemPlusJSONResponse) VisitGetMemoryRes
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -18131,6 +19583,15 @@ func (response GetMemory401ApplicationProblemPlusJSONResponse) VisitGetMemoryRes
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -18156,6 +19617,15 @@ func (response GetMemory403ApplicationProblemPlusJSONResponse) VisitGetMemoryRes
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -18181,6 +19651,15 @@ func (response GetMemory404ApplicationProblemPlusJSONResponse) VisitGetMemoryRes
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -18206,6 +19685,15 @@ func (response GetMemory429ApplicationProblemPlusJSONResponse) VisitGetMemoryRes
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	{
 		v, err := runtime.StyleParamWithOptions("simple", false, "Retry-After", response.Headers.RetryAfter, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "integer", Format: ""})
 		if err != nil {
@@ -18238,6 +19726,15 @@ func (response GetMemory500ApplicationProblemPlusJSONResponse) VisitGetMemoryRes
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -18263,6 +19760,15 @@ func (response GetMemory501ApplicationProblemPlusJSONResponse) VisitGetMemoryRes
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -18288,6 +19794,15 @@ func (response GetMemory503ApplicationProblemPlusJSONResponse) VisitGetMemoryRes
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -18315,7 +19830,8 @@ type EditMemoryResponseObject interface {
 }
 
 type EditMemory200ResponseHeaders struct {
-	XRequestId *string
+	CacheControl *string
+	XRequestId   *string
 }
 
 type EditMemory200JSONResponse struct {
@@ -18330,6 +19846,15 @@ func (response EditMemory200JSONResponse) VisitEditMemoryResponse(w http.Respons
 		return err
 	}
 	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -18355,6 +19880,15 @@ func (response EditMemory400ApplicationProblemPlusJSONResponse) VisitEditMemoryR
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -18380,6 +19914,15 @@ func (response EditMemory401ApplicationProblemPlusJSONResponse) VisitEditMemoryR
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -18405,6 +19948,15 @@ func (response EditMemory403ApplicationProblemPlusJSONResponse) VisitEditMemoryR
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -18430,6 +19982,15 @@ func (response EditMemory404ApplicationProblemPlusJSONResponse) VisitEditMemoryR
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -18455,6 +20016,15 @@ func (response EditMemory409ApplicationProblemPlusJSONResponse) VisitEditMemoryR
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -18480,6 +20050,15 @@ func (response EditMemory413ApplicationProblemPlusJSONResponse) VisitEditMemoryR
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -18505,6 +20084,15 @@ func (response EditMemory422ApplicationProblemPlusJSONResponse) VisitEditMemoryR
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -18530,6 +20118,15 @@ func (response EditMemory429ApplicationProblemPlusJSONResponse) VisitEditMemoryR
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	{
 		v, err := runtime.StyleParamWithOptions("simple", false, "Retry-After", response.Headers.RetryAfter, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "integer", Format: ""})
 		if err != nil {
@@ -18562,6 +20159,15 @@ func (response EditMemory500ApplicationProblemPlusJSONResponse) VisitEditMemoryR
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -18587,6 +20193,15 @@ func (response EditMemory501ApplicationProblemPlusJSONResponse) VisitEditMemoryR
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -18612,6 +20227,15 @@ func (response EditMemory503ApplicationProblemPlusJSONResponse) VisitEditMemoryR
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -18637,7 +20261,8 @@ type ClearMemoryFlagResponseObject interface {
 }
 
 type ClearMemoryFlag200ResponseHeaders struct {
-	XRequestId *string
+	CacheControl *string
+	XRequestId   *string
 }
 
 type ClearMemoryFlag200JSONResponse struct {
@@ -18652,6 +20277,15 @@ func (response ClearMemoryFlag200JSONResponse) VisitClearMemoryFlagResponse(w ht
 		return err
 	}
 	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -18677,6 +20311,15 @@ func (response ClearMemoryFlag400ApplicationProblemPlusJSONResponse) VisitClearM
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -18702,6 +20345,15 @@ func (response ClearMemoryFlag401ApplicationProblemPlusJSONResponse) VisitClearM
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -18727,6 +20379,15 @@ func (response ClearMemoryFlag403ApplicationProblemPlusJSONResponse) VisitClearM
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -18752,6 +20413,15 @@ func (response ClearMemoryFlag404ApplicationProblemPlusJSONResponse) VisitClearM
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -18777,6 +20447,15 @@ func (response ClearMemoryFlag409ApplicationProblemPlusJSONResponse) VisitClearM
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -18802,6 +20481,15 @@ func (response ClearMemoryFlag429ApplicationProblemPlusJSONResponse) VisitClearM
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	{
 		v, err := runtime.StyleParamWithOptions("simple", false, "Retry-After", response.Headers.RetryAfter, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "integer", Format: ""})
 		if err != nil {
@@ -18834,6 +20522,15 @@ func (response ClearMemoryFlag500ApplicationProblemPlusJSONResponse) VisitClearM
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -18859,6 +20556,15 @@ func (response ClearMemoryFlag501ApplicationProblemPlusJSONResponse) VisitClearM
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -18884,6 +20590,15 @@ func (response ClearMemoryFlag503ApplicationProblemPlusJSONResponse) VisitClearM
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -18909,7 +20624,8 @@ type GetMemoryHistoryResponseObject interface {
 }
 
 type GetMemoryHistory200ResponseHeaders struct {
-	XRequestId *string
+	CacheControl *string
+	XRequestId   *string
 }
 
 type GetMemoryHistory200JSONResponse struct {
@@ -18924,6 +20640,15 @@ func (response GetMemoryHistory200JSONResponse) VisitGetMemoryHistoryResponse(w 
 		return err
 	}
 	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -18949,6 +20674,15 @@ func (response GetMemoryHistory400ApplicationProblemPlusJSONResponse) VisitGetMe
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -18974,6 +20708,15 @@ func (response GetMemoryHistory401ApplicationProblemPlusJSONResponse) VisitGetMe
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -18999,6 +20742,15 @@ func (response GetMemoryHistory403ApplicationProblemPlusJSONResponse) VisitGetMe
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -19024,6 +20776,15 @@ func (response GetMemoryHistory404ApplicationProblemPlusJSONResponse) VisitGetMe
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -19049,6 +20810,15 @@ func (response GetMemoryHistory429ApplicationProblemPlusJSONResponse) VisitGetMe
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	{
 		v, err := runtime.StyleParamWithOptions("simple", false, "Retry-After", response.Headers.RetryAfter, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "integer", Format: ""})
 		if err != nil {
@@ -19081,6 +20851,15 @@ func (response GetMemoryHistory500ApplicationProblemPlusJSONResponse) VisitGetMe
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -19106,6 +20885,15 @@ func (response GetMemoryHistory501ApplicationProblemPlusJSONResponse) VisitGetMe
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -19131,6 +20919,15 @@ func (response GetMemoryHistory503ApplicationProblemPlusJSONResponse) VisitGetMe
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -19156,7 +20953,8 @@ type RestoreMemoryResponseObject interface {
 }
 
 type RestoreMemory200ResponseHeaders struct {
-	XRequestId *string
+	CacheControl *string
+	XRequestId   *string
 }
 
 type RestoreMemory200JSONResponse struct {
@@ -19171,6 +20969,15 @@ func (response RestoreMemory200JSONResponse) VisitRestoreMemoryResponse(w http.R
 		return err
 	}
 	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -19196,6 +21003,15 @@ func (response RestoreMemory400ApplicationProblemPlusJSONResponse) VisitRestoreM
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -19221,6 +21037,15 @@ func (response RestoreMemory401ApplicationProblemPlusJSONResponse) VisitRestoreM
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -19246,6 +21071,15 @@ func (response RestoreMemory403ApplicationProblemPlusJSONResponse) VisitRestoreM
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -19271,6 +21105,15 @@ func (response RestoreMemory404ApplicationProblemPlusJSONResponse) VisitRestoreM
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -19296,6 +21139,15 @@ func (response RestoreMemory409ApplicationProblemPlusJSONResponse) VisitRestoreM
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -19321,6 +21173,15 @@ func (response RestoreMemory429ApplicationProblemPlusJSONResponse) VisitRestoreM
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	{
 		v, err := runtime.StyleParamWithOptions("simple", false, "Retry-After", response.Headers.RetryAfter, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "integer", Format: ""})
 		if err != nil {
@@ -19353,6 +21214,15 @@ func (response RestoreMemory500ApplicationProblemPlusJSONResponse) VisitRestoreM
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -19378,6 +21248,15 @@ func (response RestoreMemory501ApplicationProblemPlusJSONResponse) VisitRestoreM
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -19403,6 +21282,15 @@ func (response RestoreMemory503ApplicationProblemPlusJSONResponse) VisitRestoreM
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -19427,7 +21315,8 @@ type GetHistoryResponseObject interface {
 }
 
 type GetHistory200ResponseHeaders struct {
-	XRequestId *string
+	CacheControl *string
+	XRequestId   *string
 }
 
 type GetHistory200JSONResponse struct {
@@ -19442,6 +21331,15 @@ func (response GetHistory200JSONResponse) VisitGetHistoryResponse(w http.Respons
 		return err
 	}
 	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -19467,6 +21365,15 @@ func (response GetHistory400ApplicationProblemPlusJSONResponse) VisitGetHistoryR
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -19492,6 +21399,15 @@ func (response GetHistory401ApplicationProblemPlusJSONResponse) VisitGetHistoryR
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -19517,6 +21433,15 @@ func (response GetHistory403ApplicationProblemPlusJSONResponse) VisitGetHistoryR
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -19542,6 +21467,15 @@ func (response GetHistory404ApplicationProblemPlusJSONResponse) VisitGetHistoryR
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -19567,6 +21501,15 @@ func (response GetHistory429ApplicationProblemPlusJSONResponse) VisitGetHistoryR
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	{
 		v, err := runtime.StyleParamWithOptions("simple", false, "Retry-After", response.Headers.RetryAfter, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "integer", Format: ""})
 		if err != nil {
@@ -19599,6 +21542,15 @@ func (response GetHistory500ApplicationProblemPlusJSONResponse) VisitGetHistoryR
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -19624,6 +21576,15 @@ func (response GetHistory501ApplicationProblemPlusJSONResponse) VisitGetHistoryR
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -19649,6 +21610,15 @@ func (response GetHistory503ApplicationProblemPlusJSONResponse) VisitGetHistoryR
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -19674,7 +21644,8 @@ type SendMessageResponseObject interface {
 }
 
 type SendMessage200ResponseHeaders struct {
-	XRequestId *string
+	CacheControl *string
+	XRequestId   *string
 }
 
 type SendMessage200JSONResponse struct {
@@ -19689,6 +21660,15 @@ func (response SendMessage200JSONResponse) VisitSendMessageResponse(w http.Respo
 		return err
 	}
 	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -19704,7 +21684,8 @@ func (response SendMessage200JSONResponse) VisitSendMessageResponse(w http.Respo
 }
 
 type SendMessage201ResponseHeaders struct {
-	XRequestId *string
+	CacheControl *string
+	XRequestId   *string
 }
 
 type SendMessage201JSONResponse struct {
@@ -19719,6 +21700,15 @@ func (response SendMessage201JSONResponse) VisitSendMessageResponse(w http.Respo
 		return err
 	}
 	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -19744,6 +21734,15 @@ func (response SendMessage400ApplicationProblemPlusJSONResponse) VisitSendMessag
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -19769,6 +21768,15 @@ func (response SendMessage401ApplicationProblemPlusJSONResponse) VisitSendMessag
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -19794,6 +21802,15 @@ func (response SendMessage403ApplicationProblemPlusJSONResponse) VisitSendMessag
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -19819,6 +21836,15 @@ func (response SendMessage404ApplicationProblemPlusJSONResponse) VisitSendMessag
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -19844,6 +21870,15 @@ func (response SendMessage409ApplicationProblemPlusJSONResponse) VisitSendMessag
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -19869,6 +21904,15 @@ func (response SendMessage413ApplicationProblemPlusJSONResponse) VisitSendMessag
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -19894,6 +21938,15 @@ func (response SendMessage422ApplicationProblemPlusJSONResponse) VisitSendMessag
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -19919,6 +21972,15 @@ func (response SendMessage429ApplicationProblemPlusJSONResponse) VisitSendMessag
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	{
 		v, err := runtime.StyleParamWithOptions("simple", false, "Retry-After", response.Headers.RetryAfter, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "integer", Format: ""})
 		if err != nil {
@@ -19951,6 +22013,15 @@ func (response SendMessage500ApplicationProblemPlusJSONResponse) VisitSendMessag
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -19976,6 +22047,15 @@ func (response SendMessage501ApplicationProblemPlusJSONResponse) VisitSendMessag
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -20001,6 +22081,15 @@ func (response SendMessage503ApplicationProblemPlusJSONResponse) VisitSendMessag
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -20026,7 +22115,8 @@ type RedactMessageResponseObject interface {
 }
 
 type RedactMessage204ResponseHeaders struct {
-	XRequestId *string
+	CacheControl *string
+	XRequestId   *string
 }
 
 type RedactMessage204Response struct {
@@ -20034,6 +22124,15 @@ type RedactMessage204Response struct {
 }
 
 func (response RedactMessage204Response) VisitRedactMessageResponse(w http.ResponseWriter) error {
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -20058,6 +22157,15 @@ func (response RedactMessage400ApplicationProblemPlusJSONResponse) VisitRedactMe
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -20083,6 +22191,15 @@ func (response RedactMessage401ApplicationProblemPlusJSONResponse) VisitRedactMe
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -20108,6 +22225,15 @@ func (response RedactMessage403ApplicationProblemPlusJSONResponse) VisitRedactMe
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -20133,6 +22259,15 @@ func (response RedactMessage404ApplicationProblemPlusJSONResponse) VisitRedactMe
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -20158,6 +22293,15 @@ func (response RedactMessage409ApplicationProblemPlusJSONResponse) VisitRedactMe
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -20183,6 +22327,15 @@ func (response RedactMessage429ApplicationProblemPlusJSONResponse) VisitRedactMe
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	{
 		v, err := runtime.StyleParamWithOptions("simple", false, "Retry-After", response.Headers.RetryAfter, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "integer", Format: ""})
 		if err != nil {
@@ -20215,6 +22368,15 @@ func (response RedactMessage500ApplicationProblemPlusJSONResponse) VisitRedactMe
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -20240,6 +22402,15 @@ func (response RedactMessage501ApplicationProblemPlusJSONResponse) VisitRedactMe
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -20265,6 +22436,15 @@ func (response RedactMessage503ApplicationProblemPlusJSONResponse) VisitRedactMe
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -20290,7 +22470,8 @@ type SetChannelRetentionResponseObject interface {
 }
 
 type SetChannelRetention200ResponseHeaders struct {
-	XRequestId *string
+	CacheControl *string
+	XRequestId   *string
 }
 
 type SetChannelRetention200JSONResponse struct {
@@ -20305,6 +22486,15 @@ func (response SetChannelRetention200JSONResponse) VisitSetChannelRetentionRespo
 		return err
 	}
 	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -20330,6 +22520,15 @@ func (response SetChannelRetention400ApplicationProblemPlusJSONResponse) VisitSe
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -20355,6 +22554,15 @@ func (response SetChannelRetention401ApplicationProblemPlusJSONResponse) VisitSe
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -20380,6 +22588,15 @@ func (response SetChannelRetention403ApplicationProblemPlusJSONResponse) VisitSe
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -20405,6 +22622,15 @@ func (response SetChannelRetention404ApplicationProblemPlusJSONResponse) VisitSe
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -20430,6 +22656,15 @@ func (response SetChannelRetention409ApplicationProblemPlusJSONResponse) VisitSe
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -20455,6 +22690,15 @@ func (response SetChannelRetention413ApplicationProblemPlusJSONResponse) VisitSe
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -20480,6 +22724,15 @@ func (response SetChannelRetention429ApplicationProblemPlusJSONResponse) VisitSe
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	{
 		v, err := runtime.StyleParamWithOptions("simple", false, "Retry-After", response.Headers.RetryAfter, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "integer", Format: ""})
 		if err != nil {
@@ -20512,6 +22765,15 @@ func (response SetChannelRetention500ApplicationProblemPlusJSONResponse) VisitSe
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -20537,6 +22799,15 @@ func (response SetChannelRetention501ApplicationProblemPlusJSONResponse) VisitSe
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -20562,6 +22833,15 @@ func (response SetChannelRetention503ApplicationProblemPlusJSONResponse) VisitSe
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -20586,7 +22866,8 @@ type UnsubscribeResponseObject interface {
 }
 
 type Unsubscribe204ResponseHeaders struct {
-	XRequestId *string
+	CacheControl *string
+	XRequestId   *string
 }
 
 type Unsubscribe204Response struct {
@@ -20594,6 +22875,15 @@ type Unsubscribe204Response struct {
 }
 
 func (response Unsubscribe204Response) VisitUnsubscribeResponse(w http.ResponseWriter) error {
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -20618,6 +22908,15 @@ func (response Unsubscribe400ApplicationProblemPlusJSONResponse) VisitUnsubscrib
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -20643,6 +22942,15 @@ func (response Unsubscribe401ApplicationProblemPlusJSONResponse) VisitUnsubscrib
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -20668,6 +22976,15 @@ func (response Unsubscribe404ApplicationProblemPlusJSONResponse) VisitUnsubscrib
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -20693,6 +23010,15 @@ func (response Unsubscribe409ApplicationProblemPlusJSONResponse) VisitUnsubscrib
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -20718,6 +23044,15 @@ func (response Unsubscribe429ApplicationProblemPlusJSONResponse) VisitUnsubscrib
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	{
 		v, err := runtime.StyleParamWithOptions("simple", false, "Retry-After", response.Headers.RetryAfter, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "integer", Format: ""})
 		if err != nil {
@@ -20750,6 +23085,15 @@ func (response Unsubscribe500ApplicationProblemPlusJSONResponse) VisitUnsubscrib
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -20775,6 +23119,15 @@ func (response Unsubscribe501ApplicationProblemPlusJSONResponse) VisitUnsubscrib
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -20800,6 +23153,15 @@ func (response Unsubscribe503ApplicationProblemPlusJSONResponse) VisitUnsubscrib
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -20825,7 +23187,8 @@ type SubscribeResponseObject interface {
 }
 
 type Subscribe200ResponseHeaders struct {
-	XRequestId *string
+	CacheControl *string
+	XRequestId   *string
 }
 
 type Subscribe200JSONResponse struct {
@@ -20840,6 +23203,15 @@ func (response Subscribe200JSONResponse) VisitSubscribeResponse(w http.ResponseW
 		return err
 	}
 	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -20865,6 +23237,15 @@ func (response Subscribe400ApplicationProblemPlusJSONResponse) VisitSubscribeRes
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -20890,6 +23271,15 @@ func (response Subscribe401ApplicationProblemPlusJSONResponse) VisitSubscribeRes
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -20915,6 +23305,15 @@ func (response Subscribe403ApplicationProblemPlusJSONResponse) VisitSubscribeRes
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -20940,6 +23339,15 @@ func (response Subscribe404ApplicationProblemPlusJSONResponse) VisitSubscribeRes
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -20965,6 +23373,15 @@ func (response Subscribe409ApplicationProblemPlusJSONResponse) VisitSubscribeRes
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -20990,6 +23407,15 @@ func (response Subscribe413ApplicationProblemPlusJSONResponse) VisitSubscribeRes
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -21015,6 +23441,15 @@ func (response Subscribe429ApplicationProblemPlusJSONResponse) VisitSubscribeRes
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	{
 		v, err := runtime.StyleParamWithOptions("simple", false, "Retry-After", response.Headers.RetryAfter, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "integer", Format: ""})
 		if err != nil {
@@ -21047,6 +23482,15 @@ func (response Subscribe500ApplicationProblemPlusJSONResponse) VisitSubscribeRes
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -21072,6 +23516,15 @@ func (response Subscribe501ApplicationProblemPlusJSONResponse) VisitSubscribeRes
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -21097,6 +23550,15 @@ func (response Subscribe503ApplicationProblemPlusJSONResponse) VisitSubscribeRes
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -21121,7 +23583,8 @@ type ListTasksResponseObject interface {
 }
 
 type ListTasks200ResponseHeaders struct {
-	XRequestId *string
+	CacheControl *string
+	XRequestId   *string
 }
 
 type ListTasks200JSONResponse struct {
@@ -21136,6 +23599,15 @@ func (response ListTasks200JSONResponse) VisitListTasksResponse(w http.ResponseW
 		return err
 	}
 	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -21161,6 +23633,15 @@ func (response ListTasks400ApplicationProblemPlusJSONResponse) VisitListTasksRes
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -21186,6 +23667,15 @@ func (response ListTasks401ApplicationProblemPlusJSONResponse) VisitListTasksRes
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -21211,6 +23701,15 @@ func (response ListTasks403ApplicationProblemPlusJSONResponse) VisitListTasksRes
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -21236,6 +23735,15 @@ func (response ListTasks404ApplicationProblemPlusJSONResponse) VisitListTasksRes
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -21261,6 +23769,15 @@ func (response ListTasks429ApplicationProblemPlusJSONResponse) VisitListTasksRes
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	{
 		v, err := runtime.StyleParamWithOptions("simple", false, "Retry-After", response.Headers.RetryAfter, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "integer", Format: ""})
 		if err != nil {
@@ -21293,6 +23810,15 @@ func (response ListTasks500ApplicationProblemPlusJSONResponse) VisitListTasksRes
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -21318,6 +23844,15 @@ func (response ListTasks501ApplicationProblemPlusJSONResponse) VisitListTasksRes
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -21343,6 +23878,15 @@ func (response ListTasks503ApplicationProblemPlusJSONResponse) VisitListTasksRes
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -21368,7 +23912,8 @@ type CreateTaskResponseObject interface {
 }
 
 type CreateTask201ResponseHeaders struct {
-	XRequestId *string
+	CacheControl *string
+	XRequestId   *string
 }
 
 type CreateTask201JSONResponse struct {
@@ -21383,6 +23928,15 @@ func (response CreateTask201JSONResponse) VisitCreateTaskResponse(w http.Respons
 		return err
 	}
 	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -21408,6 +23962,15 @@ func (response CreateTask400ApplicationProblemPlusJSONResponse) VisitCreateTaskR
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -21433,6 +23996,15 @@ func (response CreateTask401ApplicationProblemPlusJSONResponse) VisitCreateTaskR
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -21458,6 +24030,15 @@ func (response CreateTask403ApplicationProblemPlusJSONResponse) VisitCreateTaskR
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -21483,6 +24064,15 @@ func (response CreateTask404ApplicationProblemPlusJSONResponse) VisitCreateTaskR
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -21508,6 +24098,15 @@ func (response CreateTask409ApplicationProblemPlusJSONResponse) VisitCreateTaskR
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -21533,6 +24132,15 @@ func (response CreateTask413ApplicationProblemPlusJSONResponse) VisitCreateTaskR
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -21558,6 +24166,15 @@ func (response CreateTask422ApplicationProblemPlusJSONResponse) VisitCreateTaskR
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -21583,6 +24200,15 @@ func (response CreateTask429ApplicationProblemPlusJSONResponse) VisitCreateTaskR
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	{
 		v, err := runtime.StyleParamWithOptions("simple", false, "Retry-After", response.Headers.RetryAfter, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "integer", Format: ""})
 		if err != nil {
@@ -21615,6 +24241,15 @@ func (response CreateTask500ApplicationProblemPlusJSONResponse) VisitCreateTaskR
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -21640,6 +24275,15 @@ func (response CreateTask501ApplicationProblemPlusJSONResponse) VisitCreateTaskR
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -21665,6 +24309,15 @@ func (response CreateTask503ApplicationProblemPlusJSONResponse) VisitCreateTaskR
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -21690,7 +24343,8 @@ type DeleteTaskResponseObject interface {
 }
 
 type DeleteTask204ResponseHeaders struct {
-	XRequestId *string
+	CacheControl *string
+	XRequestId   *string
 }
 
 type DeleteTask204Response struct {
@@ -21698,6 +24352,15 @@ type DeleteTask204Response struct {
 }
 
 func (response DeleteTask204Response) VisitDeleteTaskResponse(w http.ResponseWriter) error {
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -21722,6 +24385,15 @@ func (response DeleteTask400ApplicationProblemPlusJSONResponse) VisitDeleteTaskR
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -21747,6 +24419,15 @@ func (response DeleteTask401ApplicationProblemPlusJSONResponse) VisitDeleteTaskR
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -21772,6 +24453,15 @@ func (response DeleteTask403ApplicationProblemPlusJSONResponse) VisitDeleteTaskR
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -21797,6 +24487,15 @@ func (response DeleteTask404ApplicationProblemPlusJSONResponse) VisitDeleteTaskR
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -21822,6 +24521,15 @@ func (response DeleteTask409ApplicationProblemPlusJSONResponse) VisitDeleteTaskR
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -21847,6 +24555,15 @@ func (response DeleteTask429ApplicationProblemPlusJSONResponse) VisitDeleteTaskR
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	{
 		v, err := runtime.StyleParamWithOptions("simple", false, "Retry-After", response.Headers.RetryAfter, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "integer", Format: ""})
 		if err != nil {
@@ -21879,6 +24596,15 @@ func (response DeleteTask500ApplicationProblemPlusJSONResponse) VisitDeleteTaskR
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -21904,6 +24630,15 @@ func (response DeleteTask501ApplicationProblemPlusJSONResponse) VisitDeleteTaskR
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -21929,6 +24664,15 @@ func (response DeleteTask503ApplicationProblemPlusJSONResponse) VisitDeleteTaskR
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -21954,7 +24698,8 @@ type GetTaskResponseObject interface {
 }
 
 type GetTask200ResponseHeaders struct {
-	XRequestId *string
+	CacheControl *string
+	XRequestId   *string
 }
 
 type GetTask200JSONResponse struct {
@@ -21969,6 +24714,15 @@ func (response GetTask200JSONResponse) VisitGetTaskResponse(w http.ResponseWrite
 		return err
 	}
 	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -21994,6 +24748,15 @@ func (response GetTask400ApplicationProblemPlusJSONResponse) VisitGetTaskRespons
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -22019,6 +24782,15 @@ func (response GetTask401ApplicationProblemPlusJSONResponse) VisitGetTaskRespons
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -22044,6 +24816,15 @@ func (response GetTask403ApplicationProblemPlusJSONResponse) VisitGetTaskRespons
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -22069,6 +24850,15 @@ func (response GetTask404ApplicationProblemPlusJSONResponse) VisitGetTaskRespons
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -22094,6 +24884,15 @@ func (response GetTask429ApplicationProblemPlusJSONResponse) VisitGetTaskRespons
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	{
 		v, err := runtime.StyleParamWithOptions("simple", false, "Retry-After", response.Headers.RetryAfter, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "integer", Format: ""})
 		if err != nil {
@@ -22126,6 +24925,15 @@ func (response GetTask500ApplicationProblemPlusJSONResponse) VisitGetTaskRespons
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -22151,6 +24959,15 @@ func (response GetTask501ApplicationProblemPlusJSONResponse) VisitGetTaskRespons
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -22176,6 +24993,15 @@ func (response GetTask503ApplicationProblemPlusJSONResponse) VisitGetTaskRespons
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -22203,7 +25029,8 @@ type UpdateTaskResponseObject interface {
 }
 
 type UpdateTask200ResponseHeaders struct {
-	XRequestId *string
+	CacheControl *string
+	XRequestId   *string
 }
 
 type UpdateTask200JSONResponse struct {
@@ -22218,6 +25045,15 @@ func (response UpdateTask200JSONResponse) VisitUpdateTaskResponse(w http.Respons
 		return err
 	}
 	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -22243,6 +25079,15 @@ func (response UpdateTask400ApplicationProblemPlusJSONResponse) VisitUpdateTaskR
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -22268,6 +25113,15 @@ func (response UpdateTask401ApplicationProblemPlusJSONResponse) VisitUpdateTaskR
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -22293,6 +25147,15 @@ func (response UpdateTask403ApplicationProblemPlusJSONResponse) VisitUpdateTaskR
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -22318,6 +25181,15 @@ func (response UpdateTask404ApplicationProblemPlusJSONResponse) VisitUpdateTaskR
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -22343,6 +25215,15 @@ func (response UpdateTask409ApplicationProblemPlusJSONResponse) VisitUpdateTaskR
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -22368,6 +25249,15 @@ func (response UpdateTask413ApplicationProblemPlusJSONResponse) VisitUpdateTaskR
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -22393,6 +25283,15 @@ func (response UpdateTask422ApplicationProblemPlusJSONResponse) VisitUpdateTaskR
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -22418,6 +25317,15 @@ func (response UpdateTask429ApplicationProblemPlusJSONResponse) VisitUpdateTaskR
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	{
 		v, err := runtime.StyleParamWithOptions("simple", false, "Retry-After", response.Headers.RetryAfter, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "integer", Format: ""})
 		if err != nil {
@@ -22450,6 +25358,15 @@ func (response UpdateTask500ApplicationProblemPlusJSONResponse) VisitUpdateTaskR
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -22475,6 +25392,15 @@ func (response UpdateTask501ApplicationProblemPlusJSONResponse) VisitUpdateTaskR
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -22500,6 +25426,15 @@ func (response UpdateTask503ApplicationProblemPlusJSONResponse) VisitUpdateTaskR
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -22526,7 +25461,8 @@ type ClaimTaskResponseObject interface {
 }
 
 type ClaimTask200ResponseHeaders struct {
-	XRequestId *string
+	CacheControl *string
+	XRequestId   *string
 }
 
 type ClaimTask200JSONResponse struct {
@@ -22541,6 +25477,15 @@ func (response ClaimTask200JSONResponse) VisitClaimTaskResponse(w http.ResponseW
 		return err
 	}
 	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -22566,6 +25511,15 @@ func (response ClaimTask400ApplicationProblemPlusJSONResponse) VisitClaimTaskRes
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -22591,6 +25545,15 @@ func (response ClaimTask401ApplicationProblemPlusJSONResponse) VisitClaimTaskRes
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -22616,6 +25579,15 @@ func (response ClaimTask403ApplicationProblemPlusJSONResponse) VisitClaimTaskRes
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -22641,6 +25613,15 @@ func (response ClaimTask404ApplicationProblemPlusJSONResponse) VisitClaimTaskRes
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -22666,6 +25647,15 @@ func (response ClaimTask409ApplicationProblemPlusJSONResponse) VisitClaimTaskRes
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -22691,6 +25681,15 @@ func (response ClaimTask413ApplicationProblemPlusJSONResponse) VisitClaimTaskRes
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -22716,6 +25715,15 @@ func (response ClaimTask422ApplicationProblemPlusJSONResponse) VisitClaimTaskRes
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -22741,6 +25749,15 @@ func (response ClaimTask429ApplicationProblemPlusJSONResponse) VisitClaimTaskRes
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	{
 		v, err := runtime.StyleParamWithOptions("simple", false, "Retry-After", response.Headers.RetryAfter, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "integer", Format: ""})
 		if err != nil {
@@ -22773,6 +25790,15 @@ func (response ClaimTask500ApplicationProblemPlusJSONResponse) VisitClaimTaskRes
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -22798,6 +25824,15 @@ func (response ClaimTask501ApplicationProblemPlusJSONResponse) VisitClaimTaskRes
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -22823,6 +25858,15 @@ func (response ClaimTask503ApplicationProblemPlusJSONResponse) VisitClaimTaskRes
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -22849,7 +25893,8 @@ type DeferTaskResponseObject interface {
 }
 
 type DeferTask200ResponseHeaders struct {
-	XRequestId *string
+	CacheControl *string
+	XRequestId   *string
 }
 
 type DeferTask200JSONResponse struct {
@@ -22864,6 +25909,15 @@ func (response DeferTask200JSONResponse) VisitDeferTaskResponse(w http.ResponseW
 		return err
 	}
 	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -22889,6 +25943,15 @@ func (response DeferTask400ApplicationProblemPlusJSONResponse) VisitDeferTaskRes
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -22914,6 +25977,15 @@ func (response DeferTask401ApplicationProblemPlusJSONResponse) VisitDeferTaskRes
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -22939,6 +26011,15 @@ func (response DeferTask403ApplicationProblemPlusJSONResponse) VisitDeferTaskRes
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -22964,6 +26045,15 @@ func (response DeferTask404ApplicationProblemPlusJSONResponse) VisitDeferTaskRes
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -22989,6 +26079,15 @@ func (response DeferTask409ApplicationProblemPlusJSONResponse) VisitDeferTaskRes
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -23014,6 +26113,15 @@ func (response DeferTask413ApplicationProblemPlusJSONResponse) VisitDeferTaskRes
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -23039,6 +26147,15 @@ func (response DeferTask422ApplicationProblemPlusJSONResponse) VisitDeferTaskRes
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -23064,6 +26181,15 @@ func (response DeferTask429ApplicationProblemPlusJSONResponse) VisitDeferTaskRes
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	{
 		v, err := runtime.StyleParamWithOptions("simple", false, "Retry-After", response.Headers.RetryAfter, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "integer", Format: ""})
 		if err != nil {
@@ -23096,6 +26222,15 @@ func (response DeferTask500ApplicationProblemPlusJSONResponse) VisitDeferTaskRes
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -23121,6 +26256,15 @@ func (response DeferTask501ApplicationProblemPlusJSONResponse) VisitDeferTaskRes
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -23146,6 +26290,15 @@ func (response DeferTask503ApplicationProblemPlusJSONResponse) VisitDeferTaskRes
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -23171,7 +26324,8 @@ type GetTaskHistoryResponseObject interface {
 }
 
 type GetTaskHistory200ResponseHeaders struct {
-	XRequestId *string
+	CacheControl *string
+	XRequestId   *string
 }
 
 type GetTaskHistory200JSONResponse struct {
@@ -23186,6 +26340,15 @@ func (response GetTaskHistory200JSONResponse) VisitGetTaskHistoryResponse(w http
 		return err
 	}
 	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -23211,6 +26374,15 @@ func (response GetTaskHistory400ApplicationProblemPlusJSONResponse) VisitGetTask
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -23236,6 +26408,15 @@ func (response GetTaskHistory401ApplicationProblemPlusJSONResponse) VisitGetTask
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -23261,6 +26442,15 @@ func (response GetTaskHistory403ApplicationProblemPlusJSONResponse) VisitGetTask
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -23286,6 +26476,15 @@ func (response GetTaskHistory404ApplicationProblemPlusJSONResponse) VisitGetTask
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -23311,6 +26510,15 @@ func (response GetTaskHistory429ApplicationProblemPlusJSONResponse) VisitGetTask
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	{
 		v, err := runtime.StyleParamWithOptions("simple", false, "Retry-After", response.Headers.RetryAfter, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "integer", Format: ""})
 		if err != nil {
@@ -23343,6 +26551,15 @@ func (response GetTaskHistory500ApplicationProblemPlusJSONResponse) VisitGetTask
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -23368,6 +26585,15 @@ func (response GetTaskHistory501ApplicationProblemPlusJSONResponse) VisitGetTask
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -23393,6 +26619,15 @@ func (response GetTaskHistory503ApplicationProblemPlusJSONResponse) VisitGetTask
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -23419,7 +26654,8 @@ type ReleaseTaskResponseObject interface {
 }
 
 type ReleaseTask200ResponseHeaders struct {
-	XRequestId *string
+	CacheControl *string
+	XRequestId   *string
 }
 
 type ReleaseTask200JSONResponse struct {
@@ -23434,6 +26670,15 @@ func (response ReleaseTask200JSONResponse) VisitReleaseTaskResponse(w http.Respo
 		return err
 	}
 	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -23459,6 +26704,15 @@ func (response ReleaseTask400ApplicationProblemPlusJSONResponse) VisitReleaseTas
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -23484,6 +26738,15 @@ func (response ReleaseTask401ApplicationProblemPlusJSONResponse) VisitReleaseTas
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -23509,6 +26772,15 @@ func (response ReleaseTask403ApplicationProblemPlusJSONResponse) VisitReleaseTas
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -23534,6 +26806,15 @@ func (response ReleaseTask404ApplicationProblemPlusJSONResponse) VisitReleaseTas
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -23559,6 +26840,15 @@ func (response ReleaseTask409ApplicationProblemPlusJSONResponse) VisitReleaseTas
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -23584,6 +26874,15 @@ func (response ReleaseTask413ApplicationProblemPlusJSONResponse) VisitReleaseTas
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -23609,6 +26908,15 @@ func (response ReleaseTask422ApplicationProblemPlusJSONResponse) VisitReleaseTas
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -23634,6 +26942,15 @@ func (response ReleaseTask429ApplicationProblemPlusJSONResponse) VisitReleaseTas
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	{
 		v, err := runtime.StyleParamWithOptions("simple", false, "Retry-After", response.Headers.RetryAfter, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "integer", Format: ""})
 		if err != nil {
@@ -23666,6 +26983,15 @@ func (response ReleaseTask500ApplicationProblemPlusJSONResponse) VisitReleaseTas
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -23691,6 +27017,15 @@ func (response ReleaseTask501ApplicationProblemPlusJSONResponse) VisitReleaseTas
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -23716,6 +27051,15 @@ func (response ReleaseTask503ApplicationProblemPlusJSONResponse) VisitReleaseTas
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -23742,7 +27086,8 @@ type UndeferTaskResponseObject interface {
 }
 
 type UndeferTask200ResponseHeaders struct {
-	XRequestId *string
+	CacheControl *string
+	XRequestId   *string
 }
 
 type UndeferTask200JSONResponse struct {
@@ -23757,6 +27102,15 @@ func (response UndeferTask200JSONResponse) VisitUndeferTaskResponse(w http.Respo
 		return err
 	}
 	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -23782,6 +27136,15 @@ func (response UndeferTask400ApplicationProblemPlusJSONResponse) VisitUndeferTas
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -23807,6 +27170,15 @@ func (response UndeferTask401ApplicationProblemPlusJSONResponse) VisitUndeferTas
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -23832,6 +27204,15 @@ func (response UndeferTask403ApplicationProblemPlusJSONResponse) VisitUndeferTas
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -23857,6 +27238,15 @@ func (response UndeferTask404ApplicationProblemPlusJSONResponse) VisitUndeferTas
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -23882,6 +27272,15 @@ func (response UndeferTask409ApplicationProblemPlusJSONResponse) VisitUndeferTas
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -23907,6 +27306,15 @@ func (response UndeferTask413ApplicationProblemPlusJSONResponse) VisitUndeferTas
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -23932,6 +27340,15 @@ func (response UndeferTask422ApplicationProblemPlusJSONResponse) VisitUndeferTas
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -23957,6 +27374,15 @@ func (response UndeferTask429ApplicationProblemPlusJSONResponse) VisitUndeferTas
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	{
 		v, err := runtime.StyleParamWithOptions("simple", false, "Retry-After", response.Headers.RetryAfter, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "integer", Format: ""})
 		if err != nil {
@@ -23989,6 +27415,15 @@ func (response UndeferTask500ApplicationProblemPlusJSONResponse) VisitUndeferTas
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -24014,6 +27449,15 @@ func (response UndeferTask501ApplicationProblemPlusJSONResponse) VisitUndeferTas
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -24039,6 +27483,15 @@ func (response UndeferTask503ApplicationProblemPlusJSONResponse) VisitUndeferTas
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -24062,7 +27515,8 @@ type ListEnrollmentTokensResponseObject interface {
 }
 
 type ListEnrollmentTokens200ResponseHeaders struct {
-	XRequestId *string
+	CacheControl *string
+	XRequestId   *string
 }
 
 type ListEnrollmentTokens200JSONResponse struct {
@@ -24077,6 +27531,15 @@ func (response ListEnrollmentTokens200JSONResponse) VisitListEnrollmentTokensRes
 		return err
 	}
 	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -24102,6 +27565,15 @@ func (response ListEnrollmentTokens400ApplicationProblemPlusJSONResponse) VisitL
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -24127,6 +27599,15 @@ func (response ListEnrollmentTokens401ApplicationProblemPlusJSONResponse) VisitL
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -24152,6 +27633,15 @@ func (response ListEnrollmentTokens403ApplicationProblemPlusJSONResponse) VisitL
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -24177,6 +27667,15 @@ func (response ListEnrollmentTokens429ApplicationProblemPlusJSONResponse) VisitL
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	{
 		v, err := runtime.StyleParamWithOptions("simple", false, "Retry-After", response.Headers.RetryAfter, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "integer", Format: ""})
 		if err != nil {
@@ -24209,6 +27708,15 @@ func (response ListEnrollmentTokens500ApplicationProblemPlusJSONResponse) VisitL
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -24234,6 +27742,15 @@ func (response ListEnrollmentTokens501ApplicationProblemPlusJSONResponse) VisitL
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -24259,6 +27776,15 @@ func (response ListEnrollmentTokens503ApplicationProblemPlusJSONResponse) VisitL
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -24283,7 +27809,8 @@ type CreateEnrollmentTokenResponseObject interface {
 }
 
 type CreateEnrollmentToken201ResponseHeaders struct {
-	XRequestId *string
+	CacheControl *string
+	XRequestId   *string
 }
 
 type CreateEnrollmentToken201JSONResponse struct {
@@ -24298,6 +27825,15 @@ func (response CreateEnrollmentToken201JSONResponse) VisitCreateEnrollmentTokenR
 		return err
 	}
 	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -24323,6 +27859,15 @@ func (response CreateEnrollmentToken400ApplicationProblemPlusJSONResponse) Visit
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -24348,6 +27893,15 @@ func (response CreateEnrollmentToken401ApplicationProblemPlusJSONResponse) Visit
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -24373,6 +27927,15 @@ func (response CreateEnrollmentToken403ApplicationProblemPlusJSONResponse) Visit
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -24398,6 +27961,15 @@ func (response CreateEnrollmentToken404ApplicationProblemPlusJSONResponse) Visit
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -24423,6 +27995,15 @@ func (response CreateEnrollmentToken409ApplicationProblemPlusJSONResponse) Visit
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -24448,6 +28029,15 @@ func (response CreateEnrollmentToken413ApplicationProblemPlusJSONResponse) Visit
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -24473,6 +28063,15 @@ func (response CreateEnrollmentToken429ApplicationProblemPlusJSONResponse) Visit
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	{
 		v, err := runtime.StyleParamWithOptions("simple", false, "Retry-After", response.Headers.RetryAfter, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "integer", Format: ""})
 		if err != nil {
@@ -24505,6 +28104,15 @@ func (response CreateEnrollmentToken500ApplicationProblemPlusJSONResponse) Visit
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -24530,6 +28138,15 @@ func (response CreateEnrollmentToken501ApplicationProblemPlusJSONResponse) Visit
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -24555,6 +28172,15 @@ func (response CreateEnrollmentToken503ApplicationProblemPlusJSONResponse) Visit
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -24579,7 +28205,8 @@ type RevokeEnrollmentTokenResponseObject interface {
 }
 
 type RevokeEnrollmentToken200ResponseHeaders struct {
-	XRequestId *string
+	CacheControl *string
+	XRequestId   *string
 }
 
 type RevokeEnrollmentToken200JSONResponse struct {
@@ -24594,6 +28221,15 @@ func (response RevokeEnrollmentToken200JSONResponse) VisitRevokeEnrollmentTokenR
 		return err
 	}
 	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -24619,6 +28255,15 @@ func (response RevokeEnrollmentToken400ApplicationProblemPlusJSONResponse) Visit
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -24644,6 +28289,15 @@ func (response RevokeEnrollmentToken401ApplicationProblemPlusJSONResponse) Visit
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -24669,6 +28323,15 @@ func (response RevokeEnrollmentToken403ApplicationProblemPlusJSONResponse) Visit
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -24694,6 +28357,15 @@ func (response RevokeEnrollmentToken404ApplicationProblemPlusJSONResponse) Visit
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -24719,6 +28391,15 @@ func (response RevokeEnrollmentToken409ApplicationProblemPlusJSONResponse) Visit
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -24744,6 +28425,15 @@ func (response RevokeEnrollmentToken429ApplicationProblemPlusJSONResponse) Visit
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	{
 		v, err := runtime.StyleParamWithOptions("simple", false, "Retry-After", response.Headers.RetryAfter, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "integer", Format: ""})
 		if err != nil {
@@ -24776,6 +28466,15 @@ func (response RevokeEnrollmentToken500ApplicationProblemPlusJSONResponse) Visit
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -24801,6 +28500,15 @@ func (response RevokeEnrollmentToken501ApplicationProblemPlusJSONResponse) Visit
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -24826,6 +28534,15 @@ func (response RevokeEnrollmentToken503ApplicationProblemPlusJSONResponse) Visit
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -24849,7 +28566,8 @@ type GetHealthResponseObject interface {
 }
 
 type GetHealth200ResponseHeaders struct {
-	XRequestId *string
+	CacheControl *string
+	XRequestId   *string
 }
 
 type GetHealth200JSONResponse struct {
@@ -24864,6 +28582,15 @@ func (response GetHealth200JSONResponse) VisitGetHealthResponse(w http.ResponseW
 		return err
 	}
 	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -24889,6 +28616,15 @@ func (response GetHealth400ApplicationProblemPlusJSONResponse) VisitGetHealthRes
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -24914,6 +28650,15 @@ func (response GetHealth401ApplicationProblemPlusJSONResponse) VisitGetHealthRes
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -24939,6 +28684,15 @@ func (response GetHealth500ApplicationProblemPlusJSONResponse) VisitGetHealthRes
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -24964,6 +28718,15 @@ func (response GetHealth501ApplicationProblemPlusJSONResponse) VisitGetHealthRes
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -24989,6 +28752,15 @@ func (response GetHealth503ApplicationProblemPlusJSONResponse) VisitGetHealthRes
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -25012,7 +28784,8 @@ type ListIdentitiesResponseObject interface {
 }
 
 type ListIdentities200ResponseHeaders struct {
-	XRequestId *string
+	CacheControl *string
+	XRequestId   *string
 }
 
 type ListIdentities200JSONResponse struct {
@@ -25027,6 +28800,15 @@ func (response ListIdentities200JSONResponse) VisitListIdentitiesResponse(w http
 		return err
 	}
 	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -25052,6 +28834,15 @@ func (response ListIdentities400ApplicationProblemPlusJSONResponse) VisitListIde
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -25077,6 +28868,15 @@ func (response ListIdentities401ApplicationProblemPlusJSONResponse) VisitListIde
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -25102,6 +28902,15 @@ func (response ListIdentities429ApplicationProblemPlusJSONResponse) VisitListIde
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	{
 		v, err := runtime.StyleParamWithOptions("simple", false, "Retry-After", response.Headers.RetryAfter, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "integer", Format: ""})
 		if err != nil {
@@ -25134,6 +28943,15 @@ func (response ListIdentities500ApplicationProblemPlusJSONResponse) VisitListIde
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -25159,6 +28977,15 @@ func (response ListIdentities501ApplicationProblemPlusJSONResponse) VisitListIde
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -25184,6 +29011,15 @@ func (response ListIdentities503ApplicationProblemPlusJSONResponse) VisitListIde
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -25208,7 +29044,8 @@ type CreateIdentityResponseObject interface {
 }
 
 type CreateIdentity201ResponseHeaders struct {
-	XRequestId *string
+	CacheControl *string
+	XRequestId   *string
 }
 
 type CreateIdentity201JSONResponse struct {
@@ -25223,6 +29060,15 @@ func (response CreateIdentity201JSONResponse) VisitCreateIdentityResponse(w http
 		return err
 	}
 	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -25248,6 +29094,15 @@ func (response CreateIdentity400ApplicationProblemPlusJSONResponse) VisitCreateI
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -25273,6 +29128,15 @@ func (response CreateIdentity401ApplicationProblemPlusJSONResponse) VisitCreateI
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -25298,6 +29162,15 @@ func (response CreateIdentity403ApplicationProblemPlusJSONResponse) VisitCreateI
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -25323,6 +29196,15 @@ func (response CreateIdentity404ApplicationProblemPlusJSONResponse) VisitCreateI
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -25348,6 +29230,15 @@ func (response CreateIdentity409ApplicationProblemPlusJSONResponse) VisitCreateI
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -25373,6 +29264,15 @@ func (response CreateIdentity413ApplicationProblemPlusJSONResponse) VisitCreateI
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -25398,6 +29298,15 @@ func (response CreateIdentity429ApplicationProblemPlusJSONResponse) VisitCreateI
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	{
 		v, err := runtime.StyleParamWithOptions("simple", false, "Retry-After", response.Headers.RetryAfter, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "integer", Format: ""})
 		if err != nil {
@@ -25430,6 +29339,15 @@ func (response CreateIdentity500ApplicationProblemPlusJSONResponse) VisitCreateI
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -25455,6 +29373,15 @@ func (response CreateIdentity501ApplicationProblemPlusJSONResponse) VisitCreateI
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -25480,6 +29407,15 @@ func (response CreateIdentity503ApplicationProblemPlusJSONResponse) VisitCreateI
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -25504,7 +29440,8 @@ type ResetCredentialResponseObject interface {
 }
 
 type ResetCredential200ResponseHeaders struct {
-	XRequestId *string
+	CacheControl *string
+	XRequestId   *string
 }
 
 type ResetCredential200JSONResponse struct {
@@ -25519,6 +29456,15 @@ func (response ResetCredential200JSONResponse) VisitResetCredentialResponse(w ht
 		return err
 	}
 	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -25544,6 +29490,15 @@ func (response ResetCredential400ApplicationProblemPlusJSONResponse) VisitResetC
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -25569,6 +29524,15 @@ func (response ResetCredential401ApplicationProblemPlusJSONResponse) VisitResetC
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -25594,6 +29558,15 @@ func (response ResetCredential403ApplicationProblemPlusJSONResponse) VisitResetC
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -25619,6 +29592,15 @@ func (response ResetCredential404ApplicationProblemPlusJSONResponse) VisitResetC
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -25644,6 +29626,15 @@ func (response ResetCredential409ApplicationProblemPlusJSONResponse) VisitResetC
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -25669,6 +29660,15 @@ func (response ResetCredential429ApplicationProblemPlusJSONResponse) VisitResetC
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	{
 		v, err := runtime.StyleParamWithOptions("simple", false, "Retry-After", response.Headers.RetryAfter, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "integer", Format: ""})
 		if err != nil {
@@ -25701,6 +29701,15 @@ func (response ResetCredential500ApplicationProblemPlusJSONResponse) VisitResetC
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -25726,6 +29735,15 @@ func (response ResetCredential501ApplicationProblemPlusJSONResponse) VisitResetC
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -25751,6 +29769,15 @@ func (response ResetCredential503ApplicationProblemPlusJSONResponse) VisitResetC
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -25775,7 +29802,8 @@ type RetireIdentityResponseObject interface {
 }
 
 type RetireIdentity200ResponseHeaders struct {
-	XRequestId *string
+	CacheControl *string
+	XRequestId   *string
 }
 
 type RetireIdentity200JSONResponse struct {
@@ -25790,6 +29818,15 @@ func (response RetireIdentity200JSONResponse) VisitRetireIdentityResponse(w http
 		return err
 	}
 	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -25815,6 +29852,15 @@ func (response RetireIdentity400ApplicationProblemPlusJSONResponse) VisitRetireI
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -25840,6 +29886,15 @@ func (response RetireIdentity401ApplicationProblemPlusJSONResponse) VisitRetireI
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -25865,6 +29920,15 @@ func (response RetireIdentity403ApplicationProblemPlusJSONResponse) VisitRetireI
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -25890,6 +29954,15 @@ func (response RetireIdentity404ApplicationProblemPlusJSONResponse) VisitRetireI
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -25915,6 +29988,15 @@ func (response RetireIdentity409ApplicationProblemPlusJSONResponse) VisitRetireI
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -25940,6 +30022,15 @@ func (response RetireIdentity429ApplicationProblemPlusJSONResponse) VisitRetireI
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	{
 		v, err := runtime.StyleParamWithOptions("simple", false, "Retry-After", response.Headers.RetryAfter, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "integer", Format: ""})
 		if err != nil {
@@ -25972,6 +30063,15 @@ func (response RetireIdentity500ApplicationProblemPlusJSONResponse) VisitRetireI
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -25997,6 +30097,15 @@ func (response RetireIdentity501ApplicationProblemPlusJSONResponse) VisitRetireI
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -26022,6 +30131,15 @@ func (response RetireIdentity503ApplicationProblemPlusJSONResponse) VisitRetireI
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -26045,7 +30163,8 @@ type GetInfoResponseObject interface {
 }
 
 type GetInfo200ResponseHeaders struct {
-	XRequestId *string
+	CacheControl *string
+	XRequestId   *string
 }
 
 type GetInfo200JSONResponse struct {
@@ -26060,6 +30179,15 @@ func (response GetInfo200JSONResponse) VisitGetInfoResponse(w http.ResponseWrite
 		return err
 	}
 	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -26085,6 +30213,15 @@ func (response GetInfo400ApplicationProblemPlusJSONResponse) VisitGetInfoRespons
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -26110,6 +30247,15 @@ func (response GetInfo500ApplicationProblemPlusJSONResponse) VisitGetInfoRespons
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -26135,6 +30281,15 @@ func (response GetInfo501ApplicationProblemPlusJSONResponse) VisitGetInfoRespons
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -26160,6 +30315,15 @@ func (response GetInfo503ApplicationProblemPlusJSONResponse) VisitGetInfoRespons
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -26184,7 +30348,8 @@ type MemoryFeedbackResponseObject interface {
 }
 
 type MemoryFeedback200ResponseHeaders struct {
-	XRequestId *string
+	CacheControl *string
+	XRequestId   *string
 }
 
 type MemoryFeedback200JSONResponse struct {
@@ -26199,6 +30364,15 @@ func (response MemoryFeedback200JSONResponse) VisitMemoryFeedbackResponse(w http
 		return err
 	}
 	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -26224,6 +30398,15 @@ func (response MemoryFeedback400ApplicationProblemPlusJSONResponse) VisitMemoryF
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -26249,6 +30432,15 @@ func (response MemoryFeedback401ApplicationProblemPlusJSONResponse) VisitMemoryF
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -26274,6 +30466,15 @@ func (response MemoryFeedback404ApplicationProblemPlusJSONResponse) VisitMemoryF
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -26299,6 +30500,15 @@ func (response MemoryFeedback409ApplicationProblemPlusJSONResponse) VisitMemoryF
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -26324,6 +30534,15 @@ func (response MemoryFeedback413ApplicationProblemPlusJSONResponse) VisitMemoryF
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -26349,6 +30568,15 @@ func (response MemoryFeedback429ApplicationProblemPlusJSONResponse) VisitMemoryF
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	{
 		v, err := runtime.StyleParamWithOptions("simple", false, "Retry-After", response.Headers.RetryAfter, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "integer", Format: ""})
 		if err != nil {
@@ -26381,6 +30609,15 @@ func (response MemoryFeedback500ApplicationProblemPlusJSONResponse) VisitMemoryF
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -26406,6 +30643,15 @@ func (response MemoryFeedback501ApplicationProblemPlusJSONResponse) VisitMemoryF
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -26431,6 +30677,15 @@ func (response MemoryFeedback503ApplicationProblemPlusJSONResponse) VisitMemoryF
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -26454,7 +30709,8 @@ type ListScopesResponseObject interface {
 }
 
 type ListScopes200ResponseHeaders struct {
-	XRequestId *string
+	CacheControl *string
+	XRequestId   *string
 }
 
 type ListScopes200JSONResponse struct {
@@ -26469,6 +30725,15 @@ func (response ListScopes200JSONResponse) VisitListScopesResponse(w http.Respons
 		return err
 	}
 	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -26494,6 +30759,15 @@ func (response ListScopes400ApplicationProblemPlusJSONResponse) VisitListScopesR
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -26519,6 +30793,15 @@ func (response ListScopes401ApplicationProblemPlusJSONResponse) VisitListScopesR
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -26544,6 +30827,15 @@ func (response ListScopes403ApplicationProblemPlusJSONResponse) VisitListScopesR
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -26569,6 +30861,15 @@ func (response ListScopes429ApplicationProblemPlusJSONResponse) VisitListScopesR
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	{
 		v, err := runtime.StyleParamWithOptions("simple", false, "Retry-After", response.Headers.RetryAfter, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "integer", Format: ""})
 		if err != nil {
@@ -26601,6 +30902,15 @@ func (response ListScopes500ApplicationProblemPlusJSONResponse) VisitListScopesR
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -26626,6 +30936,15 @@ func (response ListScopes501ApplicationProblemPlusJSONResponse) VisitListScopesR
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -26651,6 +30970,15 @@ func (response ListScopes503ApplicationProblemPlusJSONResponse) VisitListScopesR
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -26675,7 +31003,8 @@ type CreateScopeResponseObject interface {
 }
 
 type CreateScope201ResponseHeaders struct {
-	XRequestId *string
+	CacheControl *string
+	XRequestId   *string
 }
 
 type CreateScope201JSONResponse struct {
@@ -26690,6 +31019,15 @@ func (response CreateScope201JSONResponse) VisitCreateScopeResponse(w http.Respo
 		return err
 	}
 	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -26715,6 +31053,15 @@ func (response CreateScope400ApplicationProblemPlusJSONResponse) VisitCreateScop
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -26740,6 +31087,15 @@ func (response CreateScope401ApplicationProblemPlusJSONResponse) VisitCreateScop
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -26765,6 +31121,15 @@ func (response CreateScope403ApplicationProblemPlusJSONResponse) VisitCreateScop
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -26790,6 +31155,15 @@ func (response CreateScope404ApplicationProblemPlusJSONResponse) VisitCreateScop
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -26815,6 +31189,15 @@ func (response CreateScope409ApplicationProblemPlusJSONResponse) VisitCreateScop
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -26840,6 +31223,15 @@ func (response CreateScope413ApplicationProblemPlusJSONResponse) VisitCreateScop
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -26865,6 +31257,15 @@ func (response CreateScope429ApplicationProblemPlusJSONResponse) VisitCreateScop
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	{
 		v, err := runtime.StyleParamWithOptions("simple", false, "Retry-After", response.Headers.RetryAfter, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "integer", Format: ""})
 		if err != nil {
@@ -26897,6 +31298,15 @@ func (response CreateScope500ApplicationProblemPlusJSONResponse) VisitCreateScop
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -26922,6 +31332,15 @@ func (response CreateScope501ApplicationProblemPlusJSONResponse) VisitCreateScop
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -26947,6 +31366,15 @@ func (response CreateScope503ApplicationProblemPlusJSONResponse) VisitCreateScop
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -26971,7 +31399,8 @@ type MarkScopeDoneResponseObject interface {
 }
 
 type MarkScopeDone200ResponseHeaders struct {
-	XRequestId *string
+	CacheControl *string
+	XRequestId   *string
 }
 
 type MarkScopeDone200JSONResponse struct {
@@ -26986,6 +31415,15 @@ func (response MarkScopeDone200JSONResponse) VisitMarkScopeDoneResponse(w http.R
 		return err
 	}
 	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -27011,6 +31449,15 @@ func (response MarkScopeDone400ApplicationProblemPlusJSONResponse) VisitMarkScop
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -27036,6 +31483,15 @@ func (response MarkScopeDone401ApplicationProblemPlusJSONResponse) VisitMarkScop
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -27061,6 +31517,15 @@ func (response MarkScopeDone403ApplicationProblemPlusJSONResponse) VisitMarkScop
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -27086,6 +31551,15 @@ func (response MarkScopeDone404ApplicationProblemPlusJSONResponse) VisitMarkScop
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -27111,6 +31585,15 @@ func (response MarkScopeDone409ApplicationProblemPlusJSONResponse) VisitMarkScop
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -27136,6 +31619,15 @@ func (response MarkScopeDone429ApplicationProblemPlusJSONResponse) VisitMarkScop
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	{
 		v, err := runtime.StyleParamWithOptions("simple", false, "Retry-After", response.Headers.RetryAfter, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "integer", Format: ""})
 		if err != nil {
@@ -27168,6 +31660,15 @@ func (response MarkScopeDone500ApplicationProblemPlusJSONResponse) VisitMarkScop
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -27193,6 +31694,15 @@ func (response MarkScopeDone501ApplicationProblemPlusJSONResponse) VisitMarkScop
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -27218,6 +31728,15 @@ func (response MarkScopeDone503ApplicationProblemPlusJSONResponse) VisitMarkScop
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -27242,7 +31761,8 @@ type RetireScopeResponseObject interface {
 }
 
 type RetireScope200ResponseHeaders struct {
-	XRequestId *string
+	CacheControl *string
+	XRequestId   *string
 }
 
 type RetireScope200JSONResponse struct {
@@ -27257,6 +31777,15 @@ func (response RetireScope200JSONResponse) VisitRetireScopeResponse(w http.Respo
 		return err
 	}
 	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -27282,6 +31811,15 @@ func (response RetireScope400ApplicationProblemPlusJSONResponse) VisitRetireScop
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -27307,6 +31845,15 @@ func (response RetireScope401ApplicationProblemPlusJSONResponse) VisitRetireScop
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -27332,6 +31879,15 @@ func (response RetireScope403ApplicationProblemPlusJSONResponse) VisitRetireScop
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -27357,6 +31913,15 @@ func (response RetireScope404ApplicationProblemPlusJSONResponse) VisitRetireScop
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -27382,6 +31947,15 @@ func (response RetireScope409ApplicationProblemPlusJSONResponse) VisitRetireScop
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -27407,6 +31981,15 @@ func (response RetireScope429ApplicationProblemPlusJSONResponse) VisitRetireScop
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	{
 		v, err := runtime.StyleParamWithOptions("simple", false, "Retry-After", response.Headers.RetryAfter, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "integer", Format: ""})
 		if err != nil {
@@ -27439,6 +32022,15 @@ func (response RetireScope500ApplicationProblemPlusJSONResponse) VisitRetireScop
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -27464,6 +32056,15 @@ func (response RetireScope501ApplicationProblemPlusJSONResponse) VisitRetireScop
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -27489,6 +32090,15 @@ func (response RetireScope503ApplicationProblemPlusJSONResponse) VisitRetireScop
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -27513,7 +32123,8 @@ type SearchResponseObject interface {
 }
 
 type Search200ResponseHeaders struct {
-	XRequestId *string
+	CacheControl *string
+	XRequestId   *string
 }
 
 type Search200JSONResponse struct {
@@ -27528,6 +32139,15 @@ func (response Search200JSONResponse) VisitSearchResponse(w http.ResponseWriter)
 		return err
 	}
 	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -27553,6 +32173,15 @@ func (response Search400ApplicationProblemPlusJSONResponse) VisitSearchResponse(
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -27578,6 +32207,15 @@ func (response Search401ApplicationProblemPlusJSONResponse) VisitSearchResponse(
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -27603,6 +32241,15 @@ func (response Search413ApplicationProblemPlusJSONResponse) VisitSearchResponse(
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -27628,6 +32275,15 @@ func (response Search429ApplicationProblemPlusJSONResponse) VisitSearchResponse(
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	{
 		v, err := runtime.StyleParamWithOptions("simple", false, "Retry-After", response.Headers.RetryAfter, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "integer", Format: ""})
 		if err != nil {
@@ -27660,6 +32316,15 @@ func (response Search500ApplicationProblemPlusJSONResponse) VisitSearchResponse(
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -27685,6 +32350,15 @@ func (response Search501ApplicationProblemPlusJSONResponse) VisitSearchResponse(
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -27710,6 +32384,15 @@ func (response Search503ApplicationProblemPlusJSONResponse) VisitSearchResponse(
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -27734,7 +32417,8 @@ type OpenSessionResponseObject interface {
 }
 
 type OpenSession200ResponseHeaders struct {
-	XRequestId *string
+	CacheControl *string
+	XRequestId   *string
 }
 
 type OpenSession200JSONResponse struct {
@@ -27749,6 +32433,15 @@ func (response OpenSession200JSONResponse) VisitOpenSessionResponse(w http.Respo
 		return err
 	}
 	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -27764,7 +32457,8 @@ func (response OpenSession200JSONResponse) VisitOpenSessionResponse(w http.Respo
 }
 
 type OpenSession201ResponseHeaders struct {
-	XRequestId *string
+	CacheControl *string
+	XRequestId   *string
 }
 
 type OpenSession201JSONResponse struct {
@@ -27779,6 +32473,15 @@ func (response OpenSession201JSONResponse) VisitOpenSessionResponse(w http.Respo
 		return err
 	}
 	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -27804,6 +32507,15 @@ func (response OpenSession400ApplicationProblemPlusJSONResponse) VisitOpenSessio
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -27829,6 +32541,15 @@ func (response OpenSession401ApplicationProblemPlusJSONResponse) VisitOpenSessio
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -27839,6 +32560,40 @@ func (response OpenSession401ApplicationProblemPlusJSONResponse) VisitOpenSessio
 		}
 	}
 	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type OpenSession409ApplicationProblemPlusJSONResponse struct {
+	ConflictApplicationProblemPlusJSONResponse
+}
+
+func (response OpenSession409ApplicationProblemPlusJSONResponse) VisitOpenSessionResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
+	if response.Headers.XRequestId != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header X-Request-Id: %w", err)
+			}
+			w.Header().Set("X-Request-Id", v)
+		}
+	}
+	w.WriteHeader(409)
 	_, err := buf.WriteTo(w)
 	return err
 }
@@ -27854,6 +32609,15 @@ func (response OpenSession413ApplicationProblemPlusJSONResponse) VisitOpenSessio
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -27879,6 +32643,15 @@ func (response OpenSession422ApplicationProblemPlusJSONResponse) VisitOpenSessio
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -27904,6 +32677,15 @@ func (response OpenSession429ApplicationProblemPlusJSONResponse) VisitOpenSessio
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	{
 		v, err := runtime.StyleParamWithOptions("simple", false, "Retry-After", response.Headers.RetryAfter, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "integer", Format: ""})
 		if err != nil {
@@ -27936,6 +32718,15 @@ func (response OpenSession500ApplicationProblemPlusJSONResponse) VisitOpenSessio
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -27961,6 +32752,15 @@ func (response OpenSession501ApplicationProblemPlusJSONResponse) VisitOpenSessio
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -27986,6 +32786,15 @@ func (response OpenSession503ApplicationProblemPlusJSONResponse) VisitOpenSessio
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -28010,7 +32819,8 @@ type CloseSessionResponseObject interface {
 }
 
 type CloseSession204ResponseHeaders struct {
-	XRequestId *string
+	CacheControl *string
+	XRequestId   *string
 }
 
 type CloseSession204Response struct {
@@ -28018,6 +32828,15 @@ type CloseSession204Response struct {
 }
 
 func (response CloseSession204Response) VisitCloseSessionResponse(w http.ResponseWriter) error {
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -28042,6 +32861,15 @@ func (response CloseSession400ApplicationProblemPlusJSONResponse) VisitCloseSess
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -28067,6 +32895,15 @@ func (response CloseSession401ApplicationProblemPlusJSONResponse) VisitCloseSess
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -28092,6 +32929,15 @@ func (response CloseSession404ApplicationProblemPlusJSONResponse) VisitCloseSess
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -28117,6 +32963,15 @@ func (response CloseSession409ApplicationProblemPlusJSONResponse) VisitCloseSess
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -28142,6 +32997,15 @@ func (response CloseSession429ApplicationProblemPlusJSONResponse) VisitCloseSess
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	{
 		v, err := runtime.StyleParamWithOptions("simple", false, "Retry-After", response.Headers.RetryAfter, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "integer", Format: ""})
 		if err != nil {
@@ -28174,6 +33038,15 @@ func (response CloseSession500ApplicationProblemPlusJSONResponse) VisitCloseSess
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -28199,6 +33072,15 @@ func (response CloseSession501ApplicationProblemPlusJSONResponse) VisitCloseSess
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -28224,6 +33106,15 @@ func (response CloseSession503ApplicationProblemPlusJSONResponse) VisitCloseSess
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -28248,7 +33139,8 @@ type PeekResponseObject interface {
 }
 
 type Peek200ResponseHeaders struct {
-	XRequestId *string
+	CacheControl *string
+	XRequestId   *string
 }
 
 type Peek200JSONResponse struct {
@@ -28263,6 +33155,15 @@ func (response Peek200JSONResponse) VisitPeekResponse(w http.ResponseWriter) err
 		return err
 	}
 	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -28288,6 +33189,15 @@ func (response Peek400ApplicationProblemPlusJSONResponse) VisitPeekResponse(w ht
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -28313,6 +33223,15 @@ func (response Peek401ApplicationProblemPlusJSONResponse) VisitPeekResponse(w ht
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -28338,6 +33257,15 @@ func (response Peek404ApplicationProblemPlusJSONResponse) VisitPeekResponse(w ht
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -28363,6 +33291,15 @@ func (response Peek409ApplicationProblemPlusJSONResponse) VisitPeekResponse(w ht
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -28388,6 +33325,15 @@ func (response Peek429ApplicationProblemPlusJSONResponse) VisitPeekResponse(w ht
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	{
 		v, err := runtime.StyleParamWithOptions("simple", false, "Retry-After", response.Headers.RetryAfter, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "integer", Format: ""})
 		if err != nil {
@@ -28420,6 +33366,15 @@ func (response Peek500ApplicationProblemPlusJSONResponse) VisitPeekResponse(w ht
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -28445,6 +33400,15 @@ func (response Peek501ApplicationProblemPlusJSONResponse) VisitPeekResponse(w ht
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -28470,6 +33434,15 @@ func (response Peek503ApplicationProblemPlusJSONResponse) VisitPeekResponse(w ht
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -28495,7 +33468,8 @@ type ReceiveResponseObject interface {
 }
 
 type Receive200ResponseHeaders struct {
-	XRequestId *string
+	CacheControl *string
+	XRequestId   *string
 }
 
 type Receive200JSONResponse struct {
@@ -28510,6 +33484,15 @@ func (response Receive200JSONResponse) VisitReceiveResponse(w http.ResponseWrite
 		return err
 	}
 	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -28535,6 +33518,15 @@ func (response Receive400ApplicationProblemPlusJSONResponse) VisitReceiveRespons
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -28560,6 +33552,15 @@ func (response Receive401ApplicationProblemPlusJSONResponse) VisitReceiveRespons
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -28585,6 +33586,15 @@ func (response Receive404ApplicationProblemPlusJSONResponse) VisitReceiveRespons
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -28610,6 +33620,15 @@ func (response Receive409ApplicationProblemPlusJSONResponse) VisitReceiveRespons
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -28635,6 +33654,15 @@ func (response Receive413ApplicationProblemPlusJSONResponse) VisitReceiveRespons
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -28660,6 +33688,15 @@ func (response Receive429ApplicationProblemPlusJSONResponse) VisitReceiveRespons
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	{
 		v, err := runtime.StyleParamWithOptions("simple", false, "Retry-After", response.Headers.RetryAfter, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "integer", Format: ""})
 		if err != nil {
@@ -28692,6 +33729,15 @@ func (response Receive500ApplicationProblemPlusJSONResponse) VisitReceiveRespons
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -28717,6 +33763,15 @@ func (response Receive501ApplicationProblemPlusJSONResponse) VisitReceiveRespons
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -28742,6 +33797,15 @@ func (response Receive503ApplicationProblemPlusJSONResponse) VisitReceiveRespons
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -28766,7 +33830,8 @@ type TouchSessionResponseObject interface {
 }
 
 type TouchSession200ResponseHeaders struct {
-	XRequestId *string
+	CacheControl *string
+	XRequestId   *string
 }
 
 type TouchSession200JSONResponse struct {
@@ -28781,6 +33846,15 @@ func (response TouchSession200JSONResponse) VisitTouchSessionResponse(w http.Res
 		return err
 	}
 	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -28806,6 +33880,15 @@ func (response TouchSession400ApplicationProblemPlusJSONResponse) VisitTouchSess
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -28831,6 +33914,15 @@ func (response TouchSession401ApplicationProblemPlusJSONResponse) VisitTouchSess
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -28856,6 +33948,15 @@ func (response TouchSession404ApplicationProblemPlusJSONResponse) VisitTouchSess
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -28881,6 +33982,15 @@ func (response TouchSession409ApplicationProblemPlusJSONResponse) VisitTouchSess
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -28906,6 +34016,15 @@ func (response TouchSession429ApplicationProblemPlusJSONResponse) VisitTouchSess
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	{
 		v, err := runtime.StyleParamWithOptions("simple", false, "Retry-After", response.Headers.RetryAfter, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "integer", Format: ""})
 		if err != nil {
@@ -28938,6 +34057,15 @@ func (response TouchSession500ApplicationProblemPlusJSONResponse) VisitTouchSess
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -28963,6 +34091,15 @@ func (response TouchSession501ApplicationProblemPlusJSONResponse) VisitTouchSess
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -28988,6 +34125,15 @@ func (response TouchSession503ApplicationProblemPlusJSONResponse) VisitTouchSess
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -29012,7 +34158,8 @@ type WatchResponseObject interface {
 }
 
 type Watch200ResponseHeaders struct {
-	XRequestId *string
+	CacheControl *string
+	XRequestId   *string
 }
 
 type Watch200JSONResponse struct {
@@ -29027,6 +34174,15 @@ func (response Watch200JSONResponse) VisitWatchResponse(w http.ResponseWriter) e
 		return err
 	}
 	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -29052,6 +34208,15 @@ func (response Watch400ApplicationProblemPlusJSONResponse) VisitWatchResponse(w 
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -29077,6 +34242,15 @@ func (response Watch401ApplicationProblemPlusJSONResponse) VisitWatchResponse(w 
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -29102,6 +34276,15 @@ func (response Watch404ApplicationProblemPlusJSONResponse) VisitWatchResponse(w 
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -29127,6 +34310,15 @@ func (response Watch409ApplicationProblemPlusJSONResponse) VisitWatchResponse(w 
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -29152,6 +34344,15 @@ func (response Watch429ApplicationProblemPlusJSONResponse) VisitWatchResponse(w 
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	{
 		v, err := runtime.StyleParamWithOptions("simple", false, "Retry-After", response.Headers.RetryAfter, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "integer", Format: ""})
 		if err != nil {
@@ -29184,6 +34385,15 @@ func (response Watch500ApplicationProblemPlusJSONResponse) VisitWatchResponse(w 
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -29209,6 +34419,15 @@ func (response Watch501ApplicationProblemPlusJSONResponse) VisitWatchResponse(w 
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -29234,6 +34453,15 @@ func (response Watch503ApplicationProblemPlusJSONResponse) VisitWatchResponse(w 
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -29258,7 +34486,8 @@ type SetStatusResponseObject interface {
 }
 
 type SetStatus200ResponseHeaders struct {
-	XRequestId *string
+	CacheControl *string
+	XRequestId   *string
 }
 
 type SetStatus200JSONResponse struct {
@@ -29273,6 +34502,15 @@ func (response SetStatus200JSONResponse) VisitSetStatusResponse(w http.ResponseW
 		return err
 	}
 	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -29298,6 +34536,15 @@ func (response SetStatus400ApplicationProblemPlusJSONResponse) VisitSetStatusRes
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -29323,6 +34570,15 @@ func (response SetStatus401ApplicationProblemPlusJSONResponse) VisitSetStatusRes
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -29348,6 +34604,15 @@ func (response SetStatus403ApplicationProblemPlusJSONResponse) VisitSetStatusRes
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -29373,6 +34638,15 @@ func (response SetStatus404ApplicationProblemPlusJSONResponse) VisitSetStatusRes
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -29398,6 +34672,15 @@ func (response SetStatus409ApplicationProblemPlusJSONResponse) VisitSetStatusRes
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -29423,6 +34706,15 @@ func (response SetStatus413ApplicationProblemPlusJSONResponse) VisitSetStatusRes
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -29448,6 +34740,15 @@ func (response SetStatus422ApplicationProblemPlusJSONResponse) VisitSetStatusRes
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -29473,6 +34774,15 @@ func (response SetStatus429ApplicationProblemPlusJSONResponse) VisitSetStatusRes
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	{
 		v, err := runtime.StyleParamWithOptions("simple", false, "Retry-After", response.Headers.RetryAfter, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "integer", Format: ""})
 		if err != nil {
@@ -29505,6 +34815,15 @@ func (response SetStatus500ApplicationProblemPlusJSONResponse) VisitSetStatusRes
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -29530,6 +34849,15 @@ func (response SetStatus501ApplicationProblemPlusJSONResponse) VisitSetStatusRes
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -29555,6 +34883,15 @@ func (response SetStatus503ApplicationProblemPlusJSONResponse) VisitSetStatusRes
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -29579,7 +34916,8 @@ type GetStatusHistoryResponseObject interface {
 }
 
 type GetStatusHistory200ResponseHeaders struct {
-	XRequestId *string
+	CacheControl *string
+	XRequestId   *string
 }
 
 type GetStatusHistory200JSONResponse struct {
@@ -29594,6 +34932,15 @@ func (response GetStatusHistory200JSONResponse) VisitGetStatusHistoryResponse(w 
 		return err
 	}
 	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -29619,6 +34966,15 @@ func (response GetStatusHistory400ApplicationProblemPlusJSONResponse) VisitGetSt
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -29644,6 +35000,15 @@ func (response GetStatusHistory401ApplicationProblemPlusJSONResponse) VisitGetSt
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -29669,6 +35034,15 @@ func (response GetStatusHistory404ApplicationProblemPlusJSONResponse) VisitGetSt
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -29694,6 +35068,15 @@ func (response GetStatusHistory429ApplicationProblemPlusJSONResponse) VisitGetSt
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	{
 		v, err := runtime.StyleParamWithOptions("simple", false, "Retry-After", response.Headers.RetryAfter, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "integer", Format: ""})
 		if err != nil {
@@ -29726,6 +35109,15 @@ func (response GetStatusHistory500ApplicationProblemPlusJSONResponse) VisitGetSt
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -29751,6 +35143,15 @@ func (response GetStatusHistory501ApplicationProblemPlusJSONResponse) VisitGetSt
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -29776,6 +35177,15 @@ func (response GetStatusHistory503ApplicationProblemPlusJSONResponse) VisitGetSt
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -29799,7 +35209,8 @@ type UnsubscribeTagsResponseObject interface {
 }
 
 type UnsubscribeTags204ResponseHeaders struct {
-	XRequestId *string
+	CacheControl *string
+	XRequestId   *string
 }
 
 type UnsubscribeTags204Response struct {
@@ -29807,6 +35218,15 @@ type UnsubscribeTags204Response struct {
 }
 
 func (response UnsubscribeTags204Response) VisitUnsubscribeTagsResponse(w http.ResponseWriter) error {
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -29831,6 +35251,15 @@ func (response UnsubscribeTags400ApplicationProblemPlusJSONResponse) VisitUnsubs
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -29856,6 +35285,15 @@ func (response UnsubscribeTags401ApplicationProblemPlusJSONResponse) VisitUnsubs
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -29881,6 +35319,15 @@ func (response UnsubscribeTags404ApplicationProblemPlusJSONResponse) VisitUnsubs
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -29906,6 +35353,15 @@ func (response UnsubscribeTags409ApplicationProblemPlusJSONResponse) VisitUnsubs
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -29931,6 +35387,15 @@ func (response UnsubscribeTags429ApplicationProblemPlusJSONResponse) VisitUnsubs
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	{
 		v, err := runtime.StyleParamWithOptions("simple", false, "Retry-After", response.Headers.RetryAfter, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "integer", Format: ""})
 		if err != nil {
@@ -29963,6 +35428,15 @@ func (response UnsubscribeTags500ApplicationProblemPlusJSONResponse) VisitUnsubs
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -29988,6 +35462,15 @@ func (response UnsubscribeTags501ApplicationProblemPlusJSONResponse) VisitUnsubs
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -30013,6 +35496,15 @@ func (response UnsubscribeTags503ApplicationProblemPlusJSONResponse) VisitUnsubs
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -30036,7 +35528,8 @@ type ListTagSubscriptionsResponseObject interface {
 }
 
 type ListTagSubscriptions200ResponseHeaders struct {
-	XRequestId *string
+	CacheControl *string
+	XRequestId   *string
 }
 
 type ListTagSubscriptions200JSONResponse struct {
@@ -30051,6 +35544,15 @@ func (response ListTagSubscriptions200JSONResponse) VisitListTagSubscriptionsRes
 		return err
 	}
 	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -30076,6 +35578,15 @@ func (response ListTagSubscriptions400ApplicationProblemPlusJSONResponse) VisitL
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -30101,6 +35612,15 @@ func (response ListTagSubscriptions401ApplicationProblemPlusJSONResponse) VisitL
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -30126,6 +35646,15 @@ func (response ListTagSubscriptions429ApplicationProblemPlusJSONResponse) VisitL
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	{
 		v, err := runtime.StyleParamWithOptions("simple", false, "Retry-After", response.Headers.RetryAfter, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "integer", Format: ""})
 		if err != nil {
@@ -30158,6 +35687,15 @@ func (response ListTagSubscriptions500ApplicationProblemPlusJSONResponse) VisitL
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -30183,6 +35721,15 @@ func (response ListTagSubscriptions501ApplicationProblemPlusJSONResponse) VisitL
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -30208,6 +35755,15 @@ func (response ListTagSubscriptions503ApplicationProblemPlusJSONResponse) VisitL
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -30232,7 +35788,8 @@ type SubscribeTagsResponseObject interface {
 }
 
 type SubscribeTags200ResponseHeaders struct {
-	XRequestId *string
+	CacheControl *string
+	XRequestId   *string
 }
 
 type SubscribeTags200JSONResponse struct {
@@ -30247,6 +35804,15 @@ func (response SubscribeTags200JSONResponse) VisitSubscribeTagsResponse(w http.R
 		return err
 	}
 	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -30262,7 +35828,8 @@ func (response SubscribeTags200JSONResponse) VisitSubscribeTagsResponse(w http.R
 }
 
 type SubscribeTags201ResponseHeaders struct {
-	XRequestId *string
+	CacheControl *string
+	XRequestId   *string
 }
 
 type SubscribeTags201JSONResponse struct {
@@ -30277,6 +35844,15 @@ func (response SubscribeTags201JSONResponse) VisitSubscribeTagsResponse(w http.R
 		return err
 	}
 	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -30302,6 +35878,15 @@ func (response SubscribeTags400ApplicationProblemPlusJSONResponse) VisitSubscrib
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -30327,6 +35912,15 @@ func (response SubscribeTags401ApplicationProblemPlusJSONResponse) VisitSubscrib
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -30352,6 +35946,15 @@ func (response SubscribeTags404ApplicationProblemPlusJSONResponse) VisitSubscrib
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -30377,6 +35980,15 @@ func (response SubscribeTags409ApplicationProblemPlusJSONResponse) VisitSubscrib
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -30402,6 +36014,15 @@ func (response SubscribeTags413ApplicationProblemPlusJSONResponse) VisitSubscrib
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -30427,6 +36048,15 @@ func (response SubscribeTags429ApplicationProblemPlusJSONResponse) VisitSubscrib
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	{
 		v, err := runtime.StyleParamWithOptions("simple", false, "Retry-After", response.Headers.RetryAfter, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "integer", Format: ""})
 		if err != nil {
@@ -30459,6 +36089,15 @@ func (response SubscribeTags500ApplicationProblemPlusJSONResponse) VisitSubscrib
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -30484,6 +36123,15 @@ func (response SubscribeTags501ApplicationProblemPlusJSONResponse) VisitSubscrib
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -30509,6 +36157,15 @@ func (response SubscribeTags503ApplicationProblemPlusJSONResponse) VisitSubscrib
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -30532,7 +36189,8 @@ type RemoveUserResponseObject interface {
 }
 
 type RemoveUser204ResponseHeaders struct {
-	XRequestId *string
+	CacheControl *string
+	XRequestId   *string
 }
 
 type RemoveUser204Response struct {
@@ -30540,6 +36198,15 @@ type RemoveUser204Response struct {
 }
 
 func (response RemoveUser204Response) VisitRemoveUserResponse(w http.ResponseWriter) error {
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -30564,6 +36231,15 @@ func (response RemoveUser400ApplicationProblemPlusJSONResponse) VisitRemoveUserR
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -30589,6 +36265,15 @@ func (response RemoveUser401ApplicationProblemPlusJSONResponse) VisitRemoveUserR
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -30614,6 +36299,15 @@ func (response RemoveUser403ApplicationProblemPlusJSONResponse) VisitRemoveUserR
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -30639,6 +36333,15 @@ func (response RemoveUser404ApplicationProblemPlusJSONResponse) VisitRemoveUserR
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -30664,6 +36367,15 @@ func (response RemoveUser409ApplicationProblemPlusJSONResponse) VisitRemoveUserR
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -30689,6 +36401,15 @@ func (response RemoveUser429ApplicationProblemPlusJSONResponse) VisitRemoveUserR
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	{
 		v, err := runtime.StyleParamWithOptions("simple", false, "Retry-After", response.Headers.RetryAfter, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "integer", Format: ""})
 		if err != nil {
@@ -30721,6 +36442,15 @@ func (response RemoveUser500ApplicationProblemPlusJSONResponse) VisitRemoveUserR
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -30746,6 +36476,15 @@ func (response RemoveUser501ApplicationProblemPlusJSONResponse) VisitRemoveUserR
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -30771,6 +36510,15 @@ func (response RemoveUser503ApplicationProblemPlusJSONResponse) VisitRemoveUserR
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -30794,7 +36542,8 @@ type ListUsersResponseObject interface {
 }
 
 type ListUsers200ResponseHeaders struct {
-	XRequestId *string
+	CacheControl *string
+	XRequestId   *string
 }
 
 type ListUsers200JSONResponse struct {
@@ -30809,6 +36558,15 @@ func (response ListUsers200JSONResponse) VisitListUsersResponse(w http.ResponseW
 		return err
 	}
 	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -30834,6 +36592,15 @@ func (response ListUsers400ApplicationProblemPlusJSONResponse) VisitListUsersRes
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -30859,6 +36626,15 @@ func (response ListUsers401ApplicationProblemPlusJSONResponse) VisitListUsersRes
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -30884,6 +36660,15 @@ func (response ListUsers403ApplicationProblemPlusJSONResponse) VisitListUsersRes
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -30909,6 +36694,15 @@ func (response ListUsers429ApplicationProblemPlusJSONResponse) VisitListUsersRes
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	{
 		v, err := runtime.StyleParamWithOptions("simple", false, "Retry-After", response.Headers.RetryAfter, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "integer", Format: ""})
 		if err != nil {
@@ -30941,6 +36735,15 @@ func (response ListUsers500ApplicationProblemPlusJSONResponse) VisitListUsersRes
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -30966,6 +36769,15 @@ func (response ListUsers501ApplicationProblemPlusJSONResponse) VisitListUsersRes
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -30991,6 +36803,15 @@ func (response ListUsers503ApplicationProblemPlusJSONResponse) VisitListUsersRes
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -31015,7 +36836,8 @@ type AddUserResponseObject interface {
 }
 
 type AddUser200ResponseHeaders struct {
-	XRequestId *string
+	CacheControl *string
+	XRequestId   *string
 }
 
 type AddUser200JSONResponse struct {
@@ -31030,6 +36852,15 @@ func (response AddUser200JSONResponse) VisitAddUserResponse(w http.ResponseWrite
 		return err
 	}
 	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -31045,7 +36876,8 @@ func (response AddUser200JSONResponse) VisitAddUserResponse(w http.ResponseWrite
 }
 
 type AddUser201ResponseHeaders struct {
-	XRequestId *string
+	CacheControl *string
+	XRequestId   *string
 }
 
 type AddUser201JSONResponse struct {
@@ -31060,6 +36892,15 @@ func (response AddUser201JSONResponse) VisitAddUserResponse(w http.ResponseWrite
 		return err
 	}
 	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -31085,6 +36926,15 @@ func (response AddUser400ApplicationProblemPlusJSONResponse) VisitAddUserRespons
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -31110,6 +36960,15 @@ func (response AddUser401ApplicationProblemPlusJSONResponse) VisitAddUserRespons
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -31135,6 +36994,15 @@ func (response AddUser403ApplicationProblemPlusJSONResponse) VisitAddUserRespons
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -31160,6 +37028,15 @@ func (response AddUser404ApplicationProblemPlusJSONResponse) VisitAddUserRespons
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -31185,6 +37062,15 @@ func (response AddUser409ApplicationProblemPlusJSONResponse) VisitAddUserRespons
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -31210,6 +37096,15 @@ func (response AddUser413ApplicationProblemPlusJSONResponse) VisitAddUserRespons
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -31235,6 +37130,15 @@ func (response AddUser429ApplicationProblemPlusJSONResponse) VisitAddUserRespons
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	{
 		v, err := runtime.StyleParamWithOptions("simple", false, "Retry-After", response.Headers.RetryAfter, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "integer", Format: ""})
 		if err != nil {
@@ -31267,6 +37171,15 @@ func (response AddUser500ApplicationProblemPlusJSONResponse) VisitAddUserRespons
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -31292,6 +37205,15 @@ func (response AddUser501ApplicationProblemPlusJSONResponse) VisitAddUserRespons
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -31317,6 +37239,15 @@ func (response AddUser503ApplicationProblemPlusJSONResponse) VisitAddUserRespons
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -31340,7 +37271,8 @@ type WhoamiResponseObject interface {
 }
 
 type Whoami200ResponseHeaders struct {
-	XRequestId *string
+	CacheControl *string
+	XRequestId   *string
 }
 
 type Whoami200JSONResponse struct {
@@ -31355,6 +37287,15 @@ func (response Whoami200JSONResponse) VisitWhoamiResponse(w http.ResponseWriter)
 		return err
 	}
 	w.Header().Set("Content-Type", "application/json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -31380,6 +37321,15 @@ func (response Whoami400ApplicationProblemPlusJSONResponse) VisitWhoamiResponse(
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -31405,6 +37355,15 @@ func (response Whoami401ApplicationProblemPlusJSONResponse) VisitWhoamiResponse(
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -31430,6 +37389,15 @@ func (response Whoami429ApplicationProblemPlusJSONResponse) VisitWhoamiResponse(
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	{
 		v, err := runtime.StyleParamWithOptions("simple", false, "Retry-After", response.Headers.RetryAfter, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "integer", Format: ""})
 		if err != nil {
@@ -31462,6 +37430,15 @@ func (response Whoami500ApplicationProblemPlusJSONResponse) VisitWhoamiResponse(
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -31487,6 +37464,15 @@ func (response Whoami501ApplicationProblemPlusJSONResponse) VisitWhoamiResponse(
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -31512,6 +37498,15 @@ func (response Whoami503ApplicationProblemPlusJSONResponse) VisitWhoamiResponse(
 		return err
 	}
 	w.Header().Set("Content-Type", "application/problem+json")
+	if response.Headers.CacheControl != nil {
+		{
+			v, err := runtime.StyleParamWithOptions("simple", false, "Cache-Control", *response.Headers.CacheControl, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return fmt.Errorf("error styling response header Cache-Control: %w", err)
+			}
+			w.Header().Set("Cache-Control", v)
+		}
+	}
 	if response.Headers.XRequestId != nil {
 		{
 			v, err := runtime.StyleParamWithOptions("simple", false, "X-Request-Id", *response.Headers.XRequestId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
@@ -33925,710 +39920,750 @@ func (sh *strictHandler) Whoami(w http.ResponseWriter, r *http.Request, params W
 // const string: with thousands of chunks the chained `+` fold is several
 // times slower for the Go compiler than parsing a slice literal.
 var swaggerSpec = []string{
-	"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",
+	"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",
+	"4fgeuhK0nQrK0B/+/wMA",
 }
 
 // decodeSpec returns the embedded OpenAPI spec as raw JSON bytes,

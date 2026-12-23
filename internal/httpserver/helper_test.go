@@ -30,7 +30,7 @@ import (
 const validToken = "amtok_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
 
 // alice is validToken's identity.
-var alice = access.Principal{IdentityID: 1, Name: "alice", Kind: access.Agent}
+var alice = access.NewPrincipal(1, "alice", access.Agent, false, nil, time.Time{})
 
 // tokenN is a well-formed server token numbered n, distinct from validToken.
 func tokenN(n int) string { return fmt.Sprintf("amtok_%043d", n) }
@@ -227,6 +227,9 @@ func (ts *testServer) NewRequest(base, method, target string, body io.Reader, op
 	var r *http.Request
 	if base == "" {
 		r = httptest.NewRequestWithContext(ts.t.Context(), method, target, body)
+		// An unclassified listener fails closed (api-35): a direct request
+		// carries a loopback Host, as one from a client on the listener does.
+		r.Host = "127.0.0.1:8420"
 	} else {
 		var err error
 		r, err = http.NewRequestWithContext(ts.t.Context(), method, base+target, body)

@@ -39,6 +39,9 @@ func TestHasIn(t *testing.T) {
 		{KindDropColumn, Object{Table: "t", Column: "z"}, true},
 		{KindDropConstraint, Object{Table: "t", Constraint: "t_ck"}, false},
 		{KindDropConstraint, Object{Table: "t", Constraint: "t_zz"}, true},
+		{KindDropIndex, Object{Table: "t", Index: "t_b_ix"}, false},
+		{KindDropIndex, Object{Table: "t", Index: "t_zz_ix"}, true},
+		{KindDropIndex, Object{Table: "x", Index: "t_b_ix"}, true},
 	}
 	for _, c := range cases {
 		got, err := HasIn(s, checks, c.k, c.o)
@@ -54,7 +57,7 @@ func TestHasIn(t *testing.T) {
 	if _, err := HasIn(s, checks, "frob", Object{Table: "t"}); err == nil {
 		t.Error("an unknown kind was answered")
 	}
-	if len(Kinds) != 11 {
-		t.Errorf("%d kinds, want 11", len(Kinds))
+	if len(Kinds) != 12 {
+		t.Errorf("%d kinds, want 12", len(Kinds))
 	}
 }

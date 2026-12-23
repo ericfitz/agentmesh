@@ -61,6 +61,9 @@ func TestClassify_Codes(t *testing.T) {
 		{"ORA-02292", oraErr(2292), dialect.Constraint},
 		{"ORA-12899", oraErr(12899), dialect.Constraint},
 		{"ORA-02290", oraErr(2290), dialect.Constraint},
+		{"ORA-01407 cannot update to NULL", oraErr(1407), dialect.Constraint},
+		{"ORA-01438 value larger than precision", oraErr(1438), dialect.Constraint},
+		{"ORA-01013 a cancel the caller asked for", oraErr(1013), dialect.Other},
 		{"ORA-01031", oraErr(1031), dialect.Privilege},
 		{"ORA-00942", oraErr(942), dialect.Privilege},
 		{"ORA-41900", oraErr(41900), dialect.Privilege},
@@ -110,6 +113,7 @@ func TestDialect_Text(t *testing.T) {
 	d := Dialect{}
 	for _, c := range []struct{ got, want string }{
 		{d.NowPlusMillis(":2"), "SYS_EXTRACT_UTC(SYSTIMESTAMP) + NUMTODSINTERVAL(:2 / 1000, 'SECOND')"},
+		{d.TimeParam(":2"), "SYS_EXTRACT_UTC(:2)"},
 		{d.Limit(":3"), " FETCH FIRST :3 ROWS ONLY"},
 		{d.KeysetAfter("n", "id", ":1", ":2", ":3"), "n >= :1 AND (n > :2 OR id > :3)"},
 		{d.SessionSetup("am_owner"), `ALTER SESSION SET CURRENT_SCHEMA = "AM_OWNER" TIME_ZONE = '+00:00' NLS_SORT = BINARY NLS_COMP = BINARY`},
@@ -157,6 +161,8 @@ func TestDialect_RefusesBadText(t *testing.T) {
 		"Limit $1":                func() { d.Limit("$1") },
 		"Limit injected":          func() { d.Limit(":1 ROWS ONLY --") },
 		"NowPlusMillis literal":   func() { d.NowPlusMillis("1500") },
+		"TimeParam literal":       func() { d.TimeParam("now()") },
+		"TimeParam postgres form": func() { d.TimeParam("$1") },
 		"KeysetAfter column":      func() { d.KeysetAfter("n) OR (1=1", "id", ":1", ":2", ":3") },
 		"KeysetAfter placeholder": func() { d.KeysetAfter("n", "id", ":1", ":0", ":3") },
 		"KeysetAfter reused":      func() { d.KeysetAfter("n", "id", ":1", ":1", ":2") },

@@ -11,10 +11,10 @@ func TestPrincipalContext(t *testing.T) {
 		t.Fatal("PrincipalFrom on a bare context reports a principal")
 	}
 	scope := int64(7)
-	p := Principal{IdentityID: 3, Name: "alice", Kind: Agent, Admin: true, ScopeID: &scope, TokenExpiresAt: time.Unix(100, 0).UTC()}
+	p := Principal{identityID: 3, name: "alice", kind: Agent, admin: true, scopeID: &scope, tokenExpiresAt: time.Unix(100, 0).UTC()}
 	got, ok := PrincipalFrom(WithPrincipal(context.Background(), p))
-	if !ok || got.IdentityID != 3 || got.Name != "alice" || got.Kind != Agent || !got.Admin ||
-		got.ScopeID != &scope || !got.TokenExpiresAt.Equal(p.TokenExpiresAt) {
+	if !ok || got.identityID != 3 || got.name != "alice" || got.kind != Agent || !got.admin ||
+		got.scopeID != &scope || !got.tokenExpiresAt.Equal(p.tokenExpiresAt) {
 		t.Fatalf("PrincipalFrom = %+v, %v; want %+v", got, ok, p)
 	}
 }

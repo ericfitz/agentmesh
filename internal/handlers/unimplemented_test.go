@@ -51,7 +51,11 @@ func TestServer_GetLiveness(t *testing.T) {
 	if err != nil || resp == nil {
 		t.Fatalf("GetLiveness = %v, %v", resp, err)
 	}
-	if !Implemented["getLiveness"] || len(Implemented) != 1 {
-		t.Errorf("Implemented = %v", Implemented)
+	impl, err := Implemented()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !impl["getLiveness"] {
+		t.Errorf("Implemented() = %v, want getLiveness in it", impl)
 	}
 }

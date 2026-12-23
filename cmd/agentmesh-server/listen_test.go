@@ -32,6 +32,7 @@ import (
 	"github.com/ericfitz/agentmesh/internal/httpserver"
 	"github.com/ericfitz/agentmesh/internal/middleware"
 	"github.com/ericfitz/agentmesh/internal/ratelimit"
+	"github.com/ericfitz/agentmesh/internal/store"
 	"github.com/ericfitz/agentmesh/internal/store/pg"
 	"github.com/ericfitz/agentmesh/internal/store/tokens"
 )
@@ -67,7 +68,7 @@ type fakeAuth struct{ hash string }
 
 func (f fakeAuth) Lookup(_ context.Context, hash string) (access.Principal, error) {
 	if hash == f.hash {
-		return access.Principal{IdentityID: 1, Name: "agent-1", Kind: access.Agent, TokenExpiresAt: time.Now().Add(time.Hour)}, nil
+		return access.NewPrincipal(1, "agent-1", access.Agent, false, nil, time.Now().Add(time.Hour)), nil
 	}
 	return access.Principal{}, tokens.ErrNotFound
 }
@@ -423,7 +424,7 @@ func TestServe_SlowBodyClosed(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer func() { _ = c.Close() }()
-		if _, err := io.WriteString(c, "POST "+createChannel+" HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer "+tok+
+		if _, err := io.WriteString(c, "POST "+createChannel+" HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer "+tok+
 			"\r\nContent-Type: application/json\r\nContent-Length: 100\r\n\r\n{\"n"); err != nil {
 			t.Fatal(err)
 		}
@@ -501,7 +502,7 @@ func TestServe_UnreadBodyClosed(t *testing.T) {
 		}
 		defer func() { _ = c.Close() }()
 		start := time.Now()
-		if _, err := io.WriteString(c, head+"Host: x\r\nTransfer-Encoding: chunked\r\n\r\n"); err != nil {
+		if _, err := io.WriteString(c, head+"Host: 127.0.0.1\r\nTransfer-Encoding: chunked\r\n\r\n"); err != nil {
 			t.Fatal(err)
 		}
 		stop := make(chan struct{})
@@ -528,7 +529,7 @@ func TestServe_UnreadBodyClosed(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		_, _ = io.WriteString(c, head+"Host: x\r\nContent-Length: 0\r\n\r\n")
+		_, _ = io.WriteString(c, head+"Host: 127.0.0.1\r\nContent-Length: 0\r\n\r\n")
 		first := readResponse(t, c, 2*time.Second)
 		_ = first.Body.Close()
 		_ = c.Close()
@@ -678,5 +679,155 @@ func TestServe_TransportErrorsNotLogged(t *testing.T) {
 		if !strings.Contains(out, want) {
 			t.Errorf("the log lacks %s: %s", want, out)
 		}
+	}
+}
+
+// Regression test for #45: an http.Server Shutdown timeout on SIGTERM must
+// close remaining connections, log an error with the closed-connection count
+// (visible even at log_level error) and return nil (exit 0), not an error (exit 1).
+func TestServe_ShutdownTimeoutExitsCleanly(t *testing.T) {
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	defer close(release)
+	h := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		close(entered)
+		<-release
+		w.WriteHeader(http.StatusNoContent)
+	})
+	var logs lockedBuf
+	s, err := newServer(config.Config{Listen: "127.0.0.1:0"}, h, middleware.NewLogger(&logs, slog.LevelError), headerTimeout)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.drainTimeout = 100 * time.Millisecond
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- s.Run(ctx) }()
+
+	reqDone := make(chan struct{})
+	go func() {
+		defer close(reqDone)
+		_, _ = getURL(t, &http.Client{}, "http://"+s.Addr().String()+"/held") //nolint:bodyclose // getURL closes the body
+	}()
+	<-entered
+	begun := time.Now()
+	cancel()
+
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("Run returned error on shutdown timeout: %v (want nil so serve exits 0)", err)
+		}
+		if elapsed := time.Since(begun); elapsed > 2*time.Second {
+			t.Errorf("Run took %v with 100 ms drainTimeout", elapsed)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("Run did not return after shutdown timeout")
+	}
+	<-reqDone
+	out := logs.String()
+	if !strings.Contains(out, "shutdown timed out") || !strings.Contains(out, `"closed_connections":1`) {
+		t.Errorf("error-level logs lack shutdown timeout or closed_connections=1: %s", out)
+	}
+}
+
+// Regression test for #45: shutdown closes the drain channel first so held
+// responses (such as watch) exit immediately without canceling normal in-flight
+// requests.
+func TestServe_ShutdownClosesHeldResponsesFirst(t *testing.T) {
+	heldEntered := make(chan struct{})
+	heldDone := make(chan int, 1)
+	normalEntered := make(chan struct{})
+	normalRelease := make(chan struct{})
+	normalCtxErr := make(chan error, 1)
+	normalDone := make(chan int, 1)
+
+	h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/held":
+			close(heldEntered)
+			select {
+			case <-middleware.Draining(r.Context()):
+				w.WriteHeader(http.StatusNoContent)
+			case <-r.Context().Done():
+				w.WriteHeader(http.StatusRequestTimeout)
+			}
+		case "/normal":
+			close(normalEntered)
+			<-normalRelease
+			normalCtxErr <- r.Context().Err()
+			w.WriteHeader(http.StatusOK)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	})
+	var logs lockedBuf
+	s, err := newServer(config.Config{Listen: "127.0.0.1:0"}, h, middleware.NewLogger(&logs, slog.LevelDebug), headerTimeout)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.drainTimeout = 2 * time.Second
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- s.Run(ctx) }()
+
+	go func() {
+		resp, err := getURL(t, &http.Client{}, "http://"+s.Addr().String()+"/held") //nolint:bodyclose // getURL closes the body
+		if err != nil {
+			heldDone <- -1
+			return
+		}
+		heldDone <- resp.StatusCode
+	}()
+	go func() {
+		resp, err := getURL(t, &http.Client{}, "http://"+s.Addr().String()+"/normal") //nolint:bodyclose // getURL closes the body
+		if err != nil {
+			normalDone <- -1
+			return
+		}
+		normalDone <- resp.StatusCode
+	}()
+
+	<-heldEntered
+	<-normalEntered
+	cancel()
+
+	select {
+	case code := <-heldDone:
+		if code != http.StatusNoContent {
+			t.Fatalf("held response status = %d, want 204", code)
+		}
+	case <-time.After(500 * time.Millisecond):
+		t.Fatal("held response did not unblock when drain began")
+	}
+
+	close(normalRelease)
+	if err := <-normalCtxErr; err != nil {
+		t.Errorf("normal in-flight request context canceled during drain: %v", err)
+	}
+	if code := <-normalDone; code != http.StatusOK {
+		t.Errorf("normal in-flight request status = %d, want 200", code)
+	}
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("Run: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("Run did not return after both requests completed")
+	}
+	if strings.Contains(logs.String(), "shutdown timed out") {
+		t.Errorf("unexpected shutdown timeout warning: %s", logs.String())
+	}
+}
+
+func TestServe_ShutdownBudget(t *testing.T) {
+	if httpDrainTimeout+pollerStopTimeout > shutdownTimeout || shutdownTimeout != 10*time.Second || shutdownTimeout-(httpDrainTimeout+pollerStopTimeout) < time.Second {
+		t.Fatalf("httpDrainTimeout (%v) + pollerStopTimeout (%v) must leave at least 1 s inside shutdownTimeout (%v, want 10s)",
+			httpDrainTimeout, pollerStopTimeout, shutdownTimeout)
+	}
+	if pollerStopTimeout < store.AbortGrace+time.Second {
+		t.Fatalf("pollerStopTimeout (%v) must exceed store.AbortGrace (%v) by at least 1 s",
+			pollerStopTimeout, store.AbortGrace)
 	}
 }

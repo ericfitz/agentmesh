@@ -7,29 +7,36 @@ type requirement uint8
 // The requirements of the slice's rows. The zero value is no requirement
 // and is never a row.
 const (
-	reqOpen          requirement = iota + 1 // open: no server token needed
-	reqAuthenticated                        // any authenticated caller
-	reqAdministrator                        // access-42
-	reqSee                                  // access-13
-	reqRead                                 // read on the channel
-	reqWrite                                // write on the channel
-	reqOwnSession                           // access-40
-	reqUnsubscribe                          // access-15
-	reqCreation                             // access-16
+	reqOpen              requirement = iota + 1 // open: no server token needed; Allowed here is not authorization
+	reqAuthenticated                            // any authenticated caller
+	reqAdministrator                            // access-42
+	reqRegistrationToken                        // update_client: RFC 7592 registration access token
+	reqTokenHolder                              // revoke_token: possession of the server token (identity-26)
+	reqSee                                      // access-13
+	reqRead                                     // read on the channel
+	reqWrite                                    // write on the channel
+	reqOwnSession                               // access-40
+	reqUnsubscribe                              // access-15
+	reqCreation                                 // access-16
 )
 
 // table has one row per operation of the slice, keyed by snake_case name.
 // An operation with no row is ErrNoRow.
 var table = map[string]requirement{
-	// Open rows: no server token; OAuth endpoints authenticate the grant,
-	// client or registration access token themselves.
-	"get_authorization_server_metadata": reqOpen,
-	"register_client":                   reqOpen, // by registration mode (identity-11)
-	"update_client":                     reqOpen, // the registration access token
-	"issue_token":                       reqOpen, // the grant's own authentication
-	"revoke_token":                      reqOpen, // the token's holder (identity-26)
-	"get_info":                          reqOpen, // api-71
-	"get_liveness":                      reqOpen,
+	// Open rows: no server token is required. Allowed here means only that
+	// no server token is needed and is not authorization; the OAuth
+	// endpoints enforce registration mode (identity-11) or the grant's own
+	// authentication themselves.
+	"get_authorization_server_metadata": reqOpen, // Allowed is not authorization
+	"register_client":                   reqOpen, // by registration mode (identity-11); Allowed is not authorization
+	"issue_token":                       reqOpen, // the grant's own authentication; Allowed is not authorization
+	"get_info":                          reqOpen, // api-71; Allowed is not authorization
+	"get_liveness":                      reqOpen, // Allowed is not authorization
+
+	// OAuth credential-authorized rows: no server token; the handler passes
+	// the looked-up credential view through ClientUpdateFacts or RevocationFacts.
+	"update_client": reqRegistrationToken, // RFC 7592 registration access token
+	"revoke_token":  reqTokenHolder,       // possession of the server token (identity-26)
 
 	"whoami":          reqAuthenticated,
 	"list_identities": reqAuthenticated, // filtered by access-30

@@ -44,9 +44,10 @@ const (
 // session of its one login. Both SELECT grants name the fixed view under
 // SYS, never its public synonym (a grant on the synonym is ORA-02030). The
 // V_$PDBS grant is this plan's addition, so the account can read the cloud
-// id; a refusal of it is reported and does not fail the phase. ALTER SYSTEM
-// is the kill of sessions. No statement carries a password; there is no
-// ALTER USER, no UNLIMITED TABLESPACE, no quota (a quota is given in each
+// id; a refusal of it (optionalGrants) is reported and does not fail the
+// phase. ALTER SYSTEM is the kill of sessions. Grants persist until the
+// account is dropped (there is no revoke path). No statement carries a
+// password; there is no ALTER USER, no UNLIMITED TABLESPACE, no quota (a quota is given in each
 // owner's CREATE USER) and no DROP ANY ROLE (the account drops the roles it
 // created through the admin option it holds on each).
 var grantStatements = []string{
@@ -63,7 +64,11 @@ var grantStatements = []string{
 	"GRANT ALTER SYSTEM TO am_test_admin",
 }
 
-const pdbsGrant = "GRANT SELECT ON SYS.V_$PDBS TO am_test_admin"
+// optionalGrants maps each grant whose refusal is only reported to what then
+// stands in for it.
+var optionalGrants = map[string]string{
+	"GRANT SELECT ON SYS.V_$PDBS TO am_test_admin": "the account's target check rests on the wallet's provenance",
+}
 
 // accountUpper is the account's name as the catalog stores it.
 var accountUpper = strings.ToUpper(storetest.OracleAccount)
@@ -454,8 +459,8 @@ func (r *runner) accountFailed(err error, existing bool) int {
 func (r *runner) grant() (int, bool) {
 	for _, g := range grantStatements {
 		if _, err := r.admin.Conn.ExecContext(r.ctx, g); err != nil {
-			if g == pdbsGrant && refusedGrant(err) {
-				r.say("grant SELECT on SYS.V_$PDBS: refused (%s); the account's target check rests on the wallet's provenance", oraCode(err))
+			if why, ok := optionalGrants[g]; ok && refusedGrant(err) {
+				r.say("%s: refused (%s); %s", g, oraCode(err), why)
 				continue
 			}
 			return r.fail(exitFail, "%v", r.describe("grant", err)), false

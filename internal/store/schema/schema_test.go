@@ -40,28 +40,75 @@ func TestLoad_Product(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(pg) != 1 || pg[0].Version != 1 || pg[0].Name != "0001_foundation.sql" {
-		t.Fatalf("postgres files: %+v", pg)
-	}
-	if len(ora) != 1 || ora[0].Version != 1 || ora[0].Name != "0001_foundation.sql" {
-		t.Fatalf("oracle files: %+v", ora)
+	names := []string{"0001_foundation.sql", "0002_part2.sql", "0003_reg_token_grace.sql", "0004_unclosed_sessions.sql", "0005_drop_sess_identity_ix.sql"}
+	for _, c := range []struct {
+		engine dialect.Engine
+		files  []File
+	}{{dialect.Postgres, pg}, {dialect.Oracle, ora}} {
+		if len(c.files) != len(names) {
+			t.Fatalf("%s files: %d, want %d", c.engine, len(c.files), len(names))
+		}
+		for i, f := range c.files {
+			if f.Version != i+1 || f.Name != names[i] {
+				t.Fatalf("%s file %d: %d %s, want %d %s", c.engine, i, f.Version, f.Name, i+1, names[i])
+			}
+		}
 	}
 	if !reflect.DeepEqual(headers(pg), headers(ora)) {
 		t.Fatalf("header sequences differ:\npostgres %+v\noracle   %+v", headers(pg), headers(ora))
 	}
-	if got := Version(); got != 1 {
-		t.Fatalf("Version() = %d, want 1", got)
+	if got := Version(); got != 5 {
+		t.Fatalf("Version() = %d, want 5", got)
 	}
-	kinds := map[dialect.Kind]int{}
-	for _, s := range pg[0].Statements {
-		kinds[s.Kind]++
-		if strings.HasSuffix(strings.TrimSpace(s.SQL), ";") || strings.TrimSpace(s.SQL) == "" {
-			t.Fatalf("statement %d: %q", s.Index, s.SQL)
+	for i, f := range pg {
+		kinds := map[dialect.Kind]int{}
+		for _, s := range f.Statements {
+			kinds[s.Kind]++
+			if strings.HasSuffix(strings.TrimSpace(s.SQL), ";") || strings.TrimSpace(s.SQL) == "" {
+				t.Fatalf("%s statement %d: %q", f.Name, s.Index, s.SQL)
+			}
+		}
+		var want map[dialect.Kind]int
+		switch i {
+		case 0:
+			want = map[dialect.Kind]int{dialect.KindTable: 4, dialect.KindSeed: 1, dialect.KindIndex: 2, dialect.KindGrant: 4}
+		case 1:
+			// 21 new tables, each granted; the identities-to-scopes foreign
+			// key; the counters column and its not-null; three seeds (the
+			// counters clock, the server identity, the lock rows).
+			want = map[dialect.Kind]int{dialect.KindTable: 21, dialect.KindGrant: 21, dialect.KindColumn: 1, dialect.KindNotNull: 1,
+				dialect.KindConstraint: 1, dialect.KindSeed: 3}
+			want[dialect.KindIndex] = kinds[dialect.KindIndex]
+			if kinds[dialect.KindIndex] < 1 {
+				t.Fatalf("%s has no index statement", f.Name)
+			}
+		case 3:
+			want = map[dialect.Kind]int{dialect.KindIndex: 1}
+		case 4:
+			// sess_identity_id_ix is a prefix of 0004's sess_unclosed_ix.
+			want = map[dialect.Kind]int{dialect.KindDropIndex: 1}
+		case 2:
+			// The registration access token's window: the column and its index.
+			want = map[dialect.Kind]int{dialect.KindColumn: 1, dialect.KindIndex: 1}
+		}
+		if !reflect.DeepEqual(kinds, want) {
+			t.Fatalf("%s kinds %v, want %v", f.Name, kinds, want)
 		}
 	}
-	want := map[dialect.Kind]int{dialect.KindTable: 4, dialect.KindSeed: 1, dialect.KindIndex: 2, dialect.KindGrant: 4}
-	if !reflect.DeepEqual(kinds, want) {
-		t.Fatalf("kinds %v, want %v", kinds, want)
+}
+
+func TestSchema_ParseText(t *testing.T) {
+	if got, err := parseType("text"); err != nil || got != "text" {
+		t.Fatalf("parseType(text) = %q, %v", got, err)
+	}
+	for _, bad := range []string{"text(10)", "TEXT", "text ", "texts", "clob", "text()"} {
+		if got, err := parseType(bad); err == nil {
+			t.Errorf("parseType(%q) = %q, want an error", bad, got)
+		}
+	}
+	// A header may declare a text column.
+	if _, err := parseHeader("column messages.content text"); err != nil {
+		t.Errorf("column header with text: %v", err)
 	}
 }
 
@@ -94,6 +141,7 @@ func TestLoad_Headers(t *testing.T) {
 		"table t(a,b)":                     {Kind: dialect.KindTable, Object: dialect.Object{Table: "t", Columns: []string{"a", "b"}}},
 		"column t.c string(63)":            {Kind: dialect.KindColumn, Object: dialect.Object{Table: "t", Column: "c", Type: "string(63)"}},
 		"column t.c id":                    {Kind: dialect.KindColumn, Object: dialect.Object{Table: "t", Column: "c", Type: "id"}},
+		"column t.c text":                  {Kind: dialect.KindColumn, Object: dialect.Object{Table: "t", Column: "c", Type: "text"}},
 		"not-null t.c":                     {Kind: dialect.KindNotNull, Object: dialect.Object{Table: "t", Column: "c"}},
 		"null t.c":                         {Kind: dialect.KindNull, Object: dialect.Object{Table: "t", Column: "c"}},
 		"index t_ix t(a,b) unique":         {Kind: dialect.KindIndex, Object: dialect.Object{Index: "t_ix", Table: "t", Columns: []string{"a", "b"}, Unique: true}},
@@ -104,6 +152,7 @@ func TestLoad_Headers(t *testing.T) {
 		"grant":                            {Kind: dialect.KindGrant},
 		"drop-table t":                     {Kind: dialect.KindDropTable, Object: dialect.Object{Table: "t"}},
 		"drop-column t.c":                  {Kind: dialect.KindDropColumn, Object: dialect.Object{Table: "t", Column: "c"}},
+		"drop-index t.t_ix":                {Kind: dialect.KindDropIndex, Object: dialect.Object{Table: "t", Index: "t_ix"}},
 		"drop-constraint t.t_pk":           {Kind: dialect.KindDropConstraint, Object: dialect.Object{Table: "t", Constraint: "t_pk"}},
 		"constraint t.t_fk foreign-key(a,b) u(c,d)": {Kind: dialect.KindConstraint, Object: dialect.Object{Table: "t", Constraint: "t_fk", ConstraintKind: "foreign-key", Columns: []string{"a", "b"}, RefTable: "u", RefColumns: []string{"c", "d"}}},
 	}
@@ -117,10 +166,10 @@ func TestLoad_Headers(t *testing.T) {
 			t.Errorf("%q:\n got %+v\nwant %+v", h, got, want)
 		}
 	}
-	for _, h := range []string{"", "table", "table t", "table t()", "table t(a,)", "table t(a) x", "column t.c", "column t.c text",
+	for _, h := range []string{"", "table", "table t", "table t()", "table t(a,)", "table t(a) x", "column t.c", "column t.c text(10)", "column t.c TEXT",
 		"column t.c string(0)", "column t.c string(4001)", "column t c id", "not-null t", "not-null t.c x", "index t_ix t(a) uniq",
 		"index t_ix", "constraint t.k", "constraint t.k foreign-key(a)", "constraint t.k unique(a) u(b)", "seed x", "grant t",
-		"drop-table t.c", "drop-column t", "drop-constraint t", "table t(a,a)",
+		"drop-table t.c", "drop-column t", "drop-constraint t", "drop-index t", "drop-index t.i x", "table t(a,a)",
 		"table schema_version(a)", "column schema_lease.c integer", "drop-table schema_progress", "index i schema_lease(a)",
 		"constraint t.k foreign-key(a) schema_version(id)", "drop-constraint schema_lease.schema_lease_pk", "table t(" + strings.Repeat("a", 31) + ")"} {
 		if _, err := parseHeader(h); err == nil {

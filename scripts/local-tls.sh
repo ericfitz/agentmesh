@@ -71,11 +71,6 @@
 # key replaced without its certificate, or the reverse, fails the profile or
 # chain check and is re-issued.
 #
-# Self-test overrides, honored only when AGENTMESH_KEYS_SELFTEST=1:
-# AGENTMESH_KEYS_DIR and AGENTMESH_LOCAL_DIR (both required),
-# AGENTMESH_TLS_SERVER_DAYS (server certificate validity, 1 to 400; the
-# default is 365) and AGENTMESH_TLS_HOLD_SECONDS (hold the lock that long
-# after taking it, 0 to 60).
 set -euo pipefail
 set +xv
 set +a
@@ -90,39 +85,14 @@ die() {
 
 [[ $# -eq 0 ]] || die "usage: local-tls.sh (no arguments)"
 
-# Self-test mode is one switch: with AGENTMESH_KEYS_SELFTEST=1 both directories
-# are required; without it, no self-test setting may be set.
-if [[ ${AGENTMESH_KEYS_SELFTEST:-} == 1 ]]; then
-	for v in AGENTMESH_KEYS_DIR AGENTMESH_LOCAL_DIR; do
-		[[ -n ${!v:-} ]] || die "self-test mode (AGENTMESH_KEYS_SELFTEST=1) needs $v"
-	done
-else
-	[[ -z ${AGENTMESH_KEYS_SELFTEST:-} ]] || die "AGENTMESH_KEYS_SELFTEST is set to something other than 1"
-	for v in AGENTMESH_KEYS_DIR AGENTMESH_LOCAL_DIR AGENTMESH_TLS_SERVER_DAYS AGENTMESH_TLS_HOLD_SECONDS; do
-		[[ -z ${!v:-} ]] || die "$v is set but AGENTMESH_KEYS_SELFTEST is not 1; the self-test settings are for self-tests only"
-	done
-fi
 server_days=365
-if [[ -n ${AGENTMESH_TLS_SERVER_DAYS:-} ]]; then
-	if ! [[ $AGENTMESH_TLS_SERVER_DAYS =~ ^[1-9][0-9]{0,2}$ ]] || ((AGENTMESH_TLS_SERVER_DAYS > 400)); then
-		die "AGENTMESH_TLS_SERVER_DAYS $AGENTMESH_TLS_SERVER_DAYS is not a number from 1 to 400"
-	fi
-	server_days=$AGENTMESH_TLS_SERVER_DAYS
-fi
-hold=0
-if [[ -n ${AGENTMESH_TLS_HOLD_SECONDS:-} ]]; then
-	if ! [[ $AGENTMESH_TLS_HOLD_SECONDS =~ ^[0-9]{1,2}$ ]] || ((10#$AGENTMESH_TLS_HOLD_SECONDS > 60)); then
-		die "AGENTMESH_TLS_HOLD_SECONDS $AGENTMESH_TLS_HOLD_SECONDS is not a number from 0 to 60"
-	fi
-	hold=$((10#$AGENTMESH_TLS_HOLD_SECONDS))
-fi
 ca_days=1095
 
 # shellcheck source=scripts/lib/filestat.sh
 . "$repo/scripts/lib/filestat.sh"
 
-keys_dir=${AGENTMESH_KEYS_DIR:-$HOME/.keys}
-local_dir=${AGENTMESH_LOCAL_DIR:-$repo/.local}
+keys_dir=$HOME/.keys
+local_dir=$repo/.local
 
 # OpenSSL 3.0 or newer, the OpenSSL project's build (LibreSSL refused).
 command -v openssl >/dev/null 2>&1 || die "openssl is not on PATH; OpenSSL 3.0 or newer is required"
@@ -194,7 +164,6 @@ if ! lock_err=$(mkdir "$lock_dir" 2>&1); then
 	die "could not create the lock directory $lock_dir: $lock_err"
 fi
 own_lock=1
-if ((hold > 0)); then sleep "$hold"; fi
 
 mkdir -p "$tls_dir"
 dir_ok "$local_dir"

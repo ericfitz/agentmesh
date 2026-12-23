@@ -14,6 +14,7 @@ import (
 
 	"github.com/ericfitz/agentmesh/internal/api"
 	"github.com/ericfitz/agentmesh/internal/middleware"
+	"github.com/ericfitz/agentmesh/internal/oauth"
 	"github.com/ericfitz/agentmesh/internal/opmeta"
 	"github.com/ericfitz/agentmesh/internal/problem"
 	"github.com/ericfitz/agentmesh/internal/ratelimit"
@@ -56,15 +57,20 @@ type Deps struct {
 	MaxRequestBytes   int64
 	BodyReadTimeout   time.Duration // zero: middleware.DefaultBodyReadTimeout
 	Now               func() time.Time
+	// IssuerHost is the host of the issuer (identity-29), without a port: the
+	// one name besides loopback literals and localhost that a plain-HTTP
+	// loopback listener accepts in Host (api-35). Empty allows none.
+	IssuerHost string
 }
 
 // New builds the handler: the body guard (the unread-body rule for every
-// answer), recover, request id, access log, the operation
-// lookup, the declared-length check, bearer authentication, the request
-// limit per identity, the limit per address on the authentication
-// endpoints, the 501 check, the body read, the byte charge, request
-// validation and normalization (with the 501 check for inputs), then the
-// generated router. Every error answer is a problem, except the OAuth
+// answer), Cache-Control: no-store (api-74), recover, request id, access log,
+// the operation lookup, the Host check (api-35), the declared-length check,
+// bearer authentication, the request limit per
+// identity, the limit per address on the authentication endpoints, the 501
+// check, the body read, the byte charge, the Idempotency-Key check (api-50),
+// request validation and normalization (with the 501 check for inputs), then
+// the generated router. Every error answer is a problem, except the OAuth
 // endpoints' 429.
 func New(d Deps) (http.Handler, error) {
 	var missing []string
@@ -168,11 +174,15 @@ func New(d Deps) (http.Handler, error) {
 
 	// Wrapped inside out: each line runs before the one above it.
 	var h http.Handler = mux
+	h = middleware.InFlight(d.AuthLookups)(h)
 	h = middleware.Validate(doc, table, unsupported)(h)
+	h = middleware.Idempotency(table)(h)
 	h = chargeCheck(h)
+	h = oauth.Decode(h)
 	h = middleware.BodyRead(d.MaxRequestBytes, timeout)(h)
 	h = chargeAround(h)
 	h = middleware.NotImplemented(d.Implemented)(h)
+	h = oauth.Credentials(h)
 	h = middleware.AddressLimit(addresses, trusted)(h)
 	h = middleware.RequestLimit(requests)(h)
 	h = middleware.Bearer(d.Auth, middleware.LookupBound{
@@ -183,10 +193,12 @@ func New(d Deps) (http.Handler, error) {
 		Log:     log,
 	})(h)
 	h = middleware.DeclaredLength(d.MaxRequestBytes)(h)
+	h = middleware.HostCheck(d.IssuerHost)(h)
 	h = middleware.Operation(mux, routes)(h)
 	h = middleware.AccessLog(log)(h)
 	h = middleware.RequestID(h)
 	h = middleware.Recover(log)(h)
+	h = middleware.NoStore(h)
 	h = middleware.BodyGuard(h)
 	return h, nil
 }
@@ -228,9 +240,21 @@ func newMux(impl api.StrictServerInterface, log *slog.Logger) *http.ServeMux {
 	mux := http.NewServeMux()
 	strict := api.NewStrictHandlerWithOptions(impl, nil, api.StrictHTTPServerOptions{
 		RequestErrorHandlerFunc: func(w http.ResponseWriter, r *http.Request, _ error) {
+			if op := middleware.OpFrom(r.Context()); op != nil && op.AuthEndpoint {
+				oauth.Write(w, r, oauth.InvalidRequest())
+				return
+			}
 			problem.Write(w, r, problem.New(problem.ValidationFailed, "The request body is not valid JSON for the operation."))
 		},
 		ResponseErrorHandlerFunc: func(w http.ResponseWriter, r *http.Request, err error) {
+			if oauth.IsRevokeNoop(err) {
+				w.WriteHeader(http.StatusOK)
+				return
+			}
+			if oerr, ok := errors.AsType[*oauth.Error](err); ok {
+				oauth.Write(w, r, oerr)
+				return
+			}
 			if _, ok := errors.AsType[*problem.Error](err); !ok {
 				// The cause's text may hold a host or a secret (api-12, log-03): only its type is logged.
 				log.LogAttrs(r.Context(), slog.LevelError, "handler error",
@@ -247,6 +271,10 @@ func newMux(impl api.StrictServerInterface, log *slog.Logger) *http.ServeMux {
 // paramError answers the generated code's parameter errors with validation,
 // naming the parameter and echoing no value.
 func paramError(w http.ResponseWriter, r *http.Request, err error) {
+	if op := middleware.OpFrom(r.Context()); op != nil && op.AuthEndpoint {
+		oauth.Write(w, r, oauth.InvalidRequest())
+		return
+	}
 	name := ""
 	if e, ok := errors.AsType[*api.InvalidParamFormatError](err); ok {
 		name = e.ParamName

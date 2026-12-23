@@ -68,10 +68,9 @@ case $# in
 *) die "usage: dev-up.sh [--take-over HOLDER]" ;;
 esac
 
-# This script runs the real stack. None of the self-test or port settings of
-# the other scripts applies, and none is passed on to them.
-for v in AGENTMESH_KEYS_SELFTEST AGENTMESH_KEYS_DIR AGENTMESH_LOCAL_DIR AGENTMESH_DEV_PROJECT \
-	AGENTMESH_DEV_PG_PORT AGENTMESH_DEV_LOCK_WAIT AGENTMESH_DEV_CLEANUP_HOLD AGENTMESH_DEV_UID AGENTMESH_DEV_GID AGENTMESH_DEV_TLS_SHA256; do
+# This script runs the real stack and sets these three itself; an inherited
+# value is refused.
+for v in AGENTMESH_DEV_UID AGENTMESH_DEV_GID AGENTMESH_DEV_TLS_SHA256; do
 	[[ -z ${!v:-} ]] || die "$v is set; dev-up runs the real stack and takes no such setting"
 done
 

@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -156,6 +157,23 @@ func (c *captureChain) serve(t *testing.T, r *http.Request) (*httptest.ResponseR
 	return rec, c.got[len(c.got)-1]
 }
 
+func TestWatch_FilterShape(t *testing.T) {
+	chain := newCaptureChain(t, 1<<20)
+	const watch = "/v1/sessions/1/watch?"
+	var ids []string
+	for i := range 101 {
+		ids = append(ids, "channels="+strconv.Itoa(i+1))
+	}
+	for _, query := range []string{"channels=1&channels=1", strings.Join(ids, "&")} {
+		rec, _ := chain.serve(t, httptest.NewRequestWithContext(t.Context(), "GET", watch+query, nil))
+		wantValidation(t, rec, "channels")
+	}
+	rec, _ := chain.serve(t, httptest.NewRequestWithContext(t.Context(), "GET", watch+strings.Join(ids[:100], "&"), nil))
+	if rec.Code != 299 || len(chain.got) != 1 {
+		t.Fatalf("100 distinct channels: HTTP %d, calls %d", rec.Code, len(chain.got))
+	}
+}
+
 func TestRule_api_04(t *testing.T) {
 	t.Run("create", func(t *testing.T) {
 		ts := newTestServer(t)
@@ -260,7 +278,10 @@ func TestValidate_Body(t *testing.T) {
 	}
 	wantValidation(t, ts.send("POST", pathChannels, "", "application/json"))
 	good := `{"name":"a","kind":"chat"}`
-	for _, ct := range []string{"text/plain", "application/x-www-form-urlencoded", "", "application/jsonx"} {
+	// api-01: a JSON body is UTF-8, so any other charset, and any other
+	// parameter, is refused like a wrong media type (found by CATS).
+	for _, ct := range []string{"text/plain", "application/x-www-form-urlencoded", "", "application/jsonx",
+		"application/json; charset=UTF-7", "application/json; charset=iso-8859-1", "application/json; boundary=x"} {
 		wantValidation(t, ts.send("POST", pathChannels, good, ct))
 	}
 	if n := ts.calls(); n != 0 {
@@ -340,13 +361,37 @@ func TestUnsupported_BadEntry(t *testing.T) {
 	}
 }
 
-func TestUnsupported_PartOneEmpty(t *testing.T) {
-	if len(handlers.Unsupported) != 0 {
-		t.Errorf("handlers.Unsupported = %v", handlers.Unsupported)
+// The handlers' implemented set and unsupported list agree for any stream
+// state: getLiveness is implemented, the list builds against the contract and
+// every entry names an implemented operation.
+func TestUnsupported_HandlersConsistent(t *testing.T) {
+	impl, err := handlers.Implemented()
+	if err != nil {
+		t.Fatal(err)
 	}
-	if !reflect.DeepEqual(handlers.Implemented, map[string]bool{"getLiveness": true}) {
-		t.Errorf("handlers.Implemented = %v", handlers.Implemented)
+	if !impl["getLiveness"] {
+		t.Errorf("getLiveness is not implemented: %v", impl)
 	}
+	doc, err := api.GetSpec()
+	if err != nil {
+		t.Fatal(err)
+	}
+	tab, err := opmeta.Load(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	list := handlers.Unsupported()
+	if _, err := middleware.NewUnsupported(list, impl, tab); err != nil {
+		t.Errorf("NewUnsupported(handlers.Unsupported(), Implemented()) = %v", err)
+	}
+	for _, in := range list {
+		if !impl[in.Operation] {
+			t.Errorf("unsupported entry %v names an operation that is not implemented", in)
+		}
+	}
+}
+
+func TestUnsupported_GetLivenessTakesNoInput(t *testing.T) {
 	for _, op := range operations(t) {
 		if op.ID != "getLiveness" {
 			continue
@@ -358,6 +403,72 @@ func TestUnsupported_PartOneEmpty(t *testing.T) {
 			if p.Value.In == "query" {
 				t.Errorf("getLiveness takes query parameter %s", p.Value.Name)
 			}
+		}
+	}
+}
+
+// The chain carries the api-50 step: the header on an operation that takes no
+// key is validation, before Validate and before any handler.
+func TestChain_IdempotencyKeyRefused(t *testing.T) {
+	ts := newTestServer(t, func(d *Deps) {
+		d.Implemented = map[string]bool{"getLiveness": true, "createChannel": true, "openSession": true}
+	})
+	rs := ts.NewRequest("", "POST", "/v1/sessions", strings.NewReader(`{}`))
+	rs.Header.Set("Idempotency-Key", "k-1")
+	wantValidation(t, ts.ServeDirect(rs), "Idempotency-Key")
+	// createChannel declares it: the request reaches the handler.
+	rq := ts.NewRequest("", "POST", pathChannels, strings.NewReader(`{"name":"a","kind":"chat"}`))
+	rq.Header.Set("Idempotency-Key", "k-1")
+	if rec := ts.ServeDirect(rq); rec.Code != 201 {
+		t.Errorf("createChannel with a key: %d %s", rec.Code, rec.Body)
+	}
+}
+
+// TestUnsupported_Nested: the form "<array>[].<member>" matches when any
+// element's member equals, or contains, a listed value (api-13).
+func TestUnsupported_Nested(t *testing.T) {
+	list := []opmeta.Input{{Operation: "createChannel", In: "body", Name: "acl[].permissions", Values: []string{"relay"}}}
+	ts := newTestServer(t, func(d *Deps) { d.Unsupported = list })
+	for body, want := range map[string]bool{
+		`{"name":"a","kind":"chat","acl":[{"group":"everyone","permissions":["read","relay"]}]}`:                                    true,
+		`{"name":"a","kind":"chat","acl":[{"group":"everyone","permissions":["read"]},{"group":"admins","permissions":["relay"]}]}`: true,
+		`{"name":"a","kind":"chat","acl":[{"group":"everyone","permissions":["read"]}]}`:                                            false,
+		`{"name":"a","kind":"chat","acl":[]}`: false,
+		`{"name":"a","kind":"chat"}`:          false,
+	} {
+		rec := ts.send("POST", pathChannels, body, "application/json")
+		if want {
+			p := recProblem(t, rec, 501, "not_implemented")
+			if p["detail"] != "The value relay of acl[].permissions is not implemented." {
+				t.Errorf("%s: detail %v", body, p["detail"])
+			}
+		} else if rec.Code != 201 {
+			t.Errorf("%s: %d %s", body, rec.Code, rec.Body)
+		}
+	}
+	// Without Values the member itself, in any element, is the input.
+	list = []opmeta.Input{{Operation: "createChannel", In: "body", Name: "acl[].group"}}
+	ts = newTestServer(t, func(d *Deps) { d.Unsupported = list })
+	p := recProblem(t, ts.send("POST", pathChannels, `{"name":"a","kind":"chat","acl":[{"identity":3,"permissions":["read"]},{"group":"everyone","permissions":["read"]}]}`, "application/json"), 501, "not_implemented")
+	if p["detail"] != "The member acl[].group of create_channel is not implemented." {
+		t.Errorf("detail %v", p["detail"])
+	}
+	if rec := ts.send("POST", pathChannels, `{"name":"a","kind":"chat","acl":[{"identity":3,"permissions":["read"]}]}`, "application/json"); rec.Code != 201 {
+		t.Errorf("no group: %d %s", rec.Code, rec.Body)
+	}
+	for _, bad := range []opmeta.Input{
+		{Operation: "createChannel", In: "body", Name: "acl[].nope"},                                  // the schema lacks the member
+		{Operation: "createChannel", In: "body", Name: "name[].x"},                                    // name is no array
+		{Operation: "createChannel", In: "body", Name: "nope[].x"},                                    // no such array
+		{Operation: "createChannel", In: "body", Name: "acl[].permissions", Values: []string{"nope"}}, // not in the enum
+		{Operation: "createChannel", In: "query", Name: "acl[].permissions"},                          // body form only
+		{Operation: "createChannel", In: "body", Name: "acl[]."},                                      // empty member
+		{Operation: "createChannel", In: "body", Name: "acl[].permissions[].x"},                       // one level only
+	} {
+		d := newTestServer(t).Deps
+		d.Unsupported = []opmeta.Input{bad}
+		if _, err := New(d); err == nil || !strings.Contains(err.Error(), bad.Name) {
+			t.Errorf("%+v: err %v, want one naming the input", bad, err)
 		}
 	}
 }

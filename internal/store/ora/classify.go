@@ -50,7 +50,7 @@ func codeClass(code int) dialect.Class {
 		return dialect.Deadlock
 	case 28, 1012, 1033, 1034, 1089, 2396, 3113, 3114, 3135, 12528, 12537, 25408:
 		return dialect.LostConnection
-	case 1400, 2291, 2292, 12899, 2290:
+	case 1400, 1407, 1438, 2291, 2292, 12899, 2290:
 		return dialect.Constraint
 	case 18, 12516, 12520, 2391:
 		return dialect.SessionLimit

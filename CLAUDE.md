@@ -15,7 +15,8 @@ Use cases (Eric, 2026-12-18):
 Team size and server size are not defined yet: choose conservative limits and mark them as `shortcut:`s.
 
 - No backward compatibility and no migration from agentmesh-archive or agentbus.
-- Keep this file brief guidance only; decisions go in the contract, specs and ADRs.
-- Done gate: `make check`
-- Before every commit, a security review of the uncommitted change by the `security-reviewer` agent (`~/.claude/agents/security-reviewer.md`). Blocking findings are fixed (or ruled on by Eric) before committing.
-- Every change that touches the database (schema, SQL, the dialect seam, engine modules, store tests and test-schema tooling, and contract rules that dictate storage) gets an `oracle-db-admin` review (`.claude/agents/oracle-db-admin.md`) before it is called done; blocking findings are fixed first.
+- Keep this file brief guidance only; decisions go in the contract, specs and ADRs. The workflow is ADR 0007 and `docs/team/working-agreement.md`.
+- Done gate (per PR): `make check` (Postgres; Oracle only for dialect SQL). Release gate (before a part or release reaches `main`): `make release-check`.
+- Moratorium: no new caps, bounds, latency budgets or performance measurement until the first release, unless a listed use case is broken; latency targets are parked. Input-size limits that validate a request are not scale work.
+- No tests for tests: test tooling, gate scripts and test helpers get no tests of their own.
+- Reviews (ADR 0007 Decision 6): per commit, review your own diff and run `graybeard` yourself, never through another agent over agentbus; trust-boundary commits also get a security review. Per PR, one peer review by a fresh subagent, one `security-reviewer` review, and `oracle-db-admin` (`.claude/agents/oracle-db-admin.md`) when schema files, dialect SQL or engine modules change.
