@@ -450,7 +450,7 @@ func changeAdmin(t *testing.T, in *apitest.Instance, actor fixture.Agent, grant 
 	}
 }
 
-// Pause after the initial access and session checks, before Idem.Run.
+// pausedAdminPost is pausedDo for an administrator's POST without a body.
 func pausedAdminPost(t *testing.T, in *apitest.Instance, admin fixture.Agent, path, point string, change func(), headers ...string) (int, []byte) {
 	t.Helper()
 	return pausedDo(t, in, admin, "POST", path, nil, point, change, headers...)
@@ -500,7 +500,7 @@ func TestRule_api_51_ReplayAfterSessionClosed(t *testing.T) {
 		t.Fatalf("first HTTP %d", st)
 	}
 	before := len(in.LogText())
-	st, raw := pausedAdminPost(t, in, admin, path, "identity.revoke_enrollment_token.before_lock", func() {
+	st, raw := pausedAdminPost(t, in, admin, path, "idempotency.before_claim", func() {
 		if st, _ := in.Do(t, "DELETE", "/v1/sessions/"+sid, &admin, nil); st != 204 {
 			t.Fatalf("close HTTP %d", st)
 		}
@@ -578,8 +578,8 @@ func TestRule_api_51_ReplayByRetiredCaller(t *testing.T) {
 	}
 }
 
-// Under channel_creation admins every attempt of an administrator is audited
-// once, a refused one with its problem code and a replay not again (log-05).
+// Every attempt of a caller allowed to create a channel is audited once, a
+// refused one with its problem code and a replay not again (log-05).
 func TestRule_log_05_CreateChannel(t *testing.T) {
 	in := apitest.StartReal(t)
 	a := fixture.NewAgent(t, in.Env, fixture.WithAdmin())

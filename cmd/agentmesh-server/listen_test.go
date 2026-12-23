@@ -32,6 +32,7 @@ import (
 	"github.com/ericfitz/agentmesh/internal/httpserver"
 	"github.com/ericfitz/agentmesh/internal/middleware"
 	"github.com/ericfitz/agentmesh/internal/ratelimit"
+	"github.com/ericfitz/agentmesh/internal/secret"
 	"github.com/ericfitz/agentmesh/internal/store"
 	"github.com/ericfitz/agentmesh/internal/store/pg"
 	"github.com/ericfitz/agentmesh/internal/store/tokens"
@@ -155,6 +156,18 @@ func certFiles(t *testing.T) (certFile, keyFile string, pool *x509.CertPool) {
 func tlsConfig(t *testing.T) (config.Config, *x509.CertPool) {
 	c, k, pool := certFiles(t)
 	return config.Config{Listen: "127.0.0.1:0", TLSCertFile: c, TLSKeyFile: k}, pool
+}
+
+func TestServe_RefusesOpenTLSKey(t *testing.T) {
+	cert, key, _ := certFiles(t)
+	if err := os.Chmod(key, 0o644); err != nil { //nolint:gosec // the mode under test
+		t.Fatal(err)
+	}
+	cfg := config.Config{Listen: "127.0.0.1:0", TLSCertFile: cert, TLSKeyFile: key}
+	s, err := newServer(cfg, http.NotFoundHandler(), slog.New(slog.DiscardHandler), time.Second)
+	if !errors.Is(err, secret.ErrTooOpen) || s != nil {
+		t.Fatalf("newServer with a 0644 key: %v, want ErrTooOpen", err)
+	}
 }
 
 func TestServe_TLSMinVersion(t *testing.T) {

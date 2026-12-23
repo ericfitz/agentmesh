@@ -241,9 +241,9 @@ and the session is checked to be TLS after the login. The password comes from
 password file and the TLS key at mode 0600: the server refuses to start when
 either is writable by its group or accessible to others. Group read (0640 or
 0440) is allowed for a container that reads mounted secrets through a group; on
-Kubernetes, set the secret volume's `defaultMode` to 0440 or stricter, and on
-Docker Swarm set the secret's `mode` the same way (both default to a mode the
-server refuses).
+Kubernetes, set the secret volume's `defaultMode` to 0440 or stricter, and in
+Docker Compose or Swarm set the secret's `uid` and `mode: 0400` (all of them
+default to a mode the server refuses).
 
 **Postgres TLS is required.** `db_connect` must set `sslmode=verify-full`, and
 every host in it must be reached over TCP: the server checks the string and
@@ -474,9 +474,9 @@ agentmesh-server admin admins remove --config <file> --name <name>
 - **Audit durability on standard error:** Every changing host command that
   passes argument parsing writes one JSON audit line (`level: "info"`,
   `audit: true`, `actor: "host"`, `os_uid`, `operation`, `target`, `outcome`,
-  and, for a command on an existing identity, `target_name`; its `target` is
-  the identity id, as in the API's audit lines, and empty when the name did not
-  resolve) to standard error on
+  and, for a command that names an identity to change, `target_name`, the name
+  as typed; its `target` is the identity id, as in the API's audit lines, and
+  empty when the name did not resolve) to standard error on
   both success and failure/refusal, regardless of `log_level`
   (`enrollment-token list` is read-only and writes no audit line; failures
   during configuration load, store open, or `CheckStartup` exit before the
