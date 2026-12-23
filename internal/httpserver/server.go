@@ -21,12 +21,6 @@ import (
 	"github.com/ericfitz/agentmesh/internal/store/dialect"
 )
 
-// StoreProblem is the one place a store error becomes an answer.
-// See middleware.StoreProblem, which the chain's own store errors use.
-func StoreProblem(c dialect.Class, commitUnknown bool) *problem.Error {
-	return middleware.StoreProblem(c, commitUnknown)
-}
-
 // The default limits (api-30, api-32), used for a zero field of Limits.
 const (
 	DefaultRequestsPerMinute   = 600

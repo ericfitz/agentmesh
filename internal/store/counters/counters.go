@@ -57,27 +57,14 @@ func Bump(ctx context.Context, tx *sql.Tx, d dialect.Dialect, name string, wait 
 
 // lock locks the counter's row with ForUpdate(wait) and returns its value.
 func lock(ctx context.Context, tx *sql.Tx, d dialect.Dialect, name string, wait time.Duration) (int64, error) {
-	setup, suffix, reset, err := d.ForUpdate(wait)
+	var v int64
+	found, err := dialect.LockRead(ctx, tx, d, wait, func(err error) error { return describe(d, "bump", err) }, func(suffix string) error {
+		return tx.QueryRowContext(ctx, "SELECT value FROM counters WHERE name = "+d.Placeholder(1)+suffix, name).Scan(&v)
+	})
 	if err != nil {
 		return 0, err
 	}
-	if setup != "" {
-		if _, err := tx.ExecContext(ctx, setup); err != nil {
-			return 0, describe(d, "bump", err)
-		}
-	}
-	var v int64
-	serr := tx.QueryRowContext(ctx, "SELECT value FROM counters WHERE name = "+d.Placeholder(1)+suffix, name).Scan(&v)
-	if serr != nil && !errors.Is(serr, sql.ErrNoRows) {
-		// On Postgres tx is aborted and the reset would fail too.
-		return 0, describe(d, "bump", serr)
-	}
-	if reset != "" {
-		if _, err := tx.ExecContext(ctx, reset); err != nil {
-			return 0, describe(d, "bump", err)
-		}
-	}
-	if serr != nil {
+	if !found {
 		return 0, errors.New("counters: the " + name + " row is missing")
 	}
 	return v, nil

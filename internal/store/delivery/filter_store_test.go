@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/ericfitz/agentmesh/internal/access"
+	"github.com/ericfitz/agentmesh/internal/credential"
 	"github.com/ericfitz/agentmesh/internal/store/channels"
 	"github.com/ericfitz/agentmesh/internal/store/fixture"
 	"github.com/ericfitz/agentmesh/internal/store/ports"
@@ -30,7 +31,7 @@ func TestFilter_ChannelVisibility(t *testing.T) {
 		}
 		scoped := fixture.NewAgent(t, env, fixture.WithScope(fixture.NewScope(t, env, env.Unique("zone"))))
 		local := fixture.NewChannel(t, env, scoped)
-		principal, err := tokens.NewStore(db).Lookup(ctx, tokens.Hash(scoped.Token))
+		principal, err := tokens.NewStore(db).Lookup(ctx, credential.Hash(scoped.Token))
 		if err != nil {
 			t.Fatal(err)
 		}

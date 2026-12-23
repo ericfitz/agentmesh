@@ -151,27 +151,15 @@ func (s *Store) Get(ctx context.Context, q dialect.Queryer, id int64) (Channel, 
 // Writers relying on owner state must lock that identity before LockLive.
 func (s *Store) LockLive(ctx context.Context, tx *sql.Tx, id int64) (Channel, error) {
 	d := s.db.Dialect()
-	setup, suffix, reset, err := d.ForUpdate(store.LockWait)
+	var locked int64
+	found, err := dialect.LockRead(ctx, tx, d, store.LockWait, func(err error) error { return s.db.Describe("channels: lock", err) }, func(suffix string) error {
+		stmt := "SELECT id FROM channels WHERE id = " + d.Placeholder(1) + " AND live_name IS NOT NULL" + suffix
+		return tx.QueryRowContext(ctx, stmt, id).Scan(&locked)
+	})
 	if err != nil {
 		return Channel{}, err
 	}
-	if setup != "" {
-		if _, err := tx.ExecContext(ctx, setup); err != nil {
-			return Channel{}, s.db.Describe("channels: lock setup", err)
-		}
-	}
-	var locked int64
-	stmt := "SELECT id FROM channels WHERE id = " + d.Placeholder(1) + " AND live_name IS NOT NULL" + suffix
-	err = tx.QueryRowContext(ctx, stmt, id).Scan(&locked)
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return Channel{}, s.db.Describe("channels: lock", err)
-	}
-	if reset != "" {
-		if _, err := tx.ExecContext(ctx, reset); err != nil {
-			return Channel{}, s.db.Describe("channels: lock reset", err)
-		}
-	}
-	if errors.Is(err, sql.ErrNoRows) {
+	if !found {
 		return Channel{}, ports.ErrNotFound
 	}
 	return s.Get(ctx, tx, locked)

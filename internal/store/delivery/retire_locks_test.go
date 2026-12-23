@@ -22,6 +22,7 @@ func replace(){_="merge into sessions"}
 func truncateRows(){_="TRUNCATE TABLE app.sessions"}
 func literal(){_="select * from sessions for no key update"}
 func suffix(){_,wait,_,_:=d.ForUpdate(t);_="SELECT s.id FROM "+ "sessions s WHERE id = "+bind(1)+wait}
+func lockRead(){dialect.LockRead(ctx,tx,d,t,desc,func(suffix string)error{_="SELECT s.id FROM sessions s"+suffix;return nil})}
 func joined(){_="select * from identities i join sessions s on s.identity_id=i.id for update wait 5"}
 func none(){_="update sessions_archive set id=2";_="select * from sessions s"}
 func anotherTable(){_="SELECT * FROM identities FOR UPDATE"}
@@ -33,7 +34,7 @@ func reviewMixed(){_="select s.id from sessions s";_="select id from identities 
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := "package,save,lapse,remove,expire,replace,truncateRows,literal,suffix,joined,none.read,passedClause.read,tableName,reviewMixed"
+	want := "package,save,lapse,remove,expire,replace,truncateRows,literal,suffix,lockRead,joined,none.read,passedClause.read,tableName,reviewMixed"
 	if got := strings.Join(sessionLockSites(file), ","); got != want {
 		t.Fatalf("session writers and lockers %s, want %s", got, want)
 	}
@@ -59,7 +60,7 @@ func sessionLockSites(file *ast.File) []string {
 		ast.Inspect(decl, func(node ast.Node) bool {
 			switch v := node.(type) {
 			case *ast.SelectorExpr:
-				if v.Sel.Name == "ForUpdate" {
+				if v.Sel.Name == "ForUpdate" || v.Sel.Name == "LockRead" {
 					operation = sessionLock
 				}
 			case *ast.BasicLit, *ast.BinaryExpr:

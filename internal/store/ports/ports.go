@@ -46,6 +46,9 @@ type CredentialResetter interface {
 	OnCredentialReset(ctx context.Context, tx *sql.Tx, identityID int64) error
 }
 
+// ErrNoStore answers a request that needs the store on a server built over none.
+var ErrNoStore = errors.New("ports: no store is wired")
+
 // SessionResolver resolves the Agentmesh-Session header.
 type SessionResolver interface {
 	// CheckSession rejects a missing, foreign, closed or lapsed session without

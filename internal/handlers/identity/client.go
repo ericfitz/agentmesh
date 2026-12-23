@@ -98,9 +98,9 @@ func (h Handlers) UpdateClient(ctx context.Context, req api.UpdateClientRequestO
 		kit.Audit(ctx, h.d.Log, "update_client", target.Name(), auditOutcome, attrs...)
 	}()
 
-	// Decode JSON strictly from oauth.Body(ctx), never the generated request body.
+	// The body the oauth middleware checked, never the generated request body.
 	var body api.ClientUpdateRequest
-	if oerr := oauth.DecodeJSON(oauth.Body(ctx), &body); oerr != nil {
+	if oerr := oauth.DecodeBody(ctx, &body); oerr != nil {
 		auditOutcome = oerr.Code
 		return oauthErr(ctx, oerr), nil
 	}

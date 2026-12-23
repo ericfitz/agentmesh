@@ -11,6 +11,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"io"
+	"strings"
 
 	"github.com/ericfitz/agentmesh/internal/secret"
 )
@@ -55,18 +56,35 @@ func newFrom(r io.Reader, k Kind) (secret.String, string, error) {
 	return secret.New(v), Hash(v), nil
 }
 
-// WellFormed reports whether raw has kind k's prefix, length and alphabet. An
+// MaxSuppliedBytes is the longest secret an operator may supply.
+const MaxSuppliedBytes = 256
+
+// WellFormed reports whether raw has the form New gives a secret of kind k. An
 // unknown kind is never well formed.
 func WellFormed(k Kind, raw string) bool {
+	return wellFormed(k, raw) && len(raw) == len(prefixes[k])+bodyLength
+}
+
+// WellFormedSupplied is WellFormed for a secret an operator supplies (the
+// bootstrap file), which may be longer: up to MaxSuppliedBytes in all.
+func WellFormedSupplied(k Kind, raw string) bool {
+	return wellFormed(k, raw) && len(raw) <= MaxSuppliedBytes
+}
+
+// wellFormed checks the prefix, the alphabet and the least length.
+func wellFormed(k Kind, raw string) bool {
 	if k < ServerToken || k >= kindCount {
 		return false
 	}
-	p := prefixes[k]
-	if len(raw) != len(p)+bodyLength || raw[:len(p)] != p {
-		return false
-	}
-	for i := len(p); i < len(raw); i++ {
-		c := raw[i]
+	body, ok := strings.CutPrefix(raw, prefixes[k])
+	return ok && len(body) >= bodyLength && Base64URL(body)
+}
+
+// Base64URL reports whether every byte of s is in the unpadded base64url
+// alphabet.
+func Base64URL(s string) bool {
+	for i := range len(s) {
+		c := s[i]
 		if (c < 'A' || c > 'Z') && (c < 'a' || c > 'z') && (c < '0' || c > '9') && c != '-' && c != '_' {
 			return false
 		}
@@ -78,4 +96,18 @@ func WellFormed(k Kind, raw string) bool {
 func Hash(raw string) string {
 	sum := sha256.Sum256([]byte(raw))
 	return hex.EncodeToString(sum[:])
+}
+
+// ValidHash reports whether h has Hash's form.
+func ValidHash(h string) bool {
+	if len(h) != 2*sha256.Size {
+		return false
+	}
+	for i := range len(h) {
+		c := h[i]
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return false
+		}
+	}
+	return true
 }

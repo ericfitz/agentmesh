@@ -264,28 +264,16 @@ func (s *Store) insert(ctx context.Context, req request, attempt string) (int64,
 	return id, err
 }
 
-// binder numbers placeholders in the order its values are bound: no
-// placeholder is ever reused (go-ora binds positional arguments by occurrence).
-type binder struct {
-	d    dialect.Dialect
-	args []any
-}
-
-func (b *binder) bind(v any) string {
-	b.args = append(b.args, v)
-	return b.d.Placeholder(len(b.args))
-}
-
 // columns is the select list of a receipt: both ages are computed by the
 // statement, on the database clock. Strict comparisons: a receipt exactly
 // TakeoverAfter old is still in progress.
-func (s *Store) columns(b *binder) string {
+func (s *Store) columns(b *dialect.Binder) string {
 	d := s.d()
 	return "id, operation, request_hash, attempt," +
 		" CASE WHEN completed_at IS NULL THEN 0 ELSE 1 END," +
 		" CASE WHEN completed_at IS NULL THEN" +
-		" (CASE WHEN started_at < " + d.NowPlusMillis(b.bind(-TakeoverAfter.Milliseconds())) + " THEN 1 ELSE 0 END)" +
-		" ELSE (CASE WHEN completed_at < " + d.NowPlusMillis(b.bind(-s.retention.Milliseconds())) + " THEN 1 ELSE 0 END) END," +
+		" (CASE WHEN started_at < " + d.NowPlusMillis(b.Bind(-TakeoverAfter.Milliseconds())) + " THEN 1 ELSE 0 END)" +
+		" ELSE (CASE WHEN completed_at < " + d.NowPlusMillis(b.Bind(-s.retention.Milliseconds())) + " THEN 1 ELSE 0 END) END," +
 		" http_status, result_id, result_seq, result_ref, result_time, problem_code, errors"
 }
 
@@ -345,10 +333,10 @@ func storedProblem(code, errs string) (*problem.Error, error) {
 
 // readByKey reads the row for the request's identity and key, without a lock.
 func (s *Store) readByKey(ctx context.Context, req request) (receipt, bool, error) {
-	b := &binder{d: s.d()}
+	b := &dialect.Binder{D: s.d()}
 	cols := s.columns(b)
-	where := " WHERE identity_id = " + b.bind(req.identityID) + " AND idem_key = " + b.bind(req.key)
-	rec, err := scanReceipt(s.db.SQL().QueryRowContext(ctx, "SELECT "+cols+" FROM idem_receipts"+where, b.args...)) //nolint:gosec // dialect text and placeholders only; values are bound
+	where := " WHERE identity_id = " + b.Bind(req.identityID) + " AND idem_key = " + b.Bind(req.key)
+	rec, err := scanReceipt(s.db.SQL().QueryRowContext(ctx, "SELECT "+cols+" FROM idem_receipts"+where, b.Args...)) //nolint:gosec // dialect text and placeholders only; values are bound
 	if errors.Is(err, sql.ErrNoRows) {
 		return receipt{}, false, nil
 	}
@@ -360,32 +348,17 @@ func (s *Store) readByKey(ctx context.Context, req request) (receipt, bool, erro
 
 // lockRow reads the row by id through ForUpdate and judges nothing: the
 // columns, ages included, are the row as it is now.
-func (s *Store) lockRow(ctx context.Context, tx *sql.Tx, id int64) (receipt, bool, error) {
-	setup, suffix, reset, err := s.d().ForUpdate(store.LockWait)
-	if err != nil {
-		return receipt{}, false, err
-	}
-	if setup != "" {
-		if _, err := tx.ExecContext(ctx, setup); err != nil {
-			return receipt{}, false, s.describe("lock", err)
-		}
-	}
-	b := &binder{d: s.d()}
+func (s *Store) lockRow(ctx context.Context, tx *sql.Tx, id int64) (rec receipt, found bool, err error) {
+	b := &dialect.Binder{D: s.d()}
 	cols := s.columns(b)
-	where := " WHERE id = " + b.bind(id)
-	hook.Reach(ctx, "idempotency.before_reclaim_lock")                                                              // immediately before the locking statement
-	rec, serr := scanReceipt(tx.QueryRowContext(ctx, "SELECT "+cols+" FROM idem_receipts"+where+suffix, b.args...)) //nolint:gosec // dialect text and placeholders only; values are bound
-	hook.Reach(ctx, "idempotency.after_reclaim_lock")                                                               // the locking statement has returned
-	if serr != nil && !errors.Is(serr, sql.ErrNoRows) {
-		// On Postgres tx is aborted and the reset would fail too.
-		return receipt{}, false, s.describe("lock", serr)
-	}
-	if reset != "" {
-		if _, err := tx.ExecContext(ctx, reset); err != nil {
-			return receipt{}, false, s.describe("lock", err)
-		}
-	}
-	return rec, serr == nil, nil
+	where := " WHERE id = " + b.Bind(id)
+	found, err = dialect.LockRead(ctx, tx, s.d(), store.LockWait, func(err error) error { return s.describe("lock", err) }, func(suffix string) (err error) {
+		hook.Reach(ctx, "idempotency.before_reclaim_lock")                                                            // immediately before the locking statement
+		rec, err = scanReceipt(tx.QueryRowContext(ctx, "SELECT "+cols+" FROM idem_receipts"+where+suffix, b.Args...)) //nolint:gosec // dialect text and placeholders only; values are bound
+		hook.Reach(ctx, "idempotency.after_reclaim_lock")                                                             // the locking statement has returned
+		return err
+	})
+	return rec, found, err
 }
 
 func (s *Store) describe(op string, err error) error {
@@ -427,11 +400,11 @@ func (s *Store) reclaim(ctx context.Context, id int64, req request) (reclaimOutc
 			out.verdict, out.rec = v, rec
 			return nil
 		}
-		b := &binder{d: s.d()}
-		set := "operation = " + b.bind(req.operation) + ", request_hash = " + b.bind(req.hash) + ", attempt = " + b.bind(attempt) +
+		b := &dialect.Binder{D: s.d()}
+		set := "operation = " + b.Bind(req.operation) + ", request_hash = " + b.Bind(req.hash) + ", attempt = " + b.Bind(attempt) +
 			", started_at = " + s.d().Now() + ", completed_at = NULL, http_status = NULL, result_id = NULL, result_seq = NULL," +
 			" result_ref = NULL, result_time = NULL, problem_code = NULL, errors = NULL"
-		res, uerr := tx.ExecContext(ctx, "UPDATE idem_receipts SET "+set+" WHERE id = "+b.bind(id), b.args...) //nolint:gosec // dialect text and placeholders only; values are bound
+		res, uerr := tx.ExecContext(ctx, "UPDATE idem_receipts SET "+set+" WHERE id = "+b.Bind(id), b.Args...) //nolint:gosec // dialect text and placeholders only; values are bound
 		if uerr != nil {
 			return s.describe("reclaim", uerr)
 		}
@@ -500,28 +473,16 @@ func (s *Store) mutate(ctx context.Context, c claimed,
 // lockOwn is step 4's first statement: lock the request's own receipt, still
 // in progress and still this request's. No row is errTaken.
 func (s *Store) lockOwn(ctx context.Context, tx *sql.Tx, c claimed) error {
-	setup, suffix, reset, err := s.d().ForUpdate(store.LockWait)
+	b := &dialect.Binder{D: s.d()}
+	where := " WHERE id = " + b.Bind(c.id) + " AND attempt = " + b.Bind(c.attempt) + " AND completed_at IS NULL"
+	var id int64
+	found, err := dialect.LockRead(ctx, tx, s.d(), store.LockWait, func(err error) error { return s.describe("lock own", err) }, func(suffix string) error {
+		return tx.QueryRowContext(ctx, "SELECT id FROM idem_receipts"+where+suffix, b.Args...).Scan(&id) //nolint:gosec // dialect text and placeholders only; values are bound
+	})
 	if err != nil {
 		return err
 	}
-	if setup != "" {
-		if _, err := tx.ExecContext(ctx, setup); err != nil {
-			return s.describe("lock own", err)
-		}
-	}
-	b := &binder{d: s.d()}
-	where := " WHERE id = " + b.bind(c.id) + " AND attempt = " + b.bind(c.attempt) + " AND completed_at IS NULL"
-	var id int64
-	serr := tx.QueryRowContext(ctx, "SELECT id FROM idem_receipts"+where+suffix, b.args...).Scan(&id) //nolint:gosec // dialect text and placeholders only; values are bound
-	if serr != nil && !errors.Is(serr, sql.ErrNoRows) {
-		return s.describe("lock own", serr)
-	}
-	if reset != "" {
-		if _, err := tx.ExecContext(ctx, reset); err != nil {
-			return s.describe("lock own", err)
-		}
-	}
-	if serr != nil {
+	if !found {
 		return errTaken
 	}
 	return nil
@@ -531,24 +492,24 @@ func (s *Store) lockOwn(ctx context.Context, tx *sql.Tx, c claimed) error {
 // the rows it changed: 1, or 0 when another request took the key over.
 func (s *Store) complete(ctx context.Context, q dialect.Execer, c claimed, r ports.IdemResult) (int64, error) {
 	d := s.d()
-	b := &binder{d: d}
+	b := &dialect.Binder{D: d}
 	nul := func(v int64) string {
 		if v == 0 {
 			return "NULL"
 		}
-		return b.bind(v)
+		return b.Bind(v)
 	}
 	set := "completed_at = " + d.Now() + ", http_status = " + nul(int64(r.Status)) + ", result_id = " + nul(r.ID) +
 		", result_seq = " + nul(r.Seq) + ", result_ref = " + nul(r.Ref)
 	if r.Time.IsZero() {
 		set += ", result_time = NULL"
 	} else {
-		set += ", result_time = " + d.TimeParam(b.bind(storedTime(r.Time)))
+		set += ", result_time = " + d.TimeParam(b.Bind(storedTime(r.Time)))
 	}
 	if r.Problem == nil {
 		set += ", problem_code = NULL, errors = NULL"
 	} else {
-		set += ", problem_code = " + b.bind(string(r.Problem.Code))
+		set += ", problem_code = " + b.Bind(string(r.Problem.Code))
 		if len(r.Problem.Errors) == 0 {
 			set += ", errors = NULL"
 		} else {
@@ -559,11 +520,11 @@ func (s *Store) complete(ctx context.Context, q dialect.Execer, c claimed, r por
 			if err := store.CheckText(string(raw)); err != nil {
 				return 0, fmt.Errorf("idempotency: the problem's errors cannot be stored: %w", err)
 			}
-			set += ", errors = " + b.bind(d.Text(string(raw)))
+			set += ", errors = " + b.Bind(d.Text(string(raw)))
 		}
 	}
-	where := " WHERE id = " + b.bind(c.id) + " AND attempt = " + b.bind(c.attempt) + " AND completed_at IS NULL"
-	res, err := q.ExecContext(ctx, "UPDATE idem_receipts SET "+set+where, b.args...) //nolint:gosec // dialect text and placeholders only; values are bound
+	where := " WHERE id = " + b.Bind(c.id) + " AND attempt = " + b.Bind(c.attempt) + " AND completed_at IS NULL"
+	res, err := q.ExecContext(ctx, "UPDATE idem_receipts SET "+set+where, b.Args...) //nolint:gosec // dialect text and placeholders only; values are bound
 	if err != nil {
 		return 0, s.describe("complete", err)
 	}
@@ -664,9 +625,9 @@ func (s *Store) drop(ctx context.Context, c claimed) {
 	cctx, cancel := closing(ctx)
 	defer cancel()
 	_ = s.db.InTx(cctx, func(tx *sql.Tx) error {
-		b := &binder{d: s.d()}
-		q := "DELETE FROM idem_receipts WHERE id = " + b.bind(c.id) + " AND attempt = " + b.bind(c.attempt) + " AND completed_at IS NULL" //nolint:gosec // dialect placeholders only; values are bound
-		_, err := tx.ExecContext(cctx, q, b.args...)                                                                                      //nolint:gosec // dialect text and placeholders only; values are bound
+		b := &dialect.Binder{D: s.d()}
+		q := "DELETE FROM idem_receipts WHERE id = " + b.Bind(c.id) + " AND attempt = " + b.Bind(c.attempt) + " AND completed_at IS NULL" //nolint:gosec // dialect placeholders only; values are bound
+		_, err := tx.ExecContext(cctx, q, b.Args...)                                                                                      //nolint:gosec // dialect text and placeholders only; values are bound
 		return err
 	})
 }

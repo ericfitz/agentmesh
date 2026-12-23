@@ -73,7 +73,7 @@ func TestOAuth_ParseForm(t *testing.T) {
 	}
 }
 
-func TestOAuth_DecodeJSON(t *testing.T) {
+func TestOAuth_JSONBody(t *testing.T) {
 	type jwk struct {
 		Kty string `json:"kty"`
 		Crv string `json:"crv"`
@@ -89,11 +89,15 @@ func TestOAuth_DecodeJSON(t *testing.T) {
 	}
 
 	var ok reg
-	if err := DecodeJSON([]byte(`{"client_name":"agent-1","token_endpoint_auth_method":"client_secret_basic","jwks":{"keys":[{"kty":"OKP","crv":"Ed25519","x":"abc"}]}}`), &ok); err != nil {
+	if err := DecodeBody(context.WithValue(t.Context(), bodyKey{}, []byte(`{"client_name":"agent-1","token_endpoint_auth_method":"client_secret_basic","jwks":{"keys":[{"kty":"OKP","crv":"Ed25519","x":"abc"}]}}`)), &ok); err != nil {
 		t.Fatalf("valid JSON: %v", err)
 	}
 	if ok.ClientName != "agent-1" || ok.Method != "client_secret_basic" || ok.JWKS == nil || len(ok.JWKS.Keys) != 1 || ok.JWKS.Keys[0].Kty != "OKP" {
 		t.Fatalf("decoded = %+v", ok)
+	}
+
+	if err := DecodeBody(t.Context(), &ok); err == nil {
+		t.Error("a request without a checked body was decoded")
 	}
 
 	refusals := map[string][]byte{
@@ -119,10 +123,9 @@ func TestOAuth_DecodeJSON(t *testing.T) {
 	}
 	for name, body := range refusals {
 		t.Run(name, func(t *testing.T) {
-			var dst reg
-			err := DecodeJSON(body, &dst)
+			err := checkJSONObject(body, registerJSONSchema)
 			if err == nil || err.Status != http.StatusBadRequest || err.Code != "invalid_client_metadata" {
-				t.Fatalf("DecodeJSON(%s) = %+v, want 400 invalid_client_metadata", name, err)
+				t.Fatalf("checkJSONObject(%s) = %+v, want 400 invalid_client_metadata", name, err)
 			}
 		})
 	}

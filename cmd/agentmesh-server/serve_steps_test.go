@@ -112,8 +112,8 @@ func TestServe_StartSteps(t *testing.T) {
 		stopped.Wait() // Stop ran when the drain began
 		mu.Lock()
 		defer mu.Unlock()
-		if !slices.Equal(ran, wire.StepNames()) {
-			t.Errorf("ran %v, want %v", ran, wire.StepNames())
+		if want := []string{wire.StepSharedSettings, wire.StepBootstrap, wire.StepGeneral, wire.StepInboxBackfill, wire.StepAdminWarning}; !slices.Equal(ran, want) {
+			t.Errorf("ran %v, want %v", ran, want)
 		}
 		if len(opened) != 0 {
 			t.Errorf("steps %v ran with the listener already open", opened)
@@ -142,14 +142,6 @@ func TestServe_StartSteps(t *testing.T) {
 		}
 		if stopCalled {
 			t.Error("Stop ran for a start that never served")
-		}
-	})
-
-	t.Run("a bad list stops the start", func(t *testing.T) {
-		var stderr bytes.Buffer
-		bad := []wire.StartStep{{Name: wire.StepBootstrap, Run: func(context.Context) error { return nil }}, {Name: wire.StepSharedSettings, Run: func(context.Context) error { return nil }}}
-		if code := serveApp(t.Context(), cfg, log, testApp(t, bad, nil), pg.Dialect{}.Classify, &stderr); code != 1 || accepts(t, addr) {
-			t.Errorf("exit %d, listener accepting %v: %s", code, accepts(t, addr), stderr.String())
 		}
 	})
 }

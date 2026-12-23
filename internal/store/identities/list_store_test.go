@@ -242,7 +242,11 @@ func TestIdentities_CreateAgent_Store(t *testing.T) {
 			t.Fatalf("expected reg token for private_key_jwt")
 		}
 		cred3, err := s.ValidCredential(ctx, env.DB.SQL(), c3.View.ID())
-		if err != nil || cred3.Kind != "private_key_jwt" || len(cred3.Keys) != 1 || cred3.Keys[0].X != jwk.X {
+		if err != nil {
+			t.Fatal(err)
+		}
+		keys3, err := s.CredentialKeys(ctx, env.DB.SQL(), cred3.ID)
+		if err != nil || cred3.Kind != "private_key_jwt" || len(keys3) != 1 || keys3[0].X != jwk.X {
 			t.Fatalf("ValidCredential jwks = (%+v, %v)", cred3, err)
 		}
 

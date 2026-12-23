@@ -23,19 +23,12 @@ import (
 // Settings are the server settings a handler reads. Each duration carries
 // its unit in the config key that sets it (api-03).
 type Settings struct {
-	Access                      access.Settings
-	Registration                string // "open" or "enrollment"
-	Issuer                      string // the issuer identifier (identity-29): public_base_url, or the loopback listener's origin
-	AgentTokenLifetime          time.Duration
-	RegistrationTokenGrace      time.Duration // identity-72: 0 opens no window
-	SessionLease                time.Duration
-	SessionRetention            time.Duration
-	WatchMax                    time.Duration
-	CatchupMaxAge               time.Duration
-	CatchupMaxMessages          int
-	MaxSubscriptionsPerIdentity int
-	MaxSessionsPerIdentity      int
-	IdempotencyRetention        time.Duration
+	Access                 access.Settings
+	Registration           string // "open" or "enrollment"
+	Issuer                 string // the issuer identifier (identity-29): public_base_url, or the loopback listener's origin
+	AgentTokenLifetime     time.Duration
+	RegistrationTokenGrace time.Duration // identity-72: 0 opens no window
+	WatchMax               time.Duration
 }
 
 // Deps are what every handler package is built from.

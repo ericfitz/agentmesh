@@ -353,7 +353,10 @@ func scopedWatchReader(t *testing.T, in *apitest.Instance, channel int64) receiv
 		if _, err := idrow.LockLive(ctx, tx, db.Dialect(), a.ID); err != nil {
 			return err
 		}
-		_, _, err := s.Subscribe(ctx, tx, a.ID, channel, true)
+		l, err := s.LockSubscription(ctx, tx, a.ID, channel)
+		if err == nil {
+			_, _, err = l.Subscribe(ctx, true)
+		}
 		return err
 	}); err != nil {
 		t.Fatal(err)

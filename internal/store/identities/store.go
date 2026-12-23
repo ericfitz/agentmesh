@@ -106,27 +106,14 @@ func (s *Store) Create(ctx context.Context, tx *sql.Tx, n NewIdentity) (v access
 
 func (s *Store) lockScopeState(ctx context.Context, tx *sql.Tx, scopeID int64) (string, error) {
 	d := s.db.Dialect()
-	setup, suffix, reset, err := d.ForUpdate(store.LockWait)
+	var state string
+	found, err := dialect.LockRead(ctx, tx, d, store.LockWait, func(err error) error { return s.db.Describe("identities: lock scope", err) }, func(suffix string) error {
+		return tx.QueryRowContext(ctx, "SELECT state FROM scopes WHERE id = "+d.Placeholder(1)+suffix, scopeID).Scan(&state) //nolint:gosec // dialect placeholder and suffix only; id is bound
+	})
 	if err != nil {
 		return "", err
 	}
-	if setup != "" {
-		if _, err := tx.ExecContext(ctx, setup); err != nil {
-			return "", s.db.Describe("identities: lock scope", err)
-		}
-	}
-	var state string
-	serr := tx.QueryRowContext(ctx, "SELECT state FROM scopes WHERE id = "+d.Placeholder(1)+suffix, scopeID).Scan(&state) //nolint:gosec // dialect placeholder and suffix only; id is bound
-	if serr != nil && !errors.Is(serr, sql.ErrNoRows) {
-		// On Postgres tx is aborted and reset would fail too.
-		return "", s.db.Describe("identities: lock scope", serr)
-	}
-	if reset != "" {
-		if _, err := tx.ExecContext(ctx, reset); err != nil {
-			return "", s.db.Describe("identities: lock scope", err)
-		}
-	}
-	if errors.Is(serr, sql.ErrNoRows) {
+	if !found {
 		return "", ports.ErrNotFound
 	}
 	switch state {

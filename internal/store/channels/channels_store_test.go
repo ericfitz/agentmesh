@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/ericfitz/agentmesh/internal/access"
+	"github.com/ericfitz/agentmesh/internal/credential"
 	"github.com/ericfitz/agentmesh/internal/cursor"
 	"github.com/ericfitz/agentmesh/internal/problem"
 	"github.com/ericfitz/agentmesh/internal/store"
@@ -94,7 +95,7 @@ func acl(t *testing.T, env *storetest.Env, id int64, want ...access.Entry) []acc
 
 func caller(t *testing.T, env *storetest.Env, a fixture.Agent) access.Principal {
 	t.Helper()
-	p, err := tokens.NewStore(env.DB).Lookup(t.Context(), tokens.Hash(a.Token))
+	p, err := tokens.NewStore(env.DB).Lookup(t.Context(), credential.Hash(a.Token))
 	check(t, err)
 	return p
 }

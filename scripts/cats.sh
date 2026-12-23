@@ -6,33 +6,25 @@
 #
 #   scripts/cats.sh --server http://127.0.0.1:8420 [options]
 #
-# Options (matching CATS_* environment variables are also accepted; CLI flags
-# win over environment variables):
+# Options:
 #   --server URL           Loopback literal HTTP server base URL (required;
-#                          http://127.0.0.1:<port> or http://[::1]:<port>;
-#                          CATS_SERVER)
-#   --operations OP1,OP2   Comma-separated OpenAPI operationIds (CATS_OPERATIONS;
-#                          default: getLiveness when neither --operations nor --paths is set)
-#   --paths /p1,/p2        Comma-separated OpenAPI path templates (CATS_PATHS;
-#                          mutually exclusive with --operations)
-#   --skip-operations OPS  Comma-separated operationIds to leave out
-#                          (CATS_SKIP_OPERATIONS; runs every other operation;
-#                          mutually exclusive with --operations)
-#   --fuzzers NAMES        Comma-separated CATS fuzzer names (CATS_FUZZERS;
-#                          default: the profile's), for example HappyPath
+#                          http://127.0.0.1:<port> or http://[::1]:<port>)
+#   --operations OP1,OP2   Comma-separated OpenAPI operationIds (default:
+#                          getLiveness, unless --skip-operations is given)
+#   --skip-operations OPS  Comma-separated operationIds to leave out (runs every
+#                          other operation; mutually exclusive with --operations)
+#   --fuzzers NAMES        Comma-separated CATS fuzzer names (default: all of
+#                          the full profile's), for example HappyPath
 #   --token-file PATH      Mode 0600 file holding a single throwaway test bearer
-#                          token line (CATS_TOKEN_FILE); passed via a temporary
-#                          0600 headers file removed before killing cats on
-#                          exit/signal, never on argv
+#                          token line; passed via a temporary 0600 headers file
+#                          removed before killing cats on exit/signal, never on
+#                          argv
 #   --basic-file PATH      Mode 0600 file holding one throwaway client_id:secret
-#                          line (CATS_BASIC_FILE); sent as HTTP Basic on
-#                          /oauth/token, which authenticates a client by Basic
-#                          or an assertion and takes no bearer (identity-21).
-#                          The token file's bearer goes to /v1/* only.
-#   --ref-data PATH        CATS --refData YAML file (CATS_REF_DATA)
-#   --profile NAME         CATS profile: full, ci, quick, security, compliance,
-#                          health-check (CATS_PROFILE; default: full)
-#   --max-rpm N            Override maxRequestsPerMinute (1..10000; CATS_MAX_RPM)
+#                          line; sent as HTTP Basic on /oauth/token, which
+#                          authenticates a client by Basic or an assertion and
+#                          takes no bearer (identity-21). The token file's
+#                          bearer goes to /v1/* only.
+#   --ref-data PATH        CATS --refData YAML file
 #
 # The summary line is "cats: N run, P passed, F failed, W warnings (report: DIR)";
 # a run fails (exit 1) when F > 0, when CATS ran no tests, or when its report
@@ -69,123 +61,37 @@ usage_err() {
 usage() {
 	cat <<'EOF'
 usage: scripts/cats.sh --server http://127.0.0.1:<port> [options]
-  --server URL          loopback literal HTTP base URL: http://127.0.0.1:<port> or http://[::1]:<port> (or CATS_SERVER)
-  --operations OP,...   comma-separated OpenAPI operationIds (or CATS_OPERATIONS; default: getLiveness)
-  --paths /p,...        comma-separated OpenAPI paths (or CATS_PATHS; mutually exclusive with --operations)
-  --skip-operations OP,...  operationIds to leave out; runs every other operation (or CATS_SKIP_OPERATIONS; mutually exclusive with --operations)
-  --fuzzers NAME,...    comma-separated CATS fuzzer names (or CATS_FUZZERS; default: the profile's)
-  --token-file PATH     mode 0600 file holding one throwaway test token only (or CATS_TOKEN_FILE; /livez does not authenticate the listener)
-  --basic-file PATH     mode 0600 file holding one throwaway client_id:secret line, sent as HTTP Basic on /oauth/token (or CATS_BASIC_FILE)
-  --ref-data PATH       CATS --refData YAML file (or CATS_REF_DATA)
-  --profile NAME        full | ci | quick | security | compliance | health-check (or CATS_PROFILE; default: full)
-  --max-rpm N           maxRequestsPerMinute override, 1..10000 (or CATS_MAX_RPM)
+  --server URL          loopback literal HTTP base URL: http://127.0.0.1:<port> or http://[::1]:<port>
+  --operations OP,...   comma-separated OpenAPI operationIds (default: getLiveness)
+  --skip-operations OP,...  operationIds to leave out; runs every other operation (mutually exclusive with --operations)
+  --fuzzers NAME,...    comma-separated CATS fuzzer names (default: the full profile's)
+  --token-file PATH     mode 0600 file holding one throwaway test token only (/livez does not authenticate the listener)
+  --basic-file PATH     mode 0600 file holding one throwaway client_id:secret line, sent as HTTP Basic on /oauth/token
+  --ref-data PATH       CATS --refData YAML file
 EOF
 }
 
-server=${CATS_SERVER:-}
-operations=${CATS_OPERATIONS:-}
-paths=${CATS_PATHS:-}
-skip_operations=${CATS_SKIP_OPERATIONS:-}
-fuzzers=${CATS_FUZZERS:-}
-token_file=${CATS_TOKEN_FILE:-}
-basic_file=${CATS_BASIC_FILE:-}
-ref_data=${CATS_REF_DATA:-}
-profile=${CATS_PROFILE:-full}
-max_rpm=${CATS_MAX_RPM:-}
-
-seen_server=0
-seen_operations=0
-seen_paths=0
-seen_skip_operations=0
-seen_fuzzers=0
-seen_token_file=0
-seen_basic_file=0
-seen_ref_data=0
-seen_profile=0
-seen_max_rpm=0
+server="" operations="" skip_operations="" fuzzers="" token_file="" basic_file="" ref_data=""
 
 while (($# > 0)); do
 	arg=$1
 	shift
-	case $arg in
-	-h | --help)
+	if [[ $arg == -h || $arg == --help ]]; then
 		usage
 		exit 0
-		;;
-	--server | --operations | --paths | --skip-operations | --fuzzers | --token-file | --basic-file | --ref-data | --profile | --max-rpm)
-		(($# > 0)) || usage_err "$arg requires a value"
-		val=$1
-		shift
-		;;
-	--server=* | --operations=* | --paths=* | --skip-operations=* | --fuzzers=* | --token-file=* | --basic-file=* | --ref-data=* | --profile=* | --max-rpm=*)
-		val=${arg#*=}
-		arg=${arg%%=*}
-		;;
-	*)
-		usage_err "unknown argument '$arg'"
-		;;
-	esac
+	fi
+	(($# > 0)) && [[ -n $1 ]] || usage_err "$arg requires a value"
+	val=$1
+	shift
 	case $arg in
-	--server)
-		((seen_server == 0)) || usage_err "--server given twice"
-		[[ -n $val ]] || usage_err "--server must not be empty"
-		seen_server=1
-		server=$val
-		;;
-	--operations)
-		((seen_operations == 0)) || usage_err "--operations given twice"
-		[[ -n $val ]] || usage_err "--operations must not be empty"
-		seen_operations=1
-		operations=$val
-		;;
-	--paths)
-		((seen_paths == 0)) || usage_err "--paths given twice"
-		[[ -n $val ]] || usage_err "--paths must not be empty"
-		seen_paths=1
-		paths=$val
-		;;
-	--skip-operations)
-		((seen_skip_operations == 0)) || usage_err "--skip-operations given twice"
-		[[ -n $val ]] || usage_err "--skip-operations must not be empty"
-		seen_skip_operations=1
-		skip_operations=$val
-		;;
-	--fuzzers)
-		((seen_fuzzers == 0)) || usage_err "--fuzzers given twice"
-		[[ -n $val ]] || usage_err "--fuzzers must not be empty"
-		seen_fuzzers=1
-		fuzzers=$val
-		;;
-	--token-file)
-		((seen_token_file == 0)) || usage_err "--token-file given twice"
-		[[ -n $val ]] || usage_err "--token-file must not be empty"
-		seen_token_file=1
-		token_file=$val
-		;;
-	--basic-file)
-		((seen_basic_file == 0)) || usage_err "--basic-file given twice"
-		[[ -n $val ]] || usage_err "--basic-file must not be empty"
-		seen_basic_file=1
-		basic_file=$val
-		;;
-	--ref-data)
-		((seen_ref_data == 0)) || usage_err "--ref-data given twice"
-		[[ -n $val ]] || usage_err "--ref-data must not be empty"
-		seen_ref_data=1
-		ref_data=$val
-		;;
-	--profile)
-		((seen_profile == 0)) || usage_err "--profile given twice"
-		[[ -n $val ]] || usage_err "--profile must not be empty"
-		seen_profile=1
-		profile=$val
-		;;
-	--max-rpm)
-		((seen_max_rpm == 0)) || usage_err "--max-rpm given twice"
-		[[ -n $val ]] || usage_err "--max-rpm must not be empty"
-		seen_max_rpm=1
-		max_rpm=$val
-		;;
+	--server) server=$val ;;
+	--operations) operations=$val ;;
+	--skip-operations) skip_operations=$val ;;
+	--fuzzers) fuzzers=$val ;;
+	--token-file) token_file=$val ;;
+	--basic-file) basic_file=$val ;;
+	--ref-data) ref_data=$val ;;
+	*) usage_err "unknown argument '$arg'" ;;
 	esac
 done
 
@@ -198,13 +104,10 @@ if ((10#$port < 1 || 10#$port > 65535)); then
 	usage_err "--server port must be from 1 to 65535"
 fi
 
-if [[ -n $operations && -n $paths ]]; then
-	usage_err "--operations and --paths are mutually exclusive"
-fi
 if [[ -n $skip_operations && -n $operations ]]; then
 	usage_err "--skip-operations and --operations are mutually exclusive"
 fi
-if [[ -z $operations && -z $paths && -z $skip_operations ]]; then
+if [[ -z $operations && -z $skip_operations ]]; then
 	operations="getLiveness"
 fi
 
@@ -218,52 +121,17 @@ check_list() {
 		usage_err "$label must not contain empty entries"
 	fi
 	if [[ ! $value =~ ^$pattern(,$pattern)*$ ]]; then
-		case $label in
-		--skip-operations) usage_err "invalid operationId in $label" ;;
-		*) usage_err "invalid fuzzer name in $label" ;;
-		esac
+		usage_err "invalid name in $label"
 	fi
 }
+if [[ -n $operations ]]; then
+	check_list --operations "$operations" '[a-zA-Z][a-zA-Z0-9_]{0,63}'
+fi
 if [[ -n $skip_operations ]]; then
 	check_list --skip-operations "$skip_operations" '[a-zA-Z][a-zA-Z0-9_]{0,63}'
 fi
 if [[ -n $fuzzers ]]; then
 	check_list --fuzzers "$fuzzers" '[A-Za-z][A-Za-z0-9]{0,63}'
-fi
-
-if [[ -n $operations ]]; then
-	if [[ $operations == *$'\n'* || $operations == *$'\r'* ]]; then
-		usage_err "--operations must not contain newlines"
-	fi
-	if [[ $operations == ,* || $operations == *, || $operations == *,,* ]]; then
-		usage_err "--operations must not contain empty entries"
-	fi
-	if [[ ! $operations =~ ^[a-zA-Z][a-zA-Z0-9_]{0,63}(,[a-zA-Z][a-zA-Z0-9_]{0,63})*$ ]]; then
-		usage_err "invalid operationId in --operations"
-	fi
-fi
-
-if [[ -n $paths ]]; then
-	if [[ $paths == *$'\n'* || $paths == *$'\r'* ]]; then
-		usage_err "--paths must not contain newlines"
-	fi
-	if [[ $paths == ,* || $paths == *, || $paths == *,,* ]]; then
-		usage_err "--paths must not contain empty entries"
-	fi
-	if [[ $paths == *..* || ! $paths =~ ^/[A-Za-z0-9_./{}-]{0,255}(,/[A-Za-z0-9_./{}-]{0,255})*$ ]]; then
-		usage_err "invalid path in --paths"
-	fi
-fi
-
-case $profile in
-full | ci | quick | security | compliance | health-check) ;;
-*) usage_err "invalid --profile '$profile' (must be one of: full, ci, quick, security, compliance, health-check)" ;;
-esac
-
-if [[ -n $max_rpm ]]; then
-	if [[ ! $max_rpm =~ ^[1-9][0-9]{0,4}$ ]] || ((10#$max_rpm > 10000)); then
-		usage_err "--max-rpm must be an integer from 1 to 10000"
-	fi
 fi
 
 # check_dir PATH: real directory owned by this user, not group- or other-writable.
@@ -469,7 +337,7 @@ cmd=(
 	--configFile "$config_file"
 	--contract "$contract"
 	--server "$server"
-	--profile "$profile"
+	--profile full
 	--noEnvFile
 	--no-checkUpdate
 	--no-color
@@ -477,17 +345,12 @@ cmd=(
 )
 if [[ -n $operations ]]; then
 	cmd+=(--operationIds="$operations")
-elif [[ -n $paths ]]; then
-	cmd+=(--paths="$paths")
 fi
 if [[ -n $skip_operations ]]; then
 	cmd+=(--skipOperationIds="$skip_operations")
 fi
 if [[ -n $fuzzers ]]; then
 	cmd+=(--fuzzers="$fuzzers")
-fi
-if [[ -n $max_rpm ]]; then
-	cmd+=(--maxRequestsPerMinute="$max_rpm")
 fi
 if [[ -n $headers_file ]]; then
 	cmd+=(--headers="$headers_file")

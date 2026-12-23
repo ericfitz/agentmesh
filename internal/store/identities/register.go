@@ -189,16 +189,10 @@ func (s *Store) checkBootstrapBoundKind(ctx context.Context, tx *sql.Tx, identit
 	if err != nil {
 		return s.db.Describe("identities: check bootstrap binding", err)
 	}
-	var currentKind string
-	err = tx.QueryRowContext(ctx,
-		"SELECT kind FROM credentials WHERE identity_id = "+p(1)+" ORDER BY created_at DESC, id DESC"+d.Limit(p(2)), //nolint:gosec // dialect text and placeholders only; values are bound
-		identityID, 1).Scan(&currentKind)
-	if errors.Is(err, sql.ErrNoRows) {
-		// Deny by default if a bootstrap-bound identity has no prior credential row.
-		return ErrMethodFixed
-	}
+	// An identity with no credential row has kind "", which no method matches.
+	currentKind, err := s.LastCredentialKind(ctx, tx, identityID)
 	if err != nil {
-		return s.db.Describe("identities: read prior credential kind", err)
+		return err
 	}
 	if currentKind != method {
 		return ErrMethodFixed

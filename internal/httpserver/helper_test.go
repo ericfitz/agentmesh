@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/ericfitz/agentmesh/internal/access"
+	"github.com/ericfitz/agentmesh/internal/credential"
 	"github.com/ericfitz/agentmesh/internal/handlers/handlerstest"
 	"github.com/ericfitz/agentmesh/internal/middleware"
 	"github.com/ericfitz/agentmesh/internal/store/pg"
@@ -57,14 +58,14 @@ func newFakeAuth() *fakeAuth {
 func (f *fakeAuth) Add(raw string, p access.Principal) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.byHash[tokens.Hash(raw)] = p
+	f.byHash[credential.Hash(raw)] = p
 }
 
 // Hook makes fn answer raw's Lookup.
 func (f *fakeAuth) Hook(raw string, fn func(context.Context) (access.Principal, error)) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.hooks[tokens.Hash(raw)] = fn
+	f.hooks[credential.Hash(raw)] = fn
 }
 
 func (f *fakeAuth) Lookup(ctx context.Context, hash string) (access.Principal, error) {

@@ -108,13 +108,13 @@ func (s *Store) Generations(ctx context.Context, tx dialect.Queryer, ids []int64
 	if len(ids) == 0 {
 		return result, nil
 	}
-	q := receiveQuery{d: s.db.Dialect()}
+	q := receiveQuery{dialect.Binder{D: s.db.Dialect()}}
 	//nolint:gosec // Only fixed SQL and dialect placeholders.
-	stmt := "SELECT id,watch_generation FROM sessions WHERE id IN " + q.watchIDs(ids) + " AND closed_at IS NULL AND lease_expires_at>" + q.d.NowPlusMillis(q.bind(-(s.opts.SessionRetention + store.SessionGrace).Milliseconds()))
+	stmt := "SELECT id,watch_generation FROM sessions WHERE id IN " + q.watchIDs(ids) + " AND closed_at IS NULL AND lease_expires_at>" + q.D.NowPlusMillis(q.Bind(-(s.opts.SessionRetention + store.SessionGrace).Milliseconds()))
 	if tx == nil {
 		tx = s.db.SQL()
 	}
-	rows, err := tx.QueryContext(ctx, stmt, q.args...)
+	rows, err := tx.QueryContext(ctx, stmt, q.Args...)
 	if err != nil {
 		return nil, s.db.Describe("delivery: watch generations", err)
 	}

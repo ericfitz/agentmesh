@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/ericfitz/agentmesh/internal/access"
+	"github.com/ericfitz/agentmesh/internal/credential"
 	"github.com/ericfitz/agentmesh/internal/store"
 	"github.com/ericfitz/agentmesh/internal/store/channels"
 	"github.com/ericfitz/agentmesh/internal/store/delivery"
@@ -79,7 +80,7 @@ func NewAgent(t *testing.T, env *storetest.Env, opts ...AgentOption) Agent {
 		name = env.Unique("agent")
 	}
 
-	raw, hash, err := tokens.New()
+	raw, hash, err := credential.New(credential.ServerToken)
 	if err != nil {
 		t.Fatalf("fixture.NewAgent: mint token: %v", err)
 	}
@@ -129,7 +130,7 @@ func NewAgent(t *testing.T, env *storetest.Env, opts ...AgentOption) Agent {
 	return Agent{
 		ID:      v.ID(),
 		Name:    v.Name(),
-		Token:   raw,
+		Token:   raw.Reveal(),
 		InboxID: inboxID,
 	}
 }
@@ -169,7 +170,7 @@ func NewChannel(t *testing.T, env *storetest.Env, creator Agent, acl ...access.E
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
 	db := env.DB
-	v, err := tokens.NewStore(db).Lookup(ctx, tokens.Hash(creator.Token))
+	v, err := tokens.NewStore(db).Lookup(ctx, credential.Hash(creator.Token))
 	if err != nil {
 		t.Fatal(err)
 	}

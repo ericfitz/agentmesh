@@ -65,9 +65,9 @@ func Form(ctx context.Context) map[string]string {
 	return m
 }
 
-// Body returns the JSON request body bytes validated by Decode for
+// body returns the JSON request body bytes validated by Decode for
 // registerClient and updateClient.
-func Body(ctx context.Context) []byte {
+func body(ctx context.Context) []byte {
 	b, _ := ctx.Value(bodyKey{}).([]byte)
 	return b
 }

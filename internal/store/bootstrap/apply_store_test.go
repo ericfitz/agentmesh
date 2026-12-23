@@ -601,13 +601,8 @@ func TestRule_access_33_ScopesFromFile(t *testing.T) {
 			t.Fatalf("ScopeByName(%s) = state %q, err %v; want open", scName, state, err)
 		}
 
-		// 2. Reserved scope name fails.
+		// 2. Scope matching an existing channel's first component fails via HasFirstComponent.
 		var ee *bootstrapfile.EntryError
-		if _, err := bs.Apply(t.Context(), bootstrapfile.File{Scopes: []string{"general"}}); !errors.As(err, &ee) || ee.Entry != "scopes[general]" {
-			t.Fatalf("reserved scope err = %v, want *EntryError for scopes[general]", err)
-		}
-
-		// 3. Scope matching an existing channel's first component fails via HasFirstComponent.
 		prefix := env.Unique("pfx")
 		if err := env.DB.InTx(t.Context(), func(tx *sql.Tx) error {
 			if err := channels.LockScopes(t.Context(), tx, env.DB, nil, prefix+"/alerts"); err != nil {

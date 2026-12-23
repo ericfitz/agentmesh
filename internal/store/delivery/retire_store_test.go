@@ -519,7 +519,11 @@ func retireActions(t *testing.T, r, sender receiver) []retireAction {
 			if _, err := idrow.LockLive(ctx, tx, db.Dialect(), who); err != nil {
 				return err
 			}
-			_, made, err := subscriptions(db).Subscribe(ctx, tx, who, sender.subs[0].ChannelID, true)
+			l, err := subscriptions(db).LockSubscription(ctx, tx, who, sender.subs[0].ChannelID)
+			if err != nil {
+				return err
+			}
+			_, made, err := l.Subscribe(ctx, true)
 			if err == nil && !made {
 				return errors.New("no subscription before retirement")
 			}

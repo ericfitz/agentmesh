@@ -81,9 +81,9 @@ func (h Handlers) RegisterClient(ctx context.Context, _ api.RegisterClientReques
 		return oauthErr(ctx, oauth.InvalidClient()), nil
 	}
 
-	// Decode JSON strictly from oauth.Body(ctx), never the generated request body.
+	// The body the oauth middleware checked, never the generated request body.
 	var body api.RegistrationRequest
-	if oerr := oauth.DecodeJSON(oauth.Body(ctx), &body); oerr != nil {
+	if oerr := oauth.DecodeBody(ctx, &body); oerr != nil {
 		return oauthErr(ctx, oerr), nil
 	}
 

@@ -31,19 +31,11 @@ var (
 )
 
 func component(n string) (string, error) {
-	if len(n) > 256 {
+	first, _, _ := strings.Cut(n, "/")
+	if first == "dm" || !name.ValidChannel(n) {
 		return "", ErrBadName
 	}
-	parts := strings.Split(n, "/")
-	if len(parts) > 4 || parts[0] == "dm" {
-		return "", ErrBadName
-	}
-	for _, part := range parts {
-		if !name.ValidComponent(part) {
-			return "", ErrBadName
-		}
-	}
-	return parts[0], nil
+	return first, nil
 }
 
 // LockScopes takes the authenticated principal (nil for trusted setup only).

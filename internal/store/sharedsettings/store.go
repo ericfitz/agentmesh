@@ -74,27 +74,15 @@ func Record(ctx context.Context, db *store.DB, values map[string]string) ([]Mism
 func record(ctx context.Context, db *store.DB, tx *sql.Tx, name, value string) (*Mismatch, error) {
 	d := db.Dialect()
 	p := d.Placeholder
-	setup, suffix, reset, err := d.ForUpdate(store.LockWait)
+	var recorded string
+	found, err := dialect.LockRead(ctx, tx, d, store.LockWait, func(err error) error { return db.Describe("sharedsettings: lock", err) }, func(suffix string) error {
+		return tx.QueryRowContext(ctx, "SELECT value FROM shared_settings WHERE name = "+p(1)+suffix, name).Scan(&recorded) //nolint:gosec // dialect placeholder and suffix only; the name is bound
+	})
 	if err != nil {
 		return nil, err
 	}
-	if setup != "" {
-		if _, err := tx.ExecContext(ctx, setup); err != nil {
-			return nil, db.Describe("sharedsettings: lock", err)
-		}
-	}
-	var recorded string
-	serr := tx.QueryRowContext(ctx, "SELECT value FROM shared_settings WHERE name = "+p(1)+suffix, name).Scan(&recorded) //nolint:gosec // dialect placeholder and suffix only; the name is bound
-	if serr != nil && !errors.Is(serr, sql.ErrNoRows) {
-		return nil, db.Describe("sharedsettings: read", serr)
-	}
-	if reset != "" {
-		if _, err := tx.ExecContext(ctx, reset); err != nil {
-			return nil, db.Describe("sharedsettings: lock", err)
-		}
-	}
 	switch {
-	case errors.Is(serr, sql.ErrNoRows):
+	case !found:
 		// A plain insert: a concurrent insert of the name makes this a unique
 		// violation, and Record runs the transaction again.
 		if _, err := tx.ExecContext(ctx,

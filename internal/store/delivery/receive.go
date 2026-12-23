@@ -134,28 +134,16 @@ func (s *Store) receive(ctx context.Context, tx dialect.Execer, p ReceiveParams)
 
 func (s *Store) lockBatch(ctx context.Context, tx dialect.Execer, who, id int64) (batchState, error) {
 	d := s.db.Dialect()
-	setup, suffix, reset, err := d.ForUpdate(store.LockWait)
+	p := d.Placeholder
+	var state batchState
+	found, err := dialect.LockRead(ctx, tx, d, store.LockWait, func(err error) error { return s.db.Describe("delivery: lock session", err) }, func(suffix string) error {
+		stmt := "SELECT next_batch_no,last_acked_batch,pending_batch_no FROM sessions WHERE id=" + p(1) + " AND identity_id=" + p(2) + suffix
+		return tx.QueryRowContext(ctx, stmt, id, who).Scan(&state.next, &state.last, &state.pending)
+	})
 	if err != nil {
 		return batchState{}, err
 	}
-	if setup != "" {
-		if _, err := tx.ExecContext(ctx, setup); err != nil {
-			return batchState{}, s.db.Describe("delivery: set receive lock timeout", err)
-		}
-	}
-	p := d.Placeholder
-	var state batchState
-	stmt := "SELECT next_batch_no,last_acked_batch,pending_batch_no FROM sessions WHERE id=" + p(1) + " AND identity_id=" + p(2) + suffix
-	err = tx.QueryRowContext(ctx, stmt, id, who).Scan(&state.next, &state.last, &state.pending)
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return batchState{}, s.db.Describe("delivery: lock session", err)
-	}
-	if reset != "" {
-		if _, e := tx.ExecContext(ctx, reset); e != nil {
-			return batchState{}, s.db.Describe("delivery: reset receive lock timeout", e)
-		}
-	}
-	if errors.Is(err, sql.ErrNoRows) {
+	if !found {
 		return batchState{}, ports.ErrSessionNotFound
 	}
 	// Read the clock after any wait, under the same lock as the batch numbers.
@@ -228,19 +216,19 @@ func (s *Store) acknowledge(ctx context.Context, tx dialect.Execer, req ReceiveP
 // same channel always has a different id. Neither position may go backward.
 func (s *Store) advance(ctx context.Context, tx dialect.Execer, req ReceiveParams, ids []int64) error {
 	const target = "CASE WHEN b.held_below_seq IS NULL THEN b.end_seq ELSE b.held_below_seq-1 END"
-	q := receiveQuery{d: s.db.Dialect()}
+	q := receiveQuery{dialect.Binder{D: s.db.Dialect()}}
 	//nolint:gosec // Fixed SQL and dialect placeholders. All ids are bound.
 	cursor := "UPDATE cursors c SET seq=GREATEST(c.seq,COALESCE((SELECT " + target + " FROM batch_channels b WHERE b.session_id=c.session_id AND b.subscription_id=c.subscription_id),c.seq)),gap_from_seq=NULL" +
-		" WHERE c.session_id=" + q.bind(req.SessionID) + " AND c.subscription_id IN " + q.ids(ids)
-	if _, err := tx.ExecContext(ctx, cursor, q.args...); err != nil {
+		" WHERE c.session_id=" + q.Bind(req.SessionID) + " AND c.subscription_id IN " + q.ids(ids)
+	if _, err := tx.ExecContext(ctx, cursor, q.Args...); err != nil {
 		return s.db.Describe("delivery: advance cursors", err)
 	}
-	q.args = nil
+	q.Args = nil
 	//nolint:gosec // Fixed SQL and dialect placeholders. All ids are bound.
-	mark := "UPDATE subscriptions s SET acked_seq=GREATEST(COALESCE(s.acked_seq,0),COALESCE((SELECT " + target + " FROM batch_channels b WHERE b.session_id=" + q.bind(req.SessionID) + " AND b.subscription_id=s.id),s.acked_seq,0))" +
-		" WHERE s.identity_id=" + q.bind(req.Caller.IdentityID()) + " AND s.id IN " + q.ids(ids) +
-		" AND EXISTS (SELECT 1 FROM cursors c WHERE c.session_id=" + q.bind(req.SessionID) + " AND c.subscription_id=s.id)"
-	if _, err := tx.ExecContext(ctx, mark, q.args...); err != nil {
+	mark := "UPDATE subscriptions s SET acked_seq=GREATEST(COALESCE(s.acked_seq,0),COALESCE((SELECT " + target + " FROM batch_channels b WHERE b.session_id=" + q.Bind(req.SessionID) + " AND b.subscription_id=s.id),s.acked_seq,0))" +
+		" WHERE s.identity_id=" + q.Bind(req.Caller.IdentityID()) + " AND s.id IN " + q.ids(ids) +
+		" AND EXISTS (SELECT 1 FROM cursors c WHERE c.session_id=" + q.Bind(req.SessionID) + " AND c.subscription_id=s.id)"
+	if _, err := tx.ExecContext(ctx, mark, q.Args...); err != nil {
 		return s.db.Describe("delivery: advance acknowledged marks", err)
 	}
 	return nil

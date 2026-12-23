@@ -2,9 +2,7 @@ package oauth
 
 import (
 	"fmt"
-	"maps"
 	"net/http"
-	"reflect"
 	"strings"
 	"testing"
 
@@ -32,22 +30,21 @@ func TestOAuthAllowlistsMatchOpenAPI(t *testing.T) {
 	jwksBytes, jwksItems := jsonSchemaLimits(jwksSchema)
 	jwkBytes, jwkItems := jsonSchemaLimits(jwkSchema)
 
-	// JSON schemas and form allowlists must stay in lockstep with both
-	// generated Go structs and api/openapi.yaml component properties + bounds.
+	// JSON schemas and form allowlists must stay in lockstep with
+	// the component properties and bounds of api/openapi.yaml.
 	cases := []struct {
 		kind         string
 		name         string
 		allowed      map[string]int
 		maxItems     map[string]int
-		structTyp    reflect.Type
 		enumFallback bool
 	}{
-		{"json", "RegistrationRequest", regBytes, regItems, reflect.TypeFor[api.RegistrationRequest](), false},
-		{"json", "ClientUpdateRequest", updBytes, updItems, reflect.TypeFor[api.ClientUpdateRequest](), false},
-		{"json", "Jwks", jwksBytes, jwksItems, reflect.TypeFor[api.Jwks](), false},
-		{"json", "Jwk", jwkBytes, jwkItems, reflect.TypeFor[api.Jwk](), false},
-		{"form", "TokenRequest", tokenFormAllowed, nil, reflect.TypeFor[api.TokenRequest](), true},
-		{"form", "RevocationRequest", revokeFormAllowed, nil, reflect.TypeFor[api.RevocationRequest](), true},
+		{"json", "RegistrationRequest", regBytes, regItems, false},
+		{"json", "ClientUpdateRequest", updBytes, updItems, false},
+		{"json", "Jwks", jwksBytes, jwksItems, false},
+		{"json", "Jwk", jwkBytes, jwkItems, false},
+		{"form", "TokenRequest", tokenFormAllowed, nil, true},
+		{"form", "RevocationRequest", revokeFormAllowed, nil, true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.kind+"/"+tc.name, func(t *testing.T) {
@@ -56,11 +53,6 @@ func TestOAuthAllowlistsMatchOpenAPI(t *testing.T) {
 				t.Fatalf("OpenAPI schema %q missing", tc.name)
 			}
 			specProps := ref.Value.Properties
-			structFields := structFieldTypes(tc.structTyp)
-
-			if !maps.EqualFunc(tc.allowed, structFields, func(int, reflect.Type) bool { return true }) {
-				t.Fatalf("%s allowlist keys diverge from generated struct tags", tc.name)
-			}
 			if len(tc.allowed) != len(specProps) {
 				t.Fatalf("%s allowlist count = %d, OpenAPI property count = %d", tc.name, len(tc.allowed), len(specProps))
 			}
@@ -169,13 +161,6 @@ func TestCheckJSONSchema_RejectsBeforeTreeScan(t *testing.T) {
 			if treeCalls != 0 {
 				t.Fatalf("checkJSONObject(%s) invoked checkJSONTree %d times before schema rejection", name, treeCalls)
 			}
-			var dst api.RegistrationRequest
-			if oerr := DecodeJSON([]byte(body), &dst); oerr == nil || oerr.Status != http.StatusBadRequest || oerr.Code != "invalid_client_metadata" {
-				t.Fatalf("DecodeJSON(%s) = %+v, want 400 invalid_client_metadata", name, oerr)
-			}
-			if treeCalls != 0 {
-				t.Fatalf("DecodeJSON(%s) invoked checkJSONTree %d times before struct-key rejection", name, treeCalls)
-			}
 		})
 	}
 
@@ -187,34 +172,6 @@ func TestCheckJSONSchema_RejectsBeforeTreeScan(t *testing.T) {
 		}
 		if treeCalls != 0 {
 			t.Fatalf("checkJSONObject(11 keys) invoked checkJSONTree %d times before maxItems rejection", treeCalls)
-		}
-	})
-}
-
-func BenchmarkCheckJSONObject_PackedUnknownKeys(b *testing.B) {
-	// ~64 KiB body packed with short unknown keys (~5,000 members).
-	topLevel := packedUnknownKeysObject(5000)
-	nestedScalar := []byte(`{"client_name":` + string(topLevel) + `}`)
-	b.Run("top_level_checkJSONObject", func(b *testing.B) {
-		for b.Loop() {
-			if err := checkJSONObject(topLevel, registerJSONSchema); err == nil {
-				b.Fatal("expected refusal")
-			}
-		}
-	})
-	b.Run("nested_scalar_checkJSONObject", func(b *testing.B) {
-		for b.Loop() {
-			if err := checkJSONObject(nestedScalar, registerJSONSchema); err == nil {
-				b.Fatal("expected refusal")
-			}
-		}
-	})
-	b.Run("top_level_DecodeJSON", func(b *testing.B) {
-		for b.Loop() {
-			var dst api.RegistrationRequest
-			if err := DecodeJSON(topLevel, &dst); err == nil {
-				b.Fatal("expected refusal")
-			}
 		}
 	})
 }

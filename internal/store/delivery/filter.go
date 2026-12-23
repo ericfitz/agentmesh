@@ -21,13 +21,13 @@ func (s *Store) CheckFilter(ctx context.Context, tx dialect.Queryer, p access.Pr
 	if len(ids) > 100 {
 		return errors.New("delivery: too many filter channels")
 	}
-	q := receiveQuery{d: s.db.Dialect()}
+	q := receiveQuery{dialect.Binder{D: s.db.Dialect()}}
 	//nolint:gosec // Fixed joins and dialect placeholders only.
 	stmt := "SELECT ch.id,sub.id" + q.permissionColumns() +
-		" FROM channels ch LEFT JOIN subscriptions sub ON sub.channel_id=ch.id AND sub.identity_id=" + q.bind(p.IdentityID()) +
-		permissionJoins(q.bind(p.IdentityID())) +
+		" FROM channels ch LEFT JOIN subscriptions sub ON sub.channel_id=ch.id AND sub.identity_id=" + q.Bind(p.IdentityID()) +
+		permissionJoins(q.Bind(p.IdentityID())) +
 		" WHERE ch.live_name IS NOT NULL AND ch.id IN " + q.ids(ids)
-	rows, err := tx.QueryContext(ctx, stmt, q.args...)
+	rows, err := tx.QueryContext(ctx, stmt, q.Args...)
 	if err != nil {
 		return s.db.Describe("delivery: load filter channels", err)
 	}

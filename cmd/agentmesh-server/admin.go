@@ -18,6 +18,7 @@ import (
 	"github.com/ericfitz/agentmesh/internal/credential"
 	"github.com/ericfitz/agentmesh/internal/handlers/identity"
 	"github.com/ericfitz/agentmesh/internal/middleware"
+	"github.com/ericfitz/agentmesh/internal/name"
 	"github.com/ericfitz/agentmesh/internal/oauth"
 	"github.com/ericfitz/agentmesh/internal/problem"
 	"github.com/ericfitz/agentmesh/internal/store"
@@ -26,6 +27,8 @@ import (
 	storedelivery "github.com/ericfitz/agentmesh/internal/store/delivery"
 	"github.com/ericfitz/agentmesh/internal/store/dialect"
 	"github.com/ericfitz/agentmesh/internal/store/identities"
+	"github.com/ericfitz/agentmesh/internal/store/idrow"
+	"github.com/ericfitz/agentmesh/internal/store/locks"
 	"github.com/ericfitz/agentmesh/internal/store/ports"
 	"github.com/ericfitz/agentmesh/internal/store/schema"
 )
@@ -175,6 +178,59 @@ func hostAdminStore(ctx context.Context, cfgPath string, env []string, cmd strin
 	return db, ids, exitOK
 }
 
+// hostIdentityCommand runs the shared steps of a host command on the existing
+// identity idName: it checks the name, opens the store and, in one transaction,
+// locks the administrator list, finds the identity and calls fn with its id;
+// then it audits the outcome (log-05). fn answers ports.ErrNotFound for an
+// identity that has gone, and the id of a row it inserted, or 0, which is
+// reported when the commit's outcome is unknown.
+//
+// Global lock order: lock_rows("admins") -> ViewByName (on tx) -> fn's locks.
+func hostIdentityCommand(ctx context.Context, cfgPath, idName, cmd, op string, env []string, stderr io.Writer,
+	fn func(ctx context.Context, tx *sql.Tx, db *store.DB, ids *identities.Store, id int64) (inserted int64, err error),
+) int {
+	if !name.ValidComponent(idName) {
+		return failHostProblem(ctx, stderr, cmd, op, "", nil,
+			problem.Validation(problem.MemberError{Member: "name", Reason: "invalid name"}), 0)
+	}
+	db, ids, code := hostAdminStore(ctx, cfgPath, env, cmd, stderr)
+	if db == nil {
+		return code
+	}
+	defer func() { _ = db.Close() }()
+
+	txCtx, cancel := context.WithTimeout(ctx, hostAdminTxTimeout)
+	defer cancel()
+
+	var targetID, inserted int64
+	err := db.InTx(txCtx, func(tx *sql.Tx) error {
+		targetID, inserted = 0, 0
+		if err := locks.Acquire(txCtx, tx, db.Dialect(), "admins", store.LockWait); err != nil {
+			return err
+		}
+		v, err := idrow.ViewByName(txCtx, tx, db.Dialect(), idName)
+		if err == nil {
+			targetID = v.ID()
+			inserted, err = fn(txCtx, tx, db, ids, targetID)
+		}
+		if errors.Is(err, ports.ErrNotFound) {
+			return problem.New(problem.NotFound, "identity "+idName+" not found")
+		}
+		return err
+	})
+	// As the API records it: the id is the target ("" until the name resolves)
+	// and the name goes in target_name.
+	target, targetName := "", slog.String("target_name", idName)
+	if targetID > 0 {
+		target = strconv.FormatInt(targetID, 10)
+	}
+	if err != nil {
+		return failHostProblem(txCtx, stderr, cmd, op, target, db, err, inserted, targetName)
+	}
+	hostAudit(ctx, stderr, op, target, "ok", targetName)
+	return exitOK
+}
+
 // hostAudit writes one administrative-action line (log-05) to stderr at level
 // info with audit: true, actor: "host", and os_uid so log_level cannot hide it.
 func hostAudit(ctx context.Context, stderr io.Writer, operation, target, outcome string, attrs ...slog.Attr) {
@@ -198,17 +254,6 @@ func hostAudit(ctx context.Context, stderr io.Writer, operation, target, outcome
 		a = append(a, at)
 	}
 	middleware.NewLogger(stderr, slog.LevelInfo).LogAttrs(context.WithoutCancel(ctx), slog.LevelInfo, "audit", a...)
-}
-
-// identityTarget is the audit target of a host command on an existing identity,
-// as the API records it: the id is the target ("" until the name resolves) and
-// the name goes in target_name.
-func identityTarget(id int64, name string) (string, slog.Attr) {
-	target := ""
-	if id > 0 {
-		target = strconv.FormatInt(id, 10)
-	}
-	return target, slog.String("target_name", name)
 }
 
 // hostProblem maps a store or domain error from a host admin command into a
@@ -364,7 +409,7 @@ func loadJWKSFile(path string) ([]credential.JWK, string) {
 		return nil, "--jwks-file: exceeds 64 KiB limit"
 	}
 	var jwks api.Jwks
-	if oerr := oauth.DecodeJSON(data, &jwks); oerr != nil {
+	if oerr := oauth.DecodeJWKS(data, &jwks); oerr != nil {
 		return nil, "--jwks-file: invalid key set"
 	}
 	keys := identity.APIToCredentialJWKs(&jwks)

@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/ericfitz/agentmesh/internal/access"
+	"github.com/ericfitz/agentmesh/internal/credential"
 	"github.com/ericfitz/agentmesh/internal/store/tokens"
 )
 
@@ -33,9 +34,9 @@ func SeedIdentity(t *testing.T, env *Env, name string, kind access.Kind, admin b
 }
 
 // SeedToken stores a new token of lifetime for identityID and returns it raw.
-func SeedToken(t *testing.T, env *Env, identityID int64, lifetime time.Duration) (raw string) {
+func SeedToken(t *testing.T, env *Env, identityID int64, lifetime time.Duration) string {
 	t.Helper()
-	raw, hash, err := tokens.New()
+	raw, hash, err := credential.New(credential.ServerToken)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -48,5 +49,5 @@ func SeedToken(t *testing.T, env *Env, identityID int64, lifetime time.Duration)
 	if err != nil {
 		t.Fatal(env.DB.Describe("storetest: seed token", err))
 	}
-	return raw
+	return raw.Reveal()
 }

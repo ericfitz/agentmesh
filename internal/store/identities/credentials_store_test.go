@@ -169,7 +169,7 @@ func TestRule_identity_20_OneValidCredential(t *testing.T) {
 		if err != nil {
 			t.Fatalf("ValidCredential after SetSecret: %v", err)
 		}
-		if got.Kind != "client_secret_basic" || got.SecretHash != hash2 || len(got.Keys) != 0 {
+		if got.Kind != "client_secret_basic" || got.SecretHash != hash2 {
 			t.Fatalf("ValidCredential = %+v, want kind=client_secret_basic hash=%s", got, hash2)
 		}
 
@@ -219,12 +219,16 @@ func TestRule_identity_20_OneValidCredential(t *testing.T) {
 		if gotKeys.Kind != "private_key_jwt" || gotKeys.SecretHash != "" {
 			t.Fatalf("ValidCredential = (kind=%q, hash=%q), want private_key_jwt with empty hash", gotKeys.Kind, gotKeys.SecretHash)
 		}
-		if len(gotKeys.Keys) != len(wantKeys) {
-			t.Fatalf("loaded %d keys, want %d", len(gotKeys.Keys), len(wantKeys))
+		stored, err := s.CredentialKeys(ctx, env.DB.SQL(), gotKeys.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(stored) != len(wantKeys) {
+			t.Fatalf("loaded %d keys, want %d", len(stored), len(wantKeys))
 		}
 		for i := range wantKeys {
-			if gotKeys.Keys[i] != wantKeys[i] {
-				t.Fatalf("key[%d] = %+v, want %+v", i, gotKeys.Keys[i], wantKeys[i])
+			if stored[i] != wantKeys[i] {
+				t.Fatalf("key[%d] = %+v, want %+v", i, stored[i], wantKeys[i])
 			}
 		}
 

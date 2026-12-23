@@ -62,13 +62,10 @@ type channelBinding struct {
 	Found     bool
 }
 
-// Apply runs the whole file in one transaction under the bootstrap lock row.
+// Apply runs a file bootstrapfile has parsed, and so validated, in one transaction under the bootstrap lock row.
 // Every conflict or invalid entry returns *bootstrapfile.EntryError and rolls
 // the whole transaction back.
 func (s *Store) Apply(ctx context.Context, f bootstrapfile.File) (Result, error) {
-	if err := validateFile(f); err != nil {
-		return Result{}, err
-	}
 	var res Result
 	err := s.db.InTx(ctx, func(tx *sql.Tx) error {
 		res = Result{}
@@ -82,103 +79,6 @@ func (s *Store) Apply(ctx context.Context, f bootstrapfile.File) (Result, error)
 
 func entryErr(entry, reason string) error {
 	return &bootstrapfile.EntryError{Entry: entry, Reason: reason}
-}
-
-// validateFile enforces structural and cross-entry invariants before opening a
-// transaction, so both bootstrapfile.Load output and Go-constructed File values
-// fail fast with *bootstrapfile.EntryError.
-func validateFile(f bootstrapfile.File) error {
-	seenScopes := make(map[string]struct{}, len(f.Scopes))
-	for _, sc := range f.Scopes {
-		if !name.Valid(sc) {
-			return entryErr("scopes["+sc+"]", "invalid or reserved scope name")
-		}
-		if _, dup := seenScopes[sc]; dup {
-			return entryErr("scopes["+sc+"]", "duplicate scope name")
-		}
-		seenScopes[sc] = struct{}{}
-	}
-
-	declaredIDs := make(map[string]bootstrapfile.Identity, len(f.Identities))
-	seenSecrets := make(map[string]string, len(f.Identities))
-	for _, id := range f.Identities {
-		if !name.Valid(id.Name) {
-			return entryErr("identities["+id.Name+"]", "invalid or reserved identity name")
-		}
-		if _, dup := declaredIDs[id.Name]; dup {
-			return entryErr("identities["+id.Name+"]", "duplicate identity name")
-		}
-		if !id.Secret.IsZero() && len(id.Keys) > 0 {
-			return entryErr("identities["+id.Name+"]", "cannot set both secret_file and jwks")
-		}
-		if !id.Secret.IsZero() {
-			h := credential.Hash(id.Secret.Reveal())
-			if prev, dup := seenSecrets[h]; dup {
-				return entryErr("identities["+id.Name+"]", fmt.Sprintf("duplicate secret value (already used by identities[%s])", prev))
-			}
-			seenSecrets[h] = id.Name
-		}
-		declaredIDs[id.Name] = id
-	}
-
-	seenAdmins := make(map[string]struct{}, len(f.Admins))
-	for _, a := range f.Admins {
-		if _, dup := seenAdmins[a]; dup {
-			return entryErr("admins["+a+"]", "duplicate administrator reference")
-		}
-		ident, ok := declaredIDs[a]
-		if !ok {
-			return entryErr("admins["+a+"]", "identity was not created by the bootstrap file")
-		}
-		if ident.Scope != "" {
-			return entryErr("admins["+a+"]", "scoped identity cannot be an administrator")
-		}
-		seenAdmins[a] = struct{}{}
-	}
-
-	seenTokenLabels := make(map[string]struct{}, len(f.Tokens))
-	seenTokenHashes := make(map[string]string, len(f.Tokens))
-	for _, tok := range f.Tokens {
-		if tok.Label == "" || !name.ValidComponent(tok.Label) {
-			return entryErr("enrollment_tokens["+tok.Label+"]", "invalid token label")
-		}
-		if _, dup := seenTokenLabels[tok.Label]; dup {
-			return entryErr("enrollment_tokens["+tok.Label+"]", "duplicate token label")
-		}
-		if tok.Value.IsZero() {
-			return entryErr("enrollment_tokens["+tok.Label+"]", "token_file value is empty")
-		}
-		if tok.IdentityName != "" && !name.Valid(tok.IdentityName) {
-			return entryErr("enrollment_tokens["+tok.Label+"]", "invalid or reserved identity_name")
-		}
-		h := credential.Hash(tok.Value.Reveal())
-		if prev, dup := seenTokenHashes[h]; dup {
-			return entryErr("enrollment_tokens["+tok.Label+"]", fmt.Sprintf("duplicate token value (already used by enrollment_tokens[%s])", prev))
-		}
-		seenTokenLabels[tok.Label] = struct{}{}
-		seenTokenHashes[h] = tok.Label
-	}
-
-	seenChannels := make(map[string]struct{}, len(f.Channels))
-	for _, ch := range f.Channels {
-		if ch.Name == "" || ch.Name == "general" {
-			return entryErr("channels["+ch.Name+"]", "invalid or reserved channel name")
-		}
-		if _, dup := seenChannels[ch.Name]; dup {
-			return entryErr("channels["+ch.Name+"]", "duplicate channel name")
-		}
-		if !ch.DefaultACL {
-			for _, e := range ch.ACL {
-				if !e.Group {
-					if _, ok := declaredIDs[e.Principal]; !ok {
-						return entryErr("channels["+ch.Name+"]", fmt.Sprintf("ACL principal %q is not a group or declared identity", e.Principal))
-					}
-				}
-			}
-		}
-		seenChannels[ch.Name] = struct{}{}
-	}
-	return nil
 }
 
 func (s *Store) applyTx(ctx context.Context, tx *sql.Tx, f bootstrapfile.File, res *Result) error {
@@ -402,7 +302,7 @@ func (s *Store) applyIdentities(
 			if !sameScope(v, wantScope) {
 				return nil, nil, entryErr(entry, "bound identity belongs to a different scope")
 			}
-			gotMethod, err := s.identityCredentialKind(ctx, tx, boundID)
+			gotMethod, err := s.ids.LastCredentialKind(ctx, tx, boundID)
 			if err != nil {
 				return nil, nil, err
 			}
@@ -741,22 +641,6 @@ func (s *Store) insertBinding(ctx context.Context, tx *sql.Tx, kind, entryName s
 		return s.db.Describe("bootstrap: insert binding", err)
 	}
 	return nil
-}
-
-func (s *Store) identityCredentialKind(ctx context.Context, q dialect.Queryer, identityID int64) (string, error) {
-	d := s.db.Dialect()
-	p := d.Placeholder
-	var kind string
-	err := q.QueryRowContext(ctx,
-		"SELECT kind FROM credentials WHERE identity_id = "+p(1)+" ORDER BY id DESC"+d.Limit(p(2)), //nolint:gosec // dialect text and placeholders only; values are bound
-		identityID, 1).Scan(&kind)
-	if errors.Is(err, sql.ErrNoRows) {
-		return "", nil
-	}
-	if err != nil {
-		return "", s.db.Describe("bootstrap: read credential kind", err)
-	}
-	return kind, nil
 }
 
 func (s *Store) hasAdminRef(ctx context.Context, q dialect.Queryer, identityID int64) (bool, error) {

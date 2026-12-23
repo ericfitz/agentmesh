@@ -88,11 +88,8 @@ func decodeCoord32(s string) ([]byte, error) {
 	if len(s) != coordB64Len {
 		return nil, ErrBadKeys
 	}
-	for i := range len(s) {
-		c := s[i]
-		if (c < 'A' || c > 'Z') && (c < 'a' || c > 'z') && (c < '0' || c > '9') && c != '-' && c != '_' {
-			return nil, ErrBadKeys
-		}
+	if !Base64URL(s) {
+		return nil, ErrBadKeys
 	}
 	b, err := base64.RawURLEncoding.Strict().DecodeString(s)
 	if err != nil || len(b) != coordBytes {

@@ -117,11 +117,8 @@ func (s *Store) List(ctx context.Context, q dialect.Queryer, f ListFilter) (item
 
 	d := s.db.Dialect()
 	p := d.Placeholder
-	args := []any{d.Bool(true), -store.SessionGrace.Milliseconds()}
-	nextArg := func(v any) string {
-		args = append(args, v)
-		return p(len(args))
-	}
+	args := dialect.Binder{D: d, Args: []any{d.Bool(true), -store.SessionGrace.Milliseconds()}}
+	nextArg := args.Bind
 
 	var b strings.Builder
 	b.WriteString("SELECT id, name, kind, CASE WHEN admin = ")
@@ -157,7 +154,7 @@ func (s *Store) List(ctx context.Context, q dialect.Queryer, f ListFilter) (item
 	b.WriteString(" ORDER BY name ASC, id ASC ")
 	b.WriteString(d.Limit(nextArg(f.Limit + 1)))
 
-	rows, err := q.QueryContext(ctx, b.String(), args...)
+	rows, err := q.QueryContext(ctx, b.String(), args.Args...)
 	if err != nil {
 		return nil, false, s.db.Describe("identities: list", err)
 	}
@@ -193,11 +190,8 @@ func (s *Store) Describe(ctx context.Context, q dialect.Queryer, caller access.P
 
 	d := s.db.Dialect()
 	p := d.Placeholder
-	args := []any{d.Bool(true), -store.SessionGrace.Milliseconds(), id}
-	nextArg := func(v any) string {
-		args = append(args, v)
-		return p(len(args))
-	}
+	args := dialect.Binder{D: d, Args: []any{d.Bool(true), -store.SessionGrace.Milliseconds(), id}}
+	nextArg := args.Bind
 
 	var b strings.Builder
 	b.WriteString("SELECT id, name, kind, CASE WHEN admin = ")
@@ -218,7 +212,7 @@ func (s *Store) Describe(ctx context.Context, q dialect.Queryer, caller access.P
 		b.WriteString(")")
 	}
 
-	row := q.QueryRowContext(ctx, b.String(), args...)
+	row := q.QueryRowContext(ctx, b.String(), args.Args...)
 	it, err := scanListed(row.Scan)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Listed{}, ports.ErrNotFound

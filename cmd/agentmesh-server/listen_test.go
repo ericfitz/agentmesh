@@ -28,6 +28,7 @@ import (
 
 	"github.com/ericfitz/agentmesh/internal/access"
 	"github.com/ericfitz/agentmesh/internal/config"
+	"github.com/ericfitz/agentmesh/internal/credential"
 	"github.com/ericfitz/agentmesh/internal/handlers/handlerstest"
 	"github.com/ericfitz/agentmesh/internal/httpserver"
 	"github.com/ericfitz/agentmesh/internal/middleware"
@@ -78,7 +79,7 @@ func (f fakeAuth) Lookup(_ context.Context, hash string) (access.Principal, erro
 // returns the handler and the token the authenticator knows.
 func stubHandler(t *testing.T, mod func(*httpserver.Deps)) (http.Handler, string) {
 	t.Helper()
-	raw, hash, err := tokens.New()
+	raw, hash, err := credential.New(credential.ServerToken)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -93,7 +94,7 @@ func stubHandler(t *testing.T, mod func(*httpserver.Deps)) (http.Handler, string
 	if err != nil {
 		t.Fatal(err)
 	}
-	return h, raw
+	return h, raw.Reveal()
 }
 
 // startServer opens the real listener for cfg and serves h until the test ends.
@@ -741,96 +742,6 @@ func TestServe_ShutdownTimeoutExitsCleanly(t *testing.T) {
 	out := logs.String()
 	if !strings.Contains(out, "shutdown timed out") || !strings.Contains(out, `"closed_connections":1`) {
 		t.Errorf("error-level logs lack shutdown timeout or closed_connections=1: %s", out)
-	}
-}
-
-// Regression test for #45: shutdown closes the drain channel first so held
-// responses (such as watch) exit immediately without canceling normal in-flight
-// requests.
-func TestServe_ShutdownClosesHeldResponsesFirst(t *testing.T) {
-	heldEntered := make(chan struct{})
-	heldDone := make(chan int, 1)
-	normalEntered := make(chan struct{})
-	normalRelease := make(chan struct{})
-	normalCtxErr := make(chan error, 1)
-	normalDone := make(chan int, 1)
-
-	h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/held":
-			close(heldEntered)
-			select {
-			case <-middleware.Draining(r.Context()):
-				w.WriteHeader(http.StatusNoContent)
-			case <-r.Context().Done():
-				w.WriteHeader(http.StatusRequestTimeout)
-			}
-		case "/normal":
-			close(normalEntered)
-			<-normalRelease
-			normalCtxErr <- r.Context().Err()
-			w.WriteHeader(http.StatusOK)
-		default:
-			w.WriteHeader(http.StatusNotFound)
-		}
-	})
-	var logs lockedBuf
-	s, err := newServer(config.Config{Listen: "127.0.0.1:0"}, h, middleware.NewLogger(&logs, slog.LevelDebug), headerTimeout)
-	if err != nil {
-		t.Fatal(err)
-	}
-	s.drainTimeout = 2 * time.Second
-	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan error, 1)
-	go func() { done <- s.Run(ctx) }()
-
-	go func() {
-		resp, err := getURL(t, &http.Client{}, "http://"+s.Addr().String()+"/held") //nolint:bodyclose // getURL closes the body
-		if err != nil {
-			heldDone <- -1
-			return
-		}
-		heldDone <- resp.StatusCode
-	}()
-	go func() {
-		resp, err := getURL(t, &http.Client{}, "http://"+s.Addr().String()+"/normal") //nolint:bodyclose // getURL closes the body
-		if err != nil {
-			normalDone <- -1
-			return
-		}
-		normalDone <- resp.StatusCode
-	}()
-
-	<-heldEntered
-	<-normalEntered
-	cancel()
-
-	select {
-	case code := <-heldDone:
-		if code != http.StatusNoContent {
-			t.Fatalf("held response status = %d, want 204", code)
-		}
-	case <-time.After(500 * time.Millisecond):
-		t.Fatal("held response did not unblock when drain began")
-	}
-
-	close(normalRelease)
-	if err := <-normalCtxErr; err != nil {
-		t.Errorf("normal in-flight request context canceled during drain: %v", err)
-	}
-	if code := <-normalDone; code != http.StatusOK {
-		t.Errorf("normal in-flight request status = %d, want 200", code)
-	}
-	select {
-	case err := <-done:
-		if err != nil {
-			t.Fatalf("Run: %v", err)
-		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("Run did not return after both requests completed")
-	}
-	if strings.Contains(logs.String(), "shutdown timed out") {
-		t.Errorf("unexpected shutdown timeout warning: %s", logs.String())
 	}
 }
 

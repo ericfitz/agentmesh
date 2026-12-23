@@ -28,9 +28,9 @@ func (q *receiveQuery) watchFloor(ws []WatchQuery) string {
 		if w.After != nil {
 			id, after = w.SessionID, *w.After
 		}
-		floor.WriteString(" WHEN " + q.bind(id) + " THEN " + q.bind(after))
+		floor.WriteString(" WHEN " + q.Bind(id) + " THEN " + q.Bind(after))
 	}
-	if q.d.Engine() == dialect.Postgres {
+	if q.D.Engine() == dialect.Postgres {
 		floor.WriteString(" ELSE CAST(NULL AS BIGINT) END")
 	} else {
 		floor.WriteString(" ELSE NULL END")
@@ -47,12 +47,12 @@ func (q *receiveQuery) watchStatement(ws []WatchQuery, ids, changed []int64, det
 	// cursors. Otherwise a merged CTE may evaluate a 1,000-arm CASE
 	// for every subscription of every watcher.
 	selectSessions := "(SELECT /*+ MATERIALIZE */ "
-	if q.d.Engine() == dialect.Postgres {
+	if q.D.Engine() == dialect.Postgres {
 		selectSessions = "MATERIALIZED (SELECT "
 	}
 	//nolint:gosec // SQL contains only fixed fragments and dialect placeholders.
 	stmt := "WITH watching_sessions AS " + selectSessions + "se.id,se.identity_id," + q.watchFloor(ws) + " AS after_seq" +
-		" FROM sessions se WHERE se.id IN " + q.watchIDs(ids) + " AND se.closed_at IS NULL AND se.lease_expires_at>" + q.d.NowPlusMillis(q.bind(-store.SessionGrace.Milliseconds())) + ")," +
+		" FROM sessions se WHERE se.id IN " + q.watchIDs(ids) + " AND se.closed_at IS NULL AND se.lease_expires_at>" + q.D.NowPlusMillis(q.Bind(-store.SessionGrace.Milliseconds())) + ")," +
 		" watching AS (SELECT r.session_id,sub.channel_id,COALESCE(se.after_seq,r.seq) AS floor_seq" +
 		" FROM watching_sessions se JOIN cursors r ON r.session_id=se.id" +
 		" JOIN subscriptions sub ON sub.id=r.subscription_id AND sub.identity_id=se.identity_id"
@@ -67,7 +67,7 @@ func (q *receiveQuery) watchStatement(ws []WatchQuery, ids, changed []int64, det
 		" waiting AS (SELECT b.session_id,b.channel_id,a.highest,a.amount FROM watching b" +
 		" LEFT JOIN pending p ON p.session_id=b.session_id AND p.channel_id=b.channel_id" +
 		" CROSS JOIN LATERAL (SELECT MAX(chosen.seq) AS highest,COUNT(*) AS amount FROM (" + q.watchCount(detect) + ") chosen) a WHERE a.amount>0)"
-	return stmt + " SELECT se.id,i.id,i.name,i.kind,CASE WHEN i.admin=" + q.bind(q.d.Bool(true)) + " THEN 1 ELSE 0 END," +
+	return stmt + " SELECT se.id,i.id,i.name,i.kind,CASE WHEN i.admin=" + q.Bind(q.D.Bool(true)) + " THEN 1 ELSE 0 END," +
 		"i.scope_id,ch.id,waiting.highest,waiting.amount" + q.permissionColumns() +
 		" FROM waiting JOIN sessions se ON se.id=waiting.session_id JOIN identities i ON i.id=se.identity_id AND i.retired_at IS NULL" +
 		" JOIN channels ch ON ch.id=waiting.channel_id AND ch.live_name IS NOT NULL" +
@@ -95,7 +95,7 @@ func (q *receiveQuery) watchCount(detect bool) string {
 	// With a direct session_id filter Oracle sorted the whole range
 	// before stopping. A NULL session id belongs to no live session.
 	other := "COALESCE((SELECT owner_row.session_id FROM messages owner_row WHERE owner_row.ROWID=m.ROWID),0)<>b.session_id"
-	if q.d.Engine() == dialect.Postgres {
+	if q.D.Engine() == dialect.Postgres {
 		bounds = "(m.channel_id,m.seq)>(b.channel_id,b.floor_seq) AND m.channel_id<=b.channel_id"
 		// All session IDs are positive. COALESCE retains sessionless messages.
 		// In a 90k own-message fixture IS NULL OR <> estimated one qualifying
@@ -154,12 +154,12 @@ func (s *Store) watchSummary(ctx context.Context, tx dialect.Queryer, ws []Watch
 		byID[w.SessionID] = w
 		ids[i] = w.SessionID
 	}
-	q := receiveQuery{d: s.db.Dialect()}
+	q := receiveQuery{dialect.Binder{D: s.db.Dialect()}}
 	stmt := q.watchStatement(ws, ids, changed, detect)
 	if tx == nil {
 		tx = s.db.SQL()
 	}
-	rows, err := tx.QueryContext(ctx, stmt, q.args...)
+	rows, err := tx.QueryContext(ctx, stmt, q.Args...)
 	if err != nil {
 		return nil, s.db.Describe("delivery: select watch candidates", err)
 	}
@@ -239,12 +239,12 @@ func (s *Store) SubscribedIdentities(ctx context.Context, ids, channels []int64)
 	if len(ids) == 0 || len(channels) == 0 {
 		return found, nil
 	}
-	q := receiveQuery{d: s.db.Dialect()}
+	q := receiveQuery{dialect.Binder{D: s.db.Dialect()}}
 	// Both lists share the same width, so there are three statement texts.
 	width := watchWidth(max(len(ids), len(channels)))
 	//nolint:gosec // Fixed SQL and dialect placeholders only.
 	stmt := "SELECT DISTINCT identity_id FROM subscriptions WHERE identity_id IN " + q.paddedIDs(ids, width) + " AND channel_id IN " + q.paddedIDs(channels, width)
-	rows, err := s.db.SQL().QueryContext(ctx, stmt, q.args...)
+	rows, err := s.db.SQL().QueryContext(ctx, stmt, q.Args...)
 	if err != nil {
 		return nil, s.db.Describe("delivery: watch subscriptions", err)
 	}

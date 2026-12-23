@@ -119,12 +119,11 @@ func newServer(cfg config.Config, h http.Handler, log *slog.Logger, header time.
 		log = slog.New(slog.DiscardHandler)
 	}
 	kind := listenerKind(ln.Addr(), tlsCfg != nil)
-	draining := make(chan struct{})
 	s := &server{
 		ln:           ln,
 		tls:          tlsCfg,
 		log:          log,
-		draining:     draining,
+		draining:     make(chan struct{}),
 		drainTimeout: httpDrainTimeout,
 		conns:        map[net.Conn]struct{}{},
 	}
@@ -141,9 +140,6 @@ func newServer(cfg config.Config, h http.Handler, log *slog.Logger, header time.
 		// Each connection carries its listener's kind for the Host check (api-35).
 		ConnContext: func(ctx context.Context, _ net.Conn) context.Context {
 			return middleware.WithListenerKind(ctx, kind)
-		},
-		BaseContext: func(net.Listener) context.Context {
-			return middleware.WithDraining(context.Background(), draining)
 		},
 		ConnState: func(c net.Conn, st http.ConnState) {
 			s.connMu.Lock()

@@ -21,11 +21,11 @@ import (
 	"github.com/ericfitz/agentmesh/internal/api"
 	"github.com/ericfitz/agentmesh/internal/apitest"
 	"github.com/ericfitz/agentmesh/internal/config"
+	"github.com/ericfitz/agentmesh/internal/credential"
 	"github.com/ericfitz/agentmesh/internal/middleware"
 	"github.com/ericfitz/agentmesh/internal/problem"
 	"github.com/ericfitz/agentmesh/internal/store/fixture"
 	"github.com/ericfitz/agentmesh/internal/store/hook"
-	"github.com/ericfitz/agentmesh/internal/store/tokens"
 )
 
 func TestRule_api_20_RegistrationLimit(t *testing.T) {
@@ -445,7 +445,7 @@ func testDeadWatch(t *testing.T, trigger, outcome string, reference map[string][
 	assertNoSecretInLog(t, string(encoded), map[string]string{"filter name": channelName})
 	assertNoSecretInLog(t, log, map[string]string{
 		"raw session path": "/v1/sessions/" + sid + "/", "content": sentinel, "basic": basic,
-		"server token": tokens.Prefix, "client secret": "amsec_", "registration token": "amreg_", "enrollment token": "amenr_",
+		"server token": "amtok_", "client secret": "amsec_", "registration token": "amreg_", "enrollment token": "amenr_",
 	})
 }
 
@@ -497,11 +497,11 @@ func checkDeadRequest(t *testing.T, in *apitest.Instance, agent fixture.Agent, o
 		t.Errorf("%s wrong dead-token log context", op)
 	}
 	if reference[op] == nil {
-		unknown, _, err := tokens.New()
+		unknown, _, err := credential.New(credential.ServerToken)
 		if err != nil {
 			t.Fatal("cannot create unknown token")
 		}
-		reference[op] = request(fixture.Agent{Token: unknown})
+		reference[op] = request(fixture.Agent{Token: unknown.Reveal()})
 	}
 	if !bytes.Equal(raw, reference[op]) {
 		t.Errorf("%s disclosed token death in refusal", op)

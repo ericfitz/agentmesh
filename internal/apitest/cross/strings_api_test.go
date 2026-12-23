@@ -153,8 +153,13 @@ func TestRule_glossary_07_ByteBounds(t *testing.T) {
 		t.Fatalf("identity/createIdentity kid 128 bytes = HTTP %d, want 201", st)
 	}
 
-	cred, err := identities.NewStore(in.Env.DB, identities.Seams{}).ValidCredential(t.Context(), in.Env.DB.SQL(), created.Identity.Id)
-	if err != nil || len(cred.Keys) != 1 || cred.Keys[0].Kid != exactKid {
+	ids := identities.NewStore(in.Env.DB, identities.Seams{})
+	cred, err := ids.ValidCredential(t.Context(), in.Env.DB.SQL(), created.Identity.Id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keys, err := ids.CredentialKeys(t.Context(), in.Env.DB.SQL(), cred.ID)
+	if err != nil || len(keys) != 1 || keys[0].Kid != exactKid {
 		t.Fatal("stored kid does not match the 128-byte input")
 	}
 

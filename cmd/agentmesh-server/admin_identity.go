@@ -15,7 +15,6 @@ import (
 	"github.com/ericfitz/agentmesh/internal/store"
 	"github.com/ericfitz/agentmesh/internal/store/identities"
 	"github.com/ericfitz/agentmesh/internal/store/idrow"
-	"github.com/ericfitz/agentmesh/internal/store/locks"
 	"github.com/ericfitz/agentmesh/internal/store/ports"
 )
 
@@ -132,72 +131,30 @@ func adminIdentityCreate(ctx context.Context, cfgPath, idName, scopeName, jwksPa
 // server tokens, and earlier unspent reset tokens, issuing a single-use reset
 // enrollment token (identity-60, identity-52, log-05).
 //
-// Global lock order: lock_rows("admins") -> ViewByName (on tx) -> LockForReset
-// (admins no-op + bound reset enroll_tokens) -> idrow.Lock(target) ->
-// ResetCredential (passing the locked view, never ViewByName's view).
+// Lock order after hostIdentityCommand's: LockForReset (admins no-op + bound
+// reset enroll_tokens) -> idrow.Lock(target) -> ResetCredential (passing the
+// locked view).
 func adminIdentityReset(ctx context.Context, cfgPath, idName string, env []string, stdout, stderr io.Writer) int {
-	const (
-		cmd = "admin identity reset-credential"
-		op  = "reset_credential"
+	const cmd = "admin identity reset-credential"
+	var (
+		tok    identities.EnrollToken
+		rawTok secret.String
 	)
-	if !name.ValidComponent(idName) {
-		return failHostProblem(ctx, stderr, cmd, op, "", nil,
-			problem.Validation(problem.MemberError{Member: "name", Reason: "invalid name"}), 0)
-	}
-
-	db, ids, code := hostAdminStore(ctx, cfgPath, env, cmd, stderr)
-	if db == nil {
+	code := hostIdentityCommand(ctx, cfgPath, idName, cmd, "reset_credential", env, stderr,
+		func(ctx context.Context, tx *sql.Tx, db *store.DB, ids *identities.Store, id int64) (int64, error) {
+			if err := ids.LockForReset(ctx, tx, id); err != nil {
+				return 0, err
+			}
+			locked, err := idrow.Lock(ctx, tx, db.Dialect(), id)
+			if err != nil {
+				return 0, err
+			}
+			tok, rawTok, err = ids.ResetCredential(ctx, tx, locked)
+			return tok.ID, err
+		})
+	if code != exitOK {
 		return code
 	}
-	defer func() { _ = db.Close() }()
-
-	txCtx, cancel := context.WithTimeout(ctx, hostAdminTxTimeout)
-	defer cancel()
-
-	var (
-		tok      identities.EnrollToken
-		rawTok   secret.String
-		targetID int64
-	)
-	err := db.InTx(txCtx, func(tx *sql.Tx) error {
-		tok = identities.EnrollToken{}
-		rawTok = secret.String{}
-		targetID = 0
-		if lerr := locks.Acquire(txCtx, tx, db.Dialect(), "admins", store.LockWait); lerr != nil {
-			return lerr
-		}
-		v, verr := idrow.ViewByName(txCtx, tx, db.Dialect(), idName)
-		if errors.Is(verr, ports.ErrNotFound) {
-			return problem.New(problem.NotFound, "identity "+idName+" not found")
-		}
-		if verr != nil {
-			return verr
-		}
-		targetID = v.ID()
-		if lerr := ids.LockForReset(txCtx, tx, v.ID()); lerr != nil {
-			return lerr
-		}
-		locked, lerr := idrow.Lock(txCtx, tx, db.Dialect(), v.ID())
-		if errors.Is(lerr, ports.ErrNotFound) {
-			return problem.New(problem.NotFound, "identity "+idName+" not found")
-		}
-		if lerr != nil {
-			return lerr
-		}
-		var rerr error
-		tok, rawTok, rerr = ids.ResetCredential(txCtx, tx, locked)
-		return rerr
-	})
-	target, targetName := identityTarget(targetID, idName)
-	if err != nil {
-		var allocID int64
-		if errors.Is(err, store.ErrCommitUnknown) && tok.ID > 0 {
-			allocID = tok.ID
-		}
-		return failHostProblem(txCtx, stderr, cmd, op, target, db, err, allocID, targetName)
-	}
-
-	hostAudit(ctx, stderr, op, target, "ok", targetName)
 	const secretLost = "committed, but failed writing enrollment token to stdout; the token was not printed and cannot be recovered (run 'agentmesh-server admin identity reset-credential' again to issue a replacement)"
 	return writeJSON(stdout, stderr, cmd, identity.ToAPIResetCredentialResult(tok, rawTok), secretLost)
 }
@@ -207,75 +164,33 @@ func adminIdentityReset(ctx context.Context, cfgPath, idName string, env []strin
 // tokens, sessions, subscriptions, and inbox in one transaction (identity-60,
 // identity-51, identity-57, identity-07, identity-43 host exemption, log-05).
 //
-// Global lock order: lock_rows("admins") -> ViewByName (on tx) ->
-// LockForRetire (admins no-op + bound enroll_tokens; refuses if !found) ->
-// idrow.Lock(target) -> Retire(tx, locked, host=true) -> RecordByID (on tx).
+// Lock order after hostIdentityCommand's: LockForRetire (admins no-op + bound
+// enroll_tokens; refuses if !found) -> idrow.Lock(target) ->
+// Retire(tx, locked, host=true) -> RecordByID (on tx).
 func adminIdentityRetire(ctx context.Context, cfgPath, idName string, env []string, stdout, stderr io.Writer) int {
-	const (
-		cmd = "admin identity retire"
-		op  = "retire_identity"
-	)
-	if !name.ValidComponent(idName) {
-		return failHostProblem(ctx, stderr, cmd, op, "", nil,
-			problem.Validation(problem.MemberError{Member: "name", Reason: "invalid name"}), 0)
-	}
-
-	db, ids, code := hostAdminStore(ctx, cfgPath, env, cmd, stderr)
-	if db == nil {
+	const cmd = "admin identity retire"
+	var rec identities.Record
+	code := hostIdentityCommand(ctx, cfgPath, idName, cmd, "retire_identity", env, stderr,
+		func(ctx context.Context, tx *sql.Tx, db *store.DB, ids *identities.Store, id int64) (int64, error) {
+			found, err := ids.LockForRetire(ctx, tx, id)
+			if err != nil {
+				return 0, err
+			}
+			if !found {
+				return 0, ports.ErrNotFound
+			}
+			locked, err := idrow.Lock(ctx, tx, db.Dialect(), id)
+			if err != nil {
+				return 0, err
+			}
+			if _, _, err := ids.Retire(ctx, tx, locked, true); err != nil {
+				return 0, err
+			}
+			rec, err = ids.RecordByID(ctx, tx, locked.ID())
+			return 0, err
+		})
+	if code != exitOK {
 		return code
 	}
-	defer func() { _ = db.Close() }()
-
-	txCtx, cancel := context.WithTimeout(ctx, hostAdminTxTimeout)
-	defer cancel()
-
-	var (
-		rec      identities.Record
-		targetID int64
-	)
-	err := db.InTx(txCtx, func(tx *sql.Tx) error {
-		rec = identities.Record{}
-		targetID = 0
-		if lerr := locks.Acquire(txCtx, tx, db.Dialect(), "admins", store.LockWait); lerr != nil {
-			return lerr
-		}
-		v, verr := idrow.ViewByName(txCtx, tx, db.Dialect(), idName)
-		if errors.Is(verr, ports.ErrNotFound) {
-			return problem.New(problem.NotFound, "identity "+idName+" not found")
-		}
-		if verr != nil {
-			return verr
-		}
-		targetID = v.ID()
-		found, lerr := ids.LockForRetire(txCtx, tx, v.ID())
-		if lerr != nil {
-			return lerr
-		}
-		if !found {
-			return problem.New(problem.NotFound, "identity "+idName+" not found")
-		}
-		locked, lerr := idrow.Lock(txCtx, tx, db.Dialect(), v.ID())
-		if errors.Is(lerr, ports.ErrNotFound) {
-			return problem.New(problem.NotFound, "identity "+idName+" not found")
-		}
-		if lerr != nil {
-			return lerr
-		}
-		if _, _, rerr := ids.Retire(txCtx, tx, locked, true); rerr != nil {
-			return rerr
-		}
-		r, rerr := ids.RecordByID(txCtx, tx, locked.ID())
-		if rerr != nil {
-			return rerr
-		}
-		rec = r
-		return nil
-	})
-	target, targetName := identityTarget(targetID, idName)
-	if err != nil {
-		return failHostProblem(txCtx, stderr, cmd, op, target, db, err, 0, targetName)
-	}
-
-	hostAudit(ctx, stderr, op, target, "ok", targetName)
 	return writeJSON(stdout, stderr, cmd, identity.ToAPIIdentity(rec), "")
 }

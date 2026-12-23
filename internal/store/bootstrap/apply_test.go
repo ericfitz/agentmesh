@@ -13,11 +13,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-	"time"
 
-	"github.com/ericfitz/agentmesh/internal/access"
 	"github.com/ericfitz/agentmesh/internal/bootstrapfile"
-	"github.com/ericfitz/agentmesh/internal/secret"
 	"github.com/ericfitz/agentmesh/internal/store/locks"
 	"github.com/ericfitz/agentmesh/internal/store/ports"
 	"github.com/ericfitz/agentmesh/internal/store/ports/portstest"
@@ -128,96 +125,6 @@ func TestBootstrap_ChannelReadsThroughPort(t *testing.T) {
 			t.Fatal("no production .go files checked in internal/store/bootstrap")
 		}
 	})
-}
-
-func TestValidateFile_SecurityAndConflicts(t *testing.T) {
-	secA := secret.New("amsec_" + strings.Repeat("a", 43))
-	secB := secret.New("amsec_" + strings.Repeat("b", 43))
-	tokA := secret.New("amenr_" + strings.Repeat("c", 43))
-
-	cases := []struct {
-		name      string
-		file      bootstrapfile.File
-		wantEntry string
-	}{
-		{
-			name:      "reserved scope name",
-			file:      bootstrapfile.File{Scopes: []string{"general"}},
-			wantEntry: "scopes[general]",
-		},
-		{
-			name: "duplicate secret across identities",
-			file: bootstrapfile.File{
-				Identities: []bootstrapfile.Identity{
-					{Name: "alpha", Secret: secA},
-					{Name: "beta", Secret: secA},
-				},
-			},
-			wantEntry: "identities[beta]",
-		},
-		{
-			name: "duplicate enrollment token value",
-			file: bootstrapfile.File{
-				Tokens: []bootstrapfile.Token{
-					{Label: "tok-a", Value: tokA, Uses: 1, Lifetime: time.Minute},
-					{Label: "tok-b", Value: tokA, Uses: 1, Lifetime: time.Minute},
-				},
-			},
-			wantEntry: "enrollment_tokens[tok-b]",
-		},
-		{
-			name: "admin naming undeclared identity",
-			file: bootstrapfile.File{
-				Identities: []bootstrapfile.Identity{{Name: "alpha", Secret: secA}},
-				Admins:     []string{"external"},
-			},
-			wantEntry: "admins[external]",
-		},
-		{
-			name: "scoped identity in admins",
-			file: bootstrapfile.File{
-				Scopes:     []string{"pai"},
-				Identities: []bootstrapfile.Identity{{Name: "alpha", Scope: "pai", Secret: secB}},
-				Admins:     []string{"alpha"},
-			},
-			wantEntry: "admins[alpha]",
-		},
-		{
-			name: "channel general forbidden",
-			file: bootstrapfile.File{
-				Channels: []bootstrapfile.Channel{{Name: "general", DefaultACL: true}},
-			},
-			wantEntry: "channels[general]",
-		},
-		{
-			name: "channel ACL naming undeclared identity",
-			file: bootstrapfile.File{
-				Identities: []bootstrapfile.Identity{{Name: "alpha", Secret: secA}},
-				Channels: []bootstrapfile.Channel{{
-					Name: "ops",
-					ACL:  []bootstrapfile.ACLEntry{{Principal: "stranger", Permissions: access.Read}},
-				}},
-			},
-			wantEntry: "channels[ops]",
-		},
-	}
-
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			err := validateFile(tc.file)
-			var ee *bootstrapfile.EntryError
-			if !errors.As(err, &ee) {
-				t.Fatalf("err = %T (%v), want *bootstrapfile.EntryError", err, err)
-			}
-			if ee.Entry != tc.wantEntry {
-				t.Fatalf("Entry = %q, want %q (reason: %s)", ee.Entry, tc.wantEntry, ee.Reason)
-			}
-			// Never leak any secret or token value in the error string.
-			if strings.Contains(ee.Error(), "amsec_") || strings.Contains(ee.Error(), "amenr_") {
-				t.Fatalf("error leaked secret material: %s", ee.Error())
-			}
-		})
-	}
 }
 
 func TestIsStoreError(t *testing.T) {

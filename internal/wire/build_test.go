@@ -11,7 +11,7 @@ import (
 )
 
 // Build over no store composes the whole app: the computed implemented set,
-// the token authenticator and start steps that pass the frozen-order check.
+// the token authenticator and start steps that run.
 func TestBuild_NoStore(t *testing.T) {
 	app, err := wire.Build(config.Config{Listen: "127.0.0.1:8420", InboxesEnabled: true, ChannelCreationOpen: true}, nil, slog.New(slog.DiscardHandler), nil)
 	if err != nil {
@@ -40,8 +40,8 @@ func TestBuild_NoStore(t *testing.T) {
 }
 
 func TestSettingsOf(t *testing.T) {
-	s := wire.SettingsOf(config.Config{InboxesEnabled: true, Registration: "enrollment", CatchupMaxMessages: 7, MaxSubscriptionsPerIdentity: 6, MaxSessionsPerIdentity: 13, RegistrationTokenGrace: 10 * time.Minute})
-	if !s.Access.Inboxes() || s.Access.ChannelCreationOpen() || s.Registration != "enrollment" || s.CatchupMaxMessages != 7 || s.MaxSubscriptionsPerIdentity != 6 || s.MaxSessionsPerIdentity != 13 || s.RegistrationTokenGrace != 10*time.Minute {
+	s := wire.SettingsOf(config.Config{InboxesEnabled: true, Registration: "enrollment", RegistrationTokenGrace: 10 * time.Minute})
+	if !s.Access.Inboxes() || s.Access.ChannelCreationOpen() || s.Registration != "enrollment" || s.RegistrationTokenGrace != 10*time.Minute {
 		t.Errorf("%+v", s)
 	}
 }

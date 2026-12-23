@@ -15,6 +15,8 @@ import (
 	"github.com/sijms/go-ora/v2/network"
 
 	"github.com/ericfitz/agentmesh/internal/access"
+	"github.com/ericfitz/agentmesh/internal/credential"
+	"github.com/ericfitz/agentmesh/internal/middleware"
 	"github.com/ericfitz/agentmesh/internal/problem"
 	"github.com/ericfitz/agentmesh/internal/store/dialect"
 	"github.com/ericfitz/agentmesh/internal/store/tokens"
@@ -376,7 +378,7 @@ func TestRule_api_34_LookupErrorLogged(t *testing.T) {
 	ts := newTestServer(t)
 	tok := "amtok_SENTINELSENTINELSENTINELSENTINELSENTINEL123"
 	ts.Auth.Hook(tok, func(context.Context) (access.Principal, error) {
-		return access.Principal{}, fmt.Errorf("SENTINEL %s", tokens.Hash(tok))
+		return access.Principal{}, fmt.Errorf("SENTINEL %s", credential.Hash(tok))
 	})
 	rec := ts.ServeDirect(ts.NewRequest("", "GET", pathChannels, nil, withHeader("Authorization", "Bearer "+tok)))
 	if rec.Code != 500 || codeOf(t, rec) != "internal" {
@@ -386,7 +388,7 @@ func TestRule_api_34_LookupErrorLogged(t *testing.T) {
 	if !strings.Contains(out, `"error_type":"*fmt.wrapError"`) && !strings.Contains(out, `"error_type":"*errors.errorString"`) {
 		t.Errorf("no error_type logged: %s", out)
 	}
-	if strings.Contains(out, "SENTINEL") || strings.Contains(out, tokens.Hash(tok)) || strings.Contains(rec.Body.String(), "SENTINEL") {
+	if strings.Contains(out, "SENTINEL") || strings.Contains(out, credential.Hash(tok)) || strings.Contains(rec.Body.String(), "SENTINEL") {
 		t.Errorf("token or hash leaked: %s", out)
 	}
 }
@@ -413,7 +415,7 @@ func TestStoreProblem(t *testing.T) {
 		{dialect.Class(99), false, problem.Internal, true},
 	}
 	for _, tc := range cases {
-		p := StoreProblem(tc.c, tc.commitUnknown)
+		p := middleware.StoreProblem(tc.c, tc.commitUnknown)
 		if p.Code != tc.code || p.Retryable != tc.retryable || problem.Status(p.Code) != map[problem.Code]int{
 			problem.Unavailable: 503, problem.Conflict: 409, problem.ValidationFailed: 400, problem.Internal: 500,
 		}[tc.code] {

@@ -19,6 +19,7 @@ import (
 type fakeClientStore struct {
 	views    map[string]access.IdentityView
 	creds    map[int64]identities.Credential
+	keys     map[int64][]credential.JWK // by credential id
 	err      error
 	calls    int
 	keyReads int
@@ -39,12 +40,7 @@ func (f *fakeClientStore) LookupClient(_ context.Context, _ dialect.Queryer, nam
 
 func (f *fakeClientStore) CredentialKeys(_ context.Context, _ dialect.Queryer, credentialID int64) ([]credential.JWK, error) {
 	f.keyReads++
-	for _, c := range f.creds {
-		if c.ID == credentialID {
-			return c.Keys, f.err
-		}
-	}
-	return nil, f.err
+	return f.keys[credentialID], f.err
 }
 
 func (f *fakeClientStore) RecordJTI(_ context.Context, _ *sql.Tx, _ int64, _ string, _ time.Time) error {
@@ -214,9 +210,10 @@ func TestClientAssertion_UnknownClientSameSteps(t *testing.T) {
 			"secret": access.NewIdentityView(21, "secret", access.Agent, false, nil, false),
 		},
 		creds: map[int64]identities.Credential{
-			20: {ID: 200, Kind: authMethodJWT, Keys: []credential.JWK{known.jwk}},
+			20: {ID: 200, Kind: authMethodJWT},
 			21: {ID: 210, Kind: authMethodSecret},
 		},
+		keys: map[int64][]credential.JWK{200: {known.jwk}},
 	}
 	clocks := 0
 	a := NewAuthenticator(nil, store, nil, issuer)

@@ -212,8 +212,8 @@ func TestHistory_Phase1LimitSplit(t *testing.T) {
 	if !strings.Contains(oraFiltered, "FETCH FIRST 1001 ROWS ONLY") {
 		t.Fatalf("oracle filtered SQL missing literal 1001 stopkey: %s", oraFiltered)
 	}
-	if len(oraQ.args) != 1 {
-		t.Fatalf("oracle filtered args = %d, want 1 (channel only)", len(oraQ.args))
+	if len(oraQ.Args) != 1 {
+		t.Fatalf("oracle filtered args = %d, want 1 (channel only)", len(oraQ.Args))
 	}
 
 	pgFiltered, pgQ, pgBudget := historyPhase1Query(pg.Dialect{}, filtered)
@@ -223,8 +223,8 @@ func TestHistory_Phase1LimitSplit(t *testing.T) {
 	if strings.Contains(pgFiltered, "LIMIT 1001") {
 		t.Fatalf("postgres filtered SQL must not emit literal LIMIT 1001: %s", pgFiltered)
 	}
-	if !strings.Contains(pgFiltered, "LIMIT $2") || len(pgQ.args) != 2 || pgQ.args[1] != MaxScan+1 {
-		t.Fatalf("postgres filtered SQL/args = %q / %v, want bound LIMIT $2 = %d", pgFiltered, pgQ.args, MaxScan+1)
+	if !strings.Contains(pgFiltered, "LIMIT $2") || len(pgQ.Args) != 2 || pgQ.Args[1] != MaxScan+1 {
+		t.Fatalf("postgres filtered SQL/args = %q / %v, want bound LIMIT $2 = %d", pgFiltered, pgQ.Args, MaxScan+1)
 	}
 
 	oraUnf, _, _ := historyPhase1Query(ora.Dialect{}, unfiltered)
