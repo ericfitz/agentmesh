@@ -16,7 +16,7 @@ and [`internal/handlers/delivery/handlers.go`](../internal/handlers/delivery/han
 liveness (`/livez`), agent identity/OAuth/enrollment/credential operations,
 core chat channels/messages/history, and the implemented delivery operations
 (subscriptions, sessions, and `receive`). Every other operation in the contract
-(including `watch`, `peek`, and later slices such as tasks, memories, and
+(including `peek`, and later slices such as tasks, memories, and
 search) answers `not_implemented` if it reaches dispatch (the `Host` check,
 bearer authentication, declared size checks, and rate limits can answer first).
 
