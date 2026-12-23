@@ -24,11 +24,25 @@ all:
 
 "POST /v1/identities":
   name: cats-identity
+  # With useSchemaExamples=false, CATS populates every optional property.
+  # issuer and email belong to human creation (501 in part 2, api-13), and jwks
+  # belongs to private_key_jwt (refused beside the default client_secret_basic).
+  issuer: cats_remove_field
+  email: cats_remove_field
+  jwks: cats_remove_field
+
+# context is not implemented in part 2 (501, api-13).
+"POST /v1/sessions":
+  context: cats_remove_field
 
 # Only a token issued to this session can acknowledge a batch (delivery-24).
 # TestReceive_UnissuedAck checks the boundaries and tokens of other sessions.
+# exclude_origin_system is not implemented in part 2 (501, api-13), and the
+# example channel id 12 does not exist in a fresh database (404, access-15).
 "POST /v1/sessions/{session_id}/receive":
   ack: cats_remove_field
+  channels: cats_remove_field
+  exclude_origin_system: cats_remove_field
 
 # jwks belongs to private_key_jwt only; CATS sends it beside
 # client_secret_basic, which the contract refuses (identity-11, identity-20).
@@ -49,7 +63,11 @@ all:
 # Token request by Basic auth: CATS 16 HappyPath also sends the example
 # client_id, client_assertion_type and client_assertion beside the Basic header;
 # two client-authentication methods answer 400 invalid_request.
+# subject_token and subject_token_type belong to RFC 8693 token exchange
+# (501 in part 2, api-13).
 "POST /oauth/token":
   client_id: cats_remove_field
   client_assertion_type: cats_remove_field
   client_assertion: cats_remove_field
+  subject_token: cats_remove_field
+  subject_token_type: cats_remove_field
