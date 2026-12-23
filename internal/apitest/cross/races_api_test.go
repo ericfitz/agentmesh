@@ -28,6 +28,22 @@ import (
 	"github.com/ericfitz/agentmesh/internal/store/tokens"
 )
 
+func TestRule_api_20_RegistrationLimit(t *testing.T) {
+	for _, limit := range []int{middleware.OAuthBodyBytes, 4096} {
+		t.Run(fmt.Sprint(limit), func(t *testing.T) {
+			in := apitest.StartReal(t, func(c *config.Config) { c.Registration = config.RegistrationOpen; c.MaxRequestBytes = int64(limit) })
+			body := fmt.Sprintf(`{"client_name":%q}`, in.Env.Unique("limit"))
+			body += strings.Repeat(" ", limit-len(body))
+			if st, _ := in.Do(t, "POST", "/oauth/register", nil, body+" "); st != 413 {
+				t.Fatalf("limit+1: HTTP %d, want 413", st)
+			}
+			if st, _ := in.Do(t, "POST", "/oauth/register", nil, body); st != 201 {
+				t.Fatalf("limit: HTTP %d, want 201", st)
+			}
+		})
+	}
+}
+
 func TestRule_api_20_OAuthBoundReal(t *testing.T) {
 	in := apitest.StartReal(t, func(c *config.Config) {
 		c.RateAuthPerMinute = 100

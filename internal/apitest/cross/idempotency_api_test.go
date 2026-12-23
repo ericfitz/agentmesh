@@ -31,9 +31,9 @@ func subscriptionPath(ch int64) string { return fmt.Sprintf("/v1/channels/%d/sub
 func revokePath(id int64) string       { return fmt.Sprintf("/v1/enrollment-tokens/%d/revoke", id) }
 func retirePath(id int64) string       { return fmt.Sprintf("/v1/identities/%d/retire", id) }
 
-func setReplayPermission(t *testing.T, in *apitest.Instance, ch, identity int64, permission string) {
+func setReplayPermission(t *testing.T, in *apitest.Instance, ch, identity int64, permissions ...string) {
 	t.Helper()
-	entry, err := channels.CreationEntry(identity, "", []string{permission})
+	entry, err := channels.CreationEntry(identity, "", permissions)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -169,9 +169,7 @@ func TestRule_api_51_FingerprintParts(t *testing.T) {
 	}
 	for _, tc := range []struct{ name, path, content, session string }{
 		{"body", path, "two", first},
-		// The fingerprint includes RawQuery. An empty component changes it
-		// without adding an undeclared parameter (api-05).
-		{"query", path + "?&", "one", first},
+		// sendMessage declares no query parameters. TestIdempotency_Fingerprint covers RawQuery.
 		{"path", other, "one", first},
 		{"session", path, "one", second},
 	} {
@@ -274,6 +272,8 @@ func TestRule_api_51_ReplayForCurrentAccess_Send(t *testing.T) {
 		t.Fatal("expected to remove one reply")
 	}
 	check(false)
+	setReplayPermission(t, in, ch, a.ID, "read", "write")
+	check(true)
 	checkCount(t, in, 1, "SELECT COUNT(*) FROM messages WHERE channel_id="+db.Dialect().Placeholder(1), ch)
 }
 
@@ -306,7 +306,6 @@ func TestRule_api_51_ReplayAfterAuthorizationLost(t *testing.T) {
 		{"lapsed", 409, "session_lapsed"},
 		{"closed", 404, "not_found"},
 		{"retired", 401, "unauthenticated"},
-		{"retired_http", 401, "unauthenticated"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			a := fixture.NewAgent(t, in.Env)
@@ -338,8 +337,6 @@ func TestRule_api_51_ReplayAfterAuthorizationLost(t *testing.T) {
 					t.Fatalf("close HTTP %d", st)
 				}
 			case "retired":
-				retire(t, in, a.ID)
-			case "retired_http":
 				admin := fixture.NewAgent(t, in.Env, fixture.WithAdmin())
 				if st, _ := in.Do(t, "POST", retirePath(a.ID), &admin, nil); st != 200 {
 					t.Fatalf("retire HTTP %d", st)
@@ -352,12 +349,6 @@ func TestRule_api_51_ReplayAfterAuthorizationLost(t *testing.T) {
 	}
 }
 
-type replayResponse struct {
-	status int
-	raw    []byte
-	err    error
-}
-
 func TestRule_api_51_ConcurrentSameKeyAPI(t *testing.T) {
 	left, right := apitest.StartRealPair(t)
 	a := fixture.NewAgent(t, left.Env)
@@ -365,41 +356,35 @@ func TestRule_api_51_ConcurrentSameKeyAPI(t *testing.T) {
 	key := left.Env.Unique("concurrent")
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
-	ready, start := make(chan struct{}, 2), make(chan struct{})
-	replies := make(chan replayResponse, 2)
-	for _, in := range []*apitest.Instance{left, right} {
-		go func() {
-			ready <- struct{}{}
-			<-start
-			st, raw, err := in.TryDo(ctx, "POST", messagesPath(ch), &a, map[string]string{"content": "together"}, idemHeader, key)
-			replies <- replayResponse{st, raw, err}
-		}()
+	reached, release := hook.Pause(t, "idempotency.before_mutation")
+	defer release()
+	body := map[string]string{"content": "together"}
+	done := make(chan raceOutcome, 1)
+	go func() {
+		st, raw, err := left.TryDo(ctx, "POST", messagesPath(ch), &a, body, idemHeader, key)
+		done <- raceOutcome{st, raw, err}
+	}()
+	select {
+	case <-reached:
+	case <-done:
+		t.Fatal("send ended before receipt lock")
+	case <-ctx.Done():
+		t.Fatal("send did not lock receipt")
 	}
-	<-ready
-	<-ready
-	close(start)
-	var winner []byte
-	for range 2 {
-		select {
-		case r := <-replies:
-			if r.err != nil {
-				t.Fatal("send request failed")
-			}
-			if r.status == 409 {
-				replayProblem(t, r.status, r.raw, 409, "conflict", true)
-				continue
-			}
-			sentResult(t, r.status, r.raw)
-			if winner != nil && !bytes.Equal(winner, r.raw) {
-				t.Fatal("replicas returned different successes")
-			}
-			winner = r.raw
-		case <-ctx.Done():
-			t.Fatal("concurrent send timed out")
-		}
+	st, raw, err := right.TryDo(ctx, "POST", messagesPath(ch), &a, body, idemHeader, key)
+	if err != nil {
+		t.Fatal("concurrent send failed")
 	}
-	if winner == nil {
-		t.Fatal("neither send succeeded")
+	replayProblem(t, st, raw, 409, "conflict", true)
+	release()
+	winner := <-done
+	if winner.err != nil {
+		t.Fatal("initial send failed")
+	}
+	sentResult(t, winner.status, winner.raw)
+	st, raw = right.Do(t, "POST", messagesPath(ch), &a, body, idemHeader, key)
+	if st != 201 || !bytes.Equal(raw, winner.raw) {
+		t.Fatal("retry did not replay the first success")
 	}
 	checkCount(t, left, 1, "SELECT COUNT(*) FROM messages WHERE channel_id="+left.Env.DB.Dialect().Placeholder(1), ch)
 }
@@ -465,6 +450,62 @@ func changeAdmin(t *testing.T, in *apitest.Instance, actor fixture.Agent, grant 
 	}
 }
 
+// Pause after the initial access and session checks, before Idem.Run.
+func pausedAdminPost(t *testing.T, in *apitest.Instance, admin fixture.Agent, path, point string, change func(), headers ...string) (int, []byte) {
+	t.Helper()
+	reached, release := hook.Pause(t, point)
+	defer release()
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	done := make(chan raceOutcome, 1)
+	go func() {
+		st, raw, err := in.TryDo(ctx, "POST", path, &admin, nil, headers...)
+		done <- raceOutcome{st, raw, err}
+	}()
+	select {
+	case <-reached:
+	case <-done:
+		t.Fatal("POST ended before lock hook")
+	case <-ctx.Done():
+		t.Fatal("POST missed lock hook")
+	}
+	change()
+	release()
+	select {
+	case r := <-done:
+		if r.err != nil {
+			t.Fatal("POST transport failed")
+		}
+		apitest.CheckShape(t, apitest.OperationID("POST", path), r.status, r.raw)
+		return r.status, r.raw
+	case <-ctx.Done():
+		t.Fatal("POST did not complete")
+		return 0, nil
+	}
+}
+
+func TestRule_api_51_ReplayAfterSessionClosed(t *testing.T) {
+	in := apitest.StartReal(t)
+	admin := fixture.NewAgent(t, in.Env, fixture.WithAdmin())
+	sid := fixture.OpenSession(t, in.Env, admin)
+	path := revokePath(createToken(t, in, admin))
+	headers := []string{idemHeader, in.Env.Unique("closed"), "Agentmesh-Session", sid}
+	if st, _ := in.Do(t, "POST", path, &admin, nil, headers...); st != 200 {
+		t.Fatalf("first HTTP %d", st)
+	}
+	before := len(in.LogText())
+	st, raw := pausedAdminPost(t, in, admin, path, "identity.revoke_enrollment_token.before_lock", func() {
+		if st, _ := in.Do(t, "DELETE", "/v1/sessions/"+sid, &admin, nil); st != 204 {
+			t.Fatalf("close HTTP %d", st)
+		}
+	}, headers...)
+	replayProblem(t, st, raw, 404, "not_found", false)
+	audits := auditLinesFrom(t, in.LogText()[before:])
+	if len(audits) != 1 || audits[0]["operation"] != "revoke_enrollment_token" || audits[0]["outcome"] != "not_found" {
+		t.Fatal("expected one audit for the new session refusal")
+	}
+}
+
 func TestRule_api_51_ReplayByDemotedAdmin(t *testing.T) {
 	in := apitest.StartReal(t)
 	fixture.NewAgent(t, in.Env, fixture.WithAdmin()) // preserve a live administrator
@@ -481,8 +522,10 @@ func TestRule_api_51_ReplayByDemotedAdmin(t *testing.T) {
 			if st, _ := in.Do(t, "POST", path, &admin, nil, idemHeader, key); st != 200 {
 				t.Fatalf("first HTTP %d", st)
 			}
-			changeAdmin(t, in, admin, false)
-			st, raw := in.Do(t, "POST", path, &admin, nil, idemHeader, key)
+			point := map[string]string{"retireIdentity": "identity.retire.before_lock", "revokeEnrollmentToken": "identity.revoke_enrollment_token.before_lock"}[op]
+			st, raw := pausedAdminPost(t, in, admin, path, point, func() { changeAdmin(t, in, admin, false) }, idemHeader, key)
+			replayProblem(t, st, raw, 403, "forbidden", false)
+			st, raw = in.Do(t, "POST", path, &admin, nil, idemHeader, key)
 			replayProblem(t, st, raw, 403, "forbidden", false)
 		})
 	}
@@ -494,33 +537,8 @@ func TestRule_api_52_DenialNotStoredAPI(t *testing.T) {
 	admin := fixture.NewAgent(t, in.Env, fixture.WithAdmin())
 	target := fixture.NewAgent(t, in.Env)
 	path, key := retirePath(target.ID), in.Env.Unique("denial")
-	reached, release := hook.Pause(t, "identity.retire.before_lock")
-	defer release()
-	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
-	defer cancel()
-	replied := make(chan replayResponse, 1)
-	go func() {
-		st, raw, err := in.TryDo(ctx, "POST", path, &admin, nil, idemHeader, key)
-		replied <- replayResponse{st, raw, err}
-	}()
-	select {
-	case <-reached:
-	case r := <-replied:
-		t.Fatalf("retire returned HTTP %d before the lock hook", r.status)
-	case <-ctx.Done():
-		t.Fatal("retire missed the lock hook")
-	}
-	changeAdmin(t, in, admin, false)
-	release()
-	select {
-	case r := <-replied:
-		if r.err != nil {
-			t.Fatal("retire request failed")
-		}
-		replayProblem(t, r.status, r.raw, 403, "forbidden", false)
-	case <-ctx.Done():
-		t.Fatal("retire did not complete")
-	}
+	st, raw := pausedAdminPost(t, in, admin, path, "identity.retire.before_lock", func() { changeAdmin(t, in, admin, false) }, idemHeader, key)
+	replayProblem(t, st, raw, 403, "forbidden", false)
 	p := in.Env.DB.Dialect().Placeholder
 	checkCount(t, in, 0, "SELECT COUNT(*) FROM idem_receipts WHERE identity_id="+p(1)+" AND idem_key="+p(2), admin.ID, key)
 	retired := "SELECT COUNT(*) FROM identities WHERE retired_at IS NOT NULL AND id=" + p(1)
@@ -538,14 +556,16 @@ func TestRule_api_50_HeaderForm(t *testing.T) {
 	ch := fixture.NewChannel(t, in.Env, a)
 	// An interior tab reaches the application through net/http but is
 	// outside api-50's printable ASCII range.
-	for _, key := range []string{strings.Repeat("k", 129), "probe\tcontrol"} {
+	for _, key := range []string{"", strings.Repeat("k", 129), "probe\tcontrol", "probeé"} {
 		st, raw := in.Do(t, "POST", messagesPath(ch), &a, map[string]string{"content": "invalid key"}, idemHeader, key)
 		fields := replayProblem(t, st, raw, 400, "validation", false)
 		// A tab in a JSON string is escaped, including inside errors.
 		encodedKey := strings.ReplaceAll(key, "\t", `\t`)
-		if detail, ok := fields["detail"].(string); !ok || strings.Contains(detail, key) || bytes.Contains(raw, []byte(encodedKey)) {
+		if detail, ok := fields["detail"].(string); !ok || detail == "" || (key != "" && (strings.Contains(detail, key) || bytes.Contains(raw, []byte(encodedKey)))) {
 			t.Fatal("missing detail or idempotency key echoed")
 		}
 	}
 	checkCount(t, in, 0, "SELECT COUNT(*) FROM messages WHERE channel_id="+in.Env.DB.Dialect().Placeholder(1), ch)
+	st, raw := in.Do(t, "POST", messagesPath(ch), &a, map[string]string{"content": "boundary"}, idemHeader, strings.Repeat("k", 128))
+	sentResult(t, st, raw)
 }

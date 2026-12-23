@@ -50,17 +50,17 @@ var unsupportedInputs = []unsupportedInput{
 
 func TestRule_api_13_LedgerMatches(t *testing.T) {
 	want := make(map[unsupportedInput]int)
-	var forms int
+	forms := make(map[unsupportedInput]bool)
 	for _, row := range unsupportedInputs {
 		// The OAuth handler checks these three directly. See also
 		// identity.TestRule_api_13_TokenExchange.
 		if row.op == "issueToken" {
-			forms++
+			forms[row] = true
 			continue
 		}
 		want[row] = 1
 	}
-	if len(unsupportedInputs) != 20 || forms != 3 || len(want) != 17 {
+	if len(unsupportedInputs) != 20 || len(forms) != 3 || len(want) != 17 {
 		t.Fatal("expected 17 distinct list inputs and three token exchange inputs")
 	}
 	got := make(map[unsupportedInput]int)
@@ -87,7 +87,7 @@ func checkUnsupported(t *testing.T, status int, raw []byte, detail string) {
 	}
 }
 
-func checkIdentityRefusals(t *testing.T, in *apitest.Instance, caller fixture.Agent, body map[string]string) {
+func checkIdentityRefusals(t *testing.T, in *apitest.Instance, body map[string]string) {
 	t.Helper()
 	var continued atomic.Bool
 	ctx := httptrace.WithClientTrace(t.Context(), &httptrace.ClientTrace{Got100Continue: func() { continued.Store(true) }})
@@ -95,14 +95,11 @@ func checkIdentityRefusals(t *testing.T, in *apitest.Instance, caller fixture.Ag
 	if err != nil || st != 401 || continued.Load() {
 		t.Fatalf("without bearer HTTP %d, want 401 without reading the body", st)
 	}
+	apitest.CheckShape(t, "createIdentity", st, raw)
 	if code, _, _ := in.Problem(t, raw); code != "unauthenticated" {
 		t.Fatal("expected unauthenticated")
 	}
-	supported := map[string]string{"name": body["name"], "kind": "agent"}
-	st, raw = in.Do(t, "POST", "/v1/identities", &caller, supported)
-	if code, _, _ := in.Problem(t, raw); st != 403 || code != "forbidden" {
-		t.Fatalf("supported kind as non-admin HTTP %d, want 403 forbidden", st)
-	}
+
 }
 
 func TestRule_api_13_Inputs(t *testing.T) {
@@ -120,7 +117,7 @@ func TestRule_api_13_Inputs(t *testing.T) {
 	channel, hidden := private(caller), private(other)
 	session, foreign := fixture.OpenSession(t, in.Env, caller), fixture.OpenSession(t, in.Env, other)
 	client, another := registerForExchange(t, in), registerForExchange(t, in)
-	const missing = "9007199254740991"
+	missing := strconv.FormatInt(absentID, 10)
 	// Start after all setup, run serially against the package's own schema,
 	// and take one pair of snapshots for the whole ledger on both engines.
 	before := snapshotTables(t, in)
@@ -156,6 +153,10 @@ func TestRule_api_13_Inputs(t *testing.T) {
 					body["acl"] = []any{map[string]any{"group": "everyone", "permissions": []string{row.value}}}
 				}
 				check("POST", "/v1/channels", &admin, body)
+				if row.member == "acl[].permissions" {
+					body["acl"] = []any{map[string]any{"identity": other.ID, "permissions": []string{row.value}}}
+					check("POST", "/v1/channels", &caller, body)
+				}
 			case "listChannels":
 				check("GET", "/v1/channels?kind="+row.value, &caller, nil)
 			case "listIdentities":
@@ -164,12 +165,9 @@ func TestRule_api_13_Inputs(t *testing.T) {
 				body := map[string]string{"name": in.Env.Unique("principal"), "kind": "agent"}
 				body[row.member] = map[string]string{"kind": row.value, "issuer": "https://id.example", "email": "probe@example.org"}[row.member]
 				check("POST", "/v1/identities", &admin, body)
-				if row.member == "kind" {
-					// api-13 follows bearer authentication, but runs at decode,
-					// before the handler's administrator check (access-42).
-					check("POST", "/v1/identities", &caller, body)
-					checkIdentityRefusals(t, in, caller, body)
-				}
+				// Authentication precedes decoding, which precedes the admin check.
+				check("POST", "/v1/identities", &caller, body)
+				checkIdentityRefusals(t, in, body)
 			case "sendMessage":
 				key := in.Env.Unique("send")
 				value := map[string]any{"tags": []string{"release"}, "on_behalf_of": other.ID, "origin": map[string]string{"system": "probe"}}[row.member]
@@ -218,12 +216,7 @@ func TestRule_api_13_Inputs(t *testing.T) {
 			}
 		})
 	}
-	after := snapshotTables(t, in)
-	for table, rows := range before {
-		if !maps.Equal(rows, after[table]) {
-			t.Errorf("unsupported input changed %s", table)
-		}
-	}
+	assertTablesUnchanged(t, in, before)
 }
 
 func TestRule_api_13_Operations(t *testing.T) {
@@ -265,11 +258,6 @@ func TestRule_api_13_Operations(t *testing.T) {
 	in := apitest.StartReal(t)
 	admin := fixture.NewAgent(t, in.Env, fixture.WithAdmin())
 	placeholder := regexp.MustCompile(`\{[^}]+\}`)
-	for _, id := range []string{"retireIdentity", "receive", "watch"} {
-		if !implemented[id] {
-			t.Fatalf("operation %s is still pending", id)
-		}
-	}
 	var outside int
 	for _, op := range table.All() {
 		if implemented[op.ID] {

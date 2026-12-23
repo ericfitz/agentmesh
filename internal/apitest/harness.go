@@ -205,7 +205,7 @@ func shapeProblem(op string, status int, body []byte) string {
 		op = ""
 	}
 	for k, v := range obj {
-		if reason := checkValue(v, k, op); reason != "" {
+		if reason := checkValue(v, k, op, false); reason != "" {
 			return reason
 		}
 	}
@@ -214,7 +214,10 @@ func shapeProblem(op string, status int, body []byte) string {
 
 // Only a successful response's immediate members have a nonempty operation.
 // Names in metadata and context belong to the caller, not to the schema.
-func checkValue(v any, key, op string) string {
+func checkValue(v any, key, op string, callerData bool) string {
+	if callerData {
+		key = ""
+	}
 	if v == nil || v == "" {
 		return "api-04"
 	}
@@ -251,16 +254,14 @@ func checkValue(v any, key, op string) string {
 			return "api-04"
 		}
 		for _, item := range value {
-			if reason := checkValue(item, "", ""); reason != "" {
+			if reason := checkValue(item, "", "", callerData); reason != "" {
 				return reason
 			}
 		}
 	case map[string]any:
+		callerData = callerData || key == "metadata" || key == "context"
 		for k, item := range value {
-			if key == "metadata" || key == "context" {
-				k = ""
-			}
-			if reason := checkValue(item, k, ""); reason != "" {
+			if reason := checkValue(item, k, "", callerData); reason != "" {
 				return reason
 			}
 		}

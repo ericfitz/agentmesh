@@ -455,6 +455,33 @@ func retireError(reqCtx, txCtx context.Context, d kit.Deps, err error) error {
 	return p
 }
 
+// A receipt lookup can wait behind a concurrent writer. Recheck the
+// administrator and session before returning either kind of replay (api-51).
+func (h Handlers) authorizeAdminReplay(ctx context.Context, p access.Principal, op string, session *string) error {
+	rec, err := h.s.Identities.RecordByID(ctx, h.d.DB.SQL(), p.IdentityID())
+	if err != nil {
+		return kit.Problem(h.d, err)
+	}
+	current, err := kit.RefreshCaller(p, rec.View)
+	if err != nil {
+		return err
+	}
+	dec, err := access.Decide(&current, op, access.ServerFacts(op))
+	if err != nil {
+		return kit.Problem(h.d, err)
+	}
+	if !dec.Allowed() {
+		return problem.New(dec.Code(), "Administrator access is required.")
+	}
+	// The initial check already renewed this session.
+	if session != nil {
+		if err := h.d.Sessions.CheckSession(ctx, current.IdentityID(), *session); err != nil {
+			return kit.Problem(h.d, err)
+		}
+	}
+	return nil
+}
+
 // RetireIdentity retires an identity and revokes all of its credentials,
 // tokens, sessions, subscriptions, and inbox in one transaction (identity-51,
 // identity-55 to identity-59, identity-69, identity-70, identity-43,
@@ -559,6 +586,9 @@ func (h Handlers) RetireIdentity(ctx context.Context, req api.RetireIdentityRequ
 		return nil, retireError(ctx, txCtx, h.d, err)
 	}
 	if replayed {
+		if err := h.authorizeAdminReplay(ctx, p, "retire_identity", req.Params.AgentmeshSession); err != nil {
+			return nil, err
+		}
 		attempt.Skip()
 	}
 	if res.Problem != nil {

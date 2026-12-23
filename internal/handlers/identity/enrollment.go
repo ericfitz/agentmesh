@@ -309,6 +309,9 @@ func (h Handlers) RevokeEnrollmentToken(ctx context.Context, req api.RevokeEnrol
 	}
 	if replayed {
 		// A replay (of a result or a stored problem) repeats an attempt already audited: no second line.
+		if err := h.authorizeAdminReplay(ctx, p, "revoke_enrollment_token", req.Params.AgentmeshSession); err != nil {
+			return nil, err
+		}
 		attempt.Skip()
 	}
 	if res.Problem != nil {
