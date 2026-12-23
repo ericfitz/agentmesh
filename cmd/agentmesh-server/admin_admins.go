@@ -57,9 +57,9 @@ func adminAdminsSet(ctx context.Context, cfgPath, idName string, add bool, env [
 	txCtx, cancel := context.WithTimeout(ctx, hostAdminTxTimeout)
 	defer cancel()
 
-	var targetName string
+	var targetID int64
 	err := db.InTx(txCtx, func(tx *sql.Tx) error {
-		targetName = ""
+		targetID = 0
 		if lerr := locks.Acquire(txCtx, tx, db.Dialect(), "admins", store.LockWait); lerr != nil {
 			return lerr
 		}
@@ -70,22 +70,17 @@ func adminAdminsSet(ctx context.Context, cfgPath, idName string, add bool, env [
 		if verr != nil {
 			return verr
 		}
-		var serr error
+		targetID = v.ID()
 		if add {
-			serr = ids.AddAdmin(txCtx, tx, v.ID())
-		} else {
-			serr = ids.RemoveAdmin(txCtx, tx, v.ID(), true)
+			return ids.AddAdmin(txCtx, tx, targetID)
 		}
-		if serr != nil {
-			return serr
-		}
-		targetName = v.Name()
-		return nil
+		return ids.RemoveAdmin(txCtx, tx, targetID, true)
 	})
+	target, targetName := identityTarget(targetID, idName)
 	if err != nil {
-		return failHostProblem(txCtx, stderr, cmd, op, idName, db, err, 0)
+		return failHostProblem(txCtx, stderr, cmd, op, target, db, err, 0, targetName)
 	}
 
-	hostAudit(ctx, stderr, op, targetName, "ok")
+	hostAudit(ctx, stderr, op, target, "ok", targetName)
 	return exitOK
 }

@@ -173,3 +173,21 @@ func TestReadLine(t *testing.T) {
 		})
 	}
 }
+
+func TestReadLine_Mode(t *testing.T) {
+	for _, c := range []struct {
+		mode os.FileMode
+		want error
+	}{{0o600, nil}, {0o400, nil}, {0o440, nil}, {0o640, nil}, {0o644, secret.ErrTooOpen}, {0o660, secret.ErrTooOpen}, {0o604, secret.ErrTooOpen}} {
+		path := filepath.Join(t.TempDir(), "s")
+		if err := os.WriteFile(path, []byte("value\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(path, c.mode); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := secret.ReadLine(path); !errors.Is(err, c.want) {
+			t.Errorf("mode %o: %v, want %v", c.mode, err, c.want)
+		}
+	}
+}

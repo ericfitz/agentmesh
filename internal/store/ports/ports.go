@@ -104,7 +104,8 @@ type IdemResult struct {
 // unauthenticated Problem (api-52, ADR 0005 Decision 32): such a result is rolled
 // back and returned as an error, and the next request with the key runs again.
 type Idempotency interface {
-	// Run calls authorize first, on a fresh run and on a replay alike. A fresh run calls do in one
+	// Run calls authorize first, and again before it returns a replay, since the receipt lookup can
+	// wait: build it with kit.Authorizer, which re-reads the caller. A fresh run calls do in one
 	// transaction; a result without a Problem commits with its receipt; a result with a Problem is rolled
 	// back and its receipt stored apart. A replay returns the stored result and replayed true without
 	// calling do. An error from do rolls back and stores nothing.

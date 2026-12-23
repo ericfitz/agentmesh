@@ -141,6 +141,11 @@ func (s *Store) Run(ctx context.Context, r ports.IdemRequest, authorize func(ctx
 		return ports.IdemResult{}, false, err
 	}
 	if rep != nil {
+		// The claim may have waited behind another request: decide again on
+		// the caller as it is now (api-51).
+		if err := authorize(ctx); err != nil {
+			return ports.IdemResult{}, false, err
+		}
 		return *rep, true, nil
 	}
 	res, err := s.mutate(ctx, c, do)

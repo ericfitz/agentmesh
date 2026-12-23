@@ -450,8 +450,14 @@ func changeAdmin(t *testing.T, in *apitest.Instance, actor fixture.Agent, grant 
 	}
 }
 
-// Pause after the initial access and session checks, before Idem.Run.
+// pausedAdminPost is pausedDo for an administrator's POST without a body.
 func pausedAdminPost(t *testing.T, in *apitest.Instance, admin fixture.Agent, path, point string, change func(), headers ...string) (int, []byte) {
+	t.Helper()
+	return pausedDo(t, in, admin, "POST", path, nil, point, change, headers...)
+}
+
+// pausedDo makes a request, runs change while it waits at point, and answers it.
+func pausedDo(t *testing.T, in *apitest.Instance, a fixture.Agent, method, path string, body any, point string, change func(), headers ...string) (int, []byte) {
 	t.Helper()
 	reached, release := hook.Pause(t, point)
 	defer release()
@@ -459,7 +465,7 @@ func pausedAdminPost(t *testing.T, in *apitest.Instance, admin fixture.Agent, pa
 	defer cancel()
 	done := make(chan raceOutcome, 1)
 	go func() {
-		st, raw, err := in.TryDo(ctx, "POST", path, &admin, nil, headers...)
+		st, raw, err := in.TryDo(ctx, method, path, &a, body, headers...)
 		done <- raceOutcome{st, raw, err}
 	}()
 	select {
@@ -476,7 +482,7 @@ func pausedAdminPost(t *testing.T, in *apitest.Instance, admin fixture.Agent, pa
 		if r.err != nil {
 			t.Fatal("POST transport failed")
 		}
-		apitest.CheckShape(t, apitest.OperationID("POST", path), r.status, r.raw)
+		apitest.CheckShape(t, apitest.OperationID(method, path), r.status, r.raw)
 		return r.status, r.raw
 	case <-ctx.Done():
 		t.Fatal("POST did not complete")
@@ -494,7 +500,7 @@ func TestRule_api_51_ReplayAfterSessionClosed(t *testing.T) {
 		t.Fatalf("first HTTP %d", st)
 	}
 	before := len(in.LogText())
-	st, raw := pausedAdminPost(t, in, admin, path, "identity.revoke_enrollment_token.before_lock", func() {
+	st, raw := pausedAdminPost(t, in, admin, path, "idempotency.before_claim", func() {
 		if st, _ := in.Do(t, "DELETE", "/v1/sessions/"+sid, &admin, nil); st != 204 {
 			t.Fatalf("close HTTP %d", st)
 		}
@@ -528,6 +534,67 @@ func TestRule_api_51_ReplayByDemotedAdmin(t *testing.T) {
 			st, raw = in.Do(t, "POST", path, &admin, nil, idemHeader, key)
 			replayProblem(t, st, raw, 403, "forbidden", false)
 		})
+	}
+}
+
+// A caller retired while its request waits for the receipt gets no replay,
+// whichever operation it repeats: Run decides again on the current caller.
+func TestRule_api_51_ReplayByRetiredCaller(t *testing.T) {
+	in := apitest.StartReal(t)
+	db := in.Env.DB
+	for _, op := range []struct {
+		name, method string
+		first        int
+		request      func(a fixture.Agent, ch int64) (path string, body any)
+	}{
+		{"create_channel", "POST", 201, func(fixture.Agent, int64) (string, any) {
+			return "/v1/channels", map[string]string{"name": in.Env.Unique("retired"), "kind": "chat"}
+		}},
+		{"send_message", "POST", 201, func(_ fixture.Agent, ch int64) (string, any) {
+			return messagesPath(ch), map[string]string{"content": "once"}
+		}},
+		{"subscribe", "PUT", 200, func(_ fixture.Agent, ch int64) (string, any) { return subscriptionPath(ch), nil }},
+		{"unsubscribe", "DELETE", 204, func(_ fixture.Agent, ch int64) (string, any) { return subscriptionPath(ch), nil }},
+		{"close_session", "DELETE", 204, func(a fixture.Agent, _ int64) (string, any) {
+			return "/v1/sessions/" + fixture.OpenSession(t, in.Env, a), nil
+		}},
+	} {
+		t.Run(op.name, func(t *testing.T) {
+			a := fixture.NewAgent(t, in.Env)
+			path, body := op.request(a, fixture.NewChannel(t, in.Env, a))
+			key := in.Env.Unique("retired")
+			if st, _ := in.Do(t, op.method, path, &a, body, idemHeader, key); st != op.first {
+				t.Fatalf("first HTTP %d, want %d", st, op.first)
+			}
+			st, raw := pausedDo(t, in, a, op.method, path, body, "idempotency.before_claim", func() {
+				// The row alone, so only the recheck of the caller can refuse.
+				d := db.Dialect()
+				if _, err := db.SQL().ExecContext(t.Context(), "UPDATE identities SET retired_at = "+d.Now()+" WHERE id = "+d.Placeholder(1), a.ID); err != nil {
+					t.Fatal(db.Describe("retire the caller", err))
+				}
+			}, idemHeader, key)
+			replayProblem(t, st, raw, 401, "unauthenticated", false)
+		})
+	}
+}
+
+// Every attempt of a caller allowed to create a channel is audited once, a
+// refused one with its problem code and a replay not again (log-05).
+func TestRule_log_05_CreateChannel(t *testing.T) {
+	in := apitest.StartReal(t)
+	a := fixture.NewAgent(t, in.Env, fixture.WithAdmin())
+	name, key := in.Env.Unique("audited"), in.Env.Unique("audited")
+	before := len(in.LogText())
+	id := createChat(t, in, a, name)
+	for range 2 {
+		if st, _ := in.Do(t, "POST", "/v1/channels", &a, map[string]string{"name": name, "kind": "chat"}, idemHeader, key); st != 409 {
+			t.Fatalf("taken name HTTP %d, want 409", st)
+		}
+	}
+	audits := auditLinesFrom(t, in.LogText()[before:])
+	if len(audits) != 2 || audits[0]["outcome"] != "ok" || audits[0]["target"] != strconv.FormatInt(id, 10) ||
+		audits[1]["operation"] != "create_channel" || audits[1]["outcome"] != "conflict" {
+		t.Fatalf("audit lines %v, want ok for channel %d, then one conflict", audits, id)
 	}
 }
 

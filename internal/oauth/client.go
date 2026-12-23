@@ -29,6 +29,14 @@ const (
 // mismatches perform the same constant-time comparison as a wrong secret.
 var dummySecretHashBytes = []byte(credential.Hash("agentmesh-dummy-client-secret-placeholder"))
 
+// dummyKeys stands in for the keys of a client that has none, so its assertion
+// goes through a verification too. The private halves were discarded, and the
+// caller refuses the client whatever the verification says.
+var dummyKeys = []credential.JWK{
+	{Kty: "OKP", Crv: "Ed25519", Alg: "EdDSA", X: "LI_aq7D18o3O1LHl7-eEO3y9q1vTdUgkDL5wLmpR-Rk"},
+	{Kty: "EC", Crv: "P-256", Alg: "ES256", X: "tPu85T_GTbj-BVZp3oHOW1_ejdD87tP1rI_4Fg_Utdg", Y: "BM1w3zPojaxR1sOXgc-WoG1SIaTJo-Af4USS4OmZqAU"},
+}
+
 // ErrClient is the single error returned for every client authentication
 // failure (unknown client, wrong secret, retired identity, revoked credential,
 // server identity, method mismatch, bad assertion, replay, or disallowed
@@ -39,7 +47,7 @@ var ErrClient = errors.New("oauth: client authentication failed")
 // assertion JTIs. Implemented by *identities.Store.
 type ClientStore interface {
 	LookupClient(ctx context.Context, q dialect.Queryer, name string) (access.IdentityView, identities.Credential, bool, error)
-	ValidCredential(ctx context.Context, q dialect.Queryer, identityID int64) (identities.Credential, error)
+	CredentialKeys(ctx context.Context, q dialect.Queryer, credentialID int64) ([]credential.JWK, error)
 	RecordJTI(ctx context.Context, tx *sql.Tx, identityID int64, jti string, exp time.Time) error
 }
 
@@ -212,30 +220,24 @@ func (a *Authenticator) clientAssertion(ctx context.Context, form map[string]str
 		return Client{}, errors.New("oauth: authenticator is not wired to a store")
 	}
 
+	// An unknown, retired or differently registered client takes the same
+	// steps as a known one (the lookup, the key read, the clock, a
+	// verification), so the time to a refusal does not tell them apart.
 	v, cred, hasCred, err := a.creds.LookupClient(ctx, a.queryer(), clientID)
-	if err != nil {
-		if errors.Is(err, ports.ErrNotFound) {
-			a.fail(clientID, addr)
-			return Client{}, ErrClient
-		}
+	if err != nil && !errors.Is(err, ports.ErrNotFound) {
 		return Client{}, err
 	}
-	if v.Retired() || v.Kind() != access.Agent || !hasCred || cred.Kind != authMethodJWT {
-		a.fail(clientID, addr)
-		return Client{}, ErrClient
+	usable := err == nil && !v.Retired() && v.Kind() == access.Agent && hasCred && cred.Kind == authMethodJWT
+	var credID int64 // 0 names no credential
+	if usable {
+		credID = cred.ID
 	}
-
-	fullCred, err := a.creds.ValidCredential(ctx, a.queryer(), v.ID())
+	keys, err := a.creds.CredentialKeys(ctx, a.queryer(), credID)
 	if err != nil {
-		if errors.Is(err, ports.ErrNotFound) {
-			a.fail(clientID, addr)
-			return Client{}, ErrClient
-		}
 		return Client{}, err
 	}
-	if fullCred.Kind != authMethodJWT || len(fullCred.Keys) == 0 {
-		a.fail(clientID, addr)
-		return Client{}, ErrClient
+	if len(keys) == 0 {
+		usable, keys = false, dummyKeys
 	}
 
 	now, err := a.clockNow(ctx)
@@ -247,8 +249,8 @@ func (a *Authenticator) clientAssertion(ctx context.Context, form map[string]str
 	if a.issuer != "" {
 		tokenEndpoint = a.issuer + "/oauth/token"
 	}
-	claims, err := VerifyAssertion(secret.New(rawAssert), clientID, fullCred.Keys, now, a.issuer, tokenEndpoint)
-	if err != nil {
+	claims, err := VerifyAssertion(secret.New(rawAssert), clientID, keys, now, a.issuer, tokenEndpoint)
+	if err != nil || !usable {
 		a.fail(clientID, addr)
 		return Client{}, ErrClient
 	}
@@ -265,7 +267,7 @@ func (a *Authenticator) clientAssertion(ctx context.Context, form map[string]str
 
 	return Client{
 		View:         v,
-		CredentialID: fullCred.ID,
+		CredentialID: cred.ID,
 		Method:       authMethodJWT,
 	}, nil
 }

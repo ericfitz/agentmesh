@@ -145,13 +145,13 @@ func (h Handlers) CloseSession(ctx context.Context, req api.CloseSessionRequestO
 	kit.NoteSession(ctx, v)
 	key, fp := kit.Idem(ctx)
 	request := ports.IdemRequest{IdentityID: p.IdentityID(), Operation: "close_session", Key: key, Fingerprint: fp}
-	res, _, err := h.d.Idem.Run(ctx, request, func(ctx context.Context) error {
+	res, _, err := h.d.Idem.Run(ctx, request, kit.Authorizer(h.d, &p, func(ctx context.Context) error {
 		row, err := h.s.Delivery.SessionView(ctx, h.d.DB.SQL(), p.IdentityID(), req.SessionId)
 		if err != nil {
 			return err
 		}
 		return mayClose(p, row)
-	}, func(ctx context.Context, tx *sql.Tx) (ports.IdemResult, error) {
+	}), func(ctx context.Context, tx *sql.Tx) (ports.IdemResult, error) {
 		lp, _, err := kit.LockCaller(ctx, h.d, tx, p)
 		if err != nil {
 			return ports.IdemResult{}, err

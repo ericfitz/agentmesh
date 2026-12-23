@@ -318,7 +318,7 @@ func TestRule_api_34_Timeout(t *testing.T) {
 
 func TestRule_api_34_StoreClasses(t *testing.T) {
 	ts := boundServer(t, time.Second, time.Second)
-	for i, code := range []string{"53300", "55P03"} { // SessionLimit, LockTimeout
+	for i, code := range []string{"53300", "55P03", "40001", "40P01"} { // SessionLimit, LockTimeout, Serialization, Deadlock
 		tok := tokenN(70 + i)
 		pgErr := &pgconn.PgError{Code: code}
 		ts.Auth.Hook(tok, func(context.Context) (access.Principal, error) { return access.Principal{}, pgErr })

@@ -73,6 +73,8 @@ func LockScopes(ctx context.Context, tx *sql.Tx, db *store.DB, caller *access.Pr
 		}
 		id, _, err := ids.ScopeByName(ctx, tx, first)
 		if errors.Is(err, ports.ErrNotFound) && !bootstrap {
+			// shortcut: every create under an unclaimed prefix takes this one
+			// row, so they run one at a time; lock per prefix when creates queue.
 			if err := locks.Acquire(ctx, tx, db.Dialect(), "bootstrap", store.LockWait); err != nil {
 				return err
 			}

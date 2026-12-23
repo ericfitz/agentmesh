@@ -20,6 +20,7 @@ import (
 	"github.com/ericfitz/agentmesh/internal/config"
 	"github.com/ericfitz/agentmesh/internal/middleware"
 	"github.com/ericfitz/agentmesh/internal/ratelimit"
+	"github.com/ericfitz/agentmesh/internal/secret"
 )
 
 // The http.Server's bounds. There is no ReadTimeout (the chain's body read
@@ -81,6 +82,11 @@ func newServer(cfg config.Config, h http.Handler, log *slog.Logger, header time.
 	}
 	var tlsCfg *tls.Config
 	if cfg.TLS() {
+		if fi, err := os.Stat(cfg.TLSKeyFile); err == nil {
+			if err := secret.CheckMode(fi); err != nil {
+				return nil, fmt.Errorf("tls_key_file: %w", err)
+			}
+		}
 		cert, err := tls.LoadX509KeyPair(cfg.TLSCertFile, cfg.TLSKeyFile)
 		if err != nil {
 			return nil, errors.New("tls_cert_file and tls_key_file do not load as a certificate and its key")

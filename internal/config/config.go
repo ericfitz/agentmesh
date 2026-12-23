@@ -666,6 +666,8 @@ func readPassword(path string) (secret.String, error) {
 			return secret.String{}, errors.New("config: db_password_file is empty")
 		case errors.Is(err, secret.ErrMultiLine):
 			return secret.String{}, errors.New("config: db_password_file must hold one line")
+		case errors.Is(err, secret.ErrTooOpen):
+			return secret.String{}, fmt.Errorf("config: db_password_file: %w", secret.ErrTooOpen)
 		default:
 			return secret.String{}, errors.New("config: db_password_file cannot be read")
 		}

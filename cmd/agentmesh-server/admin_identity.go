@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"errors"
 	"io"
-	"log/slog"
 
 	"github.com/ericfitz/agentmesh/internal/api"
 	"github.com/ericfitz/agentmesh/internal/credential"
@@ -156,14 +155,14 @@ func adminIdentityReset(ctx context.Context, cfgPath, idName string, env []strin
 	defer cancel()
 
 	var (
-		tok        identities.EnrollToken
-		rawTok     secret.String
-		targetName string
+		tok      identities.EnrollToken
+		rawTok   secret.String
+		targetID int64
 	)
 	err := db.InTx(txCtx, func(tx *sql.Tx) error {
 		tok = identities.EnrollToken{}
 		rawTok = secret.String{}
-		targetName = ""
+		targetID = 0
 		if lerr := locks.Acquire(txCtx, tx, db.Dialect(), "admins", store.LockWait); lerr != nil {
 			return lerr
 		}
@@ -174,6 +173,7 @@ func adminIdentityReset(ctx context.Context, cfgPath, idName string, env []strin
 		if verr != nil {
 			return verr
 		}
+		targetID = v.ID()
 		if lerr := ids.LockForReset(txCtx, tx, v.ID()); lerr != nil {
 			return lerr
 		}
@@ -186,21 +186,18 @@ func adminIdentityReset(ctx context.Context, cfgPath, idName string, env []strin
 		}
 		var rerr error
 		tok, rawTok, rerr = ids.ResetCredential(txCtx, tx, locked)
-		if rerr != nil {
-			return rerr
-		}
-		targetName = locked.Name()
-		return nil
+		return rerr
 	})
+	target, targetName := identityTarget(targetID, idName)
 	if err != nil {
 		var allocID int64
 		if errors.Is(err, store.ErrCommitUnknown) && tok.ID > 0 {
 			allocID = tok.ID
 		}
-		return failHostProblem(txCtx, stderr, cmd, op, idName, db, err, allocID)
+		return failHostProblem(txCtx, stderr, cmd, op, target, db, err, allocID, targetName)
 	}
 
-	hostAudit(ctx, stderr, op, targetName, "ok")
+	hostAudit(ctx, stderr, op, target, "ok", targetName)
 	const secretLost = "committed, but failed writing enrollment token to stdout; the token was not printed and cannot be recovered (run 'agentmesh-server admin identity reset-credential' again to issue a replacement)"
 	return writeJSON(stdout, stderr, cmd, identity.ToAPIResetCredentialResult(tok, rawTok), secretLost)
 }
@@ -233,14 +230,12 @@ func adminIdentityRetire(ctx context.Context, cfgPath, idName string, env []stri
 	defer cancel()
 
 	var (
-		rec        identities.Record
-		targetName string
-		resolvedID int64
+		rec      identities.Record
+		targetID int64
 	)
 	err := db.InTx(txCtx, func(tx *sql.Tx) error {
 		rec = identities.Record{}
-		targetName = ""
-		resolvedID = 0
+		targetID = 0
 		if lerr := locks.Acquire(txCtx, tx, db.Dialect(), "admins", store.LockWait); lerr != nil {
 			return lerr
 		}
@@ -251,7 +246,7 @@ func adminIdentityRetire(ctx context.Context, cfgPath, idName string, env []stri
 		if verr != nil {
 			return verr
 		}
-		resolvedID = v.ID()
+		targetID = v.ID()
 		found, lerr := ids.LockForRetire(txCtx, tx, v.ID())
 		if lerr != nil {
 			return lerr
@@ -274,17 +269,13 @@ func adminIdentityRetire(ctx context.Context, cfgPath, idName string, env []stri
 			return rerr
 		}
 		rec = r
-		targetName = locked.Name()
 		return nil
 	})
+	target, targetName := identityTarget(targetID, idName)
 	if err != nil {
-		var extra []slog.Attr
-		if resolvedID > 0 {
-			extra = append(extra, slog.Int64("target_id", resolvedID))
-		}
-		return failHostProblem(txCtx, stderr, cmd, op, idName, db, err, 0, extra...)
+		return failHostProblem(txCtx, stderr, cmd, op, target, db, err, 0, targetName)
 	}
 
-	hostAudit(ctx, stderr, op, targetName, "ok", slog.Int64("target_id", rec.View.ID()))
+	hostAudit(ctx, stderr, op, target, "ok", targetName)
 	return writeJSON(stdout, stderr, cmd, identity.ToAPIIdentity(rec), "")
 }

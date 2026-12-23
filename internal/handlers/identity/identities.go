@@ -455,29 +455,14 @@ func retireError(reqCtx, txCtx context.Context, d kit.Deps, err error) error {
 	return p
 }
 
-// A receipt lookup can wait behind a concurrent writer. Recheck the
-// administrator and session before returning either kind of replay (api-51).
-func (h Handlers) authorizeAdminReplay(ctx context.Context, p access.Principal, op string, session *string) error {
-	rec, err := h.s.Identities.RecordByID(ctx, h.d.DB.SQL(), p.IdentityID())
-	if err != nil {
-		return kit.Problem(h.d, err)
-	}
-	current, err := kit.RefreshCaller(p, rec.View)
+// allowAdmin is the access decision of an administrator's operation.
+func allowAdmin(p access.Principal, op string) error {
+	dec, err := access.Decide(&p, op, access.ServerFacts(op))
 	if err != nil {
 		return err
 	}
-	dec, err := access.Decide(&current, op, access.ServerFacts(op))
-	if err != nil {
-		return kit.Problem(h.d, err)
-	}
 	if !dec.Allowed() {
 		return problem.New(dec.Code(), "Administrator access is required.")
-	}
-	// The initial check already renewed this session.
-	if session != nil {
-		if err := h.d.Sessions.CheckSession(ctx, current.IdentityID(), *session); err != nil {
-			return kit.Problem(h.d, err)
-		}
 	}
 	return nil
 }
@@ -502,10 +487,6 @@ func (h Handlers) RetireIdentity(ctx context.Context, req api.RetireIdentityRequ
 	attempt := kit.BeginAttempt(ctx, h.d.Log, "retire_identity")
 	attempt.Target(strconv.FormatInt(req.IdentityId, 10))
 	defer attempt.Finish(&err)
-	if _, err := kit.Session(ctx, h.d, p, req.Params.AgentmeshSession); err != nil {
-		return nil, err
-	}
-
 	hook.Reach(ctx, "identity.retire.before_lock")
 
 	// Bound the total lock-wait + set-based retirement transaction.
@@ -524,11 +505,13 @@ func (h Handlers) RetireIdentity(ctx context.Context, req api.RetireIdentityRequ
 		Operation:   "retire_identity",
 		Key:         key,
 		Fingerprint: fp,
-	}, func(context.Context) error {
-		// The caller and session were checked above, before any receipt is
-		// touched. authorizeAdminReplay checks them again after a replay.
-		return nil
-	}, func(txCtx context.Context, tx *sql.Tx) (ports.IdemResult, error) {
+	}, kit.Authorizer(h.d, &p, func(ctx context.Context) error {
+		if err := allowAdmin(p, "retire_identity"); err != nil {
+			return err
+		}
+		_, err := kit.Session(ctx, h.d, p, req.Params.AgentmeshSession)
+		return err
+	}), func(txCtx context.Context, tx *sql.Tx) (ports.IdemResult, error) {
 		// Global lock order: lock_rows("admins") -> bound enroll_tokens ->
 		// identities (caller and target in ascending id) -> Stream A/B writes.
 		// When found is false, never lock or adopt a target that commits later
@@ -585,9 +568,6 @@ func (h Handlers) RetireIdentity(ctx context.Context, req api.RetireIdentityRequ
 		return nil, retireError(ctx, txCtx, h.d, err)
 	}
 	if replayed {
-		if err := h.authorizeAdminReplay(ctx, p, "retire_identity", req.Params.AgentmeshSession); err != nil {
-			return nil, err
-		}
 		attempt.Skip()
 	}
 	if res.Problem != nil {

@@ -33,13 +33,13 @@ func ownerIDs(ch channels.Channel) []int64 {
 	return nil
 }
 
-func (h Handlers) checkChannel(p access.Principal, op string, id int64) func(context.Context) error {
+func (h Handlers) checkChannel(p *access.Principal, op string, id int64) func(context.Context) error {
 	return func(ctx context.Context) error {
 		ch, acl, sub, err := h.s.Channels.Load(ctx, h.d.DB.SQL(), p.IdentityID(), id)
 		if err != nil {
 			return err
 		}
-		dec, err := access.DecideChannel(&p, op, ch.View, acl, sub, h.d.Settings.Access)
+		dec, err := access.DecideChannel(p, op, ch.View, acl, sub, h.d.Settings.Access)
 		if err != nil {
 			return err
 		}
@@ -52,16 +52,16 @@ func (h Handlers) checkChannel(p access.Principal, op string, id int64) func(con
 
 // Recheck visibility and permissions before renewing a named session, all
 // before any receipt lookup. Store both conflicts as non-retryable results.
-func (h Handlers) runSubscription(ctx context.Context, p access.Principal, op string, session *string, check func(context.Context) error, do func(context.Context, *sql.Tx) (ports.IdemResult, error)) (ports.IdemResult, error) {
+func (h Handlers) runSubscription(ctx context.Context, p *access.Principal, op string, session *string, check func(context.Context) error, do func(context.Context, *sql.Tx) (ports.IdemResult, error)) (ports.IdemResult, error) {
 	key, fp := kit.Idem(ctx)
 	req := ports.IdemRequest{IdentityID: p.IdentityID(), Operation: op, Key: key, Fingerprint: fp}
-	res, _, err := h.d.Idem.Run(ctx, req, func(ctx context.Context) error {
+	res, _, err := h.d.Idem.Run(ctx, req, kit.Authorizer(h.d, p, func(ctx context.Context) error {
 		if err := check(ctx); err != nil {
 			return err
 		}
-		_, err := kit.Session(ctx, h.d, p, session)
+		_, err := kit.Session(ctx, h.d, *p, session)
 		return err
-	}, func(ctx context.Context, tx *sql.Tx) (ports.IdemResult, error) {
+	}), func(ctx context.Context, tx *sql.Tx) (ports.IdemResult, error) {
 		r, err := do(ctx, tx)
 		if errors.Is(err, storedelivery.ErrSubscriptionLimit) {
 			return ports.IdemResult{Problem: problem.New(problem.Conflict, "The identity has reached its channel subscription limit.")}, nil
@@ -106,7 +106,7 @@ func (h Handlers) Subscribe(ctx context.Context, req api.SubscribeRequestObject)
 			return nil, kit.SessionBeforeError(ctx, h.d, p, req.Params.AgentmeshSession, err)
 		}
 	}
-	res, err := h.runSubscription(ctx, p, "subscribe", req.Params.AgentmeshSession, h.checkChannel(p, "subscribe", req.ChannelId), func(ctx context.Context, tx *sql.Tx) (ports.IdemResult, error) {
+	res, err := h.runSubscription(ctx, &p, "subscribe", req.Params.AgentmeshSession, h.checkChannel(&p, "subscribe", req.ChannelId), func(ctx context.Context, tx *sql.Tx) (ports.IdemResult, error) {
 		hook.Reach(ctx, "delivery.subscribe.before_lock")
 		lp, _, err := kit.LockCaller(ctx, h.d, tx, p, ownerIDs(ch)...)
 		if err != nil {
@@ -166,7 +166,7 @@ func (h Handlers) Unsubscribe(ctx context.Context, req api.UnsubscribeRequestObj
 	}
 	// No kit.NoteChannel: access-15 lets a subscriber that cannot see the
 	// channel unsubscribe, and log-02 never logs a hidden channel's name.
-	res, err := h.runSubscription(ctx, p, "unsubscribe", req.Params.AgentmeshSession, h.checkChannel(p, "unsubscribe", req.ChannelId), func(ctx context.Context, tx *sql.Tx) (ports.IdemResult, error) {
+	res, err := h.runSubscription(ctx, &p, "unsubscribe", req.Params.AgentmeshSession, h.checkChannel(&p, "unsubscribe", req.ChannelId), func(ctx context.Context, tx *sql.Tx) (ports.IdemResult, error) {
 		hook.Reach(ctx, "delivery.unsubscribe.before_lock")
 		lp, _, err := kit.LockCaller(ctx, h.d, tx, p, ownerIDs(ch)...)
 		if err != nil {

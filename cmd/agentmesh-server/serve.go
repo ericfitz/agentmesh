@@ -18,6 +18,7 @@ import (
 	"github.com/ericfitz/agentmesh/internal/store/pg"
 	"github.com/ericfitz/agentmesh/internal/store/wake"
 	"github.com/ericfitz/agentmesh/internal/wire"
+	"github.com/sijms/go-ora/v2/network"
 )
 
 // Server-token lookups (api-34): a request waits up to authLookupWait for
@@ -109,6 +110,17 @@ func unreachable(e dialect.Engine, err error) bool {
 	return d.Classify(err) == dialect.LostConnection
 }
 
+// oraCode names the Oracle error in err (" (ORA-12514)"), so a wrong service
+// name can be told from a stopped database; "" when there is none. It adds no
+// driver text, which can hold the host.
+func oraCode(err error) string {
+	var oe *network.OracleError
+	if !errors.As(err, &oe) {
+		return ""
+	}
+	return fmt.Sprintf(" (ORA-%05d)", oe.ErrCode)
+}
+
 // openStore opens the store, describing a failure without host, port or
 // connect string.
 func openStore(ctx context.Context, cfg config.Config, cmd string, stderr io.Writer) (*store.DB, int) {
@@ -117,7 +129,7 @@ func openStore(ctx context.Context, cfg config.Config, cmd string, stderr io.Wri
 		return db, exitOK
 	}
 	if ctx.Err() == nil && unreachable(cfg.DBEngine, err) {
-		return nil, fail(stderr, cmd, "store unreachable", nil)
+		return nil, fail(stderr, cmd, "store unreachable"+oraCode(err), nil)
 	}
 	return nil, fail(stderr, cmd, "store", err)
 }
@@ -187,14 +199,14 @@ func serve(ctx context.Context, cfgPath string, env []string, stdout, stderr io.
 	defer func() { _ = db.Close() }()
 	if err := store.CheckStartup(ctx, db); err != nil {
 		if unreachable(cfg.DBEngine, err) {
-			return fail(stderr, cmd, "store unreachable", nil)
+			return fail(stderr, cmd, "store unreachable"+oraCode(err), nil)
 		}
 		return fail(stderr, cmd, "start check", err)
 	}
 	poller, err := startWake(ctx, cfg.Store(), cfg.WakePollInterval, log)
 	if err != nil {
 		if unreachable(cfg.DBEngine, err) {
-			return fail(stderr, cmd, "wake poller: store unreachable", nil)
+			return fail(stderr, cmd, "wake poller: store unreachable"+oraCode(err), nil)
 		}
 		return fail(stderr, cmd, "wake poller", err)
 	}

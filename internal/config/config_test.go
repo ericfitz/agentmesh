@@ -1,6 +1,7 @@
 package config
 
 import (
+	"errors"
 	"log/slog"
 	"net/netip"
 	"os"
@@ -10,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ericfitz/agentmesh/internal/secret"
 	"github.com/ericfitz/agentmesh/internal/store/dialect"
 )
 
@@ -309,6 +311,17 @@ func TestConfig_PasswordFile(t *testing.T) {
 	_, err = Load(write(t, ""), []string{"AGENTMESH_SERVER_DB_PASSWORD_FILE=" + two})
 	if err == nil || !strings.Contains(err.Error(), "db_password_file") || strings.Contains(err.Error(), sentinel) {
 		t.Errorf("two lines: err = %v", err)
+	}
+	open := filepath.Join(dir, "open")
+	if err := os.WriteFile(open, []byte(sentinel+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(open, 0o644); err != nil { //nolint:gosec // the mode under test
+		t.Fatal(err)
+	}
+	_, err = Load(write(t, ""), []string{"AGENTMESH_SERVER_DB_PASSWORD_FILE=" + open})
+	if !errors.Is(err, secret.ErrTooOpen) || strings.Contains(err.Error(), sentinel) {
+		t.Errorf("mode 0644: err = %v, want ErrTooOpen", err)
 	}
 }
 

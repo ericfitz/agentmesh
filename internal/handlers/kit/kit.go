@@ -60,7 +60,8 @@ func Principal(ctx context.Context) (access.Principal, error) {
 // Session resolves the Agentmesh-Session header for p. Call it after the
 // access decision and before the write transaction: a live session renews
 // its lease in its own transaction (delivery-08).
-// It returns nil, nil when header is nil; not_found for a session that does
+// It returns nil, nil when header is nil, and on the check before a replay
+// (Authorizer), which only checks the session again; not_found for a session that does
 // not exist or is not p's; session_lapsed for a lapsed one (delivery-07).
 func Session(ctx context.Context, d Deps, p access.Principal, header *string) (*access.SessionView, error) {
 	if header == nil {
@@ -68,6 +69,13 @@ func Session(ctx context.Context, d Deps, p access.Principal, header *string) (*
 	}
 	if d.Sessions == nil {
 		return nil, problem.New(problem.Internal, problem.DetailInternal)
+	}
+	if ctx.Value(replayKey{}) != nil {
+		// The request's first check renewed the session and noted it.
+		if err := d.Sessions.CheckSession(ctx, p.IdentityID(), *header); err != nil {
+			return nil, Problem(d, err)
+		}
+		return nil, nil
 	}
 	v, err := d.Sessions.ResolveSession(ctx, p.IdentityID(), *header)
 	if err != nil {
@@ -316,6 +324,34 @@ func rebuild(p access.Principal, rows map[int64]access.IdentityView, others []in
 		out[id] = rows[id]
 	}
 	return current, out, nil
+}
+
+// replayKey marks the context of the check that precedes a replay.
+type replayKey struct{}
+
+// Authorizer builds Idem.Run's authorize from check, which decides on *p and
+// resolves the named session. The first call uses the principal the request
+// authenticated with. A later one precedes a replay (api-51): it refreshes *p
+// from the identities row first, so check, and the handler's own rendering of
+// the replay, see the caller's current state. Session does not renew again.
+func Authorizer(d Deps, p *access.Principal, check func(ctx context.Context) error) func(ctx context.Context) error {
+	first := true
+	return func(ctx context.Context) error {
+		if !first {
+			me, err := idrow.View(ctx, d.DB.SQL(), d.DB.Dialect(), p.IdentityID())
+			if err != nil {
+				return err
+			}
+			current, err := RefreshCaller(*p, me)
+			if err != nil {
+				return err
+			}
+			*p = current
+			ctx = context.WithValue(ctx, replayKey{}, true)
+		}
+		first = false
+		return check(ctx)
+	}
 }
 
 // RefreshCaller updates the authenticated caller from a fresh identity row.

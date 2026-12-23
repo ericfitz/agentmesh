@@ -31,7 +31,7 @@ func TestUnsubscribe_AuthorizeAndProblem(t *testing.T) {
 	}
 	check := func(code problem.Code) {
 		t.Helper()
-		_, err := h.runSubscription(ctx, p, "unsubscribe", &session, checkChannel, do)
+		_, err := h.runSubscription(ctx, &p, "unsubscribe", &session, checkChannel, do)
 		if prob, ok := errors.AsType[*problem.Error](err); !ok || prob.Code != code || calls != 0 {
 			t.Fatalf("replay refusal: %v, calls %d", err, calls)
 		}
@@ -43,7 +43,7 @@ func TestUnsubscribe_AuthorizeAndProblem(t *testing.T) {
 	check(problem.NotFound)
 	refusal = nil
 	idem.Replay = false
-	res, err := h.runSubscription(ctx, p, "unsubscribe", &session, checkChannel, do)
+	res, err := h.runSubscription(ctx, &p, "unsubscribe", &session, checkChannel, do)
 	if err != nil || calls != 1 || res.Problem == nil || res.Problem.Code != problem.Conflict || res.Problem.Retryable {
 		t.Fatalf("own inbox: %+v, %v, calls %d", res, err, calls)
 	}

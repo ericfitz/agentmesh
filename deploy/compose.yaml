@@ -35,6 +35,13 @@ x-agentmesh-image: &agentmesh-image
   # secret from the environment ("`file` is the sole supported option"), and
   # both services do (the password must not be a file in the repository).
 
+# The server refuses a password file others can read, and Compose mounts a
+# secret 0444 unless told otherwise.
+x-secret-mode: &secret-mode
+  uid: "${AGENTMESH_DEV_UID:-65532}"
+  gid: "${AGENTMESH_DEV_GID:-65532}"
+  mode: 0400
+
 services:
   postgres:
     image: postgres:18@sha256:64c8b0d31e4ab6ea665e8426ea406a94bf52de3c05b3a4a8bf713704eefa9328
@@ -75,7 +82,8 @@ services:
         bind:
           create_host_path: false
     secrets:
-      - pg_owner_pw
+      - source: pg_owner_pw
+        <<: *secret-mode
 
   server:
     <<: *agentmesh-image
@@ -113,7 +121,8 @@ services:
         bind:
           create_host_path: false
     secrets:
-      - pg_app_pw
+      - source: pg_app_pw
+        <<: *secret-mode
 
 secrets:
   pg_super_pw:

@@ -261,9 +261,6 @@ func (h Handlers) RevokeEnrollmentToken(ctx context.Context, req api.RevokeEnrol
 	attempt := kit.BeginAttempt(ctx, h.d.Log, "revoke_enrollment_token")
 	attempt.Target(strconv.FormatInt(req.TokenId, 10))
 	defer attempt.Finish(&err)
-	if _, err := kit.Session(ctx, h.d, p, req.Params.AgentmeshSession); err != nil {
-		return nil, err
-	}
 	key, fp := kit.Idem(ctx)
 	var tok identities.EnrollToken
 	hook.Reach(ctx, "identity.revoke_enrollment_token.before_lock")
@@ -272,11 +269,13 @@ func (h Handlers) RevokeEnrollmentToken(ctx context.Context, req api.RevokeEnrol
 		Operation:   "revoke_enrollment_token",
 		Key:         key,
 		Fingerprint: fp,
-	}, func(context.Context) error {
-		// The caller and session were checked above, before any receipt is
-		// touched. authorizeAdminReplay checks them again after a replay.
-		return nil
-	}, func(ctx context.Context, tx *sql.Tx) (ports.IdemResult, error) {
+	}, kit.Authorizer(h.d, &p, func(ctx context.Context) error {
+		if err := allowAdmin(p, "revoke_enrollment_token"); err != nil {
+			return err
+		}
+		_, err := kit.Session(ctx, h.d, p, req.Params.AgentmeshSession)
+		return err
+	}), func(ctx context.Context, tx *sql.Tx) (ports.IdemResult, error) {
 		// Global lock order: lock enroll_tokens before identities (kit.LockCaller),
 		// without returning token existence before caller revalidation.
 		if lerr := h.s.Identities.LockEnrollToken(ctx, tx, req.TokenId); lerr != nil {
@@ -308,9 +307,6 @@ func (h Handlers) RevokeEnrollmentToken(ctx context.Context, req api.RevokeEnrol
 	}
 	if replayed {
 		// A replay (of a result or a stored problem) repeats an attempt already audited: no second line.
-		if err := h.authorizeAdminReplay(ctx, p, "revoke_enrollment_token", req.Params.AgentmeshSession); err != nil {
-			return nil, err
-		}
 		attempt.Skip()
 	}
 	if res.Problem != nil {

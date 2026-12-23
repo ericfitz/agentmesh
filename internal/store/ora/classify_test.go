@@ -55,6 +55,25 @@ func TestClassify_Codes(t *testing.T) {
 		{"ORA-03135", oraErr(3135), dialect.LostConnection},
 		{"ORA-12528", oraErr(12528), dialect.LostConnection},
 		{"ORA-25408", oraErr(25408), dialect.LostConnection},
+		{"ORA-01090", oraErr(1090), dialect.LostConnection},
+		{"ORA-01092", oraErr(1092), dialect.LostConnection},
+		{"ORA-02399", oraErr(2399), dialect.LostConnection},
+		{"ORA-12514", oraErr(12514), dialect.LostConnection},
+		{"ORA-12541", oraErr(12541), dialect.LostConnection},
+		{"ORA-12564", oraErr(12564), dialect.LostConnection},
+		{"ORA-00603", oraErr(603), dialect.LostConnection},
+		{"ORA-01035", oraErr(1035), dialect.LostConnection},
+		{"ORA-01109", oraErr(1109), dialect.LostConnection},
+		{"ORA-02392", oraErr(2392), dialect.LostConnection},
+		{"ORA-12505", oraErr(12505), dialect.LostConnection},
+		{"ORA-12506", oraErr(12506), dialect.LostConnection},
+		{"ORA-12521", oraErr(12521), dialect.LostConnection},
+		{"ORA-12526", oraErr(12526), dialect.LostConnection},
+		{"ORA-12527", oraErr(12527), dialect.LostConnection},
+		{"ORA-12547", oraErr(12547), dialect.LostConnection},
+		{"ORA-12570", oraErr(12570), dialect.LostConnection},
+		{"ORA-12571", oraErr(12571), dialect.LostConnection},
+		{"ORA-01555", oraErr(1555), dialect.Serialization},
 		{"go-ora ErrConnReset (break after a cancel)", fmt.Errorf("op: %w", network.ErrConnReset), dialect.Other},
 		{"ORA-01400", oraErr(1400), dialect.Constraint},
 		{"ORA-02291", oraErr(2291), dialect.Constraint},
@@ -79,9 +98,12 @@ func TestClassify_Codes(t *testing.T) {
 	t.Run("session_limit", func(t *testing.T) {
 		check(t, []row{
 			{"ORA-00018", oraErr(18), dialect.SessionLimit},
+			{"ORA-00020", oraErr(20), dialect.SessionLimit},
 			{"ORA-12516", oraErr(12516), dialect.SessionLimit},
 			{"ORA-12520", oraErr(12520), dialect.SessionLimit},
 			{"ORA-02391", oraErr(2391), dialect.SessionLimit},
+			{"ORA-12518", oraErr(12518), dialect.SessionLimit},
+			{"ORA-12519", oraErr(12519), dialect.SessionLimit},
 		})
 	})
 }
