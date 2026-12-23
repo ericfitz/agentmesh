@@ -2667,8 +2667,8 @@ func (s *Store) Retire(ctx context.Context, tx *sql.Tx, target access.IdentityVi
 - Test: `internal/apitest/delivery/retire_api_test.go`, `internal/store/delivery/retire_races_store_test.go`
 - Modify: whatever the tests show to be wrong
 
-**Tests** (store tests force both commit orders with `hook.Pause` on both engines; API tests use `StartRealPair` and run 20 rounds)
-- `TestRule_identity_58_HeldWatchEndsReplaced` (API; Ambiguity 15): a watch armed on replica B ends with `replaced` within 3 seconds of the retirement's commit on A, and no later message wakes anything of that session.
+**Tests** (store tests force both commit orders with `hook.Pause` on both engines; API tests use `StartRealPair` and run 20 rounds on Postgres and 4 on Oracle; a race alternates its two forced orders)
+- `TestRule_identity_58_HeldWatchEndsReplaced` (API; Ambiguity 15): a watch armed on replica B ends with `replaced` after the retirement's commit on A (no timing target, ADR 0007 Decision 2), and no later message wakes anything of that session.
 - `TestRule_identity_58_SubscribeRacesRetire`: once the retirement has committed no `subscriptions` row of the identity exists, whichever reached the database first; the loser's answer is `unauthenticated`.
 - `TestRule_identity_58_ReceiveRacesRetire`: afterwards the identity has no open session, no cursor and no batch row, and no lease was renewed after the close: each closed session's `lease_expires_at` is the value it had when the retirement committed, read again after the losing receive has answered.
 - `TestRule_identity_58_ResumeRacesRetire`: no resumed and no new session of the identity survives.
