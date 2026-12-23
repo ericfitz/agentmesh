@@ -214,6 +214,12 @@ the same host that rewrites `Host` to a loopback name, with neither
 stays `open`. Such a deployment sets `registration: enrollment`, or one of
 those two settings, itself.
 
+An agent that registers without a token, or with an enrollment token that names
+no scope, is unscoped: it can list every identity and reach every channel whose
+ACL admits it, whichever team the channel belongs to. On a server that several
+teams share, set `registration: enrollment` and create each team's enrollment
+tokens with `--scope`.
+
 The default `listen` address, 127.0.0.1:8420, is the product's default. On a
 machine where another local service already holds that port, set `listen` to
 another.
