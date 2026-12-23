@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"testing"
@@ -14,6 +15,7 @@ import (
 	"github.com/ericfitz/agentmesh/internal/apitest"
 	"github.com/ericfitz/agentmesh/internal/problem"
 	"github.com/ericfitz/agentmesh/internal/store/fixture"
+	"github.com/ericfitz/agentmesh/internal/store/identities"
 )
 
 func expectValidation(t *testing.T, in *apitest.Instance, label string, st int, raw []byte) {
@@ -30,8 +32,11 @@ func TestRule_glossary_01_NoNul(t *testing.T) {
 	ag := fixture.NewAgent(t, in.Env)
 	chID := fixture.NewChannel(t, in.Env, ag)
 
+	st, raw := in.Do(t, "POST", messagesPath(chID), &ag, "{\"content\":\"\xff\"}")
+	expectValidation(t, in, "malformed UTF-8", st, raw)
+
 	// Stream A (identity): NUL in createIdentity jwks kid and createEnrollmentToken label.
-	st, raw := in.Do(t, http.MethodPost, "/v1/identities", &adm, map[string]any{
+	st, raw = in.Do(t, http.MethodPost, "/v1/identities", &adm, map[string]any{
 		"name":                       in.Env.Unique("nulid"),
 		"kind":                       "agent",
 		"token_endpoint_auth_method": authMethodJWT,
@@ -84,6 +89,12 @@ func TestRule_glossary_02_Lines(t *testing.T) {
 		"ESC":       "a\x1bb",
 		"C1_NEL":    "a\u0085b",
 		"LSEP":      "a\u2028b",
+		"ALM":       "a\u061cb",
+		"PSEP":      "a\u2029b",
+		"LRI":       "a\u2066b",
+		"RLI":       "a\u2067b",
+		"FSI":       "a\u2068b",
+		"PDI":       "a\u2069b",
 		"BIDI_RLO":  "a\u202eb",
 		"BIDI_MARK": "a\u200eb",
 	} {
@@ -132,13 +143,19 @@ func TestRule_glossary_07_ByteBounds(t *testing.T) {
 
 	// Positive control: 64 'é' = 128 bytes succeeds without truncation.
 	exactKid := strings.Repeat("é", 64)
-	if st, _ := in.Do(t, http.MethodPost, "/v1/identities", &adm, map[string]any{
+	var created api.CreatedIdentity
+	if st := in.JSON(t, http.MethodPost, "/v1/identities", &adm, map[string]any{
 		"name":                       in.Env.Unique("bboundok"),
 		"kind":                       "agent",
 		"token_endpoint_auth_method": authMethodJWT,
 		"jwks":                       map[string]any{"keys": []any{ed25519JWK(t, exactKid)}},
-	}); st != http.StatusCreated {
+	}, &created); st != http.StatusCreated {
 		t.Fatalf("identity/createIdentity kid 128 bytes = HTTP %d, want 201", st)
+	}
+
+	cred, err := identities.NewStore(in.Env.DB, identities.Seams{}).ValidCredential(t.Context(), in.Env.DB.SQL(), created.Identity.Id)
+	if err != nil || len(cred.Keys) != 1 || cred.Keys[0].Kid != exactKid {
+		t.Fatal("stored kid does not match the 128-byte input")
 	}
 
 	// Stream B (chat): subject maxLength=200 chars, 120 'é' = 240 bytes > 200; content maxLength=65536, 33000 'é' = 66000 bytes > 65536.
@@ -215,6 +232,10 @@ func TestRule_glossary_06_EmptyOptional(t *testing.T) {
 	}
 	if _, has := histObj.Items[0]["subject"]; has {
 		t.Errorf("history response must omit empty subject: %v", histObj.Items[0])
+	}
+
+	if _, has := histObj.Items[0]["metadata"]; has {
+		t.Error("history must omit empty metadata")
 	}
 
 	// openSession with hint: "" -> stored as absent, never returned.
@@ -329,7 +350,7 @@ func TestRule_glossary_08_ReferencesById(t *testing.T) {
 	for {
 		u := "/v1/identities?include_retired=true&limit=200"
 		if cursor != "" {
-			u += "&cursor=" + cursor
+			u += "&cursor=" + url.QueryEscape(cursor)
 		}
 		var page api.IdentityPage
 		if st := in.JSON(t, http.MethodGet, u, &adm, nil, &page); st != http.StatusOK {

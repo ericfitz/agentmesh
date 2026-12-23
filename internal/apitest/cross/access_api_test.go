@@ -61,7 +61,7 @@ func assertTablesUnchanged(t *testing.T, in *apitest.Instance, before map[string
 	after := snapshotTables(t, in)
 	for name, rows := range before {
 		if !maps.Equal(rows, after[name]) {
-			t.Errorf("access denial changed %s", name)
+			t.Errorf("request changed %s", name)
 		}
 	}
 }

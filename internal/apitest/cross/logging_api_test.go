@@ -10,7 +10,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"regexp"
 	"strconv"
 	"strings"
 	"testing"
@@ -26,7 +25,10 @@ import (
 
 const authMethodJWT = "private_key_jwt" //nolint:gosec // OAuth 2.0 auth method name, not a secret
 
-var logTimePattern = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$`)
+func validLogTime(ts string) bool {
+	stamp, err := time.Parse(api.TimeLayout, ts)
+	return err == nil && stamp.Format(api.TimeLayout) == ts
+}
 
 func parseJSONLogLines(t *testing.T, text string) []map[string]any {
 	t.Helper()
@@ -36,8 +38,8 @@ func parseJSONLogLines(t *testing.T, text string) []map[string]any {
 			continue
 		}
 		var obj map[string]any
-		if err := json.Unmarshal([]byte(raw), &obj); err != nil {
-			t.Fatalf("log line is not a JSON object (%v): %q", err, raw)
+		if err := json.Unmarshal([]byte(raw), &obj); err != nil || obj == nil {
+			t.Fatalf("log line is not a JSON object (%d bytes)", len(raw))
 		}
 		lines = append(lines, obj)
 	}
@@ -120,11 +122,13 @@ func TestRule_log_01_JSONLines(t *testing.T) {
 	}
 	for i, line := range lines {
 		ts, _ := line["time"].(string)
-		if !logTimePattern.MatchString(ts) {
+		if !validLogTime(ts) {
 			t.Errorf("line %d: time %q does not match RFC3339 UTC ms", i, ts)
 		}
-		if lvl, _ := line["level"].(string); lvl == "" {
-			t.Errorf("line %d: missing level", i)
+		switch line["level"] {
+		case "debug", "info", "warn", "error":
+		default:
+			t.Errorf("line %d: invalid log level", i)
 		}
 		if msg, _ := line["msg"].(string); msg == "" {
 			t.Errorf("line %d: missing msg", i)
@@ -160,13 +164,7 @@ func TestRule_api_11_NewCodes(t *testing.T) {
 		t.Fatalf("lapsed touchSession = HTTP %d code=%q retryable=%v, want 409 session_lapsed retryable=false", st, code, retryable)
 	}
 
-	// 3. replaced (409, retryable=false): watch is the sole HTTP producer. Pin
-	// api-11's problem table entry, then close a held watch's session.
-	rp := problem.New(problem.Replaced, "A newer watch on the session ended this one.")
-	if problem.Status(rp.Code) != http.StatusConflict || rp.Code != problem.Replaced || rp.Retryable {
-		t.Fatalf("problem.Replaced = (%d, %q, retryable=%v), want (409, replaced, false)", problem.Status(rp.Code), rp.Code, rp.Retryable)
-	}
-
+	// Closing a watched session ends the watch with replaced.
 	t.Run("replaced", func(t *testing.T) {
 		sid := fixture.OpenSession(t, in.Env, ag)
 		path := "/v1/sessions/" + sid
@@ -207,7 +205,7 @@ func TestRule_api_11_NewCodes(t *testing.T) {
 			t.Fatal("watch transport failed")
 		}
 		apitest.CheckShape(t, "watch", result.status, result.raw)
-		requireProblem(t, result.status, result.raw, 409, "replaced")
+		replayProblem(t, result.status, result.raw, 409, "replaced", false)
 	})
 }
 
@@ -266,7 +264,7 @@ func TestRule_log_02_Fields(t *testing.T) {
 	if sendLine == nil {
 		t.Fatalf("missing send_message access log line")
 	}
-	if ts, _ := sendLine["time"].(string); !logTimePattern.MatchString(ts) {
+	if ts, _ := sendLine["time"].(string); !validLogTime(ts) {
 		t.Errorf("time = %q, want RFC3339 UTC ms", ts)
 	}
 	if sendLine["identity"] != ag.Name {
@@ -319,9 +317,14 @@ func TestRule_log_05_Coverage(t *testing.T) {
 		call()
 		audits := auditLinesFrom(t, in.LogText()[before:])
 		if len(audits) != 1 {
-			t.Fatalf("%s: got %d audit lines, want 1 (%v)", label, len(audits), audits)
+			t.Fatalf("%s: got %d audit lines, want 1", label, len(audits))
 		}
 		a := audits[0]
+		ts, _ := a["time"].(string)
+		rid, _ := a["request_id"].(string)
+		if !validLogTime(ts) || rid == "" || a["level"] != "info" {
+			t.Errorf("%s: invalid audit time, request ID or level", label)
+		}
 		if a["operation"] != wantOp {
 			t.Errorf("%s: operation = %v, want %q", label, a["operation"], wantOp)
 		}
@@ -337,7 +340,7 @@ func TestRule_log_05_Coverage(t *testing.T) {
 		}
 		tgt, _ := a["target"].(string)
 		if wantTargetNonEmpty && tgt == "" {
-			t.Errorf("%s: target is empty (%v)", label, a)
+			t.Errorf("%s: target is empty", label)
 		}
 	}
 

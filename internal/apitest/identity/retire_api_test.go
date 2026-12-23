@@ -190,7 +190,7 @@ func TestRule_identity_57_Revocations(t *testing.T) {
 		c.RegistrationTokenGrace = 10 * time.Minute
 	})
 	adm := fixture.NewAgent(t, a.Env, fixture.WithAdmin())
-	idsA := newIdentitiesStore(a)
+	idsB := newIdentitiesStore(b)
 
 	// 1. Agent with secret, current reg token, live server token, and bound enroll token.
 	reg := registerSecretAgent(t, a, "retire-rev-57")
@@ -208,7 +208,7 @@ func TestRule_identity_57_Revocations(t *testing.T) {
 	if st, _, _ := rawReq(t, b, http.MethodGet, "/v1/whoami", "", "", "Authorization", "Bearer "+tok.AccessToken); st != http.StatusOK {
 		t.Fatalf("pre-retire whoami on replica B = %d, want 200", st)
 	}
-	if rv, err := idsA.LookupRegToken(t.Context(), a.Store.SQL(), rot.RegistrationAccessToken); err != nil || rv.IdentityID() != targetID {
+	if rv, err := idsB.LookupRegToken(t.Context(), b.Store.SQL(), rot.RegistrationAccessToken); err != nil || !rv.Valid() || rv.IdentityID() != targetID {
 		t.Fatalf("pre-retire current reg token lookup: view=%+v err=%v", rv, err)
 	}
 
@@ -218,10 +218,10 @@ func TestRule_identity_57_Revocations(t *testing.T) {
 	regGrace := registerSecretAgent(t, a, "retire-grace-57")
 	rotGrace := updateClientOK(t, a, regGrace.ClientID, regGrace.RegistrationAccessToken, fmt.Sprintf(`{"client_id":%q}`, regGrace.ClientID))
 	graceTargetID := apiIdentityID(t, a, regGrace.ClientID)
-	if rv, err := idsA.LookupRegToken(t.Context(), a.Store.SQL(), regGrace.RegistrationAccessToken); err != nil || rv.IdentityID() != graceTargetID {
+	if rv, err := idsB.LookupRegToken(t.Context(), b.Store.SQL(), regGrace.RegistrationAccessToken); err != nil || !rv.Valid() || rv.IdentityID() != graceTargetID {
 		t.Fatalf("pre-retire grace reg token must be active before retirement: view=%+v err=%v", rv, err)
 	}
-	if rv, err := idsA.LookupRegToken(t.Context(), a.Store.SQL(), rotGrace.RegistrationAccessToken); err != nil || rv.IdentityID() != graceTargetID {
+	if rv, err := idsB.LookupRegToken(t.Context(), b.Store.SQL(), rotGrace.RegistrationAccessToken); err != nil || !rv.Valid() || rv.IdentityID() != graceTargetID {
 		t.Fatalf("pre-retire rotated current reg token must be active: view=%+v err=%v", rv, err)
 	}
 	st, _, raw = rawReq(t, a, http.MethodPost, retireURL(graceTargetID), "", "", "Authorization", "Bearer "+adm.Token)
@@ -229,15 +229,15 @@ func TestRule_identity_57_Revocations(t *testing.T) {
 		t.Fatalf("retire grace agent = %d (%s), want 200", st, safeErrCode(raw))
 	}
 	// After retirement, BOTH the superseded grace token and rotated current token answer 401 on replica B.
-	st, _, _ = rawReq(t, b, http.MethodPut, "/oauth/register/"+regGrace.ClientID, "application/json",
+	st, _, raw = rawReq(t, b, http.MethodPut, "/oauth/register/"+regGrace.ClientID, "application/json",
 		fmt.Sprintf(`{"client_id":%q}`, regGrace.ClientID), "Authorization", "Bearer "+regGrace.RegistrationAccessToken)
-	if st != http.StatusUnauthorized {
-		t.Fatalf("retired grace reg token on replica B = %d, want 401", st)
+	if st != http.StatusUnauthorized || safeErrCode(raw) != "invalid_client" {
+		t.Fatalf("retired grace reg token on replica B = %d (%s), want 401 invalid_client", st, safeErrCode(raw))
 	}
-	st, _, _ = rawReq(t, b, http.MethodPut, "/oauth/register/"+regGrace.ClientID, "application/json",
+	st, _, raw = rawReq(t, b, http.MethodPut, "/oauth/register/"+regGrace.ClientID, "application/json",
 		fmt.Sprintf(`{"client_id":%q}`, regGrace.ClientID), "Authorization", "Bearer "+rotGrace.RegistrationAccessToken)
-	if st != http.StatusUnauthorized {
-		t.Fatalf("retired grace agent current reg token on replica B = %d, want 401", st)
+	if st != http.StatusUnauthorized || safeErrCode(raw) != "invalid_client" {
+		t.Fatalf("retired grace agent current reg token on replica B = %d (%s), want 401 invalid_client", st, safeErrCode(raw))
 	}
 
 	createEnroll := func(srv *apitest.Instance, body string) string {
@@ -252,6 +252,10 @@ func TestRule_identity_57_Revocations(t *testing.T) {
 	}
 	unboundTok := createEnroll(a, `{"uses":1}`)
 	nameBoundTok := createEnroll(a, fmt.Sprintf(`{"uses":1,"identity_name":%q}`, reg.ClientID))
+
+	if peek, err := idsB.PeekEnrollToken(t.Context(), b.Store.SQL(), nameBoundTok); err != nil || peek.UsesLeft != 1 || peek.RevokedAt != nil {
+		t.Fatal("expected a live name-bound token on B")
+	}
 
 	// Retire target on replica A while concurrently requesting a new name-bound
 	// token on replica B: LockForIssue serializes on lock_rows("admins"), so
@@ -296,26 +300,26 @@ func TestRule_identity_57_Revocations(t *testing.T) {
 	postRetireNameTok := postTokBody.Token
 
 	// Verify on replica B that every credential and token of the retired identity fails.
-	st, _, _ = rawReq(t, b, http.MethodPost, "/oauth/token", "application/x-www-form-urlencoded",
+	st, _, raw = rawReq(t, b, http.MethodPost, "/oauth/token", "application/x-www-form-urlencoded",
 		"grant_type=client_credentials", "Authorization", basicHeader(reg.ClientID, rot.ClientSecret))
-	if st != http.StatusUnauthorized {
-		t.Fatalf("retired secret on replica B = %d, want 401", st)
+	if st != http.StatusUnauthorized || safeErrCode(raw) != "invalid_client" {
+		t.Fatalf("retired secret on replica B = %d (%s), want 401 invalid_client", st, safeErrCode(raw))
 	}
-	st, _, _ = rawReq(t, b, http.MethodGet, "/v1/whoami", "", "", "Authorization", "Bearer "+tok.AccessToken)
-	if st != http.StatusUnauthorized {
-		t.Fatalf("retired server token on replica B = %d, want 401", st)
+	st, _, raw = rawReq(t, b, http.MethodGet, "/v1/whoami", "", "", "Authorization", "Bearer "+tok.AccessToken)
+	if st != http.StatusUnauthorized || safeErrCode(raw) != "unauthenticated" {
+		t.Fatalf("retired server token on replica B = %d (%s), want 401 unauthenticated", st, safeErrCode(raw))
 	}
-	st, _, _ = rawReq(t, b, http.MethodPut, "/oauth/register/"+reg.ClientID, "application/json",
+	st, _, raw = rawReq(t, b, http.MethodPut, "/oauth/register/"+reg.ClientID, "application/json",
 		fmt.Sprintf(`{"client_id":%q}`, reg.ClientID), "Authorization", "Bearer "+rot.RegistrationAccessToken)
-	if st != http.StatusUnauthorized {
-		t.Fatalf("retired current reg token on replica B = %d, want 401", st)
+	if st != http.StatusUnauthorized || safeErrCode(raw) != "invalid_client" {
+		t.Fatalf("retired current reg token on replica B = %d (%s), want 401 invalid_client", st, safeErrCode(raw))
 	}
 	// Pre-retirement name-bound token was revoked -> 401.
-	st, _, _ = rawReq(t, b, http.MethodPost, "/oauth/register", "application/json",
+	st, _, raw = rawReq(t, b, http.MethodPost, "/oauth/register", "application/json",
 		fmt.Sprintf(`{"client_name":%q,"token_endpoint_auth_method":"client_secret_basic"}`, reg.ClientID),
 		"Authorization", "Bearer "+nameBoundTok)
-	if st != http.StatusUnauthorized {
-		t.Fatalf("pre-retire name-bound enroll token on replica B = %d, want 401", st)
+	if st != http.StatusUnauthorized || safeErrCode(raw) != "invalid_client" {
+		t.Fatalf("pre-retire name-bound enroll token on replica B = %d (%s), want 401 invalid_client", st, safeErrCode(raw))
 	}
 	// Post-retirement name-bound token issued after commit fails closed with exact
 	// 409 invalid_client_metadata (#9156, Security #9233 condition 2).

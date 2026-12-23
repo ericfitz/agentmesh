@@ -35,11 +35,12 @@ func (p pausingRetirer) OnRetire(ctx context.Context, _ *sql.Tx, _ int64) error 
 func startRetireHeldInTx(t *testing.T, env *storetest.Env, targetID int64) (release func(), done <-chan error) {
 	t.Helper()
 	const pt = "identities.race.retire.in_on_retire"
-	s := identities.NewStore(env.DB, identities.Seams{Inbox: &portstest.Inbox{}, Retire: pausingRetirer{point: pt}})
+	other := env.SecondPool(t)
+	s := identities.NewStore(other, identities.Seams{Inbox: &portstest.Inbox{}, Retire: pausingRetirer{point: pt}})
 	reached, rel := hook.Pause(t, pt)
 	ch := make(chan error, 1)
 	go func() {
-		_, _, err := retireInTx(t.Context(), t, env, s, targetID, false)
+		_, _, err := retireInTx(t.Context(), t, other, s, targetID, false)
 		ch <- err
 	}()
 	select {
@@ -52,27 +53,6 @@ func startRetireHeldInTx(t *testing.T, env *storetest.Env, targetID int64) (rele
 		t.Fatal("retire did not reach OnRetire pause")
 	}
 	return rel, ch
-}
-
-func seedResetTarget(t *testing.T, env *storetest.Env, s *identities.Store, prefix string) (identities.CreatedAgent, secret.String) {
-	t.Helper()
-	ctx := t.Context()
-	target := seedSecretAgentForGrace(t, env, s, prefix)
-	var rawTok secret.String
-	if err := env.DB.InTx(ctx, func(tx *sql.Tx) error {
-		if err := s.LockForReset(ctx, tx, target.View.ID()); err != nil {
-			return err
-		}
-		locked, err := idrow.Lock(ctx, tx, env.DB.Dialect(), target.View.ID())
-		if err != nil {
-			return err
-		}
-		_, rawTok, err = s.ResetCredential(ctx, tx, locked)
-		return err
-	}); err != nil {
-		t.Fatalf("seedResetTarget(%s): %v", prefix, err)
-	}
-	return target, rawTok
 }
 
 func TestRetire_RacesTokenIssue(t *testing.T) {
@@ -156,80 +136,7 @@ func TestRetire_RacesRegisterWithBoundToken(t *testing.T) {
 		ctx := t.Context()
 		s := identities.NewStore(env.DB, identities.Seams{Inbox: &portstest.Inbox{}, Reset: &portstest.Reset{}, Retire: &portstest.Retire{}})
 
-		t.Run("replacement_retire_first", func(t *testing.T) {
-			target, rawTok := seedResetTarget(t, env, s, "rreg1")
-			relRetire, retireDone := startRetireHeldInTx(t, env, target.View.ID())
-			defer relRetire()
-
-			regErrCh := make(chan error, 1)
-			go func() {
-				regErrCh <- env.DB.InTx(ctx, func(tx *sql.Tx) error {
-					_, err := s.Register(ctx, tx, identities.Registration{
-						Name:   target.View.Name(),
-						Method: "client_secret_basic",
-						Token:  rawTok,
-					}, identities.ModeEnrollment)
-					return err
-				})
-			}()
-			env.WaitForLockWaiter(t, regErrCh)
-
-			relRetire()
-			if err := <-retireDone; err != nil {
-				t.Fatalf("retire failed: %v", err)
-			}
-			if err := <-regErrCh; !errors.Is(err, identities.ErrTokenInvalid) {
-				t.Fatalf("Register after retire = %v, want ErrTokenInvalid", err)
-			}
-			assertRetiredClean(t, env, s, target.View.ID(), target.View.Name())
-		})
-
-		t.Run("replacement_register_first", func(t *testing.T) {
-			target, rawTok := seedResetTarget(t, env, s, "rreg2")
-			reached, release := hook.Pause(t, "identities.enroll.after_spend")
-			defer release()
-
-			var gotReg identities.Registered
-			regErrCh := make(chan error, 1)
-			go func() {
-				regErrCh <- env.DB.InTx(ctx, func(tx *sql.Tx) error {
-					var err error
-					gotReg, err = s.Register(ctx, tx, identities.Registration{
-						Name:   target.View.Name(),
-						Method: "client_secret_basic",
-						Token:  rawTok,
-					}, identities.ModeEnrollment)
-					return err
-				})
-			}()
-			select {
-			case <-reached:
-			case err := <-regErrCh:
-				t.Fatalf("Register exited before after_spend: %v", err)
-			case <-time.After(15 * time.Second):
-				t.Fatal("Register did not reach after_spend")
-			}
-
-			retireDone := make(chan error, 1)
-			go func() {
-				_, _, err := retireInTx(ctx, t, env, s, target.View.ID(), false)
-				retireDone <- err
-			}()
-			env.WaitForLockWaiter(t, retireDone)
-
-			release()
-			if err := <-regErrCh; err != nil || !gotReg.Replaced {
-				t.Fatalf("Register = (replaced=%v, err=%v), want replaced=true", gotReg.Replaced, err)
-			}
-			if err := <-retireDone; err != nil {
-				t.Fatalf("retire after Register failed: %v", err)
-			}
-			assertRetiredClean(t, env, s, target.View.ID(), target.View.Name())
-			if rv, err := s.LookupRegToken(ctx, env.DB.SQL(), gotReg.Agent.RegToken.Reveal()); err != nil || rv.Valid() {
-				t.Fatalf("fresh reg token from replacement survived retire: view=%+v err=%v", rv, err)
-			}
-		})
-
+		// TestRetire_SpendResetTokenRace covers both orders for replacement tokens.
 		t.Run("name_bound_retire_first", func(t *testing.T) {
 			target := seedSecretAgentForGrace(t, env, s, "rreg3")
 			var rawTok secret.String
@@ -365,6 +272,21 @@ func TestRetire_RacesReset(t *testing.T) {
 		ctx := t.Context()
 		s := identities.NewStore(env.DB, identities.Seams{Inbox: &portstest.Inbox{}, Reset: &portstest.Reset{}, Retire: &portstest.Retire{}})
 
+		resetInTx := func(id int64) (secret.String, error) {
+			var raw secret.String
+			err := env.DB.InTx(ctx, func(tx *sql.Tx) error {
+				if err := s.LockForReset(ctx, tx, id); err != nil {
+					return err
+				}
+				locked, err := idrow.Lock(ctx, tx, env.DB.Dialect(), id)
+				if err != nil {
+					return err
+				}
+				_, raw, err = s.ResetCredential(ctx, tx, locked)
+				return err
+			})
+			return raw, err
+		}
 		t.Run("retire_first", func(t *testing.T) {
 			target := seedSecretAgentForGrace(t, env, s, "rrst1")
 			relRetire, retireDone := startRetireHeldInTx(t, env, target.View.ID())
@@ -372,17 +294,8 @@ func TestRetire_RacesReset(t *testing.T) {
 
 			resetErrCh := make(chan error, 1)
 			go func() {
-				resetErrCh <- env.DB.InTx(ctx, func(tx *sql.Tx) error {
-					if err := s.LockForReset(ctx, tx, target.View.ID()); err != nil {
-						return err
-					}
-					locked, err := idrow.Lock(ctx, tx, env.DB.Dialect(), target.View.ID())
-					if err != nil {
-						return err
-					}
-					_, _, err = s.ResetCredential(ctx, tx, locked)
-					return err
-				})
+				_, err := resetInTx(target.View.ID())
+				resetErrCh <- err
 			}()
 			env.WaitForLockWaiter(t, resetErrCh)
 
@@ -404,18 +317,9 @@ func TestRetire_RacesReset(t *testing.T) {
 			var raw secret.String
 			resetErrCh := make(chan error, 1)
 			go func() {
-				resetErrCh <- env.DB.InTx(ctx, func(tx *sql.Tx) error {
-					if err := s.LockForReset(ctx, tx, target.View.ID()); err != nil {
-						return err
-					}
-					locked, err := idrow.Lock(ctx, tx, env.DB.Dialect(), target.View.ID())
-					if err != nil {
-						return err
-					}
-					var rerr error
-					_, raw, rerr = s.ResetCredential(ctx, tx, locked)
-					return rerr
-				})
+				var err error
+				raw, err = resetInTx(target.View.ID())
+				resetErrCh <- err
 			}()
 			select {
 			case <-reached:
@@ -425,9 +329,11 @@ func TestRetire_RacesReset(t *testing.T) {
 				t.Fatal("reset did not reach after_lock")
 			}
 
+			other := env.SecondPool(t)
+			retireStore := identities.NewStore(other, identities.Seams{Inbox: &portstest.Inbox{}, Retire: &portstest.Retire{}})
 			retireDone := make(chan error, 1)
 			go func() {
-				_, _, err := retireInTx(ctx, t, env, s, target.View.ID(), false)
+				_, _, err := retireInTx(ctx, t, other, retireStore, target.View.ID(), false)
 				retireDone <- err
 			}()
 			env.WaitForLockWaiter(t, retireDone)

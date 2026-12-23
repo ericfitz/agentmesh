@@ -13,8 +13,8 @@ import (
 )
 
 // cacheControl sends method target with the agent's token (a nil agent sends
-// none) and returns the status, the Cache-Control header values and the body.
-func cacheControl(t *testing.T, in *apitest.Instance, method, target string, a *fixture.Agent, body string) (int, []string, string) {
+// none) and returns the status, the response headers.
+func cacheControl(t *testing.T, in *apitest.Instance, method, target string, a *fixture.Agent, body string) (int, http.Header) {
 	t.Helper()
 	var rd io.Reader
 	if body != "" {
@@ -35,8 +35,7 @@ func cacheControl(t *testing.T, in *apitest.Instance, method, target string, a *
 		t.Fatal(err)
 	}
 	defer func() { _ = resp.Body.Close() }()
-	raw, _ := io.ReadAll(resp.Body)
-	return resp.StatusCode, resp.Header.Values("Cache-Control"), string(raw)
+	return resp.StatusCode, resp.Header
 }
 
 // TestRule_api_74_NoStore: every API response carries Cache-Control: no-store,
@@ -55,13 +54,19 @@ func TestRule_api_74_NoStore(t *testing.T) {
 		{"livez", "GET", "/livez", "", nil, 200},
 		{"problem document: unauthenticated", "GET", "/v1/whoami", "", nil, 401},
 		{"problem document: validation", "POST", "/v1/enrollment-tokens", `{"uses":0}`, &adm, 400},
+		{"unsupported input", "POST", "/v1/identities", `{"name":"probe","kind":"human"}`, &adm, 501},
+		{"unsupported operation", "POST", "/v1/scopes", `{"name":"probe"}`, &adm, 501},
 		{"unknown path", "GET", "/v1/no-such-path", "", &adm, 404},
 	}
 	for _, c := range cases {
-		status, cc, body := cacheControl(t, in, c.method, c.target, c.agent, c.body)
+		status, headers := cacheControl(t, in, c.method, c.target, c.agent, c.body)
 		if status != c.status {
-			t.Errorf("%s: status %d %s, want %d", c.name, status, body, c.status)
+			t.Errorf("%s: status %d, want %d", c.name, status, c.status)
 		}
+		if status == 501 && headers.Get("Content-Type") != "application/problem+json" {
+			t.Errorf("%s: expected problem JSON", c.name)
+		}
+		cc := headers.Values("Cache-Control")
 		if len(cc) != 1 || cc[0] != "no-store" {
 			t.Errorf("%s: Cache-Control %q, want exactly no-store", c.name, cc)
 		}

@@ -15,7 +15,7 @@ import (
 	"github.com/ericfitz/agentmesh/internal/store/fixture"
 )
 
-func TestRule_api_02_IntegerBounds(t *testing.T) {
+func TestRule_api_02_MessageIdentifiers(t *testing.T) {
 	in := apitest.StartReal(t)
 	a := fixture.NewAgent(t, in.Env)
 	id := fixture.NewChannel(t, in.Env, a)

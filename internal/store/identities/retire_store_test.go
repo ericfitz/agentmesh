@@ -27,13 +27,13 @@ import (
 	"github.com/ericfitz/agentmesh/internal/store/tokens"
 )
 
-func retireInTx(ctx context.Context, t *testing.T, env *storetest.Env, s *identities.Store, targetID int64, host bool) (access.IdentityView, bool, error) {
+func retireInTx(ctx context.Context, t *testing.T, db *store.DB, s *identities.Store, targetID int64, host bool) (access.IdentityView, bool, error) {
 	t.Helper()
 	var (
 		out     access.IdentityView
 		changed bool
 	)
-	err := env.DB.InTx(ctx, func(tx *sql.Tx) error {
+	err := db.InTx(ctx, func(tx *sql.Tx) error {
 		found, err := s.LockForRetire(ctx, tx, targetID)
 		if err != nil {
 			return err
@@ -41,7 +41,7 @@ func retireInTx(ctx context.Context, t *testing.T, env *storetest.Env, s *identi
 		if !found {
 			return ports.ErrNotFound
 		}
-		target, err := idrow.Lock(ctx, tx, env.DB.Dialect(), targetID)
+		target, err := idrow.Lock(ctx, tx, db.Dialect(), targetID)
 		if err != nil {
 			return err
 		}
@@ -56,7 +56,7 @@ func startPausedRetire(ctx context.Context, t *testing.T, env *storetest.Env, s 
 	reached, rel := hook.Pause(t, "identities.retire.after_lock_for_retire")
 	ch := make(chan error, 1)
 	go func() {
-		_, _, err := retireInTx(ctx, t, env, s, targetID, false)
+		_, _, err := retireInTx(ctx, t, env.DB, s, targetID, false)
 		ch <- err
 	}()
 	select {
@@ -171,7 +171,7 @@ func TestRule_identity_57_Revocations(t *testing.T) {
 			t.Fatalf("server token before retire: principal=%+v err=%v", p, err)
 		}
 
-		v, changed, err := retireInTx(ctx, t, env, s, created.View.ID(), false)
+		v, changed, err := retireInTx(ctx, t, env.DB, s, created.View.ID(), false)
 		if err != nil {
 			t.Fatalf("Retire: %v", err)
 		}
@@ -217,7 +217,7 @@ func TestRule_identity_57_Revocations(t *testing.T) {
 		}
 
 		// Retiring a second time succeeds with changed=false and does not re-call OnRetire.
-		v2, changed2, err := retireInTx(ctx, t, env, s, created.View.ID(), false)
+		v2, changed2, err := retireInTx(ctx, t, env.DB, s, created.View.ID(), false)
 		if err != nil || changed2 || !v2.Retired() {
 			t.Fatalf("second Retire: view=%+v changed=%v err=%v", v2, changed2, err)
 		}
@@ -242,7 +242,7 @@ func TestRule_identity_69_NoNotice(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		if _, changed, err := retireInTx(ctx, t, env, s, targetID, false); err != nil || !changed {
+		if _, changed, err := retireInTx(ctx, t, env.DB, s, targetID, false); err != nil || !changed {
 			t.Fatalf("Retire: changed=%v err=%v", changed, err)
 		}
 
@@ -279,7 +279,7 @@ func TestRetire_OneTransaction(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		_, _, err := retireInTx(ctx, t, env, s, created.View.ID(), false)
+		_, _, err := retireInTx(ctx, t, env.DB, s, created.View.ID(), false)
 		if !errors.Is(err, boom) {
 			t.Fatalf("Retire error = %v, want %v", err, boom)
 		}
@@ -311,7 +311,7 @@ func TestRule_identity_43_RetireLastAdmin(t *testing.T) {
 			t.Fatalf("find server id: %v", err)
 		}
 		for _, host := range []bool{false, true} {
-			if _, _, err := retireInTx(ctx, t, env, s, serverID, host); !errors.Is(err, identities.ErrReserved) {
+			if _, _, err := retireInTx(ctx, t, env.DB, s, serverID, host); !errors.Is(err, identities.ErrReserved) {
 				t.Fatalf("Retire(server, host=%v) = %v, want ErrReserved", host, err)
 			}
 		}
@@ -332,7 +332,7 @@ func TestRule_identity_43_RetireLastAdmin(t *testing.T) {
 		}
 
 		// With only one live admin, host=false returns ErrLastAdmin.
-		if _, _, err := retireInTx(ctx, t, env, s, a1, false); !errors.Is(err, identities.ErrLastAdmin) {
+		if _, _, err := retireInTx(ctx, t, env.DB, s, a1, false); !errors.Is(err, identities.ErrLastAdmin) {
 			t.Fatalf("Retire(last admin, host=false) = %v, want ErrLastAdmin", err)
 		}
 
@@ -351,7 +351,7 @@ func TestRule_identity_43_RetireLastAdmin(t *testing.T) {
 		}); err != nil {
 			t.Fatal(err)
 		}
-		if v, changed, err := retireInTx(ctx, t, env, s, a1, false); err != nil || !changed || !v.Retired() || v.Admin() {
+		if v, changed, err := retireInTx(ctx, t, env.DB, s, a1, false); err != nil || !changed || !v.Retired() || v.Admin() {
 			t.Fatalf("Retire(a1 with second admin): view=%+v changed=%v err=%v", v, changed, err)
 		}
 		// Retired former admin has admin=false in DB and never counts toward LiveAdminCount.
@@ -365,10 +365,10 @@ func TestRule_identity_43_RetireLastAdmin(t *testing.T) {
 		}
 
 		// Now a2 is the last live admin: retired a1 does not satisfy the guard.
-		if _, _, err := retireInTx(ctx, t, env, s, a2, false); !errors.Is(err, identities.ErrLastAdmin) {
+		if _, _, err := retireInTx(ctx, t, env.DB, s, a2, false); !errors.Is(err, identities.ErrLastAdmin) {
 			t.Fatalf("Retire(a2 last admin, host=false) = %v, want ErrLastAdmin", err)
 		}
-		if v, changed, err := retireInTx(ctx, t, env, s, a2, true); err != nil || !changed || !v.Retired() || v.Admin() {
+		if v, changed, err := retireInTx(ctx, t, env.DB, s, a2, true); err != nil || !changed || !v.Retired() || v.Admin() {
 			t.Fatalf("Retire(a2 last admin, host=true): view=%+v changed=%v err=%v", v, changed, err)
 		}
 	})
@@ -424,7 +424,7 @@ func TestRetire_LocksNameBoundTokenBeforeIdentity(t *testing.T) {
 		defer release()
 		done := make(chan error, 1)
 		go func() {
-			_, _, rerr := retireInTx(ctx, t, env, s, targetID, false)
+			_, _, rerr := retireInTx(ctx, t, env.DB, s, targetID, false)
 			done <- rerr
 		}()
 
@@ -569,7 +569,7 @@ func TestRetire_ConcurrentIssueAndRevokeNoDeadlock(t *testing.T) {
 
 			retireErr := make(chan error, 1)
 			go func() {
-				_, _, err := retireInTx(ctx, t, env, s, targetID, false)
+				_, _, err := retireInTx(ctx, t, env.DB, s, targetID, false)
 				retireErr <- err
 			}()
 
@@ -724,7 +724,7 @@ func TestRetire_ConcurrentIssueAndRevokeNoDeadlock(t *testing.T) {
 
 						retireCh := make(chan error, 1)
 						go func() {
-							_, _, err := retireInTx(ctx, t, env, s, targetID, false)
+							_, _, err := retireInTx(ctx, t, env.DB, s, targetID, false)
 							retireCh <- err
 						}()
 						env.WaitForLockWaiter(t, retireCh)
@@ -828,7 +828,7 @@ func TestRetire_SpendResetTokenRace(t *testing.T) {
 			// Retire must block on the reset token's enroll_tokens row lock until Register commits.
 			retireCh := make(chan error, 1)
 			go func() {
-				_, _, err := retireInTx(ctx, t, env, s, targetID, false)
+				_, _, err := retireInTx(ctx, t, env.DB, s, targetID, false)
 				retireCh <- err
 			}()
 			env.WaitForLockWaiter(t, retireCh)
@@ -848,6 +848,9 @@ func TestRetire_SpendResetTokenRace(t *testing.T) {
 				t.Fatalf("spend_first: Retire failed: %v", err)
 			}
 			// Retire revoked the newly minted credential and reg token too.
+			if rv, err := sOther.LookupRegToken(ctx, other.SQL(), r.reg.Agent.RegToken.Reveal()); err != nil || rv.Valid() {
+				t.Fatal("replacement registration token must be invalid after retire")
+			}
 			assertRetiredClean(t, env, s, targetID, name)
 		})
 
@@ -921,7 +924,7 @@ func TestRetire_SpendNameBoundTokenSmoke(t *testing.T) {
 			}); err != nil {
 				t.Fatalf("Register(name-bound): %v", err)
 			}
-			if _, changed, err := retireInTx(ctx, t, env, s, created.Agent.View.ID(), false); err != nil || !changed {
+			if _, changed, err := retireInTx(ctx, t, env.DB, s, created.Agent.View.ID(), false); err != nil || !changed {
 				t.Fatalf("Retire after registerNew: changed=%v err=%v", changed, err)
 			}
 			assertRetiredClean(t, env, s, created.Agent.View.ID(), name)
@@ -958,7 +961,7 @@ func TestRetire_SpendNameBoundTokenSmoke(t *testing.T) {
 				go func() {
 					defer wg.Done()
 					<-start
-					_, _, retireErr = retireInTx(ctx, t, env, s, targetID, false)
+					_, _, retireErr = retireInTx(ctx, t, env.DB, s, targetID, false)
 				}()
 				go func() {
 					defer wg.Done()
@@ -1089,7 +1092,7 @@ func TestRetire_PostRetirementNameBoundTokenFailsClosed(t *testing.T) {
 		}); err != nil {
 			t.Fatal(err)
 		}
-		if _, changed, err := retireInTx(ctx, t, env, s, targetID, false); err != nil || !changed {
+		if _, changed, err := retireInTx(ctx, t, env.DB, s, targetID, false); err != nil || !changed {
 			t.Fatalf("Retire: changed=%v err=%v", changed, err)
 		}
 

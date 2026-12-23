@@ -307,18 +307,27 @@ func rebuild(p access.Principal, rows map[int64]access.IdentityView, others []in
 			return access.Principal{}, nil, ports.ErrNotFound
 		}
 	}
-	me := rows[p.IdentityID()]
-	if me.Retired() || me.Kind() == access.Server {
-		return access.Principal{}, nil, problem.New(problem.Unauthenticated, "No valid token was presented.")
+	current, err := RefreshCaller(p, rows[p.IdentityID()])
+	if err != nil {
+		return access.Principal{}, nil, err
 	}
 	out := make(map[int64]access.IdentityView, len(others))
 	for _, id := range others {
 		out[id] = rows[id]
+	}
+	return current, out, nil
+}
+
+// RefreshCaller updates the authenticated caller from a fresh identity row.
+// Callers that mutate state must use LockCaller to obtain the row under lock.
+func RefreshCaller(p access.Principal, me access.IdentityView) (access.Principal, error) {
+	if me.ID() != p.IdentityID() || me.Retired() || me.Kind() == access.Server {
+		return access.Principal{}, problem.New(problem.Unauthenticated, "No valid token was presented.")
 	}
 	scope, hasScope := me.ScopeID()
 	var scopePtr *int64
 	if hasScope {
 		scopePtr = &scope
 	}
-	return access.NewPrincipal(me.ID(), me.Name(), me.Kind(), me.Admin(), scopePtr, p.TokenExpiresAt()), out, nil
+	return access.NewPrincipal(me.ID(), me.Name(), me.Kind(), me.Admin(), scopePtr, p.TokenExpiresAt()), nil
 }
