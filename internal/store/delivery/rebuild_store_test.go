@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/ericfitz/agentmesh/internal/access"
+	"github.com/ericfitz/agentmesh/internal/credential"
 	"github.com/ericfitz/agentmesh/internal/store/channels"
 	"github.com/ericfitz/agentmesh/internal/store/delivery"
 	"github.com/ericfitz/agentmesh/internal/store/idrow"
@@ -326,7 +327,7 @@ func TestRebuild_MemoryOnlyForHumans(t *testing.T) {
 		}); err != nil {
 			t.Fatal(err)
 		}
-		principal, err := tokens.NewStore(db).Lookup(ctx, tokens.Hash(storetest.SeedToken(t, env, id, time.Hour)))
+		principal, err := tokens.NewStore(db).Lookup(ctx, credential.Hash(storetest.SeedToken(t, env, id, time.Hour)))
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -1,3 +1,5 @@
+// Package tokens is the server tokens (identity-22, identity-23): storing only
+// their hashes, and looking a bearer up as a principal.
 package tokens
 
 import (
@@ -17,7 +19,7 @@ import (
 // retired. It is never a driver error.
 var ErrNotFound = credential.ErrNotFound
 
-// ErrBadHash is Insert's and Delete's answer for a hash not in Hash's form;
+// ErrBadHash is Insert's and Delete's answer for a hash not in credential.Hash's form;
 // no statement runs.
 var ErrBadHash = errors.New("tokens: the hash is not 64 lowercase hex characters")
 
@@ -52,7 +54,7 @@ func NewStore(db *store.DB) *Store { return &Store{db: db} }
 // usable on Oracle: callers treat it as ending the transaction. With 256-bit
 // tokens it is an internal error, never a conflict to report.
 func (s *Store) Insert(ctx context.Context, tx *sql.Tx, identityID int64, hash string, lifetime time.Duration) (id int64, expiresAt time.Time, err error) {
-	if !validHash(hash) {
+	if !credential.ValidHash(hash) {
 		return 0, time.Time{}, ErrBadHash
 	}
 	if identityID < 1 || lifetime < time.Millisecond || lifetime > MaxLifetime {
@@ -87,7 +89,7 @@ func (s *Store) Insert(ctx context.Context, tx *sql.Tx, identityID int64, hash s
 // hash is ErrNotFound without a statement: to a caller it is a bearer that
 // names no token.
 func (s *Store) Lookup(ctx context.Context, hash string) (access.Principal, error) {
-	if !validHash(hash) {
+	if !credential.ValidHash(hash) {
 		return access.Principal{}, ErrNotFound
 	}
 	d := s.db.Dialect()
@@ -127,7 +129,7 @@ func (s *Store) Lookup(ctx context.Context, hash string) (access.Principal, erro
 // database clock. A malformed hash returns the zero ServerTokenView with no
 // query.
 func (s *Store) View(ctx context.Context, q dialect.Queryer, hash string) (access.ServerTokenView, error) {
-	if !validHash(hash) {
+	if !credential.ValidHash(hash) {
 		return access.ServerTokenView{}, nil
 	}
 	d := s.db.Dialect()
@@ -153,7 +155,7 @@ func (s *Store) View(ctx context.Context, q dialect.Queryer, hash string) (acces
 // Lookup's ErrNotFound: Delete's caller hashed the token itself, so a
 // malformed hash is a programming error, not an unknown token.
 func (s *Store) Delete(ctx context.Context, tx *sql.Tx, hash string) (deleted bool, err error) {
-	if !validHash(hash) {
+	if !credential.ValidHash(hash) {
 		return false, ErrBadHash
 	}
 	res, err := tx.ExecContext(ctx, "DELETE FROM server_tokens WHERE token_hash = "+s.db.Dialect().Placeholder(1), hash) //nolint:gosec // a dialect placeholder only; the hash is bound

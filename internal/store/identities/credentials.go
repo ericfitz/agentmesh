@@ -2,7 +2,6 @@ package identities
 
 import (
 	"context"
-	"crypto/sha256"
 	"database/sql"
 	"errors"
 
@@ -25,20 +24,6 @@ type Credential struct {
 	Kind       string // "client_secret_basic" or "private_key_jwt"
 	SecretHash string
 	Keys       []credential.JWK
-}
-
-// validHash reports whether h is a 64-character lowercase hex SHA-256 digest.
-func validHash(h string) bool {
-	if len(h) != 2*sha256.Size {
-		return false
-	}
-	for i := range len(h) {
-		c := h[i]
-		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
-			return false
-		}
-	}
-	return true
 }
 
 // checkLiveAgent verifies inside tx that identityID names an existing, live
@@ -77,7 +62,7 @@ func (s *Store) checkLiveAgent(ctx context.Context, tx *sql.Tx, identityID int64
 // rotation (identity-25) must enforce that the method is unchanged and revoke
 // server tokens and rotate the registration token in the same transaction.
 func (s *Store) SetSecret(ctx context.Context, tx *sql.Tx, identityID int64, hash string) error {
-	if identityID <= 0 || !validHash(hash) {
+	if identityID <= 0 || !credential.ValidHash(hash) {
 		return ErrBadInput
 	}
 	if err := s.checkLiveAgent(ctx, tx, identityID); err != nil {
@@ -176,7 +161,7 @@ func (s *Store) ValidCredential(ctx context.Context, q dialect.Queryer, identity
 	}
 	switch kind {
 	case credentialKindSecret:
-		if !secretHash.Valid || !validHash(secretHash.String) {
+		if !secretHash.Valid || !credential.ValidHash(secretHash.String) {
 			return Credential{}, errors.New("identities: stored secret hash is invalid")
 		}
 		return Credential{ID: id, Kind: kind, SecretHash: secretHash.String}, nil
@@ -259,7 +244,7 @@ func (s *Store) IssueRegToken(ctx context.Context, tx *sql.Tx, identityID int64)
 	if err != nil {
 		return secret.String{}, err
 	}
-	if !validHash(hash) {
+	if !credential.ValidHash(hash) {
 		return secret.String{}, ErrBadInput
 	}
 	d := s.db.Dialect()

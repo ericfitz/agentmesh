@@ -119,28 +119,13 @@ func (s *Store) LockEnrollToken(ctx context.Context, tx *sql.Tx, id int64) error
 	}
 	d := s.db.Dialect()
 	p := d.Placeholder
-	setup, suffix, reset, err := d.ForUpdate(store.LockWait)
-	if err != nil {
-		return err
-	}
-	if setup != "" {
-		if _, err := tx.ExecContext(ctx, setup); err != nil {
-			return s.db.Describe("identities: lock enroll token setup", err)
-		}
-	}
 	var found int64
-	serr := tx.QueryRowContext(ctx,
-		"SELECT id FROM enroll_tokens WHERE id = "+p(1)+suffix, //nolint:gosec // dialect text and placeholder only; id is bound
-		id).Scan(&found)
-	if serr != nil && !errors.Is(serr, sql.ErrNoRows) {
-		return s.db.Describe("identities: lock enroll token", serr)
-	}
-	if reset != "" {
-		if _, err := tx.ExecContext(ctx, reset); err != nil {
-			return s.db.Describe("identities: lock enroll token reset", err)
-		}
-	}
-	return nil
+	_, err := dialect.LockRead(ctx, tx, d, store.LockWait, func(err error) error { return s.db.Describe("identities: lock enroll token", err) }, func(suffix string) error {
+		return tx.QueryRowContext(ctx,
+			"SELECT id FROM enroll_tokens WHERE id = "+p(1)+suffix, //nolint:gosec // dialect text and placeholder only; id is bound
+			id).Scan(&found)
+	})
+	return err
 }
 
 // IssueEnrollToken validates n (including 1s <= Lifetime <= 7d per ADR 0005
@@ -387,28 +372,17 @@ func (s *Store) RevokeEnrollToken(ctx context.Context, tx *sql.Tx, id int64) (En
 	}
 	d := s.db.Dialect()
 	p := d.Placeholder
-	setup, suffix, reset, err := d.ForUpdate(store.LockWait)
+	var tok EnrollToken
+	found, err := dialect.LockRead(ctx, tx, d, store.LockWait, func(err error) error { return s.db.Describe("identities: lock enroll token", err) }, func(suffix string) (err error) {
+		tok, err = scanEnrollToken(tx.QueryRowContext(ctx,
+			"SELECT "+s.enrollSelectColumns()+" FROM enroll_tokens WHERE id = "+p(2)+suffix, //nolint:gosec // dialect text and placeholders only; values are bound
+			d.Bool(true), id).Scan)
+		return err
+	})
 	if err != nil {
 		return EnrollToken{}, err
 	}
-	if setup != "" {
-		if _, err := tx.ExecContext(ctx, setup); err != nil {
-			return EnrollToken{}, s.db.Describe("identities: revoke enroll lock setup", err)
-		}
-	}
-	row := tx.QueryRowContext(ctx,
-		"SELECT "+s.enrollSelectColumns()+" FROM enroll_tokens WHERE id = "+p(2)+suffix, //nolint:gosec // dialect text and placeholders only; values are bound
-		d.Bool(true), id)
-	tok, serr := scanEnrollToken(row.Scan)
-	if serr != nil && !errors.Is(serr, sql.ErrNoRows) {
-		return EnrollToken{}, s.db.Describe("identities: lock enroll token", serr)
-	}
-	if reset != "" {
-		if _, err := tx.ExecContext(ctx, reset); err != nil {
-			return EnrollToken{}, s.db.Describe("identities: revoke enroll lock reset", err)
-		}
-	}
-	if errors.Is(serr, sql.ErrNoRows) {
+	if !found {
 		return EnrollToken{}, ports.ErrNotFound
 	}
 	if tok.RevokedAt != nil {
@@ -532,40 +506,22 @@ func (s *Store) lockBoundTokens(ctx context.Context, tx *sql.Tx, identityID int6
 		return nil
 	}
 	d := s.db.Dialect()
-	setup, suffix, reset, err := d.ForUpdate(store.LockWait)
-	if err != nil {
-		return err
-	}
-	if setup != "" {
-		if _, err := tx.ExecContext(ctx, setup); err != nil {
-			return s.db.Describe("identities: lock bound enroll tokens setup", err)
-		}
-	}
 	where, args := s.boundTokenWhere(identityID, identityName, replacesOnly)
-	query := "SELECT id FROM enroll_tokens WHERE " + where + " ORDER BY id" + suffix //nolint:gosec // dialect text and placeholders only; values are bound
-	rows, err := tx.QueryContext(ctx, query, args...)
-	if err != nil {
-		return s.db.Describe("identities: lock bound enroll tokens", err)
-	}
-	defer func() { _ = rows.Close() }()
-	for rows.Next() {
-		var id int64
-		if err := rows.Scan(&id); err != nil {
-			return s.db.Describe("identities: scan locked bound enroll token", err)
+	_, err := dialect.LockRead(ctx, tx, d, store.LockWait, func(err error) error { return s.db.Describe("identities: lock bound enroll tokens", err) }, func(suffix string) error {
+		rows, err := tx.QueryContext(ctx, "SELECT id FROM enroll_tokens WHERE "+where+" ORDER BY id"+suffix, args...) //nolint:gosec // dialect text and placeholders only; values are bound
+		if err != nil {
+			return err
 		}
-	}
-	if err := rows.Err(); err != nil {
-		return s.db.Describe("identities: lock bound enroll tokens rows", err)
-	}
-	if err := rows.Close(); err != nil {
-		return s.db.Describe("identities: close locked bound enroll tokens", err)
-	}
-	if reset != "" {
-		if _, err := tx.ExecContext(ctx, reset); err != nil {
-			return s.db.Describe("identities: lock bound enroll tokens reset", err)
+		defer func() { _ = rows.Close() }()
+		for rows.Next() {
+			// The rows are locked as they are fetched; their ids are not needed.
 		}
-	}
-	return nil
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		return rows.Close()
+	})
+	return err
 }
 
 // RevokeBoundTokens revokes all unspent, unrevoked enrollment tokens bound to

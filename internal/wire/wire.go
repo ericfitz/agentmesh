@@ -37,18 +37,11 @@ type Base struct {
 // it, because config.Config.Issuer can fail.
 func SettingsOf(cfg config.Config) kit.Settings {
 	return kit.Settings{
-		Access:                      access.NewSettings(cfg.InboxesEnabled, cfg.ChannelCreationOpen),
-		Registration:                cfg.Registration,
-		AgentTokenLifetime:          cfg.AgentTokenLifetime,
-		RegistrationTokenGrace:      cfg.RegistrationTokenGrace,
-		SessionLease:                cfg.SessionLease,
-		SessionRetention:            cfg.SessionRetention,
-		WatchMax:                    cfg.WatchMax,
-		CatchupMaxAge:               cfg.CatchupMaxAge,
-		CatchupMaxMessages:          cfg.CatchupMaxMessages,
-		MaxSubscriptionsPerIdentity: cfg.MaxSubscriptionsPerIdentity,
-		MaxSessionsPerIdentity:      cfg.MaxSessionsPerIdentity,
-		IdempotencyRetention:        cfg.IdempotencyRetention,
+		Access:                 access.NewSettings(cfg.InboxesEnabled, cfg.ChannelCreationOpen),
+		Registration:           cfg.Registration,
+		AgentTokenLifetime:     cfg.AgentTokenLifetime,
+		RegistrationTokenGrace: cfg.RegistrationTokenGrace,
+		WatchMax:               cfg.WatchMax,
 	}
 }
 
@@ -83,9 +76,6 @@ func Build(cfg config.Config, db *store.DB, log *slog.Logger, poller *wake.Polle
 	var steps []StartStep
 	for _, group := range [][]StartStep{sharedSettingsSteps(b), bootstrapSteps(b), generalSteps(b), backfillSteps(b), adminWarningSteps(b)} {
 		steps = append(steps, group...)
-	}
-	if err := checkSteps(steps); err != nil {
-		return App{}, err
 	}
 	return App{Server: srv, Implemented: impl, Unsupported: handlers.Unsupported(), Auth: b.Tokens, Steps: steps, Stop: ds.Watches.Stop, Settings: settings}, nil
 }

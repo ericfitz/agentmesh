@@ -20,11 +20,11 @@ import (
 	"github.com/ericfitz/agentmesh/internal/api"
 	"github.com/ericfitz/agentmesh/internal/apitest"
 	"github.com/ericfitz/agentmesh/internal/config"
+	"github.com/ericfitz/agentmesh/internal/credential"
 	"github.com/ericfitz/agentmesh/internal/opmeta"
 	"github.com/ericfitz/agentmesh/internal/problem"
 	"github.com/ericfitz/agentmesh/internal/store/channels"
 	"github.com/ericfitz/agentmesh/internal/store/fixture"
-	"github.com/ericfitz/agentmesh/internal/store/tokens"
 )
 
 const (
@@ -164,7 +164,7 @@ func TestRule_access_01_EveryOperationRefuses(t *testing.T) {
 	hidden := fixture.NewChannel(t, in.Env, target, []access.Entry{}...)
 	session := fixture.OpenSession(t, in.Env, target)
 	client, other := registerForExchange(t, in), registerForExchange(t, in)
-	unknown, _, err := tokens.New()
+	unknown, _, err := credential.New(credential.ServerToken)
 	if err != nil {
 		t.Fatal("cannot create unissued token")
 	}
@@ -222,7 +222,7 @@ func TestRule_access_01_EveryOperationRefuses(t *testing.T) {
 	cases["revokeToken"] = func(t *testing.T) {
 		// Possession of a server token suffices. An unknown token or a
 		// registration token must yield the same empty success (identity-26).
-		for _, tok := range []string{unknown, other.RegistrationAccessToken} {
+		for _, tok := range []string{unknown.Reveal(), other.RegistrationAccessToken} {
 			st, raw := in.Do(t, "POST", "/oauth/revoke", nil, "token="+url.QueryEscape(tok), "Content-Type", "application/x-www-form-urlencoded")
 			if st != 200 || len(raw) != 0 {
 				t.Fatalf("revocation HTTP %d, want empty 200", st)

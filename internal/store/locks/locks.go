@@ -30,27 +30,14 @@ const BootstrapWait = 60 * time.Second
 // aborts tx, which must then be rolled back. A wait of zero or less, or over
 // dialect.MaxWait, is dialect.ErrBadWait, returned before any statement.
 func Acquire(ctx context.Context, tx *sql.Tx, d dialect.Dialect, name string, wait time.Duration) error {
-	setup, suffix, reset, err := d.ForUpdate(wait)
+	var got string
+	found, err := dialect.LockRead(ctx, tx, d, wait, func(err error) error { return describe(d, err) }, func(suffix string) error {
+		return tx.QueryRowContext(ctx, "SELECT name FROM lock_rows WHERE name = "+d.Placeholder(1)+suffix, name).Scan(&got)
+	})
 	if err != nil {
 		return err
 	}
-	if setup != "" {
-		if _, err := tx.ExecContext(ctx, setup); err != nil {
-			return describe(d, err)
-		}
-	}
-	var got string
-	serr := tx.QueryRowContext(ctx, "SELECT name FROM lock_rows WHERE name = "+d.Placeholder(1)+suffix, name).Scan(&got)
-	if serr != nil && !errors.Is(serr, sql.ErrNoRows) {
-		// On Postgres tx is aborted and the reset would fail too.
-		return describe(d, serr)
-	}
-	if reset != "" {
-		if _, err := tx.ExecContext(ctx, reset); err != nil {
-			return describe(d, err)
-		}
-	}
-	if serr != nil {
+	if !found {
 		return ErrNoLockRow
 	}
 	return nil

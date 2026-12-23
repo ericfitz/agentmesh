@@ -134,28 +134,16 @@ func (s *Store) receive(ctx context.Context, tx dialect.Execer, p ReceiveParams)
 
 func (s *Store) lockBatch(ctx context.Context, tx dialect.Execer, who, id int64) (batchState, error) {
 	d := s.db.Dialect()
-	setup, suffix, reset, err := d.ForUpdate(store.LockWait)
+	p := d.Placeholder
+	var state batchState
+	found, err := dialect.LockRead(ctx, tx, d, store.LockWait, func(err error) error { return s.db.Describe("delivery: lock session", err) }, func(suffix string) error {
+		stmt := "SELECT next_batch_no,last_acked_batch,pending_batch_no FROM sessions WHERE id=" + p(1) + " AND identity_id=" + p(2) + suffix
+		return tx.QueryRowContext(ctx, stmt, id, who).Scan(&state.next, &state.last, &state.pending)
+	})
 	if err != nil {
 		return batchState{}, err
 	}
-	if setup != "" {
-		if _, err := tx.ExecContext(ctx, setup); err != nil {
-			return batchState{}, s.db.Describe("delivery: set receive lock timeout", err)
-		}
-	}
-	p := d.Placeholder
-	var state batchState
-	stmt := "SELECT next_batch_no,last_acked_batch,pending_batch_no FROM sessions WHERE id=" + p(1) + " AND identity_id=" + p(2) + suffix
-	err = tx.QueryRowContext(ctx, stmt, id, who).Scan(&state.next, &state.last, &state.pending)
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return batchState{}, s.db.Describe("delivery: lock session", err)
-	}
-	if reset != "" {
-		if _, e := tx.ExecContext(ctx, reset); e != nil {
-			return batchState{}, s.db.Describe("delivery: reset receive lock timeout", e)
-		}
-	}
-	if errors.Is(err, sql.ErrNoRows) {
+	if !found {
 		return batchState{}, ports.ErrSessionNotFound
 	}
 	// Read the clock after any wait, under the same lock as the batch numbers.

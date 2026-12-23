@@ -14,6 +14,7 @@ import (
 	"github.com/ericfitz/agentmesh/internal/api"
 	"github.com/ericfitz/agentmesh/internal/apitest"
 	"github.com/ericfitz/agentmesh/internal/config"
+	"github.com/ericfitz/agentmesh/internal/credential"
 	"github.com/ericfitz/agentmesh/internal/handlers/chat"
 	"github.com/ericfitz/agentmesh/internal/handlers/kit"
 	"github.com/ericfitz/agentmesh/internal/middleware"
@@ -49,7 +50,7 @@ func (c cancelAfterCommit) Run(ctx context.Context, r ports.IdemRequest, authori
 func postCommitHandler(t *testing.T, in *apitest.Instance, a fixture.Agent, key string) (context.Context, chat.Handlers) {
 	t.Helper()
 	db := in.Store
-	p, err := tokens.NewStore(db).Lookup(t.Context(), tokens.Hash(a.Token))
+	p, err := tokens.NewStore(db).Lookup(t.Context(), credential.Hash(a.Token))
 	if err != nil {
 		t.Fatal(err)
 	}

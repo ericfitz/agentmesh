@@ -39,8 +39,11 @@ func subscribeWithLimit(ctx context.Context, db *store.DB, who, ch int64, oldest
 		if _, err := idrow.LockLive(ctx, tx, db.Dialect(), who); err != nil {
 			return err
 		}
-		var e error
-		sub, created, e = subscriptionStore(db, limit).Subscribe(ctx, tx, who, ch, oldest)
+		hook.Reach(ctx, "delivery.subscribe.before_channel_lock")
+		l, e := subscriptionStore(db, limit).LockSubscription(ctx, tx, who, ch)
+		if e == nil {
+			sub, created, e = l.Subscribe(ctx, oldest)
+		}
 		return e
 	})
 	return
@@ -51,8 +54,10 @@ func unsubscribe(ctx context.Context, db *store.DB, who, ch int64) (removed bool
 		if _, err := idrow.LockLive(ctx, tx, db.Dialect(), who); err != nil {
 			return err
 		}
-		var e error
-		removed, e = subscriptions(db).Unsubscribe(ctx, tx, who, ch)
+		l, e := subscriptions(db).LockSubscription(ctx, tx, who, ch)
+		if e == nil {
+			removed, e = l.Unsubscribe(ctx)
+		}
 		return e
 	})
 	return
@@ -95,7 +100,7 @@ func TestRule_delivery_11_Subscribe(t *testing.T) {
 			if err != nil || created || again != sub {
 				t.Fatalf("repeated: %+v, created=%v, %v", again, created, err)
 			}
-			if ok, err := subscriptions(db).IsSubscribed(ctx, db.SQL(), a.ID, ch); err != nil || !ok {
+			if ok, err := channels.NewStore(db).IsSubscribed(ctx, db.SQL(), a.ID, ch); err != nil || !ok {
 				t.Fatalf("subscribed=%v, %v", ok, err)
 			}
 			if ok, err := unsubscribe(ctx, db, a.ID, ch); err != nil || !ok {
@@ -182,7 +187,7 @@ func TestRule_delivery_45_SubscriptionCap(t *testing.T) {
 		if _, created, err := subscribeWithLimit(ctx, db, a.ID, ch, false, 1); created || !errors.Is(err, delivery.ErrSubscriptionLimit) {
 			t.Fatalf("over limit: created=%v, %v", created, err)
 		}
-		if ok, err := subscriptions(db).IsSubscribed(ctx, db.SQL(), a.ID, ch); ok || err != nil {
+		if ok, err := channels.NewStore(db).IsSubscribed(ctx, db.SQL(), a.ID, ch); ok || err != nil {
 			t.Fatalf("refused channel subscribed=%v, %v", ok, err)
 		}
 		if removed, err := unsubscribe(ctx, db, a.ID, other.InboxID); !removed || err != nil {
@@ -407,7 +412,7 @@ func TestSubscribe_ChannelHiddenMeanwhile(t *testing.T) {
 		if err := <-done; !errors.Is(err, ports.ErrNotFound) {
 			t.Fatalf("got %v", err)
 		}
-		if ok, err := subscriptions(env.DB).IsSubscribed(ctx, env.DB.SQL(), a.ID, ch); ok || err != nil {
+		if ok, err := channels.NewStore(env.DB).IsSubscribed(ctx, env.DB.SQL(), a.ID, ch); ok || err != nil {
 			t.Fatalf("subscription %v %v", ok, err)
 		}
 		var n int

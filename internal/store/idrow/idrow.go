@@ -17,11 +17,6 @@ import (
 	"github.com/ericfitz/agentmesh/internal/store/ports"
 )
 
-type execQueryer interface {
-	dialect.Queryer
-	dialect.Execer
-}
-
 // View reads one identity row by id: ports.ErrNotFound when absent or id <= 0.
 func View(ctx context.Context, q dialect.Queryer, d dialect.Dialect, id int64) (access.IdentityView, error) {
 	if id <= 0 {
@@ -75,7 +70,7 @@ func LockAll(ctx context.Context, tx *sql.Tx, d dialect.Dialect, ids ...int64) (
 	return lockAll(ctx, tx, d, ids...)
 }
 
-func lockAll(ctx context.Context, q execQueryer, d dialect.Dialect, ids ...int64) (map[int64]access.IdentityView, error) {
+func lockAll(ctx context.Context, q dialect.Execer, d dialect.Dialect, ids ...int64) (map[int64]access.IdentityView, error) {
 	ordered := make([]int64, 0, len(ids))
 	for _, id := range ids {
 		if id > 0 {
@@ -105,35 +100,23 @@ func lockAll(ctx context.Context, q execQueryer, d dialect.Dialect, ids ...int64
 	return out, nil
 }
 
-func lockOne(ctx context.Context, q execQueryer, d dialect.Dialect, id int64) (access.IdentityView, error) {
+func lockOne(ctx context.Context, q dialect.Execer, d dialect.Dialect, id int64) (access.IdentityView, error) {
 	if id <= 0 {
 		return access.IdentityView{}, ports.ErrNotFound
 	}
-	setup, suffix, reset, err := d.ForUpdate(store.LockWait)
+	p := d.Placeholder
+	var raw rawRow
+	found, err := dialect.LockRead(ctx, q, d, store.LockWait, func(err error) error { return describe(d, "idrow: lock", err) }, func(suffix string) (err error) {
+		raw, err = scanRaw(d, "idrow: lock", q.QueryRowContext(ctx,
+			"SELECT id, name, kind, CASE WHEN admin = "+p(1)+" THEN 1 ELSE 0 END, scope_id, retired_at"+
+				" FROM identities WHERE id = "+p(2)+suffix,
+			d.Bool(true), id))
+		return err
+	})
 	if err != nil {
 		return access.IdentityView{}, err
 	}
-	if setup != "" {
-		if _, err := q.ExecContext(ctx, setup); err != nil {
-			return access.IdentityView{}, describe(d, "idrow: lock", err)
-		}
-	}
-	p := d.Placeholder
-	row := q.QueryRowContext(ctx,
-		"SELECT id, name, kind, CASE WHEN admin = "+p(1)+" THEN 1 ELSE 0 END, scope_id, retired_at"+
-			" FROM identities WHERE id = "+p(2)+suffix,
-		d.Bool(true), id)
-	raw, serr := scanRaw(d, "idrow: lock", row)
-	if serr != nil && !errors.Is(serr, sql.ErrNoRows) {
-		// On Postgres tx is aborted on driver/server error and reset would fail too.
-		return access.IdentityView{}, serr
-	}
-	if reset != "" {
-		if _, err := q.ExecContext(ctx, reset); err != nil {
-			return access.IdentityView{}, describe(d, "idrow: lock", err)
-		}
-	}
-	if errors.Is(serr, sql.ErrNoRows) {
+	if !found {
 		return access.IdentityView{}, ports.ErrNotFound
 	}
 	return buildView(raw)

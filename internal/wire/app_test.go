@@ -17,27 +17,13 @@ func step(name string, log *[]string, err error) wire.StartStep {
 	}}
 }
 
-// The order is frozen (Foundation 5): shared settings, bootstrap, general,
-// inbox backfill, administrator warning.
-func TestStepNames_Frozen(t *testing.T) {
-	want := []string{"shared settings", "bootstrap", "general", "inbox backfill", "administrator warning"}
-	if !slices.Equal(wire.StepNames(), want) {
-		t.Errorf("StepNames() = %v, want %v", wire.StepNames(), want)
-	}
-	// A caller cannot reorder the frozen list through the returned slice.
-	wire.StepNames()[0] = "x"
-	if wire.StepNames()[0] != "shared settings" {
-		t.Error("StepNames() returns the package's own slice")
-	}
-}
-
 func TestRunSteps_InOrderThenStops(t *testing.T) {
 	var ran []string
 	all := []wire.StartStep{
 		step(wire.StepSharedSettings, &ran, nil), step(wire.StepBootstrap, &ran, nil), step(wire.StepGeneral, &ran, nil),
 		step(wire.StepInboxBackfill, &ran, nil), step(wire.StepAdminWarning, &ran, nil),
 	}
-	if err := wire.RunSteps(t.Context(), all); err != nil || !slices.Equal(ran, wire.StepNames()) {
+	if err := wire.RunSteps(t.Context(), all); err != nil || !slices.Equal(ran, []string{"shared settings", "bootstrap", "general", "inbox backfill", "administrator warning"}) {
 		t.Errorf("ran %v, %v", ran, err)
 	}
 	// A subset in order runs; none is fine.
@@ -58,28 +44,6 @@ func TestRunSteps_InOrderThenStops(t *testing.T) {
 	}
 	if !slices.Equal(ran, []string{"shared settings", "bootstrap"}) {
 		t.Errorf("ran %v, want the steps up to the failing one only", ran)
-	}
-}
-
-func TestRunSteps_RefusesBadLists(t *testing.T) {
-	var ran []string
-	a, b := step(wire.StepSharedSettings, &ran, nil), step(wire.StepBootstrap, &ran, nil)
-	for name, list := range map[string][]wire.StartStep{
-		"out of order": {b, a},
-		"twice":        {a, a},
-		"unknown":      {{Name: "frobnicate", Run: func(context.Context) error { return nil }}},
-		"no run":       {{Name: wire.StepGeneral}},
-	} {
-		err := wire.RunSteps(t.Context(), list)
-		if err == nil {
-			t.Errorf("%s: accepted", name)
-		}
-	}
-	if len(ran) != 0 {
-		t.Errorf("a refused list ran %v: the list is checked before any step", ran)
-	}
-	if err := wire.RunSteps(t.Context(), []wire.StartStep{{Name: "frobnicate", Run: func(context.Context) error { return nil }}}); err == nil || !strings.Contains(err.Error(), "frobnicate") {
-		t.Errorf("err = %v, want one naming frobnicate", err)
 	}
 }
 

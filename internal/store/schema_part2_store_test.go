@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/ericfitz/agentmesh/internal/access"
+	"github.com/ericfitz/agentmesh/internal/credential"
 	"github.com/ericfitz/agentmesh/internal/store/dialect"
 	"github.com/ericfitz/agentmesh/internal/store/storetest"
 	"github.com/ericfitz/agentmesh/internal/store/tokens"
@@ -77,7 +78,7 @@ func TestRule_identity_07_Seeded(t *testing.T) {
 		if err := env.DB.SQL().QueryRowContext(t.Context(), "SELECT count(*) FROM identities WHERE name = 'server'").Scan(&n); err != nil || n != 1 {
 			t.Fatalf("identities named server: %d, %s; want 1", n, safe(env.DB, err))
 		}
-		_, hash, err := tokens.New()
+		_, hash, err := credential.New(credential.ServerToken)
 		if err != nil {
 			t.Fatal(err)
 		}

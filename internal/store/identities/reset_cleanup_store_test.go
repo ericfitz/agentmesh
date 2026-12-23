@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ericfitz/agentmesh/internal/credential"
 	"github.com/ericfitz/agentmesh/internal/store/identities"
 	"github.com/ericfitz/agentmesh/internal/store/idrow"
 	"github.com/ericfitz/agentmesh/internal/store/ports/portstest"
@@ -31,7 +32,7 @@ func TestRule_identity_52_ResetCleanupFailureRollsBack(t *testing.T) {
 			if err != nil {
 				return err
 			}
-			_, hash, err := tokens.New()
+			_, hash, err := credential.New(credential.ServerToken)
 			if err != nil {
 				return err
 			}

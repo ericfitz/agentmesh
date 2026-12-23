@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/ericfitz/agentmesh/internal/access"
+	"github.com/ericfitz/agentmesh/internal/credential"
 	"github.com/ericfitz/agentmesh/internal/store"
 	"github.com/ericfitz/agentmesh/internal/store/channels"
 	"github.com/ericfitz/agentmesh/internal/store/counters"
@@ -42,7 +43,7 @@ func newReceiver(t *testing.T, env *storetest.Env, n int) receiver {
 	t.Helper()
 	a := fixture.NewAgent(t, env)
 	db, ctx := env.DB, t.Context()
-	principal, err := tokens.NewStore(db).Lookup(ctx, tokens.Hash(a.Token))
+	principal, err := tokens.NewStore(db).Lookup(ctx, credential.Hash(a.Token))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1091,7 +1092,7 @@ func TestReceive_ScopeGate(t *testing.T) {
 		ctx, db := t.Context(), env.DB
 		sid := fixture.NewScope(t, env, env.Unique("receive"))
 		who := fixture.NewAgent(t, env, fixture.WithScope(sid))
-		caller, err := tokens.NewStore(db).Lookup(ctx, tokens.Hash(who.Token))
+		caller, err := tokens.NewStore(db).Lookup(ctx, credential.Hash(who.Token))
 		if err != nil {
 			t.Fatal(err)
 		}

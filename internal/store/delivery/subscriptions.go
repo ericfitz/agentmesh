@@ -9,8 +9,6 @@ import (
 	"github.com/ericfitz/agentmesh/internal/access"
 	"github.com/ericfitz/agentmesh/internal/store"
 	"github.com/ericfitz/agentmesh/internal/store/counters"
-	"github.com/ericfitz/agentmesh/internal/store/dialect"
-	"github.com/ericfitz/agentmesh/internal/store/hook"
 	"github.com/ericfitz/agentmesh/internal/store/idrow"
 )
 
@@ -29,11 +27,6 @@ type Subscription struct {
 	CreatedAt                 time.Time
 	StartSeq                  int64
 	AckedSeq                  *int64
-}
-
-// IsSubscribed returns membership even when the caller has since lost read.
-func (s *Store) IsSubscribed(ctx context.Context, q dialect.Queryer, identityID, channelID int64) (bool, error) {
-	return s.channels.IsSubscribed(ctx, q, identityID, channelID)
 }
 
 // LockedSubscription binds a change to the same identity, channel and
@@ -79,17 +72,6 @@ func (s *Store) LockSubscription(ctx context.Context, tx *sql.Tx, identityID, ch
 	}
 	l.existing = sub
 	return l, nil
-}
-
-// Subscribe requires the identity lock. A repeat preserves the existing row
-// and all session positions, regardless of the requested starting point.
-func (s *Store) Subscribe(ctx context.Context, tx *sql.Tx, identityID, channelID int64, fromOldest bool) (Subscription, bool, error) {
-	hook.Reach(ctx, "delivery.subscribe.before_channel_lock")
-	l, err := s.LockSubscription(ctx, tx, identityID, channelID)
-	if err != nil {
-		return Subscription{}, false, err
-	}
-	return l.Subscribe(ctx, fromOldest)
 }
 
 // checkLimit runs only for a new, authorized subscription. The identity lock
@@ -173,15 +155,6 @@ func (l LockedSubscription) Subscribe(ctx context.Context, fromOldest bool) (Sub
 		return Subscription{}, false, l.s.db.Describe("delivery: seed cursors", err)
 	}
 	return sub, true, nil
-}
-
-// Unsubscribe requires the identity row lock. A missing subscription is a no-op.
-func (s *Store) Unsubscribe(ctx context.Context, tx *sql.Tx, identityID, channelID int64) (bool, error) {
-	l, err := s.LockSubscription(ctx, tx, identityID, channelID)
-	if err != nil {
-		return false, err
-	}
-	return l.Unsubscribe(ctx)
 }
 
 // Unsubscribe removes the session positions before the parent subscription.

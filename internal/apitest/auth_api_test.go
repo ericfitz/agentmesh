@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/ericfitz/agentmesh/internal/access"
+	"github.com/ericfitz/agentmesh/internal/credential"
 	"github.com/ericfitz/agentmesh/internal/httpserver"
 	"github.com/ericfitz/agentmesh/internal/store/storetest"
 	"github.com/ericfitz/agentmesh/internal/store/tokens"
@@ -62,7 +63,7 @@ func TestRule_identity_23(t *testing.T) {
 	}
 	s := tokens.NewStore(a.Store)
 	if err := a.Store.InTx(t.Context(), func(tx *sql.Tx) error {
-		ok, err := s.Delete(t.Context(), tx, tokens.Hash(tok))
+		ok, err := s.Delete(t.Context(), tx, credential.Hash(tok))
 		if err == nil && !ok {
 			err = fmt.Errorf("no row deleted")
 		}
