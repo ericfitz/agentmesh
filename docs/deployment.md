@@ -240,11 +240,13 @@ and the session is checked to be TLS after the login. The password comes from
 `db_password_file` (one line; one trailing newline is trimmed). Keep the
 password file and the TLS key at mode 0600 or 0400, owned by the user the
 server runs as: the server refuses to start when their group or others can
-access either. In Docker Compose or Swarm set the secret's `uid` and
-`mode: 0400` (the default mode is refused). A Kubernetes secret volume gives a
-non-root server its files through a group (`fsGroup`), which is refused too:
-copy them to a memory-backed `emptyDir` with an init container that sets the
-owner and mode 0400.
+access either. For a Docker Compose `file:` secret, set the owner and mode of
+the host file; for an `environment:` secret, or in Swarm, set the secret's
+`uid` and `mode: 0400` (the default mode is refused). A Kubernetes secret
+volume gives a non-root server its files through a group (`fsGroup`), which is
+refused too: copy them to a memory-backed `emptyDir` with an init container
+that sets the owner and mode 0400. Do not run the server as root to get around
+this.
 
 **Postgres TLS is required.** `db_connect` must set `sslmode=verify-full`, and
 every host in it must be reached over TCP: the server checks the string and
