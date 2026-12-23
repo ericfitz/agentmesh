@@ -17,6 +17,12 @@ import (
 // ErrNoLockRow is Acquire's answer for a name with no lock row.
 var ErrNoLockRow = errors.New("locks: no lock row of that name")
 
+// BootstrapWait bounds how long a starting replica waits for the "bootstrap"
+// row while another replica applies the bootstrap file or backfills inboxes: a
+// first apply over a remote database can exceed store.LockWait, the bound of a
+// request handler.
+const BootstrapWait = 60 * time.Second
+
 // Acquire locks the lock row name in tx, waiting at most wait (the caller's
 // choice: no default exists). It must run inside a transaction: on go-ora a
 // SELECT ... FOR UPDATE outside one leaks its lock into the pool. A held

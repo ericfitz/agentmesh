@@ -9,6 +9,7 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -197,6 +198,17 @@ func hostAudit(ctx context.Context, stderr io.Writer, operation, target, outcome
 		a = append(a, at)
 	}
 	middleware.NewLogger(stderr, slog.LevelInfo).LogAttrs(context.WithoutCancel(ctx), slog.LevelInfo, "audit", a...)
+}
+
+// identityTarget is the audit target of a host command on an existing identity,
+// as the API records it: the id is the target ("" until the name resolves) and
+// the name goes in target_name.
+func identityTarget(id int64, name string) (string, slog.Attr) {
+	target := ""
+	if id > 0 {
+		target = strconv.FormatInt(id, 10)
+	}
+	return target, slog.String("target_name", name)
 }
 
 // hostProblem maps a store or domain error from a host admin command into a

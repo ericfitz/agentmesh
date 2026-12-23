@@ -93,14 +93,14 @@ func (h Handlers) SendMessage(ctx context.Context, req api.SendMessageRequestObj
 	// would otherwise invite a duplicate keyless send on retry.
 	var out api.SendResult
 	var session *access.SessionView
-	res, replayed, err := h.d.Idem.Run(ctx, idem, func(ctx context.Context) error {
+	res, replayed, err := h.d.Idem.Run(ctx, idem, kit.Authorizer(h.d, &p, func(ctx context.Context) error {
 		if err := h.authorizeSend(ctx, p, req); err != nil {
 			return err
 		}
 		var err error
 		session, err = kit.Session(ctx, h.d, p, req.Params.AgentmeshSession)
 		return err
-	}, func(ctx context.Context, tx *sql.Tx) (ports.IdemResult, error) {
+	}), func(ctx context.Context, tx *sql.Tx) (ports.IdemResult, error) {
 		hook.Reach(ctx, "chat.send.before_lock")
 		lp, rows, err := kit.LockCaller(ctx, h.d, tx, p, ids...)
 		if err != nil {

@@ -732,7 +732,7 @@ func TestBootstrap_WaitsPastRequestLockWait(t *testing.T) {
 		}()
 
 		env.WaitForLockWaiter(t, applyErr)
-		// Hold past store.LockWait (5s) to prove bootstrapLockWait (>5s) is in effect.
+		// Hold past store.LockWait (5s) to prove locks.BootstrapWait (>5s) is in effect.
 		holdDur := store.LockWait + time.Second
 		if rem := holdDur - time.Since(start); rem > 0 {
 			time.Sleep(rem)

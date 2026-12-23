@@ -21,12 +21,24 @@ var (
 	ErrReadFailed = errors.New("secret: file cannot be read")
 	ErrEmpty      = errors.New("secret: file is empty")
 	ErrMultiLine  = errors.New("secret: file must hold one line")
+	ErrTooOpen    = errors.New("secret: file must not be writable by its group or accessible to others (use mode 0600, or 0640 for a group the server runs in)")
 )
+
+// CheckMode refuses a secret file its group can write or others can access.
+// Group read is allowed: a container that runs as a non-root user often gets
+// its mounted secrets through a group (Kubernetes fsGroup).
+func CheckMode(fi os.FileInfo) error {
+	if fi.Mode().Perm()&0o027 != 0 {
+		return ErrTooOpen
+	}
+	return nil
+}
 
 // ReadLine reads a one-line regular secret file: one trailing LF or CRLF is
 // removed; a missing, non-regular (e.g. FIFO or directory), unreadable, or
 // oversized file, an empty value, or a second line (any remaining CR or LF) is
-// an error whose text never contains the file's bytes. Symlinks to regular
+// an error whose text never contains the file's bytes; so is a file whose mode
+// CheckMode refuses. Symlinks to regular
 // files are followed (mounted secrets are commonly symlinks).
 func ReadLine(path string) (String, error) {
 	// Stat before Open so naming a FIFO never blocks startup waiting for a writer.
@@ -42,6 +54,9 @@ func ReadLine(path string) (String, error) {
 	fi2, err := f.Stat()
 	if err != nil || !fi2.Mode().IsRegular() {
 		return String{}, ErrReadFailed
+	}
+	if err := CheckMode(fi2); err != nil {
+		return String{}, err
 	}
 	b, err := io.ReadAll(io.LimitReader(f, maxSecretFile+1))
 	if err != nil || len(b) > maxSecretFile {

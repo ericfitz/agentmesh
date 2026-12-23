@@ -181,33 +181,9 @@ func (s *Store) ValidCredential(ctx context.Context, q dialect.Queryer, identity
 		}
 		return Credential{ID: id, Kind: kind, SecretHash: secretHash.String}, nil
 	case credentialKindKeys:
-		rows, err := q.QueryContext(ctx,
-			"SELECT kty, crv, alg, kid, x, y FROM credential_keys WHERE credential_id = "+p(1)+" ORDER BY ordinal ASC",
-			id)
+		keys, err := s.CredentialKeys(ctx, q, id)
 		if err != nil {
-			return Credential{}, s.db.Describe("identities: credential keys", err)
-		}
-		defer func() { _ = rows.Close() }()
-		var keys []credential.JWK
-		for rows.Next() {
-			var (
-				k   credential.JWK
-				kid sql.NullString
-				y   sql.NullString
-			)
-			if err := rows.Scan(&k.Kty, &k.Crv, &k.Alg, &kid, &k.X, &y); err != nil {
-				return Credential{}, s.db.Describe("identities: scan credential key", err)
-			}
-			if kid.Valid {
-				k.Kid = kid.String
-			}
-			if y.Valid {
-				k.Y = y.String
-			}
-			keys = append(keys, k)
-		}
-		if err := rows.Err(); err != nil {
-			return Credential{}, s.db.Describe("identities: iterate credential keys", err)
+			return Credential{}, err
 		}
 		if err := credential.CheckJWKS(keys); err != nil {
 			return Credential{}, err
@@ -216,6 +192,34 @@ func (s *Store) ValidCredential(ctx context.Context, q dialect.Queryer, identity
 	default:
 		return Credential{}, errors.New("identities: unknown credential kind")
 	}
+}
+
+// CredentialKeys reads the public keys of a credential in their order, none
+// for an id that names no private_key_jwt credential.
+func (s *Store) CredentialKeys(ctx context.Context, q dialect.Queryer, credentialID int64) ([]credential.JWK, error) {
+	rows, err := q.QueryContext(ctx,
+		"SELECT kty, crv, alg, kid, x, y FROM credential_keys WHERE credential_id = "+s.db.Dialect().Placeholder(1)+" ORDER BY ordinal ASC",
+		credentialID)
+	if err != nil {
+		return nil, s.db.Describe("identities: credential keys", err)
+	}
+	defer func() { _ = rows.Close() }()
+	var keys []credential.JWK
+	for rows.Next() {
+		var (
+			k      credential.JWK
+			kid, y sql.NullString
+		)
+		if err := rows.Scan(&k.Kty, &k.Crv, &k.Alg, &kid, &k.X, &y); err != nil {
+			return nil, s.db.Describe("identities: scan credential key", err)
+		}
+		k.Kid, k.Y = kid.String, y.String
+		keys = append(keys, k)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, s.db.Describe("identities: iterate credential keys", err)
+	}
+	return keys, nil
 }
 
 // RegTokenSource identifies whether a registration access token lookup

@@ -17,10 +17,11 @@ import (
 )
 
 type fakeClientStore struct {
-	views map[string]access.IdentityView
-	creds map[int64]identities.Credential
-	err   error
-	calls int
+	views    map[string]access.IdentityView
+	creds    map[int64]identities.Credential
+	err      error
+	calls    int
+	keyReads int
 }
 
 func (f *fakeClientStore) LookupClient(_ context.Context, _ dialect.Queryer, name string) (access.IdentityView, identities.Credential, bool, error) {
@@ -36,15 +37,14 @@ func (f *fakeClientStore) LookupClient(_ context.Context, _ dialect.Queryer, nam
 	return v, c, hasCred, nil
 }
 
-func (f *fakeClientStore) ValidCredential(_ context.Context, _ dialect.Queryer, identityID int64) (identities.Credential, error) {
-	if f.err != nil {
-		return identities.Credential{}, f.err
+func (f *fakeClientStore) CredentialKeys(_ context.Context, _ dialect.Queryer, credentialID int64) ([]credential.JWK, error) {
+	f.keyReads++
+	for _, c := range f.creds {
+		if c.ID == credentialID {
+			return c.Keys, f.err
+		}
 	}
-	c, ok := f.creds[identityID]
-	if !ok {
-		return identities.Credential{}, ports.ErrNotFound
-	}
-	return c, nil
+	return nil, f.err
 }
 
 func (f *fakeClientStore) RecordJTI(_ context.Context, _ *sql.Tx, _ int64, _ string, _ time.Time) error {
@@ -193,5 +193,38 @@ func TestAuthenticator_ClientBasic(t *testing.T) {
 	store.err = nil
 	if _, err := auth.Client(ctxWithPresented(Presented{Basic: true, ClientID: "boot-1", Secret: secret.New(longSec)}), nil, "192.0.2.77"); err != nil {
 		t.Fatalf("after outage recovery: %v (outage must not count as failure)", err)
+	}
+}
+
+// A refused assertion takes the same store reads whether or not the client
+// exists, and dummyKeys never authenticates anyone.
+func TestClientAssertion_UnknownClientSameSteps(t *testing.T) {
+	if err := credential.CheckJWKS(dummyKeys); err != nil {
+		t.Fatal(err)
+	}
+	store := &fakeClientStore{
+		views: map[string]access.IdentityView{
+			"known":  access.NewIdentityView(20, "known", access.Agent, false, nil, false),
+			"secret": access.NewIdentityView(21, "secret", access.Agent, false, nil, false),
+		},
+		creds: map[int64]identities.Credential{
+			20: {ID: 200, Kind: authMethodJWT, Keys: dummyKeys},
+			21: {ID: 210, Kind: authMethodSecret},
+		},
+	}
+	clocks := 0
+	a := NewAuthenticator(nil, store, nil, "https://issuer.test")
+	a.queryer = func() dialect.Queryer { return nil }
+	a.clockNow = func(context.Context) (time.Time, error) { clocks++; return time.Now(), nil }
+	a.recordJTI = func(context.Context, int64, string, time.Time) error { t.Fatal("recorded"); return nil }
+	for _, id := range []string{"known", "secret", "unknown"} {
+		store.calls, store.keyReads, clocks = 0, 0, 0
+		form := map[string]string{"client_id": id, "client_assertion_type": AssertionTypeJWTBearer, "client_assertion": "e30.e30.e30"}
+		if _, err := a.Client(ctxWithPresented(Presented{}), form, "192.0.2.1"); !errors.Is(err, ErrClient) {
+			t.Fatalf("%s: %v, want ErrClient", id, err)
+		}
+		if store.calls != 1 || store.keyReads != 1 || clocks != 1 {
+			t.Errorf("%s: lookups=%d key reads=%d clock reads=%d, want 1 each", id, store.calls, store.keyReads, clocks)
+		}
 	}
 }

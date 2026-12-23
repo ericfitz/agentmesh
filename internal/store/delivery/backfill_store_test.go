@@ -96,11 +96,11 @@ func TestRule_channel_06_BackfillAtStart(t *testing.T) {
 	})
 }
 
-// A concurrent unscoped channel create can hold bootstrap through an
-// entire row-lock wait. Observe the timeout before letting startup retry.
-func TestBackfill_RetriesBootstrapTimeout(t *testing.T) {
+// Another replica's first bootstrap apply can hold the row far longer than a
+// request's lock wait: startup outwaits it.
+func TestBackfill_OutwaitsBootstrap(t *testing.T) {
 	storetest.EachEngine(t, func(t *testing.T, env *storetest.Env) {
-		ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+		ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
 		defer cancel()
 		other := env.SecondPool(t)
 		tx, err := env.DB.SQL().BeginTx(ctx, nil)
@@ -111,21 +111,16 @@ func TestBackfill_RetriesBootstrapTimeout(t *testing.T) {
 		if err := locks.Acquire(ctx, tx, env.DB.Dialect(), "bootstrap", store.LockWait); err != nil {
 			t.Fatal(err)
 		}
-		reached, release := hook.Pause(t, "delivery.backfill.retry_bootstrap")
-		defer release()
 		done := make(chan error, 1)
 		go func() { _, err := inboxStore(other, true).BackfillInboxes(ctx); done <- err }()
 		select {
-		case <-reached:
 		case err := <-done:
-			t.Fatalf("backfill ended before retry: %v", err)
-		case <-ctx.Done():
-			t.Fatal(ctx.Err())
+			t.Fatalf("backfill ended while the row was held: %v", err)
+		case <-time.After(3*store.LockWait + 2*time.Second): // past the three waits it once gave up after
 		}
 		if err := tx.Rollback(); err != nil {
 			t.Fatal(err)
 		}
-		release()
 		if err := <-done; err != nil {
 			t.Fatal(err)
 		}

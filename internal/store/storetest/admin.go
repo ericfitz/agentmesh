@@ -228,7 +228,7 @@ func (p *pinned) close() error {
 // end the session, keeps it; anything else (a driver or network error, a
 // context end, sql.ErrConnDone, a session-ending code or a Postgres FATAL or
 // PANIC severity) counts as lost, so the admin fails closed. Besides the
-// LostConnection class, Postgres 57P02 and 57P03, ORA-01092 and 12570, and
+// LostConnection class, Postgres 57P02 and 57P03, ORA-12570, and
 // every code go-ora marks bad (OracleError.Bad) end the session.
 // interrupted reports a statement whose ctx ended (whatever it returned,
 // success included) or that was answered ORA-01013 or go-ora's break: the
@@ -254,12 +254,8 @@ func lostSession(err error) bool {
 	}
 	var oe *network.OracleError
 	if errors.As(err, &oe) {
-		switch oe.ErrCode {
-		case 1092, 12570:
-			return true
-		}
-		// go-ora marks its connection bad on these (OracleError.Bad).
-		return oe.Bad() || ora.Classify(err) == dialect.LostConnection
+		// go-ora marks its connection bad on some codes (OracleError.Bad).
+		return oe.ErrCode == 12570 || oe.Bad() || ora.Classify(err) == dialect.LostConnection
 	}
 	return true
 }

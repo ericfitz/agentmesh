@@ -318,6 +318,33 @@ func rebuild(p access.Principal, rows map[int64]access.IdentityView, others []in
 	return current, out, nil
 }
 
+// Authorizer builds Idem.Run's authorize from check, which decides on *p and
+// resolves the named session. The first call uses the principal the request
+// authenticated with. A later one precedes a replay (api-51): it refreshes *p
+// from the identities row first, so check, and the handler's own rendering of
+// the replay, see the caller's current state.
+func Authorizer(d Deps, p *access.Principal, check func(ctx context.Context) error) func(ctx context.Context) error {
+	first := true
+	return func(ctx context.Context) error {
+		if !first {
+			if d.DB == nil {
+				return ports.ErrNoStore
+			}
+			me, err := idrow.View(ctx, d.DB.SQL(), d.DB.Dialect(), p.IdentityID())
+			if err != nil {
+				return err
+			}
+			current, err := RefreshCaller(*p, me)
+			if err != nil {
+				return err
+			}
+			*p = current
+		}
+		first = false
+		return check(ctx)
+	}
+}
+
 // RefreshCaller updates the authenticated caller from a fresh identity row.
 // Callers that mutate state must use LockCaller to obtain the row under lock.
 func RefreshCaller(p access.Principal, me access.IdentityView) (access.Principal, error) {

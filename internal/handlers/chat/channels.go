@@ -193,7 +193,7 @@ func createFailure(err error) (ports.IdemResult, error) {
 }
 
 // CreateChannel checks the caller both before receipt lookup and under lock.
-func (h Handlers) CreateChannel(ctx context.Context, req api.CreateChannelRequestObject) (api.CreateChannelResponseObject, error) {
+func (h Handlers) CreateChannel(ctx context.Context, req api.CreateChannelRequestObject) (_ api.CreateChannelResponseObject, err error) {
 	p, err := kit.Principal(ctx)
 	if err != nil {
 		return nil, err
@@ -205,6 +205,10 @@ func (h Handlers) CreateChannel(ctx context.Context, req api.CreateChannelReques
 	if !dec.Allowed() {
 		return nil, problem.New(dec.Code(), "Administrator access is required.")
 	}
+	// Every attempt by a caller who may create a channel is audited (log-05).
+	// The target is the new channel's id, so a failed attempt has none.
+	attempt := kit.BeginAttempt(ctx, h.d.Log, "create_channel")
+	defer attempt.Finish(&err)
 	header := req.Params.AgentmeshSession
 	if req.Body == nil || req.Body.Kind != "chat" {
 		return nil, kit.SessionBeforeError(ctx, h.d, p, header, invalid("kind", "must be chat"))
@@ -229,13 +233,13 @@ func (h Handlers) CreateChannel(ctx context.Context, req api.CreateChannelReques
 	key, fp := kit.Idem(ctx)
 	r := ports.IdemRequest{IdentityID: creator, Operation: "create_channel", Key: key, Fingerprint: fp}
 	var value any
-	res, replayed, err := h.d.Idem.Run(ctx, r, func(ctx context.Context) error {
+	res, replayed, err := h.d.Idem.Run(ctx, r, kit.Authorizer(h.d, &p, func(ctx context.Context) error {
 		if err := h.allowCreate(p); err != nil {
 			return err
 		}
 		_, err := kit.Session(ctx, h.d, p, header)
 		return err
-	}, func(ctx context.Context, tx *sql.Tx) (ports.IdemResult, error) {
+	}), func(ctx context.Context, tx *sql.Tx) (ports.IdemResult, error) {
 		hook.Reach(ctx, "chat.create_channel.before_lock")
 		// Lock namespace first, then all identity rows in ascending order.
 		if err := channels.LockScopes(ctx, tx, h.d.DB, &p, c.Name); err != nil {
@@ -279,16 +283,18 @@ func (h Handlers) CreateChannel(ctx context.Context, req api.CreateChannelReques
 	if err != nil {
 		return nil, kit.Problem(h.d, err)
 	}
+	if replayed {
+		attempt.Skip() // the first attempt was audited
+	}
 	if res.Problem != nil {
 		return nil, res.Problem
 	}
+	attempt.Target(strconv.FormatInt(res.ID, 10))
 	if replayed {
 		value, err = h.channelBody(ctx, h.d.DB.SQL(), p, res.ID)
 		if err != nil {
 			return nil, kit.Problem(h.d, err)
 		}
-	} else {
-		kit.Audit(ctx, h.d.Log, "create_channel", strconv.FormatInt(res.ID, 10), "ok")
 	}
 	var body api.CreateChannel201JSONResponseBody
 	switch v := value.(type) {

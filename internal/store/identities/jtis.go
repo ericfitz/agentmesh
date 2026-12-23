@@ -41,7 +41,7 @@ func (s *Store) RecordJTI(ctx context.Context, tx *sql.Tx, identityID int64, jti
 	expUTC := exp.UTC().Truncate(time.Millisecond)
 
 	if _, err := tx.ExecContext(ctx,
-		"INSERT INTO assertion_jtis (identity_id, jti, expires_at) VALUES ("+p(1)+", "+p(2)+", "+p(3)+")", //nolint:gosec // dialect placeholders only; values are bound
+		"INSERT INTO assertion_jtis (identity_id, jti, expires_at) VALUES ("+p(1)+", "+p(2)+", "+d.TimeParam(p(3))+")", //nolint:gosec // dialect placeholders only; values are bound
 		identityID, jti, expUTC); err != nil {
 		if s.db.Class(err) == dialect.UniqueViolation {
 			return ErrReplay

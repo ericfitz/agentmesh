@@ -640,11 +640,8 @@ func TestAdmin_IdentityRetire(t *testing.T) {
 		t.Fatalf("unexpected first retire output: %+v", ret1)
 	}
 	audits := parseAuditLines(t, stderr)
-	if len(audits) != 1 || audits[0]["operation"] != "retire_identity" || audits[0]["outcome"] != "ok" || audits[0]["target"] != agName {
+	if len(audits) != 1 || audits[0]["operation"] != "retire_identity" || audits[0]["outcome"] != "ok" || audits[0]["target"] != strconv.FormatInt(targetID, 10) || audits[0]["target_name"] != agName {
 		t.Fatalf("unexpected retire audit lines: %v", audits)
-	}
-	if gotID, ok := audits[0]["target_id"].(float64); !ok || int64(gotID) != targetID {
-		t.Fatalf("retire audit missing matching target_id: %v", audits[0])
 	}
 
 	for label, q := range map[string]string{
@@ -676,7 +673,7 @@ func TestAdmin_IdentityRetire(t *testing.T) {
 		t.Fatalf("retired_at changed on second retire: %v vs %v", ret1.RetiredAt, ret2.RetiredAt)
 	}
 
-	// Refusals: server identity -> conflict (identity-07, carrying target_id after ViewByName); unknown identity -> not_found.
+	// Refusals: server identity -> conflict (identity-07, carrying the id after ViewByName); unknown identity -> not_found.
 	code, stdout, stderr = runAdminSplit(t, "admin", "identity", "retire", "--config", cfgPath, "--name", "server")
 	if code != exitFailure || stdout != "" || !strings.Contains(stderr, "conflict") {
 		t.Fatalf("retire server: code=%d stdout=%q stderr=%q", code, stdout, stderr)
@@ -685,8 +682,8 @@ func TestAdmin_IdentityRetire(t *testing.T) {
 	if len(srvAudits) != 1 || srvAudits[0]["outcome"] != "conflict" {
 		t.Fatalf("retire server audit lines = %v, want 1 conflict", srvAudits)
 	}
-	if gotID, ok := srvAudits[0]["target_id"].(float64); !ok || int64(gotID) <= 0 {
-		t.Fatalf("retire server refusal audit missing target_id: %v", srvAudits[0])
+	if srvAudits[0]["target"] == "" || srvAudits[0]["target_name"] != "server" {
+		t.Fatalf("retire server refusal audit missing the id or name: %v", srvAudits[0])
 	}
 	code, stdout, stderr = runAdminSplit(t, "admin", "identity", "retire", "--config", cfgPath, "--name", x.Unique("unkret"))
 	if code != exitFailure || stdout != "" || !strings.Contains(stderr, "not_found") {
@@ -880,8 +877,15 @@ func TestRule_log_05_HostActions(t *testing.T) {
 		if a["level"] != "info" || a["actor"] != "host" || a["operation"] != wantOp || a["outcome"] != wantOutcome {
 			t.Fatalf("unexpected audit line: %v (want op=%s outcome=%s)", a, wantOp, wantOutcome)
 		}
-		if wantTarget != "" && a["target"] != wantTarget {
-			t.Fatalf("audit target = %v, want %q", a["target"], wantTarget)
+		// A command on an existing identity names it in target_name.
+		name := map[string]string{"reset_credential": "target_name", "add_admin": "target_name", "remove_admin": "target_name", "retire_identity": "target_name"}[wantOp]
+		if name == "" {
+			name = "target"
+		} else if target, _ := a["target"].(string); (target == "") != (wantOutcome == "not_found") {
+			t.Fatalf("audit target = %q for outcome %s, want the id of a resolved identity only", target, wantOutcome)
+		}
+		if wantTarget != "" && a[name] != wantTarget {
+			t.Fatalf("audit %s = %v, want %q", name, a[name], wantTarget)
 		}
 		if _, ok := a["os_uid"]; !ok {
 			t.Fatalf("audit line missing os_uid: %v", a)

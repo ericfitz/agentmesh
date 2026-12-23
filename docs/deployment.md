@@ -237,8 +237,11 @@ is a
 beginning with `(`, as the wallet's `tnsnames.ora` gives it for the service:
 the server resolves no alias. Every `(ADDRESS=...)` must name `PROTOCOL=TCPS`,
 and the session is checked to be TLS after the login. The password comes from
-`db_password_file` (one line; one trailing newline is trimmed). The server
-checks no file mode: keep the password file and the TLS key at mode 0600.
+`db_password_file` (one line; one trailing newline is trimmed). Keep the
+password file and the TLS key at mode 0600: the server refuses to start when
+either is writable by its group or accessible to others. Group read (0640 or
+0440) is allowed for a container that reads mounted secrets through a group; on
+Kubernetes, set the secret volume's `defaultMode` to 0440 or stricter.
 
 **Postgres TLS is required.** `db_connect` must set `sslmode=verify-full`, and
 every host in it must be reached over TCP: the server checks the string and
@@ -416,7 +419,8 @@ and stops the start, naming the failing entry.
 - **Secret and token files:** `secret_file` (`amsec_`) and `token_file`
   (`amenr_`) must point to regular files (or symlinks to regular files)
   containing a single line (one trailing newline trimmed); keep them at mode
-  0600. Agents created by the bootstrap file have no registration access token
+  0600 (the server refuses one that is writable by its group or accessible to
+  others). Agents created by the bootstrap file have no registration access token
   and rotate credentials through `reset_credential`. An agent declared with
   neither `secret_file` nor `jwks` receives a server-generated secret that is
   never returned or logged, so it cannot authenticate until an administrator
@@ -468,7 +472,9 @@ agentmesh-server admin admins remove --config <file> --name <name>
 - **Audit durability on standard error:** Every changing host command that
   passes argument parsing writes one JSON audit line (`level: "info"`,
   `audit: true`, `actor: "host"`, `os_uid`, `operation`, `target`, `outcome`,
-  plus `target_id` once resolved for identity retirement) to standard error on
+  and, for a command on an existing identity, `target_name`; its `target` is
+  the identity id, as in the API's audit lines, and empty when the name did not
+  resolve) to standard error on
   both success and failure/refusal, regardless of `log_level`
   (`enrollment-token list` is read-only and writes no audit line; failures
   during configuration load, store open, or `CheckStartup` exit before the

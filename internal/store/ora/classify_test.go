@@ -55,6 +55,13 @@ func TestClassify_Codes(t *testing.T) {
 		{"ORA-03135", oraErr(3135), dialect.LostConnection},
 		{"ORA-12528", oraErr(12528), dialect.LostConnection},
 		{"ORA-25408", oraErr(25408), dialect.LostConnection},
+		{"ORA-01090", oraErr(1090), dialect.LostConnection},
+		{"ORA-01092", oraErr(1092), dialect.LostConnection},
+		{"ORA-02399", oraErr(2399), dialect.LostConnection},
+		{"ORA-12514", oraErr(12514), dialect.LostConnection},
+		{"ORA-12541", oraErr(12541), dialect.LostConnection},
+		{"ORA-12564", oraErr(12564), dialect.LostConnection},
+		{"ORA-01555", oraErr(1555), dialect.Serialization},
 		{"go-ora ErrConnReset (break after a cancel)", fmt.Errorf("op: %w", network.ErrConnReset), dialect.Other},
 		{"ORA-01400", oraErr(1400), dialect.Constraint},
 		{"ORA-02291", oraErr(2291), dialect.Constraint},
@@ -82,6 +89,8 @@ func TestClassify_Codes(t *testing.T) {
 			{"ORA-12516", oraErr(12516), dialect.SessionLimit},
 			{"ORA-12520", oraErr(12520), dialect.SessionLimit},
 			{"ORA-02391", oraErr(2391), dialect.SessionLimit},
+			{"ORA-12518", oraErr(12518), dialect.SessionLimit},
+			{"ORA-12519", oraErr(12519), dialect.SessionLimit},
 		})
 	})
 }

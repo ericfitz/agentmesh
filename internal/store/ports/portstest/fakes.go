@@ -124,7 +124,7 @@ func (f *Channels) HasFirstComponent(_ context.Context, _ dialect.Queryer, first
 	return f.FirstSeen, f.Err
 }
 
-// Idem fakes ports.Idempotency: it calls authorize, then do with a nil
+// Idem fakes ports.Idempotency: it calls authorize (twice for a replay), then do with a nil
 // transaction, and answers what do answers; Replay and Err override.
 type Idem struct {
 	mu       sync.Mutex
@@ -148,6 +148,9 @@ func (f *Idem) Run(ctx context.Context, r ports.IdemRequest, authorize func(cont
 		return ports.IdemResult{}, false, err
 	}
 	if replay {
+		if err := authorize(ctx); err != nil {
+			return ports.IdemResult{}, false, err
+		}
 		return result, true, nil
 	}
 	res, err := do(ctx, nil)
