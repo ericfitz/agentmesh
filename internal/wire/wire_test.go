@@ -10,13 +10,12 @@ import (
 	"github.com/ericfitz/agentmesh/internal/wire"
 )
 
-// Nothing is left unwired: Build's app has the start steps in their order (no
-// bootstrap without a file) and
+// Nothing is left unwired: Build's app has the start steps in their order and
 // implements exactly the slice's 26 operations and getLiveness. That
 // handlers.Unsupported() covers the ledger's seventeen list inputs is
 // TestRule_api_13_LedgerMatches.
 func TestWire_NothingUnwired(t *testing.T) {
-	app, err := wire.Build(config.Config{Listen: "127.0.0.1:8420", InboxesEnabled: true, ChannelCreationOpen: true}, nil, slog.New(slog.DiscardHandler), nil)
+	app, err := wire.Build(config.Config{Listen: "127.0.0.1:8420", InboxesEnabled: true, ChannelCreationOpen: true, BootstrapFile: "bootstrap.yaml"}, nil, slog.New(slog.DiscardHandler), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -25,7 +24,7 @@ func TestWire_NothingUnwired(t *testing.T) {
 	for _, s := range app.Steps {
 		steps = append(steps, s.Name)
 	}
-	if want := []string{wire.StepSharedSettings, wire.StepGeneral, wire.StepInboxBackfill, wire.StepAdminWarning}; !slices.Equal(steps, want) {
+	if want := []string{wire.StepSharedSettings, wire.StepBootstrap, wire.StepGeneral, wire.StepInboxBackfill, wire.StepAdminWarning}; !slices.Equal(steps, want) {
 		t.Errorf("start steps %v, want %v", steps, want)
 	}
 	want := []string{

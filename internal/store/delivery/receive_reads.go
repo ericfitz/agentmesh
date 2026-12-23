@@ -11,15 +11,7 @@ import (
 )
 
 // Number binds in textual order, including repeated values for go-ora.
-type receiveQuery struct {
-	d    dialect.Dialect
-	args []any
-}
-
-func (q *receiveQuery) bind(v any) string {
-	q.args = append(q.args, v)
-	return q.d.Placeholder(len(q.args))
-}
+type receiveQuery struct{ dialect.Binder }
 
 // Use the same statement widths for IN lists and CASE expressions.
 func bindWidth(size int) int {
@@ -49,7 +41,7 @@ func (q *receiveQuery) ids(ids []int64) string {
 func (q *receiveQuery) paddedIDs(ids []int64, width int) string {
 	fields := make([]string, width)
 	for i := range fields {
-		fields[i] = q.bind(ids[min(i, len(ids)-1)])
+		fields[i] = q.Bind(ids[min(i, len(ids)-1)])
 	}
 	return "(" + strings.Join(fields, ",") + ")"
 }
@@ -61,7 +53,7 @@ func (s *Store) readable(ctx context.Context, tx dialect.Queryer, p ReceiveParam
 	if !pending && p.Filter != nil && len(p.Filter) == 0 {
 		return nil, nil
 	}
-	q := receiveQuery{d: s.db.Dialect()}
+	q := receiveQuery{dialect.Binder{D: s.db.Dialect()}}
 	// Every ordinary grant that can apply to this principal fits in four
 	// columns. The decision, including scope, inbox visibility and read,
 	// belongs to access.MayRead. Neither join multiplies subscriptions.
@@ -72,16 +64,16 @@ func (s *Store) readable(ctx context.Context, tx dialect.Queryer, p ReceiveParam
 		from = "batch_channels r JOIN channels ch ON ch.id=r.channel_id"
 	}
 	//nolint:gosec // Fixed projections and joins. Every input is a bind.
-	stmt := "SELECT " + source + q.permissionColumns() + " FROM " + from + permissionJoins(q.bind(p.Caller.IdentityID())) +
-		" WHERE r.session_id=" + q.bind(p.SessionID) + " AND ch.live_name IS NOT NULL"
+	stmt := "SELECT " + source + q.permissionColumns() + " FROM " + from + permissionJoins(q.Bind(p.Caller.IdentityID())) +
+		" WHERE r.session_id=" + q.Bind(p.SessionID) + " AND ch.live_name IS NOT NULL"
 	if !pending {
-		stmt += " AND sub.identity_id=" + q.bind(p.Caller.IdentityID()) +
-			" AND EXISTS (SELECT 1 FROM messages m WHERE m.channel_id=ch.id AND m.seq>r.seq AND m.seq<=" + q.bind(high) + ")"
+		stmt += " AND sub.identity_id=" + q.Bind(p.Caller.IdentityID()) +
+			" AND EXISTS (SELECT 1 FROM messages m WHERE m.channel_id=ch.id AND m.seq>r.seq AND m.seq<=" + q.Bind(high) + ")"
 		if len(p.Filter) != 0 {
 			stmt += " AND ch.id IN " + q.ids(p.Filter)
 		}
 	}
-	rows, err := tx.QueryContext(ctx, stmt, q.args...)
+	rows, err := tx.QueryContext(ctx, stmt, q.Args...)
 	if err != nil {
 		return nil, s.db.Describe("delivery: select receiving channels", err)
 	}
@@ -107,7 +99,7 @@ func (s *Store) readable(ctx context.Context, tx dialect.Queryer, p ReceiveParam
 // possible grants. Keep visibility, scope and admin policy in access.
 func (q *receiveQuery) permissionColumns() string {
 	return ",ch.live_name,ch.kind,ch.scope_id,o.id,o.name,o.kind," +
-		"CASE WHEN o.admin=" + q.bind(q.d.Bool(true)) + " THEN 1 ELSE 0 END,o.scope_id,o.retired_at," +
+		"CASE WHEN o.admin=" + q.Bind(q.D.Bool(true)) + " THEN 1 ELSE 0 END,o.scope_id,o.retired_at," +
 		"COALESCE(ai.permissions,0),COALESCE(ge.permissions,0),COALESCE(ga.permissions,0),COALESCE(gh.permissions,0)"
 }
 
@@ -164,9 +156,9 @@ func nullableID(n sql.NullInt64) *int64 {
 // the global sequence index past unrelated channels.
 func (q *receiveQuery) page(after string, high int64, count int) string {
 	const fields = "SELECT m.seq,m.channel_id,m.size_bytes,m.session_id FROM messages m WHERE "
-	end := q.bind(high)
-	ordered := " ORDER BY m.channel_id,m.seq" + q.d.Limit(q.bind(count))
-	if q.d.Engine() == dialect.Postgres {
+	end := q.Bind(high)
+	ordered := " ORDER BY m.channel_id,m.seq" + q.D.Limit(q.Bind(count))
+	if q.D.Engine() == dialect.Postgres {
 		return fields + "(m.channel_id,m.seq)>(sub.channel_id," + after +
 			") AND (m.channel_id,m.seq)<=(sub.channel_id," + end + ")" + ordered
 	}
@@ -190,7 +182,7 @@ func (s *Store) readGroup(ctx context.Context, tx dialect.Queryer, p ReceivePara
 		start  int
 	}
 	byChannel := make(map[int64]buffer, len(streams))
-	q := receiveQuery{d: s.db.Dialect()}
+	q := receiveQuery{dialect.Binder{D: s.db.Dialect()}}
 	ids := make([]int64, bindWidth(len(streams)))
 	var floors strings.Builder
 	floors.WriteString("CASE sub.channel_id")
@@ -204,16 +196,16 @@ func (s *Store) readGroup(ctx context.Context, tx dialect.Queryer, p ReceivePara
 		if len(v.page) != 0 {
 			after = v.page[len(v.page)-1].seq
 		}
-		floors.WriteString(" WHEN " + q.bind(v.channel) + " THEN " + q.bind(after))
+		floors.WriteString(" WHEN " + q.Bind(v.channel) + " THEN " + q.Bind(after))
 	}
 	floors.WriteString(" ELSE c.seq END")
 	//nolint:gosec // Fixed SQL and numbered placeholders. All inputs are bound.
 	stmt := "SELECT page.seq,page.channel_id,page.size_bytes,page.session_id FROM cursors c" +
 		" JOIN subscriptions sub ON sub.id=c.subscription_id CROSS JOIN LATERAL (" +
 		q.page(floors.String(), high, p.Count) +
-		") page WHERE c.session_id=" + q.bind(p.SessionID) + " AND sub.channel_id IN " + q.ids(ids) +
+		") page WHERE c.session_id=" + q.Bind(p.SessionID) + " AND sub.channel_id IN " + q.ids(ids) +
 		" ORDER BY page.channel_id,page.seq"
-	rows, err := tx.QueryContext(ctx, stmt, q.args...)
+	rows, err := tx.QueryContext(ctx, stmt, q.Args...)
 	if err != nil {
 		return s.db.Describe("delivery: select message page", err)
 	}

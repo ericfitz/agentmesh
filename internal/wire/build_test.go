@@ -11,7 +11,7 @@ import (
 )
 
 // Build over no store composes the whole app: the computed implemented set,
-// the token authenticator and start steps that pass the frozen-order check.
+// the token authenticator and start steps that run.
 func TestBuild_NoStore(t *testing.T) {
 	app, err := wire.Build(config.Config{Listen: "127.0.0.1:8420", InboxesEnabled: true, ChannelCreationOpen: true}, nil, slog.New(slog.DiscardHandler), nil)
 	if err != nil {

@@ -149,9 +149,9 @@ func (s *Store) newBatch(ctx context.Context, tx dialect.Execer, p ReceiveParams
 		return Batch{}, false, err
 	}
 	if len(next.seqs) != 0 {
-		q := receiveQuery{d: s.db.Dialect()}
-		stmt := "INSERT INTO batch_items (session_id,seq,channel_id) SELECT " + q.bind(p.SessionID) + ",seq,channel_id FROM messages WHERE seq IN " + q.ids(next.seqs)
-		if _, err := tx.ExecContext(ctx, stmt, q.args...); err != nil {
+		q := receiveQuery{dialect.Binder{D: s.db.Dialect()}}
+		stmt := "INSERT INTO batch_items (session_id,seq,channel_id) SELECT " + q.Bind(p.SessionID) + ",seq,channel_id FROM messages WHERE seq IN " + q.ids(next.seqs)
+		if _, err := tx.ExecContext(ctx, stmt, q.Args...); err != nil {
 			return Batch{}, false, s.db.Describe("delivery: save batch items", err)
 		}
 	}
@@ -166,7 +166,7 @@ func (s *Store) newBatch(ctx context.Context, tx dialect.Execer, p ReceiveParams
 }
 
 func (s *Store) recordEnds(ctx context.Context, tx dialect.Execer, session int64, group []*deliveryStream) error {
-	q := receiveQuery{d: s.db.Dialect()}
+	q := receiveQuery{dialect.Binder{D: s.db.Dialect()}}
 	var ends strings.Builder
 	// Repeat the final (subscription, end) pair as well as the id.
 	// This keeps the whole statement to three shapes, even on Oracle.
@@ -174,16 +174,16 @@ func (s *Store) recordEnds(ctx context.Context, tx dialect.Execer, session int64
 	for i := range ids {
 		v := group[min(i, len(group)-1)]
 		ids[i] = v.subscription
-		ends.WriteString(" WHEN " + q.bind(v.subscription) + " THEN " + q.bind(v.end))
+		ends.WriteString(" WHEN " + q.Bind(v.subscription) + " THEN " + q.Bind(v.end))
 	}
 	// A gap's upper bound is the original cursor, before this batch.
 	//nolint:gosec // CASE contains only numbered placeholders and fixed SQL.
 	stmt := "INSERT INTO batch_channels (session_id,subscription_id,channel_id,end_seq,gap_from_seq,gap_to_seq,gap_reason)" +
 		" SELECT c.session_id,c.subscription_id,sub.channel_id,CASE c.subscription_id" + ends.String() + " ELSE c.seq END,c.gap_from_seq," +
 		" CASE WHEN c.gap_from_seq IS NOT NULL THEN c.seq END,CASE WHEN c.gap_from_seq IS NOT NULL THEN 'catch_up' END" +
-		" FROM cursors c JOIN subscriptions sub ON sub.id=c.subscription_id WHERE c.session_id=" + q.bind(session) +
+		" FROM cursors c JOIN subscriptions sub ON sub.id=c.subscription_id WHERE c.session_id=" + q.Bind(session) +
 		" AND c.subscription_id IN " + q.ids(ids)
-	res, err := tx.ExecContext(ctx, stmt, q.args...)
+	res, err := tx.ExecContext(ctx, stmt, q.Args...)
 	if err != nil {
 		return s.db.Describe("delivery: save batch channels", err)
 	}
@@ -243,17 +243,17 @@ func (s *Store) pendingBatch(ctx context.Context, tx dialect.Execer, p ReceivePa
 // At most 100 items can be omitted. The first withheld seq on a channel
 // keeps holding its cursor even if read returns or that message disappears.
 func (s *Store) hold(ctx context.Context, tx dialect.Execer, session int64, channels []int64, first map[int64]int64) error {
-	q := receiveQuery{d: s.db.Dialect()}
+	q := receiveQuery{dialect.Binder{D: s.db.Dialect()}}
 	var cases strings.Builder
 	// Match the width of the padded IN list, as recordEnds does.
 	for i := range bindWidth(len(channels)) {
 		id := channels[min(i, len(channels)-1)]
-		cases.WriteString(" WHEN " + q.bind(id) + " THEN " + q.bind(first[id]))
+		cases.WriteString(" WHEN " + q.Bind(id) + " THEN " + q.Bind(first[id]))
 	}
 	//nolint:gosec // Numbered placeholders only. The ids and seqs are bound.
 	stmt := "UPDATE batch_channels SET held_below_seq=LEAST(COALESCE(held_below_seq,end_seq),CASE channel_id" + cases.String() + " ELSE end_seq END)" +
-		" WHERE session_id=" + q.bind(session) + " AND channel_id IN " + q.ids(channels)
-	if _, err := tx.ExecContext(ctx, stmt, q.args...); err != nil {
+		" WHERE session_id=" + q.Bind(session) + " AND channel_id IN " + q.ids(channels)
+	if _, err := tx.ExecContext(ctx, stmt, q.Args...); err != nil {
 		return s.db.Describe("delivery: hold unreadable items", err)
 	}
 	return nil

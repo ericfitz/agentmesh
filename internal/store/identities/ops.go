@@ -74,9 +74,6 @@ func (s *Store) CreateAgent(ctx context.Context, tx *sql.Tx, n NewAgent) (Create
 				return CreatedAgent{}, err
 			}
 		}
-		if !credential.ValidHash(secretHash) {
-			return CreatedAgent{}, ErrBadInput
-		}
 	case credentialKindKeys:
 		if n.Secret.Reveal() != "" {
 			return CreatedAgent{}, ErrBadInput

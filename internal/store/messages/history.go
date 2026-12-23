@@ -99,15 +99,7 @@ type HistoryPage struct {
 
 // query builds a statement whose placeholders are numbered in text order,
 // because go-ora binds positional arguments by occurrence.
-type query struct {
-	d    dialect.Dialect
-	args []any
-}
-
-func (q *query) arg(v any) string {
-	q.args = append(q.args, v)
-	return q.d.Placeholder(len(q.args))
-}
+type query struct{ dialect.Binder }
 
 func ms(t time.Time) time.Time { return t.UTC().Truncate(time.Millisecond) }
 
@@ -120,9 +112,9 @@ const (
 // identities (joined by BySeqs).
 func (q *query) selectMessages() string {
 	return "SELECT m.seq, m.channel_id, m.sender_id, i.name, m.sender_kind, m.session_id, m.display_name, m.created_at," +
-		" m.msg_type, CASE WHEN m.redacted = " + q.arg(q.d.Bool(true)) + " THEN NULL ELSE m.subject END," +
-		" CASE WHEN m.redacted = " + q.arg(q.d.Bool(true)) + " THEN NULL ELSE m.content END," +
-		" m.reply_to, m.thread_root, CASE WHEN m.redacted = " + q.arg(q.d.Bool(true)) + " THEN 1 ELSE 0 END, m.size_bytes" +
+		" m.msg_type, CASE WHEN m.redacted = " + q.Bind(q.D.Bool(true)) + " THEN NULL ELSE m.subject END," +
+		" CASE WHEN m.redacted = " + q.Bind(q.D.Bool(true)) + " THEN NULL ELSE m.content END," +
+		" m.reply_to, m.thread_root, CASE WHEN m.redacted = " + q.Bind(q.D.Bool(true)) + " THEN 1 ELSE 0 END, m.size_bytes" +
 		" FROM messages m"
 }
 
@@ -155,7 +147,7 @@ func scanMessage(rows *sql.Rows) (Message, error) {
 
 // run executes stmt and reads its messages, without their metadata.
 func (s *Store) run(ctx context.Context, qr dialect.Queryer, q *query, stmt string, keep func(channelID int64) bool) ([]Message, error) {
-	rows, err := qr.QueryContext(ctx, stmt, q.args...)
+	rows, err := qr.QueryContext(ctx, stmt, q.Args...)
 	if err != nil {
 		return nil, s.db.Describe("messages: read", err)
 	}
@@ -191,15 +183,15 @@ func (s *Store) addMetadata(ctx context.Context, qr dialect.Queryer, items []Mes
 	if len(ids) == 0 {
 		return nil
 	}
-	q := &query{d: s.db.Dialect()}
+	q := &query{dialect.Binder{D: s.db.Dialect()}}
 	var in strings.Builder
 	for i, id := range padded(ids) {
 		if i > 0 {
 			in.WriteString(", ")
 		}
-		in.WriteString(q.arg(id))
+		in.WriteString(q.Bind(id))
 	}
-	rows, err := qr.QueryContext(ctx, "SELECT seq, meta_key, meta_value FROM message_metadata WHERE seq IN ("+in.String()+")", q.args...) //nolint:gosec // only dialect placeholders are interpolated
+	rows, err := qr.QueryContext(ctx, "SELECT seq, meta_key, meta_value FROM message_metadata WHERE seq IN ("+in.String()+")", q.Args...) //nolint:gosec // only dialect placeholders are interpolated
 	if err != nil {
 		return s.db.Describe("messages: metadata", err)
 	}
@@ -353,16 +345,16 @@ func selectHistoryPage(rows []scanRow, h HistoryQuery, budget int) (seqs []int64
 
 // historyPhase1Query builds the bounded Phase 1 metadata query and scan budget.
 func historyPhase1Query(d dialect.Dialect, h HistoryQuery) (stmt string, q *query, budget int) {
-	q = &query{d: d}
-	channel := q.arg(h.ChannelID)
+	q = &query{dialect.Binder{D: d}}
+	channel := q.Bind(h.ChannelID)
 	var threadRoot, bound string
 	if h.ThreadRoot != nil {
-		threadRoot = q.arg(*h.ThreadRoot)
+		threadRoot = q.Bind(*h.ThreadRoot)
 	}
 	if h.Before != nil {
-		bound = q.arg(*h.Before)
+		bound = q.Bind(*h.Before)
 	} else if h.After != nil {
-		bound = q.arg(*h.After)
+		bound = q.Bind(*h.After)
 	}
 	asc := h.After != nil
 	where, order := historyBounds(d.Engine(), channel, threadRoot, bound, asc)
@@ -383,10 +375,10 @@ func historyPhase1Query(d dialect.Dialect, h HistoryQuery) (stmt string, q *quer
 			// whole-channel Bitmap Heap Scan + Sort, whereas a bound LIMIT keeps
 			// the ordered msg_channel_seq_ix Index Scan under both custom and
 			// generic plans.
-			limitClause = d.Limit(q.arg(MaxScan + 1))
+			limitClause = d.Limit(q.Bind(MaxScan + 1))
 		}
 	} else {
-		limitClause = d.Limit(q.arg(h.Limit + 1))
+		limitClause = d.Limit(q.Bind(h.Limit + 1))
 	}
 
 	stmt = "SELECT m.seq, m.sender_id, m.created_at, m.size_bytes FROM messages m" +
@@ -459,7 +451,7 @@ func (s *Store) History(ctx context.Context, qr dialect.Queryer, h HistoryQuery)
 }
 
 func (s *Store) scanHistory(ctx context.Context, qr dialect.Queryer, q *query, stmt string) ([]scanRow, error) {
-	rows, err := qr.QueryContext(ctx, stmt, q.args...)
+	rows, err := qr.QueryContext(ctx, stmt, q.Args...)
 	if err != nil {
 		return nil, s.db.Describe("messages: history scan", err)
 	}
@@ -485,13 +477,13 @@ func (s *Store) scanHistory(ctx context.Context, qr dialect.Queryer, q *query, s
 // lowest is the channel's lowest retained seq, nil on an empty channel.
 func (s *Store) lowest(ctx context.Context, qr dialect.Queryer, channelID int64) (*int64, error) {
 	d := s.db.Dialect()
-	q := &query{d: d}
-	channel := q.arg(channelID)
+	q := &query{dialect.Binder{D: d}}
+	channel := q.Bind(channelID)
 	where, order := historyBounds(d.Engine(), channel, "", "", true)
 	var low int64
 	err := qr.QueryRowContext(ctx,
 		"SELECT m.seq FROM messages m"+historySource(d.Engine(), channel)+where+
-			order+d.Limit(q.arg(1)), q.args...).Scan(&low) //nolint:gosec // only dialect text and placeholders are interpolated
+			order+d.Limit(q.Bind(1)), q.Args...).Scan(&low) //nolint:gosec // only dialect text and placeholders are interpolated
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil //nolint:nilnil // nil means an empty channel
 	}
@@ -534,13 +526,13 @@ func (s *Store) BySeqs(ctx context.Context, qr dialect.Queryer, seqs []int64, ke
 	if uniq[0] <= 0 {
 		return nil, ErrBadQuery
 	}
-	q := &query{d: s.db.Dialect()}
+	q := &query{dialect.Binder{D: s.db.Dialect()}}
 	stmt := q.selectMessages() + liveChannelJoin + senderJoin + " WHERE m.seq IN ("
 	for i, seq := range padded(uniq) {
 		if i > 0 {
 			stmt += ", "
 		}
-		stmt += q.arg(seq)
+		stmt += q.Bind(seq)
 	}
 	stmt += ") ORDER BY m.seq ASC"
 	items, err := s.run(ctx, qr, q, stmt, keep) //nolint:gosec // only dialect placeholders are interpolated

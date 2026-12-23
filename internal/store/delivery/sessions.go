@@ -337,12 +337,12 @@ func (s *Store) endSessions(ctx context.Context, tx *sql.Tx, who int64, only *in
 		for i := range padded {
 			padded[i] = chunk[min(i, len(chunk)-1)]
 		}
-		q := receiveQuery{d: d}
+		q := receiveQuery{dialect.Binder{D: d}}
 		match := " IN " + q.ids(padded[:])
 		for child := range dialect.SessionChildCount {
 			//nolint:gosec // Closed set of hints and tables. All ids are bound.
 			del := "DELETE " + d.SessionChildHint(child) + "FROM " + child.Table() + " WHERE session_id" + match
-			if _, err := tx.ExecContext(ctx, del, q.args...); err != nil {
+			if _, err := tx.ExecContext(ctx, del, q.Args...); err != nil {
 				return 0, s.db.Describe("delivery: discard session data", err)
 			}
 		}

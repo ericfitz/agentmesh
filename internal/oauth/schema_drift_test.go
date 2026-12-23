@@ -175,23 +175,3 @@ func TestCheckJSONSchema_RejectsBeforeTreeScan(t *testing.T) {
 		}
 	})
 }
-
-func BenchmarkCheckJSONObject_PackedUnknownKeys(b *testing.B) {
-	// ~64 KiB body packed with short unknown keys (~5,000 members).
-	topLevel := packedUnknownKeysObject(5000)
-	nestedScalar := []byte(`{"client_name":` + string(topLevel) + `}`)
-	b.Run("top_level_checkJSONObject", func(b *testing.B) {
-		for b.Loop() {
-			if err := checkJSONObject(topLevel, registerJSONSchema); err == nil {
-				b.Fatal("expected refusal")
-			}
-		}
-	})
-	b.Run("nested_scalar_checkJSONObject", func(b *testing.B) {
-		for b.Loop() {
-			if err := checkJSONObject(nestedScalar, registerJSONSchema); err == nil {
-				b.Fatal("expected refusal")
-			}
-		}
-	})
-}

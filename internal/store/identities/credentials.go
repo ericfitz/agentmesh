@@ -252,9 +252,6 @@ func (s *Store) IssueRegToken(ctx context.Context, tx *sql.Tx, identityID int64)
 	if err != nil {
 		return secret.String{}, err
 	}
-	if !credential.ValidHash(hash) {
-		return secret.String{}, ErrBadInput
-	}
 	d := s.db.Dialect()
 	p := d.Placeholder
 	if _, err := tx.ExecContext(ctx,

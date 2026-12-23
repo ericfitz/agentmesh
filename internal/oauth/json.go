@@ -1,6 +1,7 @@
 package oauth
 
 import (
+	"context"
 	"encoding/json"
 	"strings"
 	"unicode/utf8"
@@ -132,7 +133,8 @@ func checkJSONSchema(m map[string]any, s *jsonSchema) bool {
 
 // parseJSONObject parses raw as one JSON object of valid UTF-8 with no
 // duplicate member name at any depth and nothing after it. Numbers stay
-// json.Number.
+// json.Number. CheckDuplicates stops without an answer at a syntax error or
+// past its depth, inputs Decode refuses: the two belong together.
 func parseJSONObject(raw []byte) (map[string]any, bool) {
 	if !utf8.Valid(raw) || reqjson.CheckDuplicates(raw) != nil {
 		return nil, false
@@ -151,9 +153,6 @@ func parseJSONObject(raw []byte) (map[string]any, bool) {
 // rejection linear in body bytes (~1.4 ms at 64 KiB) instead of running the
 // pairwise case-fold loop.
 func checkJSONObject(body []byte, schema *jsonSchema) *Error {
-	if schema == nil {
-		return InvalidClientMetadata()
-	}
 	m, ok := parseJSONObject(body)
 	if !ok || !checkJSONSchema(m, schema) || !checkJSONTree(m) {
 		return InvalidClientMetadata()
@@ -161,14 +160,11 @@ func checkJSONObject(body []byte, schema *jsonSchema) *Error {
 	return nil
 }
 
-// DecodeJSON decodes a registration or client-update body (Body) into dst. The
-// decoder middleware has already checked the body with checkJSONObject; a
-// request that did not pass through it has no body here and is refused.
-func DecodeJSON(body []byte, dst any) *Error {
-	if err := json.Unmarshal(body, dst); err != nil {
-		return InvalidClientMetadata()
-	}
-	return nil
+// DecodeBody decodes the registration or client-update body of ctx's request
+// into dst. The decoder middleware put it there after checkJSONObject; a
+// request that did not pass through the middleware has none and is refused.
+func DecodeBody(ctx context.Context, dst any) *Error {
+	return decodeChecked(body(ctx), dst)
 }
 
 // DecodeJWKS checks a key set from outside a request (the host's --jwks-file)
@@ -177,5 +173,13 @@ func DecodeJWKS(raw []byte, dst *api.Jwks) *Error {
 	if oerr := checkJSONObject(raw, jwksSchema); oerr != nil {
 		return oerr
 	}
-	return DecodeJSON(raw, dst)
+	return decodeChecked(raw, dst)
+}
+
+// decodeChecked decodes bytes checkJSONObject has accepted.
+func decodeChecked(raw []byte, dst any) *Error {
+	if err := json.Unmarshal(raw, dst); err != nil {
+		return InvalidClientMetadata()
+	}
+	return nil
 }

@@ -48,7 +48,7 @@ func SettingsOf(cfg config.Config) kit.Settings {
 // Build composes the app: the stores of Foundation 4, then each stream's
 // stores (identityStores, chatStores, deliveryStores), the seams between them
 // (crossSeams), each stream's handlers (identityHandlers, chatHandlers,
-// deliveryHandlers) and the start steps in their frozen order. A stream edits
+// deliveryHandlers) and the start steps, in the order they run. A stream edits
 // only its own file. A nil db or poller builds the same app over no store, for
 // tests that reach no store.
 func Build(cfg config.Config, db *store.DB, log *slog.Logger, poller *wake.Poller) (App, error) {

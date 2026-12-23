@@ -506,35 +506,28 @@ func parseJWKS(n *yaml.Node, entry string) ([]credential.JWK, error) {
 		}
 	}
 	kn, ok := fields["keys"]
-	if !ok || kn.Kind != yaml.SequenceNode {
+	if !ok {
 		return nil, entryErr(entry+".jwks", "keys must be a list")
 	}
-	allowedKey := map[string]bool{"kty": true, "crv": true, "alg": true, "kid": true, "x": true, "y": true}
-	keys := make([]credential.JWK, 0, len(kn.Content))
-	for i, item := range kn.Content {
-		kEntry := fmt.Sprintf("%s.jwks.keys[%d]", entry, i)
-		kf, err := mappingFields(item, kEntry)
-		if err != nil {
-			return nil, err
-		}
-		for k := range kf {
-			if !allowedKey[k] {
-				return nil, entryErr(kEntry, fmt.Sprintf("unknown key %q", truncateEcho(k)))
-			}
-		}
+	var keys []credential.JWK
+	err = eachEntry(kn, entry+".jwks.keys", maxListItems, "", nil, []string{"kty", "crv", "alg", "kid", "x", "y"}, func(entry, _ string, fields map[string]*yaml.Node) error {
 		var j credential.JWK
 		for field, dst := range map[string]*string{
 			"kty": &j.Kty, "crv": &j.Crv, "alg": &j.Alg, "kid": &j.Kid, "x": &j.X, "y": &j.Y,
 		} {
-			if vn, present := kf[field]; present {
+			if vn, present := fields[field]; present {
 				sv, ok := strictString(vn)
 				if !ok {
-					return nil, entryErr(kEntry, fmt.Sprintf("%s must be a string", field))
+					return entryErr(entry, fmt.Sprintf("%s must be a string", field))
 				}
 				*dst = sv
 			}
 		}
 		keys = append(keys, j)
+		return nil
+	})
+	if err != nil {
+		return nil, err
 	}
 	if err := credential.CheckJWKS(keys); err != nil {
 		return nil, entryErr(entry+".jwks", "invalid key set")

@@ -141,9 +141,6 @@ func (s *Store) IssueEnrollToken(ctx context.Context, tx *sql.Tx, n NewEnrollTok
 		raw = n.Value
 		hash = credential.Hash(v)
 	}
-	if !credential.ValidHash(hash) {
-		return EnrollToken{}, secret.String{}, ErrBadInput
-	}
 
 	d := s.db.Dialect()
 	p := d.Placeholder
@@ -483,7 +480,7 @@ func (s *Store) lockBoundTokens(ctx context.Context, tx *sql.Tx, identityID int6
 		}
 		defer func() { _ = rows.Close() }()
 		for rows.Next() {
-			// The rows are locked as they are fetched; their ids are not needed.
+			// Drain: Postgres locks rows as they are fetched, Oracle at execute.
 		}
 		if err := rows.Err(); err != nil {
 			return err
