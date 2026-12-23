@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"go/build/constraint"
 	"io"
@@ -22,6 +23,7 @@ import (
 	"github.com/ericfitz/agentmesh/internal/store/dialect"
 	"github.com/ericfitz/agentmesh/internal/store/pg"
 	"github.com/ericfitz/agentmesh/internal/wire"
+	"github.com/sijms/go-ora/v2/network"
 )
 
 func runCLI(args ...string) (code int, out string) {
@@ -304,6 +306,17 @@ func TestFail_NotTLSPrintsSentinel(t *testing.T) {
 		if unreachable(dialect.Oracle, sentinel) {
 			t.Errorf("%v counted as unreachable", sentinel)
 		}
+	}
+}
+
+// An unreachable Oracle store names its error code and nothing else.
+func TestOraCode(t *testing.T) {
+	err := fmt.Errorf("dial db.example.test:1522: %w", &network.OracleError{ErrCode: 12514, ErrMsg: "db.example.test"})
+	if got := oraCode(err); got != " (ORA-12514)" {
+		t.Errorf("oraCode = %q", got)
+	}
+	if got := oraCode(errors.New("dial db.example.test:1522")); got != "" {
+		t.Errorf("oraCode of a plain error = %q, want none", got)
 	}
 }
 

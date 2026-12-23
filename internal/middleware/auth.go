@@ -151,12 +151,12 @@ func lookup(ctx context.Context, auth Authenticator, hash string, timeout time.D
 }
 
 // lookupProblem answers a failed lookup that did not time out: the store
-// classes of an unreachable store are unavailable and retryable; anything
+// classes of a store that cannot answer now are unavailable and retryable; anything
 // else is internal, its type logged at error level unless the client has
 // gone (debug).
 func lookupProblem(r *http.Request, err error, b LookupBound) *problem.Error {
 	switch c := b.Class(err); c {
-	case dialect.LostConnection, dialect.SessionLimit, dialect.LockTimeout:
+	case dialect.LostConnection, dialect.SessionLimit, dialect.LockTimeout, dialect.Serialization, dialect.Deadlock:
 		return StoreProblem(c, false)
 	}
 	if r.Context().Err() != nil {

@@ -115,7 +115,7 @@ func adminApply(ctx context.Context, cfgPath, takeOver string, env []string, std
 	}
 	if err != nil {
 		if unreachable(cfg.DBEngine, err) {
-			return fail(stderr, cmd, "store unreachable", nil)
+			return fail(stderr, cmd, "store unreachable"+oraCode(err), nil)
 		}
 		return fail(stderr, cmd, "apply", err)
 	}
@@ -154,7 +154,7 @@ func hostAdminStore(ctx context.Context, cfgPath string, env []string, cmd strin
 	if err := store.CheckStartup(ctx, db); err != nil {
 		_ = db.Close()
 		if unreachable(cfg.DBEngine, err) {
-			return nil, nil, fail(stderr, cmd, "store unreachable", nil)
+			return nil, nil, fail(stderr, cmd, "store unreachable"+oraCode(err), nil)
 		}
 		return nil, nil, fail(stderr, cmd, "start check", err)
 	}

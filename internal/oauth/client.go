@@ -2,13 +2,8 @@ package oauth
 
 import (
 	"context"
-	"crypto/ecdsa"
-	"crypto/ed25519"
-	"crypto/elliptic"
-	"crypto/rand"
 	"crypto/subtle"
 	"database/sql"
-	"encoding/base64"
 	"errors"
 	"time"
 
@@ -35,28 +30,11 @@ const (
 var dummySecretHashBytes = []byte(credential.Hash("agentmesh-dummy-client-secret-placeholder"))
 
 // dummyKeys stands in for the keys of a client that has none, so its assertion
-// goes through a verification too. The private halves are discarded, and the
+// goes through a verification too. The private halves were discarded, and the
 // caller refuses the client whatever the verification says.
-var dummyKeys = newDummyKeys()
-
-func newDummyKeys() []credential.JWK {
-	b64 := base64.RawURLEncoding.EncodeToString
-	ed, _, err := ed25519.GenerateKey(rand.Reader)
-	if err != nil {
-		panic("oauth: " + err.Error())
-	}
-	ec, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		panic("oauth: " + err.Error())
-	}
-	point, err := ec.PublicKey.Bytes() // 0x04, x, y
-	if err != nil {
-		panic("oauth: " + err.Error())
-	}
-	return []credential.JWK{
-		{Kty: "OKP", Crv: "Ed25519", Alg: "EdDSA", X: b64(ed)},
-		{Kty: "EC", Crv: "P-256", Alg: "ES256", X: b64(point[1:33]), Y: b64(point[33:])},
-	}
+var dummyKeys = []credential.JWK{
+	{Kty: "OKP", Crv: "Ed25519", Alg: "EdDSA", X: "LI_aq7D18o3O1LHl7-eEO3y9q1vTdUgkDL5wLmpR-Rk"},
+	{Kty: "EC", Crv: "P-256", Alg: "ES256", X: "tPu85T_GTbj-BVZp3oHOW1_ejdD87tP1rI_4Fg_Utdg", Y: "BM1w3zPojaxR1sOXgc-WoG1SIaTJo-Af4USS4OmZqAU"},
 }
 
 // ErrClient is the single error returned for every client authentication

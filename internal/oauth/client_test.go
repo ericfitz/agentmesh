@@ -197,29 +197,39 @@ func TestAuthenticator_ClientBasic(t *testing.T) {
 }
 
 // A refused assertion takes the same store reads whether or not the client
-// exists, and dummyKeys never authenticates anyone.
+// exists, and a client without keys is refused even when its assertion
+// verifies under dummyKeys.
 func TestClientAssertion_UnknownClientSameSteps(t *testing.T) {
 	if err := credential.CheckJWKS(dummyKeys); err != nil {
 		t.Fatal(err)
 	}
+	issuer := "https://issuer.test"
+	known, dummy := genTestEdKey(t, ""), genTestEdKey(t, "")
+	saved := dummyKeys
+	t.Cleanup(func() { dummyKeys = saved })
+	dummyKeys = []credential.JWK{dummy.jwk}
 	store := &fakeClientStore{
 		views: map[string]access.IdentityView{
 			"known":  access.NewIdentityView(20, "known", access.Agent, false, nil, false),
 			"secret": access.NewIdentityView(21, "secret", access.Agent, false, nil, false),
 		},
 		creds: map[int64]identities.Credential{
-			20: {ID: 200, Kind: authMethodJWT, Keys: dummyKeys},
+			20: {ID: 200, Kind: authMethodJWT, Keys: []credential.JWK{known.jwk}},
 			21: {ID: 210, Kind: authMethodSecret},
 		},
 	}
 	clocks := 0
-	a := NewAuthenticator(nil, store, nil, "https://issuer.test")
+	a := NewAuthenticator(nil, store, nil, issuer)
 	a.queryer = func() dialect.Queryer { return nil }
 	a.clockNow = func(context.Context) (time.Time, error) { clocks++; return time.Now(), nil }
 	a.recordJTI = func(context.Context, int64, string, time.Time) error { t.Fatal("recorded"); return nil }
 	for _, id := range []string{"known", "secret", "unknown"} {
 		store.calls, store.keyReads, clocks = 0, 0, 0
-		form := map[string]string{"client_id": id, "client_assertion_type": AssertionTypeJWTBearer, "client_assertion": "e30.e30.e30"}
+		now := time.Now()
+		raw := signEdRaw(`{"alg":"EdDSA"}`, mustJSON(t, map[string]any{
+			"iss": id, "sub": id, "aud": issuer, "iat": now.Unix(), "exp": now.Add(2 * time.Minute).Unix(), "jti": "j",
+		}), dummy.priv)
+		form := map[string]string{"client_id": id, "client_assertion_type": AssertionTypeJWTBearer, "client_assertion": raw}
 		if _, err := a.Client(ctxWithPresented(Presented{}), form, "192.0.2.1"); !errors.Is(err, ErrClient) {
 			t.Fatalf("%s: %v, want ErrClient", id, err)
 		}

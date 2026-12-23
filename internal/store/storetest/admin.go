@@ -255,7 +255,7 @@ func lostSession(err error) bool {
 	var oe *network.OracleError
 	if errors.As(err, &oe) {
 		// go-ora marks its connection bad on some codes (OracleError.Bad).
-		return oe.ErrCode == 12570 || oe.Bad() || ora.Classify(err) == dialect.LostConnection
+		return oe.Bad() || ora.Classify(err) == dialect.LostConnection
 	}
 	return true
 }

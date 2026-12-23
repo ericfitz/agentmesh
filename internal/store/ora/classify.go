@@ -48,14 +48,14 @@ func codeClass(code int) dialect.Class {
 		return dialect.Serialization
 	case 60:
 		return dialect.Deadlock
-	// The instance is down, starting or stopping, the listener refused the
-	// connection (12514, 12528, 12541, 12564), or the session was ended.
-	case 28, 1012, 1033, 1034, 1089, 1090, 1092, 2396, 2399, 3113, 3114, 3135,
-		12514, 12528, 12537, 12541, 12564, 25408:
+	// The instance is down, starting, stopping or restricted, the listener
+	// refused the connection, or the session was ended.
+	case 28, 603, 1012, 1033, 1034, 1035, 1089, 1090, 1092, 1109, 2392, 2396, 2399, 3113, 3114, 3135,
+		12505, 12506, 12514, 12521, 12526, 12527, 12528, 12537, 12541, 12547, 12564, 12570, 12571, 25408:
 		return dialect.LostConnection
 	case 1400, 1407, 1438, 2291, 2292, 12899, 2290:
 		return dialect.Constraint
-	case 18, 2391, 12516, 12518, 12519, 12520:
+	case 18, 20, 2391, 12516, 12518, 12519, 12520:
 		return dialect.SessionLimit
 	case 1031, 942, 41900: // 41900: "missing <privilege> privilege on <object>" (23ai)
 		return dialect.Privilege

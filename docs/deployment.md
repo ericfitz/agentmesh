@@ -241,7 +241,9 @@ and the session is checked to be TLS after the login. The password comes from
 password file and the TLS key at mode 0600: the server refuses to start when
 either is writable by its group or accessible to others. Group read (0640 or
 0440) is allowed for a container that reads mounted secrets through a group; on
-Kubernetes, set the secret volume's `defaultMode` to 0440 or stricter.
+Kubernetes, set the secret volume's `defaultMode` to 0440 or stricter, and on
+Docker Swarm set the secret's `mode` the same way (both default to a mode the
+server refuses).
 
 **Postgres TLS is required.** `db_connect` must set `sslmode=verify-full`, and
 every host in it must be reached over TCP: the server checks the string and
