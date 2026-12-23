@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -23,20 +24,15 @@ import (
 )
 
 const (
-	maxFileBytes        = 1 << 20 // 1 MiB
-	maxPathBytes        = 4096
-	maxListItems        = 1000
-	maxACLEntries       = 100
-	maxChannelBytes     = 256
-	maxChannelSegs      = 4
-	maxEnrollUses       = 1000
-	minExpiresInSec     = 1
-	maxExpiresInSec     = 604800 // 7 days (ADR 0005 Decision 31)
-	defaultExpiresIn    = 300    // 5 minutes (ADR 0005 Decision 31)
-	minSecretTail       = 43     // 256 bits in unpadded base64url
-	maxSecretBytes      = 256    // matches CreateAgent & enrollTokenMaxLen
-	maxEnrollTokenBytes = 256    // matches identities store enrollTokenMaxLen
-	maxEchoBytes        = 64     // caps file content echoed in EntryError
+	maxFileBytes     = 1 << 20 // 1 MiB
+	maxPathBytes     = 4096
+	maxListItems     = 1000
+	maxACLEntries    = 100
+	maxEnrollUses    = 1000
+	minExpiresInSec  = 1
+	maxExpiresInSec  = 604800 // 7 days (ADR 0005 Decision 31)
+	defaultExpiresIn = 300    // 5 minutes (ADR 0005 Decision 31)
+	maxEchoBytes     = 64     // caps file content echoed in EntryError
 )
 
 // File is a parsed and validated bootstrap file.
@@ -367,138 +363,95 @@ func validPath(p string) bool {
 	return len(p) > 0 && len(p) <= maxPathBytes && validLine(p)
 }
 
-func validPrefixedSecret(prefix, raw string, maxLen int) bool {
-	if !strings.HasPrefix(raw, prefix) || len(raw) > maxLen {
-		return false
+// eachEntry calls fn for each item of the list n, which must be a sequence of
+// at most limit mappings with allowed keys only. nm is the value of the item's
+// key member when valid is set and accepts it, else ""; it labels the entry in errors.
+func eachEntry(n *yaml.Node, list string, limit int, key string, valid func(string) bool, allowed []string,
+	fn func(entry, nm string, fields map[string]*yaml.Node) error,
+) error {
+	if n.Kind != yaml.SequenceNode {
+		return entryErr(list, "must be a list")
 	}
-	tail := raw[len(prefix):]
-	if len(tail) < minSecretTail {
-		return false
+	if len(n.Content) > limit {
+		return entryErr(list, fmt.Sprintf("at most %d entries allowed", limit))
 	}
-	for i := range len(tail) {
-		c := tail[i]
-		if (c < 'A' || c > 'Z') && (c < 'a' || c > 'z') && (c < '0' || c > '9') && c != '-' && c != '_' {
-			return false
+	for i, item := range n.Content {
+		entry := fmt.Sprintf("%s[%d]", list, i)
+		fields, err := mappingFields(item, entry)
+		if err != nil {
+			return err
+		}
+		nm, ok := strictString(fields[key])
+		if ok && valid != nil && valid(nm) {
+			entry = fmt.Sprintf("%s %q", entry, nm)
+		} else {
+			nm = ""
+		}
+		for k := range fields {
+			if !slices.Contains(allowed, k) {
+				return entryErr(entry, fmt.Sprintf("unknown key %q", truncateEcho(k)))
+			}
+		}
+		if err := fn(entry, nm, fields); err != nil {
+			return err
 		}
 	}
-	return true
-}
-
-func validChannelName(s string) bool {
-	if len(s) == 0 || len(s) > maxChannelBytes {
-		return false
-	}
-	parts := strings.Split(s, "/")
-	if len(parts) < 1 || len(parts) > maxChannelSegs {
-		return false
-	}
-	for _, p := range parts {
-		if !name.ValidComponent(p) {
-			return false
-		}
-	}
-	return true
+	return nil
 }
 
 func parseScopes(n *yaml.Node) ([]string, error) {
-	if n.Kind != yaml.SequenceNode {
-		return nil, entryErr("scopes", "must be a list")
-	}
-	if len(n.Content) > maxListItems {
-		return nil, entryErr("scopes", "at most 1000 entries allowed")
-	}
 	seen := make(map[string]bool, len(n.Content))
 	out := make([]string, 0, len(n.Content))
-	for i, item := range n.Content {
-		entry := fmt.Sprintf("scopes[%d]", i)
-		fields, err := mappingFields(item, entry)
-		if err != nil {
-			return nil, err
+	err := eachEntry(n, "scopes", maxListItems, "name", name.Valid, []string{"name"}, func(entry, nm string, _ map[string]*yaml.Node) error {
+		if nm == "" {
+			return entryErr(entry, "name must be a valid non-reserved name")
 		}
-		for k := range fields {
-			if k != "name" {
-				return nil, entryErr(entry, fmt.Sprintf("unknown key %q", truncateEcho(k)))
-			}
-		}
-		nm, ok := strictString(fields["name"])
-		if !ok || !name.Valid(nm) {
-			return nil, entryErr(entry, "name must be a valid non-reserved name")
-		}
-		entry = fmt.Sprintf("scopes[%d] %q", i, nm)
 		if seen[nm] {
-			return nil, entryErr(entry, "duplicate scope name")
+			return entryErr(entry, "duplicate scope name")
 		}
 		seen[nm] = true
 		out = append(out, nm)
-	}
-	return out, nil
+		return nil
+	})
+	return out, err
 }
 
 func parseIdentities(n *yaml.Node, readSecret func(string) (secret.String, error)) ([]Identity, error) {
-	if n.Kind != yaml.SequenceNode {
-		return nil, entryErr("identities", "must be a list")
-	}
-	if len(n.Content) > maxListItems {
-		return nil, entryErr("identities", "at most 1000 entries allowed")
-	}
-	allowed := map[string]bool{
-		"name":        true,
-		"kind":        true,
-		"scope":       true,
-		"secret_file": true,
-		"jwks":        true,
-		"issuer":      true,
-		"email":       true,
-	}
 	seen := make(map[string]bool, len(n.Content))
 	seenSecrets := make(map[string]bool, len(n.Content))
 	out := make([]Identity, 0, len(n.Content))
-	for i, item := range n.Content {
-		entry := fmt.Sprintf("identities[%d]", i)
-		fields, err := mappingFields(item, entry)
-		if err != nil {
-			return nil, err
-		}
-		nm, hasName := strictString(fields["name"])
-		if hasName && name.ValidComponent(nm) {
-			entry = fmt.Sprintf("identities[%d] %q", i, nm)
-		}
-		for k := range fields {
-			if !allowed[k] {
-				return nil, entryErr(entry, fmt.Sprintf("unknown key %q", truncateEcho(k)))
-			}
-		}
-		if !hasName || !name.Valid(nm) {
-			return nil, entryErr(entry, "name must be a valid non-reserved name")
+	err := eachEntry(n, "identities", maxListItems, "name", name.ValidComponent, []string{"name", "kind", "scope", "secret_file", "jwks", "issuer", "email"}, func(entry, nm string, fields map[string]*yaml.Node) error {
+		if !name.Valid(nm) {
+			return entryErr(entry, "name must be a valid non-reserved name")
 		}
 		if seen[nm] {
-			return nil, entryErr(entry, "duplicate identity name")
+			return entryErr(entry, "duplicate identity name")
 		}
 		seen[nm] = true
 
 		kind, ok := strictString(fields["kind"])
 		if !ok {
-			return nil, entryErr(entry, "kind is required")
+			return entryErr(entry, "kind is required")
 		}
 		switch kind {
 		case "agent":
 		case "human":
-			return nil, entryErr(entry, "human identities are not implemented in this slice")
+			return entryErr(entry, "human identities are not implemented in this slice")
 		default:
-			return nil, entryErr(entry, "kind must be agent or human")
+			return entryErr(entry, "kind must be agent or human")
 		}
 		if _, hasIssuer := fields["issuer"]; hasIssuer {
-			return nil, entryErr(entry, "issuer is not allowed on an agent identity")
+			return entryErr(entry, "issuer is not allowed on an agent identity")
 		}
 		if _, hasEmail := fields["email"]; hasEmail {
-			return nil, entryErr(entry, "email is not allowed on an agent identity")
+			return entryErr(entry, "email is not allowed on an agent identity")
 		}
 
 		var scope string
 		if sn, ok := fields["scope"]; ok {
 			sv, ok := strictString(sn)
 			if !ok || !name.Valid(sv) {
-				return nil, entryErr(entry, "scope must be a valid non-reserved name")
+				return entryErr(entry, "scope must be a valid non-reserved name")
 			}
 			scope = sv
 		}
@@ -506,7 +459,7 @@ func parseIdentities(n *yaml.Node, readSecret func(string) (secret.String, error
 		secNode, hasSec := fields["secret_file"]
 		jwksNode, hasJWKS := fields["jwks"]
 		if hasSec && hasJWKS {
-			return nil, entryErr(entry, "secret_file and jwks are mutually exclusive")
+			return entryErr(entry, "secret_file and jwks are mutually exclusive")
 		}
 
 		id := Identity{Name: nm, Scope: scope}
@@ -514,31 +467,32 @@ func parseIdentities(n *yaml.Node, readSecret func(string) (secret.String, error
 		case hasSec:
 			sp, ok := strictString(secNode)
 			if !ok || !validPath(sp) {
-				return nil, entryErr(entry, "secret_file must be a non-empty path of at most 4096 bytes")
+				return entryErr(entry, "secret_file must be a non-empty path of at most 4096 bytes")
 			}
 			sv, rerr := readSecret(sp)
 			if rerr != nil {
-				return nil, entryErr(entry, "secret_file: "+rerr.Error())
+				return entryErr(entry, "secret_file: "+rerr.Error())
 			}
-			if !validPrefixedSecret("amsec_", sv.Reveal(), maxSecretBytes) {
-				return nil, entryErr(entry, "secret_file value must start with amsec_ followed by at least 43 base64url characters")
+			if !credential.WellFormedSupplied(credential.Secret, sv.Reveal()) {
+				return entryErr(entry, "secret_file value must start with amsec_ followed by at least 43 base64url characters")
 			}
 			h := credential.Hash(sv.Reveal())
 			if seenSecrets[h] {
-				return nil, entryErr(entry, "duplicate secret_file value")
+				return entryErr(entry, "duplicate secret_file value")
 			}
 			seenSecrets[h] = true
 			id.Secret = sv
 		case hasJWKS:
 			keys, kerr := parseJWKS(jwksNode, entry)
 			if kerr != nil {
-				return nil, kerr
+				return kerr
 			}
 			id.Keys = keys
 		}
 		out = append(out, id)
-	}
-	return out, nil
+		return nil
+	})
+	return out, err
 }
 
 func parseJWKS(n *yaml.Node, entry string) ([]credential.JWK, error) {
@@ -589,126 +543,80 @@ func parseJWKS(n *yaml.Node, entry string) ([]credential.JWK, error) {
 }
 
 func parseAdmins(n *yaml.Node, declared map[string]Identity) ([]string, error) {
-	if n.Kind != yaml.SequenceNode {
-		return nil, entryErr("admins", "must be a list")
-	}
-	if len(n.Content) > maxListItems {
-		return nil, entryErr("admins", "at most 1000 entries allowed")
-	}
-	allowed := map[string]bool{"identity": true, "issuer": true, "email": true, "group": true, "subject": true}
 	seen := make(map[string]bool, len(n.Content))
 	out := make([]string, 0, len(n.Content))
-	for i, item := range n.Content {
-		entry := fmt.Sprintf("admins[%d]", i)
-		fields, err := mappingFields(item, entry)
-		if err != nil {
-			return nil, err
-		}
-		for k := range fields {
-			if !allowed[k] {
-				return nil, entryErr(entry, fmt.Sprintf("unknown key %q", truncateEcho(k)))
-			}
-		}
+	err := eachEntry(n, "admins", maxListItems, "identity", name.Valid, []string{"identity", "issuer", "email", "group", "subject"}, func(entry, nm string, fields map[string]*yaml.Node) error {
 		for _, unimpl := range []string{"issuer", "email", "group", "subject"} {
 			if _, present := fields[unimpl]; present {
-				return nil, entryErr(entry, fmt.Sprintf("%s references are not implemented in this slice", unimpl))
+				return entryErr(entry, fmt.Sprintf("%s references are not implemented in this slice", unimpl))
 			}
 		}
-		nm, ok := strictString(fields["identity"])
-		if !ok || !name.Valid(nm) {
-			return nil, entryErr(entry, "identity must be a valid non-reserved name")
+		if nm == "" {
+			return entryErr(entry, "identity must be a valid non-reserved name")
 		}
-		entry = fmt.Sprintf("admins[%d] %q", i, nm)
 		ident, ok := declared[nm]
 		if !ok {
-			return nil, entryErr(entry, "references an identity not declared in this file")
+			return entryErr(entry, "references an identity not declared in this file")
 		}
 		if ident.Scope != "" {
-			return nil, entryErr(entry, "scoped identity cannot be an administrator")
+			return entryErr(entry, "scoped identity cannot be an administrator")
 		}
 		if seen[nm] {
-			return nil, entryErr(entry, "duplicate admin reference")
+			return entryErr(entry, "duplicate admin reference")
 		}
 		seen[nm] = true
 		out = append(out, nm)
-	}
-	return out, nil
+		return nil
+	})
+	return out, err
 }
 
 func parseTokens(n *yaml.Node, readSecret func(string) (secret.String, error)) ([]Token, error) {
-	if n.Kind != yaml.SequenceNode {
-		return nil, entryErr("enrollment_tokens", "must be a list")
-	}
-	if len(n.Content) > maxListItems {
-		return nil, entryErr("enrollment_tokens", "at most 1000 entries allowed")
-	}
-	allowed := map[string]bool{
-		"label":         true,
-		"token_file":    true,
-		"uses":          true,
-		"expires_in":    true,
-		"scope":         true,
-		"identity_name": true,
-	}
 	seen := make(map[string]bool, len(n.Content))
 	seenValues := make(map[string]bool, len(n.Content))
 	out := make([]Token, 0, len(n.Content))
-	for i, item := range n.Content {
-		entry := fmt.Sprintf("enrollment_tokens[%d]", i)
-		fields, err := mappingFields(item, entry)
-		if err != nil {
-			return nil, err
+	err := eachEntry(n, "enrollment_tokens", maxListItems, "label", name.ValidComponent, []string{"label", "token_file", "uses", "expires_in", "scope", "identity_name"}, func(entry, nm string, fields map[string]*yaml.Node) error {
+		if nm == "" {
+			return entryErr(entry, "label is required and must be a valid name")
 		}
-		lbl, hasLbl := strictString(fields["label"])
-		if hasLbl && name.ValidComponent(lbl) {
-			entry = fmt.Sprintf("enrollment_tokens[%d] %q", i, lbl)
+		if seen[nm] {
+			return entryErr(entry, "duplicate enrollment token label")
 		}
-		for k := range fields {
-			if !allowed[k] {
-				return nil, entryErr(entry, fmt.Sprintf("unknown key %q", truncateEcho(k)))
-			}
-		}
-		if !hasLbl || !name.ValidComponent(lbl) {
-			return nil, entryErr(entry, "label is required and must be a valid name")
-		}
-		if seen[lbl] {
-			return nil, entryErr(entry, "duplicate enrollment token label")
-		}
-		seen[lbl] = true
+		seen[nm] = true
 
 		tp, ok := strictString(fields["token_file"])
 		if !ok || !validPath(tp) {
-			return nil, entryErr(entry, "token_file is required and must be a path of at most 4096 bytes")
+			return entryErr(entry, "token_file is required and must be a path of at most 4096 bytes")
 		}
 		val, rerr := readSecret(tp)
 		if rerr != nil {
-			return nil, entryErr(entry, "token_file: "+rerr.Error())
+			return entryErr(entry, "token_file: "+rerr.Error())
 		}
-		if !validPrefixedSecret("amenr_", val.Reveal(), maxEnrollTokenBytes) {
-			return nil, entryErr(entry, "token_file value must start with amenr_ followed by at least 43 base64url characters")
+		if !credential.WellFormedSupplied(credential.EnrollmentToken, val.Reveal()) {
+			return entryErr(entry, "token_file value must start with amenr_ followed by at least 43 base64url characters")
 		}
 		h := credential.Hash(val.Reveal())
 		if seenValues[h] {
-			return nil, entryErr(entry, "duplicate token_file value")
+			return entryErr(entry, "duplicate token_file value")
 		}
 		seenValues[h] = true
 
 		uses, ok := strictInt(fields["uses"])
 		if !ok || uses < 1 || uses > maxEnrollUses {
-			return nil, entryErr(entry, "uses must be an integer between 1 and 1000")
+			return entryErr(entry, "uses must be an integer between 1 and 1000")
 		}
 
 		expiresIn := defaultExpiresIn
 		if en, present := fields["expires_in"]; present {
 			v, ok := strictInt(en)
 			if !ok || v < minExpiresInSec || v > maxExpiresInSec {
-				return nil, entryErr(entry, "expires_in must be an integer between 1 and 604800")
+				return entryErr(entry, "expires_in must be an integer between 1 and 604800")
 			}
 			expiresIn = v
 		}
 
 		tok := Token{
-			Label:    lbl,
+			Label:    nm,
 			Value:    val,
 			Uses:     uses,
 			Lifetime: time.Duration(expiresIn) * time.Second,
@@ -716,107 +624,72 @@ func parseTokens(n *yaml.Node, readSecret func(string) (secret.String, error)) (
 		if sn, present := fields["scope"]; present {
 			sv, ok := strictString(sn)
 			if !ok || !name.Valid(sv) {
-				return nil, entryErr(entry, "scope must be a valid non-reserved name")
+				return entryErr(entry, "scope must be a valid non-reserved name")
 			}
 			tok.Scope = sv
 		}
 		if in, present := fields["identity_name"]; present {
 			iv, ok := strictString(in)
 			if !ok || !name.Valid(iv) {
-				return nil, entryErr(entry, "identity_name must be a valid non-reserved name")
+				return entryErr(entry, "identity_name must be a valid non-reserved name")
 			}
 			tok.IdentityName = iv
 		}
 		out = append(out, tok)
-	}
-	return out, nil
+		return nil
+	})
+	return out, err
 }
 
 func parseChannels(n *yaml.Node, declared map[string]bool) ([]Channel, error) {
-	if n.Kind != yaml.SequenceNode {
-		return nil, entryErr("channels", "must be a list")
-	}
-	if len(n.Content) > maxListItems {
-		return nil, entryErr("channels", "at most 1000 entries allowed")
-	}
-	allowed := map[string]bool{"name": true, "kind": true, "acl": true}
 	seen := make(map[string]bool, len(n.Content))
 	out := make([]Channel, 0, len(n.Content))
-	for i, item := range n.Content {
-		entry := fmt.Sprintf("channels[%d]", i)
-		fields, err := mappingFields(item, entry)
-		if err != nil {
-			return nil, err
-		}
-		nm, hasName := strictString(fields["name"])
-		if hasName && validChannelName(nm) {
-			entry = fmt.Sprintf("channels[%d] %q", i, nm)
-		}
-		for k := range fields {
-			if !allowed[k] {
-				return nil, entryErr(entry, fmt.Sprintf("unknown key %q", truncateEcho(k)))
-			}
-		}
-		if !hasName || !validChannelName(nm) {
-			return nil, entryErr(entry, "name must be a valid channel name")
+	err := eachEntry(n, "channels", maxListItems, "name", name.ValidChannel, []string{"name", "kind", "acl"}, func(entry, nm string, fields map[string]*yaml.Node) error {
+		if nm == "" {
+			return entryErr(entry, "name must be a valid channel name")
 		}
 		if nm == "general" || nm == "dm" || strings.HasPrefix(nm, "dm/") {
-			return nil, entryErr(entry, "channel name is reserved")
+			return entryErr(entry, "channel name is reserved")
 		}
 		if seen[nm] {
-			return nil, entryErr(entry, "duplicate channel name")
+			return entryErr(entry, "duplicate channel name")
 		}
 		seen[nm] = true
 
 		kind, ok := strictString(fields["kind"])
 		if !ok {
-			return nil, entryErr(entry, "kind is required")
+			return entryErr(entry, "kind is required")
 		}
 		switch kind {
 		case "chat":
 		case "tasks", "memory":
-			return nil, entryErr(entry, fmt.Sprintf("channel kind %q is not implemented in this slice", truncateEcho(kind)))
+			return entryErr(entry, fmt.Sprintf("channel kind %q is not implemented in this slice", truncateEcho(kind)))
 		default:
-			return nil, entryErr(entry, "kind must be chat, tasks, or memory")
+			return entryErr(entry, "kind must be chat, tasks, or memory")
 		}
 
 		ch := Channel{Name: nm, DefaultACL: true}
 		if aclNode, present := fields["acl"]; present {
 			acl, err := parseACL(aclNode, entry, declared)
 			if err != nil {
-				return nil, err
+				return err
 			}
 			ch.DefaultACL = false
 			ch.ACL = acl
 		}
 		out = append(out, ch)
-	}
-	return out, nil
+		return nil
+	})
+	return out, err
 }
 
 func parseACL(n *yaml.Node, entry string, declared map[string]bool) ([]ACLEntry, error) {
-	if n.Kind != yaml.SequenceNode {
-		return nil, entryErr(entry+".acl", "must be a list")
-	}
-	if len(n.Content) > maxACLEntries {
-		return nil, entryErr(entry+".acl", "at most 100 ACL entries allowed")
-	}
 	seenPrincipal := make(map[string]bool, len(n.Content))
 	out := make([]ACLEntry, 0, len(n.Content))
-	for i, item := range n.Content {
-		aEntry := fmt.Sprintf("%s.acl[%d]", entry, i)
-		fields, err := mappingFields(item, aEntry)
-		if err != nil {
-			return nil, err
-		}
-		for k := range fields {
-			if k != "principal" && k != "permissions" {
-				return nil, entryErr(aEntry, fmt.Sprintf("unknown key %q", truncateEcho(k)))
-			}
-		}
+	err := eachEntry(n, entry+".acl", maxACLEntries, "principal", nil, []string{"principal", "permissions"}, func(aEntry, _ string, fields map[string]*yaml.Node) error {
 		princ, ok := strictString(fields["principal"])
 		if !ok || princ == "" {
-			return nil, entryErr(aEntry, "principal is required")
+			return entryErr(aEntry, "principal is required")
 		}
 		var isGroup bool
 		switch princ {
@@ -824,23 +697,23 @@ func parseACL(n *yaml.Node, entry string, declared map[string]bool) ([]ACLEntry,
 			isGroup = true
 		default:
 			if !declared[princ] {
-				return nil, entryErr(aEntry, "principal must be a group or a declared identity")
+				return entryErr(aEntry, "principal must be a group or a declared identity")
 			}
 		}
 		if seenPrincipal[princ] {
-			return nil, entryErr(aEntry, "duplicate ACL principal")
+			return entryErr(aEntry, "duplicate ACL principal")
 		}
 		seenPrincipal[princ] = true
 
 		pn, ok := fields["permissions"]
 		if !ok || pn.Kind != yaml.SequenceNode || len(pn.Content) == 0 {
-			return nil, entryErr(aEntry, "permissions must be a non-empty list")
+			return entryErr(aEntry, "permissions must be a non-empty list")
 		}
 		var perms access.Permissions
 		for _, permNode := range pn.Content {
 			pv, ok := strictString(permNode)
 			if !ok {
-				return nil, entryErr(aEntry, "permission must be a string")
+				return entryErr(aEntry, "permission must be a string")
 			}
 			var bit access.Permissions
 			switch pv {
@@ -851,16 +724,17 @@ func parseACL(n *yaml.Node, entry string, declared map[string]bool) ([]ACLEntry,
 			case "admin":
 				bit = access.Admin
 			case "relay":
-				return nil, entryErr(aEntry, "relay permission is not implemented in this slice")
+				return entryErr(aEntry, "relay permission is not implemented in this slice")
 			default:
-				return nil, entryErr(aEntry, fmt.Sprintf("unknown permission %q", truncateEcho(pv)))
+				return entryErr(aEntry, fmt.Sprintf("unknown permission %q", truncateEcho(pv)))
 			}
 			if perms&bit != 0 {
-				return nil, entryErr(aEntry, fmt.Sprintf("duplicate permission %q", truncateEcho(pv)))
+				return entryErr(aEntry, fmt.Sprintf("duplicate permission %q", truncateEcho(pv)))
 			}
 			perms |= bit
 		}
 		out = append(out, ACLEntry{Principal: princ, Group: isGroup, Permissions: perms})
-	}
-	return out, nil
+		return nil
+	})
+	return out, err
 }

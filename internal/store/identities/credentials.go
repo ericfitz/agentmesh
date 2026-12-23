@@ -23,7 +23,6 @@ type Credential struct {
 	ID         int64
 	Kind       string // "client_secret_basic" or "private_key_jwt"
 	SecretHash string
-	Keys       []credential.JWK
 }
 
 // checkLiveAgent verifies inside tx that identityID names an existing, live
@@ -135,9 +134,7 @@ func (s *Store) SetKeys(ctx context.Context, tx *sql.Tx, identityID int64, keys 
 
 // ValidCredential returns the live credential of identityID, or
 // ports.ErrNotFound when none exists or the identity is retired or not an
-// agent. For private_key_jwt it runs two statements (credentials, then
-// credential_keys); a caller that needs a consistent snapshot against
-// concurrent rotation or retirement passes the locked *sql.Tx as q.
+// agent. CredentialKeys reads the keys of a private_key_jwt credential.
 func (s *Store) ValidCredential(ctx context.Context, q dialect.Queryer, identityID int64) (Credential, error) {
 	if identityID <= 0 {
 		return Credential{}, ports.ErrNotFound
@@ -166,17 +163,28 @@ func (s *Store) ValidCredential(ctx context.Context, q dialect.Queryer, identity
 		}
 		return Credential{ID: id, Kind: kind, SecretHash: secretHash.String}, nil
 	case credentialKindKeys:
-		keys, err := s.CredentialKeys(ctx, q, id)
-		if err != nil {
-			return Credential{}, err
-		}
-		if err := credential.CheckJWKS(keys); err != nil {
-			return Credential{}, err
-		}
-		return Credential{ID: id, Kind: kind, Keys: keys}, nil
+		return Credential{ID: id, Kind: kind}, nil
 	default:
 		return Credential{}, errors.New("identities: unknown credential kind")
 	}
+}
+
+// LastCredentialKind is the kind of identityID's newest credential, live or
+// revoked, or "" when it never had one.
+func (s *Store) LastCredentialKind(ctx context.Context, q dialect.Queryer, identityID int64) (string, error) {
+	d := s.db.Dialect()
+	p := d.Placeholder
+	var kind string
+	err := q.QueryRowContext(ctx,
+		"SELECT kind FROM credentials WHERE identity_id = "+p(1)+" ORDER BY created_at DESC, id DESC"+d.Limit(p(2)), //nolint:gosec // dialect text and placeholders only; values are bound
+		identityID, 1).Scan(&kind)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", s.db.Describe("identities: read last credential kind", err)
+	}
+	return kind, nil
 }
 
 // CredentialKeys reads the public keys of a credential in their order, none

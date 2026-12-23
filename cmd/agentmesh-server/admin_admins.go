@@ -3,15 +3,10 @@ package main
 import (
 	"context"
 	"database/sql"
-	"errors"
 	"io"
 
-	"github.com/ericfitz/agentmesh/internal/name"
-	"github.com/ericfitz/agentmesh/internal/problem"
 	"github.com/ericfitz/agentmesh/internal/store"
-	"github.com/ericfitz/agentmesh/internal/store/idrow"
-	"github.com/ericfitz/agentmesh/internal/store/locks"
-	"github.com/ericfitz/agentmesh/internal/store/ports"
+	"github.com/ericfitz/agentmesh/internal/store/identities"
 )
 
 func runAdminAdmins(ctx context.Context, args, env []string, _, stderr io.Writer) int {
@@ -36,51 +31,18 @@ func runAdminAdmins(ctx context.Context, args, env []string, _, stderr io.Writer
 // log-05). Removal passes host=true (exempt from the last-admin guard); an
 // unknown identity name exits 1 with not_found.
 //
-// Global lock order: lock_rows("admins") -> ViewByName (on tx) -> AddAdmin /
-// RemoveAdmin (admins re-lock no-op + idrow lock).
+// Lock order after hostIdentityCommand's: AddAdmin / RemoveAdmin (admins
+// re-lock no-op + idrow lock).
 func adminAdminsSet(ctx context.Context, cfgPath, idName string, add bool, env []string, stderr io.Writer) int {
 	cmd, op := "admin admins remove", "remove_admin"
 	if add {
 		cmd, op = "admin admins add", "add_admin"
 	}
-	if !name.ValidComponent(idName) {
-		return failHostProblem(ctx, stderr, cmd, op, "", nil,
-			problem.Validation(problem.MemberError{Member: "name", Reason: "invalid name"}), 0)
-	}
-
-	db, ids, code := hostAdminStore(ctx, cfgPath, env, cmd, stderr)
-	if db == nil {
-		return code
-	}
-	defer func() { _ = db.Close() }()
-
-	txCtx, cancel := context.WithTimeout(ctx, hostAdminTxTimeout)
-	defer cancel()
-
-	var targetID int64
-	err := db.InTx(txCtx, func(tx *sql.Tx) error {
-		targetID = 0
-		if lerr := locks.Acquire(txCtx, tx, db.Dialect(), "admins", store.LockWait); lerr != nil {
-			return lerr
-		}
-		v, verr := idrow.ViewByName(txCtx, tx, db.Dialect(), idName)
-		if errors.Is(verr, ports.ErrNotFound) {
-			return problem.New(problem.NotFound, "identity "+idName+" not found")
-		}
-		if verr != nil {
-			return verr
-		}
-		targetID = v.ID()
-		if add {
-			return ids.AddAdmin(txCtx, tx, targetID)
-		}
-		return ids.RemoveAdmin(txCtx, tx, targetID, true)
-	})
-	target, targetName := identityTarget(targetID, idName)
-	if err != nil {
-		return failHostProblem(txCtx, stderr, cmd, op, target, db, err, 0, targetName)
-	}
-
-	hostAudit(ctx, stderr, op, target, "ok", targetName)
-	return exitOK
+	return hostIdentityCommand(ctx, cfgPath, idName, cmd, op, env, stderr,
+		func(ctx context.Context, tx *sql.Tx, _ *store.DB, ids *identities.Store, id int64) (int64, error) {
+			if add {
+				return 0, ids.AddAdmin(ctx, tx, id)
+			}
+			return 0, ids.RemoveAdmin(ctx, tx, id, true)
+		})
 }

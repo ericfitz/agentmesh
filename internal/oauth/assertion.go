@@ -1,15 +1,11 @@
 package oauth
 
 import (
-	"bytes"
 	"encoding/base64"
 	"encoding/json"
-	"errors"
-	"io"
 	"strconv"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/go-jose/go-jose/v4"
 
@@ -148,11 +144,8 @@ func decodeStrictB64URL(seg string) ([]byte, bool) {
 	if len(seg) == 0 {
 		return nil, false
 	}
-	for i := range len(seg) {
-		c := seg[i]
-		if (c < 'A' || c > 'Z') && (c < 'a' || c > 'z') && (c < '0' || c > '9') && c != '-' && c != '_' {
-			return nil, false
-		}
+	if !credential.Base64URL(seg) {
+		return nil, false
 	}
 	out, err := base64.RawURLEncoding.Strict().DecodeString(seg)
 	if err != nil {
@@ -162,10 +155,7 @@ func decodeStrictB64URL(seg string) ([]byte, bool) {
 }
 
 func parseProtectedHeader(raw []byte) (alg, kid string, hasKid, ok bool) {
-	if !utf8.Valid(raw) {
-		return "", "", false, false
-	}
-	members, ok := parseStrictJSONObject(raw)
+	members, ok := parseAssertionObject(raw)
 	if !ok {
 		return "", "", false, false
 	}
@@ -203,10 +193,7 @@ func parseProtectedHeader(raw []byte) (alg, kid string, hasKid, ok bool) {
 }
 
 func parseAndCheckClaims(raw []byte, clientID string, now time.Time, issuer, tokenEndpoint string) (Claims, bool) {
-	if !utf8.Valid(raw) {
-		return Claims{}, false
-	}
-	members, ok := parseStrictJSONObject(raw)
+	members, ok := parseAssertionObject(raw)
 	if !ok {
 		return Claims{}, false
 	}
@@ -308,99 +295,34 @@ func parseNumericDate(v any) (time.Time, bool) {
 	return time.Unix(sec, 0).UTC(), true
 }
 
-// parseStrictJSONObject parses raw as a single JSON object with no duplicate
-// keys at any nesting depth and no trailing tokens. Numbers are preserved as
-// json.Number so integer checks reject floats and scientific notation.
-func parseStrictJSONObject(raw []byte) (map[string]any, bool) {
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	dec.UseNumber()
-	tok, err := dec.Token()
-	if err != nil {
-		return nil, false
-	}
-	delim, ok := tok.(json.Delim)
-	if !ok || delim != '{' {
-		return nil, false
-	}
-	obj, ok := parseStrictObjectBody(dec, 0)
-	if !ok {
-		return nil, false
-	}
-	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
-		return nil, false
-	}
-	return obj, true
-}
-
 const maxAssertionJSONDepth = 16
 
-func parseStrictObjectBody(dec *json.Decoder, depth int) (map[string]any, bool) {
-	if depth > maxAssertionJSONDepth {
+// parseAssertionObject is parseJSONObject with a nesting limit.
+func parseAssertionObject(raw []byte) (map[string]any, bool) {
+	m, ok := parseJSONObject(raw)
+	if !ok || !withinDepth(m, maxAssertionJSONDepth) {
 		return nil, false
 	}
-	out := make(map[string]any)
-	for dec.More() {
-		ktok, err := dec.Token()
-		if err != nil {
-			return nil, false
-		}
-		key, ok := ktok.(string)
-		if !ok {
-			return nil, false
-		}
-		if _, dup := out[key]; dup {
-			return nil, false
-		}
-		val, ok := parseStrictValue(dec, depth+1)
-		if !ok {
-			return nil, false
-		}
-		out[key] = val
-	}
-	end, err := dec.Token()
-	if err != nil {
-		return nil, false
-	}
-	if d, ok := end.(json.Delim); !ok || d != '}' {
-		return nil, false
-	}
-	return out, true
+	return m, true
 }
 
-func parseStrictValue(dec *json.Decoder, depth int) (any, bool) {
-	if depth > maxAssertionJSONDepth {
-		return nil, false
+func withinDepth(v any, left int) bool {
+	if left < 0 {
+		return false
 	}
-	tok, err := dec.Token()
-	if err != nil {
-		return nil, false
-	}
-	switch v := tok.(type) {
-	case json.Delim:
-		switch v {
-		case '{':
-			return parseStrictObjectBody(dec, depth)
-		case '[':
-			var arr []any
-			for dec.More() {
-				elem, ok := parseStrictValue(dec, depth+1)
-				if !ok {
-					return nil, false
-				}
-				arr = append(arr, elem)
+	switch x := v.(type) {
+	case map[string]any:
+		for _, e := range x {
+			if !withinDepth(e, left-1) {
+				return false
 			}
-			end, err := dec.Token()
-			if err != nil {
-				return nil, false
-			}
-			if d, ok := end.(json.Delim); !ok || d != ']' {
-				return nil, false
-			}
-			return arr, true
-		default:
-			return nil, false
 		}
-	default:
-		return v, true
+	case []any:
+		for _, e := range x {
+			if !withinDepth(e, left-1) {
+				return false
+			}
+		}
 	}
+	return true
 }

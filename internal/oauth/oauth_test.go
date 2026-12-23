@@ -119,10 +119,9 @@ func TestOAuth_DecodeJSON(t *testing.T) {
 	}
 	for name, body := range refusals {
 		t.Run(name, func(t *testing.T) {
-			var dst reg
-			err := DecodeJSON(body, &dst)
+			err := checkJSONObject(body, registerJSONSchema)
 			if err == nil || err.Status != http.StatusBadRequest || err.Code != "invalid_client_metadata" {
-				t.Fatalf("DecodeJSON(%s) = %+v, want 400 invalid_client_metadata", name, err)
+				t.Fatalf("checkJSONObject(%s) = %+v, want 400 invalid_client_metadata", name, err)
 			}
 		})
 	}

@@ -67,8 +67,28 @@ func (l *Limiter) Allow(key string, cost int) (ok bool, retryAfter time.Duration
 		b.tokens -= c
 		return true, 0
 	}
-	secs := math.Max(1, math.Ceil((c-b.tokens)/l.rate))
-	return false, time.Duration(secs) * time.Second
+	return false, l.wait(c - b.tokens)
+}
+
+// Exhausted reports whether key has less than one token left and, if so, the
+// time until it has one, as Allow does. It charges nothing and adds no key.
+func (l *Limiter) Exhausted(key string) (retryAfter time.Duration, exhausted bool) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if _, ok := l.keys[key]; !ok {
+		return 0, false
+	}
+	b := l.refill(key)
+	if b.tokens >= 1 {
+		return 0, false
+	}
+	return l.wait(1 - b.tokens), true
+}
+
+// wait is the time until missing tokens are back, in whole seconds rounded up,
+// at least 1.
+func (l *Limiter) wait(missing float64) time.Duration {
+	return time.Duration(math.Max(1, math.Ceil(missing/l.rate))) * time.Second
 }
 
 // Charge takes cost from key's bucket without a check: at most the balance,

@@ -1,14 +1,11 @@
 package oauth
 
 import (
-	"bytes"
 	"encoding/json"
-	"errors"
-	"io"
-	"reflect"
 	"strings"
 	"unicode/utf8"
 
+	"github.com/ericfitz/agentmesh/internal/api"
 	"github.com/ericfitz/agentmesh/internal/middleware/reqjson"
 )
 
@@ -133,108 +130,15 @@ func checkJSONSchema(m map[string]any, s *jsonSchema) bool {
 	return true
 }
 
-func structFieldTypes(t reflect.Type) map[string]reflect.Type {
-	out := make(map[string]reflect.Type, t.NumField())
-	for i := range t.NumField() {
-		f := t.Field(i)
-		if !f.IsExported() {
-			continue
-		}
-		tag := f.Tag.Get("json")
-		if tag == "-" {
-			continue
-		}
-		name, _, _ := strings.Cut(tag, ",")
-		if name == "" {
-			if f.Anonymous {
-				ft := f.Type
-				if ft.Kind() == reflect.Pointer {
-					ft = ft.Elem()
-				}
-				if ft.Kind() == reflect.Struct {
-					for k, v := range structFieldTypes(ft) {
-						out[k] = v
-					}
-					continue
-				}
-			}
-			name = f.Name
-		}
-		out[name] = f.Type
+// parseJSONObject parses raw as one JSON object of valid UTF-8 with no
+// duplicate member name at any depth and nothing after it. Numbers stay
+// json.Number.
+func parseJSONObject(raw []byte) (map[string]any, bool) {
+	if !utf8.Valid(raw) || reqjson.CheckDuplicates(raw) != nil {
+		return nil, false
 	}
-	return out
-}
-
-// checkStructKeys verifies that every JSON object member name matches the exact
-// (case-sensitive) json tag name of a field on the corresponding Go struct at
-// every depth, refusing ASCII/Unicode case variants that encoding/json would
-// otherwise bind silently even with DisallowUnknownFields.
-func checkStructKeys(v any, t reflect.Type) bool {
-	if v == nil || t == nil {
-		return true
-	}
-	for t.Kind() == reflect.Pointer {
-		t = t.Elem()
-	}
-	switch t.Kind() {
-	case reflect.Struct:
-		m, ok := v.(map[string]any)
-		if !ok {
-			return false
-		}
-		fields := structFieldTypes(t)
-		for k, val := range m {
-			ft, ok := fields[k]
-			if !ok {
-				return false
-			}
-			if !checkStructKeys(val, ft) {
-				return false
-			}
-		}
-	case reflect.Slice, reflect.Array:
-		arr, ok := v.([]any)
-		if !ok {
-			return false
-		}
-		for _, elem := range arr {
-			if !checkStructKeys(elem, t.Elem()) {
-				return false
-			}
-		}
-	case reflect.Map:
-		m, ok := v.(map[string]any)
-		if !ok {
-			return false
-		}
-		for _, val := range m {
-			if !checkStructKeys(val, t.Elem()) {
-				return false
-			}
-		}
-	case reflect.Interface:
-		return false
-	default:
-		switch v.(type) {
-		case map[string]any, []any:
-			return false
-		}
-	}
-	return true
-}
-
-func parseJSONObject(body []byte) (map[string]any, *Error) {
-	if len(body) == 0 || !utf8.Valid(body) {
-		return nil, InvalidClientMetadata()
-	}
-	if errs := reqjson.CheckDuplicates(body); errs != nil {
-		return nil, InvalidClientMetadata()
-	}
-	m, err := reqjson.Decode(body)
-	if err != nil || m == nil {
-		return nil, InvalidClientMetadata()
-	}
-	return m, nil
+	m, err := reqjson.Decode(raw)
+	return m, err == nil
 }
 
 // checkJSONObject verifies body is valid UTF-8 holding exactly one JSON object
@@ -250,46 +154,28 @@ func checkJSONObject(body []byte, schema *jsonSchema) *Error {
 	if schema == nil {
 		return InvalidClientMetadata()
 	}
-	m, oerr := parseJSONObject(body)
-	if oerr != nil {
-		return oerr
-	}
-	if !checkJSONSchema(m, schema) {
-		return InvalidClientMetadata()
-	}
-	if !checkJSONTree(m) {
+	m, ok := parseJSONObject(body)
+	if !ok || !checkJSONSchema(m, schema) || !checkJSONTree(m) {
 		return InvalidClientMetadata()
 	}
 	return nil
 }
 
-// DecodeJSON strictly decodes a registration or client-update JSON object body
-// into dst. Unknown members, case-variant member names, exact or case-folded
-// duplicate members, trailing values, non-object JSON, invalid UTF-8, NULs, and
-// control/bidi characters are refused with 400 invalid_client_metadata.
+// DecodeJSON decodes a registration or client-update body (Body) into dst. The
+// decoder middleware has already checked the body with checkJSONObject; a
+// request that did not pass through it has no body here and is refused.
 func DecodeJSON(body []byte, dst any) *Error {
-	m, oerr := parseJSONObject(body)
-	if oerr != nil {
-		return oerr
-	}
-	if !checkStructKeys(m, reflect.TypeOf(dst)) {
-		return InvalidClientMetadata()
-	}
-	for _, field := range []string{"client_name", "client_id"} {
-		if s, ok := m[field].(string); ok && len(s) > 63 {
-			return InvalidClientMetadata()
-		}
-	}
-	if !checkJSONTree(m) {
-		return InvalidClientMetadata()
-	}
-	dec := json.NewDecoder(bytes.NewReader(body))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(dst); err != nil {
-		return InvalidClientMetadata()
-	}
-	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
+	if err := json.Unmarshal(body, dst); err != nil {
 		return InvalidClientMetadata()
 	}
 	return nil
+}
+
+// DecodeJWKS checks a key set from outside a request (the host's --jwks-file)
+// as strictly as the jwks member of a registration, and decodes it into dst.
+func DecodeJWKS(raw []byte, dst *api.Jwks) *Error {
+	if oerr := checkJSONObject(raw, jwksSchema); oerr != nil {
+		return oerr
+	}
+	return DecodeJSON(raw, dst)
 }

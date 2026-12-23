@@ -70,8 +70,8 @@ func (s *Store) List(ctx context.Context, q dialect.Queryer, f ListFilter) (item
 // order: go-ora takes a separate argument per occurrence.
 func listQuery(d dialect.Dialect, f ListFilter) (string, []any) {
 	p := f.Caller
-	args := []any{d.Bool(true)}
-	bind := func(v any) string { args = append(args, v); return d.Placeholder(len(args)) }
+	args := dialect.Binder{D: d, Args: []any{d.Bool(true)}}
+	bind := args.Bind
 	stmt := "SELECT v.* FROM (SELECT " + channelColumns(d) +
 		", CASE WHEN EXISTS (SELECT 1 FROM subscriptions s WHERE s.channel_id=c.id AND s.identity_id=" + bind(p.IdentityID()) +
 		") THEN 1 ELSE 0 END AS subscribed" + channelFrom + " WHERE c.live_name IS NOT NULL) v WHERE 1=1"
@@ -116,5 +116,5 @@ func listQuery(d dialect.Dialect, f ListFilter) (string, []any) {
 		stmt += " AND " + d.KeysetAfter("live_name", "id", bind(a.Name), bind(a.Name), bind(a.ID))
 	}
 	stmt += " ORDER BY live_name, id" + d.Limit(bind(f.Limit+1))
-	return stmt, args
+	return stmt, args.Args
 }

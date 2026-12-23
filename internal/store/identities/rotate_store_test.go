@@ -225,7 +225,11 @@ func TestRotateCredential_SecretAndKeys(t *testing.T) {
 			t.Fatalf("unexpected jwt rotation result: secretEmpty=%v regEmpty=%v", rotJWT.Secret.IsZero(), rotJWT.RegToken.IsZero())
 		}
 		cred, err := s.ValidCredential(ctx, env.DB.SQL(), createdJWT.View.ID())
-		if err != nil || len(cred.Keys) != 1 || cred.Keys[0].Kid != "k2" {
+		if err != nil {
+			t.Fatal(err)
+		}
+		keys, err := s.CredentialKeys(ctx, env.DB.SQL(), cred.ID)
+		if err != nil || len(keys) != 1 || keys[0].Kid != "k2" {
 			t.Fatalf("ValidCredential after jwt rotate = (%+v, %v), want kid k2", cred, err)
 		}
 		// Another identity's reg token is refused.

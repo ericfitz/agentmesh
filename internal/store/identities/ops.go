@@ -4,7 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"strings"
 	"time"
 
 	"github.com/ericfitz/agentmesh/internal/access"
@@ -23,27 +22,6 @@ var ErrReserved = errors.New("identities: the server identity")
 // ResetTokenLifetime is the default lifetime of a credential-reset enrollment
 // token (5 minutes by the database clock; ADR 0005 Decision 31, identity-52).
 const ResetTokenLifetime = DefaultEnrollLifetime
-
-const (
-	agentSecretPrefix = "amsec_"
-	agentSecretMinLen = len(agentSecretPrefix) + 43 // 256 bits in unpadded base64url
-	agentSecretMaxLen = 256                         // matches bootstrapfile and enrollTokenMaxLen
-)
-
-// validAgentSecret reports whether raw carries the amsec_ prefix followed by
-// 43 to (agentSecretMaxLen - len(prefix)) unpadded base64url characters.
-func validAgentSecret(raw string) bool {
-	if len(raw) < agentSecretMinLen || len(raw) > agentSecretMaxLen || !strings.HasPrefix(raw, agentSecretPrefix) {
-		return false
-	}
-	for i := len(agentSecretPrefix); i < len(raw); i++ {
-		c := raw[i]
-		if (c < 'A' || c > 'Z') && (c < 'a' || c > 'z') && (c < '0' || c > '9') && c != '-' && c != '_' {
-			return false
-		}
-	}
-	return true
-}
 
 // NewAgent describes a new agent identity, its initial credential, and whether
 // to mint a registration access token (identity-50, identity-62, identity-67).
@@ -84,7 +62,7 @@ func (s *Store) CreateAgent(ctx context.Context, tx *sql.Tx, n NewAgent) (Create
 			return CreatedAgent{}, ErrBadInput
 		}
 		if n.Secret.Reveal() != "" {
-			if !validAgentSecret(n.Secret.Reveal()) {
+			if !credential.WellFormedSupplied(credential.Secret, n.Secret.Reveal()) {
 				return CreatedAgent{}, ErrBadInput
 			}
 			rawSecret = n.Secret
