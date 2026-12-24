@@ -60,7 +60,7 @@ superuser, owner-role membership or other privilege.)
 ## Applying the schema
 
 ```
-agentmesh-server admin schema apply --config <file> [--take-over <holder>]
+agentmesh-server admin schema apply --config <file> [--take-over <holder>] [--lease <duration>]
 ```
 
 Stop every replica first: do not run the apply while replicas are serving.
@@ -88,13 +88,18 @@ applier's own bookkeeping). Exit status 0 is success, 1 failure, 2 usage.
 
 The applier serializes runs with a row in a lease table of its own, committed
 when the run takes it, before the schema files' statements (Oracle commits at
-every DDL, so a held row lock would not do). The lease lasts 10 minutes and is
+every DDL, so a held row lock would not do). The lease lasts 10 minutes, or what
+`--lease` says (from `1m` to `24h`, for example `45m`), and is
 renewed before each file statement, and every progress record is fenced: it is
 written only while the lease row names this run and is live, so a run whose
 lease expired or was taken over stops with no later statement
 (see [`lease.go`](../internal/store/applier/lease.go): `take`, `renew` and
 `release`; and [`progress.go`](../internal/store/applier/progress.go): the
 fence).
+
+A statement that runs longer than the lease fails the run; on Postgres it
+rolls back with its progress record, so pass a longer `--lease` to get past it.
+A run that died holds its lease that long before `--take-over` is possible.
 
 - **A second apply while one runs** fails with `the schema lease is held by
   <holder> until <time>; another apply is running; nothing changed`.

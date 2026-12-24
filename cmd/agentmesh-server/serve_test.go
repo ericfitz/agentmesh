@@ -61,6 +61,10 @@ func TestCLI_Usage(t *testing.T) {
 		{[]string{"serve", "--config", cfg, "--take-over", "x"}, "--take-over"},
 		{[]string{"admin", "schema", "apply", "--config", cfg, "--take-over="}, "--take-over needs a non-empty holder"},
 		{[]string{"admin", "schema", "apply", "--config", cfg, "--take-over", ""}, "--take-over needs a non-empty holder"},
+		{[]string{"admin", "schema", "apply", "--config", cfg, "--lease="}, "--lease needs a non-empty value"},
+		{[]string{"admin", "schema", "apply", "--config", cfg, "--lease", argSentinel}, "--lease needs a duration"},
+		{[]string{"admin", "schema", "apply", "--config", cfg, "--lease", "59s"}, "--lease needs a duration"},
+		{[]string{"admin", "schema", "apply", "--config", cfg, "--lease", "24h1s"}, "--lease needs a duration"},
 		{[]string{"version", argSentinel}, "unexpected argument 2"},
 	}
 	for _, c := range cases {
@@ -84,10 +88,13 @@ func TestCLI_Usage(t *testing.T) {
 // The printed recovery command survives POSIX sh word splitting and quoting.
 func TestTakeOverCommand(t *testing.T) {
 	path := "/tmp/my dir/it's.yaml"
-	got := takeOverCommand(path, "apply-0123")
+	got := takeOverCommand(path, "apply-0123", 0)
 	want := `agentmesh-server admin schema apply --config '/tmp/my dir/it'\''s.yaml' --take-over 'apply-0123'`
 	if got != want {
 		t.Fatalf("got  %s\nwant %s", got, want)
+	}
+	if long := takeOverCommand(path, "apply-0123", 45*time.Minute); long != want+" --lease 45m0s" {
+		t.Errorf("with a lease: %s", long)
 	}
 	out, err := exec.CommandContext(t.Context(), "/bin/sh", "-c", "printf '%s\\n' "+strings.TrimPrefix(got, "agentmesh-server ")).Output() //nolint:gosec // the test's own quoted command
 	if err != nil {

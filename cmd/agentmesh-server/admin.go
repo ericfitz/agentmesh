@@ -41,6 +41,12 @@ const (
 	// maxJWKSFileBytes caps --jwks-file reads before JSON parsing.
 	maxJWKSFileBytes = 64 << 10 // 64 KiB
 
+	// The bounds of admin schema apply --lease. The applier needs the lease
+	// above its lock wait plus a margin (45s); a dead run's lease has to
+	// expire before --take-over, so it is at most a day.
+	minSchemaLease = time.Minute
+	maxSchemaLease = 24 * time.Hour
+
 	// hostAdminMaxOpenConns keeps the one-shot CLI pool small so running a
 	// host command alongside serving replicas stays well within ADB limits.
 	hostAdminMaxOpenConns = 2
@@ -62,12 +68,20 @@ func runAdmin(ctx context.Context, args, env []string, stdout, stderr io.Writer)
 			return usageError(stderr, "unknown admin command: "+nameOr(args[2], 3)+" (want admin schema apply)")
 		}
 		vals, msg := parseFlagSet("admin schema apply", args, 3, flagSpec{
-			optional: []string{"take-over"},
+			optional: []string{"take-over", "lease"},
 		})
 		if msg != "" {
 			return usageError(stderr, msg)
 		}
-		return adminApply(ctx, vals["config"], vals["take-over"], env, stdout, stderr)
+		var lease time.Duration // zero: applier.DefaultLease
+		if v := vals["lease"]; v != "" {
+			d, err := time.ParseDuration(v)
+			if err != nil || d < minSchemaLease || d > maxSchemaLease {
+				return usageError(stderr, "admin schema apply: --lease needs a duration from 1m to 24h")
+			}
+			lease = d
+		}
+		return adminApply(ctx, vals["config"], vals["take-over"], lease, env, stdout, stderr)
 	case "identity":
 		return runAdminIdentity(ctx, args, env, stdout, stderr)
 	case "enrollment-token":
@@ -82,7 +96,7 @@ func runAdmin(ctx context.Context, args, env []string, stdout, stderr io.Writer)
 // adminApply applies the schema as the owner (db_user is the owner's
 // login). It prints its holder before the first statement, then the
 // versions and the statement count. It never takes over a lease by itself.
-func adminApply(ctx context.Context, cfgPath, takeOver string, env []string, stdout, stderr io.Writer) int {
+func adminApply(ctx context.Context, cfgPath, takeOver string, lease time.Duration, env []string, stdout, stderr io.Writer) int {
 	const cmd = "admin schema apply"
 	cfg, err := config.Load(cfgPath, env)
 	if err != nil {
@@ -104,7 +118,7 @@ func adminApply(ctx context.Context, cfgPath, takeOver string, env []string, std
 	holder := applier.NewHolder()
 	_, _ = fmt.Fprintf(stdout, "holder %s\n", holder)
 	res, err := applier.Apply(ctx, db.SQL(), db.Dialect(), db.Dialect().Catalog(cfg.DBOwner), applier.Options{
-		Owner: cfg.DBOwner, RuntimeRole: cfg.DBRuntimeRole, Holder: holder, TakeOver: takeOver, Files: files,
+		Owner: cfg.DBOwner, RuntimeRole: cfg.DBRuntimeRole, Holder: holder, TakeOver: takeOver, Lease: lease, Files: files,
 		Log: middleware.NewLogger(stdout, cfg.LogLevel),
 	})
 	if held, ok := errors.AsType[*applier.LeaseHeldError](err); ok {
@@ -114,7 +128,7 @@ func adminApply(ctx context.Context, cfgPath, takeOver string, env []string, std
 		}
 		return fail(stderr, cmd, fmt.Sprintf("the schema lease is held by %s and expired at %s; nothing changed. "+
 			"Confirm first that the old run has stopped, then run: %s",
-			held.Holder, at, takeOverCommand(cfgPath, held.Holder)), nil)
+			held.Holder, at, takeOverCommand(cfgPath, held.Holder, lease)), nil)
 	}
 	if err != nil {
 		if unreachable(cfg.DBEngine, err) {
@@ -126,9 +140,14 @@ func adminApply(ctx context.Context, cfgPath, takeOver string, env []string, std
 	return exitOK
 }
 
-// takeOverCommand is the recovery command, quoted for POSIX sh.
-func takeOverCommand(cfgPath, holder string) string {
-	return "agentmesh-server admin schema apply --config " + shQuote(cfgPath) + " --take-over " + shQuote(holder)
+// takeOverCommand is the recovery command, quoted for POSIX sh. It keeps this
+// run's --lease, so the resumed run does not fall back to the default.
+func takeOverCommand(cfgPath, holder string, lease time.Duration) string {
+	cmd := "agentmesh-server admin schema apply --config " + shQuote(cfgPath) + " --take-over " + shQuote(holder)
+	if lease > 0 {
+		cmd += " --lease " + lease.String()
+	}
+	return cmd
 }
 
 // shQuote single-quotes s for POSIX sh: each ' becomes four characters
