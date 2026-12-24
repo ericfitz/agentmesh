@@ -46,8 +46,9 @@ const (
 	// MemberInvalidName replaces an echoed name that is empty, longer than
 	// MaxEchoedName bytes, or holds a control or bidi character.
 	MemberInvalidName = "(invalid name)"
-	// MaxEchoedName bounds an echoed name.
-	MaxEchoedName = 128
+	// MaxEchoedName bounds an echoed name. It is reqjson's path bound, so a
+	// cut path is never echoed.
+	MaxEchoedName = reqjson.MaxPathBytes
 	// MaxErrors bounds a validation problem's errors.
 	MaxErrors = 32
 )
@@ -85,7 +86,7 @@ func echoable(name string) string {
 }
 
 // Validate checks and normalizes the request of an implemented operation
-// that is not an OAuth endpoint, on a body the body read has bounded, in
+// that is not an authentication endpoint, on a body the body read has bounded, in
 // one order; the first step that fails answers with every error of that
 // step (at most MaxErrors): (0) a declared body on an operation that takes
 // none, refused unread; (1) the query string parses, is UTF-8, and names
@@ -109,7 +110,7 @@ func Validate(doc *openapi3.T, table *opmeta.Table, unsupported *Unsupported) fu
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			op := OpFrom(r.Context())
-			if op == nil || op.OAuth {
+			if op == nil || op.AuthEndpoint {
 				next.ServeHTTP(w, r)
 				return
 			}

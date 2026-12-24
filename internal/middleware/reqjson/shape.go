@@ -24,8 +24,9 @@ const (
 const maxScanDepth = 10000
 
 // MaxPathBytes bounds a duplicate's reported path. A path longer than it is
-// cut just past it: such a name is over the echo limit (MaxEchoedName in
-// package middleware, 128) and is answered with the invalid-name marker.
+// cut just past it: such a name is over the echo limit (middleware's
+// MaxEchoedName, which is this constant) and is answered with the
+// invalid-name marker.
 const MaxPathBytes = 128
 
 // Shape walks a body of schema s once, following the schema, and returns
@@ -211,7 +212,8 @@ func CheckDuplicates(raw []byte) []problem.MemberError {
 // ValidText reports whether every \u escape of raw, a JSON text, is either
 // outside the surrogate range or a high surrogate followed at once by an
 // escaped low one: an unpaired surrogate is not text (api-01), though the
-// decoder would turn it into U+FFFD.
+// decoder would turn it into U+FFFD. A \u not followed by four hex digits is
+// not judged here: the JSON parser refuses the body as malformed.
 func ValidText(raw []byte) bool {
 	hex4 := func(i int) (rune, bool) {
 		if i+6 > len(raw) || raw[i] != '\\' || raw[i+1] != 'u' {
@@ -230,7 +232,7 @@ func ValidText(raw []byte) bool {
 		}
 		r, ok := hex4(i)
 		if !ok {
-			return false
+			return true // malformed JSON
 		}
 		switch {
 		case r >= 0xDC00 && r <= 0xDFFF:

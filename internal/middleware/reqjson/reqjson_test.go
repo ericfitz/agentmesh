@@ -163,6 +163,7 @@ func TestReqjson_Shapes(t *testing.T) {
 			walk(p+"."+k, x, depth+1)
 		}
 		walk(p+"[]", s.Items, depth+1)
+		walk(p+"{}", s.AdditionalProperties.Schema, depth+1)
 	}
 	for _, op := range table(t).All() {
 		if op.OAuth || op.Spec.RequestBody == nil {
@@ -171,6 +172,9 @@ func TestReqjson_Shapes(t *testing.T) {
 		for ct, mt := range op.Spec.RequestBody.Value.Content {
 			if !mt.Schema.Value.Type.Is("object") {
 				t.Errorf("%s %s: body is not an object", op.ID, ct)
+			}
+			if len(mt.Schema.Value.Properties) == 0 {
+				t.Errorf("%s %s: the body root has no properties", op.ID, ct)
 			}
 			walk(op.ID+" "+ct, mt.Schema, 0)
 		}
