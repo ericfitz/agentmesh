@@ -223,13 +223,6 @@ func (p *pinned) close() error {
 	return p.db.Close()
 }
 
-// lostSession reports whether err leaves the session's state unknown. Only
-// an error the server reported on a live session, with a code that does not
-// end the session, keeps it; anything else (a driver or network error, a
-// context end, sql.ErrConnDone, a session-ending code or a Postgres FATAL or
-// PANIC severity) counts as lost, so the admin fails closed. Besides the
-// LostConnection class, Postgres 57P02 and 57P03, ORA-12570, and
-// every code go-ora marks bad (OracleError.Bad) end the session.
 // interrupted reports a statement whose ctx ended (whatever it returned,
 // success included) or that was answered ORA-01013 or go-ora's break: the
 // session may still owe the server's answer to a break, so it is never
@@ -239,6 +232,13 @@ func interrupted(ctx context.Context, err error) bool {
 	return ctx.Err() != nil || errors.Is(err, network.ErrConnReset) || (errors.As(err, &oe) && oe.ErrCode == 1013)
 }
 
+// lostSession reports whether err leaves the session's state unknown. Only
+// an error the server reported on a live session, with a code that does not
+// end the session, keeps it; anything else (a driver or network error, a
+// context end, sql.ErrConnDone, a session-ending code or a Postgres FATAL or
+// PANIC severity) counts as lost, so the admin fails closed. Besides the
+// LostConnection class, every code go-ora marks bad (OracleError.Bad) ends the
+// session.
 func lostSession(err error) bool {
 	if errors.Is(err, sql.ErrConnDone) {
 		return true
@@ -249,8 +249,7 @@ func lostSession(err error) bool {
 		if sev == "" {
 			sev = pe.Severity
 		}
-		return sev == "FATAL" || sev == "PANIC" || pe.Code == "57P02" || pe.Code == "57P03" ||
-			pg.Classify(err) == dialect.LostConnection
+		return sev == "FATAL" || sev == "PANIC" || pg.Classify(err) == dialect.LostConnection
 	}
 	var oe *network.OracleError
 	if errors.As(err, &oe) {
