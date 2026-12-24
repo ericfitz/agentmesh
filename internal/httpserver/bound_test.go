@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -304,6 +305,9 @@ func TestRule_api_34_Timeout(t *testing.T) {
 		})
 		wantBusy(t, name, ts.bearer(tok)(), "store unreachable")
 	}
+	if !warned(t, ts, "token lookup timed out", "Other") {
+		t.Errorf("no warning for a timed out lookup: %s", ts.Log)
+	}
 	// A lookup that succeeds only after its deadline is a timeout too: the
 	// valid principal it returns late never reaches the handler.
 	tok := tokenN(63)
@@ -326,6 +330,16 @@ func TestRule_api_34_StoreClasses(t *testing.T) {
 		ts.Auth.Hook(tok, func(context.Context) (access.Principal, error) { return access.Principal{}, pgErr })
 		wantBusy(t, code, ts.bearer(tok)(), "store unreachable")
 	}
+	if !warned(t, ts, "token lookup unavailable", "SessionLimit") {
+		t.Errorf("no warning for an unavailable store: %s", ts.Log)
+	}
+}
+
+func warned(t *testing.T, ts *testServer, msg, class string) bool {
+	t.Helper()
+	return slices.ContainsFunc(ts.Log.Lines(t), func(l map[string]any) bool {
+		return l["msg"] == msg && l["level"] == "warn" && l["error_class"] == class
+	})
 }
 
 func TestRule_api_34_CanceledWaiter(t *testing.T) {

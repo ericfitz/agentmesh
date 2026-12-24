@@ -25,7 +25,8 @@ const (
 // LookupBound bounds the token lookups of one replica (api-34): at most
 // Slots at once, a request waiting at most Wait for a slot, each lookup
 // running at most Timeout. Class sorts a lookup's store error; Log takes
-// the error type of an unexpected failure (never the token or its hash).
+// the class of an unavailable lookup and the error type of an unexpected
+// failure (never the token or its hash).
 type LookupBound struct {
 	Slots         int
 	Wait, Timeout time.Duration
@@ -95,6 +96,7 @@ func Bearer(auth Authenticator, b LookupBound) func(http.Handler) http.Handler {
 				// go-ora gives a connection break or ORA-01013 (both Other),
 				// and a result that arrives only after the deadline is
 				// refused as well, never handed on.
+				warnUnavailable(r, b, "token lookup timed out", err)
 				problem.Write(w, r, StoreProblem(dialect.LostConnection, false))
 				return
 			}
@@ -157,6 +159,7 @@ func lookup(ctx context.Context, auth Authenticator, hash string, timeout time.D
 func lookupProblem(r *http.Request, err error, b LookupBound) *problem.Error {
 	switch c := b.Class(err); c {
 	case dialect.LostConnection, dialect.SessionLimit, dialect.LockTimeout, dialect.Serialization, dialect.Deadlock:
+		warnUnavailable(r, b, "token lookup unavailable", err)
 		return StoreProblem(c, false)
 	}
 	if r.Context().Err() != nil {
@@ -173,4 +176,14 @@ func lookupProblem(r *http.Request, err error, b LookupBound) *problem.Error {
 			slog.String("error_type", fmt.Sprintf("%T", err)))
 	}
 	return problem.New(problem.Internal, problem.DetailInternal)
+}
+
+// warnUnavailable logs why a lookup answers unavailable: the store error's
+// class, never its text.
+func warnUnavailable(r *http.Request, b LookupBound, msg string, err error) {
+	if b.Log != nil {
+		b.Log.LogAttrs(r.Context(), slog.LevelWarn, msg,
+			slog.String("request_id", RequestIDFrom(r.Context())),
+			slog.String("error_class", b.Class(err).String()))
+	}
 }

@@ -71,6 +71,7 @@ func TestClassify_Codes(t *testing.T) {
 		{"ORA-12505", oraErr(12505), dialect.LostConnection},
 		{"ORA-12506", oraErr(12506), dialect.LostConnection},
 		{"ORA-12521", oraErr(12521), dialect.LostConnection},
+		{"ORA-12523", oraErr(12523), dialect.LostConnection},
 		{"ORA-12526", oraErr(12526), dialect.LostConnection},
 		{"ORA-12527", oraErr(12527), dialect.LostConnection},
 		{"ORA-12547", oraErr(12547), dialect.LostConnection},
@@ -137,6 +138,22 @@ func TestClassify_DriverText(t *testing.T) {
 		{"after the context ended", errors.Join(context.Canceled, lost), dialect.Other},
 		{"longer text", errors.New("x: closed connection"), dialect.Other},
 	})
+}
+
+// TestClassify_DriverTextFormats: go-ora's negotiation and protocol-desync
+// texts, copied from its source (#246): it cannot be driven to them here.
+func TestClassify_DriverTextFormats(t *testing.T) {
+	var rows []row
+	for _, text := range []string{
+		"advanced negotiation error: during receive header",
+		"TTC error: received code 99 during response reading",
+		"buffer under-run during read operation",
+		"receive abnormal packet type 1 instead of data packet",
+		"unsupported packet type: 99",
+	} {
+		rows = append(rows, row{text, fmt.Errorf("op: %w", errors.New(text)), dialect.LostConnection})
+	}
+	check(t, rows)
 }
 
 // dialListener returns go-ora's error for a listener that answers the connect

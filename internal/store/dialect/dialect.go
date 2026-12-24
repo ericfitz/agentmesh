@@ -9,6 +9,7 @@ import (
 	"io"
 	"net"
 	"regexp"
+	"slices"
 	"time"
 )
 
@@ -165,6 +166,25 @@ func ClassifyGo(err error) (c Class, ok bool) {
 		return LostConnection, true
 	}
 	return Other, false
+}
+
+// AnyText reports whether match accepts the whole text of any error in err's
+// tree. It is for the errors a driver reports as text only, with no value or
+// type to compare.
+func AnyText(err error, match func(string) bool) bool {
+	if err == nil {
+		return false
+	}
+	if match(err.Error()) {
+		return true
+	}
+	switch u := err.(type) { //nolint:errorlint // walks the tree itself
+	case interface{ Unwrap() error }:
+		return AnyText(u.Unwrap(), match)
+	case interface{ Unwrap() []error }:
+		return slices.ContainsFunc(u.Unwrap(), func(e error) bool { return AnyText(e, match) })
+	}
+	return false
 }
 
 // DescribedError is an error labeled with an operation and a server code or
