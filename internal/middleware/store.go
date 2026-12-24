@@ -1,6 +1,10 @@
 package middleware
 
 import (
+	"context"
+	"errors"
+	"net/http"
+
 	"github.com/ericfitz/agentmesh/internal/problem"
 	"github.com/ericfitz/agentmesh/internal/store/dialect"
 )
@@ -25,4 +29,22 @@ func StoreProblem(c dialect.Class, commitUnknown bool) *problem.Error {
 		return problem.New(problem.ValidationFailed, "The request breaks a rule of the stored data.")
 	}
 	return problem.New(problem.Internal, problem.DetailInternal)
+}
+
+// ErrCallCanceled marks the internal problem of a store call the driver
+// reports as canceled. When the client has left, that is why.
+var ErrCallCanceled = errors.New("middleware: the store call was canceled")
+
+// statusClientClosed is the access log's status of a request whose client
+// left before it was answered; nobody reads it.
+const statusClientClosed = 499
+
+// ClientGone records a request whose client has left as 499, no fault and no
+// problem code, and reports whether it did.
+func ClientGone(w http.ResponseWriter, r *http.Request) bool {
+	if !errors.Is(r.Context().Err(), context.Canceled) {
+		return false
+	}
+	w.WriteHeader(statusClientClosed)
+	return true
 }

@@ -17,6 +17,7 @@ import (
 	storedelivery "github.com/ericfitz/agentmesh/internal/store/delivery"
 	"github.com/ericfitz/agentmesh/internal/store/dialect"
 	"github.com/ericfitz/agentmesh/internal/store/idrow"
+	"github.com/ericfitz/agentmesh/internal/store/ora"
 	"github.com/ericfitz/agentmesh/internal/store/ports"
 )
 
@@ -152,8 +153,19 @@ func Problem(d Deps, err error) error {
 	if commitUnknown {
 		return commitUnknownError{pe: p}
 	}
+	if class == dialect.Other && ora.CallCanceled(err) {
+		return canceledError{pe: p}
+	}
 	return p
 }
+
+// canceledError marks the problem of a canceled driver call
+// (middleware.ErrCallCanceled); the answer is unchanged.
+type canceledError struct{ pe *problem.Error }
+
+func (e canceledError) Error() string { return e.pe.Error() }
+
+func (e canceledError) Unwrap() []error { return []error{e.pe, middleware.ErrCallCanceled} }
 
 // commitUnknownError wraps a store.ErrCommitUnknown problem so problem.From
 // sees the exact *problem.Error while errors.Is(err, store.ErrCommitUnknown)

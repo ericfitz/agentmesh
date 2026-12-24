@@ -44,6 +44,16 @@ func Classify(err error) dialect.Class {
 	return c
 }
 
+// CallCanceled reports the errors go-ora gives for a call it canceled: the
+// server's ORA-01013, or the driver's own connection break.
+func CallCanceled(err error) bool {
+	var oe *network.OracleError
+	if errors.As(err, &oe) {
+		return oe.ErrCode == 1013
+	}
+	return errors.Is(err, network.ErrConnReset)
+}
+
 // lostText reports whether err's tree holds an error whose text go-ora uses
 // for a lost or refused connection, a failed encryption negotiation, or a
 // protocol stream it has lost its place in (the session is unusable). The
