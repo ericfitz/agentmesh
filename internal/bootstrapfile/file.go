@@ -155,6 +155,10 @@ func parseWithReader(label string, data []byte, readSecret func(string) (secret.
 		if errors.Is(err, io.EOF) {
 			return File{}, entryErr("bootstrap_file", "empty YAML document")
 		}
+		// The line number only: the parser's message can quote the file.
+		if le, ok := errors.AsType[*yaml.LoadError](err); ok && le.Mark.Line > 0 {
+			return File{}, entryErr("bootstrap_file", "invalid YAML at line "+strconv.Itoa(le.Mark.Line))
+		}
 		return File{}, entryErr("bootstrap_file", "invalid YAML")
 	}
 	var extra yaml.Node

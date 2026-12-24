@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"log/slog"
+	"strconv"
 	"strings"
 	"time"
 
@@ -34,7 +35,11 @@ import (
 func (h Handlers) UpdateClient(ctx context.Context, req api.UpdateClientRequestObject) (api.UpdateClientResponseObject, error) {
 	clientID := string(req.ClientId)
 	addr := middleware.SourceAddressFrom(ctx)
-	if h.s.Attempts != nil && addr != "" {
+	if h.s.Attempts != nil {
+		// As in RegisterClient: never run without the failed-attempt limit.
+		if addr == "" {
+			return nil, errors.New("identity: no source address for the attempt limit")
+		}
 		if ra, blocked := h.s.Attempts.Blocked(clientID, addr); blocked {
 			return nil, oauth.TooManyRequests(ra)
 		}
@@ -77,7 +82,7 @@ func (h Handlers) UpdateClient(ctx context.Context, req api.UpdateClientRequestO
 		return nil, kit.Problem(h.d, err)
 	}
 	if !dec.Allowed() {
-		if h.s.Attempts != nil && addr != "" {
+		if h.s.Attempts != nil {
 			h.s.Attempts.Fail(clientID, addr)
 		}
 		return nil, oauth.InvalidClient()
@@ -93,9 +98,9 @@ func (h Handlers) UpdateClient(ctx context.Context, req api.UpdateClientRequestO
 			return
 		}
 		attrs := make([]slog.Attr, 0, 1+len(auditAttrs))
-		attrs = append(attrs, slog.Int64("target_identity_id", target.ID()))
+		attrs = append(attrs, slog.String("target_name", target.Name()))
 		attrs = append(attrs, auditAttrs...)
-		kit.Audit(ctx, h.d.Log, "update_client", target.Name(), auditOutcome, attrs...)
+		kit.Audit(ctx, h.d.Log, "update_client", strconv.FormatInt(target.ID(), 10), auditOutcome, attrs...)
 	}()
 
 	// The body the oauth middleware checked, never the generated request body.

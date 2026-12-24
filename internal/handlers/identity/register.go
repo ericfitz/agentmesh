@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"log/slog"
+	"strconv"
 	"strings"
 	"time"
 
@@ -51,7 +52,7 @@ func credentialJWKsToAPI(keys []credential.JWK) *api.Jwks {
 }
 
 func (h Handlers) failAttempt(clientID, addr string) {
-	if h.s.Attempts != nil && addr != "" {
+	if h.s.Attempts != nil {
 		h.s.Attempts.Fail(clientID, addr)
 	}
 }
@@ -68,7 +69,12 @@ func (h Handlers) RegisterClient(ctx context.Context, _ api.RegisterClientReques
 	}
 
 	addr := middleware.SourceAddressFrom(ctx)
-	if h.s.Attempts != nil && addr != "" {
+	if h.s.Attempts != nil {
+		// An empty address means AddressLimit is not in the chain: never run
+		// an authentication endpoint without the failed-attempt limit (api-32).
+		if addr == "" {
+			return nil, errors.New("identity: no source address for the attempt limit")
+		}
 		if ra, blocked := h.s.Attempts.Blocked("", addr); blocked {
 			return oauthErr(ctx, oauth.TooManyRequests(ra)), nil
 		}
@@ -79,6 +85,26 @@ func (h Handlers) RegisterClient(ctx context.Context, _ api.RegisterClientReques
 	if presented.Basic {
 		h.failAttempt("", addr)
 		return oauthErr(ctx, oauth.InvalidClient()), nil
+	}
+
+	// The enrollment token is judged before the metadata (api-13), so a bad
+	// token is charged as a failed attempt whatever the body holds. Register
+	// rechecks it in the transaction before spending it.
+	if presented.Bearer.IsZero() {
+		if h.d.Settings.Registration == identities.ModeEnrollment {
+			return h.registerTxError(ctx, addr, "", 0, "", false, identities.ErrTokenRequired)
+		}
+	} else {
+		if h.d.DB == nil || h.s.Identities == nil {
+			return nil, problem.New(problem.Internal, problem.DetailInternal)
+		}
+		token, err := h.s.Identities.PeekEnrollToken(ctx, h.d.DB.SQL(), presented.Bearer.Reveal())
+		if err != nil {
+			return h.registerTxError(ctx, addr, "", 0, "", false, err)
+		}
+		if token.Replaces && token.IdentityID != nil && !middleware.AcquireClient(ctx, *token.IdentityID) {
+			return oauthErr(ctx, oauth.TooManyRequests(time.Second)), nil
+		}
 	}
 
 	// The body the oauth middleware checked, never the generated request body.
@@ -126,17 +152,6 @@ func (h Handlers) RegisterClient(ctx context.Context, _ api.RegisterClientReques
 		Token:  presented.Bearer,
 	}
 
-	// The credential, never the submitted name, determines the slot.
-	// Register rechecks the token in the transaction before spending it.
-	if !reg.Token.IsZero() {
-		token, err := h.s.Identities.PeekEnrollToken(ctx, h.d.DB.SQL(), reg.Token.Reveal())
-		if err != nil {
-			return h.registerTxError(ctx, addr, method, 0, "", false, err)
-		}
-		if token.Replaces && token.IdentityID != nil && !middleware.AcquireClient(ctx, *token.IdentityID) {
-			return oauthErr(ctx, oauth.TooManyRequests(time.Second)), nil
-		}
-	}
 	hook.Reach(ctx, "identity.register.before_lock")
 	var out identities.Registered
 	txErr := h.d.DB.InTx(ctx, func(tx *sql.Tx) error {
@@ -148,8 +163,8 @@ func (h Handlers) RegisterClient(ctx context.Context, _ api.RegisterClientReques
 		return h.registerTxError(ctx, addr, method, out.Agent.View.ID(), out.Agent.View.Name(), out.Replaced, txErr)
 	}
 
-	kit.Audit(ctx, h.d.Log, "register_client", out.Agent.View.Name(), "ok",
-		slog.Int64("target_identity_id", out.Agent.View.ID()),
+	kit.Audit(ctx, h.d.Log, "register_client", strconv.FormatInt(out.Agent.View.ID(), 10), "ok",
+		slog.String("target_name", out.Agent.View.Name()),
 		slog.String("auth_method", method),
 		slog.Bool("replaced", out.Replaced))
 
@@ -199,14 +214,17 @@ func (h Handlers) registerTxError(ctx context.Context, addr, method string, targ
 			slog.String("auth_method", method),
 			slog.Bool("replaced", replaced),
 		}
-		if targetID > 0 {
-			attrs = append(attrs, slog.Int64("target_identity_id", targetID))
+		target := ""
+		if targetID > 0 { // the id and the name come from one view
+			target = strconv.FormatInt(targetID, 10)
+			attrs = append(attrs, slog.String("target_name", targetName))
 		}
 		// oauth.StoreError always returns non-nil 503 temporarily_unavailable for store.ErrCommitUnknown.
-		kit.Audit(ctx, h.d.Log, "register_client", targetName, oerr.Code, attrs...)
+		kit.Audit(ctx, h.d.Log, "register_client", target, oerr.Code, attrs...)
 	}
 	if oerr != nil {
 		return oauthErr(ctx, oerr), nil
 	}
-	return nil, problem.New(problem.Internal, problem.DetailInternal)
+	// Unexpected: the response error handler logs its type and answers 500.
+	return nil, txErr
 }

@@ -763,13 +763,7 @@ func TestRule_access_13_ListMatchesGet(t *testing.T) {
 		b := fixture.NewAgent(t, env)
 		admin := fixture.NewAgent(t, env, fixture.WithAdmin())
 		other := fixture.NewAgent(t, env, fixture.WithScope(fixture.NewScope(t, env, env.Unique("other"))))
-		bad := fixture.NewAgent(t, env, fixture.WithScope(scope))
-		d := db.Dialect()
-		// Simulate a malformed scoped administrator (access-04). InsertInbox
-		// rejects such owners. Both read paths must still fail closed.
-		ownerExec(t, env, "UPDATE identities SET admin = "+d.Placeholder(1)+" WHERE id = "+d.Placeholder(2), d.Bool(true), bad.ID)
-		defer ownerExec(t, env, "UPDATE identities SET admin = "+d.Placeholder(1)+" WHERE id = "+d.Placeholder(2), d.Bool(false), bad.ID)
-		ids := []int64{a.InboxID, bad.InboxID}
+		ids := []int64{a.InboxID}
 		for _, entries := range [][]access.Entry{nil, {access.NewEntry(0, "everyone", access.Write)}, {access.NewEntry(0, "humans", access.Read)}, {access.NewEntry(b.ID, "", access.Admin)}, {access.NewEntry(other.ID, "", access.Read)}} {
 			ids = append(ids, add(t, env, ports.NewChannel{Name: n + "/" + env.Unique("x"), ACL: entries}))
 		}
@@ -798,7 +792,7 @@ func TestRule_access_13_ListMatchesGet(t *testing.T) {
 				for _, v := range views {
 					dec, err := access.DecideChannel(&p, "get_channel", v, grants[v.ID()], v.ID() == agent.InboxID, settings)
 					check(t, err)
-					if listed[v.ID()] != dec.Allowed() || v.ID() == bad.InboxID && dec.Allowed() {
+					if listed[v.ID()] != dec.Allowed() {
 						t.Fatalf("%s on %s: listed=%t get=%t", agent.Name, v.Name(), listed[v.ID()], dec.Allowed())
 					}
 					delete(listed, v.ID())

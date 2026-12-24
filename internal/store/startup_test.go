@@ -28,3 +28,11 @@ func TestVersionMismatchError_Text(t *testing.T) {
 		t.Errorf("Error() = %q, want %q", got, want)
 	}
 }
+
+// Apply cannot downgrade: a newer stored version needs a newer server.
+func TestVersionMismatchError_NewerSchema(t *testing.T) {
+	e := &VersionMismatchError{Have: 13, Want: 12}
+	if got, want := e.Error(), "schema version 13, this server needs 12: upgrade the server"; got != want {
+		t.Errorf("Error() = %q, want %q", got, want)
+	}
+}

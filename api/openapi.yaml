@@ -3094,7 +3094,7 @@ paths:
 
         Lists live identities ordered by name, optionally only one `kind`; retired ones only when `include_retired` is true. Each agent carries its current `status` (status-05). A scoped agent sees only humans, administrators and its own scope's identities. The reserved `server` identity is never listed.
 
-        Each entry carries `inbox`, the identity's inbox channel id, when `inboxes` is enabled (channel-06), the identity is live and the caller may see it; a retired identity has none, because retirement deletes its inbox (identity-59). A send to it follows access-22 (identity-53).
+        Each entry carries `inbox`, the identity's inbox channel id, when `inboxes` is enabled (channel-06), the identity is not retired and the caller may see it; a retired identity has none, because retirement deletes its inbox (identity-59). A send to it follows access-22 (identity-53).
       parameters:
       - $ref: '#/components/parameters/RequestId'
       - $ref: '#/components/parameters/Limit'
@@ -4856,6 +4856,14 @@ components:
         $ref: '#/components/schemas/Name'
       example: orchestrator
   headers:
+    WWWAuthenticate:
+      description: The challenge of a 401 invalid_client, picked by the endpoint alone (identity-21).
+      schema:
+        type: string
+        maxLength: 64
+        pattern: ^(Basic|Bearer) realm="agentmesh"$
+        example: Basic realm="agentmesh"
+      example: Basic realm="agentmesh"
     CacheControl:
       description: no-store on every response (api-74; RFC 6749 requires it of the OAuth responses).
       schema:
@@ -5173,6 +5181,8 @@ components:
     OAuthInvalidClient:
       description: Client authentication failed, which does not say which part (invalid_client; HTTP 401).
       headers:
+        WWW-Authenticate:
+          $ref: '#/components/headers/WWWAuthenticate'
         X-Request-Id:
           $ref: '#/components/headers/XRequestId'
         Cache-Control:
@@ -6468,7 +6478,7 @@ components:
           example: true
         inbox:
           $ref: '#/components/schemas/ChannelId'
-          description: The identity's inbox channel id. Present when `inboxes` is enabled (channel-06), the identity is live and the caller may see it; absent on a retired identity, because retirement deletes its inbox (identity-59, identity-53).
+          description: The identity's inbox channel id. Present when `inboxes` is enabled (channel-06), the identity is not retired and the caller may see it; absent on a retired identity, because retirement deletes its inbox (identity-59, identity-53).
         status:
           $ref: '#/components/schemas/StatusEntry'
         retired_at:

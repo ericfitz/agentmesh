@@ -15,6 +15,9 @@ set +xv
 repo=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 # shellcheck source=scripts/lib/filestat.sh
 . "$repo/scripts/lib/filestat.sh"
+# shellcheck source=scripts/lib/pg-target.sh
+. "$repo/scripts/lib/pg-target.sh"
+resolve_pg_target "$repo" || { echo "dev-up-smoke: could not resolve Postgres target" >&2; exit 1; }
 scripts_dir=$repo/scripts
 dev_up=$scripts_dir/dev-up.sh
 dev_down=$scripts_dir/dev-down.sh
@@ -22,7 +25,7 @@ dev_db=$scripts_dir/dev-db.sh
 with_keys=$repo/scripts/with-keys.sh
 compose_file=$repo/deploy/compose.yaml
 keys_dir=$HOME/.keys
-project=agentmesh-dev
+project=$pg_project
 all_keys=(AGENTMESH_DEV_PG_SUPER_PW AGENTMESH_TEST_PG_PW AGENTMESH_DEV_PG_OWNER_PW AGENTMESH_DEV_PG_APP_PW)
 
 # shellcheck disable=SC1091 # scripts/docker-endpoint.sh is checked on its own
@@ -291,8 +294,9 @@ label=$(docker inspect --format '{{index .Config.Labels "agentmesh.dev.tls-cert-
 run_hash=$(docker inspect --format '{{index .Config.Labels "com.docker.compose.config-hash"}}' "${server:-none}" 2>/dev/null || true)
 served_fp=$(openssl s_client -connect 127.0.0.1:8421 -servername localhost </dev/null 2>/dev/null | fp || true)
 file_fp=$(fp <"$crt" || true)
+pg_port=$(jq -r '.postgres.port // empty' "$repo/.local/test-db.json" 2>/dev/null || true)
 cfg_hash() {
-	AGENTMESH_DEV_UID=$(id -u) AGENTMESH_DEV_GID=$(id -g) AGENTMESH_DEV_PG_PORT=55433 AGENTMESH_DEV_TLS_SHA256=$1 \
+	AGENTMESH_DEV_UID=$(id -u) AGENTMESH_DEV_GID=$(id -g) AGENTMESH_DEV_PG_PORT=${pg_port:-$pg_base_port} AGENTMESH_DEV_WORKTREE=$pg_worktree AGENTMESH_DEV_TLS_SHA256=$1 \
 		compose config --hash server 2>/dev/null | awk '{print $2}'
 }
 same_hash=$(cfg_hash "$file_sha")

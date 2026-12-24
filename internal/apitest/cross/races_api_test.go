@@ -156,16 +156,6 @@ func assertNoSecretInLog(t *testing.T, rawLog string, forbidden map[string]strin
 	}
 }
 
-func requireProblem(t *testing.T, status int, raw []byte, wantStatus int, wantCode string) {
-	t.Helper()
-	var p struct {
-		Code string `json:"code"`
-	}
-	if status != wantStatus || json.Unmarshal(raw, &p) != nil || p.Code != wantCode {
-		t.Fatalf("HTTP %d code=%q, want %d %s", status, p.Code, wantStatus, wantCode)
-	}
-}
-
 func TestRule_api_72_NameRaces(t *testing.T) {
 	a, b := apitest.StartRealPair(t, func(c *config.Config) {
 		c.RateAuthPerMinute = 100
@@ -294,7 +284,14 @@ func testDeadWatch(t *testing.T, trigger, outcome string, reference map[string][
 	if in.WatchIdle == nil {
 		t.Fatal("missing watch registry probe")
 	}
-	in.Client.Timeout = 20 * time.Second
+	// A wake ends the hold, so its longer timeout only leaves a slow database
+	// time to commit the send.
+	seconds := 8
+	if outcome == "wake" {
+		seconds = 30
+	}
+	timeout := time.Duration(seconds) * time.Second
+	in.Client.Timeout = timeout + 12*time.Second
 	peer := fixture.NewAgent(t, in.Env, fixture.WithAdmin())
 	client := registerForExchange(t, in)
 	basic := base64.StdEncoding.EncodeToString([]byte(url.QueryEscape(client.ClientId) + ":" + url.QueryEscape(*client.ClientSecret)))
@@ -317,8 +314,6 @@ func testDeadWatch(t *testing.T, trigger, outcome string, reference map[string][
 		t.Fatalf("subscribe HTTP %d", st)
 	}
 
-	const seconds = 8
-	const timeout = seconds * time.Second
 	const rid = "da000002-0000-4000-8000-000000000000"
 	target := fmt.Sprintf("/v1/sessions/%s/watch?timeout=%d&channels=%d", sid, seconds, ch)
 	arm, start := hook.Pause(t, "delivery.watch.before_hold")
@@ -407,7 +402,7 @@ func testDeadWatch(t *testing.T, trigger, outcome string, reference map[string][
 	elapsed, after := end.Sub(began), end.Sub(died)
 	t.Logf("watch elapsed=%v after_trigger=%v", elapsed, after)
 	if outcome == "replaced" {
-		requireProblem(t, answer.status, answer.raw, 409, "replaced")
+		requireProblem(t, answer.status, answer.raw, 409, "replaced", false)
 		if after > hangBound {
 			t.Fatal("reset did not end the watch")
 		}
@@ -486,7 +481,7 @@ func checkDeadRequest(t *testing.T, in *apitest.Instance, agent fixture.Agent, o
 	request := func(a fixture.Agent) []byte {
 		t.Helper()
 		st, raw := in.Do(t, r.method, r.path, &a, r.body, "X-Request-Id", rid)
-		requireProblem(t, st, raw, 401, "unauthenticated")
+		requireProblem(t, st, raw, 401, "unauthenticated", false)
 		return raw
 	}
 	raw := request(agent)

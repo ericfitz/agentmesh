@@ -41,6 +41,12 @@ const (
 	// maxJWKSFileBytes caps --jwks-file reads before JSON parsing.
 	maxJWKSFileBytes = 64 << 10 // 64 KiB
 
+	// The bounds of admin schema apply --lease. The applier needs the lease
+	// above its lock wait plus a margin (45s); a dead run's lease has to
+	// expire before --take-over, so it is at most a day.
+	minSchemaLease = time.Minute
+	maxSchemaLease = 24 * time.Hour
+
 	// hostAdminMaxOpenConns keeps the one-shot CLI pool small so running a
 	// host command alongside serving replicas stays well within ADB limits.
 	hostAdminMaxOpenConns = 2
@@ -62,12 +68,20 @@ func runAdmin(ctx context.Context, args, env []string, stdout, stderr io.Writer)
 			return usageError(stderr, "unknown admin command: "+nameOr(args[2], 3)+" (want admin schema apply)")
 		}
 		vals, msg := parseFlagSet("admin schema apply", args, 3, flagSpec{
-			optional: []string{"take-over"},
+			optional: []string{"take-over", "lease"},
 		})
 		if msg != "" {
 			return usageError(stderr, msg)
 		}
-		return adminApply(ctx, vals["config"], vals["take-over"], env, stdout, stderr)
+		var lease time.Duration // zero: applier.DefaultLease
+		if v := vals["lease"]; v != "" {
+			d, err := time.ParseDuration(v)
+			if err != nil || d < minSchemaLease || d > maxSchemaLease {
+				return usageError(stderr, "admin schema apply: --lease needs a duration from 1m to 24h")
+			}
+			lease = d
+		}
+		return adminApply(ctx, vals["config"], vals["take-over"], lease, env, stdout, stderr)
 	case "identity":
 		return runAdminIdentity(ctx, args, env, stdout, stderr)
 	case "enrollment-token":
@@ -82,7 +96,7 @@ func runAdmin(ctx context.Context, args, env []string, stdout, stderr io.Writer)
 // adminApply applies the schema as the owner (db_user is the owner's
 // login). It prints its holder before the first statement, then the
 // versions and the statement count. It never takes over a lease by itself.
-func adminApply(ctx context.Context, cfgPath, takeOver string, env []string, stdout, stderr io.Writer) int {
+func adminApply(ctx context.Context, cfgPath, takeOver string, lease time.Duration, env []string, stdout, stderr io.Writer) int {
 	const cmd = "admin schema apply"
 	cfg, err := config.Load(cfgPath, env)
 	if err != nil {
@@ -104,7 +118,7 @@ func adminApply(ctx context.Context, cfgPath, takeOver string, env []string, std
 	holder := applier.NewHolder()
 	_, _ = fmt.Fprintf(stdout, "holder %s\n", holder)
 	res, err := applier.Apply(ctx, db.SQL(), db.Dialect(), db.Dialect().Catalog(cfg.DBOwner), applier.Options{
-		Owner: cfg.DBOwner, RuntimeRole: cfg.DBRuntimeRole, Holder: holder, TakeOver: takeOver, Files: files,
+		Owner: cfg.DBOwner, RuntimeRole: cfg.DBRuntimeRole, Holder: holder, TakeOver: takeOver, Lease: lease, Files: files,
 		Log: middleware.NewLogger(stdout, cfg.LogLevel),
 	})
 	if held, ok := errors.AsType[*applier.LeaseHeldError](err); ok {
@@ -114,21 +128,33 @@ func adminApply(ctx context.Context, cfgPath, takeOver string, env []string, std
 		}
 		return fail(stderr, cmd, fmt.Sprintf("the schema lease is held by %s and expired at %s; nothing changed. "+
 			"Confirm first that the old run has stopped, then run: %s",
-			held.Holder, at, takeOverCommand(cfgPath, held.Holder)), nil)
+			held.Holder, at, takeOverCommand(cfgPath, held.Holder, lease)), nil)
 	}
 	if err != nil {
-		if unreachable(cfg.DBEngine, err) {
-			return fail(stderr, cmd, "store unreachable"+oraCode(err), nil)
-		}
-		return fail(stderr, cmd, "apply", err)
+		return applyFailed(stderr, db.Dialect(), err)
 	}
 	_, _ = fmt.Fprintf(stdout, "applied %d -> %d, %d statements\n", res.FromVersion, res.ToVersion, res.Statements)
 	return exitOK
 }
 
-// takeOverCommand is the recovery command, quoted for POSIX sh.
-func takeOverCommand(cfgPath, holder string) string {
-	return "agentmesh-server admin schema apply --config " + shQuote(cfgPath) + " --take-over " + shQuote(holder)
+// applyFailed reports a failed apply. It may have run statements already
+// (Oracle's DDL commits by itself), and the message says so.
+func applyFailed(w io.Writer, d dialect.Dialect, err error) int {
+	const cmd, partly = "admin schema apply", "; the schema may be partly applied"
+	if unreachable(d.Engine(), err) {
+		return fail(w, cmd, "store unreachable"+partly, store.Describe(d, "apply", err))
+	}
+	return fail(w, cmd, "apply failed"+partly, err)
+}
+
+// takeOverCommand is the recovery command, quoted for POSIX sh. It keeps this
+// run's --lease, so the resumed run does not fall back to the default.
+func takeOverCommand(cfgPath, holder string, lease time.Duration) string {
+	cmd := "agentmesh-server admin schema apply --config " + shQuote(cfgPath) + " --take-over " + shQuote(holder)
+	if lease > 0 {
+		cmd += " --lease " + lease.String()
+	}
+	return cmd
 }
 
 // shQuote single-quotes s for POSIX sh: each ' becomes four characters
@@ -161,18 +187,12 @@ func hostAdminStore(ctx context.Context, cfgPath string, env []string, cmd strin
 		}
 		return nil, nil, fail(stderr, cmd, "start check", err)
 	}
-	// Mirrors internal/wire/delivery.go so CreateAgent (Inbox) and Retire
-	// (OnRetire) share the same delivery store configuration as the serving
-	// binary (including Log for endSessions diagnostics).
+	// Host commands reach only the delivery store's inbox, retire and reset
+	// seams, which read just these two options.
 	ch := channels.NewStore(db)
 	del := storedelivery.NewStore(db, ch, storedelivery.Options{
-		Log:                         middleware.NewLogger(stderr, cfg.LogLevel),
-		Inboxes:                     cfg.InboxesEnabled,
-		SessionRetention:            cfg.SessionRetention,
-		SessionLease:                cfg.SessionLease,
-		CatchupMaxAge:               cfg.CatchupMaxAge,
-		CatchupMaxMessages:          cfg.CatchupMaxMessages,
-		MaxSubscriptionsPerIdentity: cfg.MaxSubscriptionsPerIdentity,
+		Log:     middleware.NewLogger(stderr, cfg.LogLevel),
+		Inboxes: cfg.InboxesEnabled,
 	})
 	ids := identities.NewStore(db, identities.Seams{Inbox: del, Retire: del, Reset: del})
 	return db, ids, exitOK
@@ -183,11 +203,13 @@ func hostAdminStore(ctx context.Context, cfgPath string, env []string, cmd strin
 // locks the administrator list, finds the identity and calls fn with its id;
 // then it audits the outcome (log-05). fn answers ports.ErrNotFound for an
 // identity that has gone, and the id of a row it inserted, or 0, which is
-// reported when the commit's outcome is unknown.
+// reported when the commit's outcome is unknown. okAttrs are added to the audit
+// line of a success; fn may set them.
 //
 // Global lock order: lock_rows("admins") -> ViewByName (on tx) -> fn's locks.
 func hostIdentityCommand(ctx context.Context, cfgPath, idName, cmd, op string, env []string, stderr io.Writer,
 	fn func(ctx context.Context, tx *sql.Tx, db *store.DB, ids *identities.Store, id int64) (inserted int64, err error),
+	okAttrs ...*slog.Attr,
 ) int {
 	if !name.ValidComponent(idName) {
 		return failHostProblem(ctx, stderr, cmd, op, "", nil,
@@ -227,7 +249,11 @@ func hostIdentityCommand(ctx context.Context, cfgPath, idName, cmd, op string, e
 	if err != nil {
 		return failHostProblem(txCtx, stderr, cmd, op, target, db, err, inserted, targetName)
 	}
-	hostAudit(ctx, stderr, op, target, "ok", targetName)
+	attrs := []slog.Attr{targetName}
+	for _, a := range okAttrs {
+		attrs = append(attrs, *a)
+	}
+	hostAudit(ctx, stderr, op, target, "ok", attrs...)
 	return exitOK
 }
 
@@ -332,11 +358,18 @@ func failHostProblem(ctx context.Context, stderr io.Writer, cmd, operation, targ
 		hostAudit(ctx, stderr, operation, target, string(pe.Code), attrs...)
 	}
 	if commitUnknown {
-		msg := string(pe.Code) + ": commit outcome unknown; inspect database state before retrying"
-		if allocatedID > 0 {
-			msg = fmt.Sprintf("%s: commit outcome unknown (allocated id %d); inspect database state before retrying", pe.Code, allocatedID)
+		var ids []string
+		if target != "" {
+			ids = append(ids, "target "+target)
 		}
-		return fail(stderr, cmd, msg, nil)
+		if allocatedID > 0 {
+			ids = append(ids, fmt.Sprintf("allocated id %d", allocatedID))
+		}
+		msg := string(pe.Code) + ": commit outcome unknown"
+		if len(ids) > 0 {
+			msg += " (" + strings.Join(ids, ", ") + ")"
+		}
+		return fail(stderr, cmd, msg+"; inspect database state before retrying", nil)
 	}
 	msg := string(pe.Code)
 	if len(pe.Errors) > 0 {

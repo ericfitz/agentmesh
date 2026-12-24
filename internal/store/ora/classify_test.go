@@ -11,10 +11,10 @@ import (
 	"testing"
 	"time"
 
-	goora "github.com/sijms/go-ora/v2"
-	"github.com/sijms/go-ora/v2/configurations"
-	"github.com/sijms/go-ora/v2/network"
-	"github.com/sijms/go-ora/v2/trace"
+	goora "github.com/sijms/go-ora/v3"
+	"github.com/sijms/go-ora/v3/configurations"
+	"github.com/sijms/go-ora/v3/network"
+	"github.com/sijms/go-ora/v3/trace"
 
 	"github.com/ericfitz/agentmesh/internal/store/dialect"
 )
@@ -71,6 +71,7 @@ func TestClassify_Codes(t *testing.T) {
 		{"ORA-12505", oraErr(12505), dialect.LostConnection},
 		{"ORA-12506", oraErr(12506), dialect.LostConnection},
 		{"ORA-12521", oraErr(12521), dialect.LostConnection},
+		{"ORA-12523", oraErr(12523), dialect.LostConnection},
 		{"ORA-12526", oraErr(12526), dialect.LostConnection},
 		{"ORA-12527", oraErr(12527), dialect.LostConnection},
 		{"ORA-12547", oraErr(12547), dialect.LostConnection},
@@ -94,6 +95,12 @@ func TestClassify_Codes(t *testing.T) {
 		{"ORA-01031", oraErr(1031), dialect.Privilege},
 		{"ORA-00942", oraErr(942), dialect.Privilege},
 		{"ORA-41900", oraErr(41900), dialect.Privilege},
+		{"ORA-01005", oraErr(1005), dialect.LoginRefused},
+		{"ORA-01017", oraErr(1017), dialect.LoginRefused},
+		{"ORA-01045", oraErr(1045), dialect.LoginRefused},
+		{"ORA-28000 account locked", oraErr(28000), dialect.LoginRefused},
+		{"ORA-28001 password expired", oraErr(28001), dialect.LoginRefused},
+		{"ORA-28002 password expiring", oraErr(28002), dialect.LoginRefused},
 		{"unlisted code", oraErr(904), dialect.Other},
 		{"driver.ErrBadConn", fmt.Errorf("op: %w", driver.ErrBadConn), dialect.LostConnection},
 		{"io.EOF", fmt.Errorf("op: %w", io.EOF), dialect.LostConnection},
@@ -137,6 +144,21 @@ func TestClassify_DriverText(t *testing.T) {
 		{"after the context ended", errors.Join(context.Canceled, lost), dialect.Other},
 		{"longer text", errors.New("x: closed connection"), dialect.Other},
 	})
+}
+
+// TestClassify_DriverTextFormats: go-ora's negotiation and protocol-desync
+// texts, copied from its source (#246): it cannot be driven to them here.
+func TestClassify_DriverTextFormats(t *testing.T) {
+	var rows []row
+	for _, text := range []string{
+		"advanced negotiation error: during receive header",
+		"TTC error: received code 99 during response reading",
+		"receive abnormal packet type 1 instead of data packet",
+		"unsupported packet type: 99",
+	} {
+		rows = append(rows, row{text, fmt.Errorf("op: %w", errors.New(text)), dialect.LostConnection})
+	}
+	check(t, rows)
 }
 
 // dialListener returns go-ora's error for a listener that answers the connect

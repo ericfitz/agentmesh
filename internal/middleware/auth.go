@@ -3,7 +3,6 @@ package middleware
 import (
 	"context"
 	"errors"
-	"fmt"
 	"log/slog"
 	"net/http"
 	"strings"
@@ -25,7 +24,7 @@ const (
 // LookupBound bounds the token lookups of one replica (api-34): at most
 // Slots at once, a request waiting at most Wait for a slot, each lookup
 // running at most Timeout. Class sorts a lookup's store error; Log takes
-// the error type of an unexpected failure (never the token or its hash).
+// the class of a failed lookup (never the token or its hash).
 type LookupBound struct {
 	Slots         int
 	Wait, Timeout time.Duration
@@ -58,7 +57,8 @@ func unauthenticated() *problem.Error {
 // b.Wait answers unavailable (server busy, retryable). The lookup runs on
 // the request's goroutine under b.Timeout, and its slot is released once,
 // when Lookup has returned: a client that goes away only cancels the
-// context. A request that needs no lookup takes no slot.
+// context. A request that needs no lookup takes no slot. A client that left
+// before or during the lookup is recorded as 499, not as a failure.
 func Bearer(auth Authenticator, b LookupBound) func(http.Handler) http.Handler {
 	slots := make(chan struct{}, b.Slots)
 	return func(next http.Handler) http.Handler {
@@ -84,17 +84,24 @@ func Bearer(auth Authenticator, b LookupBound) func(http.Handler) http.Handler {
 				return
 			}
 			if !acquire(r.Context(), slots, b.Wait) {
+				if lookupAbandoned(w, r, b, nil) {
+					return
+				}
 				busy := problem.New(problem.Unavailable, problem.DetailServerBusy)
 				busy.Retryable = true
 				problem.Write(w, r, busy)
 				return
 			}
 			p, timedOut, err := lookup(r.Context(), auth, credential.Hash(raw), b.Timeout, slots)
-			if timedOut && r.Context().Err() == nil {
+			if lookupAbandoned(w, r, b, err) {
+				return
+			}
+			if timedOut {
 				// The lookup's own deadline, whatever the driver returned:
 				// go-ora gives a connection break or ORA-01013 (both Other),
 				// and a result that arrives only after the deadline is
 				// refused as well, never handed on.
+				warnUnavailable(r, b, "token lookup timed out", err)
 				problem.Write(w, r, StoreProblem(dialect.LostConnection, false))
 				return
 			}
@@ -150,27 +157,42 @@ func lookup(ctx context.Context, auth Authenticator, hash string, timeout time.D
 	return p, lctx.Err() != nil, err
 }
 
+// lookupAbandoned ends a request whose client left before or during its
+// lookup (ClientGone), whatever the lookup returned: nothing runs for it.
+func lookupAbandoned(w http.ResponseWriter, r *http.Request, b LookupBound, err error) bool {
+	if !ClientGone(w, r) {
+		return false
+	}
+	if b.Log != nil {
+		b.Log.LogAttrs(r.Context(), slog.LevelDebug, "token lookup ended: client gone",
+			slog.String("request_id", RequestIDFrom(r.Context())),
+			slog.String("error_class", b.Class(err).String()))
+	}
+	return true
+}
+
 // lookupProblem answers a failed lookup that did not time out: the store
 // classes of a store that cannot answer now are unavailable and retryable; anything
-// else is internal, its type logged at error level unless the client has
-// gone (debug).
+// else is internal, its class logged at error level.
 func lookupProblem(r *http.Request, err error, b LookupBound) *problem.Error {
-	switch c := b.Class(err); c {
-	case dialect.LostConnection, dialect.SessionLimit, dialect.LockTimeout, dialect.Serialization, dialect.Deadlock:
-		return StoreProblem(c, false)
-	}
-	if r.Context().Err() != nil {
-		// The client went away: nobody reads the answer, and it is no fault.
-		if b.Log != nil {
-			b.Log.LogAttrs(r.Context(), slog.LevelDebug, "token lookup ended: client gone",
-				slog.String("request_id", RequestIDFrom(r.Context())))
-		}
-		return problem.New(problem.Internal, problem.DetailInternal)
+	if p := StoreProblem(b.Class(err), false); p.Code == problem.Unavailable {
+		warnUnavailable(r, b, "token lookup unavailable", err)
+		return p
 	}
 	if b.Log != nil {
 		b.Log.LogAttrs(r.Context(), slog.LevelError, "token lookup failed",
 			slog.String("request_id", RequestIDFrom(r.Context())),
-			slog.String("error_type", fmt.Sprintf("%T", err)))
+			slog.String("error_class", b.Class(err).String()))
 	}
 	return problem.New(problem.Internal, problem.DetailInternal)
+}
+
+// warnUnavailable logs why a lookup answers unavailable: the store error's
+// class, never its text.
+func warnUnavailable(r *http.Request, b LookupBound, msg string, err error) {
+	if b.Log != nil {
+		b.Log.LogAttrs(r.Context(), slog.LevelWarn, msg,
+			slog.String("request_id", RequestIDFrom(r.Context())),
+			slog.String("error_class", b.Class(err).String()))
+	}
 }

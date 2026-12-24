@@ -7,9 +7,6 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/jackc/pgx/v5/pgconn"
-	"github.com/sijms/go-ora/v2/network"
-
 	"github.com/ericfitz/agentmesh/internal/store/dialect"
 	"github.com/ericfitz/agentmesh/internal/store/schema"
 )
@@ -27,7 +24,11 @@ type VersionMismatchError struct {
 }
 
 func (e *VersionMismatchError) Error() string {
-	return fmt.Sprintf("schema version %d, this server needs %d: run agentmesh-server admin schema apply", e.Have, e.Want)
+	step := "run agentmesh-server admin schema apply"
+	if e.Have > e.Want {
+		step = "upgrade the server" // apply cannot downgrade
+	}
+	return fmt.Sprintf("schema version %d, this server needs %d: %s", e.Have, e.Want, step)
 }
 
 // CheckStartup runs the server's start checks on db, in order: the login
@@ -85,8 +86,7 @@ func (d *DB) ownsSchema(ctx context.Context) (bool, error) {
 }
 
 // schemaVersion reads the stored schema version: 0 when the table is not
-// there for the login (Postgres 42P01; Oracle ORA-00942, which also answers
-// a table the login holds no grant on) or holds no row. The engines diverge
+// there for the login (dialect.Dialect.NoTable) or holds no row. The engines diverge
 // when the login lacks SELECT on schema_version: Oracle reads version 0
 // (ORA-00942 hides a missing grant as absence) and Postgres returns 42501
 // described; both fail closed.
@@ -96,18 +96,8 @@ func (d *DB) schemaVersion(ctx context.Context) (int, error) {
 	switch {
 	case err == nil:
 		return v, nil
-	case errors.Is(err, sql.ErrNoRows), noTable(err):
+	case errors.Is(err, sql.ErrNoRows), d.d.NoTable(err):
 		return 0, nil
 	}
 	return 0, d.Describe("store: start check: read the schema version", err)
-}
-
-// noTable reports an undefined-table answer: SQLSTATE 42P01 or ORA-00942.
-func noTable(err error) bool {
-	var pe *pgconn.PgError
-	if errors.As(err, &pe) {
-		return pe.Code == "42P01"
-	}
-	var oe *network.OracleError
-	return errors.As(err, &oe) && oe.ErrCode == 942
 }

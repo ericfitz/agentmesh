@@ -55,7 +55,7 @@ func checkCount(t *testing.T, in *apitest.Instance, want int, query string, args
 
 // Check the problem envelope too. A denial must never carry the stored
 // success fields (such as seq, created_at or the target identity).
-func replayProblem(t *testing.T, status int, raw []byte, want int, code string, retry bool) map[string]any {
+func requireProblem(t *testing.T, status int, raw []byte, want int, code string, retry bool) map[string]any {
 	t.Helper()
 	var fields map[string]any
 	if status != want || json.Unmarshal(raw, &fields) != nil || fields["code"] != code ||
@@ -66,7 +66,7 @@ func replayProblem(t *testing.T, status int, raw []byte, want int, code string, 
 		switch key {
 		case "type", "title", "status", "code", "detail", "retryable", "request_id", "errors":
 		default:
-			t.Fatal("unexpected field on replay refusal")
+			t.Fatal("unexpected problem field")
 		}
 	}
 	return fields
@@ -175,7 +175,7 @@ func TestRule_api_51_FingerprintParts(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			st, raw := send(t, tc.path, tc.content, tc.session)
-			replayProblem(t, st, raw, 409, "conflict", false)
+			requireProblem(t, st, raw, 409, "conflict", false)
 		})
 	}
 }
@@ -343,7 +343,7 @@ func TestRule_api_51_ReplayAfterAuthorizationLost(t *testing.T) {
 				}
 			}
 			st, raw = send()
-			replayProblem(t, st, raw, tc.status, tc.code, false)
+			requireProblem(t, st, raw, tc.status, tc.code, false)
 			checkCount(t, in, 1, "SELECT COUNT(*) FROM messages WHERE channel_id="+in.Env.DB.Dialect().Placeholder(1), ch)
 		})
 	}
@@ -375,7 +375,7 @@ func TestRule_api_51_ConcurrentSameKeyAPI(t *testing.T) {
 	if err != nil {
 		t.Fatal("concurrent send failed")
 	}
-	replayProblem(t, st, raw, 409, "conflict", true)
+	requireProblem(t, st, raw, 409, "conflict", true)
 	release()
 	winner := <-done
 	if winner.err != nil {
@@ -398,7 +398,7 @@ func storedConflict(t *testing.T, in *apitest.Instance, a fixture.Agent, method,
 	call := func() map[string]any {
 		t.Helper()
 		st, raw := in.Do(t, method, path, &a, body, idemHeader, key, "X-Request-Id", rid)
-		return replayProblem(t, st, raw, 409, "conflict", false)
+		return requireProblem(t, st, raw, 409, "conflict", false)
 	}
 	first := call()
 	p := in.Env.DB.Dialect().Placeholder
@@ -505,7 +505,7 @@ func TestRule_api_51_ReplayAfterSessionClosed(t *testing.T) {
 			t.Fatalf("close HTTP %d", st)
 		}
 	}, headers...)
-	replayProblem(t, st, raw, 404, "not_found", false)
+	requireProblem(t, st, raw, 404, "not_found", false)
 	audits := auditLinesFrom(t, in.LogText()[before:])
 	if len(audits) != 1 || audits[0]["operation"] != "revoke_enrollment_token" || audits[0]["outcome"] != "not_found" {
 		t.Fatal("expected one audit for the new session refusal")
@@ -530,9 +530,9 @@ func TestRule_api_51_ReplayByDemotedAdmin(t *testing.T) {
 			}
 			point := map[string]string{"retireIdentity": "identity.retire.before_lock", "revokeEnrollmentToken": "identity.revoke_enrollment_token.before_lock"}[op]
 			st, raw := pausedAdminPost(t, in, admin, path, point, func() { changeAdmin(t, in, admin, false) }, idemHeader, key)
-			replayProblem(t, st, raw, 403, "forbidden", false)
+			requireProblem(t, st, raw, 403, "forbidden", false)
 			st, raw = in.Do(t, "POST", path, &admin, nil, idemHeader, key)
-			replayProblem(t, st, raw, 403, "forbidden", false)
+			requireProblem(t, st, raw, 403, "forbidden", false)
 		})
 	}
 }
@@ -573,7 +573,7 @@ func TestRule_api_51_ReplayByRetiredCaller(t *testing.T) {
 					t.Fatal(db.Describe("retire the caller", err))
 				}
 			}, idemHeader, key)
-			replayProblem(t, st, raw, 401, "unauthenticated", false)
+			requireProblem(t, st, raw, 401, "unauthenticated", false)
 		})
 	}
 }
@@ -605,7 +605,7 @@ func TestRule_api_52_DenialNotStoredAPI(t *testing.T) {
 	target := fixture.NewAgent(t, in.Env)
 	path, key := retirePath(target.ID), in.Env.Unique("denial")
 	st, raw := pausedAdminPost(t, in, admin, path, "identity.retire.before_lock", func() { changeAdmin(t, in, admin, false) }, idemHeader, key)
-	replayProblem(t, st, raw, 403, "forbidden", false)
+	requireProblem(t, st, raw, 403, "forbidden", false)
 	p := in.Env.DB.Dialect().Placeholder
 	checkCount(t, in, 0, "SELECT COUNT(*) FROM idem_receipts WHERE identity_id="+p(1)+" AND idem_key="+p(2), admin.ID, key)
 	retired := "SELECT COUNT(*) FROM identities WHERE retired_at IS NOT NULL AND id=" + p(1)
@@ -625,7 +625,7 @@ func TestRule_api_50_HeaderForm(t *testing.T) {
 	// outside api-50's printable ASCII range.
 	for _, key := range []string{"", strings.Repeat("k", 129), "probe\tcontrol", "probeé"} {
 		st, raw := in.Do(t, "POST", messagesPath(ch), &a, map[string]string{"content": "invalid key"}, idemHeader, key)
-		fields := replayProblem(t, st, raw, 400, "validation", false)
+		fields := requireProblem(t, st, raw, 400, "validation", false)
 		// A tab in a JSON string is escaped, including inside errors.
 		encodedKey := strings.ReplaceAll(key, "\t", `\t`)
 		if detail, ok := fields["detail"].(string); !ok || detail == "" || (key != "" && (strings.Contains(detail, key) || bytes.Contains(raw, []byte(encodedKey)))) {

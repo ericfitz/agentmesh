@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -233,5 +234,45 @@ func TestClientAssertion_UnknownClientSameSteps(t *testing.T) {
 		if store.calls != 1 || store.keyReads != 1 || clocks != 1 {
 			t.Errorf("%s: lookups=%d key reads=%d clock reads=%d, want 1 each", id, store.calls, store.keyReads, clocks)
 		}
+	}
+}
+
+func TestClientAssertion_Accepted(t *testing.T) {
+	issuer := "https://issuer.test"
+	k := genTestEdKey(t, "")
+	store := &fakeClientStore{
+		views: map[string]access.IdentityView{"known": access.NewIdentityView(20, "known", access.Agent, false, nil, false)},
+		creds: map[int64]identities.Credential{20: {ID: 200, Kind: authMethodJWT}},
+		keys:  map[int64][]credential.JWK{200: {k.jwk}},
+	}
+	now := time.Now()
+	a := NewAuthenticator(nil, store, nil, issuer)
+	a.queryer = func() dialect.Queryer { return nil }
+	a.clockNow = func(context.Context) (time.Time, error) { return now, nil }
+	var recorded string
+	a.recordJTI = func(_ context.Context, id int64, jti string, _ time.Time) error {
+		recorded = fmt.Sprintf("%d %s", id, jti)
+		return nil
+	}
+	raw := signEdRaw(`{"alg":"EdDSA"}`, mustJSON(t, map[string]any{
+		"iss": "known", "sub": "known", "aud": issuer, "iat": now.Unix(), "exp": now.Add(2 * time.Minute).Unix(), "jti": "j1",
+	}), k.priv)
+	form := map[string]string{"client_id": "known", "client_assertion_type": AssertionTypeJWTBearer, "client_assertion": raw}
+	got, err := a.Client(ctxWithPresented(Presented{}), form, "192.0.2.1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.View.ID() != 20 || got.CredentialID != 200 || got.Method != authMethodJWT || recorded != "20 j1" {
+		t.Fatalf("client = %+v, recorded %q", got, recorded)
+	}
+}
+
+// With the attempt limiter wired and no source address, authentication fails
+// instead of running unlimited.
+func TestAuthenticator_NoSourceAddressFails(t *testing.T) {
+	a := NewAuthenticator(nil, nil, NewAttempts(1, time.Now), "")
+	_, err := a.Client(t.Context(), nil, "")
+	if err == nil || errors.Is(err, ErrClient) {
+		t.Fatalf("err = %v, want a server fault", err)
 	}
 }

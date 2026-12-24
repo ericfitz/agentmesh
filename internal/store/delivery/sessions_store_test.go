@@ -361,7 +361,7 @@ func TestSession_UnclosedLastSlot(t *testing.T) {
 		who := fixture.NewAgent(t, env).ID
 		openFor(t, db, sessionStore(db, 100), who, delivery.OpenParams{})
 		fixture.FillLapsed(t, env, who, 199)
-		if _, _, err := competingOpens(t, env, who, delivery.OpenParams{}); !errors.Is(err, delivery.ErrSessionLimit) {
+		if _, _, err := competingOpens(t, env, who, delivery.OpenParams{}); !errors.Is(err, delivery.ErrUnclosedSessionLimit) {
 			t.Fatalf("competing open: %v, want session limit", err)
 		}
 		var count int

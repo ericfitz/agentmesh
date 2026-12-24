@@ -69,19 +69,19 @@ func TestRule_api_35_HostCheck(t *testing.T) {
 		t.Helper()
 		body := string(raw)
 		if status != 400 {
-			t.Errorf("%s: status %d %s, want 400", name, status, body)
+			t.Errorf("%s: status %d %s, want 400", name, status, apitest.Redact(raw))
 		}
 		if strings.Contains(body, "evil-marker") || strings.Contains(body, "4242") {
-			t.Errorf("%s: the refused Host is in the answer: %s", name, body)
+			t.Errorf("%s: the refused Host is in the answer: %s", name, apitest.Redact(raw))
 		}
 		if oauth {
 			if strings.TrimSpace(body) != `{"error":"invalid_request"}` {
-				t.Errorf("%s: body %s, want the OAuth error invalid_request", name, body)
+				t.Errorf("%s: body %s, want the OAuth error invalid_request", name, apitest.Redact(raw))
 			}
 			return
 		}
 		if code, _, _ := in.Problem(t, raw); code != "validation" || !strings.Contains(body, "host not allowed") {
-			t.Errorf("%s: %s, want validation with the fixed detail", name, body)
+			t.Errorf("%s: %s, want validation with the fixed detail", name, apitest.Redact(raw))
 		}
 	}
 
@@ -103,11 +103,11 @@ func TestRule_api_35_HostCheck(t *testing.T) {
 	// literal and the issuer's host with another port.
 	for _, host := range []string{u.Host, "localhost:" + u.Port(), "LOCALHOST", "127.0.0.1:1", u.Hostname() + ":9"} {
 		if status, raw := doHost(t, in, "GET", "/livez", host, "", ""); status != 200 {
-			t.Errorf("Host %q: status %d %s, want 200", host, status, raw)
+			t.Errorf("Host %q: status %d %s, want 200", host, status, apitest.Redact(raw))
 		}
 	}
 	if status, raw := doHost(t, in, "GET", "/v1/whoami", u.Host, ag.Token, ""); status != 200 {
-		t.Errorf("whoami with the instance's own Host: %d %s", status, raw)
+		t.Errorf("whoami with the instance's own Host: %d %s", status, apitest.Redact(raw))
 	}
 	// The edge: a path that matches no operation is answered before the check.
 	if status, _ := doHost(t, in, "GET", "/v1/no-such-path", foreignHost, ag.Token, ""); status != 404 {
@@ -151,19 +151,19 @@ func TestRule_api_35_RequestForms(t *testing.T) {
 	// HTTP/1.0 with no Host: refused.
 	status, body := rawAnswer(t, in, "GET /livez HTTP/1.0")
 	if !strings.HasPrefix(status, "400") || !strings.Contains(body, "host not allowed") {
-		t.Errorf("HTTP/1.0 without Host: %s %s", status, body)
+		t.Errorf("HTTP/1.0 without Host: %s %s", status, apitest.Redact([]byte(body)))
 	}
 	// Absolute form: judged by the host of the target, whatever the Host header says.
 	status, body = rawAnswer(t, in, "GET http://evil-marker.example/livez HTTP/1.1\r\nHost: "+u.Host)
 	if !strings.HasPrefix(status, "400") || !strings.Contains(body, "host not allowed") {
-		t.Errorf("absolute form with a foreign target: %s %s", status, body)
+		t.Errorf("absolute form with a foreign target: %s %s", status, apitest.Redact([]byte(body)))
 	}
 	if strings.Contains(body, "evil-marker") {
-		t.Errorf("the refused value is in the body: %s", body)
+		t.Errorf("the refused value is in the body: %s", apitest.Redact([]byte(body)))
 	}
 	// The same form with an allowed target is served, even if the Host header is foreign.
 	if status, body = rawAnswer(t, in, "GET http://"+u.Host+"/livez HTTP/1.1\r\nHost: evil-marker.example"); !strings.HasPrefix(status, "200") {
-		t.Errorf("absolute form with an allowed target: %s %s", status, body)
+		t.Errorf("absolute form with an allowed target: %s %s", status, apitest.Redact([]byte(body)))
 	}
 	if strings.Contains(strings.TrimPrefix(in.LogText(), mark), "evil-marker") {
 		t.Error("the refused value is in the log")

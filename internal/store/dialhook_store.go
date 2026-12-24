@@ -33,7 +33,7 @@ func OpenForTest(ctx context.Context, cfg Config, wrap func(net.Conn) net.Conn) 
 // Freezer's read would then wait on its own close signal forever).
 func dialWrapped(ctx context.Context, network, addr string, wrap func(net.Conn) net.Conn) (net.Conn, error) {
 	var d net.Dialer
-	c, err := d.DialContext(ctx, network, addr)
+	c, err := d.DialContext(dialContext(ctx), network, addr)
 	if err != nil {
 		return nil, err
 	}

@@ -11,8 +11,8 @@ import (
 	"testing"
 	"time"
 
-	goora "github.com/sijms/go-ora/v2"
-	"github.com/sijms/go-ora/v2/network"
+	goora "github.com/sijms/go-ora/v3"
+	"github.com/sijms/go-ora/v3/network"
 
 	"github.com/ericfitz/agentmesh/internal/store/dialect"
 )

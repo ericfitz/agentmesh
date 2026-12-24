@@ -116,7 +116,8 @@ func NoteChannel(ctx context.Context, name string) {
 // problem's code, the identity's name once authenticated, and the session and
 // channel once a handler notes them (NoteSession, NoteChannel). No header value, query value or body byte is logged
 // (log-03). A request whose handler panicked is logged as the 500 internal
-// that Recover answers.
+// that Recover answers, or, when the answer had started, with the status sent
+// and the code internal, at level error.
 func AccessLog(log *slog.Logger) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -127,8 +128,13 @@ func AccessLog(log *slog.Logger) func(http.Handler) http.Handler {
 			completed := false
 			defer func() {
 				status, code := sw.status, problem.WrittenCode(ctx)
-				if !completed && status == 0 {
-					status, code = http.StatusInternalServerError, problem.Internal
+				// A panic after the answer started keeps the status that was
+				// sent, but is not a success.
+				if !completed {
+					code = problem.Internal
+					if status == 0 {
+						status = http.StatusInternalServerError
+					}
 				}
 				if status == 0 {
 					status = http.StatusOK
@@ -143,7 +149,7 @@ func AccessLog(log *slog.Logger) func(http.Handler) http.Handler {
 					route = info.op.Path
 				}
 				level := slog.LevelInfo
-				if status >= 500 {
+				if status >= 500 || code == problem.Internal {
 					level = slog.LevelError
 				}
 				attrs := []slog.Attr{

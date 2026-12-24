@@ -106,13 +106,13 @@ func NewAuthenticator(db *store.DB, creds ClientStore, attempts *Attempts, issue
 }
 
 func (a *Authenticator) fail(clientID, addr string) {
-	if a.attempts != nil && addr != "" {
+	if a.attempts != nil {
 		a.attempts.Fail(clientID, addr)
 	}
 }
 
 func (a *Authenticator) checkBlocked(clientID, addr string) *Error {
-	if a.attempts == nil || addr == "" {
+	if a.attempts == nil {
 		return nil
 	}
 	if ra, blocked := a.attempts.Blocked(clientID, addr); blocked {
@@ -123,9 +123,15 @@ func (a *Authenticator) checkBlocked(clientID, addr string) *Error {
 
 // Client authenticates the request's client by its credential's method.
 //
+// Without HTTP Basic it takes the private_key_jwt branch: the keys are those of
+// the form client_id, the client_assertion must verify under them for a live
+// agent registered with that method, and its jti is recorded once. Every
+// refusal there returns ErrClient and records a failed attempt.
+//
 // Every HTTP Basic authentication failure performs one single-statement joined
-// lookup and one constant-time hash comparison, returns ErrClient, and records
-// a failed attempt against (client_id, addr). Bearer credentials and missing
+// lookup (none for a name no identity can have) and one constant-time hash
+// comparison, returns ErrClient, and records a failed attempt against
+// (client_id, addr). Bearer credentials and missing
 // credentials fail with ErrClient before any store lookup and record a failed
 // attempt. Combining HTTP Basic with any body client credential parameter
 // (client_id — even when equal to the Basic username — client_assertion, or
@@ -134,6 +140,11 @@ func (a *Authenticator) checkBlocked(clientID, addr string) *Error {
 // returns *Error (429 temporarily_unavailable with Retry-After). Store errors
 // pass through without counting as a failed attempt.
 func (a *Authenticator) Client(ctx context.Context, form map[string]string, addr string) (Client, error) {
+	// An empty address means AddressLimit is not in the chain: never
+	// authenticate without the failed-attempt limit (api-32).
+	if a.attempts != nil && addr == "" {
+		return Client{}, errors.New("oauth: no source address for the attempt limit")
+	}
 	presented := From(ctx)
 
 	// Bearer credentials are never accepted on issueToken or revokeToken.

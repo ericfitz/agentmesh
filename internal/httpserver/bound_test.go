@@ -6,16 +6,20 @@ import (
 	"fmt"
 	"io"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
-	"github.com/sijms/go-ora/v2/network"
+	"github.com/sijms/go-ora/v3/network"
 
 	"github.com/ericfitz/agentmesh/internal/access"
+	"github.com/ericfitz/agentmesh/internal/api"
 	"github.com/ericfitz/agentmesh/internal/credential"
+	"github.com/ericfitz/agentmesh/internal/handlers/handlerstest"
+	"github.com/ericfitz/agentmesh/internal/handlers/kit"
 	"github.com/ericfitz/agentmesh/internal/middleware"
 	"github.com/ericfitz/agentmesh/internal/problem"
 	"github.com/ericfitz/agentmesh/internal/store/dialect"
@@ -304,6 +308,9 @@ func TestRule_api_34_Timeout(t *testing.T) {
 		})
 		wantBusy(t, name, ts.bearer(tok)(), "store unreachable")
 	}
+	if !warned(t, ts, "token lookup timed out", "Other") {
+		t.Errorf("no warning for a timed out lookup: %s", ts.Log)
+	}
 	// A lookup that succeeds only after its deadline is a timeout too: the
 	// valid principal it returns late never reaches the handler.
 	tok := tokenN(63)
@@ -320,12 +327,22 @@ func TestRule_api_34_Timeout(t *testing.T) {
 
 func TestRule_api_34_StoreClasses(t *testing.T) {
 	ts := boundServer(t, time.Second, time.Second)
-	for i, code := range []string{"53300", "55P03", "40001", "40P01"} { // SessionLimit, LockTimeout, Serialization, Deadlock
+	for i, code := range []string{"53300", "55P03", "40001", "40P01", "28P01"} { // SessionLimit, LockTimeout, Serialization, Deadlock, LoginRefused
 		tok := tokenN(70 + i)
 		pgErr := &pgconn.PgError{Code: code}
 		ts.Auth.Hook(tok, func(context.Context) (access.Principal, error) { return access.Principal{}, pgErr })
 		wantBusy(t, code, ts.bearer(tok)(), "store unreachable")
 	}
+	if !warned(t, ts, "token lookup unavailable", "SessionLimit") {
+		t.Errorf("no warning for an unavailable store: %s", ts.Log)
+	}
+}
+
+func warned(t *testing.T, ts *testServer, msg, class string) bool {
+	t.Helper()
+	return slices.ContainsFunc(ts.Log.Lines(t), func(l map[string]any) bool {
+		return l["msg"] == msg && l["level"] == "warn" && l["error_class"] == class
+	})
 }
 
 func TestRule_api_34_CanceledWaiter(t *testing.T) {
@@ -333,12 +350,80 @@ func TestRule_api_34_CanceledWaiter(t *testing.T) {
 	ts := boundServer(t, time.Second, time.Second)
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	r := ts.NewRequest("", "GET", pathChannels, nil).WithContext(ctx)
-	ts.ServeDirect(r)
+	r := ts.NewRequest("", "GET", pathChannels, nil, withHeader("Authorization", "Bearer "+tokenN(83))).WithContext(ctx)
+	wantGone(t, ts, ts.ServeDirect(r))
 	if n := ts.Auth.Calls(); n != 0 {
 		t.Errorf("Lookup calls %d for a canceled request, want 0", n)
 	}
 	twoEnter(t, ts, tokenN(80)) // the slot was given back
+}
+
+// The competing case (#205): the client leaves as a slot comes free. It is
+// recorded as gone, not as "server busy", and never looked up.
+func TestRule_api_34_CanceledWaiterCompeting(t *testing.T) {
+	ts := boundServer(t, time.Minute, time.Minute)
+	release, done := ts.holdBoth(tokenN(84))
+	ctx, cancel := context.WithCancel(t.Context())
+	r := ts.NewRequest("", "GET", pathChannels, nil, withHeader("Authorization", "Bearer "+tokenN(85))).WithContext(ctx)
+	waiter := ts.async(func() *httptest.ResponseRecorder { return ts.ServeDirect(r) })
+	cancel()
+	release()
+	wantGone(t, ts, within(t, "canceled waiter", waiter))
+	for _, d := range done {
+		within(t, "held", d)
+	}
+	if n := ts.Auth.Calls(); n != 2 {
+		t.Errorf("Lookup calls %d, want the 2 holders only", n)
+	}
+	twoEnter(t, ts, tokenN(86)) // no slot leaked
+}
+
+// wantGone checks a request recorded as 499: no body, no problem code and no
+// line above info.
+func wantGone(t *testing.T, ts *testServer, rec *httptest.ResponseRecorder) {
+	t.Helper()
+	if rec.Code != 499 || rec.Body.Len() != 0 {
+		t.Errorf("%d %s, want 499 and no body", rec.Code, rec.Body)
+	}
+	if !slices.ContainsFunc(ts.Log.Lines(t), func(l map[string]any) bool {
+		return l["msg"] == "request" && l["status"] == float64(499) && l["level"] == "info" && l["code"] == nil
+	}) {
+		t.Errorf("no 499 request line: %s", ts.Log)
+	}
+}
+
+// TestRule_api_34_CanceledCall: a driver's "canceled" answer is internal
+// while the client waits and 499 once it has left (#205).
+func TestRule_api_34_CanceledCall(t *testing.T) {
+	for _, gone := range []bool{true, false} {
+		ctx, cancel := context.WithCancel(t.Context())
+		ts := newTestServer(t, func(d *Deps) {
+			d.Impl = canceledImpl{Stub: handlerstest.New(), during: func() {
+				if gone {
+					cancel()
+				}
+			}}
+		})
+		ts.Auth.Add(tokenN(87), access.NewPrincipal(1, "a", access.Agent, false, nil, time.Time{}))
+		r := ts.NewRequest("", "GET", pathChannels, nil, withHeader("Authorization", "Bearer "+tokenN(87))).WithContext(ctx)
+		rec := ts.ServeDirect(r)
+		if gone {
+			wantGone(t, ts, rec)
+		} else if rec.Code != 500 {
+			t.Errorf("client still there: %d %s, want 500", rec.Code, rec.Body)
+		}
+		cancel()
+	}
+}
+
+type canceledImpl struct {
+	*handlerstest.Stub
+	during func()
+}
+
+func (i canceledImpl) ListChannels(context.Context, api.ListChannelsRequestObject) (api.ListChannelsResponseObject, error) {
+	i.during()
+	return nil, kit.Problem(kit.Deps{}, &network.OracleError{ErrCode: 1013})
 }
 
 func TestRule_api_34_ClientGoneNotError(t *testing.T) {
@@ -350,7 +435,7 @@ func TestRule_api_34_ClientGoneNotError(t *testing.T) {
 		return access.Principal{}, errors.New("driver gave up")
 	})
 	r := ts.NewRequest("", "GET", pathChannels, nil, withHeader("Authorization", "Bearer "+tok)).WithContext(ctx)
-	ts.ServeDirect(r)
+	wantGone(t, ts, ts.ServeDirect(r))
 	for _, l := range ts.Log.Lines(t) {
 		if l["msg"] == "token lookup failed" && l["level"] == "error" {
 			t.Errorf("an error-level line for a client that went away: %v", l)
@@ -385,8 +470,8 @@ func TestRule_api_34_LookupErrorLogged(t *testing.T) {
 		t.Errorf("unexpected kind: %d %s", rec.Code, rec.Body)
 	}
 	out := ts.Log.String()
-	if !strings.Contains(out, `"error_type":"*fmt.wrapError"`) && !strings.Contains(out, `"error_type":"*errors.errorString"`) {
-		t.Errorf("no error_type logged: %s", out)
+	if !strings.Contains(out, `"error_class":"Other"`) || strings.Contains(out, "error_type") {
+		t.Errorf("want the class logged, not the type: %s", out)
 	}
 	if strings.Contains(out, "SENTINEL") || strings.Contains(out, credential.Hash(tok)) || strings.Contains(rec.Body.String(), "SENTINEL") {
 		t.Errorf("token or hash leaked: %s", out)
@@ -405,6 +490,7 @@ func TestStoreProblem(t *testing.T) {
 		{dialect.SessionLimit, false, problem.Unavailable, true},
 		{dialect.Serialization, false, problem.Unavailable, true},
 		{dialect.Deadlock, false, problem.Unavailable, true},
+		{dialect.LoginRefused, false, problem.Unavailable, true},
 		{dialect.LostConnection, true, problem.Unavailable, false},
 		{dialect.Other, true, problem.Unavailable, false},
 		{dialect.UniqueViolation, false, problem.Conflict, false},

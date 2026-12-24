@@ -6,12 +6,15 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -21,6 +24,7 @@ import (
 	"github.com/ericfitz/agentmesh/internal/handlers/delivery"
 	"github.com/ericfitz/agentmesh/internal/httpserver"
 	"github.com/ericfitz/agentmesh/internal/middleware"
+	"github.com/ericfitz/agentmesh/internal/problem"
 	"github.com/ericfitz/agentmesh/internal/store"
 	"github.com/ericfitz/agentmesh/internal/store/fixture"
 	"github.com/ericfitz/agentmesh/internal/store/storetest"
@@ -308,6 +312,10 @@ func (i *Instance) TryDo(ctx context.Context, method, target string, a *fixture.
 	}
 	resp, err := i.Client.Do(req)
 	if err != nil {
+		// The client's *url.Error prints the request URL, query included.
+		if ue, ok := errors.AsType[*url.Error](err); ok {
+			err = fmt.Errorf("apitest: %s transport: %w", method, ue.Err)
+		}
 		return 0, nil, err
 	}
 	defer func() { _ = resp.Body.Close() }()
@@ -341,6 +349,33 @@ func (i *Instance) Problem(t *testing.T, raw []byte) (code string, retryable boo
 		t.Fatal(err)
 	}
 	return code, retryable, errs
+}
+
+// Redact is what a failure message may say about a response body: its error
+// code when that is a known one, and its size. The body itself can hold a
+// credential and the CI logs of a public repository are public.
+func Redact(raw []byte) string {
+	var body struct {
+		Error string `json:"error"`
+		Code  string `json:"code"`
+	}
+	if err := json.Unmarshal(raw, &body); err == nil {
+		switch body.Error {
+		case "invalid_request",
+			"unsupported_grant_type",
+			"invalid_client",
+			"invalid_client_metadata",
+			"temporarily_unavailable":
+			return body.Error
+		}
+		if slices.Contains(problem.Codes(), problem.Code(body.Code)) {
+			return body.Code
+		}
+		if body.Error != "" || body.Code != "" {
+			return fmt.Sprintf("<unknown> len=%d", len(raw))
+		}
+	}
+	return fmt.Sprintf("len=%d", len(raw))
 }
 
 // TryProblem lets a caller include the HTTP status and expected code in

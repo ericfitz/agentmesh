@@ -44,7 +44,7 @@ func channelGet(t *testing.T, in *apitest.Instance, a fixture.Agent, id int64) a
 func wantProblem(t *testing.T, in *apitest.Instance, status int, raw []byte, want int, code string) {
 	t.Helper()
 	if got, _, _ := in.Problem(t, raw); status != want || got != code {
-		t.Fatalf("got %d %s, want %d %s", status, raw, want, code)
+		t.Fatalf("got %d %s, want %d %s", status, apitest.Redact(raw), want, code)
 	}
 }
 
@@ -70,7 +70,7 @@ func createChat(t *testing.T, in *apitest.Instance, a fixture.Agent, body map[st
 	status, raw := in.Do(t, "POST", channelPath, &a, body)
 	var out api.ChannelReceipt
 	if err := json.Unmarshal(raw, &out); err != nil || status != 201 || out.Id <= 0 {
-		t.Fatalf("create: %d %s", status, raw)
+		t.Fatalf("create: %d %s", status, apitest.Redact(raw))
 	}
 	return out.Id
 }
@@ -303,7 +303,7 @@ func retireDuringCreate(t *testing.T, actor bool) {
 	select {
 	case <-reached:
 	case err := <-done:
-		t.Fatalf("early answer: %d %s %v", status, raw, err)
+		t.Fatalf("early answer: %d %s %v", status, apitest.Redact(raw), err)
 	case <-time.After(20 * time.Second):
 		t.Fatal("did not reach before_lock")
 	}
@@ -320,7 +320,7 @@ func retireDuringCreate(t *testing.T, actor bool) {
 	} else {
 		wantProblem(t, in, status, raw, 400, "validation")
 		if _, _, errs := in.Problem(t, raw); len(errs) != 1 || errs[0]["member"] != "acl[0]" {
-			t.Fatalf("entry: %s", raw)
+			t.Fatalf("entry: %s", apitest.Redact(raw))
 		}
 	}
 	var n int

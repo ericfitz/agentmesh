@@ -265,9 +265,13 @@ func TestClassify_Serialization(t *testing.T) {
 		secondRead := make(chan struct{})
 		var once sync.Once
 		releaseFirst := func() { once.Do(func() { close(secondRead) }) }
+		// Deferred in this order: the first writer is released, then waited
+		// for, so it never outlives the subtest.
+		var first sync.WaitGroup
+		defer first.Wait()
 		defer releaseFirst()
 		firstDone := make(chan error, 1)
-		go func() {
+		first.Go(func() {
 			firstDone <- env.DB.InSerializableTx(t.Context(), func(tx *sql.Tx) error {
 				if err := read(tx); err != nil {
 					return err
@@ -280,7 +284,7 @@ func TestClassify_Serialization(t *testing.T) {
 				_, err := tx.ExecContext(t.Context(), upd, id)
 				return err
 			})
-		}()
+		})
 		var firstAttempt error
 		calls := 0
 		err := env.DB.InSerializableTx(t.Context(), func(tx *sql.Tx) error {

@@ -1,0 +1,45 @@
+# The parts of the Done gate that need no database and no Docker. The store,
+# API and CATS suites run locally (make check, make release-check).
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  gate:
+    name: ${{ matrix.target }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [lint, generate-check, unit, vuln]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0 # public-scan reads the commit messages since origin/main
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          check-latest: true
+      # Installed outside the workspace: public-scan reads untracked files. The
+      # runner's own shellcheck is older than scripts/check-tools.sh allows.
+      - name: Install the lint tools
+        if: matrix.target == 'lint'
+        run: |
+          set -euo pipefail
+          go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.14.0
+          go install github.com/daveshanley/vacuum@v0.43.2
+          cd "$RUNNER_TEMP"
+          curl -fsSLO https://github.com/koalaman/shellcheck/releases/download/v0.12.0/shellcheck-v0.12.0.linux.x86_64.tar.xz
+          echo '28827970d4166f58329182a0593f506ea54b40e34f18414ff43392baff9dc754  shellcheck-v0.12.0.linux.x86_64.tar.xz' | sha256sum -c -
+          tar -xJf shellcheck-v0.12.0.linux.x86_64.tar.xz
+          echo "$RUNNER_TEMP/shellcheck-v0.12.0" >> "$GITHUB_PATH"
+      - name: make ${{ matrix.target }}
+        run: make ${{ matrix.target }}

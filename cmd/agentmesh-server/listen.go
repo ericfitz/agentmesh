@@ -6,6 +6,7 @@ import (
 	"crypto/tls"
 	"errors"
 	"fmt"
+	"io"
 	stdlog "log"
 	"log/slog"
 	"net"
@@ -60,6 +61,37 @@ func checkListenRule(listen string, withTLS bool) error {
 	return nil
 }
 
+// loadKeyPair loads the certificate and its key. The key is opened once, so
+// the bytes read are those of the file whose mode was checked.
+func loadKeyPair(certFile, keyFile string) (tls.Certificate, error) {
+	refused := errors.New("tls_cert_file and tls_key_file do not load as a certificate and its key")
+	f, err := os.Open(keyFile) //nolint:gosec // the operator names the key file
+	if err != nil {
+		return tls.Certificate{}, refused
+	}
+	defer func() { _ = f.Close() }()
+	fi, err := f.Stat()
+	if err != nil {
+		return tls.Certificate{}, refused
+	}
+	if err := secret.CheckMode(fi); err != nil {
+		return tls.Certificate{}, fmt.Errorf("tls_key_file: %w", err)
+	}
+	key, err := io.ReadAll(f)
+	if err != nil {
+		return tls.Certificate{}, refused
+	}
+	certPEM, err := os.ReadFile(certFile) //nolint:gosec // the operator names the certificate file
+	if err != nil {
+		return tls.Certificate{}, refused
+	}
+	cert, err := tls.X509KeyPair(certPEM, key)
+	if err != nil {
+		return tls.Certificate{}, refused
+	}
+	return cert, nil
+}
+
 // server is the http.Server on its open listener.
 type server struct {
 	srv          *http.Server
@@ -82,14 +114,9 @@ func newServer(cfg config.Config, h http.Handler, log *slog.Logger, header time.
 	}
 	var tlsCfg *tls.Config
 	if cfg.TLS() {
-		if fi, err := os.Stat(cfg.TLSKeyFile); err == nil {
-			if err := secret.CheckMode(fi); err != nil {
-				return nil, fmt.Errorf("tls_key_file: %w", err)
-			}
-		}
-		cert, err := tls.LoadX509KeyPair(cfg.TLSCertFile, cfg.TLSKeyFile)
+		cert, err := loadKeyPair(cfg.TLSCertFile, cfg.TLSKeyFile)
 		if err != nil {
-			return nil, errors.New("tls_cert_file and tls_key_file do not load as a certificate and its key")
+			return nil, err
 		}
 		tlsCfg = &tls.Config{MinVersion: tls.VersionTLS12, Certificates: []tls.Certificate{cert}}
 	}

@@ -10,7 +10,6 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -29,24 +28,26 @@ func stalledListener(t *testing.T) (port int, accepted chan net.Conn) {
 		t.Fatal(err)
 	}
 	accepted = make(chan net.Conn, 4)
-	var mu sync.Mutex
 	var all []net.Conn
+	stop, done := make(chan struct{}), make(chan struct{})
 	go func() {
+		defer close(done)
 		for {
 			c, err := ln.Accept()
 			if err != nil {
 				return
 			}
-			mu.Lock()
 			all = append(all, c)
-			mu.Unlock()
-			accepted <- c
+			select {
+			case accepted <- c:
+			case <-stop:
+			}
 		}
 	}()
 	t.Cleanup(func() {
 		_ = ln.Close()
-		mu.Lock()
-		defer mu.Unlock()
+		close(stop)
+		<-done // the accept loop has ended: all is complete
 		for _, c := range all {
 			_ = c.Close()
 		}

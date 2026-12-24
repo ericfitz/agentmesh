@@ -33,6 +33,27 @@ func TestStore_View(t *testing.T) {
 			t.Fatalf("View(unknown) = (%+v, %v), want not found", v, err)
 		}
 
+		// Unexpired token of the server identity returns Found=false.
+		var serverID int64
+		if err := env.DB.SQL().QueryRowContext(ctx, "SELECT id FROM identities WHERE kind = 'server'").Scan(&serverID); err != nil {
+			t.Fatal(err)
+		}
+		_, serverHash, err := credential.New(credential.ServerToken)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Insert refuses the server identity, so the row is written directly.
+		sd := env.DB.Dialect()
+		if _, err := env.DB.SQL().ExecContext(ctx,
+			"INSERT INTO server_tokens (identity_id, token_hash, created_at, expires_at) VALUES ("+ //nolint:gosec // dialect text and placeholders only; values are bound
+				sd.Placeholder(1)+", "+sd.Placeholder(2)+", "+sd.Now()+", "+sd.NowPlusMillis(sd.Placeholder(3))+")",
+			serverID, serverHash, int64(3600000)); err != nil {
+			t.Fatal(err)
+		}
+		if v, err := s.View(ctx, env.DB.SQL(), serverHash); err != nil || v.Found() {
+			t.Fatalf("View(server identity) = (%+v, %v), want not found", v, err)
+		}
+
 		// Live unexpired token returns Found=true and IdentityID.
 		_, liveHash, err := credential.New(credential.ServerToken)
 		if err != nil {

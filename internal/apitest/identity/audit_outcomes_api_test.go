@@ -59,23 +59,37 @@ func TestRule_log_05_Outcomes_CreateIdentity(t *testing.T) {
 	}
 
 	taken := in.Env.Unique("aud-taken")
-	if st := create(&adm, map[string]any{"name": taken, "kind": "agent"}); st != 201 {
+	var made struct {
+		Identity struct {
+			ID int64 `json:"id"`
+		} `json:"identity"`
+	}
+	if st := in.JSON(t, "POST", "/v1/identities", &adm, map[string]any{"name": taken, "kind": "agent"}, &made); st != 201 {
 		t.Fatalf("create: %d", st)
 	}
-	wantAudit(t, in, "success", op, 1, "ok", adm.Name, taken)
+	wantAudit(t, in, "success", op, 1, "ok", adm.Name, strconv.FormatInt(made.Identity.ID, 10))
+	wantName := func(want any) {
+		t.Helper()
+		if got := auditLines(t, in, op); got[len(got)-1]["target_name"] != want {
+			t.Fatalf("audit line %v, want target_name %v", got[len(got)-1], want)
+		}
+	}
+	wantName(taken)
 
-	// A name already taken: conflict, the validated name is the target.
+	// A name already taken: conflict, no id, the validated name in target_name.
 	if st := create(&adm, map[string]any{"name": taken, "kind": "agent"}); st != 409 {
 		t.Fatalf("duplicate: %d, want 409", st)
 	}
-	wantAudit(t, in, "conflict", op, 2, "conflict", adm.Name, taken)
+	wantAudit(t, in, "conflict", op, 2, "conflict", adm.Name, "")
+	wantName(taken)
 
 	// A reserved name passes the schema and fails name.Valid in the handler:
-	// validation, and the name that failed is never the target.
+	// validation, and the name that failed is never logged.
 	if st := create(&adm, map[string]any{"name": "server", "kind": "agent"}); st != 400 {
 		t.Fatalf("reserved name: %d, want 400", st)
 	}
 	wantAudit(t, in, "validation", op, 3, "validation", adm.Name, "")
+	wantName(nil)
 
 	// A request the OpenAPI middleware refuses never reaches the handler: no line.
 	if st := create(&adm, map[string]any{"name": in.Env.Unique("aud-schema"), "kind": "nope"}); st != 400 {
@@ -90,7 +104,8 @@ func TestRule_log_05_Outcomes_CreateIdentity(t *testing.T) {
 	if st := create(&adm, map[string]any{"name": fresh, "kind": "agent", "scope": 999999999}); st != 404 {
 		t.Fatalf("unknown scope: %d, want 404", st)
 	}
-	wantAudit(t, in, "not_found", op, 4, "not_found", adm.Name, fresh)
+	wantAudit(t, in, "not_found", op, 4, "not_found", adm.Name, "")
+	wantName(fresh)
 
 	// A non-administrator and an unauthenticated caller write nothing.
 	if st := create(&non, map[string]any{"name": in.Env.Unique("aud-non"), "kind": "agent"}); st != 403 {
@@ -190,12 +205,17 @@ func TestRule_log_05_Outcomes_ResetCredential(t *testing.T) {
 		t.Fatalf("missing: %d, want 404", st)
 	}
 	wantAudit(t, in, "not_found", op, 2, "not_found", adm.Name, "999999999")
+	// A bad session header is refused after the target is known.
+	if st, _ := in.Do(t, "POST", "/v1/identities/999999999/reset-credential", &adm, nil, "Agentmesh-Session", "999999999"); st != 404 {
+		t.Fatalf("bad session: %d, want 404", st)
+	}
+	wantAudit(t, in, "bad session", op, 3, "not_found", adm.Name, "999999999")
 	// Id 0 is refused by the schema before the handler: no line.
 	if st := reset(&adm, "0"); st != 400 {
 		t.Fatalf("id 0: %d, want 400", st)
 	}
-	if got := auditLines(t, in, op); len(got) != 2 {
-		t.Fatalf("a middleware refusal wrote a line: %d lines, want 2", len(got))
+	if got := auditLines(t, in, op); len(got) != 3 {
+		t.Fatalf("a middleware refusal wrote a line: %d lines, want 3", len(got))
 	}
 
 	live := fixture.NewAgent(t, in.Env)
@@ -205,15 +225,15 @@ func TestRule_log_05_Outcomes_ResetCredential(t *testing.T) {
 	if st := reset(nil, strconv.FormatInt(live.ID, 10)); st != 401 {
 		t.Fatalf("anonymous: %d, want 401", st)
 	}
-	if got := auditLines(t, in, op); len(got) != 2 {
-		t.Fatalf("refused callers changed the audit lines: %d, want 2", len(got))
+	if got := auditLines(t, in, op); len(got) != 3 {
+		t.Fatalf("refused callers changed the audit lines: %d, want 3", len(got))
 	}
 	if st := reset(&adm, strconv.FormatInt(live.ID, 10)); st != 200 {
 		t.Fatalf("success: %d, want 200", st)
 	}
-	wantAudit(t, in, "ok", op, 3, "ok", adm.Name, strconv.FormatInt(live.ID, 10))
-	if got := auditLines(t, in, op); got[2]["target_name"] != live.Name {
-		t.Fatalf("success line %v, want target_name %q", got[2], live.Name)
+	wantAudit(t, in, "ok", op, 4, "ok", adm.Name, strconv.FormatInt(live.ID, 10))
+	if got := auditLines(t, in, op); got[3]["target_name"] != live.Name {
+		t.Fatalf("success line %v, want target_name %q", got[3], live.Name)
 	} else if got[0]["target_name"] != nil {
 		t.Fatalf("a failed attempt logged target_name: %v", got[0])
 	}

@@ -6,5 +6,5 @@ package delivery
 // transaction as the receive. Only the production entry point takes *sql.Tx.
 var ReceiveOn = (*Store).receive
 
-// ArmSessionOn runs ArmWatch's session update on a wrapping Execer.
+// ArmSessionOn runs ArmWatch's session update on a wrapping transaction.
 var ArmSessionOn = (*Store).armSession

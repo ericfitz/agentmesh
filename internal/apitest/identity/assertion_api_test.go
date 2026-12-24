@@ -27,7 +27,6 @@ import (
 	"github.com/ericfitz/agentmesh/internal/config"
 	"github.com/ericfitz/agentmesh/internal/credential"
 	"github.com/ericfitz/agentmesh/internal/oauth"
-	"github.com/ericfitz/agentmesh/internal/store"
 	"github.com/ericfitz/agentmesh/internal/store/channels"
 	storedelivery "github.com/ericfitz/agentmesh/internal/store/delivery"
 	"github.com/ericfitz/agentmesh/internal/store/identities"
@@ -256,6 +255,10 @@ func TestRule_identity_28_Refusals(t *testing.T) {
 	ecK := genAPIECKey(t, "ec-1")
 	otherEd := genAPIEdKey(t, "ed-1")
 	seedJWTAgentWithKeys(t, in, "ref-jwt", []credential.JWK{edK.jwk, ecK.jwk})
+	// ref-jwt-b also holds ref-jwt's ed-1 key, so only the iss rule can
+	// refuse ref-jwt's assertion under its client_id; bK is b's alone.
+	bK := genAPIEdKey(t, "ed-b")
+	seedJWTAgentWithKeys(t, in, "ref-jwt-b", []credential.JWK{edK.jwk, bK.jwk})
 	_, sec := seedSecretAgent(t, in, "ref-sec")
 
 	// Baseline: wrong Basic secret answer (status, Content-Type, Cache-Control, body bytes).
@@ -329,7 +332,8 @@ func TestRule_identity_28_Refusals(t *testing.T) {
 		"nbf past skew":          assertionForm("ref-jwt", oauth.AssertionTypeJWTBearer, signAPIEd(`{"alg":"EdDSA"}`, mustMarshalAPI(t, map[string]any{"iss": "ref-jwt", "sub": "ref-jwt", "aud": issuer, "iat": dbNow.Unix(), "nbf": dbNow.Add(90 * time.Second).Unix(), "exp": dbNow.Add(3 * time.Minute).Unix(), "jti": "j1"}), edK.priv)),
 		"empty jti":              assertionForm("ref-jwt", oauth.AssertionTypeJWTBearer, signAPIEd(`{"alg":"EdDSA"}`, mustMarshalAPI(t, map[string]any{"iss": "ref-jwt", "sub": "ref-jwt", "aud": issuer, "iat": dbNow.Unix(), "exp": dbNow.Add(time.Minute).Unix(), "jti": ""}), edK.priv)),
 		"jti > 256 bytes":        assertionForm("ref-jwt", oauth.AssertionTypeJWTBearer, signAPIEd(`{"alg":"EdDSA"}`, mustMarshalAPI(t, map[string]any{"iss": "ref-jwt", "sub": "ref-jwt", "aud": issuer, "iat": dbNow.Unix(), "exp": dbNow.Add(time.Minute).Unix(), "jti": strings.Repeat("j", 257)}), edK.priv)),
-		"form client_id!=iss":    assertionForm("ref-sec", oauth.AssertionTypeJWTBearer, validTok),
+		"form client_id!=iss":    assertionForm("ref-jwt-b", oauth.AssertionTypeJWTBearer, validTok),
+		"another client's key":   assertionForm("ref-jwt", oauth.AssertionTypeJWTBearer, signAPIEd(`{"alg":"EdDSA"}`, validPay, bK.priv)),
 		"omitted form client_id": assertionForm("", oauth.AssertionTypeJWTBearer, validTok),
 	}
 
@@ -369,6 +373,35 @@ func TestRule_identity_28_Refusals(t *testing.T) {
 		"Authorization", basicHeader("ref-sec", sec))
 	if st != http.StatusBadRequest || hdr.Get("Cache-Control") != "no-store" || safeErrCode(raw) != "invalid_request" {
 		t.Fatalf("basic + assertion: %d (%s), want 400 invalid_request", st, safeErrCode(raw))
+	}
+}
+
+func TestRule_identity_21_PrivateKeyJWT(t *testing.T) {
+	in := apitest.StartReal(t)
+	edK := genAPIEdKey(t, "ed-21")
+	agentID := seedJWTAgentWithKeys(t, in, "jwt-21", []credential.JWK{edK.jwk})
+	dbNow, err := in.Store.Now(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	tok := signAPIEd(`{"alg":"EdDSA","kid":"ed-21"}`, mustMarshalAPI(t, map[string]any{
+		"iss": "jwt-21", "sub": "jwt-21", "aud": in.URL,
+		"iat": dbNow.Unix(), "exp": dbNow.Add(2 * time.Minute).Unix(), "jti": "jti-21",
+	}), edK.priv)
+	st, _, raw := rawReq(t, in, http.MethodPost, "/oauth/token", "application/x-www-form-urlencoded",
+		assertionForm("jwt-21", oauth.AssertionTypeJWTBearer, tok))
+	if st != http.StatusOK {
+		t.Fatalf("issueToken: %d (%s), want 200", st, safeErrCode(raw))
+	}
+	var res tokenResp
+	decodeJSON(t, raw, &res, "token")
+	st, _, raw = rawReq(t, in, http.MethodGet, "/v1/whoami", "", "", "Authorization", "Bearer "+res.AccessToken)
+	var me struct {
+		ID int64 `json:"id"`
+	}
+	decodeJSON(t, raw, &me, "whoami")
+	if st != http.StatusOK || me.ID != agentID {
+		t.Fatalf("whoami: %d id=%d, want 200 id=%d", st, me.ID, agentID)
 	}
 }
 
@@ -538,7 +571,8 @@ func TestRule_identity_28_ExpiryEdge_API(t *testing.T) {
 			release()
 			t.Fatal(err)
 		}
-		if now.After(expTime) {
+		// PurgeJTIs leaves rows for 5 s past exp (jtiPurgeMargin).
+		if now.After(expTime.Add(5 * time.Second)) {
 			break
 		}
 		if time.Now().After(deadline) {
@@ -657,7 +691,8 @@ func TestJTI_PurgeFailureKeepsReplayCheck(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Hold a row lock on the expired row so PurgeJTIs hits JTIPurgeBound.
+	// Hold a row lock on the expired row so PurgeJTIs hits JTIPurgeBound
+	// (the store tests check the bound itself).
 	lockTx, err := in.Store.SQL().BeginTx(t.Context(), nil)
 	if err != nil {
 		t.Fatal(err)
@@ -676,15 +711,9 @@ func TestJTI_PurgeFailureKeepsReplayCheck(t *testing.T) {
 	}), edK.priv)
 	form := assertionForm("pfail-jwt", oauth.AssertionTypeJWTBearer, tok)
 
-	start := time.Now()
 	st, _, raw := rawReq(t, in, http.MethodPost, "/oauth/token", "application/x-www-form-urlencoded", form)
-	elapsed := time.Since(start)
-	limit := identities.JTIPurgeBound + store.AbortGrace + 2*time.Second
 	if st != http.StatusOK {
 		t.Fatalf("status = %d (%s), want 200 despite purge failure", st, safeErrCode(raw))
-	}
-	if elapsed > limit {
-		t.Fatalf("token request took %v, exceeded bound %v", elapsed, limit)
 	}
 
 	// Replay must be refused (jti was recorded despite purge failure).

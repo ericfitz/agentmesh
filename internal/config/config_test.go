@@ -366,6 +366,17 @@ func TestConfig_OracleConnect(t *testing.T) {
 	if _, err := Load(oracleConfig(t, list, wallet), nil); err != nil {
 		t.Fatalf("an address list, every address TCPS: %v", err)
 	}
+	open := t.TempDir()
+	sso := filepath.Join(open, "cwallet.sso")
+	if err := os.WriteFile(sso, []byte(sentinel), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Load(oracleConfig(t, tcps, open), nil); err != nil {
+		t.Fatalf("a private cwallet.sso: %v", err)
+	}
+	if err := os.Chmod(sso, 0o640); err != nil { //nolint:gosec // the mode under test
+		t.Fatal(err)
+	}
 	file := filepath.Join(wallet, "f")
 	if err := os.WriteFile(file, nil, 0o600); err != nil {
 		t.Fatal(err)
@@ -390,6 +401,7 @@ func TestConfig_OracleConnect(t *testing.T) {
 		{"db_connect", "(DESCRIPTION=(ADDRESS=(PROTOCOL=TCP\u017f)(HOST=a)(PORT=1)))", wallet},
 		{"db_wallet_dir", tcps, filepath.Join(wallet, "missing")},
 		{"db_wallet_dir", tcps, file},
+		{"cwallet.sso", tcps, open},
 	}
 	for i, r := range rows {
 		t.Run(r.key+"/"+strconv.Itoa(i), func(t *testing.T) {

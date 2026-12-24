@@ -7,8 +7,9 @@
 // first retry comes at the next tick; later consecutive failures back off
 // exponentially with jitter, up to MaxBackoff, skipping ticks meanwhile. The
 // count resets on a successful read, not a successful connect. This slows
-// repeated logins (a rotated password, a locked account, the session cap);
-// it does not prevent a lockout.
+// repeated logins (the session cap). A refused login (a rotated password, a
+// locked account) waits loginRefusedDelay; requests still log in, so this does
+// not prevent a lockout.
 //
 // The bound (delivery-32..35): a commit just after a poll is seen one
 // interval plus one query later, then waits out the 2-second merge window
@@ -20,7 +21,6 @@ import (
 	"context"
 	crand "crypto/rand"
 	"database/sql"
-	"database/sql/driver"
 	"encoding/binary"
 	"errors"
 	"log/slog"
@@ -53,6 +53,12 @@ const (
 	OutageRepeat = 60 * time.Second
 	// MaxBackoff caps the wait between retries after consecutive failed polls.
 	MaxBackoff = 2 * time.Second
+	// loginRefusedDelay is the wait after a refused login, so the poller
+	// alone takes about 45 minutes, not seconds, to lock the account (Oracle's
+	// default profile locks after 10 failures).
+	// shortcut: a fixed delay, so polling resumes up to this long after an
+	// operator's fix; make it a setting if that is too slow.
+	loginRefusedDelay = 5 * time.Minute
 )
 
 // Event is both counters' values after a change.
@@ -278,8 +284,8 @@ func (p *Poller) poll(ctx context.Context) {
 // (database/sql dials under the context of whatever asks for the connection,
 // so a query's bound would cut the dial too).
 func (p *Poller) connect(ctx context.Context) error {
-	// Not cut by Stop: go-ora v2.9.0 races with itself (a data race in its
-	// own Session) when a connect's context ends mid-connect. A Stop that
+	// Not cut by Stop. (go-ora's own race on a connect context that ends is
+	// kept from it by the store's connector.) A Stop that
 	// arrives during a connect waits for it (at most ConnectTimeout); the
 	// poll then returns without a read.
 	cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), ConnectTimeout)
@@ -335,19 +341,13 @@ func (p *Poller) read(ctx context.Context) (Event, error) {
 }
 
 // closeConn gives the connection back; a lost or interrupted one is
-// discarded (database/sql closes a connection whose Raw callback returns
-// driver.ErrBadConn) so the next connect dials a new session. Raw can race
-// database/sql's own release after an ended context and panic on a double
-// release; the panic is recovered (as store.discard does).
+// discarded, so the next connect dials a new session.
 func (p *Poller) closeConn(discard bool) {
 	if p.conn == nil {
 		return
 	}
 	if discard {
-		func() {
-			defer func() { _ = recover() }()
-			_ = p.conn.Raw(func(any) error { return driver.ErrBadConn })
-		}()
+		store.Discard(p.conn)
 	}
 	_ = p.conn.Close()
 	p.conn = nil
@@ -362,7 +362,9 @@ func (p *Poller) fail(ctx context.Context, err error) {
 		return
 	}
 	p.fails++
-	if p.fails > 1 {
+	if p.db.Class(err) == dialect.LoginRefused {
+		p.retryAt = time.Now().Add(loginRefusedDelay)
+	} else if p.fails > 1 {
 		d := min(MaxBackoff, p.interval<<min(p.fails-1, 16))
 		d = d/2 + jitter(d/2)
 		p.retryAt = time.Now().Add(d)

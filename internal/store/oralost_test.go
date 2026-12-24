@@ -9,8 +9,8 @@ import (
 	"net"
 	"testing"
 
-	goora "github.com/sijms/go-ora/v2"
-	"github.com/sijms/go-ora/v2/network"
+	goora "github.com/sijms/go-ora/v3"
+	"github.com/sijms/go-ora/v3/network"
 )
 
 // TestOraSession_LostConnectionDiscarded: a session whose call failed with
@@ -26,6 +26,7 @@ func TestOraSession_LostConnectionDiscarded(t *testing.T) {
 		"closed socket":  {&net.OpError{Op: "read", Net: "tcp", Err: net.ErrClosed}, true},
 		"unexpected EOF": {fmt.Errorf("read: %w", io.ErrUnexpectedEOF), true},
 		"server error":   {&network.OracleError{ErrCode: 1}, false},
+		"desync":         {errors.New("TTC error: received code 99 during response reading"), true},
 		"no error":       {nil, false},
 	} {
 		s := &oraSession{Connection: &goora.Connection{}, sockets: &socketSet{}}

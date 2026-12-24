@@ -577,8 +577,77 @@ func FuzzParse(f *testing.F) {
 			}
 			return
 		}
+		if out := fmt.Sprintf("%v %+v %#v", got, got, got); strings.Contains(out, sentinel) {
+			t.Fatal("formatted result shows the secret sentinel")
+		}
 		if got.Label != "fuzz.yaml" {
 			t.Fatalf("Label = %q, want fuzz.yaml", got.Label)
 		}
 	})
+}
+
+func TestBootstrap_RejectBranches(t *testing.T) {
+	const channel = "version: 1\nchannels:\n  - name: ops\n    kind: chat\n    acl:\n      - principal: everyone\n        permissions: "
+	for name, tc := range map[string]struct{ yaml, want string }{
+		"empty document":       {"", "empty YAML document"},
+		"invalid UTF-8":        {"version: 1\n# \xff\n", "not valid UTF-8"},
+		"invalid YAML":         {"version: 1\nscopes: [\n", "invalid YAML at line "},
+		"non-string key":       {"version: 1\n2: x\n", "must be a string"},
+		"permission integer":   {channel + "[1]\n", "permission must be a string"},
+		"invalid scope name":   {"version: 1\nscopes:\n  - name: Bad\n", "name must be a valid"},
+		"duplicate scope name": {"version: 1\nscopes:\n  - name: a\n  - name: a\n", "duplicate scope name"},
+		"scopes not a list":    {"version: 1\nscopes: a\n", "scopes: must be a list"},
+		"identities scalar":    {"version: 1\nidentities: a\n", "identities: must be a list"},
+		"admins mapping":       {"version: 1\nadmins: {}\n", "admins: must be a list"},
+		"tokens scalar":        {"version: 1\nenrollment_tokens: 1\n", "enrollment_tokens: must be a list"},
+		"channels scalar":      {"version: 1\nchannels: a\n", "channels: must be a list"},
+		"acl scalar":           {"version: 1\nchannels:\n  - name: ops\n    kind: chat\n    acl: a\n", "acl: must be a list"},
+		"jwks keys scalar":     {"version: 1\nidentities:\n  - name: a\n    kind: agent\n    jwks:\n      keys: a\n", "keys: must be a list"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := bootstrapfile.Parse("boot.yaml", []byte(tc.yaml))
+			assertEntryErr(t, err, tc.want)
+		})
+	}
+}
+
+func TestBootstrap_ExactEdges(t *testing.T) {
+	label := strings.Repeat("a", 4096)
+	if _, err := bootstrapfile.Parse(label, []byte("version: 1\n")); err != nil {
+		t.Fatalf("4096-byte label refused: %v", err)
+	}
+	for _, bad := range []string{label + "a", "", "a\nb"} {
+		_, err := bootstrapfile.Parse(bad, []byte("version: 1\n"))
+		assertEntryErr(t, err, "path must be")
+	}
+
+	doc := "version: 1\n#"
+	atLimit := []byte(doc + strings.Repeat("x", 1<<20-len(doc)))
+	if _, err := bootstrapfile.Parse("boot.yaml", atLimit); err != nil {
+		t.Fatalf("1 MiB file refused: %v", err)
+	}
+	_, err := bootstrapfile.Parse("boot.yaml", append(atLimit, 'x'))
+	assertEntryErr(t, err, "exceeds 1 MiB")
+
+	// An echoed key is cut after 64 bytes.
+	key := strings.Repeat("k", 64)
+	_, err = bootstrapfile.Parse("boot.yaml", []byte("version: 1\n"+key+": 1\n"))
+	assertEntryErr(t, err, `"`+key+`"`)
+	_, err = bootstrapfile.Parse("boot.yaml", []byte("version: 1\n"+key+"k: 1\n"))
+	assertEntryErr(t, err, `"`+key+`..."`)
+
+	// 1000 admins and 1000 enrollment tokens are accepted.
+	var ids, admins, toks strings.Builder
+	for i := range 1000 {
+		fmt.Fprintf(&ids, "  - name: id-%d\n    kind: agent\n", i)
+		fmt.Fprintf(&admins, "  - identity: id-%d\n", i)
+		fmt.Fprintf(&toks, "  - label: tok-%d\n    token_file: /stub/%d\n    uses: 1\n", i, i)
+	}
+	y := "version: 1\nidentities:\n" + ids.String() + "admins:\n" + admins.String() + "enrollment_tokens:\n" + toks.String()
+	f, err := bootstrapfile.ParseWithReader("boot.yaml", []byte(y), func(path string) (secret.String, error) {
+		return secret.New(goodToken + strings.TrimPrefix(path, "/stub/")), nil
+	})
+	if err != nil || len(f.Admins) != 1000 || len(f.Tokens) != 1000 {
+		t.Fatalf("1000 admins and tokens: %d, %d, %v", len(f.Admins), len(f.Tokens), err)
+	}
 }

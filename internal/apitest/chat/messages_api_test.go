@@ -96,10 +96,10 @@ func TestRule_message_23_SubjectOptional(t *testing.T) {
 	status, raw := in.Do(t, "GET", messagesURL(ch), &a, nil)
 	var result struct{ Items []map[string]any }
 	if err := json.Unmarshal(raw, &result); err != nil || status != 200 || len(result.Items) != 1 {
-		t.Fatalf("history %d %s", status, raw)
+		t.Fatalf("history %d %s", status, apitest.Redact(raw))
 	}
 	if _, ok := result.Items[0]["subject"]; ok {
-		t.Fatalf("unexpected subject %s", raw)
+		t.Fatalf("unexpected subject %s", apitest.Redact(raw))
 	}
 }
 
@@ -126,7 +126,7 @@ func refusedMessage(t *testing.T, in *apitest.Instance, a fixture.Agent, ch int6
 	wantProblem(t, in, status, raw, 403, "forbidden")
 	var prob struct{ Detail string }
 	if err := json.Unmarshal(raw, &prob); err != nil || !strings.Contains(prob.Detail, permission) {
-		t.Fatalf("missing %s: %s", permission, raw)
+		t.Fatalf("missing %s: %s", permission, apitest.Redact(raw))
 	}
 }
 
@@ -315,7 +315,7 @@ func sendDuringChange(t *testing.T, want int, code string, change func(*apitest.
 	select {
 	case <-reached:
 	case e := <-done:
-		t.Fatalf("early send %d %s %v", status, raw, e)
+		t.Fatalf("early send %d %s %v", status, apitest.Redact(raw), e)
 	case <-time.After(30 * time.Second):
 		t.Fatal("send did not reach lock")
 	}
@@ -352,7 +352,7 @@ func TestSend_CounterLockTimeout(t *testing.T) {
 	status, raw := in.Do(t, "POST", messagesURL(ch), &a, body)
 	wantProblem(t, in, status, raw, 503, "unavailable")
 	if _, retry, _ := in.Problem(t, raw); !retry {
-		t.Fatalf("non-retryable %s", raw)
+		t.Fatalf("non-retryable %s", apitest.Redact(raw))
 	}
 	if err := tx.Rollback(); err != nil {
 		t.Fatal(err)
@@ -372,7 +372,7 @@ func TestSend_ReplyTargetAndReplay(t *testing.T) {
 	wantProblem(t, in, status, raw, 400, "validation")
 	_, _, errs := in.Problem(t, raw)
 	if len(errs) != 1 || errs[0]["member"] != "reply_to" || errs[0]["reason"] != "reply_target_invalid" {
-		t.Fatalf("refusal %s", raw)
+		t.Fatalf("refusal %s", apitest.Redact(raw))
 	}
 	const key = "b9973ae0-681c-4666-9657-37a6742ccba7"
 	r := send(t, in, a, ch, body, "Idempotency-Key", key)
@@ -407,7 +407,7 @@ func TestSend_WriteOnlyReply(t *testing.T) {
 		wantProblem(t, in, status, raw, 400, "validation")
 		_, _, errs := in.Problem(t, raw)
 		if len(errs) != 1 || errs[0]["member"] != "reply_to" || errs[0]["reason"] != "reply_target_invalid" {
-			t.Fatalf("refusal %s", raw)
+			t.Fatalf("refusal %s", apitest.Redact(raw))
 		}
 		return comparableProblem(t, raw)
 	}
@@ -452,7 +452,7 @@ func TestSend_AfterSenderDemoted(t *testing.T) {
 	select {
 	case <-reached:
 	case err := <-done:
-		t.Fatalf("early send %d %s %v", status, raw, err)
+		t.Fatalf("early send %d %s %v", status, apitest.Redact(raw), err)
 	case <-time.After(30 * time.Second):
 		t.Fatal("send did not reach lock")
 	}
@@ -466,7 +466,7 @@ func TestSend_AfterSenderDemoted(t *testing.T) {
 	}
 	var r api.SendResult
 	if err := json.Unmarshal(raw, &r); err != nil || status != 201 || r.Seq <= first.Seq || r.ThreadRoot != nil {
-		t.Fatalf("demoted sender %d %s", status, raw)
+		t.Fatalf("demoted sender %d %s", status, apitest.Redact(raw))
 	}
 }
 

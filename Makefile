@@ -64,7 +64,7 @@ STORE_DIRS_chat := internal/store/channels internal/store/messages
 STORE_DIRS_delivery := internal/store/delivery
 STORE_DIRS_idempotency := internal/store/idempotency
 STORE_AREA_PATHS := $(foreach a,$(STORE_AREAS),$(addsuffix /%,$(STORE_DIRS_$(a))))
-STORE_PATHS := internal/store/% internal/handlers/kit/% internal/handlers/identity/% internal/bootstrapfile/% internal/access/% internal/secret/% internal/credential/% internal/cursor/% internal/name/% tools/dbreset/% tools/adbsetup/% tools/pgscram/% deploy/compose.yaml scripts/dev-db.sh scripts/test-preflight.sh scripts/db-reset.sh scripts/with-keys.sh Makefile go.mod go.sum
+STORE_PATHS := internal/store/% internal/handlers/kit/% internal/handlers/identity/% internal/bootstrapfile/% internal/access/% internal/secret/% internal/credential/% internal/cursor/% internal/name/% tools/dbreset/% tools/adbsetup/% tools/pgscram/% deploy/compose.yaml scripts/dev-db.sh scripts/lib/pg-target.sh scripts/test-preflight.sh scripts/db-reset.sh scripts/with-keys.sh Makefile go.mod go.sum
 STORE_CHANGED := $(filter $(STORE_PATHS),$(CODE_CHANGED))
 STORE_AREA_SUITES := $(foreach a,$(STORE_AREAS),$(if $(filter $(addsuffix /%,$(STORE_DIRS_$(a))),$(STORE_CHANGED)),store-test-$(a)))
 STORE_SUITE := $(if $(STORE_CHANGED),$(if $(filter-out $(STORE_AREA_PATHS),$(STORE_CHANGED)),store-test,$(STORE_AREA_SUITES)))
@@ -154,10 +154,13 @@ release-check:
 image:
 	. scripts/docker-endpoint.sh && pin_docker_endpoint && docker build -f deploy/Dockerfile -t agentmesh-server:dev .
 
-# The local stack (compose project agentmesh-dev): the server with TLS at
+# The local stack (compose project agentmesh-dev in the main checkout, or
+# agentmesh-wt-<hash> in a linked worktree): the server with TLS at
 # https://localhost:8421. dev-down keeps the database volume; run
-# scripts/dev-down.sh --purge to remove it. dev-up passes nothing to
-# scripts/dev-up.sh; run it directly for --take-over.
+# scripts/dev-down.sh --purge to remove it (and before removing a worktree),
+# or scripts/dev-down.sh --prune to remove orphaned worktree containers and
+# volumes. dev-up passes nothing to scripts/dev-up.sh; run it directly for
+# --take-over.
 dev-up:
 	scripts/dev-up.sh
 
@@ -213,15 +216,16 @@ db-reset:
 	scripts/db-reset.sh
 
 # A run that died is finished by the next: the stale sweep runs first.
-# -timeout 30m: the applier's package alone takes about 10 minutes on the ADB,
-# go test's default package timeout.
+# -timeout 60m: on the ADB the applier's and the delivery package take 20 to 30
+# minutes each, and longer beside a second suite (ADR 0009); this is a hang
+# bound, not a target (ADR 0007 Decision 2).
 store-test: preflight
 	@$(if $(strip $(STORE_KEYS)),:,echo "store-test: AGENTMESH_TEST_ENGINES selects no known engine" >&2; exit 1)
 	env -u DB_RESET_RUN -u DB_RESET_RUN_GIVEN scripts/db-reset.sh --no-preflight
 	@mkdir -p $(STORE_OUT)
 	TZ=Asia/Kolkata AGENTMESH_TEST_OUT='$(CURDIR)/$(STORE_OUT)' scripts/with-keys.sh --scan $(STORE_OUT) $(strip $(STORE_KEYS)) -- \
 		go tool -modfile=tools.mod gotestsum --format pkgname-and-test-fails --jsonfile $(STORE_OUT)/store.json -- \
-		-tags store -count=1 -p 1 -timeout 30m $(STORE_PKGS)
+		-tags store -count=1 -p 1 -timeout 60m $(STORE_PKGS)
 	@scripts/sentinel-scan.sh store-test $(STORE_OUT)
 
 # store-test with one area's packages alone: the same recipe, so its sweep,

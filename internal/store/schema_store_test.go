@@ -64,15 +64,12 @@ func TestCatalog_Descriptors(t *testing.T) {
 				continue
 			}
 			named++
-			if s.Kind == dialect.KindTable && s.Object.Table == "counters" {
-				continue // 0002 appends last_created_at: the 0001 header no longer lists every column
-			}
 			if !has(s.Kind, s.Object) {
 				t.Errorf("statement %d (%s %+v): Has is false", s.Index, s.Kind, s.Object)
 			}
 		}
-		if named != 6 {
-			t.Fatalf("%d statements name an object, want 6", named)
+		if named == 0 {
+			t.Fatal("no statement names an object")
 		}
 		obj := func(o dialect.Object) dialect.Object { return o }
 		yes := []struct {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"log/slog"
 	"slices"
 	"strconv"
@@ -64,6 +65,10 @@ const maxUnclosed = 200
 // ErrSessionLimit means the request needs an unavailable live or unclosed slot.
 var ErrSessionLimit = errors.New("delivery: session limit reached")
 
+// ErrUnclosedSessionLimit is the ErrSessionLimit of the unclosed cap
+// (delivery-46). A plain ErrSessionLimit is the live cap (delivery-47).
+var ErrUnclosedSessionLimit = fmt.Errorf("%w: unclosed", ErrSessionLimit)
+
 // Open requires the live caller's identity lock. It serializes display-name
 // allocation, subscription changes and token rotation for that identity.
 func (s *Store) Open(ctx context.Context, tx *sql.Tx, params OpenParams) (Opened, error) {
@@ -123,8 +128,10 @@ func (s *Store) Open(ctx context.Context, tx *sql.Tx, params OpenParams) (Opened
 		if !ok {
 			return Opened{}, errors.New("delivery: locked session changed during resume")
 		}
-	} else if live >= limit || total-expired >= maxUnclosed {
+	} else if live >= limit {
 		return Opened{}, ErrSessionLimit
+	} else if total-expired >= maxUnclosed {
+		return Opened{}, ErrUnclosedSessionLimit
 	}
 	// No expired session can hold a watch. No global wake is needed.
 	if expired > 0 {

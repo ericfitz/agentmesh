@@ -13,11 +13,12 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/stdlib"
-	goora "github.com/sijms/go-ora/v2"
+	goora "github.com/sijms/go-ora/v3"
 
 	"github.com/ericfitz/agentmesh/internal/secret"
 	"github.com/ericfitz/agentmesh/internal/store/dialect"
 	"github.com/ericfitz/agentmesh/internal/store/ora"
+	"github.com/ericfitz/agentmesh/internal/store/pg"
 )
 
 // sessionConnector wraps an engine's connector: every new connection runs the
@@ -42,6 +43,19 @@ type sessionConnector struct {
 func newSessionConnector(inner driver.Connector, setup string, oracle bool) *sessionConnector {
 	return &sessionConnector{inner: inner, setup: setup, oracle: oracle, tlsQuery: sessionProtocolQuery, tlsCheck: checkSessionTLS,
 		isPG: func(c driver.Conn) bool { _, ok := c.(*stdlib.Conn); return ok },
+	}
+}
+
+// logRefusedLogin reports a login the database refused, naming the class and
+// the server code only (no user, host or driver text). Every physical
+// connection logs in here, so no caller has to.
+func (c *sessionConnector) logRefusedLogin(err error) {
+	var d dialect.Dialect = pg.Dialect{}
+	if c.oracle {
+		d = ora.Dialect{}
+	}
+	if class := d.Classify(err); class == dialect.LoginRefused {
+		slog.Error("store: database login refused", "class", class.String(), "error", Describe(d, "login", err).Error())
 	}
 }
 
@@ -86,8 +100,16 @@ func (c *sessionConnector) Connect(ctx context.Context) (driver.Conn, error) {
 	}()
 
 	done := make(chan connected, 1)
+	// go-ora tears a session down from a second goroutine when the context of
+	// its connect ends, which races with the connect and can dereference nil
+	// (#205). It gets a context that never ends: the socket close above ends
+	// the handshake, and Dial still dials under ctx.
+	inner := ctx
+	if c.oracle {
+		inner = context.WithValue(context.WithoutCancel(ctx), dialContextKey{}, ctx)
+	}
 	go func() {
-		conn, err := c.inner.Connect(ctx)
+		conn, err := c.inner.Connect(inner)
 		done <- connected{conn, err}
 	}()
 	var r connected
@@ -110,6 +132,7 @@ func (c *sessionConnector) Connect(ctx context.Context) (driver.Conn, error) {
 		if ctx.Err() != nil {
 			return nil, fmt.Errorf("connect: %w", ctx.Err())
 		}
+		c.logRefusedLogin(r.err)
 		return nil, secret.Redact(r.err, c.redact...)
 	}
 	// Verify the engine's driver before running any session setup.
@@ -393,7 +416,8 @@ func (s *oraSession) noteLost(err error) {
 // error is described (code or class only).
 //
 // Keep the socket-first order: go-ora's Close alone sends a logoff, and a
-// clean logoff commits an open transaction on Oracle. Cutting the socket
+// clean logoff commits an open transaction on Oracle (v3.0.1 too:
+// TestSession_CloseRollsBack). Cutting the socket
 // first makes the server see a lost session and roll the abandoned
 // transaction back, which the applier relies on when it discards a session
 // interrupted by its own deadline (errDeadline) with a seed still open.
@@ -476,6 +500,14 @@ func (s *oraSession) ResetSession(ctx context.Context) error {
 	return s.Connection.ResetSession(ctx)
 }
 
+// CheckNamedValue binds times as time stamps (ora.BindTime).
+func (s *oraSession) CheckNamedValue(nv *driver.NamedValue) error {
+	if ora.BindTime(nv) {
+		return nil
+	}
+	return s.Connection.CheckNamedValue(nv)
+}
+
 // oraTx notes the BeginTx ctx after Commit and Rollback.
 type oraTx struct {
 	driver.Tx
@@ -501,6 +533,14 @@ func (t *oraTx) Rollback() error {
 type oraStmt struct {
 	*goora.Stmt
 	s *oraSession
+}
+
+// CheckNamedValue binds times as time stamps (ora.BindTime).
+func (st *oraStmt) CheckNamedValue(nv *driver.NamedValue) error {
+	if ora.BindTime(nv) {
+		return nil
+	}
+	return st.Stmt.CheckNamedValue(nv)
 }
 
 func (st *oraStmt) ExecContext(ctx context.Context, args []driver.NamedValue) (driver.Result, error) {

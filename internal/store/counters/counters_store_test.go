@@ -69,21 +69,9 @@ func bumpIn(ctx context.Context, db *store.DB, name string) (int64, error) {
 	return v, err
 }
 
-func pool(t *testing.T, env *storetest.Env) *store.DB {
-	t.Helper()
-	cfg := env.Config
-	cfg.MaxOpenConns, cfg.MaxIdleConns = 4, 4
-	db, err := store.Open(t.Context(), cfg)
-	if err != nil {
-		t.Fatal(safe(env.DB, err))
-	}
-	t.Cleanup(func() { _ = db.Close() })
-	return db
-}
-
 func TestCounters_BumpGapless(t *testing.T) {
 	storetest.EachEngine(t, func(t *testing.T, env *storetest.Env) {
-		pools := []*store.DB{pool(t, env), pool(t, env)}
+		pools := []*store.DB{env.DB, env.SecondPool(t)}
 		var mu sync.Mutex
 		var got []int64
 		var wg sync.WaitGroup
@@ -265,7 +253,7 @@ func TestRule_glossary_09_CreatedAtMonotonic(t *testing.T) {
 		}
 		set(timeLiteral(env, ahead))
 		t.Cleanup(func() { set(env.DB.Dialect().Now()) })
-		pools := []*store.DB{pool(t, env), pool(t, env)}
+		pools := []*store.DB{env.DB, env.SecondPool(t)}
 		var mu sync.Mutex
 		var got []seqAt
 		var wg sync.WaitGroup

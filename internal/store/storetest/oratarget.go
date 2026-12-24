@@ -22,7 +22,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/sijms/go-ora/v2/network"
+	"github.com/sijms/go-ora/v3/network"
 )
 
 // BindingFile is the machine-wide binding's name in the keys directory

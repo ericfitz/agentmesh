@@ -109,7 +109,7 @@ func VerifyAssertion(raw secret.String, clientID string, keys []credential.JWK, 
 
 	// 4. Verify signature strictly against matching registered key(s).
 	var verifiedPayload []byte
-	verified := false
+	verified, tried := false, false
 	for _, k := range keys {
 		if k.Alg != alg {
 			continue
@@ -121,7 +121,8 @@ func VerifyAssertion(raw secret.String, clientID string, keys []credential.JWK, 
 		if perr != nil {
 			continue
 		}
-		payload, verr := jws.Verify(pub)
+		tried = true
+		payload, verr := verifyJWS(jws, pub)
 		if verr == nil {
 			verifiedPayload = payload
 			verified = true
@@ -129,6 +130,9 @@ func VerifyAssertion(raw secret.String, clientID string, keys []credential.JWK, 
 		}
 	}
 	if !verified {
+		if !tried {
+			dummyVerify(jws, alg)
+		}
 		return Claims{}, ErrClient
 	}
 
@@ -138,6 +142,23 @@ func VerifyAssertion(raw secret.String, clientID string, keys []credential.JWK, 
 		return Claims{}, ErrClient
 	}
 	return claims, nil
+}
+
+// verifyJWS is the signature verification; a test replaces it to count calls.
+var verifyJWS = func(jws *jose.JSONWebSignature, key any) ([]byte, error) { return jws.Verify(key) }
+
+// dummyVerify spends one verification when no registered key matched the
+// header's alg and kid, so that failure costs what a wrong signature costs.
+// Its result is discarded.
+func dummyVerify(jws *jose.JSONWebSignature, alg string) {
+	for _, k := range dummyKeys {
+		if k.Alg != alg {
+			continue
+		}
+		if pub, err := credential.ParsePublicKey(k); err == nil {
+			_, _ = verifyJWS(jws, pub)
+		}
+	}
 }
 
 func decodeStrictB64URL(seg string) ([]byte, bool) {

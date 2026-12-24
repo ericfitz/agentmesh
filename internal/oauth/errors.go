@@ -78,18 +78,29 @@ func Write(w http.ResponseWriter, r *http.Request, e *Error) {
 	if e == nil || e.Status == 0 || e.Code == "" {
 		e = InvalidRequest()
 	}
+	if e.Status == http.StatusUnauthorized {
+		w.Header().Set("WWW-Authenticate", challenge(r.Context()))
+	}
 	problem.WriteOAuth(w, r, e.Status, e.Code, e.RetryAfter)
 }
 
-// Unavailable maps a retryable store error class to 503 temporarily_unavailable,
-// and returns nil for any non-retryable class.
+// challenge is the WWW-Authenticate value of a 401 (RFC 6749 section 5.2,
+// RFC 7235). The endpoint alone picks it, never the request's credentials or
+// the cause, so failures stay alike (identity-21).
+func challenge(ctx context.Context) string {
+	if op := middleware.OpFrom(ctx); op != nil && (op.ID == "registerClient" || op.ID == "updateClient") {
+		return `Bearer realm="agentmesh"`
+	}
+	return `Basic realm="agentmesh"`
+}
+
+// Unavailable maps a class middleware.StoreProblem answers unavailable to 503
+// temporarily_unavailable, and returns nil for any other class.
 func Unavailable(class dialect.Class) *Error {
-	switch class {
-	case dialect.LockTimeout, dialect.LostConnection, dialect.SessionLimit, dialect.Serialization, dialect.Deadlock:
-		return &Error{Status: http.StatusServiceUnavailable, Code: "temporarily_unavailable"}
-	default:
+	if middleware.StoreProblem(class, false).Code != problem.Unavailable {
 		return nil
 	}
+	return &Error{Status: http.StatusServiceUnavailable, Code: "temporarily_unavailable"}
 }
 
 // StoreError maps a retryable store error or store.ErrCommitUnknown on an

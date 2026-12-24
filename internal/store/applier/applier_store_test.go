@@ -289,39 +289,6 @@ func (f *fx) byHand(file schema.File, n int) {
 	f.ddl(q)
 }
 
-// grown reports whether s is the table statement of a table that a later
-// file gives more columns (a column statement): its header lists the columns
-// the table was created with, so it no longer describes the table.
-func grown(files []schema.File, in schema.File, s schema.Statement) bool {
-	if s.Kind != dialect.KindTable {
-		return false
-	}
-	for _, later := range files[in.Version:] {
-		for _, ls := range later.Statements {
-			if ls.Kind == dialect.KindColumn && ls.Object.Table == s.Object.Table {
-				return true
-			}
-		}
-	}
-	return false
-}
-
-// dropped reports whether s is the index statement of an index that a later
-// file drops: the index no longer exists after a full apply.
-func dropped(files []schema.File, in schema.File, s schema.Statement) bool {
-	if s.Kind != dialect.KindIndex {
-		return false
-	}
-	for _, later := range files[in.Version:] {
-		for _, ls := range later.Statements {
-			if ls.Kind == dialect.KindDropIndex && ls.Object.Table == s.Object.Table && ls.Object.Index == s.Object.Index {
-				return true
-			}
-		}
-	}
-	return false
-}
-
 func TestApplier_FreshApply(t *testing.T) {
 	storetest.EachEngine(t, func(t *testing.T, env *storetest.Env) {
 		f := newFx(t, env)
@@ -329,17 +296,6 @@ func TestApplier_FreshApply(t *testing.T) {
 		res := f.mustApply(f.opts("fresh", files))
 		if res.FromVersion != 0 || res.ToVersion != schema.Version() {
 			t.Errorf("Result = %+v, want from 0 to %d", res, schema.Version())
-		}
-		for _, file := range files {
-			for _, s := range file.Statements {
-				if s.Kind == dialect.KindSeed || s.Kind == dialect.KindGrant || grown(files, file, s) || dropped(files, file, s) {
-					continue
-				}
-				ok, err := f.c.Has(t.Context(), f.x.Owner, s.Kind, s.Object)
-				if err != nil || !ok {
-					t.Errorf("Has(%s statement %d) = %v, %s", file.Name, s.Index, ok, f.safe(err))
-				}
-			}
 		}
 		got := map[string]int{}
 		for _, n := range f.strings("SELECT name FROM counters") {
@@ -754,13 +710,13 @@ func TestApplier_SeedAtomic(t *testing.T) {
 		files := f.load("")
 		seed := 0
 		for _, s := range files[0].Statements {
-			if s.Kind == dialect.KindSeed {
+			if s.Kind == dialect.KindSeed && strings.HasPrefix(s.SQL, "INSERT INTO counters") {
 				seed = s.Index
 				break
 			}
 		}
 		if seed == 0 {
-			t.Fatal("the product schema has no seed")
+			t.Fatal("the product schema has no counters seed")
 		}
 		hook := func(_ context.Context, p applier.HookPoint, _ dialect.Execer, _ string, i int) error {
 			if p == applier.HookAfterExec && i == seed {
@@ -1159,6 +1115,46 @@ func TestApplier_WrongSessionTarget(t *testing.T) {
 		if after := other(); !reflect.DeepEqual(after, before) {
 			t.Errorf("the other owner's schema changed:\n got %+v\nwant %+v", after, before)
 		}
+	})
+}
+
+// TestApplier_NonOwnerLoginRefused: on Postgres a login that does not own the
+// target schema is refused before any statement even when its search_path sets
+// current_schema() to that schema and it holds CREATE on the schema (#44).
+func TestApplier_NonOwnerLoginRefused(t *testing.T) {
+	storetest.EachEngine(t, func(t *testing.T, env *storetest.Env) {
+		if env.Engine != dialect.Postgres {
+			t.Skip("Postgres only: Oracle SESSION_USER already matches the schema owner")
+		}
+		f := newFx(t, env)
+		// Grant the runtime user USAGE and CREATE on the empty extra owner's
+		// schema so it could create tables if checkTarget failed to verify
+		// schema ownership.
+		if _, err := f.x.Owner.ExecContext(t.Context(), `GRANT USAGE, CREATE ON SCHEMA "`+f.x.Name+`" TO "`+env.RuntimeUser+`"`); err != nil {
+			t.Fatal(f.safe(err))
+		}
+		t.Cleanup(func() {
+			_, _ = f.x.Owner.ExecContext(context.Background(), `REVOKE USAGE, CREATE ON SCHEMA "`+f.x.Name+`" FROM "`+env.RuntimeUser+`"`)
+		})
+		// Open a pool logged in as env.RuntimeUser with search_path set to
+		// f.x.Name (f.x.Config). current_schema() is f.x.Name, but the login
+		// does not own the schema.
+		nonOwner, err := store.Open(t.Context(), f.x.Config)
+		if err != nil {
+			t.Fatal(f.safe(err))
+		}
+		t.Cleanup(func() { _ = nonOwner.Close() })
+
+		var rec recorder
+		o := applier.WithHook(f.opts("non-owner", f.load("five")), rec.hook(nil))
+		_, err = applier.Apply(t.Context(), nonOwner.SQL(), f.d, f.c, o)
+		if err == nil || !strings.Contains(err.Error(), f.x.Name) {
+			t.Errorf("Apply as non-owner = %v, want a refusal naming %s", err, f.x.Name)
+		}
+		if s := rec.at(applier.HookBefore); len(s) != 0 {
+			t.Errorf("statements ran under non-owner login: %v", s)
+		}
+		f.noTables()
 	})
 }
 

@@ -62,7 +62,8 @@ func TestClassify_Codes(t *testing.T) {
 		{"42501", pgErr("42501"), dialect.Privilege},
 		{"25P02", pgErr("25P02"), dialect.TxAborted},
 		{"unlisted code", pgErr("42P01"), dialect.Other},
-		{"FATAL unlisted code (bad password)", fmt.Errorf("op: %w", &pgconn.PgError{Code: "28P01", Severity: "FATAL"}), dialect.Other},
+		{"28P01 bad password", fmt.Errorf("op: %w", &pgconn.PgError{Code: "28P01", Severity: "FATAL"}), dialect.LoginRefused},
+		{"28000 role may not log in", pgErr("28000"), dialect.LoginRefused},
 		{"driver.ErrBadConn", fmt.Errorf("op: %w", driver.ErrBadConn), dialect.LostConnection},
 		{"io.EOF", fmt.Errorf("op: %w", io.EOF), dialect.LostConnection},
 		{"io.ErrUnexpectedEOF", fmt.Errorf("op: %w", io.ErrUnexpectedEOF), dialect.LostConnection},
@@ -74,5 +75,33 @@ func TestClassify_Codes(t *testing.T) {
 	})
 	t.Run("session_limit", func(t *testing.T) {
 		check(t, []row{{"53300", pgErr("53300"), dialect.SessionLimit}})
+	})
+}
+
+// TestClassify_RefusedTLS: the error comes from pgx itself, so a driver
+// upgrade that rewords it fails here instead of answering 500 (#246).
+func TestClassify_RefusedTLS(t *testing.T) {
+	ln, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = ln.Close() }()
+	go func() {
+		c, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer func() { _ = c.Close() }()
+		_, _ = io.ReadFull(c, make([]byte, 8)) // the SSLRequest
+		_, _ = c.Write([]byte("N"))
+	}()
+	conn, err := pgconn.Connect(t.Context(), "postgres://u@"+ln.Addr().String()+"/d?sslmode=require")
+	if err == nil {
+		_ = conn.Close(t.Context())
+		t.Fatal("connected to a server that refused TLS")
+	}
+	check(t, []row{
+		{"server refused TLS", fmt.Errorf("op: %w", err), dialect.LostConnection},
+		{"joined", errors.Join(errors.New("x"), err), dialect.LostConnection},
 	})
 }

@@ -388,3 +388,46 @@ func TestRule_api_51_ReplayRevokeEnrollmentToken(t *testing.T) {
 		t.Fatalf("%d audit lines for the revoked token, want 1", n)
 	}
 }
+
+// No enrollment token is issued for a scope that is done (access-34).
+func TestEnroll_DoneScope_API(t *testing.T) {
+	in := apitest.StartReal(t)
+	adm := fixture.NewAgent(t, in.Env, fixture.WithAdmin())
+	scope := fixture.NewScope(t, in.Env, in.Env.Unique("done"))
+	p := in.Env.DB.Dialect().Placeholder
+	if _, err := in.Env.DB.SQL().ExecContext(t.Context(), "UPDATE scopes SET state = 'done' WHERE id = "+p(1), scope); err != nil {
+		t.Fatal(err)
+	}
+	status, raw := in.Do(t, "POST", "/v1/enrollment-tokens", &adm, map[string]any{"scope": scope, "uses": 1})
+	if status != 409 {
+		t.Fatalf("done scope: status %d (%s), want 409", status, safeErrCode(raw))
+	}
+	if code, _, _ := in.Problem(t, raw); code != "conflict" {
+		t.Errorf("done scope: code %q, want conflict", code)
+	}
+}
+
+// A cursor issued by the enrollment token list carries no name, so the identity
+// list refuses it.
+func TestListIdentities_RefusesEnrollmentTokenCursor(t *testing.T) {
+	in := apitest.StartReal(t)
+	adm := fixture.NewAgent(t, in.Env, fixture.WithAdmin())
+	for range 2 {
+		if st, raw := in.Do(t, "POST", "/v1/enrollment-tokens", &adm, map[string]any{"uses": 1}); st != 201 {
+			t.Fatalf("create: %d (%s)", st, safeErrCode(raw))
+		}
+	}
+	var page struct {
+		NextCursor string `json:"next_cursor"`
+	}
+	if st := in.JSON(t, "GET", "/v1/enrollment-tokens?limit=1", &adm, nil, &page); st != 200 || page.NextCursor == "" {
+		t.Fatalf("list: %d, has cursor %t", st, page.NextCursor != "")
+	}
+	st, raw := in.Do(t, "GET", "/v1/identities?cursor="+url.QueryEscape(page.NextCursor), &adm, nil)
+	if st != 400 {
+		t.Fatalf("status = %d (%s), want 400", st, safeErrCode(raw))
+	}
+	if code, _, _ := in.Problem(t, raw); code != "validation" {
+		t.Fatalf("code = %q, want validation", code)
+	}
+}

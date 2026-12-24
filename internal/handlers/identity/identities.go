@@ -140,8 +140,10 @@ func (h Handlers) CreateIdentity(ctx context.Context, req api.CreateIdentityRequ
 	if req.Body.Email != nil {
 		errs = append(errs, problem.MemberError{Member: "email", Reason: "not allowed for an agent"})
 	}
+	// The target is the new identity's id, so it stays empty on a refusal;
+	// the requested name goes in target_name (ADR 0005 Decision 34).
 	if name.Valid(req.Body.Name) {
-		attempt.Target(req.Body.Name)
+		attempt.Attr(slog.String("target_name", req.Body.Name))
 	} else {
 		errs = append(errs, problem.MemberError{Member: "name", Reason: "invalid or reserved name"})
 	}
@@ -217,10 +219,10 @@ func (h Handlers) CreateIdentity(ctx context.Context, req api.CreateIdentityRequ
 		return cerr
 	})
 	if err != nil {
-		return nil, kit.Problem(h.d, err)
+		return nil, createTxError(h.d, attempt, created.View.ID(), err)
 	}
 
-	attempt.Target(created.View.Name())
+	attempt.Target(strconv.FormatInt(created.View.ID(), 10))
 
 	return api.CreateIdentity201JSONResponse{Body: ToAPICreatedIdentity(created)}, nil
 }
@@ -357,6 +359,7 @@ func (h Handlers) ResetCredential(ctx context.Context, req api.ResetCredentialRe
 	// From here the caller is an administrator: every result is audited (Decision 34).
 	// The target is always the path id (an integer); the name goes in target_name on success.
 	attempt := kit.BeginAttempt(ctx, h.d.Log, "reset_credential")
+	attempt.Target(strconv.FormatInt(req.IdentityId, 10))
 	defer attempt.Finish(&err)
 	if _, err := kit.Session(ctx, h.d, p, req.Params.AgentmeshSession); err != nil {
 		return nil, err
@@ -365,7 +368,6 @@ func (h Handlers) ResetCredential(ctx context.Context, req api.ResetCredentialRe
 		return nil, problem.New(problem.NotFound, "The identity was not found.")
 	}
 
-	attempt.Target(strconv.FormatInt(req.IdentityId, 10))
 	hook.Reach(ctx, "identity.reset.before_lock")
 
 	var (

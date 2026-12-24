@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ericfitz/agentmesh/internal/api"
 	"github.com/ericfitz/agentmesh/internal/credential"
@@ -72,8 +73,8 @@ func TestRegisterTxError_CommitUnknownAudited(t *testing.T) {
 		}
 		got := lines[0]
 		if got["level"] != "INFO" || got["audit"] != true || got["operation"] != "register_client" ||
-			got["target"] != "reg-ag" || got["outcome"] != "temporarily_unavailable" ||
-			got["commit_unknown"] != true || got["target_identity_id"] != float64(42) ||
+			got["target"] != "42" || got["target_name"] != "reg-ag" || got["outcome"] != "temporarily_unavailable" ||
+			got["commit_unknown"] != true ||
 			got["auth_method"] != authMethodSecret || got["replaced"] != false {
 			t.Errorf("unexpected audit record: %v", got)
 		}
@@ -100,7 +101,7 @@ func TestRegisterTxError_CommitUnknownAudited(t *testing.T) {
 		}
 		lines := decodeAuditLines(t, &buf)
 		if len(lines) != 1 || lines[0]["outcome"] != "temporarily_unavailable" || lines[0]["commit_unknown"] != true ||
-			lines[0]["target"] != "reg-ag" || lines[0]["auth_method"] != authMethodJWT || lines[0]["replaced"] != true {
+			lines[0]["target"] != "42" || lines[0]["target_name"] != "reg-ag" || lines[0]["auth_method"] != authMethodJWT || lines[0]["replaced"] != true {
 			t.Fatalf("unexpected audit lines: %v", lines)
 		}
 		// Verify the unified oauth.StoreError ERROR line also recorded operation and error_class.
@@ -233,7 +234,7 @@ func TestEnrollTxError_CommitUnknownTarget(t *testing.T) {
 		a := kit.BeginAttempt(t.Context(), log, "create_enrollment_token")
 		func() {
 			defer a.Finish(&err)
-			err = enrollTxError(kit.Deps{}, a, 77, fmt.Errorf("commit: %w", store.ErrCommitUnknown))
+			err = createTxError(kit.Deps{}, a, 77, fmt.Errorf("commit: %w", store.ErrCommitUnknown))
 		}()
 		lines := decodeAuditLines(t, &buf)
 		if len(lines) != 1 || lines[0]["target"] != "77" || lines[0]["outcome"] != "unavailable" || lines[0]["commit_unknown"] != true {
@@ -248,7 +249,7 @@ func TestEnrollTxError_CommitUnknownTarget(t *testing.T) {
 		a := kit.BeginAttempt(t.Context(), log, "create_enrollment_token")
 		func() {
 			defer a.Finish(&err)
-			err = enrollTxError(kit.Deps{}, a, 0, fmt.Errorf("commit: %w", store.ErrCommitUnknown))
+			err = createTxError(kit.Deps{}, a, 0, fmt.Errorf("commit: %w", store.ErrCommitUnknown))
 		}()
 		lines := decodeAuditLines(t, &buf)
 		if len(lines) != 1 || lines[0]["target"] != "" || lines[0]["outcome"] != "unavailable" || lines[0]["commit_unknown"] != true {
@@ -263,7 +264,7 @@ func TestEnrollTxError_CommitUnknownTarget(t *testing.T) {
 		a := kit.BeginAttempt(t.Context(), log, "create_enrollment_token")
 		func() {
 			defer a.Finish(&err)
-			err = enrollTxError(kit.Deps{}, a, 77, context.DeadlineExceeded)
+			err = createTxError(kit.Deps{}, a, 77, context.DeadlineExceeded)
 		}()
 		lines := decodeAuditLines(t, &buf)
 		if len(lines) != 1 || lines[0]["target"] != "" || lines[0]["outcome"] != "unavailable" {
@@ -273,4 +274,29 @@ func TestEnrollTxError_CommitUnknownTarget(t *testing.T) {
 			t.Errorf("unexpected commit_unknown on non-commit error: %v", lines[0])
 		}
 	})
+}
+
+// An unexpected store error reaches the response error handler as it is, which
+// logs its type with the request id before answering 500.
+func TestRegisterTxError_UnexpectedReturnedAsIs(t *testing.T) {
+	h := Handlers{d: kit.Deps{Log: slog.New(slog.DiscardHandler)}}
+	txErr := errors.New("boom")
+	resp, err := h.registerTxError(t.Context(), "127.0.0.1", authMethodSecret, 0, "", false, txErr)
+	if resp != nil || err != txErr { //nolint:errorlint // the identical error, unwrapped
+		t.Fatalf("resp=%v err=%v, want the store error itself", resp, err)
+	}
+}
+
+// With the attempt limiter wired and no source address, registration and client
+// update fail instead of running unlimited.
+func TestRegisterClient_NoSourceAddressFails(t *testing.T) {
+	h := Handlers{s: Stores{Attempts: oauth.NewAttempts(1, time.Now)}}
+	resp, err := h.RegisterClient(t.Context(), api.RegisterClientRequestObject{})
+	if resp != nil || err == nil {
+		t.Fatalf("resp=%v err=%v, want an error", resp, err)
+	}
+	upd, err := h.UpdateClient(t.Context(), api.UpdateClientRequestObject{ClientId: "a"})
+	if upd != nil || err == nil || !strings.Contains(err.Error(), "no source address") {
+		t.Fatalf("update resp=%v err=%v, want the missing-address error", upd, err)
+	}
 }

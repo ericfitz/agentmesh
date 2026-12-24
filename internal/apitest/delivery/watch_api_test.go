@@ -136,7 +136,7 @@ func TestRule_access_15_WatchFilter(t *testing.T) {
 // to guess whether the watch is armed. Later arrivals pass the barrier.
 func (r receiving) pauseWatch(t *testing.T, point string) (<-chan watchAnswer, func()) {
 	t.Helper()
-	return r.armPaused(t.Context(), t, point, 9)
+	return r.armPaused(t.Context(), t, point, 20)
 }
 func (r receiving) armPaused(parent context.Context, t *testing.T, point string, seconds int) (<-chan watchAnswer, func()) {
 	t.Helper()
@@ -343,7 +343,7 @@ func TestWatch_PrincipalIsCurrent(t *testing.T) {
 		}
 	}
 	set(write, read)
-	held, release := r.pauseWatch(t, "delivery.watch.held")
+	held, release := r.armPaused(t.Context(), t, "delivery.watch.held", 9)
 	set(write)
 	release()
 	hidden := send.send(t, r.channel, map[string]string{"content": "read revoked"})
@@ -543,7 +543,8 @@ func TestRule_delivery_36_EarlyWakeKeepsLease(t *testing.T) {
 func checkArmedLease(t *testing.T, sendEarly bool) {
 	t.Helper()
 	r := shortLeaseSession(t)
-	held, release := r.armPaused(t.Context(), t, "delivery.watch.held", 12)
+	// Both sends must commit within the hold: one after it renews the lease.
+	held, release := r.armPaused(t.Context(), t, "delivery.watch.held", 20)
 	armed := readAPILease(t, r.in, r.session)
 	start := time.Now()
 	release()

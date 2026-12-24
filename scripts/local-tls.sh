@@ -142,6 +142,7 @@ if [[ -e $tls_dir || -L $tls_dir ]]; then dir_ok "$tls_dir"; fi
 check_destinations
 
 own_lock=0
+lock_id=""
 work=""
 temps=()
 cleanup() {
@@ -149,9 +150,15 @@ cleanup() {
 	trap '' INT TERM HUP
 	local t
 	for t in ${temps[@]+"${temps[@]}"}; do rm -f "$t"; done
-	if [[ -n $work ]]; then rm -rf "$work"; fi
-	if ((own_lock)); then rmdir "$lock_dir" 2>/dev/null || true; fi
+	# Only this run's lock: if someone removed it and another run took it, the
+	# scratch and the lock there are that run's.
+	if ((own_lock)) && [[ $(dir_id "$lock_dir") == "$lock_id" ]]; then
+		if [[ -n $work ]]; then rm -rf "$work"; fi
+		rmdir "$lock_dir" 2>/dev/null || true
+	fi
 }
+# dir_id DIR: its device and inode.
+dir_id() { stat -c '%d:%i' -- "$1" 2>/dev/null || stat -f '%d:%i' -- "$1" 2>/dev/null; }
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
@@ -164,6 +171,9 @@ if ! lock_err=$(mkdir "$lock_dir" 2>&1); then
 	die "could not create the lock directory $lock_dir: $lock_err"
 fi
 own_lock=1
+# Held open so that the inode cannot be reused while this run lives.
+exec 9<"$lock_dir"
+lock_id=$(dir_id "$lock_dir") || die "cannot read the identity of $lock_dir"
 
 mkdir -p "$tls_dir"
 dir_ok "$local_dir"
@@ -173,8 +183,8 @@ check_destinations
 # The scratch directory lives inside the lock directory, which this run created
 # and owns (mode 700 through the umask). Nothing is swept: a name match cannot
 # prove ownership, so the script removes only what this run made.
+mkdir "$lock_dir/work"
 work=$lock_dir/work
-mkdir "$work"
 
 # osl DESCRIPTION OPENSSL-ARGS...: runs openssl quietly and, on failure, stops
 # showing its stderr (a diagnostic; it holds no key content).
@@ -201,6 +211,9 @@ key_ok() {
 	# Allow list: one plain PEM PRIVATE KEY or EC PRIVATE KEY block and nothing
 	# else (so no encrypted form, and nothing openssl could prompt for).
 	pem_block "$1" "PRIVATE KEY" "EC PRIVATE KEY" || return 1
+	# A second, wrong password: an encrypted key with an empty passphrase,
+	# relabeled as plain, opens with the empty one only.
+	openssl pkey -in "$1" -passin pass:x -pubout >/dev/null 2>&1 </dev/null || return 1
 	pub=$(openssl pkey -in "$1" -passin pass: -pubout 2>/dev/null </dev/null) || return 1
 	[[ -n $pub ]] || return 1
 	text=$(openssl pkey -pubin -noout -text <<<"$pub" 2>/dev/null) || return 1
@@ -363,10 +376,10 @@ ca_present=0 srv_present=0
 if [[ -e $ca_key ]]; then ca_present=1; fi
 if [[ -e $srv_key ]]; then srv_present=1; fi
 if ((ca_present)) && ! key_ok "$ca_key"; then
-	die "$ca_key is not an unencrypted P-256 private key in a single plain PEM block; remove both keys ($ca_key and $srv_key) to make new ones, then run again"
+	die "$ca_key is not an unencrypted P-256 private key in a single plain PEM block (an EC PARAMETERS block, as openssl ecparam -genkey writes, is refused too); remove both keys ($ca_key and $srv_key) to make new ones, then run again"
 fi
 if ((srv_present)) && ! key_ok "$srv_key"; then
-	die "$srv_key is not an unencrypted P-256 private key in a single plain PEM block; remove it to make a new one, then run again"
+	die "$srv_key is not an unencrypted P-256 private key in a single plain PEM block (an EC PARAMETERS block, as openssl ecparam -genkey writes, is refused too); remove it to make a new one, then run again"
 fi
 if ((srv_present && !ca_present)); then
 	die "the CA key $ca_key is absent but the server key $srv_key is present; remove the server key too: a new CA needs a new server key"
@@ -374,8 +387,9 @@ fi
 if ((ca_present && srv_present)); then
 	ca_point=$(point_of_key "$ca_key") || ca_point=""
 	srv_point=$(point_of_key "$srv_key") || srv_point=""
-	[[ -n $ca_point ]] || die "$ca_key could not be converted to compare it with the server key (unreadable); remove both keys to make new ones, then run again"
-	[[ -n $srv_point ]] || die "$srv_key could not be converted to compare it with the CA key (unreadable); remove it to make a new one, then run again"
+	# A failed conversion is no proof of a bad key: nothing says to delete it.
+	[[ -n $ca_point ]] || die "$ca_key could not be converted to compare it with the server key; nothing was changed. The key may be sound: check the openssl on PATH and the file, then run again"
+	[[ -n $srv_point ]] || die "$srv_key could not be converted to compare it with the CA key; nothing was changed. The key may be sound: check the openssl on PATH and the file, then run again"
 	if [[ $ca_point == "$srv_point" ]]; then
 		die "$ca_key and $srv_key are the same key. If the server key was already mounted or copied anywhere, that copy holds the CA's signing key: remove both keys (rotating the CA), run again, and reinstall ca.crt wherever it is trusted"
 	fi

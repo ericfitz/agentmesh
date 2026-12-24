@@ -2,10 +2,14 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
+	"strings"
 	"time"
 
 	"github.com/ericfitz/agentmesh/internal/config"
@@ -18,7 +22,7 @@ import (
 	"github.com/ericfitz/agentmesh/internal/store/pg"
 	"github.com/ericfitz/agentmesh/internal/store/wake"
 	"github.com/ericfitz/agentmesh/internal/wire"
-	"github.com/sijms/go-ora/v2/network"
+	"github.com/sijms/go-ora/v3/network"
 )
 
 // Server-token lookups (api-34): a request waits up to authLookupWait for
@@ -121,12 +125,48 @@ func oraCode(err error) string {
 	return fmt.Sprintf(" (ORA-%05d)", oe.ErrCode)
 }
 
+// connectCause names a wallet or TLS failure of an open, in fixed words: the
+// error's own text can hold the host, a path or a credential's name. It is ""
+// for any other error. go-ora has no wallet error type, so its wallet errors
+// are told by their text.
+func connectCause(engine dialect.Engine, err error) string {
+	var (
+		pe      *fs.PathError
+		unknown x509.UnknownAuthorityError
+		name    x509.HostnameError
+		invalid x509.CertificateInvalidError
+		record  tls.RecordHeaderError
+	)
+	switch {
+	case engine == dialect.Oracle && errors.As(err, &pe): // only a wallet file is read during an open
+		return "wallet: cannot read a wallet file: " + pe.Err.Error()
+	case errors.As(err, &unknown):
+		return "TLS: the server certificate is signed by an unknown authority"
+	case errors.As(err, &name):
+		return "TLS: the server certificate does not match the host name"
+	case errors.As(err, &invalid):
+		return "TLS: the server certificate is expired or otherwise invalid"
+	case errors.As(err, &record):
+		return "TLS: the server did not answer with TLS"
+	case engine == dialect.Oracle && err != nil && strings.Contains(strings.ToLower(err.Error()), "wallet"):
+		return "wallet: the wallet file is not valid"
+	}
+	return ""
+}
+
 // openStore opens the store, describing a failure without host, port or
 // connect string.
 func openStore(ctx context.Context, cfg config.Config, cmd string, stderr io.Writer) (*store.DB, int) {
 	db, err := store.Open(ctx, cfg.Store())
 	if err == nil {
 		return db, exitOK
+	}
+	if pg.Classify(err) == dialect.LoginRefused || ora.Classify(err) == dialect.LoginRefused {
+		return nil, fail(stderr, cmd, "store refused the database login", err)
+	}
+	// Before unreachable: a file error's errno reads as a network error.
+	if cause := connectCause(cfg.DBEngine, err); cause != "" {
+		return nil, fail(stderr, cmd, "store: "+cause, nil)
 	}
 	if ctx.Err() == nil && unreachable(cfg.DBEngine, err) {
 		return nil, fail(stderr, cmd, "store unreachable"+oraCode(err), nil)

@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"errors"
 	"io"
+	"log/slog"
+	"strconv"
 
 	"github.com/ericfitz/agentmesh/internal/api"
 	"github.com/ericfitz/agentmesh/internal/credential"
@@ -62,9 +64,11 @@ func adminIdentityCreate(ctx context.Context, cfgPath, idName, scopeName, jwksPa
 		op  = "create_identity"
 	)
 	var errs []problem.MemberError
-	auditTarget := ""
+	// As the API records it: the target is the new identity's id, empty until
+	// it exists, and the name goes in target_name.
+	var nameAttrs []slog.Attr
 	if name.Valid(idName) {
-		auditTarget = idName
+		nameAttrs = []slog.Attr{slog.String("target_name", idName)}
 	} else {
 		errs = append(errs, problem.MemberError{Member: "name", Reason: "invalid or reserved name"})
 	}
@@ -82,7 +86,7 @@ func adminIdentityCreate(ctx context.Context, cfgPath, idName, scopeName, jwksPa
 		}
 	}
 	if len(errs) > 0 {
-		return failHostProblem(ctx, stderr, cmd, op, auditTarget, nil, problem.Validation(errs...), 0)
+		return failHostProblem(ctx, stderr, cmd, op, "", nil, problem.Validation(errs...), 0, nameAttrs...)
 	}
 
 	db, ids, code := hostAdminStore(ctx, cfgPath, env, cmd, stderr)
@@ -116,13 +120,15 @@ func adminIdentityCreate(ctx context.Context, cfgPath, idName, scopeName, jwksPa
 	})
 	if err != nil {
 		var allocID int64
+		target := ""
 		if errors.Is(err, store.ErrCommitUnknown) && created.View.ID() > 0 {
 			allocID = created.View.ID()
+			target = strconv.FormatInt(allocID, 10)
 		}
-		return failHostProblem(txCtx, stderr, cmd, op, auditTarget, db, err, allocID)
+		return failHostProblem(txCtx, stderr, cmd, op, target, db, err, allocID, nameAttrs...)
 	}
 
-	hostAudit(ctx, stderr, op, created.View.Name(), "ok")
+	hostAudit(ctx, stderr, op, strconv.FormatInt(created.View.ID(), 10), "ok", nameAttrs...)
 	const secretLost = "committed, but failed writing credentials to stdout; the secret and registration access token were not printed and cannot be recovered (run 'agentmesh-server admin identity reset-credential' to issue a new credential)"
 	return writeJSON(stdout, stderr, cmd, identity.ToAPICreatedIdentity(created), secretLost)
 }
@@ -170,6 +176,7 @@ func adminIdentityReset(ctx context.Context, cfgPath, idName string, env []strin
 func adminIdentityRetire(ctx context.Context, cfgPath, idName string, env []string, stdout, stderr io.Writer) int {
 	const cmd = "admin identity retire"
 	var rec identities.Record
+	changed := slog.Bool("changed", false)
 	code := hostIdentityCommand(ctx, cfgPath, idName, cmd, "retire_identity", env, stderr,
 		func(ctx context.Context, tx *sql.Tx, db *store.DB, ids *identities.Store, id int64) (int64, error) {
 			found, err := ids.LockForRetire(ctx, tx, id)
@@ -183,12 +190,14 @@ func adminIdentityRetire(ctx context.Context, cfgPath, idName string, env []stri
 			if err != nil {
 				return 0, err
 			}
-			if _, _, err := ids.Retire(ctx, tx, locked, true); err != nil {
+			_, chg, err := ids.Retire(ctx, tx, locked, true)
+			if err != nil {
 				return 0, err
 			}
+			changed = slog.Bool("changed", chg)
 			rec, err = ids.RecordByID(ctx, tx, locked.ID())
 			return 0, err
-		})
+		}, &changed)
 	if code != exitOK {
 		return code
 	}

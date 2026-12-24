@@ -70,11 +70,12 @@ func Valid(s string) bool {
 	return ValidComponent(s) && !Reserved(s)
 }
 
-// ValidChannel reports whether s has a channel name's form: at most 256 bytes
-// in 1 to 4 components joined by '/'. It does not check reserved names.
+// ValidChannel reports whether s has a channel name's form: 1 to 4 components
+// joined by '/', so at most 255 bytes, within glossary-04's 256. It does not
+// check reserved names.
 func ValidChannel(s string) bool {
 	parts := strings.Split(s, "/")
-	if len(s) > 256 || len(parts) > 4 {
+	if len(parts) > 4 {
 		return false
 	}
 	for _, p := range parts {

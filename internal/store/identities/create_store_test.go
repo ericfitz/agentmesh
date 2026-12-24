@@ -381,6 +381,9 @@ func TestIdentities_CreateUnknownScope(t *testing.T) {
 			t.Errorf("identities count = %d (err %v), want 0", n, err)
 		}
 
+		if _, _, err := s.ScopeByName(ctx, env.DB.SQL(), "a\x00b"); !errors.Is(err, ports.ErrNotFound) {
+			t.Errorf("ScopeByName(NUL) = %v, want ports.ErrNotFound", err)
+		}
 		if _, _, err := s.ScopeByName(ctx, env.DB.SQL(), env.Unique("unk")); !errors.Is(err, ports.ErrNotFound) {
 			t.Fatalf("ScopeByName(unknown) = %v, want ports.ErrNotFound", err)
 		}

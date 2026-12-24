@@ -38,7 +38,7 @@ type Wake struct {
 // armSession bumps the session's watch generation and preserves the armed
 // lease (delivery-36). The session is locked, but its lease may have lapsed
 // since lockBatch: zero rows then means lapsed (delivery-47).
-func (s *Store) armSession(ctx context.Context, tx dialect.Execer, identityID, sessionID int64, timeout time.Duration) error {
+func (s *Store) armSession(ctx context.Context, tx store.Tx, identityID, sessionID int64, timeout time.Duration) error {
 	d := s.db.Dialect()
 	p := d.Placeholder
 	if _, err := s.lockBatch(ctx, tx, identityID, sessionID); err != nil {

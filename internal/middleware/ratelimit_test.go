@@ -5,9 +5,13 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/getkin/kin-openapi/openapi3"
+
+	"github.com/ericfitz/agentmesh/internal/access"
 	"github.com/ericfitz/agentmesh/internal/opmeta"
 	"github.com/ericfitz/agentmesh/internal/ratelimit"
 )
@@ -98,5 +102,26 @@ func TestAddressLimit_SourceAddressFrom(t *testing.T) {
 				t.Fatalf("second request from %q status = %d, want 429", got, rec2.Code)
 			}
 		})
+	}
+}
+
+// A panic after the body read and before the charge check still charges the
+// bytes consumed (the charge is deferred).
+func TestWriteBytes_PanicCharges(t *testing.T) {
+	lim := ratelimit.New(100, 16, func() time.Time { return time.Date(2026, 12, 13, 0, 0, 0, 0, time.UTC) })
+	around, _ := WriteBytes(lim)
+	h := BodyGuard(around(BodyRead(1<<10, time.Second)(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		panic("after the read")
+	}))))
+	op := &opmeta.Op{ID: "sendMessage", ContentWrite: true, Spec: &openapi3.Operation{RequestBody: &openapi3.RequestBodyRef{}}}
+	p := access.Principal{}
+	ctx := access.WithPrincipal(context.WithValue(t.Context(), opKey{}, op), p)
+	req := httptest.NewRequestWithContext(ctx, http.MethodPost, "/", strings.NewReader(strings.Repeat("x", 60)))
+	func() {
+		defer func() { _ = recover() }()
+		h.ServeHTTP(httptest.NewRecorder(), req)
+	}()
+	if ok, _ := lim.Allow(identityKey(p), 41); ok {
+		t.Error("41 of 100 allowed: the 60 bytes read were not charged")
 	}
 }

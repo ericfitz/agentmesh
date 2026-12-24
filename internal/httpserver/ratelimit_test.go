@@ -134,6 +134,18 @@ func TestRule_api_30(t *testing.T) {
 		}
 	})
 
+	t.Run("refused_stays_uncharged", func(t *testing.T) {
+		ts := newTestServer(t, func(d *Deps) { d.Limits.WriteBytesPerMinute = 2048; d.MaxRequestBytes = 1024; d.Now = fixedNow })
+		ts.ServeDirect(ts.NewRequest("", "POST", pathMessages, xs(1024)))
+		ts.ServeDirect(ts.NewRequest("", "POST", pathMessages, xs(924))) // 100 left
+		if rec := ts.ServeDirect(ts.NewRequest("", "POST", pathMessages, xs(1024))); rec.Code != 429 {
+			t.Fatalf("1024 with 100 left: %d, want 429", rec.Code)
+		}
+		if rec := ts.ServeDirect(ts.NewRequest("", "POST", pathMessages, xs(100))); rec.Code == 429 {
+			t.Error("100 bytes refused: the refused body was charged")
+		}
+	})
+
 	t.Run("repeated_overflows", func(t *testing.T) {
 		ts := newTestServer(t, func(d *Deps) { d.Limits.WriteBytesPerMinute = 2048; d.MaxRequestBytes = 1024; d.Now = fixedNow })
 		ts.ServeDirect(ts.NewRequest("", "POST", pathMessages, xs(1024)))

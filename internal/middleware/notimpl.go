@@ -20,12 +20,13 @@ func NotImplemented(implemented map[string]bool) func(http.Handler) http.Handler
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			op := OpFrom(r.Context())
-			if op == nil || !set[op.ID] {
-				name := "unknown"
-				if op != nil {
-					name = op.Name
-				}
-				problem.Write(w, r, problem.NotImplementedOperation(name))
+			if op == nil {
+				// A route with no operation is a server bug, not a feature.
+				problem.Write(w, r, problem.New(problem.Internal, problem.DetailInternal))
+				return
+			}
+			if !set[op.ID] {
+				problem.Write(w, r, problem.NotImplementedOperation(op.Name))
 				return
 			}
 			next.ServeHTTP(w, r)

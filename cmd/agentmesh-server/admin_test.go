@@ -15,7 +15,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sijms/go-ora/v2/network"
+	"github.com/sijms/go-ora/v3/network"
 
 	"github.com/ericfitz/agentmesh/internal/problem"
 	"github.com/ericfitz/agentmesh/internal/store"
@@ -292,7 +292,7 @@ func TestAdmin_HostProblemMapping(t *testing.T) {
 		t.Fatalf("missing os_uid in audit line: %v", audit)
 	}
 	msgLine := lines[1]
-	if !strings.Contains(msgLine, "commit outcome unknown") || !strings.Contains(msgLine, "allocated id 42") {
+	if !strings.Contains(msgLine, "commit outcome unknown") || !strings.Contains(msgLine, "target 42, allocated id 42") {
 		t.Fatalf("stderr = %q, want outcome unknown + allocated id 42", msgLine)
 	}
 	if strings.Contains(strings.ToLower(msgLine), "refused") {
@@ -324,6 +324,14 @@ func TestAdmin_HostProblemMapping(t *testing.T) {
 				return context.Background(), func() {}
 			},
 			wantCause: "deadline_exceeded",
+		},
+		{
+			name: "inner_canceled",
+			err:  errors.Join(context.Canceled, &network.OracleError{ErrCode: 1013}, store.ErrNotRetried),
+			makeCtx: func() (context.Context, context.CancelFunc) {
+				return context.Background(), func() {}
+			},
+			wantCause: "canceled",
 		},
 		{
 			name: "canceled",

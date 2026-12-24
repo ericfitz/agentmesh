@@ -205,7 +205,7 @@ func TestRule_api_11_NewCodes(t *testing.T) {
 			t.Fatal("watch transport failed")
 		}
 		apitest.CheckShape(t, "watch", result.status, result.raw)
-		replayProblem(t, result.status, result.raw, 409, "replaced", false)
+		requireProblem(t, result.status, result.raw, 409, "replaced", false)
 	})
 }
 
@@ -361,7 +361,7 @@ func TestRule_log_05_Coverage(t *testing.T) {
 			t.Fatalf("createIdentity = %d, want 201", st)
 		}
 	})
-	expectAudit(t, "create_identity/conflict", "create_identity", adm.Name, "conflict", true, func() {
+	expectAudit(t, "create_identity/conflict", "create_identity", adm.Name, "conflict", false, func() {
 		if st, _ := in.Do(t, http.MethodPost, "/v1/identities", &adm, map[string]any{"name": agName, "kind": "agent"}); st != http.StatusConflict {
 			t.Fatalf("duplicate createIdentity = %d, want 409", st)
 		}
@@ -401,7 +401,7 @@ func TestRule_log_05_Coverage(t *testing.T) {
 	})
 
 	// 5. update_client: ok + refused after passing registration access token auth
-	// (OAuth registration-token auth sets target/target_identity_id, not bearer actor).
+	// (OAuth registration-token auth sets target/target_name, not bearer actor).
 	var updResp api.ClientRegistration
 	expectAudit(t, "update_client/ok", "update_client", "", "ok", true, func() {
 		if st := in.JSON(t, http.MethodPut, "/oauth/register/"+regName, nil,

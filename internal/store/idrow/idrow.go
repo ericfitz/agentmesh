@@ -9,6 +9,7 @@ import (
 	"slices"
 
 	"github.com/ericfitz/agentmesh/internal/access"
+	"github.com/ericfitz/agentmesh/internal/name"
 	"github.com/ericfitz/agentmesh/internal/store"
 	"github.com/ericfitz/agentmesh/internal/store/dialect"
 	"github.com/ericfitz/agentmesh/internal/store/hook"
@@ -28,16 +29,17 @@ func View(ctx context.Context, q dialect.Queryer, d dialect.Dialect, id int64) (
 	return scanView(d, "idrow: view", row)
 }
 
-// ViewByName reads one identity row by name: ports.ErrNotFound when absent or empty.
-func ViewByName(ctx context.Context, q dialect.Queryer, d dialect.Dialect, name string) (access.IdentityView, error) {
-	if name == "" {
+// ViewByName reads one identity row by name: ports.ErrNotFound when absent or
+// not a valid name (which the engines would treat differently, NUL included).
+func ViewByName(ctx context.Context, q dialect.Queryer, d dialect.Dialect, nm string) (access.IdentityView, error) {
+	if !name.ValidComponent(nm) {
 		return access.IdentityView{}, ports.ErrNotFound
 	}
 	p := d.Placeholder
 	row := q.QueryRowContext(ctx,
 		"SELECT id, name, kind, CASE WHEN admin = "+p(1)+" THEN 1 ELSE 0 END, scope_id, retired_at"+
 			" FROM identities WHERE name = "+p(2),
-		d.Bool(true), name)
+		d.Bool(true), nm)
 	return scanView(d, "idrow: view by name", row)
 }
 
@@ -68,7 +70,7 @@ func LockAll(ctx context.Context, tx *sql.Tx, d dialect.Dialect, ids ...int64) (
 	return lockAll(ctx, tx, d, ids...)
 }
 
-func lockAll(ctx context.Context, q dialect.Execer, d dialect.Dialect, ids ...int64) (map[int64]access.IdentityView, error) {
+func lockAll(ctx context.Context, q store.Tx, d dialect.Dialect, ids ...int64) (map[int64]access.IdentityView, error) {
 	ordered := make([]int64, 0, len(ids))
 	for _, id := range ids {
 		if id > 0 {
@@ -98,7 +100,7 @@ func lockAll(ctx context.Context, q dialect.Execer, d dialect.Dialect, ids ...in
 	return out, nil
 }
 
-func lockOne(ctx context.Context, q dialect.Execer, d dialect.Dialect, id int64) (access.IdentityView, error) {
+func lockOne(ctx context.Context, q store.Tx, d dialect.Dialect, id int64) (access.IdentityView, error) {
 	if id <= 0 {
 		return access.IdentityView{}, ports.ErrNotFound
 	}

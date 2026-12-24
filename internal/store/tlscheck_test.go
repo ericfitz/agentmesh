@@ -9,8 +9,9 @@ import (
 	"net"
 	"strings"
 	"testing"
+	"time"
 
-	goora "github.com/sijms/go-ora/v2"
+	goora "github.com/sijms/go-ora/v3"
 
 	"github.com/ericfitz/agentmesh/internal/store/dialect"
 	"github.com/ericfitz/agentmesh/internal/store/ora"
@@ -92,6 +93,7 @@ func TestSessionConnector_RunsTLSCheck(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = ln.Close() }()
+	accepted := make(chan net.Conn, 3)
 	go func() {
 		for {
 			c, err := ln.Accept()
@@ -99,10 +101,24 @@ func TestSessionConnector_RunsTLSCheck(t *testing.T) {
 				return
 			}
 			defer func() { _ = c.Close() }()
+			accepted <- c
 		}
 	}()
 	closes := 0
-	oraClose = func(*goora.Connection) error { closes++; return nil }
+	// go-ora's Close must find the socket already closed: its logoff would
+	// commit.
+	oraClose = func(*goora.Connection) error {
+		closes++
+		c := <-accepted
+		_ = c.SetReadDeadline(time.Now().Add(2 * time.Second))
+		var b [1]byte
+		_, err := c.Read(b[:])
+		var ne net.Error
+		if errors.As(err, &ne) && ne.Timeout() {
+			t.Error("the socket was still open when go-ora's Close ran")
+		}
+		return nil
+	}
 	t.Cleanup(func() { oraClose = (*goora.Connection).Close })
 	for name, tc := range map[string]struct {
 		check      error

@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Builds and starts the local development stack (compose project agentmesh-dev):
-# the Postgres, a one-shot schema apply as the owner, and the server with TLS
-# at https://localhost:8421.
+# Builds and starts the local development stack for this checkout (compose
+# project agentmesh-dev in the main checkout, or agentmesh-wt-<hash> in a
+# linked worktree via scripts/lib/pg-target.sh): the Postgres, a one-shot
+# schema apply as the owner, and the server with TLS at https://localhost:8421.
 #
 #   scripts/dev-up.sh [--take-over HOLDER]
 #
@@ -30,10 +31,11 @@
 #
 # State: a second run rebuilds nothing that did not change, finds the stopped
 # schema apply and runs it again (0 statements), and leaves every container
-# as it was. Overlapping runs (dev-up or dev-down) are serialized by the lock
-# directory ~/.keys/.agentmesh-dev-up.lock: a run waits up to 300 s for it,
-# then stops naming it; it is never taken over, so a lock left by a run that
-# was killed is removed by hand. A run that failed midway leaves its
+# as it was. Overlapping runs (dev-up or dev-down) on the same project are
+# serialized by its lock directory (~/.keys/.agentmesh-dev-up.lock for main, or
+# ~/.keys/.agentmesh-dev-up-<project>.lock for a worktree): a run waits up to
+# 300 s for it, then stops naming it; it is never taken over, so a lock left by
+# a run that was killed is removed by hand. A run that failed midway leaves its
 # containers and volume: the next run builds, applies and starts again from
 # there; a schema apply that failed is retried (its lease, if the run died,
 # needs --take-over). A second INT, TERM or HUP during the exit cleanup is
@@ -48,7 +50,6 @@ umask 077
 repo=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 compose_file=$repo/deploy/compose.yaml
 with_keys=$repo/scripts/with-keys.sh
-project=agentmesh-dev
 keys=(AGENTMESH_DEV_PG_SUPER_PW AGENTMESH_DEV_PG_OWNER_PW AGENTMESH_DEV_PG_APP_PW)
 base=https://localhost:8421
 
@@ -56,6 +57,12 @@ die() {
 	echo "dev-up: $*" >&2
 	exit 1
 }
+
+# shellcheck source=scripts/lib/pg-target.sh
+. "$repo/scripts/lib/pg-target.sh"
+resolve_pg_target "$repo" || die "could not resolve Postgres target"
+project=$pg_project
+export AGENTMESH_DEV_WORKTREE=$pg_worktree
 
 take_over=""
 case $# in
@@ -91,7 +98,7 @@ keys_dir=$HOME/.keys
 [[ ! -L $repo/.local ]] || die "$repo/.local is a symlink"
 mkdir -p "$repo/.local"
 
-lock_dir=$keys_dir/.agentmesh-dev-up.lock
+lock_dir=$keys_dir/$pg_up_lock
 own_lock=0
 temps=()
 cleanup() {
@@ -129,7 +136,10 @@ AGENTMESH_DEV_GID=$host_gid
 # certificate from memory).
 AGENTMESH_DEV_TLS_SHA256=$(shasum -a 256 "$repo/.local/tls/server.crt" | awk '{print $1}')
 [[ $AGENTMESH_DEV_TLS_SHA256 =~ ^[0-9a-f]{64}$ ]] || die "could not fingerprint $repo/.local/tls/server.crt"
-AGENTMESH_DEV_PG_PORT=55433
+AGENTMESH_DEV_PG_PORT=$(jq -r '.postgres.port // empty' "$repo/.local/test-db.json" 2>/dev/null || true)
+if [[ ! $AGENTMESH_DEV_PG_PORT =~ ^[1-9][0-9]{0,4}$ ]] || ((AGENTMESH_DEV_PG_PORT > 65535)); then
+	die "could not read a valid postgres.port from $repo/.local/test-db.json after dev-db.sh up"
+fi
 export AGENTMESH_DEV_UID AGENTMESH_DEV_GID AGENTMESH_DEV_PG_PORT AGENTMESH_DEV_TLS_SHA256
 
 compose() {

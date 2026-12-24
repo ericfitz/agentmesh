@@ -21,8 +21,8 @@ Rewritten 2026-12-19 for ADR 0007 (workflow reset, Eric). It replaces the three-
 ## Work
 
 - Work is cut into vertical slices: one PR per operation group, with its contract rules, store, handler and tests. There are no joint tasks and no overlay patches.
-- Each slice is developed in its own worktree under `.claude/worktrees/<topic>`, on branch `agentmesh/<topic>`. The main checkout stays on `main` and is only fast-forwarded. Remove the worktree and branch after the merge.
-- `0001_foundation.sql` is never edited. Each new schema file is a Postgres/Oracle pair with matching statement sequences.
+- Each slice is developed in its own worktree under `.claude/worktrees/<topic>`, on branch `agentmesh/<topic>`. The main checkout stays on `main` and is only fast-forwarded. Before removing a worktree, run `scripts/dev-down.sh --purge` inside it so its per-worktree Postgres container and volume are removed with it (or run `scripts/dev-down.sh --prune` afterwards to sweep leftovers), then remove the worktree and branch after the merge.
+- Until the first release there is one initial schema file, `0001_foundation.sql` (a Postgres/Oracle pair with matching statement sequences), edited in place; databases are dropped and recreated. "An applied file is never edited" takes effect at the first release (ADR 0003, amendment by Eric).
 - Before any push, `scripts/public-scan.sh` (run by `make lint`) passes in a worktree that holds both `.local/test-adb.json` and `.local/test-db.json`; without them its ADB-name and database-identity checks have nothing to compare.
 - CATS reports hold request headers: they stay under `.local/`, never under a tracked path.
 - A worktree copies only `.local/test-db.json` and `.local/test-adb.json` from the main checkout, as real files. It never copies keys, wallets, TLS material or `.local/agentbus.json`.
@@ -33,7 +33,7 @@ Rewritten 2026-12-19 for ADR 0007 (workflow reset, Eric). It replaces the three-
 
 - `make check` is the Done gate for every PR. Report the tested SHA, the selected suites, the exit code and a sanitized summary, never raw logs.
 - `make release-check` (both engines, catalog parity, the curated CATS gate) runs before `part-2` merges to `main`, and before every release.
-- Agents share the dev Postgres stack and the test ADB (lead's choice, 2026-12-20). Each store and API run creates its own run schemas and roles, so runs are isolated by name (the stale-run sweep takes only runs older than 4 hours) and there are no database locks. The test ADB's session limit fits about two suites at once: a session-limit error is rerun later, and the gate still has to pass on the tested SHA. Per-agent databases are #207. Run one `make` at a time per worktree.
+- Per ADR 0009: each worktree runs its own local Postgres container and port (main checkout keeps `agentmesh-dev` on `55433`; linked worktrees derive `agentmesh-wt-<hash>` and a port in `55434..56433`), so concurrent `make check` runs on Postgres never contend. Agents share the one Always Free test ADB under a per-suite session budget (about 10 to 11 sessions per store suite, `PairSessionBudget = 13` for API pairs), isolated by per-run schemas and roles (the stale-run sweep takes only runs older than 4 hours), so two concurrent Oracle suites fit under the 30-session cap with no lock. Exception (Eric, 2026-12-23): any test where performance is a pass criterion must use the database exclusively, coordinated by an agentbus lease (`agentmesh/oracle-adb`). Run one `make` at a time per worktree.
 
 ## Reviews
 

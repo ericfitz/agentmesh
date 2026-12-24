@@ -7,6 +7,7 @@ import (
 
 	"github.com/ericfitz/agentmesh/internal/access"
 	"github.com/ericfitz/agentmesh/internal/credential"
+	"github.com/ericfitz/agentmesh/internal/name"
 	"github.com/ericfitz/agentmesh/internal/secret"
 	"github.com/ericfitz/agentmesh/internal/store/dialect"
 	"github.com/ericfitz/agentmesh/internal/store/ports"
@@ -61,8 +62,12 @@ func (s *Store) checkLiveAgent(ctx context.Context, tx *sql.Tx, identityID int64
 // rotation (identity-25) must enforce that the method is unchanged and revoke
 // server tokens and rotate the registration token in the same transaction.
 func (s *Store) SetSecret(ctx context.Context, tx *sql.Tx, identityID int64, hash string) error {
-	if identityID <= 0 || !credential.ValidHash(hash) {
+	if identityID <= 0 {
 		return ErrBadInput
+	}
+	// The server computed the hash, so a bad one is its fault, not bad input.
+	if !credential.ValidHash(hash) {
+		return errors.New("identities: secret hash is not a lowercase hex SHA-256")
 	}
 	if err := s.checkLiveAgent(ctx, tx, identityID); err != nil {
 		return err
@@ -381,9 +386,9 @@ func (s *Store) RevokeCredentials(ctx context.Context, tx *sql.Tx, identityID in
 //
 // Public keys for private_key_jwt credentials are not loaded here; the
 // assertion branch loads them separately. Returns ports.ErrNotFound when no
-// identity row matches name.
-func (s *Store) LookupClient(ctx context.Context, q dialect.Queryer, name string) (access.IdentityView, Credential, bool, error) {
-	if name == "" {
+// identity row matches name, an invalid name included.
+func (s *Store) LookupClient(ctx context.Context, q dialect.Queryer, clientName string) (access.IdentityView, Credential, bool, error) {
+	if !name.ValidComponent(clientName) {
 		return access.IdentityView{}, Credential{}, false, ports.ErrNotFound
 	}
 	d := s.db.Dialect()
@@ -404,7 +409,7 @@ func (s *Store) LookupClient(ctx context.Context, q dialect.Queryer, name string
 			" c.id, c.kind, c.secret_hash"+
 			" FROM identities i LEFT JOIN credentials c ON c.live_identity_id = i.id AND c.revoked_at IS NULL"+
 			" WHERE i.name = "+p(2),
-		d.Bool(true), name).Scan(
+		d.Bool(true), clientName).Scan(
 		&id, &gotName, &kind, &admin, &scope, &retiredAt,
 		&credID, &credKind, &secretHash,
 	)

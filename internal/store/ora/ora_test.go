@@ -2,6 +2,7 @@ package ora
 
 import (
 	"context"
+	"database/sql"
 	"database/sql/driver"
 	"errors"
 	"io"
@@ -12,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	goora "github.com/sijms/go-ora/v2"
+	"github.com/sijms/go-ora/v3/types"
 
 	"github.com/ericfitz/agentmesh/internal/store/dialect"
 )
@@ -153,53 +154,67 @@ func TestNewConnector_DialerGuardsSockets(t *testing.T) {
 	connect := "(DESCRIPTION=(ADDRESS=(PROTOCOL=TCP)(HOST=" + ln.Addr().(*net.TCPAddr).IP.String() + ")(PORT=" + strconv.Itoa(ln.Addr().(*net.TCPAddr).Port) + "))(CONNECT_DATA=(SERVICE_NAME=x)))"
 	q := url.Values{"connStr": {connect}}
 	dsn := (&url.URL{Scheme: "oracle", User: url.UserPassword("u", "p"), Host: ":0", Path: "/", RawQuery: q.Encode()}).String()
-	for _, dial := range []func(context.Context, string, string) (net.Conn, error){
-		nil, (&net.Dialer{}).DialContext,
-	} {
-		c, err := NewConnector(dsn, dial)
-		if err != nil {
-			t.Fatal(err)
-		}
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		_, err = c.Connect(ctx)
-		cancel()
-		if !errors.Is(err, ErrNotTLS) {
-			t.Fatalf("Connect err = %v, want ErrNotTLS", err)
-		}
-		if Classify(err) != dialect.Other {
-			t.Fatalf("class = %v, want Other", Classify(err))
-		}
-		if strings.Contains(err.Error(), "127.0.0.1") {
-			t.Fatalf("error names the host: %v", err)
-		}
-		if n := <-got; n != 0 {
-			t.Fatalf("listener read %d bytes; want 0", n)
-		}
-		if dial == nil { // the listener serves once more
-			go func() {
-				c, err := ln.Accept()
-				if err != nil {
-					got <- -1
-					return
-				}
-				b, _ := io.ReadAll(c)
-				got <- len(b)
-			}()
-		}
+	if c, err := NewConnector(dsn, nil); err == nil || c != nil {
+		t.Fatalf("NewConnector with a nil dial = %v, %v; want a refusal", c, err)
+	}
+	c, err := NewConnector(dsn, (&net.Dialer{}).DialContext)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	_, err = c.Connect(ctx)
+	cancel()
+	if !errors.Is(err, ErrNotTLS) {
+		t.Fatalf("Connect err = %v, want ErrNotTLS", err)
+	}
+	if Classify(err) != dialect.Other {
+		t.Fatalf("class = %v, want Other", Classify(err))
+	}
+	if strings.Contains(err.Error(), "127.0.0.1") {
+		t.Fatalf("error names the host: %v", err)
+	}
+	if n := <-got; n != 0 {
+		t.Fatalf("listener read %d bytes; want 0", n)
 	}
 }
 
-// TestDialect_TextValue: a text column is a CLOB, bound as go-ora's Clob
-// (a plain string over 32767 bytes does not bind to one); an empty string is
-// NULL, as Oracle stores it. The live proof is TestText_RoundTrip.
+// What the connector's dialer returns is never a *net.TCPConn, which is what
+// keeps go-ora's raw-descriptor out-of-band break unreachable.
+func TestGuardConn_NotTCPConn(t *testing.T) {
+	if _, ok := guardConn(&net.TCPConn{}).(*net.TCPConn); ok {
+		t.Error("the guarded connection is a *net.TCPConn")
+	}
+}
+
+// TestDialect_TextValue: a text is bound as the string itself (no temporary
+// LOB); an empty string is NULL, as Oracle stores it. The live proof that a
+// long one fits a CLOB is TestText_RoundTrip.
 func TestDialect_TextValue(t *testing.T) {
 	d := Dialect{}
 	long := strings.Repeat("x", 65536)
-	got, ok := d.Text(long).(goora.Clob)
-	if !ok || !got.Valid || got.String != long {
-		t.Errorf("Text(long) = %#v, want a valid Clob holding the string", d.Text(long))
+	if got := d.Text(long); got != long {
+		t.Errorf("Text(long) is %T, want the string", got)
 	}
 	if got := d.Text(""); got != nil {
 		t.Errorf("Text(\"\") = %#v, want nil", got)
+	}
+}
+
+// TestBindTime: every form of a time argument is bound as a time stamp with
+// time zone; go-ora v3 would bind a bare time.Time as a DATE. The live proof
+// is TestTime_BindRoundTrip.
+func TestBindTime(t *testing.T) {
+	now := time.Now()
+	for name, v := range map[string]any{"time": now, "pointer": &now, "NullTime": sql.NullTime{Time: now, Valid: true}} {
+		nv := &driver.NamedValue{Value: v}
+		bound := BindTime(nv)
+		if _, ok := nv.Value.(*types.Date); !bound || !ok {
+			t.Errorf("%s: bound as %T", name, nv.Value)
+		}
+	}
+	for name, v := range map[string]any{"null": sql.NullTime{}, "nil pointer": (*time.Time)(nil), "string": "x", "nil": nil} {
+		if BindTime(&driver.NamedValue{Value: v}) {
+			t.Errorf("%s: taken for a time", name)
+		}
 	}
 }

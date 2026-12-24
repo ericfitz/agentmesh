@@ -24,6 +24,11 @@ const (
 	JTIPurgeBound = time.Second
 )
 
+// jtiPurgeMargin is how long a row stays after it expired before a purge takes
+// it, so that replicas or database instances whose clocks differ slightly never
+// purge a row that RecordJTI elsewhere still counts as live.
+const jtiPurgeMargin = 5 * time.Second
+
 // RecordJTI inserts (identity_id, jti, expires_at) into assertion_jtis inside
 // tx (after idrow.LockLive). A duplicate key returns ErrReplay.
 //
@@ -63,8 +68,8 @@ func (s *Store) RecordJTI(ctx context.Context, tx *sql.Tx, identityID int64, jti
 	return nil
 }
 
-// PurgeJTIs deletes at most JTIPurgeBatch expired rows from assertion_jtis in
-// its own transaction bounded by JTIPurgeBound. Callers log any error with its
+// PurgeJTIs deletes at most JTIPurgeBatch rows expired by more than
+// jtiPurgeMargin from assertion_jtis in its own transaction bounded by JTIPurgeBound. Callers log any error with its
 // dialect class and continue.
 func (s *Store) PurgeJTIs(ctx context.Context) (deleted int64, err error) {
 	pctx, cancel := context.WithTimeout(ctx, JTIPurgeBound)
@@ -75,12 +80,12 @@ func (s *Store) PurgeJTIs(ctx context.Context) (deleted int64, err error) {
 	stmt := "DELETE FROM assertion_jtis" + //nolint:gosec // dialect SQL fragments only; limit is bound
 		" WHERE (identity_id, jti) IN (" +
 		"SELECT identity_id, jti FROM assertion_jtis" +
-		" WHERE expires_at < " + d.Now() +
-		" ORDER BY expires_at" + d.Limit(p(1)) +
+		" WHERE expires_at < " + d.NowPlusMillis(p(1)) +
+		" ORDER BY expires_at" + d.Limit(p(2)) +
 		")"
 
 	err = s.db.InTx(pctx, func(tx *sql.Tx) error {
-		res, derr := tx.ExecContext(pctx, stmt, JTIPurgeBatch)
+		res, derr := tx.ExecContext(pctx, stmt, -jtiPurgeMargin.Milliseconds(), JTIPurgeBatch)
 		if derr != nil {
 			return s.db.Describe("identities: purge assertion jtis", derr)
 		}

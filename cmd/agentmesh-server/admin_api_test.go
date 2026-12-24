@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -23,6 +24,7 @@ import (
 	"github.com/ericfitz/agentmesh/internal/store"
 	"github.com/ericfitz/agentmesh/internal/store/channels"
 	storedelivery "github.com/ericfitz/agentmesh/internal/store/delivery"
+	"github.com/ericfitz/agentmesh/internal/store/fixture"
 	"github.com/ericfitz/agentmesh/internal/store/identities"
 	"github.com/ericfitz/agentmesh/internal/store/idrow"
 	"github.com/ericfitz/agentmesh/internal/store/locks"
@@ -34,6 +36,49 @@ func runAdminSplit(t *testing.T, args ...string) (code int, stdout, stderr strin
 	var outBuf, errBuf bytes.Buffer
 	code = run(t.Context(), args, nil, &outBuf, &errBuf)
 	return code, outBuf.String(), errBuf.String()
+}
+
+// adminRun runs "admin <cmd> --config cfg more...", where cmd is a group and a verb.
+func adminRun(t *testing.T, cfg, cmd string, more ...string) (code int, stdout, stderr string) {
+	t.Helper()
+	args := append([]string{"admin"}, strings.Fields(cmd)...)
+	return runAdminSplit(t, append(append(args, "--config", cfg), more...)...)
+}
+
+// adminOK runs a command that must exit 0 and, unless out is nil, decodes its
+// stdout into out.
+func adminOK(t *testing.T, out any, cfg, cmd string, more ...string) (stdout, stderr string) {
+	t.Helper()
+	code, stdout, stderr := adminRun(t, cfg, cmd, more...)
+	if code != exitOK {
+		t.Fatalf("%s %v: exit %d: %s", cmd, more, code, stderr)
+	}
+	if out != nil {
+		if err := json.Unmarshal([]byte(stdout), out); err != nil {
+			t.Fatalf("%s %v: parse %q: %v", cmd, more, stdout, err)
+		}
+	}
+	return stdout, stderr
+}
+
+// adminRefused runs a command that must exit 1 with empty stdout and every
+// want on stderr.
+func adminRefused(t *testing.T, cfg, cmd string, more []string, wants ...string) (stderr string) {
+	t.Helper()
+	code, stdout, stderr := adminRun(t, cfg, cmd, more...)
+	missing := slices.ContainsFunc(wants, func(w string) bool { return !strings.Contains(stderr, w) })
+	if code != exitFailure || stdout != "" || missing {
+		t.Fatalf("%s %v: code=%d stdout=%q stderr=%q, want refusal with %v", cmd, more, code, stdout, stderr, wants)
+	}
+	return stderr
+}
+
+// adminSilent runs an admins command that must exit 0 with empty stdout.
+func adminSilent(t *testing.T, cfg, cmd, name string) {
+	t.Helper()
+	if stdout, _ := adminOK(t, nil, cfg, cmd, "--name", name); stdout != "" {
+		t.Fatalf("%s %s: stdout=%q", cmd, name, stdout)
+	}
 }
 
 func startServingReplica(t *testing.T, cfgPath string) string {
@@ -213,14 +258,8 @@ func TestRule_identity_60_HostCommands(t *testing.T) {
 
 	// 1. admin identity create (client_secret_basic) -> JSON on stdout, works on live replica.
 	agName := x.Unique("hcr")
-	code, stdout, stderr := runAdminSplit(t, "admin", "identity", "create", "--config", cfgPath, "--name", agName)
-	if code != exitOK {
-		t.Fatalf("identity create exit %d: stderr=%s", code, stderr)
-	}
 	var created api.CreatedIdentity
-	if err := json.Unmarshal([]byte(stdout), &created); err != nil {
-		t.Fatalf("parse CreatedIdentity %q: %v", stdout, err)
-	}
+	adminOK(t, &created, cfgPath, "identity create", "--name", agName)
 	if created.Identity.Name != agName || created.Identity.Kind != api.IdentityKindAgent || created.Identity.Admin {
 		t.Fatalf("unexpected CreatedIdentity: %+v", created.Identity)
 	}
@@ -240,14 +279,8 @@ func TestRule_identity_60_HostCommands(t *testing.T) {
 		t.Fatal(err)
 	}
 	jwtName := x.Unique("hjwt")
-	code, stdout, stderr = runAdminSplit(t, "admin", "identity", "create", "--config", cfgPath, "--name", jwtName, "--scope", scName, "--jwks-file", jwksPath)
-	if code != exitOK {
-		t.Fatalf("identity create --scope --jwks-file exit %d: stderr=%s", code, stderr)
-	}
 	var createdJWT api.CreatedIdentity
-	if err := json.Unmarshal([]byte(stdout), &createdJWT); err != nil {
-		t.Fatalf("parse JWT CreatedIdentity %q: %v", stdout, err)
-	}
+	adminOK(t, &createdJWT, cfgPath, "identity create", "--name", jwtName, "--scope", scName, "--jwks-file", jwksPath)
 	if createdJWT.Identity.Scope == nil || *createdJWT.Identity.Scope != scID {
 		t.Fatalf("scope = %v, want %d", createdJWT.Identity.Scope, scID)
 	}
@@ -260,20 +293,11 @@ func TestRule_identity_60_HostCommands(t *testing.T) {
 
 	// Unknown scope name exits 1 naming the scope.
 	unkScope := x.Unique("unksc")
-	code, stdout, stderr = runAdminSplit(t, "admin", "identity", "create", "--config", cfgPath, "--name", x.Unique("hunk"), "--scope", unkScope)
-	if code != exitFailure || stdout != "" || !strings.Contains(stderr, "not_found") || !strings.Contains(stderr, unkScope) {
-		t.Fatalf("unknown scope: code=%d stdout=%q stderr=%q", code, stdout, stderr)
-	}
+	adminRefused(t, cfgPath, "identity create", []string{"--name", x.Unique("hunk"), "--scope", unkScope}, "not_found", unkScope)
 
 	// 3. admin identity reset-credential revokes old token and prints single-use enrollment token.
-	code, stdout, stderr = runAdminSplit(t, "admin", "identity", "reset-credential", "--config", cfgPath, "--name", agName)
-	if code != exitOK {
-		t.Fatalf("reset-credential exit %d: stderr=%s", code, stderr)
-	}
 	var resetRes api.ResetCredentialResult
-	if err := json.Unmarshal([]byte(stdout), &resetRes); err != nil {
-		t.Fatalf("parse ResetCredentialResult %q: %v", stdout, err)
-	}
+	adminOK(t, &resetRes, cfgPath, "identity reset-credential", "--name", agName)
 	if resetRes.EnrollmentToken == nil || *resetRes.EnrollmentToken == "" || resetRes.ExpiresAt == nil {
 		t.Fatalf("unexpected ResetCredentialResult: %+v", resetRes)
 	}
@@ -281,51 +305,30 @@ func TestRule_identity_60_HostCommands(t *testing.T) {
 		t.Fatalf("whoami after host reset-credential = %d, want 401", st)
 	}
 	// Resetting server identity -> exit 1 conflict.
-	code, stdout, stderr = runAdminSplit(t, "admin", "identity", "reset-credential", "--config", cfgPath, "--name", "server")
-	if code != exitFailure || stdout != "" || !strings.Contains(stderr, "conflict") {
-		t.Fatalf("reset server: code=%d stdout=%q stderr=%q", code, stdout, stderr)
-	}
+	adminRefused(t, cfgPath, "identity reset-credential", []string{"--name", "server"}, "conflict")
 
 	// 4. admin enrollment-token create with flags + unknown scope refusal.
 	lbl := x.Unique("hlbl")
 	bindName := x.Unique("hbind")
-	code, stdout, stderr = runAdminSplit(t, "admin", "enrollment-token", "create",
-		"--config", cfgPath, "--uses", "3", "--expires-in", "300", "--label", lbl, "--identity-name", bindName, "--scope", scName)
-	if code != exitOK {
-		t.Fatalf("enrollment-token create exit %d: stderr=%s", code, stderr)
-	}
 	var createdTok api.CreatedEnrollmentToken
-	if err := json.Unmarshal([]byte(stdout), &createdTok); err != nil {
-		t.Fatalf("parse CreatedEnrollmentToken %q: %v", stdout, err)
-	}
+	adminOK(t, &createdTok, cfgPath, "enrollment-token create",
+		"--uses", "3", "--expires-in", "300", "--label", lbl, "--identity-name", bindName, "--scope", scName)
 	if createdTok.Token == "" || createdTok.EnrollmentToken.UsesLeft != 3 ||
 		createdTok.EnrollmentToken.Label == nil || *createdTok.EnrollmentToken.Label != lbl ||
 		createdTok.EnrollmentToken.IdentityName == nil || *createdTok.EnrollmentToken.IdentityName != bindName ||
 		createdTok.EnrollmentToken.Scope == nil || *createdTok.EnrollmentToken.Scope != scID {
 		t.Fatalf("unexpected CreatedEnrollmentToken: %+v", createdTok)
 	}
-	code, stdout, stderr = runAdminSplit(t, "admin", "enrollment-token", "create", "--config", cfgPath, "--uses", "1", "--scope", unkScope)
-	if code != exitFailure || stdout != "" || !strings.Contains(stderr, "not_found") || !strings.Contains(stderr, unkScope) {
-		t.Fatalf("enrollment-token create unknown scope: code=%d stdout=%q stderr=%q", code, stdout, stderr)
-	}
+	adminRefused(t, cfgPath, "enrollment-token create", []string{"--uses", "1", "--scope", unkScope}, "not_found", unkScope)
 
 	// 5. admin enrollment-token revoke + unknown id refusal.
 	tokIDStr := strconv.FormatInt(createdTok.EnrollmentToken.Id, 10)
-	code, stdout, stderr = runAdminSplit(t, "admin", "enrollment-token", "revoke", "--config", cfgPath, "--id", tokIDStr)
-	if code != exitOK {
-		t.Fatalf("enrollment-token revoke exit %d: stderr=%s", code, stderr)
-	}
 	var revokedTok api.EnrollmentToken
-	if err := json.Unmarshal([]byte(stdout), &revokedTok); err != nil {
-		t.Fatalf("parse revoked EnrollmentToken %q: %v", stdout, err)
-	}
+	adminOK(t, &revokedTok, cfgPath, "enrollment-token revoke", "--id", tokIDStr)
 	if revokedTok.Id != createdTok.EnrollmentToken.Id || revokedTok.RevokedAt == nil {
 		t.Fatalf("unexpected revoked token: %+v", revokedTok)
 	}
-	code, stdout, stderr = runAdminSplit(t, "admin", "enrollment-token", "revoke", "--config", cfgPath, "--id", "999999999")
-	if code != exitFailure || stdout != "" || !strings.Contains(stderr, "not_found") {
-		t.Fatalf("revoke unknown id: code=%d stdout=%q stderr=%q", code, stdout, stderr)
-	}
+	adminRefused(t, cfgPath, "enrollment-token revoke", []string{"--id", "999999999"}, "not_found")
 
 	// 6. admin enrollment-token list over 201 tokens prints all 201+ in one document.
 	seededIDs := make(map[int64]bool, 201)
@@ -345,14 +348,8 @@ func TestRule_identity_60_HostCommands(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("seed 201 enrollment tokens: %v", err)
 	}
-	code, stdout, stderr = runAdminSplit(t, "admin", "enrollment-token", "list", "--config", cfgPath)
-	if code != exitOK {
-		t.Fatalf("enrollment-token list exit %d: stderr=%s", code, stderr)
-	}
 	var page api.EnrollmentTokenPage
-	if err := json.Unmarshal([]byte(stdout), &page); err != nil {
-		t.Fatalf("parse EnrollmentTokenPage: %v", err)
-	}
+	adminOK(t, &page, cfgPath, "enrollment-token list")
 	if len(page.Items) < 201 {
 		t.Fatalf("listed %d tokens, want >= 201", len(page.Items))
 	}
@@ -372,47 +369,29 @@ func TestRule_identity_60_HostCommands(t *testing.T) {
 	}
 
 	// 7. admin admins add / remove (plus scoped, server, and unknown-name refusals).
-	code, stdout, stderr = runAdminSplit(t, "admin", "admins", "add", "--config", cfgPath, "--name", agName)
-	if code != exitOK || stdout != "" {
-		t.Fatalf("admins add: code=%d stdout=%q stderr=%q", code, stdout, stderr)
+	for _, step := range []struct {
+		cmd   string
+		admin bool
+	}{{"admins add", true}, {"admins remove", false}} {
+		adminSilent(t, cfgPath, step.cmd, agName)
+		v, err := idrow.ViewByName(t.Context(), x.DB.SQL(), x.DB.Dialect(), agName)
+		if err != nil || v.Admin() != step.admin {
+			t.Fatalf("after %s: view=(%v, %v), want admin=%v", step.cmd, v, err, step.admin)
+		}
 	}
-	v, err := idrow.ViewByName(t.Context(), x.DB.SQL(), x.DB.Dialect(), agName)
-	if err != nil || !v.Admin() {
-		t.Fatalf("after admins add: view=(%v, %v), want admin=true", v, err)
-	}
-	code, stdout, stderr = runAdminSplit(t, "admin", "admins", "remove", "--config", cfgPath, "--name", agName)
-	if code != exitOK || stdout != "" {
-		t.Fatalf("admins remove: code=%d stdout=%q stderr=%q", code, stdout, stderr)
-	}
-	v, err = idrow.ViewByName(t.Context(), x.DB.SQL(), x.DB.Dialect(), agName)
-	if err != nil || v.Admin() {
-		t.Fatalf("after admins remove: view=(%v, %v), want admin=false", v, err)
-	}
-	// Scoped identity cannot be admin -> conflict.
-	code, stdout, stderr = runAdminSplit(t, "admin", "admins", "add", "--config", cfgPath, "--name", jwtName)
-	if code != exitFailure || stdout != "" || !strings.Contains(stderr, "conflict") {
-		t.Fatalf("admins add scoped: code=%d stdout=%q stderr=%q", code, stdout, stderr)
-	}
-	// Server identity cannot be admin -> conflict.
-	code, stdout, stderr = runAdminSplit(t, "admin", "admins", "add", "--config", cfgPath, "--name", "server")
-	if code != exitFailure || stdout != "" || !strings.Contains(stderr, "conflict") {
-		t.Fatalf("admins add server: code=%d stdout=%q stderr=%q", code, stdout, stderr)
+	// Scoped and server identities cannot be admin -> conflict.
+	for _, refused := range []string{jwtName, "server"} {
+		adminRefused(t, cfgPath, "admins add", []string{"--name", refused}, "conflict")
 	}
 	// Unknown identity on admins add & admins remove -> exit 1 not_found.
 	unkName := x.Unique("unkid")
-	for _, verb := range []string{"add", "remove"} {
-		code, stdout, stderr = runAdminSplit(t, "admin", "admins", verb, "--config", cfgPath, "--name", unkName)
-		if code != exitFailure || stdout != "" || !strings.Contains(stderr, "not_found") {
-			t.Fatalf("admins %s unknown: code=%d stdout=%q stderr=%q", verb, code, stdout, stderr)
-		}
+	for _, cmd := range []string{"admins add", "admins remove"} {
+		adminRefused(t, cfgPath, cmd, []string{"--name", unkName}, "not_found")
 	}
 
 	// 8. CheckStartup refusal: connecting as schema owner exits 1 with start check and modifies nothing.
 	badCfg := writeStoreConfig(t, x.ExtraOwner(t, 1).Login, nil)
-	code, stdout, stderr = runAdminSplit(t, "admin", "enrollment-token", "list", "--config", badCfg)
-	if code != exitFailure || stdout != "" || !strings.Contains(stderr, "start check") {
-		t.Fatalf("CheckStartup refusal: code=%d stdout=%q stderr=%q", code, stdout, stderr)
-	}
+	adminRefused(t, badCfg, "enrollment-token list", nil, "start check")
 }
 
 func TestRule_identity_43_HostExempt(t *testing.T) {
@@ -429,59 +408,35 @@ func TestRule_identity_43_HostExempt(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("AddAdmin: %v", err)
 	}
-	cnt, err := ids.LiveAdminCount(t.Context(), x.DB.SQL())
-	if err != nil || cnt != 1 {
-		t.Fatalf("LiveAdminCount = (%d, %v), want 1", cnt, err)
+	wantAdmins := func(want int, when string) {
+		t.Helper()
+		cnt, err := ids.LiveAdminCount(t.Context(), x.DB.SQL())
+		if err != nil || cnt != want {
+			t.Fatalf("LiveAdminCount %s = (%d, %v), want %d", when, cnt, err, want)
+		}
 	}
-
-	code, stdout, stderr := runAdminSplit(t, "admin", "admins", "remove", "--config", cfgPath, "--name", soleName)
-	if code != exitOK || stdout != "" {
-		t.Fatalf("host admins remove of last live admin: code=%d stdout=%q stderr=%q", code, stdout, stderr)
-	}
-	cnt, err = ids.LiveAdminCount(t.Context(), x.DB.SQL())
-	if err != nil || cnt != 0 {
-		t.Fatalf("LiveAdminCount after host remove = (%d, %v), want 0", cnt, err)
-	}
+	wantAdmins(1, "after seed")
+	adminSilent(t, cfgPath, "admins remove", soleName)
+	wantAdmins(0, "after host remove of the last live admin")
 
 	// Zero-admin recovery: host admins add restores an administrator without any API token.
-	code, stdout, stderr = runAdminSplit(t, "admin", "admins", "add", "--config", cfgPath, "--name", soleName)
-	if code != exitOK || stdout != "" {
-		t.Fatalf("zero-admin recovery admins add: code=%d stdout=%q stderr=%q", code, stdout, stderr)
-	}
-	cnt, err = ids.LiveAdminCount(t.Context(), x.DB.SQL())
-	if err != nil || cnt != 1 {
-		t.Fatalf("LiveAdminCount after recovery = (%d, %v), want 1", cnt, err)
-	}
+	adminSilent(t, cfgPath, "admins add", soleName)
+	wantAdmins(1, "after recovery")
 
 	// Host identity retire of the LAST live administrator must also succeed
 	// (identity-43 host exemption), clear admin=false, and leave zero live admins.
 	recName := x.Unique("recadm")
 	storetest.SeedIdentity(t, x, recName, access.Agent, false)
-	code, stdout, stderr = runAdminSplit(t, "admin", "identity", "retire", "--config", cfgPath, "--name", soleName)
-	if code != exitOK {
-		t.Fatalf("host identity retire of last live admin: code=%d stdout=%q stderr=%q", code, stdout, stderr)
-	}
 	var retired api.Identity
-	if err := json.Unmarshal([]byte(stdout), &retired); err != nil {
-		t.Fatalf("parse retired Identity %q: %v", stdout, err)
-	}
+	adminOK(t, &retired, cfgPath, "identity retire", "--name", soleName)
 	if retired.Name != soleName || retired.Admin || retired.RetiredAt == nil {
 		t.Fatalf("unexpected retired sole admin: %+v", retired)
 	}
-	cnt, err = ids.LiveAdminCount(t.Context(), x.DB.SQL())
-	if err != nil || cnt != 0 {
-		t.Fatalf("LiveAdminCount after host retire = (%d, %v), want 0", cnt, err)
-	}
+	wantAdmins(0, "after host retire")
 
 	// Zero-admin recovery after retiring last admin: host admins add restores an administrator.
-	code, stdout, stderr = runAdminSplit(t, "admin", "admins", "add", "--config", cfgPath, "--name", recName)
-	if code != exitOK || stdout != "" {
-		t.Fatalf("zero-admin recovery after retire: code=%d stdout=%q stderr=%q", code, stdout, stderr)
-	}
-	cnt, err = ids.LiveAdminCount(t.Context(), x.DB.SQL())
-	if err != nil || cnt != 1 {
-		t.Fatalf("LiveAdminCount after retire recovery = (%d, %v), want 1", cnt, err)
-	}
+	adminSilent(t, cfgPath, "admins add", recName)
+	wantAdmins(1, "after retire recovery")
 }
 
 func TestAdmin_WhileServing(t *testing.T) {
@@ -491,14 +446,8 @@ func TestAdmin_WhileServing(t *testing.T) {
 
 	// Create an agent via host CLI and obtain a live bearer token from the serving replica.
 	agName := x.Unique("wserv")
-	code, stdout, stderr := runAdminSplit(t, "admin", "identity", "create", "--config", cfgPath, "--name", agName)
-	if code != exitOK {
-		t.Fatalf("identity create exit %d: %s", code, stderr)
-	}
 	var created api.CreatedIdentity
-	if err := json.Unmarshal([]byte(stdout), &created); err != nil {
-		t.Fatal(err)
-	}
+	adminOK(t, &created, cfgPath, "identity create", "--name", agName)
 	bearer := issueOAuthToken(t, addr, agName, *created.ClientSecret)
 
 	// Not an admin yet -> admin endpoint answers 403 forbidden.
@@ -507,25 +456,19 @@ func TestAdmin_WhileServing(t *testing.T) {
 	}
 
 	// Host admins add -> next request on the SAME serving replica succeeds (200 OK).
-	if code, _, stderr := runAdminSplit(t, "admin", "admins", "add", "--config", cfgPath, "--name", agName); code != exitOK {
-		t.Fatalf("admins add exit %d: %s", code, stderr)
-	}
+	adminSilent(t, cfgPath, "admins add", agName)
 	if st := apiGET(t, addr, "/v1/enrollment-tokens", bearer); st != http.StatusOK {
 		t.Fatalf("after admins add: GET /v1/enrollment-tokens = %d, want 200", st)
 	}
 
 	// Host admins remove -> next request on the SAME serving replica is 403 forbidden.
-	if code, _, stderr := runAdminSplit(t, "admin", "admins", "remove", "--config", cfgPath, "--name", agName); code != exitOK {
-		t.Fatalf("admins remove exit %d: %s", code, stderr)
-	}
+	adminSilent(t, cfgPath, "admins remove", agName)
 	if st := apiGET(t, addr, "/v1/enrollment-tokens", bearer); st != http.StatusForbidden {
 		t.Fatalf("after admins remove: GET /v1/enrollment-tokens = %d, want 403", st)
 	}
 
 	// Host reset-credential -> next request with the existing bearer token is 401 unauthenticated.
-	if code, _, stderr := runAdminSplit(t, "admin", "identity", "reset-credential", "--config", cfgPath, "--name", agName); code != exitOK {
-		t.Fatalf("reset-credential exit %d: %s", code, stderr)
-	}
+	adminOK(t, nil, cfgPath, "identity reset-credential", "--name", agName)
 	if st := apiGET(t, addr, "/v1/whoami", bearer); st != http.StatusUnauthorized {
 		t.Fatalf("after reset-credential: GET /v1/whoami = %d, want 401", st)
 	}
@@ -533,14 +476,8 @@ func TestAdmin_WhileServing(t *testing.T) {
 	// Host identity retire -> revokes bearer token and closes open sessions on
 	// the live replica immediately on the next request.
 	retName := x.Unique("wservret")
-	code, stdout, stderr = runAdminSplit(t, "admin", "identity", "create", "--config", cfgPath, "--name", retName)
-	if code != exitOK {
-		t.Fatalf("identity create for retire exit %d: %s", code, stderr)
-	}
 	var retCreated api.CreatedIdentity
-	if err := json.Unmarshal([]byte(stdout), &retCreated); err != nil {
-		t.Fatal(err)
-	}
+	adminOK(t, &retCreated, cfgPath, "identity create", "--name", retName)
 	retBearer := issueOAuthToken(t, addr, retName, *retCreated.ClientSecret)
 	if st := apiGET(t, addr, "/v1/whoami", retBearer); st != http.StatusOK {
 		t.Fatalf("before retire: GET /v1/whoami = %d, want 200", st)
@@ -548,9 +485,7 @@ func TestAdmin_WhileServing(t *testing.T) {
 	// Open a session on the live replica so host retire must close it via OnRetire.
 	openSession(t, addr, retBearer, "host-retire")
 
-	if code, _, stderr := runAdminSplit(t, "admin", "identity", "retire", "--config", cfgPath, "--name", retName); code != exitOK {
-		t.Fatalf("identity retire exit %d: %s", code, stderr)
-	}
+	adminOK(t, nil, cfgPath, "identity retire", "--name", retName)
 	if st := apiGET(t, addr, "/v1/whoami", retBearer); st != http.StatusUnauthorized {
 		t.Fatalf("after retire: GET /v1/whoami = %d, want 401", st)
 	}
@@ -571,27 +506,15 @@ func TestAdmin_IdentityRetire(t *testing.T) {
 	addr := startServingReplica(t, cfgPath)
 
 	agName := x.Unique("hret")
-	code, stdout, stderr := runAdminSplit(t, "admin", "identity", "create", "--config", cfgPath, "--name", agName)
-	if code != exitOK {
-		t.Fatalf("identity create exit %d: %s", code, stderr)
-	}
 	var created api.CreatedIdentity
-	if err := json.Unmarshal([]byte(stdout), &created); err != nil {
-		t.Fatal(err)
-	}
+	adminOK(t, &created, cfgPath, "identity create", "--name", agName)
 	targetID := created.Identity.Id
 
 	// Obtain a live bearer token, open a session (subscribing to inbox), and issue a bound enrollment token.
 	bearer := issueOAuthToken(t, addr, agName, *created.ClientSecret)
 	openSession(t, addr, bearer, "retire-full")
-	code, tokOut, stderr := runAdminSplit(t, "admin", "enrollment-token", "create", "--config", cfgPath, "--uses", "1", "--identity-name", agName)
-	if code != exitOK {
-		t.Fatalf("bound enroll token create exit %d: %s", code, stderr)
-	}
 	var boundTok api.CreatedEnrollmentToken
-	if err := json.Unmarshal([]byte(tokOut), &boundTok); err != nil {
-		t.Fatal(err)
-	}
+	adminOK(t, &boundTok, cfgPath, "enrollment-token create", "--uses", "1", "--identity-name", agName)
 
 	// Verify live state exists before retire.
 	p := x.DB.Dialect().Placeholder
@@ -627,57 +550,42 @@ func TestAdmin_IdentityRetire(t *testing.T) {
 		t.Fatalf("pre-retire live inbox = %d, want 1", n)
 	}
 
+	// A rotated registration token has a grace period; retire must clear it.
+	res, err := x.DB.SQL().ExecContext(t.Context(),
+		"UPDATE reg_tokens SET grace_until = "+x.DB.Dialect().NowPlusMillis(p(1))+" WHERE identity_id = "+p(2),
+		time.Minute.Milliseconds(), targetID)
+	if err != nil {
+		t.Fatalf("set grace_until: %v", err)
+	}
+	if n, err := res.RowsAffected(); err != nil || n < 1 {
+		t.Fatalf("set grace_until rows = %d (%v), want >= 1", n, err)
+	}
+
 	// First retire: exit 0, valid Identity JSON on stdout, all Stream A + Stream B state revoked.
-	code, out1, stderr := runAdminSplit(t, "admin", "identity", "retire", "--config", cfgPath, "--name", agName)
-	if code != exitOK {
-		t.Fatalf("first identity retire exit %d: %s", code, stderr)
-	}
 	var ret1 api.Identity
-	if err := json.Unmarshal([]byte(out1), &ret1); err != nil {
-		t.Fatalf("parse Identity %q: %v", out1, err)
-	}
+	_, stderr := adminOK(t, &ret1, cfgPath, "identity retire", "--name", agName)
 	if ret1.Id != targetID || ret1.Name != agName || ret1.Kind != api.IdentityKindAgent || ret1.Admin || ret1.RetiredAt == nil {
 		t.Fatalf("unexpected first retire output: %+v", ret1)
 	}
 	audits := parseAuditLines(t, stderr)
-	if len(audits) != 1 || audits[0]["operation"] != "retire_identity" || audits[0]["outcome"] != "ok" || audits[0]["target"] != strconv.FormatInt(targetID, 10) || audits[0]["target_name"] != agName {
+	if len(audits) != 1 || audits[0]["operation"] != "retire_identity" || audits[0]["outcome"] != "ok" || audits[0]["target"] != strconv.FormatInt(targetID, 10) || audits[0]["target_name"] != agName || audits[0]["changed"] != true {
 		t.Fatalf("unexpected retire audit lines: %v", audits)
 	}
+	fixture.AssertRetiredClean(t, x.DB, targetID, agName)
+	fixture.AssertDeliveryRetired(t, x.DB, targetID, 1)
 
-	for label, q := range map[string]string{
-		"credentials":   "SELECT count(*) FROM credentials WHERE identity_id = " + p(1) + " AND revoked_at IS NULL",
-		"reg_tokens":    "SELECT count(*) FROM reg_tokens WHERE identity_id = " + p(1) + " AND revoked_at IS NULL",
-		"server_tokens": "SELECT count(*) FROM server_tokens WHERE identity_id = " + p(1),
-		"sessions":      "SELECT count(*) FROM sessions WHERE identity_id = " + p(1) + " AND closed_at IS NULL",
-		"subscriptions": "SELECT count(*) FROM subscriptions WHERE identity_id = " + p(1),
-		"live_inbox":    "SELECT count(*) FROM channels WHERE owner_id = " + p(1) + " AND kind = 'inbox' AND live_name IS NOT NULL",
-	} {
-		if n := countQuery(q, targetID); n != 0 {
-			t.Errorf("post-retire %s count = %d, want 0", label, n)
-		}
-	}
-	if n := countQuery("SELECT count(*) FROM enroll_tokens WHERE id = "+p(1)+" AND revoked_at IS NULL", boundTok.EnrollmentToken.Id); n != 0 {
-		t.Errorf("post-retire unrevoked bound enroll token count = %d, want 0", n)
-	}
-
-	// Second retire: idempotent exit 0, preserves retired_at.
-	code, out2, stderr := runAdminSplit(t, "admin", "identity", "retire", "--config", cfgPath, "--name", agName)
-	if code != exitOK {
-		t.Fatalf("second identity retire exit %d: %s", code, stderr)
-	}
+	// Second retire: idempotent exit 0, preserves retired_at, changes nothing.
 	var ret2 api.Identity
-	if err := json.Unmarshal([]byte(out2), &ret2); err != nil {
-		t.Fatalf("parse second Identity %q: %v", out2, err)
-	}
+	_, stderr = adminOK(t, &ret2, cfgPath, "identity retire", "--name", agName)
 	if ret2.RetiredAt == nil || !time.Time(*ret1.RetiredAt).Equal(time.Time(*ret2.RetiredAt)) {
 		t.Fatalf("retired_at changed on second retire: %v vs %v", ret1.RetiredAt, ret2.RetiredAt)
 	}
+	if audits := parseAuditLines(t, stderr); len(audits) != 1 || audits[0]["changed"] != false {
+		t.Fatalf("unexpected second retire audit lines: %v", audits)
+	}
 
 	// Refusals: server identity -> conflict (identity-07, carrying the id after ViewByName); unknown identity -> not_found.
-	code, stdout, stderr = runAdminSplit(t, "admin", "identity", "retire", "--config", cfgPath, "--name", "server")
-	if code != exitFailure || stdout != "" || !strings.Contains(stderr, "conflict") {
-		t.Fatalf("retire server: code=%d stdout=%q stderr=%q", code, stdout, stderr)
-	}
+	stderr = adminRefused(t, cfgPath, "identity retire", []string{"--name", "server"}, "conflict")
 	srvAudits := parseAuditLines(t, stderr)
 	if len(srvAudits) != 1 || srvAudits[0]["outcome"] != "conflict" {
 		t.Fatalf("retire server audit lines = %v, want 1 conflict", srvAudits)
@@ -685,10 +593,12 @@ func TestAdmin_IdentityRetire(t *testing.T) {
 	if srvAudits[0]["target"] == "" || srvAudits[0]["target_name"] != "server" {
 		t.Fatalf("retire server refusal audit missing the id or name: %v", srvAudits[0])
 	}
-	code, stdout, stderr = runAdminSplit(t, "admin", "identity", "retire", "--config", cfgPath, "--name", x.Unique("unkret"))
-	if code != exitFailure || stdout != "" || !strings.Contains(stderr, "not_found") {
-		t.Fatalf("retire unknown: code=%d stdout=%q stderr=%q", code, stdout, stderr)
+	var liveServer int
+	if err := x.DB.SQL().QueryRowContext(t.Context(),
+		"SELECT count(*) FROM identities WHERE name = "+p(1)+" AND retired_at IS NULL", "server").Scan(&liveServer); err != nil || liveServer != 1 {
+		t.Fatalf("server identity with retired_at NULL = %d (%v), want 1", liveServer, err)
 	}
+	adminRefused(t, cfgPath, "identity retire", []string{"--name", x.Unique("unkret")}, "not_found")
 }
 
 func TestAdmin_SecondRun(t *testing.T) {
@@ -697,38 +607,16 @@ func TestAdmin_SecondRun(t *testing.T) {
 
 	// identity create twice -> second exits 1 naming conflict + "already taken" (proves ORA-00001/23505 -> ErrNameTaken).
 	agName := x.Unique("hdup")
-	if code, _, stderr := runAdminSplit(t, "admin", "identity", "create", "--config", cfgPath, "--name", agName); code != exitOK {
-		t.Fatalf("first identity create exit %d: %s", code, stderr)
-	}
-	if code, stdout, stderr := runAdminSplit(t, "admin", "identity", "create", "--config", cfgPath, "--name", agName); code != exitFailure || stdout != "" || !strings.Contains(stderr, "conflict") || !strings.Contains(stderr, "already taken") {
-		t.Fatalf("second identity create: code=%d stdout=%q stderr=%q", code, stdout, stderr)
-	}
+	adminOK(t, nil, cfgPath, "identity create", "--name", agName)
+	adminRefused(t, cfgPath, "identity create", []string{"--name", agName}, "conflict", "already taken")
 
 	// enrollment-token revoke twice -> second exits 0 and preserves revoked_at.
-	code, stdout, stderr := runAdminSplit(t, "admin", "enrollment-token", "create", "--config", cfgPath, "--uses", "1")
-	if code != exitOK {
-		t.Fatalf("enrollment-token create exit %d: %s", code, stderr)
-	}
 	var created api.CreatedEnrollmentToken
-	if err := json.Unmarshal([]byte(stdout), &created); err != nil {
-		t.Fatal(err)
-	}
+	adminOK(t, &created, cfgPath, "enrollment-token create", "--uses", "1")
 	idStr := strconv.FormatInt(created.EnrollmentToken.Id, 10)
-	code, out1, stderr := runAdminSplit(t, "admin", "enrollment-token", "revoke", "--config", cfgPath, "--id", idStr)
-	if code != exitOK {
-		t.Fatalf("first revoke exit %d: %s", code, stderr)
-	}
 	var rev1, rev2 api.EnrollmentToken
-	if err := json.Unmarshal([]byte(out1), &rev1); err != nil {
-		t.Fatal(err)
-	}
-	code, out2, stderr := runAdminSplit(t, "admin", "enrollment-token", "revoke", "--config", cfgPath, "--id", idStr)
-	if code != exitOK {
-		t.Fatalf("second revoke exit %d: %s", code, stderr)
-	}
-	if err := json.Unmarshal([]byte(out2), &rev2); err != nil {
-		t.Fatal(err)
-	}
+	adminOK(t, &rev1, cfgPath, "enrollment-token revoke", "--id", idStr)
+	adminOK(t, &rev2, cfgPath, "enrollment-token revoke", "--id", idStr)
 	if rev1.RevokedAt == nil || rev2.RevokedAt == nil || !time.Time(*rev1.RevokedAt).Equal(time.Time(*rev2.RevokedAt)) {
 		t.Fatalf("revoked_at changed on second run: %v vs %v", rev1.RevokedAt, rev2.RevokedAt)
 	}
@@ -747,26 +635,18 @@ func TestAdmin_SecondRun(t *testing.T) {
 		}
 		return n
 	}
-	for i := range 2 {
-		code, stdout, stderr := runAdminSplit(t, "admin", "admins", "add", "--config", cfgPath, "--name", agName)
-		if code != exitOK || stdout != "" {
-			t.Fatalf("admins add run %d: code=%d stdout=%q stderr=%q", i+1, code, stdout, stderr)
-		}
-		v, verr := idrow.ViewByName(t.Context(), x.DB.SQL(), x.DB.Dialect(), agName)
-		if verr != nil || !v.Admin() || countAdminRefs(agView.ID()) != 1 {
-			t.Fatalf("after admins add run %d: admin=%v refs=%d (err=%v)", i+1, v.Admin(), countAdminRefs(agView.ID()), verr)
-		}
-	}
-
-	// admins remove twice -> exit 0, empty stdout, still non-admin with 0 admin_refs rows.
-	for i := range 2 {
-		code, stdout, stderr := runAdminSplit(t, "admin", "admins", "remove", "--config", cfgPath, "--name", agName)
-		if code != exitOK || stdout != "" {
-			t.Fatalf("admins remove run %d: code=%d stdout=%q stderr=%q", i+1, code, stdout, stderr)
-		}
-		v, verr := idrow.ViewByName(t.Context(), x.DB.SQL(), x.DB.Dialect(), agName)
-		if verr != nil || v.Admin() || countAdminRefs(agView.ID()) != 0 {
-			t.Fatalf("after admins remove run %d: admin=%v refs=%d (err=%v)", i+1, v.Admin(), countAdminRefs(agView.ID()), verr)
+	// Each twice -> exit 0, empty stdout, same state and admin_refs rows.
+	for _, step := range []struct {
+		cmd   string
+		admin bool
+		refs  int64
+	}{{"admins add", true, 1}, {"admins remove", false, 0}} {
+		for i := range 2 {
+			adminSilent(t, cfgPath, step.cmd, agName)
+			v, verr := idrow.ViewByName(t.Context(), x.DB.SQL(), x.DB.Dialect(), agName)
+			if verr != nil || v.Admin() != step.admin || countAdminRefs(agView.ID()) != step.refs {
+				t.Fatalf("after %s run %d: admin=%v refs=%d (err=%v)", step.cmd, i+1, v.Admin(), countAdminRefs(agView.ID()), verr)
+			}
 		}
 	}
 }
@@ -808,59 +688,31 @@ func TestAdmin_SecretsOnStdoutOnly(t *testing.T) {
 	x := env(t)
 	cfgPath := writeStoreConfig(t, x.Config, nil)
 
+	once := func(cmd, label, secret, stdout, stderr string) {
+		t.Helper()
+		if n := strings.Count(stdout, secret); n != 1 {
+			t.Errorf("%s %s count on stdout = %d, want 1", cmd, label, n)
+		}
+		if strings.Contains(stderr, secret) {
+			t.Errorf("%s %s leaked onto stderr", cmd, label)
+		}
+	}
 	// 1. identity create: client_secret and registration_access_token once on stdout, zero on stderr.
 	agName := x.Unique("hsec")
-	code, stdout, stderr := runAdminSplit(t, "admin", "identity", "create", "--config", cfgPath, "--name", agName)
-	if code != exitOK {
-		t.Fatalf("identity create exit %d: %s", code, stderr)
-	}
 	var created api.CreatedIdentity
-	if err := json.Unmarshal([]byte(stdout), &created); err != nil {
-		t.Fatal(err)
-	}
-	for label, sec := range map[string]string{
-		"client_secret":             *created.ClientSecret,
-		"registration_access_token": *created.RegistrationAccessToken,
-	} {
-		if strings.Count(stdout, sec) != 1 {
-			t.Errorf("identity create %s count on stdout = %d, want 1", label, strings.Count(stdout, sec))
-		}
-		if strings.Contains(stderr, sec) {
-			t.Errorf("identity create %s leaked onto stderr", label)
-		}
-	}
+	stdout, stderr := adminOK(t, &created, cfgPath, "identity create", "--name", agName)
+	once("identity create", "client_secret", *created.ClientSecret, stdout, stderr)
+	once("identity create", "registration_access_token", *created.RegistrationAccessToken, stdout, stderr)
 
 	// 2. identity reset-credential: enrollment_token once on stdout, zero on stderr.
-	code, stdout, stderr = runAdminSplit(t, "admin", "identity", "reset-credential", "--config", cfgPath, "--name", agName)
-	if code != exitOK {
-		t.Fatalf("reset-credential exit %d: %s", code, stderr)
-	}
 	var resetRes api.ResetCredentialResult
-	if err := json.Unmarshal([]byte(stdout), &resetRes); err != nil {
-		t.Fatal(err)
-	}
-	if strings.Count(stdout, *resetRes.EnrollmentToken) != 1 {
-		t.Errorf("reset-credential token count on stdout = %d, want 1", strings.Count(stdout, *resetRes.EnrollmentToken))
-	}
-	if strings.Contains(stderr, *resetRes.EnrollmentToken) {
-		t.Errorf("reset-credential token leaked onto stderr")
-	}
+	stdout, stderr = adminOK(t, &resetRes, cfgPath, "identity reset-credential", "--name", agName)
+	once("reset-credential", "token", *resetRes.EnrollmentToken, stdout, stderr)
 
 	// 3. enrollment-token create: token once on stdout, zero on stderr.
-	code, stdout, stderr = runAdminSplit(t, "admin", "enrollment-token", "create", "--config", cfgPath, "--uses", "2")
-	if code != exitOK {
-		t.Fatalf("enrollment-token create exit %d: %s", code, stderr)
-	}
 	var tokRes api.CreatedEnrollmentToken
-	if err := json.Unmarshal([]byte(stdout), &tokRes); err != nil {
-		t.Fatal(err)
-	}
-	if strings.Count(stdout, tokRes.Token) != 1 {
-		t.Errorf("enrollment-token create token count on stdout = %d, want 1", strings.Count(stdout, tokRes.Token))
-	}
-	if strings.Contains(stderr, tokRes.Token) {
-		t.Errorf("enrollment-token create token leaked onto stderr")
-	}
+	stdout, stderr = adminOK(t, &tokRes, cfgPath, "enrollment-token create", "--uses", "2")
+	once("enrollment-token create", "token", tokRes.Token, stdout, stderr)
 }
 
 func TestRule_log_05_HostActions(t *testing.T) {
@@ -877,11 +729,11 @@ func TestRule_log_05_HostActions(t *testing.T) {
 		if a["level"] != "info" || a["actor"] != "host" || a["operation"] != wantOp || a["outcome"] != wantOutcome {
 			t.Fatalf("unexpected audit line: %v (want op=%s outcome=%s)", a, wantOp, wantOutcome)
 		}
-		// A command on an existing identity names it in target_name.
-		name := map[string]string{"reset_credential": "target_name", "add_admin": "target_name", "remove_admin": "target_name", "retire_identity": "target_name"}[wantOp]
-		if name == "" {
+		// A command on an identity names it in target_name.
+		name := "target_name"
+		if strings.HasSuffix(wantOp, "_enrollment_token") {
 			name = "target"
-		} else if target, _ := a["target"].(string); (target == "") != (wantOutcome == "not_found") {
+		} else if target, _ := a["target"].(string); (target == "") != (wantOutcome == "not_found" || (wantOp == "create_identity" && wantOutcome != "ok")) {
 			t.Fatalf("audit target = %q for outcome %s, want the id of a resolved identity only", target, wantOutcome)
 		}
 		if wantTarget != "" && a[name] != wantTarget {
@@ -892,84 +744,45 @@ func TestRule_log_05_HostActions(t *testing.T) {
 		}
 	}
 
+	ok := func(out any, wantOp, wantTarget, cmd string, more ...string) {
+		t.Helper()
+		_, stderr := adminOK(t, out, cfgPath, cmd, more...)
+		checkAudit(t, stderr, wantOp, wantTarget, "ok")
+	}
+	refused := func(wantOp, wantTarget, wantOutcome, cmd string, more ...string) {
+		t.Helper()
+		checkAudit(t, adminRefused(t, cfgPath, cmd, more), wantOp, wantTarget, wantOutcome)
+	}
+
 	agName := x.Unique("haud")
 	// 1. create_identity (ok + conflict refusal).
-	code, _, stderr := runAdminSplit(t, "admin", "identity", "create", "--config", cfgPath, "--name", agName)
-	if code != exitOK {
-		t.Fatalf("identity create exit %d: %s", code, stderr)
-	}
-	checkAudit(t, stderr, "create_identity", agName, "ok")
-
-	code, _, stderr = runAdminSplit(t, "admin", "identity", "create", "--config", cfgPath, "--name", agName)
-	if code != exitFailure {
-		t.Fatalf("duplicate identity create exit %d, want 1", code)
-	}
-	checkAudit(t, stderr, "create_identity", agName, "conflict")
+	ok(nil, "create_identity", agName, "identity create", "--name", agName)
+	refused("create_identity", agName, "conflict", "identity create", "--name", agName)
 
 	// 2. reset_credential (ok).
-	code, _, stderr = runAdminSplit(t, "admin", "identity", "reset-credential", "--config", cfgPath, "--name", agName)
-	if code != exitOK {
-		t.Fatalf("reset-credential exit %d: %s", code, stderr)
-	}
-	checkAudit(t, stderr, "reset_credential", agName, "ok")
+	ok(nil, "reset_credential", agName, "identity reset-credential", "--name", agName)
 
 	// 3. create_enrollment_token (ok).
-	code, stdout, stderr := runAdminSplit(t, "admin", "enrollment-token", "create", "--config", cfgPath, "--uses", "1")
-	if code != exitOK {
-		t.Fatalf("enrollment-token create exit %d: %s", code, stderr)
-	}
 	var tok api.CreatedEnrollmentToken
-	if err := json.Unmarshal([]byte(stdout), &tok); err != nil {
-		t.Fatal(err)
-	}
+	_, stderr := adminOK(t, &tok, cfgPath, "enrollment-token create", "--uses", "1")
 	tokID := strconv.FormatInt(tok.EnrollmentToken.Id, 10)
 	checkAudit(t, stderr, "create_enrollment_token", tokID, "ok")
 
 	// 4. revoke_enrollment_token (ok).
-	code, _, stderr = runAdminSplit(t, "admin", "enrollment-token", "revoke", "--config", cfgPath, "--id", tokID)
-	if code != exitOK {
-		t.Fatalf("enrollment-token revoke exit %d: %s", code, stderr)
-	}
-	checkAudit(t, stderr, "revoke_enrollment_token", tokID, "ok")
+	ok(nil, "revoke_enrollment_token", tokID, "enrollment-token revoke", "--id", tokID)
 
 	// 5. add_admin & remove_admin (ok).
-	code, _, stderr = runAdminSplit(t, "admin", "admins", "add", "--config", cfgPath, "--name", agName)
-	if code != exitOK {
-		t.Fatalf("admins add exit %d: %s", code, stderr)
-	}
-	checkAudit(t, stderr, "add_admin", agName, "ok")
-
-	code, _, stderr = runAdminSplit(t, "admin", "admins", "remove", "--config", cfgPath, "--name", agName)
-	if code != exitOK {
-		t.Fatalf("admins remove exit %d: %s", code, stderr)
-	}
-	checkAudit(t, stderr, "remove_admin", agName, "ok")
+	ok(nil, "add_admin", agName, "admins add", "--name", agName)
+	ok(nil, "remove_admin", agName, "admins remove", "--name", agName)
 
 	// 6. retire_identity (ok + server conflict + unknown not_found).
-	code, _, stderr = runAdminSplit(t, "admin", "identity", "retire", "--config", cfgPath, "--name", agName)
-	if code != exitOK {
-		t.Fatalf("identity retire exit %d: %s", code, stderr)
-	}
-	checkAudit(t, stderr, "retire_identity", agName, "ok")
-
-	code, _, stderr = runAdminSplit(t, "admin", "identity", "retire", "--config", cfgPath, "--name", "server")
-	if code != exitFailure {
-		t.Fatalf("retire server exit %d, want 1", code)
-	}
-	checkAudit(t, stderr, "retire_identity", "server", "conflict")
-
+	ok(nil, "retire_identity", agName, "identity retire", "--name", agName)
+	refused("retire_identity", "server", "conflict", "identity retire", "--name", "server")
 	unkName := x.Unique("haudunk")
-	code, _, stderr = runAdminSplit(t, "admin", "identity", "retire", "--config", cfgPath, "--name", unkName)
-	if code != exitFailure {
-		t.Fatalf("retire unknown exit %d, want 1", code)
-	}
-	checkAudit(t, stderr, "retire_identity", unkName, "not_found")
+	refused("retire_identity", unkName, "not_found", "identity retire", "--name", unkName)
 
 	// 7. enrollment-token list is read-only: writes zero audit lines.
-	code, _, stderr = runAdminSplit(t, "admin", "enrollment-token", "list", "--config", cfgPath)
-	if code != exitOK {
-		t.Fatalf("enrollment-token list exit %d: %s", code, stderr)
-	}
+	_, stderr = adminOK(t, nil, cfgPath, "enrollment-token list")
 	if audits := parseAuditLines(t, stderr); len(audits) != 0 {
 		t.Fatalf("read-only enrollment-token list emitted %d audit lines: %v", len(audits), audits)
 	}

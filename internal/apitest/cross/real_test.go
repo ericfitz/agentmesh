@@ -20,7 +20,7 @@ func TestStartReal_Liveness(t *testing.T) {
 	// updateTask stays outside the slice: 501 with the agent's token, 401 without.
 	status, raw := in.Do(t, "PATCH", taskPath, &a, map[string]any{}, "Content-Type", "application/merge-patch+json")
 	if status != 501 {
-		t.Fatalf("updateTask with a token: %d %s", status, raw)
+		t.Fatalf("updateTask with a token: %d %s", status, apitest.Redact(raw))
 	}
 	if code, retryable, _ := in.Problem(t, raw); code != "not_implemented" || retryable {
 		t.Errorf("updateTask: code %q retryable %v", code, retryable)

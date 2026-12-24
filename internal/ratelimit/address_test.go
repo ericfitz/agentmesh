@@ -28,6 +28,7 @@ func TestRule_api_32(t *testing.T) {
 			{"untrusted peer, others trusted", req("192.0.2.7:1000", "1.2.3.4"), ten, "192.0.2.7"},
 			{"trusted peer", req("10.0.0.2:1000", "1.2.3.4"), ten, "1.2.3.4"},
 			{"rightmost untrusted", req("10.0.0.2:1000", "1.2.3.4, 10.0.0.1"), ten, "1.2.3.4"},
+			{"leftmost of three", req("10.0.0.2:1000", "1.2.3.4, 10.0.0.5, 10.0.0.1"), ten, "1.2.3.4"},
 			{"all trusted", req("10.0.0.2:1000", "10.0.0.5, 10.0.0.1"), ten, "10.0.0.2"},
 			{"unparseable never skipped", req("10.0.0.2:1000", "1.2.3.4, bogus, 10.0.0.1"), ten, "10.0.0.2"},
 			{"two lines, one list", req("10.0.0.2:1000", "1.2.3.4", "5.6.7.8, 10.0.0.1"), ten, "5.6.7.8"},

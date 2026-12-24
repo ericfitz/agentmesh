@@ -11,12 +11,10 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
-	"go/ast"
 	"go/parser"
 	"go/token"
 	"path/filepath"
 	"regexp"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -177,8 +175,8 @@ func TestRule_identity_20_OneValidCredential(t *testing.T) {
 		// committed transaction so rollback cannot hide a partial write).
 		for _, badHash := range []string{"", raw2.Reveal(), strings.ToUpper(hash2), hash2[:63], hash2 + "a", strings.Repeat("g", 64)} {
 			if err := env.DB.InTx(ctx, func(tx *sql.Tx) error {
-				if serr := s.SetSecret(ctx, tx, agent.ID(), badHash); !errors.Is(serr, identities.ErrBadInput) {
-					t.Errorf("SetSecret(badHash len=%d) = %v, want ErrBadInput", len(badHash), serr)
+				if serr := s.SetSecret(ctx, tx, agent.ID(), badHash); serr == nil || errors.Is(serr, identities.ErrBadInput) {
+					t.Errorf("SetSecret(badHash len=%d) = %v, want a server fault", len(badHash), serr)
 				}
 				return nil
 			}); err != nil {
@@ -615,49 +613,21 @@ func TestRule_identity_02_NameNeverReused(t *testing.T) {
 	})
 }
 
-// updateIdentitiesKindRe matches any UPDATE identities ... SET ... kind = ... SQL string.
-var updateIdentitiesKindRe = regexp.MustCompile(`(?is)\bupdate\s+identities\b.*\bset\b.*\bkind\s*=`)
+// updateIdentitiesKindRe matches kind = ... in the SET list of an UPDATE
+// identities: the first group runs from SET to the first WHERE, so a WHERE kind =
+// predicate does not count. A subquery with a WHERE in the SET list would hide
+// an assignment after it.
+var updateIdentitiesKindRe = regexp.MustCompile(`(?is)\bupdate\s+identities\b.*?\bset\b(.*?)(?:\bwhere\b|$)`)
 
-func findIdentitiesKindUpdates(t *testing.T, fset *token.FileSet, f *ast.File) []string {
-	t.Helper()
-	var hits []string
-	var flatten func(ast.Expr) string
-	flatten = func(e ast.Expr) string {
-		switch n := e.(type) {
-		case *ast.BasicLit:
-			if n.Kind == token.STRING {
-				if s, err := strconv.Unquote(n.Value); err == nil {
-					return s
-				}
-			}
-		case *ast.BinaryExpr:
-			if n.Op == token.ADD {
-				return flatten(n.X) + " " + flatten(n.Y)
-			}
-		case *ast.ParenExpr:
-			return flatten(n.X)
+var assignsKindRe = regexp.MustCompile(`(?i)\bkind\s*=`)
+
+func updatesIdentitiesKind(sql string) bool {
+	for _, m := range updateIdentitiesKindRe.FindAllStringSubmatch(sql, -1) {
+		if assignsKindRe.MatchString(m[1]) {
+			return true
 		}
-		return ""
 	}
-	ast.Inspect(f, func(n ast.Node) bool {
-		switch node := n.(type) {
-		case *ast.BinaryExpr:
-			if node.Op == token.ADD {
-				if s := flatten(node); updateIdentitiesKindRe.MatchString(s) {
-					hits = append(hits, fmt.Sprintf("%s: %q", fset.Position(node.Pos()), s))
-				}
-				return false
-			}
-		case *ast.BasicLit:
-			if node.Kind == token.STRING {
-				if s, err := strconv.Unquote(node.Value); err == nil && updateIdentitiesKindRe.MatchString(s) {
-					hits = append(hits, fmt.Sprintf("%s: %q", fset.Position(node.Pos()), s))
-				}
-			}
-		}
-		return true
-	})
-	return hits
+	return false
 }
 
 func TestRule_identity_01_KindFixed(t *testing.T) {
@@ -677,7 +647,7 @@ func TestRule_identity_01_KindFixed(t *testing.T) {
 			t.Fatalf("parse %s: %v", path, err)
 		}
 		checked++
-		if hits := findIdentitiesKindUpdates(t, fset, f); len(hits) > 0 {
+		if hits := findSQL(fset, f, updatesIdentitiesKind); len(hits) > 0 {
 			t.Fatalf("identities.kind updated in %s: %v", path, hits)
 		}
 	}
@@ -691,7 +661,7 @@ func TestRule_identity_01_KindFixed(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parse synthetic: %v", err)
 	}
-	if hits := findIdentitiesKindUpdates(t, synthFset, synthFile); len(hits) == 0 {
+	if hits := findSQL(synthFset, synthFile, updatesIdentitiesKind); len(hits) == 0 {
 		t.Fatal("AST checker failed to detect synthetic UPDATE identities SET kind")
 	}
 
@@ -738,6 +708,9 @@ func TestLookupClient(t *testing.T) {
 		}
 
 		// Empty name -> ports.ErrNotFound.
+		if _, _, _, err := s.LookupClient(ctx, env.DB.SQL(), "a\x00b"); !errors.Is(err, ports.ErrNotFound) {
+			t.Errorf("LookupClient(NUL) = %v, want ports.ErrNotFound", err)
+		}
 		if _, _, _, err := s.LookupClient(ctx, env.DB.SQL(), ""); !errors.Is(err, ports.ErrNotFound) {
 			t.Fatalf("empty LookupClient err = %v, want ports.ErrNotFound", err)
 		}

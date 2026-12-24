@@ -21,7 +21,8 @@ func Describe(op string, err error) error {
 }
 
 // Classify sorts a Postgres error by its SQLSTATE. Go-level errors are
-// dialect.ClassifyGo's, and pgx's ErrConnClosed is LostConnection.
+// dialect.ClassifyGo's; pgx's ErrConnClosed and its text for a server that
+// refuses TLS are LostConnection.
 func Classify(err error) dialect.Class {
 	if err == nil {
 		return dialect.Other
@@ -31,11 +32,14 @@ func Classify(err error) dialect.Class {
 		return codeClass(pe.Code)
 	}
 	c, ok := dialect.ClassifyGo(err)
-	if !ok && errors.Is(err, pgconn.ErrConnClosed) {
+	if !ok && (errors.Is(err, pgconn.ErrConnClosed) || dialect.AnyText(err, refusedTLS)) {
 		return dialect.LostConnection
 	}
 	return c
 }
+
+// refusedTLS matches pgx's error, which has no value or type of its own.
+func refusedTLS(text string) bool { return text == "server refused TLS connection" }
 
 func codeClass(code string) dialect.Class {
 	switch code {
@@ -55,6 +59,10 @@ func codeClass(code string) dialect.Class {
 		return dialect.Constraint
 	case "53300":
 		return dialect.SessionLimit
+	// invalid_authorization_specification and invalid_password (an expired
+	// password included).
+	case "28000", "28P01":
+		return dialect.LoginRefused
 	case "42501":
 		return dialect.Privilege
 	case "25P02":

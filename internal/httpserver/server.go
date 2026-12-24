@@ -249,6 +249,9 @@ func newMux(impl api.StrictServerInterface, log *slog.Logger) *http.ServeMux {
 				oauth.Write(w, r, oerr)
 				return
 			}
+			if errors.Is(err, middleware.ErrCallCanceled) && middleware.ClientGone(w, r) {
+				return
+			}
 			if _, ok := errors.AsType[*problem.Error](err); !ok {
 				// The cause's text may hold a host or a secret (api-12, log-03): only its type is logged.
 				log.LogAttrs(r.Context(), slog.LevelError, "handler error",

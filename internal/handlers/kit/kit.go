@@ -17,6 +17,7 @@ import (
 	storedelivery "github.com/ericfitz/agentmesh/internal/store/delivery"
 	"github.com/ericfitz/agentmesh/internal/store/dialect"
 	"github.com/ericfitz/agentmesh/internal/store/idrow"
+	"github.com/ericfitz/agentmesh/internal/store/ora"
 	"github.com/ericfitz/agentmesh/internal/store/ports"
 )
 
@@ -152,8 +153,19 @@ func Problem(d Deps, err error) error {
 	if commitUnknown {
 		return commitUnknownError{pe: p}
 	}
+	if class == dialect.Other && ora.CallCanceled(err) {
+		return canceledError{pe: p}
+	}
 	return p
 }
+
+// canceledError marks the problem of a canceled driver call
+// (middleware.ErrCallCanceled); the answer is unchanged.
+type canceledError struct{ pe *problem.Error }
+
+func (e canceledError) Error() string { return e.pe.Error() }
+
+func (e canceledError) Unwrap() []error { return []error{e.pe, middleware.ErrCallCanceled} }
 
 // commitUnknownError wraps a store.ErrCommitUnknown problem so problem.From
 // sees the exact *problem.Error while errors.Is(err, store.ErrCommitUnknown)
@@ -229,6 +241,8 @@ func BeginAttempt(ctx context.Context, log *slog.Logger, operation string) *Atte
 func (a *Attempt) Target(target string) { a.target = target }
 
 // Attr adds an attribute to the line (the fixed keys stay the caller's to read).
+// As with Target, pass only a name that passed validation, an integer id or a
+// fixed value, never request text that was not validated.
 func (a *Attempt) Attr(at slog.Attr) { a.attrs = append(a.attrs, at) }
 
 // Skip drops the line: the attempt repeats one already audited (an

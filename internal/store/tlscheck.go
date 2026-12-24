@@ -5,6 +5,7 @@ import (
 	"database/sql/driver"
 	"errors"
 	"io"
+	"strings"
 
 	"github.com/ericfitz/agentmesh/internal/store/ora"
 )
@@ -49,26 +50,16 @@ func checkSessionTLS(ctx context.Context, q driver.QueryerContext, query string)
 		return err
 	}
 	p, ok := dest[0].(string)
-	if !ok || !asciiFold(p, "tcps") {
+	if !ok || !EqualFoldASCII(p, "tcps") {
 		return ErrSessionNotTLS
 	}
 	return nil
 }
 
-// asciiFold reports whether p equals want ignoring ASCII case only (want is
-// lower case); strings.EqualFold also folds Unicode look-alikes.
-func asciiFold(p, want string) bool {
-	if len(p) != len(want) {
-		return false
-	}
-	for i := 0; i < len(p); i++ {
-		c := p[i]
-		if 'A' <= c && c <= 'Z' {
-			c += 'a' - 'A'
-		}
-		if c != want[i] {
-			return false
-		}
-	}
-	return true
+// EqualFoldASCII compares s with ascii, which must be ASCII, ignoring ASCII
+// case only. strings.EqualFold also folds two Unicode look-alikes (U+017F,
+// U+212A), which the driver does not; both are longer than one byte, so equal
+// lengths rule them out.
+func EqualFoldASCII(s, ascii string) bool {
+	return len(s) == len(ascii) && strings.EqualFold(s, ascii)
 }

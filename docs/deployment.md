@@ -37,14 +37,16 @@ completed files stay with the old role, so revoke from the old role by hand.
 
 `serve` refuses to start when its login owns the schema, and when the stored
 schema version differs from the one the binary was built for; the message
-names both versions; see
+names both versions and says to run `admin schema apply`, or, when the stored
+version is the newer one, to upgrade the server; see
 [`internal/store/startup.go`](../internal/store/startup.go) (`CheckStartup`).
 On Postgres the owner check is `pg_has_role(..., 'MEMBER')` of both
 `session_user` and
 `current_user`, so a member of the owner's role (inherited or not: it could
 `SET ROLE` to the owner) and a superuser (a member of every role) are refused
 too (`ownsSchema` in the same file); `admin schema apply` refuses a session
-whose `current_schema()` is not the owner's
+whose `current_schema()` is not the owner's or whose login (`session_user` and
+`current_user`) does not own that schema
 ([`applier.go`](../internal/store/applier/applier.go), `checkTarget`).
 On Oracle the check compares `SESSION_USER` with the owner, and nothing more.
 
@@ -60,12 +62,24 @@ superuser, owner-role membership or other privilege.)
 ## Applying the schema
 
 ```
-agentmesh-server admin schema apply --config <file> [--take-over <holder>]
+agentmesh-server admin schema apply --config <file> [--take-over <holder>] [--lease <duration>]
 ```
 
 Stop every replica first: do not run the apply while replicas are serving.
-No DDL runs against live replicas' tables from a replica, and there are no
-rolling schema upgrades before the first release.
+No DDL runs against live replicas' tables from a replica.
+
+Until the first release there are no upgrades at all: each engine has one
+initial schema file, edited in place
+([ADR 0003](adr/0003-schema-applier.md), amendment by Eric). A database made
+from an earlier form of it is dropped (the owner's schema on Postgres, the
+owner's objects on Oracle) and recreated before the apply. The apply refuses
+such a database with `the database is at schema version <n>, ahead of the files
+(1)` or `0001_foundation.sql changed after it was applied`, and `serve` refuses
+a version other than its own. On the local development stack, run
+`scripts/dev-down.sh --purge`, then `scripts/dev-up.sh`. The purge removes the
+whole database volume, the test database included, so run it while no test run
+is active.
+
 The configuration is the usual one, with `db_user` (and `db_password_file`)
 of the schema owner's login and `db_runtime_role` set. The command prints
 `holder <name>` before its first statement and `applied <from> -> <to>, <n>
@@ -76,13 +90,18 @@ applier's own bookkeeping). Exit status 0 is success, 1 failure, 2 usage.
 
 The applier serializes runs with a row in a lease table of its own, committed
 when the run takes it, before the schema files' statements (Oracle commits at
-every DDL, so a held row lock would not do). The lease lasts 10 minutes and is
+every DDL, so a held row lock would not do). The lease lasts 10 minutes, or what
+`--lease` says (from `1m` to `24h`, for example `45m`), and is
 renewed before each file statement, and every progress record is fenced: it is
 written only while the lease row names this run and is live, so a run whose
 lease expired or was taken over stops with no later statement
 (see [`lease.go`](../internal/store/applier/lease.go): `take`, `renew` and
 `release`; and [`progress.go`](../internal/store/applier/progress.go): the
 fence).
+
+A statement that runs longer than the lease fails the run; on Postgres it
+rolls back with its progress record, so pass a longer `--lease` to get past it.
+A run that died holds its lease that long before `--take-over` is possible.
 
 - **A second apply while one runs** fails with `the schema lease is held by
   <holder> until <time>; another apply is running; nothing changed`.
@@ -102,8 +121,7 @@ fence).
 - **A repeat apply after success** runs zero schema-file statements: it takes
   and releases the lease and reissues the metadata grants (`SELECT` on the
   version table, and on Postgres `USAGE` on the owner's schema), and changes
-  nothing else. A file that changed after it was applied is refused (an applied
-  file is never edited).
+  nothing else. A file that changed after it was applied is refused.
 - **A resumed check constraint** that answers "already exists" cannot have its
   predicate verified. The run stops naming the constraint and, as for any
   error it handles, releases its lease on the way out. Compare the constraint
@@ -145,7 +163,7 @@ the start, naming the item. Units are in the names.
 | `db_connect` | required | See below. |
 | `db_user` | required | The login. |
 | `db_password_file` | required | A file holding the password on one line. |
-| `db_wallet_dir` | none | Oracle only; an existing directory. |
+| `db_wallet_dir` | none | Oracle only; an existing directory. Its `cwallet.sso` holds a private key: the server and the `admin` commands refuse it when its group or others can access it. |
 | `db_allow_plaintext` | `false` | `true` or `false`, nothing else. Postgres only (`true` is refused with db_engine `oracle`). Development only: see below. |
 | `db_owner` | required | The schema owner's name. |
 | `db_runtime_role` | none | Required by `admin schema apply`. |
@@ -247,6 +265,12 @@ volume gives a non-root server its files through a group (`fsGroup`), which is
 refused too: copy them to a memory-backed `emptyDir` with an init container
 that sets the owner and mode 0400. Do not run the server as root to get around
 this.
+
+The same mode rule covers the wallet's `cwallet.sso`, the one file of
+`db_wallet_dir` the server reads that holds a private key (run `chmod 600` on
+it after unzipping the wallet, and mount it as a secret the same way). The
+server does not check the file's owner or the directory, so a root-owned
+mounted secret that the server can read still works.
 
 **Postgres TLS is required.** `db_connect` must set `sslmode=verify-full`, and
 every host in it must be reached over TCP: the server checks the string and
@@ -477,9 +501,9 @@ agentmesh-server admin admins remove --config <file> --name <name>
 - **Audit durability on standard error:** Every changing host command that
   passes argument parsing writes one JSON audit line (`level: "info"`,
   `audit: true`, `actor: "host"`, `os_uid`, `operation`, `target`, `outcome`,
-  and, for a command that names an identity to change, `target_name`, the name
+  and, for a command that names an identity, `target_name`, the name
   as typed; its `target` is the identity id, as in the API's audit lines, and
-  empty when the name did not resolve) to standard error on
+  empty when the name did not resolve or nothing was created) to standard error on
   both success and failure/refusal, regardless of `log_level`
   (`enrollment-token list` is read-only and writes no audit line; failures
   during configuration load, store open, or `CheckStartup` exit before the
@@ -561,6 +585,9 @@ effective limit is up to N times the setting, and a restart clears the counts.
   than pass a client's header through unchanged. A proxy absent from
   `trusted_proxies` puts every client behind it in one bucket, as Docker's
   gateway does for the local stack, which therefore never trusts the gateway.
+  Each `X-Forwarded-For` entry must be a bare IP address: a proxy that writes
+  `address:port` or a bracketed IPv6 address makes the entry unreadable, and
+  all its clients then share the proxy's own bucket.
   Bearer authentication has no api-32 bucket: nobody is locked out of a server
   token by earlier failures.
 - For operations that take a body: no body is read before authentication on an
@@ -603,21 +630,20 @@ ms is answered 503 `server busy` (retryable), and nobody is locked out. With
 no connection is reserved, so other work can hold both connections and a
 lookup then waits for one.
 
+When the database refuses the server's own login (a wrong, expired or expiring
+password, or a locked account), requests that need a new connection answer 503
+and the log has an `error` line with the class `LoginRefused` and the
+database's code. The wake poller then waits 5 minutes between logins, so watch
+wake-ups can stay late for that long after the fix. Requests are not held
+back: each new connection tries one login, and Oracle's default profile locks
+the account for a day after 10 failures. To change the database password,
+stop every replica, change it, update `db_password_file`, and start them
+again. After ORA-28000, unlock the account once no replica has the old
+password.
+
 A wrong password under a restart loop can lock the runtime user (ORA-28000 on
 Oracle). The local compose stack never restarts the server by itself
 (`restart: "no"`). Under any supervisor, set a restart backoff.
-
-After applying migration 0004, check for identities above the unclosed session limit before starting the server.
-
-```sql
-SELECT identity_id, COUNT(*) AS unclosed
-FROM sessions
-WHERE closed_at IS NULL
-GROUP BY identity_id
-HAVING COUNT(*) > 200
-```
-
-An affected identity cannot open, resume or retire until an operator resolves the excess. With replicas stopped, identify which excess sessions to remove. Delete their cursors, batch items and batch channels before removing those session rows in the same transaction. Repeat the check before restarting.
 
 A credential reset or retirement that fails with "delivery: session cleanup exceeds limit" means the unclosed-session cap was broken. Escalate it.
 
@@ -699,8 +725,10 @@ removes it. The server container cannot reach that file.
 
 `make release-check` runs every suite once: lint, generate-check, unit, vuln,
 the store suite on both engines (which also compares the two applied catalogs),
-the API suite on Postgres, the CATS gate and the API suite again on the ADB, the unit tests in a Linux container of the pinned Go image,
-the image build and the compose smoke test (`make dev-up-test`, which leaves the
+the API suite on Postgres, the store and API suites on Postgres once more under
+the race detector (not on the ADB: go-ora has a known race), the CATS gate and
+the API suite again on the ADB, the unit tests in a Linux container of the
+pinned Go image, the image build and the compose smoke test (`make dev-up-test`, which leaves the
 stack up).
 
 The Linux pass runs over a snapshot built from git objects: the real index
@@ -722,7 +750,8 @@ Each step starts from a cleared environment: only `PATH`, `HOME`, `USER`,
 `DOCKER_CONTEXT`, `DOCKER_CONFIG`, `XDG_CONFIG_HOME` and the Go settings
 `GOPATH`, `GOROOT`, `GOCACHE`, `GOMODCACHE`, `GOTOOLCHAIN`, `GOPROXY`,
 `GOSUMDB`, `GONOSUMDB`, `GONOPROXY`, `GOPRIVATE`, `GOENV` and `GOTMPDIR` pass
-through (so a `GOPROXY` stays in force), `GOFLAGS` is `-count=1`, and the
+through (so a `GOPROXY` stays in force), `GOFLAGS` is `-count=1` (`-race`, on the
+make command line, for the two race steps), and the
 engine selection is on the make command line. Everything else is cleared,
 among it `MAKEFLAGS`, `STORE_PKGS`, every `AGENTMESH_*` variable,
 `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, `NO_PROXY` and `SSL_CERT_FILE` and

@@ -9,6 +9,7 @@ import (
 	"io"
 	"net"
 	"regexp"
+	"slices"
 	"time"
 )
 
@@ -117,6 +118,9 @@ type Dialect interface {
 	// written in code) and returns the new row's id column. Its error is
 	// described (Describe).
 	InsertReturningID(ctx context.Context, q Execer, insert string, args ...any) (int64, error)
+	// NoTable reports the engine's undefined-table answer. Oracle's
+	// (ORA-00942) also answers a table the login holds no grant on.
+	NoTable(err error) bool
 	// Classify sorts an error from this engine into a Class.
 	Classify(err error) Class
 	// Catalog is the engine's catalog reader for owner's schema. owner must
@@ -139,10 +143,13 @@ const (
 	SessionLimit
 	Privilege
 	TxAborted
+	// LoginRefused: the database refused the server's own login (a wrong or
+	// expired password, a locked account). Only an operator can fix it.
+	LoginRefused
 )
 
 var classNames = [...]string{"Other", "UniqueViolation", "LockTimeout", "Serialization", "Deadlock",
-	"LostConnection", "Constraint", "SessionLimit", "Privilege", "TxAborted"}
+	"LostConnection", "Constraint", "SessionLimit", "Privilege", "TxAborted", "LoginRefused"}
 
 func (c Class) String() string {
 	if c >= 0 && int(c) < len(classNames) {
@@ -165,6 +172,25 @@ func ClassifyGo(err error) (c Class, ok bool) {
 		return LostConnection, true
 	}
 	return Other, false
+}
+
+// AnyText reports whether match accepts the whole text of any error in err's
+// tree. It is for the errors a driver reports as text only, with no value or
+// type to compare.
+func AnyText(err error, match func(string) bool) bool {
+	if err == nil {
+		return false
+	}
+	if match(err.Error()) {
+		return true
+	}
+	switch u := err.(type) { //nolint:errorlint // walks the tree itself
+	case interface{ Unwrap() error }:
+		return AnyText(u.Unwrap(), match)
+	case interface{ Unwrap() []error }:
+		return slices.ContainsFunc(u.Unwrap(), func(e error) bool { return AnyText(e, match) })
+	}
+	return false
 }
 
 // DescribedError is an error labeled with an operation and a server code or

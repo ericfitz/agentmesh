@@ -12,18 +12,22 @@
 #      schema, runtime role and login: tools/catsrun, through scripts/with-keys.sh)
 #      and applies the schema to it as its owner;
 #   4. writes a bootstrap file that declares one administrator agent whose
-#      secret file is mode 600 in the run's temporary directory, and starts the
-#      server on a free loopback port with that file;
+#      secret file is mode 600 in the run's temporary directory plus one
+#      private_key_jwt agent with an ephemeral Ed25519 keypair (private key kept
+#      in memory only), and starts the server on a free loopback port with that
+#      file;
 #   5. (the bootstrap file also declares one scope, cats-scope, the first scope
 #      of the fresh schema: api/cats-refdata.yml names it by id 1) obtains a token for the administrator with the client_credentials grant
 #      (the credentials go to curl in a mode-600 curl config file, never on a
 #      command line);
-#   6. runs scripts/cats.sh twice: every operation of api/cats-operations.txt
-#      with the fuzzers of api/cats-gate-fuzzers.txt, then every other operation of the contract
-#      with HappyPath alone, which answers 501 for an operation outside the
-#      slice;
-#   7. prints "cats-gate: N run, P passed, F failed, W warnings" over both runs,
-#      then the failing test names cats.sh printed. Exit 0 when neither run
+#   6. runs scripts/cats.sh over a derived OpenAPI spec with RequestId inlined
+#      (restoring EmptyStringsInHeaders, OnlySpacesInHeaders and RemoveHeaders
+#      under CATS 16 / OpenAPI 3.1): every operation of api/cats-operations.txt
+#      with api/cats-gate-fuzzers.txt, the private_key_jwt profile on issueToken
+#      (happy path with a fresh signed assertion, then negative fuzzers), and
+#      every other operation of the contract with HappyPath alone (501);
+#   7. prints "cats-gate: N run, P passed, F failed, W warnings" over all phases,
+#      then the failing test names cats.sh printed. Exit 0 when no phase
 #      failed, 1 otherwise, 2 for a refused command line.
 # The full CATS report holds the administrator's bearer token and local paths:
 # scripts/cats.sh writes it mode 600 under .local/test-out/cats/ (ignored), never
@@ -211,12 +215,22 @@ port=$(perl -MIO::Socket::INET -e '
 [[ $port =~ ^[0-9]+$ ]] || die "cannot find a free port"
 server_url=http://127.0.0.1:$port
 
-# 4 (first half). The administrator: one agent, its secret in a mode-600 file.
+# Derived OpenAPI spec for CATS (RequestId header $ref inlined so CATS 16 runs
+# EmptyStringsInHeaders, OnlySpacesInHeaders and RemoveHeaders under 3.1.0), and
+# an ephemeral Ed25519 private_key_jwt client (private key never written to disk).
+"$bin/catsrun" cats-spec --in "$contract" --out "$tmp/openapi-cats.yaml" ||
+	die "could not prepare derived CATS OpenAPI spec"
+"$bin/catsrun" jwt-client --client cats-jwt --aud "$server_url/oauth/token" \
+	--jwk-out "$tmp/jwt-identity.yaml" --refdata-out "$tmp/refdata-jwt.yml" ||
+	die "could not generate ephemeral private_key_jwt client"
+
+# 4 (first half). The administrator (Basic) and the ephemeral private_key_jwt client.
 admin_name=cats-admin
 admin_secret=amsec_$(head -c 48 /dev/urandom | base64 | tr '+/' '-_' | tr -d '=\n')
 printf '%s\n' "$admin_secret" >"$tmp/admin.secret"
 chmod 600 "$tmp/admin.secret"
-cat >"$tmp/bootstrap.yaml" <<YAML
+{
+	cat <<YAML
 version: 1
 scopes:
   - name: cats-scope
@@ -224,9 +238,13 @@ identities:
   - name: $admin_name
     kind: agent
     secret_file: '$tmp/admin.secret'
+YAML
+	cat "$tmp/jwt-identity.yaml"
+	cat <<YAML
 admins:
   - identity: $admin_name
 YAML
+} >"$tmp/bootstrap.yaml"
 chmod 600 "$tmp/bootstrap.yaml"
 
 # 3. The run: its owner, schema, role and login, and the two configurations.
@@ -290,13 +308,12 @@ printf '%s\n' "$token" >"$tmp/token"
 chmod 600 "$tmp/token"
 token=""
 
-# 6. Fuzz. A phase's output is kept and printed; its counts are summed.
+# 6. Fuzz. Each phase's output is kept and printed; its counts are summed.
 total=0 passed=0 failed=0 warnings=0 status=0
-phase() {
+run_cats_phase() {
 	local label=$1 rc=0 line
 	shift
-	"$repo/scripts/cats.sh" --server "$server_url" --token-file "$tmp/token" --basic-file "$tmp/basic" \
-		--ref-data "$repo/api/cats-refdata.yml" "$@" >"$tmp/phase.out" 2>&1 &
+	"$repo/scripts/cats.sh" --server "$server_url" --contract "$tmp/openapi-cats.yaml" "$@" >"$tmp/phase.out" 2>&1 &
 	cats_pid=$!
 	wait "$cats_pid" || rc=$?
 	cats_pid=""
@@ -313,6 +330,23 @@ phase() {
 	fi
 	((rc == 0)) || status=1
 }
+phase() {
+	local label=$1
+	shift
+	run_cats_phase "$label" --token-file "$tmp/token" --basic-file "$tmp/basic" \
+		--ref-data "$repo/api/cats-refdata.yml" "$@"
+}
+# private_key_jwt profile on POST /oauth/token (no Authorization header):
+# Run immediately after server startup so the freshly signed 5-minute assertion
+# cannot expire during the longer slice phase. HappyPath runs alone first while
+# the single-use jti is unspent; then the negative fuzzers that expect 400
+# (omitting 2xx-expecting fuzzers such as OnlyRequiredFields, RemoveFields, and
+# header fuzzers that fail 401 once the single-use jti is spent or auth params
+# are dropped) exercise malformed/extra/duplicate/bad-content-type requests
+# carrying client_id + client_assertion_type + client_assertion.
+run_cats_phase "jwt happy" --ref-data "$tmp/refdata-jwt.yml" --operations issueToken --fuzzers HappyPath
+jwt_neg_fuzzers="DummyContentTypeHeaders,DuplicateKeysFields,EmptyBody,MassAssignment,NewFields,NullBody,ReplacePrimitivesWithObjectsFields,UnsupportedContentTypesHeaders"
+run_cats_phase "jwt negative" --ref-data "$tmp/refdata-jwt.yml" --operations issueToken --fuzzers "$jwt_neg_fuzzers"
 phase "slice" --operations "$ops_csv" --fuzzers "$fuzzers_csv"
 phase "501 only" --skip-operations "$ops_csv" --fuzzers HappyPath
 

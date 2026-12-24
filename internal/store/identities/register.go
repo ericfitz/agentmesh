@@ -4,7 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"time"
+	"fmt"
 
 	"github.com/ericfitz/agentmesh/internal/access"
 	"github.com/ericfitz/agentmesh/internal/credential"
@@ -40,8 +40,8 @@ type Registration struct {
 
 // Registered is the outcome of Store.Register.
 type Registered struct {
-	Agent    CreatedAgent
-	Replaced bool // true when a replaces token replaced an existing identity's credential
+	Agent    CreatedAgent // CreatedAt is zero on a replacement
+	Replaced bool         // true when a replaces token replaced an existing identity's credential
 }
 
 // Register performs the whole dynamic client registration inside tx
@@ -52,7 +52,8 @@ type Registered struct {
 // registration never consumes a token use.
 func (s *Store) Register(ctx context.Context, tx *sql.Tx, r Registration, mode string) (Registered, error) {
 	if mode != ModeOpen && mode != ModeEnrollment {
-		return Registered{}, ErrBadInput
+		// A server fault, not the client's input.
+		return Registered{}, fmt.Errorf("identities: unknown registration mode %q", mode)
 	}
 
 	var (
@@ -154,19 +155,11 @@ func (s *Store) registerReplace(ctx context.Context, tx *sql.Tx, r Registration,
 		return Registered{}, err
 	}
 
-	var createdAt time.Time
-	p := s.db.Dialect().Placeholder
-	if err := tx.QueryRowContext(ctx,
-		"SELECT created_at FROM identities WHERE id = "+p(1), v.ID()).Scan(&createdAt); err != nil {
-		return Registered{}, s.db.Describe("identities: read replaced agent created_at", err)
-	}
-
 	return Registered{
 		Agent: CreatedAgent{
-			View:      v,
-			CreatedAt: createdAt.UTC().Truncate(time.Millisecond),
-			Secret:    rawSecret,
-			RegToken:  regToken,
+			View:     v,
+			Secret:   rawSecret,
+			RegToken: regToken,
 		},
 		Replaced: true,
 	}, nil
@@ -214,6 +207,10 @@ func (s *Store) registerNew(ctx context.Context, tx *sql.Tx, r Registration, met
 			return Registered{}, ErrTokenName
 		}
 		hook.Reach(ctx, "identity.register.before_spend")
+		// Bounded wait for the token row, as in registerReplace.
+		if err := s.LockEnrollToken(ctx, tx, peeked.ID); err != nil {
+			return Registered{}, err
+		}
 		spent, err := s.SpendEnrollToken(ctx, tx, r.Token.Reveal())
 		if err != nil {
 			return Registered{}, err

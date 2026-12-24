@@ -96,7 +96,7 @@ func updateClientAuditLines(t *testing.T, in *apitest.Instance, target string) [
 	t.Helper()
 	var out []map[string]any
 	for _, rec := range auditLines(t, in, "update_client") {
-		if rec["target"] == target {
+		if rec["target_name"] == target {
 			out = append(out, rec)
 		}
 	}

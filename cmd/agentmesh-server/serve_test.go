@@ -4,10 +4,13 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"go/build/constraint"
 	"io"
+	"io/fs"
 	"log/slog"
 	"os"
 	"os/exec"
@@ -21,9 +24,10 @@ import (
 	"github.com/ericfitz/agentmesh/internal/middleware"
 	"github.com/ericfitz/agentmesh/internal/store"
 	"github.com/ericfitz/agentmesh/internal/store/dialect"
+	"github.com/ericfitz/agentmesh/internal/store/ora"
 	"github.com/ericfitz/agentmesh/internal/store/pg"
 	"github.com/ericfitz/agentmesh/internal/wire"
-	"github.com/sijms/go-ora/v2/network"
+	"github.com/sijms/go-ora/v3/network"
 )
 
 func runCLI(args ...string) (code int, out string) {
@@ -61,6 +65,10 @@ func TestCLI_Usage(t *testing.T) {
 		{[]string{"serve", "--config", cfg, "--take-over", "x"}, "--take-over"},
 		{[]string{"admin", "schema", "apply", "--config", cfg, "--take-over="}, "--take-over needs a non-empty holder"},
 		{[]string{"admin", "schema", "apply", "--config", cfg, "--take-over", ""}, "--take-over needs a non-empty holder"},
+		{[]string{"admin", "schema", "apply", "--config", cfg, "--lease="}, "--lease needs a non-empty value"},
+		{[]string{"admin", "schema", "apply", "--config", cfg, "--lease", argSentinel}, "--lease needs a duration"},
+		{[]string{"admin", "schema", "apply", "--config", cfg, "--lease", "59s"}, "--lease needs a duration"},
+		{[]string{"admin", "schema", "apply", "--config", cfg, "--lease", "24h1s"}, "--lease needs a duration"},
 		{[]string{"version", argSentinel}, "unexpected argument 2"},
 	}
 	for _, c := range cases {
@@ -84,10 +92,13 @@ func TestCLI_Usage(t *testing.T) {
 // The printed recovery command survives POSIX sh word splitting and quoting.
 func TestTakeOverCommand(t *testing.T) {
 	path := "/tmp/my dir/it's.yaml"
-	got := takeOverCommand(path, "apply-0123")
+	got := takeOverCommand(path, "apply-0123", 0)
 	want := `agentmesh-server admin schema apply --config '/tmp/my dir/it'\''s.yaml' --take-over 'apply-0123'`
 	if got != want {
 		t.Fatalf("got  %s\nwant %s", got, want)
+	}
+	if long := takeOverCommand(path, "apply-0123", 45*time.Minute); long != want+" --lease 45m0s" {
+		t.Errorf("with a lease: %s", long)
 	}
 	out, err := exec.CommandContext(t.Context(), "/bin/sh", "-c", "printf '%s\\n' "+strings.TrimPrefix(got, "agentmesh-server ")).Output() //nolint:gosec // the test's own quoted command
 	if err != nil {
@@ -360,4 +371,54 @@ func TestStopPoller_Bounded(t *testing.T) {
 			t.Errorf("error-level logs lack wake poller timeout message: %s", logs.String())
 		}
 	})
+}
+
+// A failed apply says the schema may be partly applied and keeps the
+// described error, without the driver's text.
+func TestApplyFailed(t *testing.T) {
+	lost := fmt.Errorf("dial db.example.test:1522: %w", &network.OracleError{ErrCode: 3113, ErrMsg: "db.example.test"})
+	for _, c := range []struct {
+		err  error
+		want []string
+	}{
+		{lost, []string{"store unreachable", "may be partly applied", "apply: ORA-03113"}},
+		{errors.New("applier: x"), []string{"may be partly applied", "applier: x"}},
+	} {
+		var out bytes.Buffer
+		if code := applyFailed(&out, ora.Dialect{}, c.err); code != exitFailure {
+			t.Fatalf("code = %d", code)
+		}
+		for _, w := range c.want {
+			if !strings.Contains(out.String(), w) {
+				t.Errorf("output %q lacks %q", out.String(), w)
+			}
+		}
+		if strings.Contains(out.String(), "example.test") {
+			t.Errorf("output names the host: %q", out.String())
+		}
+	}
+}
+
+// Wallet and TLS failures are named, without the host, the path or the text.
+func TestConnectCause(t *testing.T) {
+	for _, c := range []struct {
+		err  error
+		want string
+	}{
+		{&fs.PathError{Op: "open", Path: "/secret/wallet/cwallet.sso", Err: fs.ErrNotExist}, "wallet: cannot read a wallet file: file does not exist"},
+		{errors.New("TCPS: Invalid SSL Wallet (Magic)"), "wallet: the wallet file is not valid"},
+		{&tls.CertificateVerificationError{Err: x509.UnknownAuthorityError{}}, "TLS: the server certificate is signed by an unknown authority"},
+		{&tls.CertificateVerificationError{Err: x509.HostnameError{Host: "db.example.test", Certificate: &x509.Certificate{}}}, "TLS: the server certificate does not match the host name"},
+		{x509.CertificateInvalidError{}, "TLS: the server certificate is expired or otherwise invalid"},
+		{tls.RecordHeaderError{Msg: "x"}, "TLS: the server did not answer with TLS"},
+		{errors.New("dial db.example.test:1522"), ""},
+	} {
+		if got := connectCause(dialect.Oracle, fmt.Errorf("dial db.example.test:1522: %w", c.err)); got != c.want {
+			t.Errorf("%T: %q, want %q", c.err, got, c.want)
+		}
+	}
+	// Postgres has no wallet to blame for a file error.
+	if got := connectCause(dialect.Postgres, &fs.PathError{Op: "open", Path: "/x/ca.pem", Err: fs.ErrNotExist}); got != "" {
+		t.Errorf("Postgres file error: %q, want none", got)
+	}
 }

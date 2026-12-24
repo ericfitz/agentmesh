@@ -7,7 +7,6 @@ package applier
 import (
 	"context"
 	"database/sql"
-	"database/sql/driver"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -16,7 +15,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sijms/go-ora/v2/network"
+	"github.com/sijms/go-ora/v3/network"
 
 	"github.com/ericfitz/agentmesh/internal/store"
 	"github.com/ericfitz/agentmesh/internal/store/dialect"
@@ -84,14 +83,16 @@ func (e *CatalogMismatchError) Error() string {
 }
 
 // ChangedFileError is a file whose checksum differs from the one recorded
-// when it was applied. No statement ran.
+// when it was applied. No statement ran. Until the first release the one
+// initial file is edited in place (ADR 0003), so this is also what a database
+// made from an earlier form of it answers.
 type ChangedFileError struct {
 	File string
 }
 
 func (e *ChangedFileError) Error() string {
 	return fmt.Sprintf("applier: %s changed after it was applied (its checksum differs from the recorded one); "+
-		"an applied file is never edited: put the change in a new file", e.File)
+		"until the first release, drop the database's schema and apply again (ADR 0003)", e.File)
 }
 
 // UnverifiedCheckError is a resumed check constraint that answered "already
@@ -304,28 +305,38 @@ func (r *run) prepare(ctx context.Context) error {
 }
 
 // checkTarget refuses a session that is not the owner's: on Oracle its
-// SESSION_USER and CURRENT_SCHEMA, on Postgres its current_schema(), must be
-// the owner.
+// SESSION_USER and CURRENT_SCHEMA must be the owner; on Postgres its
+// current_schema() must be the owner and both session_user and current_user
+// must own that schema.
 func (r *run) checkTarget(ctx context.Context) error {
 	want := r.o.Owner
-	var user, sch string
+	var user, curUser, sch string
+	var ownerOK bool
 	var err error
 	switch r.d.Engine() {
 	case dialect.Oracle:
 		want = strings.ToUpper(want)
 		err = r.conn.QueryRowContext(ctx,
 			"SELECT SYS_CONTEXT('USERENV', 'SESSION_USER'), SYS_CONTEXT('USERENV', 'CURRENT_SCHEMA') FROM dual").Scan(&user, &sch)
+		curUser = user
+		ownerOK = user == want
 	case dialect.Postgres:
-		var cs sql.NullString
-		err = r.conn.QueryRowContext(ctx, "SELECT current_schema()").Scan(&cs)
-		user, sch = want, cs.String
+		var cs, schemaOwner sql.NullString
+		err = r.conn.QueryRowContext(ctx,
+			"SELECT session_user, current_user, current_schema(), (SELECT pg_catalog.pg_get_userbyid(n.nspowner) FROM pg_catalog.pg_namespace n WHERE n.nspname = $1)",
+			want).Scan(&user, &curUser, &cs, &schemaOwner)
+		sch = cs.String
+		ownerOK = schemaOwner.Valid && user == schemaOwner.String && curUser == schemaOwner.String
 	default:
 		return fmt.Errorf("applier: unknown engine %q", r.d.Engine())
 	}
 	if err != nil {
 		return r.describe("check the session's owner", err)
 	}
-	if user != want || sch != want {
+	if !ownerOK || sch != want {
+		if curUser != "" && curUser != user {
+			return fmt.Errorf("applier: the session is not the owner %s's (user %q, current_user %q, schema %q)", r.o.Owner, user, curUser, sch)
+		}
 		return fmt.Errorf("applier: the session is not the owner %s's (user %q, schema %q)", r.o.Owner, user, sch)
 	}
 	return nil
@@ -612,14 +623,8 @@ func (r *run) describe(op string, err error) error {
 	return store.Describe(r.d, "applier: "+op, err)
 }
 
-// discard closes the pinned session instead of returning it to the pool
-// (database/sql closes a connection whose Raw callback returns
-// driver.ErrBadConn). A panic from a release race in database/sql is
-// recovered, as store's discard does.
+// discard closes the pinned session instead of returning it to the pool.
 func discard(conn *sql.Conn) {
-	defer func() {
-		_ = recover()
-		_ = conn.Close()
-	}()
-	_ = conn.Raw(func(any) error { return driver.ErrBadConn })
+	store.Discard(conn)
+	_ = conn.Close()
 }

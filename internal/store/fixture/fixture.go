@@ -28,7 +28,7 @@ type Agent struct {
 	ID      int64
 	Name    string
 	Token   string // a raw server token, valid for an hour
-	InboxID int64  // 0 when inboxes are disabled
+	InboxID int64  // the inbox channel; fixtures always enable inboxes
 }
 
 type agentConfig struct {

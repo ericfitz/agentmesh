@@ -44,6 +44,8 @@ done
 shift
 [[ ${#names[@]} -gt 0 ]] || usage
 [[ $# -gt 0 ]] || usage
+# env, which starts the command, takes a first word holding "=" as an assignment.
+[[ $1 != *=* ]] || die "the command word holds '=' (env would take it as an assignment, not a program)"
 
 keys_dir=$HOME/.keys
 uid=$(id -u)

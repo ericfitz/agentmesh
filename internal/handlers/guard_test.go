@@ -128,19 +128,26 @@ type violation struct{ rule, where, msg string }
 
 func (v violation) String() string { return v.where + ": " + v.rule + ": " + v.msg }
 
+type modulePkgInfo struct {
+	importPath, dir string
+	files           []string
+}
+
 var (
-	exportOnce sync.Once
-	exportMap  map[string]string
-	exportErr  error
+	exportOnce       sync.Once
+	exportMap        map[string]string
+	exportModulePkgs []modulePkgInfo
+	exportErr        error
 )
 
 // exportData maps import paths to compiled export data files, from the go
-// tool, for the packages fixtures and handlers import.
+// tool, for every non-test package in the module and its dependencies.
 func exportData(t *testing.T) map[string]string {
 	t.Helper()
 	exportOnce.Do(func() {
-		cmd := exec.CommandContext(t.Context(), "go", "list", "-export", "-deps", "-f", "{{if .Export}}{{.ImportPath}}={{.Export}}{{end}}",
-			"./internal/handlers/...", "./internal/access", "./internal/api", "./internal/problem", "./internal/store/ports")
+		cmd := exec.CommandContext(t.Context(), "go", "list", "-export", "-deps",
+			"-f", "{{.ImportPath}}\t{{.Dir}}\t{{.Export}}\t{{range $i, $f := .GoFiles}}{{if $i}},{{end}}{{$f}}{{end}}",
+			"./...")
 		cmd.Dir = filepath.Join("..", "..")
 		out, err := cmd.Output()
 		if err != nil {
@@ -151,9 +158,24 @@ func exportData(t *testing.T) map[string]string {
 		sc := bufio.NewScanner(strings.NewReader(string(out)))
 		sc.Buffer(nil, 1<<20)
 		for sc.Scan() {
-			if p, f, ok := strings.Cut(sc.Text(), "="); ok {
-				exportMap[p] = f
+			parts := strings.Split(sc.Text(), "\t")
+			if len(parts) != 4 {
+				continue
 			}
+			impPath, dir, expFile, filesCSV := parts[0], parts[1], parts[2], parts[3]
+			if expFile != "" {
+				exportMap[impPath] = expFile
+			}
+			if (impPath == modPath || strings.HasPrefix(impPath, modPath+"/")) && filesCSV != "" {
+				exportModulePkgs = append(exportModulePkgs, modulePkgInfo{
+					importPath: impPath,
+					dir:        dir,
+					files:      strings.Split(filesCSV, ","),
+				})
+			}
+		}
+		if err := sc.Err(); err != nil {
+			exportErr = fmt.Errorf("scan go list output: %w", err)
 		}
 	})
 	if exportErr != nil {
@@ -1296,4 +1318,126 @@ func TestHandlers_Sealed_NoLongerCompile(t *testing.T) {
 			t.Errorf("sealed fixture %s is missing", name)
 		}
 	}
+}
+
+// TestModule_NoAccessMethodValueAsAny scans every non-test package in the
+// module via go/types and fails when an uncalled method value of an
+// internal/access type (such as v.ID instead of v.ID()) is passed to a
+// parameter of type any or ...any (#65).
+func TestModule_NoAccessMethodValueAsAny(t *testing.T) {
+	exportData(t)
+	if len(exportModulePkgs) < 20 {
+		t.Fatalf("go list returned only %d module packages, want at least 20", len(exportModulePkgs))
+	}
+	checkFiles := func(pkgPath string, fset *token.FileSet, files []*ast.File) []string {
+		t.Helper()
+		info := &types.Info{
+			Types:      map[ast.Expr]types.TypeAndValue{},
+			Selections: map[*ast.SelectorExpr]*types.Selection{},
+		}
+		if _, err := (&types.Config{Importer: newImporter(t, fset)}).Check(pkgPath, fset, files, info); err != nil {
+			t.Fatalf("type-check %s: %v", pkgPath, err)
+		}
+		var hits []string
+		for _, f := range files {
+			hits = append(hits, accessMethodValuesAsAny(fset, info, f)...)
+		}
+		return hits
+	}
+
+	// Self-check: ensure a real uncalled method value is caught and a called one is not.
+	checkSelf := func(src string, wantHits int) {
+		t.Helper()
+		fset := token.NewFileSet()
+		f, err := parser.ParseFile(fset, "selfcheck.go", src, 0)
+		if err != nil {
+			t.Fatalf("parse selfcheck: %v", err)
+		}
+		if hits := checkFiles("selfcheck", fset, []*ast.File{f}); len(hits) != wantHits {
+			t.Fatalf("selfcheck hits = %v, want %d", hits, wantHits)
+		}
+	}
+	checkSelf(`package selfcheck; import ("fmt"; "github.com/ericfitz/agentmesh/internal/access"); func f(v access.IdentityView) { _ = fmt.Sprint(v.ID) }`, 1)
+	checkSelf(`package selfcheck; import ("fmt"; "github.com/ericfitz/agentmesh/internal/access"); func f(v access.IdentityView) { _ = fmt.Sprint(v.ID()) }`, 0)
+
+	for _, p := range exportModulePkgs {
+		fset := token.NewFileSet()
+		parsed := make([]*ast.File, 0, len(p.files))
+		for _, name := range p.files {
+			f, err := parser.ParseFile(fset, filepath.Join(p.dir, name), nil, 0)
+			if err != nil {
+				t.Fatalf("parse %s/%s: %v", p.importPath, name, err)
+			}
+			parsed = append(parsed, f)
+		}
+		for _, hit := range checkFiles(p.importPath, fset, parsed) {
+			t.Errorf("%s", hit)
+		}
+	}
+}
+
+// accessMethodValuesAsAny reports every call argument in f where an uncalled
+// method value on a type from internal/access is passed to a parameter of
+// empty-interface type (any or ...any).
+func accessMethodValuesAsAny(fset *token.FileSet, info *types.Info, f *ast.File) []string {
+	var hits []string
+	ast.Inspect(f, func(n ast.Node) bool {
+		call, ok := n.(*ast.CallExpr)
+		if !ok {
+			return true
+		}
+		tv, ok := info.Types[call.Fun]
+		if !ok || tv.IsType() || tv.Type == nil {
+			return true
+		}
+		sig, ok := tv.Type.Underlying().(*types.Signature)
+		if !ok {
+			return true
+		}
+		params := sig.Params()
+		if params == nil || params.Len() == 0 {
+			return true
+		}
+		for i, arg := range call.Args {
+			var pt types.Type
+			switch {
+			case sig.Variadic() && i >= params.Len()-1:
+				if call.Ellipsis.IsValid() && i == params.Len()-1 {
+					pt = params.At(params.Len() - 1).Type()
+				} else if sl, ok := params.At(params.Len() - 1).Type().(*types.Slice); ok {
+					pt = sl.Elem()
+				}
+			case i < params.Len():
+				pt = params.At(i).Type()
+			}
+			if pt == nil {
+				continue
+			}
+			iface, ok := pt.Underlying().(*types.Interface)
+			if !ok || iface.NumMethods() != 0 {
+				continue
+			}
+			if desc, bad := isAccessMethodValue(info, arg); bad {
+				hits = append(hits, fmt.Sprintf("%s: access method value %s passed as any (missing ()?)", fset.Position(arg.Pos()), desc))
+			}
+		}
+		return true
+	})
+	return hits
+}
+
+func isAccessMethodValue(info *types.Info, e ast.Expr) (string, bool) {
+	selExpr, ok := unparen(e).(*ast.SelectorExpr)
+	if !ok {
+		return "", false
+	}
+	sel := info.Selections[selExpr]
+	if sel == nil || sel.Kind() != types.MethodVal {
+		return "", false
+	}
+	obj := sel.Obj()
+	if obj == nil || obj.Pkg() == nil || obj.Pkg().Path() != accessPath {
+		return "", false
+	}
+	return sel.Recv().String() + "." + obj.Name(), true
 }
