@@ -27,7 +27,6 @@ import (
 	"github.com/ericfitz/agentmesh/internal/config"
 	"github.com/ericfitz/agentmesh/internal/credential"
 	"github.com/ericfitz/agentmesh/internal/oauth"
-	"github.com/ericfitz/agentmesh/internal/store"
 	"github.com/ericfitz/agentmesh/internal/store/channels"
 	storedelivery "github.com/ericfitz/agentmesh/internal/store/delivery"
 	"github.com/ericfitz/agentmesh/internal/store/identities"
@@ -692,7 +691,8 @@ func TestJTI_PurgeFailureKeepsReplayCheck(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Hold a row lock on the expired row so PurgeJTIs hits JTIPurgeBound.
+	// Hold a row lock on the expired row so PurgeJTIs hits JTIPurgeBound
+	// (the store tests check the bound itself).
 	lockTx, err := in.Store.SQL().BeginTx(t.Context(), nil)
 	if err != nil {
 		t.Fatal(err)
@@ -711,15 +711,9 @@ func TestJTI_PurgeFailureKeepsReplayCheck(t *testing.T) {
 	}), edK.priv)
 	form := assertionForm("pfail-jwt", oauth.AssertionTypeJWTBearer, tok)
 
-	start := time.Now()
 	st, _, raw := rawReq(t, in, http.MethodPost, "/oauth/token", "application/x-www-form-urlencoded", form)
-	elapsed := time.Since(start)
-	limit := identities.JTIPurgeBound + store.AbortGrace + 2*time.Second
 	if st != http.StatusOK {
 		t.Fatalf("status = %d (%s), want 200 despite purge failure", st, safeErrCode(raw))
-	}
-	if elapsed > limit {
-		t.Fatalf("token request took %v, exceeded bound %v", elapsed, limit)
 	}
 
 	// Replay must be refused (jti was recorded despite purge failure).

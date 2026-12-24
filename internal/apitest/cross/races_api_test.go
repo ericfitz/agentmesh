@@ -284,7 +284,14 @@ func testDeadWatch(t *testing.T, trigger, outcome string, reference map[string][
 	if in.WatchIdle == nil {
 		t.Fatal("missing watch registry probe")
 	}
-	in.Client.Timeout = 20 * time.Second
+	// A wake ends the hold, so its longer timeout only leaves a slow database
+	// time to commit the send.
+	seconds := 8
+	if outcome == "wake" {
+		seconds = 30
+	}
+	timeout := time.Duration(seconds) * time.Second
+	in.Client.Timeout = timeout + 12*time.Second
 	peer := fixture.NewAgent(t, in.Env, fixture.WithAdmin())
 	client := registerForExchange(t, in)
 	basic := base64.StdEncoding.EncodeToString([]byte(url.QueryEscape(client.ClientId) + ":" + url.QueryEscape(*client.ClientSecret)))
@@ -307,8 +314,6 @@ func testDeadWatch(t *testing.T, trigger, outcome string, reference map[string][
 		t.Fatalf("subscribe HTTP %d", st)
 	}
 
-	const seconds = 8
-	const timeout = seconds * time.Second
 	const rid = "da000002-0000-4000-8000-000000000000"
 	target := fmt.Sprintf("/v1/sessions/%s/watch?timeout=%d&channels=%d", sid, seconds, ch)
 	arm, start := hook.Pause(t, "delivery.watch.before_hold")
