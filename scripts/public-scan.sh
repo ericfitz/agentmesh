@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
-# Fails when a file headed for the public repository holds deployment details:
+# Fails when a file or commit message headed for the public repository holds deployment details:
 # an OCID, an Oracle cloud host name, an OCI region identifier, a home
 # directory path, or a value of .local/test-adb.json. It reads every file
 # name, every stage-zero index blob (git ls-files -s), the working copy of
 # every tracked and every untracked, unignored path (the target text of a
-# symlink), and refuses unmerged entries. It prints the item and line of each
+# symlink), refuses unmerged entries, and reads the message of every commit
+# since the merge base with CHECK_BASE (default origin/main). It prints the item and line of each
 # hit, never the text. A path whose name is itself a hit is named only by its
 # entry number from then on. Entries are numbered from 1 in the order of
 # `git ls-files -s` (one per index entry), then continue through
@@ -24,6 +25,10 @@ die() {
 command -v git >/dev/null 2>&1 || die "git not found on PATH"
 root=$(git rev-parse --show-toplevel 2>/dev/null) || die "not inside a git repository"
 cd "$root"
+# The merge base with CHECK_BASE (check-base.sh, the gate's rule): the messages
+# of the commits since it are scanned too.
+base_out=$("$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/check-base.sh" "${CHECK_BASE:-origin/main}") || die "${base_out#ERR }"
+merge_base=${base_out#OK }
 
 exempt=("scripts/public-scan.sh")
 
@@ -238,12 +243,25 @@ while IFS= read -r -d '' f; do
 	scan_worktree "$f" "$label"
 done <"$tmp/untracked"
 
+# Commit messages since the merge base.
+git rev-list "$merge_base..HEAD" >"$tmp/commits" || die "git rev-list failed"
+commits=0
+while IFS= read -r sha; do
+	commits=$((commits + 1))
+	if git log -1 --format=%B "$sha" >"$tmp/msg" 2>/dev/null; then
+		match "$tmp/msg" "commit $sha message"
+	else
+		echo "public-scan: could not read the message of commit $sha" >&2
+		errors=$((errors + 1))
+	fi
+done <"$tmp/commits"
+
 if ((errors > 0)); then
 	echo "public-scan: scan incomplete ($errors error(s))" >&2
 	exit 1
 fi
 if ((hits > 0)); then
-	echo "public-scan: $hits hit(s) in $items path(s) scanned" >&2
+	echo "public-scan: $hits hit(s) in $items path(s) and $commits commit message(s) scanned" >&2
 	exit 1
 fi
-echo "public-scan: $items path(s) clean"
+echo "public-scan: $items path(s) and $commits commit message(s) clean"
