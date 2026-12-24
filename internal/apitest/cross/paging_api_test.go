@@ -14,18 +14,28 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ericfitz/agentmesh/internal/access"
 	"github.com/ericfitz/agentmesh/internal/apitest"
 	"github.com/ericfitz/agentmesh/internal/cursor"
 	"github.com/ericfitz/agentmesh/internal/store/channels"
 	"github.com/ericfitz/agentmesh/internal/store/fixture"
+	"github.com/ericfitz/agentmesh/internal/store/storetest"
 )
 
 // Tests here cover the three paged lists (listIdentities, listChannels and
 // listEnrollmentTokens) through the API (api-40, api-41, api-21, glossary-12).
 // They use no t.Parallel: each starts an instance over the run's shared schema.
 // Every name carries a fresh Unique prefix and no test deletes a row it did
-// not create, so a rerun in the same schema passes. All prefixes start with
-// "zz" so the items a test creates sort after nearly everything else.
+// not create, so a rerun in the same schema passes. Prefixes start with "zz" so
+// the items a test creates sort after nearly everything else; the exceptions
+// are "aa" (to sort before the inbox names), and "zzy" and "zzz" (to sort after
+// every "zz_" name).
+
+// maxWalkPages and maxOnePerPage stop a walk whose cursor does not advance.
+const (
+	maxWalkPages  = 2000
+	maxOnePerPage = 60
+)
 
 // item is the part of a list item the three lists share.
 type item struct {
@@ -55,6 +65,8 @@ type kase struct {
 	name   string
 	path   string
 	byName bool // ordered by name bytes, then id; otherwise by id
+	// names are the names build is given; a token list uses only their number.
+	names []string
 	// build creates one item per name (created in a shuffled order); a token
 	// list creates len(names) tokens.
 	build func(t *testing.T, in *apitest.Instance, names []string) *world
@@ -85,9 +97,9 @@ func shuffled(n int) []int {
 
 func kases() []kase {
 	return []kase{
-		{name: "listIdentities", path: "/v1/identities", byName: true, build: buildIdentities},
-		{name: "listChannels", path: "/v1/channels", byName: true, build: buildChannels},
-		{name: "listEnrollmentTokens", path: "/v1/enrollment-tokens", build: buildTokens},
+		{name: "listIdentities", path: "/v1/identities", byName: true, names: identityNames, build: buildIdentities},
+		{name: "listChannels", path: "/v1/channels", byName: true, names: channelNames, build: buildChannels},
+		{name: "listEnrollmentTokens", path: "/v1/enrollment-tokens", names: identityNames, build: buildTokens},
 	}
 }
 
@@ -138,7 +150,12 @@ func createChat(t *testing.T, in *apitest.Instance, a fixture.Agent, name string
 // scoped agent that is the caller.
 func buildChannels(t *testing.T, in *apitest.Instance, names []string) *world {
 	t.Helper()
-	prefix := in.Env.Unique("zz")
+	return buildChannelsIn(t, in, in.Env.Unique("zz"), names)
+}
+
+// buildChannelsIn is buildChannels with the scope prefix given.
+func buildChannelsIn(t *testing.T, in *apitest.Instance, prefix string, names []string) *world {
+	t.Helper()
 	creator := fixture.NewAgent(t, in.Env, fixture.WithScope(fixture.NewScope(t, in.Env, prefix)))
 	sorted := slices.Clone(names)
 	sort.Strings(sorted)
@@ -248,6 +265,23 @@ func checkCursor(t *testing.T, c string) {
 	}
 }
 
+// collect pages path as caller under query and returns every item.
+func collect(t *testing.T, in *apitest.Instance, path string, caller fixture.Agent, query string) []item {
+	t.Helper()
+	var all []item
+	next := query
+	for range maxWalkPages {
+		pg := mustList(t, in, path, caller, "limit=200&"+next)
+		all = append(all, pg.Items...)
+		if pg.NextCursor == nil {
+			return all
+		}
+		next = query + "&" + cursorQ(*pg.NextCursor)
+	}
+	t.Fatalf("%s: the walk did not end", path)
+	return nil
+}
+
 // walkAll pages through the whole list as caller, at limit per page, with no
 // start cursor; it fails for a repeat, a break in the order, an oversized
 // cursor, an empty page that has a successor, or a last page with a cursor.
@@ -255,7 +289,7 @@ func walkAll(t *testing.T, in *apitest.Instance, k kase, caller fixture.Agent, l
 	t.Helper()
 	var all []item
 	query := fmt.Sprintf("limit=%d", limit)
-	for range 2000 {
+	for range maxWalkPages {
 		pg := mustList(t, in, k.path, caller, query)
 		if len(pg.Items) > limit {
 			t.Fatalf("%s: %d items on a page of limit %d", k.name, len(pg.Items), limit)
@@ -312,17 +346,13 @@ func TestRule_api_40_Walk(t *testing.T) {
 	for _, k := range kases() {
 		t.Run(k.name, func(t *testing.T) {
 			in := apitest.StartReal(t)
-			names := identityNames
-			if k.name == "listChannels" {
-				names = channelNames
-			}
-			if len(names) != 7 {
-				t.Fatalf("test names: %d, want 7", len(names))
+			if len(k.names) != 7 {
+				t.Fatalf("test names: %d, want 7", len(k.names))
 			}
 
 			// A whole walk at the largest page: every item once, in order,
 			// ours in their order, and the last page without a cursor.
-			w := k.build(t, in, names)
+			w := k.build(t, in, k.names)
 			all := walkAll(t, in, k, w.caller, 200)
 			var mine []int64
 			for _, it := range all {
@@ -334,9 +364,20 @@ func TestRule_api_40_Walk(t *testing.T) {
 				t.Fatalf("the whole walk shows our items as %v, want %v", mine, w.ids)
 			}
 
+			// An exactly full last page has no next_cursor.
+			before := all[len(all)-3]
+			pos := cursor.Position{ID: before.ID}
+			if k.byName {
+				pos.Name = before.Name
+			}
+			last := mustList(t, in, k.path, w.caller, "limit=2&"+cursorQ(cursor.Encode(pos, dbNow(t, in))))
+			if len(last.Items) != 2 || last.Items[1].ID != all[len(all)-1].ID || last.NextCursor != nil {
+				t.Fatalf("the last page of 2: %+v, cursor %t, want the last 2 and no cursor", last.Items, last.NextCursor != nil)
+			}
+
 			// A walk at limit=1 from just before our items, with changes after
 			// the second page.
-			w = k.build(t, in, names)
+			w = k.build(t, in, k.names)
 			now := dbNow(t, in)
 			query := "limit=1&" + cursorQ(cursor.Encode(w.validPos(k), now))
 			if w.start == nil {
@@ -364,7 +405,7 @@ func TestRule_api_40_Walk(t *testing.T) {
 				removed[w.ids[3]] = true
 				delete(wantSeen, w.ids[3])
 			}
-			for range 60 {
+			for range maxOnePerPage {
 				pg := mustList(t, in, k.path, w.caller, query)
 				if len(pg.Items) > 1 {
 					t.Fatalf("limit=1 gave %d items", len(pg.Items))
@@ -458,6 +499,15 @@ func TestRule_api_40_PositionOnly(t *testing.T) {
 					t.Fatalf("scoped caller was shown %+v", it)
 				}
 			}
+
+			issued = mustList(t, in, "/v1/identities", w, "limit=1&"+cursorQ(start))
+			if len(issued.Items) != 1 || issued.NextCursor == nil {
+				t.Fatalf("the scoped agent's page %+v", issued)
+			}
+			seen = idsOf(mustList(t, in, "/v1/identities", b1, "limit=200&"+cursorQ(*issued.NextCursor)).Items)
+			if !seen[b1.ID] || seen[a2.ID] || seen[u1.ID] {
+				t.Fatalf("scope B with scope A's cursor sees b1=%v a2=%v u1=%v, want true false false", seen[b1.ID], seen[a2.ID], seen[u1.ID])
+			}
 		})
 
 		t.Run("listChannels", func(t *testing.T) {
@@ -486,6 +536,15 @@ func TestRule_api_40_PositionOnly(t *testing.T) {
 			}
 			if seen := idsOf(got.Items); seen[b1] || !seen[a2] {
 				t.Fatalf("scoped caller sees a2=%v b1=%v, want true false", seen[a2], seen[b1])
+			}
+
+			issued = mustList(t, in, "/v1/channels", wa, "limit=1&"+cursorQ(start))
+			if len(issued.Items) != 1 || issued.NextCursor == nil {
+				t.Fatalf("the scoped agent's page %+v", issued)
+			}
+			seen := idsOf(mustList(t, in, "/v1/channels", wb, "limit=200&"+cursorQ(*issued.NextCursor)).Items)
+			if !seen[b1] || seen[a2] {
+				t.Fatalf("scope B with scope A's cursor sees b1=%v a2=%v, want true false", seen[b1], seen[a2])
 			}
 		})
 
@@ -555,6 +614,76 @@ func TestRule_api_40_PositionOnly(t *testing.T) {
 		onlyKind(t, "limit=200&kind=chat&"+cursorQ(*issued.NextCursor), "chat", false)
 	})
 
+	// A cursor carries a position only: under another filter it gives that
+	// filter's items after the position.
+	t.Run("other_filters", func(t *testing.T) {
+		in := apitest.StartReal(t)
+		adm := fixture.NewAgent(t, in.Env, fixture.WithAdmin())
+		check := func(t *testing.T, k kase, prefix, issueQ, useQ string, present, absent int64) {
+			t.Helper()
+			start := cursor.Encode(cursor.Position{Name: prefix, ID: 1}, dbNow(t, in))
+			issued := mustList(t, in, k.path, adm, "limit=1&"+issueQ+"&"+cursorQ(start))
+			if len(issued.Items) != 1 || issued.NextCursor == nil {
+				t.Fatalf("%q: the first page %+v", issueQ, issued)
+			}
+			var want []int64
+			for _, it := range collect(t, in, k.path, adm, useQ) {
+				if less(k, issued.Items[0], it) {
+					want = append(want, it.ID)
+				}
+			}
+			got := collect(t, in, k.path, adm, useQ+"&"+cursorQ(*issued.NextCursor))
+			var ids []int64
+			for _, it := range got {
+				ids = append(ids, it.ID)
+			}
+			if !slices.Equal(ids, want) || !slices.Contains(ids, present) || slices.Contains(ids, absent) {
+				t.Errorf("cursor of %q under %q: got %v, want %v, with %d and without %d", issueQ, useQ, ids, want, present, absent)
+			}
+		}
+
+		t.Run("listIdentities", func(t *testing.T) {
+			k, prefix := kases()[0], in.Env.Unique("zz")
+			agent := func(n string) int64 { return fixture.NewAgent(t, in.Env, fixture.WithName(prefix+n)).ID }
+			agent("-a")
+			b := agent("-b")
+			retire(t, in, b)
+			c := storetest.SeedIdentity(t, in.Env, prefix+"-c", access.Human, false)
+			d := agent("-d")
+			check(t, k, prefix, "include_retired=true", "", d, b)
+			check(t, k, prefix, "", "include_retired=true", b, 0)
+			// kind=human is not implemented yet.
+			check(t, k, prefix, "kind=agent", "", c, 0)
+			check(t, k, prefix, "", "kind=agent", d, c)
+		})
+
+		t.Run("listChannels", func(t *testing.T) {
+			k, lo := kases()[1], in.Env.Unique("zz")
+			hi := lo + "z" // sorts after every name under lo
+			scopeLo, scopeHi := fixture.NewScope(t, in.Env, lo), fixture.NewScope(t, in.Env, hi)
+			a := fixture.NewAgent(t, in.Env, fixture.WithScope(scopeLo))
+			b := fixture.NewAgent(t, in.Env, fixture.WithScope(scopeHi))
+			createChat(t, in, a, lo+"/c1")
+			lo2 := createChat(t, in, a, lo+"/c2")
+			hi1 := createChat(t, in, b, hi+"/c1")
+			check(t, k, lo, fmt.Sprintf("scope=%d", scopeLo), fmt.Sprintf("scope=%d", scopeHi), hi1, lo2)
+
+			prefix := in.Env.Unique("zz")
+			maker := fixture.NewAgent(t, in.Env)
+			var chats [3]int64
+			for i := range chats {
+				chats[i] = createChat(t, in, maker, fmt.Sprintf("%s/c%d", prefix, i))
+			}
+			for _, id := range chats[:2] {
+				if status, _ := in.Do(t, "PUT", fmt.Sprintf("/v1/channels/%d/subscription", id), &adm, nil); status != 200 {
+					t.Fatalf("subscribe: status %d", status)
+				}
+			}
+			check(t, k, prefix, "subscribed=true", "subscribed=false", chats[2], chats[1])
+			check(t, k, prefix, "", "subscribed=true", chats[1], chats[2])
+		})
+	})
+
 	t.Run("cursor_of_another_list", func(t *testing.T) {
 		in := apitest.StartReal(t)
 		adm := fixture.NewAgent(t, in.Env, fixture.WithAdmin())
@@ -562,10 +691,12 @@ func TestRule_api_40_PositionOnly(t *testing.T) {
 		worlds := make([]*world, len(ks))
 		issued := make([]string, len(ks))
 		for i, k := range ks {
-			worlds[i] = k.build(t, in, identityNames)
 			if k.name == "listChannels" {
-				// rebuilt with the channel forms so it holds the "/" name
-				worlds[i] = k.build(t, in, channelNames)
+				// Its names sort after every identity name of the first world,
+				// so that world's cursor has channels after it.
+				worlds[i] = buildChannelsIn(t, in, worlds[0].start.Name+"z", k.names)
+			} else {
+				worlds[i] = k.build(t, in, k.names)
 			}
 			q := "limit=1"
 			if p := worlds[i].start; p != nil {
@@ -577,6 +708,9 @@ func TestRule_api_40_PositionOnly(t *testing.T) {
 			}
 			issued[i] = *pg.NextCursor
 		}
+		// An administrator, visible to the identity caller, that sorts after the
+		// channel cursor.
+		fixture.NewAgent(t, in.Env, fixture.WithName(in.Env.Unique("zzy")), fixture.WithAdmin())
 		// Items no scoped caller may see, named to sort after every "zz_" name
 		// the worlds use ("zzz" > "zz_"), so each name-bearing cursor is before them.
 		fprefix := in.Env.Unique("zzz")
@@ -618,6 +752,11 @@ func TestRule_api_40_PositionOnly(t *testing.T) {
 						t.Errorf("%s cursor on %s: expired reason for a fresh cursor", src.name, dst.name)
 					}
 				case 200:
+					// An empty page would pass the check below. The token list
+					// hides nothing from its caller, so it may be empty.
+					if len(pg.Items) == 0 && dst.name != "listEnrollmentTokens" {
+						t.Errorf("%s cursor on %s: an empty page", src.name, dst.name)
+					}
 					for _, it := range pg.Items {
 						if !visible[it.ID] || slices.Contains(hidden, it.ID) {
 							t.Errorf("%s cursor on %s: shown %+v the caller may not see", src.name, dst.name, it)
@@ -642,11 +781,7 @@ func TestRule_api_40_Expired(t *testing.T) {
 	for _, k := range kases() {
 		t.Run(k.name, func(t *testing.T) {
 			in := apitest.StartReal(t)
-			names := identityNames
-			if k.name == "listChannels" {
-				names = channelNames
-			}
-			w := k.build(t, in, names)
+			w := k.build(t, in, k.names)
 			pos := w.validPos(k)
 			now := dbNow(t, in)
 
@@ -669,11 +804,7 @@ func TestRule_api_40_Invalid(t *testing.T) {
 	for _, k := range kases() {
 		t.Run(k.name, func(t *testing.T) {
 			in := apitest.StartReal(t)
-			names := identityNames
-			if k.name == "listChannels" {
-				names = channelNames
-			}
-			w := k.build(t, in, names)
+			w := k.build(t, in, k.names)
 			pos := w.validPos(k)
 			now := dbNow(t, in)
 
@@ -715,11 +846,7 @@ func TestRule_api_41_Orders(t *testing.T) {
 	for _, k := range kases() {
 		t.Run(k.name, func(t *testing.T) {
 			in := apitest.StartReal(t)
-			names := identityNames
-			if k.name == "listChannels" {
-				names = channelNames
-			}
-			w := k.build(t, in, names)
+			w := k.build(t, in, k.names)
 			// walkAll fails on any adjacent pair that is not in order (name
 			// bytes then id, or id), over the whole list.
 			all := walkAll(t, in, k, w.caller, 200)
