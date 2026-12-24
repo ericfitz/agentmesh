@@ -39,7 +39,9 @@ NullBody
 DummyContentTypeHeaders
 UnsupportedContentTypesHeaders
 
-# Authentication: a missing, empty or blank Authorization header.
+# Authentication and headers: BypassAuthentication covers Authorization;
+# RemoveHeaders, EmptyStringsInHeaders and OnlySpacesInHeaders fuzz X-Request-Id
+# via catsrun cats-spec's derived spec (inlining the RequestId $ref for CATS 16).
 BypassAuthentication
 RemoveHeaders
 EmptyStringsInHeaders

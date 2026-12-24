@@ -96,23 +96,32 @@ options:
 # fuzzers send {} and expect 4xx. An absent ack is valid (api-04, delivery-24).
 # TestReceive_UnissuedAck/{min_length,max_length} checks 1 and 256 bytes and
 # empty-ack replay. TestReceive_InputValidation checks 257 bytes before dispatch.
+# X-Request-Id header fuzzing (EmptyStringsInHeaders, OnlySpacesInHeaders,
+# RemoveHeaders via catsrun cats-spec's inlined RequestId) expects 2xx, so it is
+# skipped only on operations where repeated valid requests cannot answer 2xx:
+# the three duplicate-name creates (409), PUT /oauth/register/{client_id} (401
+# rotating registration access token), and DELETE subscription (404 once the
+# subscription is deleted). IdempotencyKey and AgentmeshSession stay $ref in
+# the derived spec because their static examples collide (409/404) and CATS
+# expects 2xx on empty/space optional headers whereas the contract requires 400
+# validation (covered by Go unit/store/API tests).
   skipFuzzers:
     - "POST /v1/enrollment-tokens/*=HappyPath;OnlyRequiredFields;DummyContentTypeHeaders;NewFields"
     - "POST /v1/enrollment-tokens=StringFieldsLeftBoundary"
     - "GET /v1/info=BypassAuthentication"
     - "POST /oauth/token=ExamplesFields;NullValuesInFields;MinLengthExactValuesInStringFields;MaxLengthExactValuesInStringFields"
-    - "POST /v1/channels=OnlyRequiredFields;ExamplesFields;RemoveFields"
-    - "POST /oauth/register=ExamplesFields;OnlyRequiredFields;RemoveFields;NullValuesInFields;MinLengthExactValuesInStringFields"
+    - "POST /v1/channels=OnlyRequiredFields;ExamplesFields;RemoveFields;EmptyStringsInHeaders;OnlySpacesInHeaders;RemoveHeaders"
+    - "POST /oauth/register=ExamplesFields;OnlyRequiredFields;RemoveFields;NullValuesInFields;MinLengthExactValuesInStringFields;EmptyStringsInHeaders;OnlySpacesInHeaders;RemoveHeaders"
     - "PUT /oauth/register/*=ExamplesFields"
-    - "POST /v1/identities=OnlyRequiredFields;ExamplesFields;RemoveFields;NullValuesInFields;EmptyStringsInFields"
+    - "POST /v1/identities=OnlyRequiredFields;ExamplesFields;RemoveFields;NullValuesInFields;EmptyStringsInFields;EmptyStringsInHeaders;OnlySpacesInHeaders;RemoveHeaders"
     - "PUT /v1/channels/{channel_id}/subscription=EmptyJsonBody;RemoveFields;NullValuesInFields"
-    - "PUT /oauth/register/{client_id}=HappyPath;OnlyRequiredFields;EmptyJsonBody;InvalidValuesInEnumsFields;MaxLengthExactValuesInStringFields;MinLengthExactValuesInStringFields;NullValuesInFields;RandomResources;RemoveFields;StringFieldsLeftBoundary;StringFieldsRightBoundary"
+    - "PUT /oauth/register/{client_id}=HappyPath;OnlyRequiredFields;EmptyJsonBody;InvalidValuesInEnumsFields;MaxLengthExactValuesInStringFields;MinLengthExactValuesInStringFields;NullValuesInFields;RandomResources;RemoveFields;StringFieldsLeftBoundary;StringFieldsRightBoundary;EmptyStringsInHeaders;OnlySpacesInHeaders;RemoveHeaders"
     - "POST /v1/sessions=StringFieldsLeftBoundary"
     - "POST /v1/sessions/{session_id}/touch=HappyPath;OnlyRequiredFields;DummyContentTypeHeaders;NewFields"
     - "DELETE /v1/sessions/{session_id}=DummyContentTypeHeaders;NewFields"
     - "POST /v1/sessions/{session_id}/receive=StringFieldsLeftBoundary;StringFieldsRightBoundary"
     - "POST /oauth/revoke=InvalidValuesInEnumsFields;StringFieldsLeftBoundary;StringFieldsRightBoundary"
-    - "DELETE /v1/channels/{channel_id}/subscription=DummyContentTypeHeaders;NewFields;InvalidReferencesFields"
+    - "DELETE /v1/channels/{channel_id}/subscription=DummyContentTypeHeaders;NewFields;InvalidReferencesFields;EmptyStringsInHeaders;OnlySpacesInHeaders;RemoveHeaders"
     - "POST /v1/identities/{identity_id}/retire=HappyPath;OnlyRequiredFields;DummyContentTypeHeaders;NewFields"
     - "GET /v1/sessions/{session_id}/watch=InvalidReferencesFields"
     - "POST /v1/identities/{identity_id}/reset-credential=HappyPath;OnlyRequiredFields;DummyContentTypeHeaders;NewFields"

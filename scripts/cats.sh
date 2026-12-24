@@ -25,6 +25,7 @@
 #                          takes no bearer (identity-21). The token file's
 #                          bearer goes to /v1/* only.
 #   --ref-data PATH        CATS --refData YAML file
+#   --contract PATH        OpenAPI contract YAML file (default: api/openapi.yaml)
 #
 # The summary line is "cats: N run, P passed, F failed, W warnings (report: DIR)";
 # a run fails (exit 1) when F > 0, when CATS ran no tests, or when its report
@@ -68,10 +69,11 @@ usage: scripts/cats.sh --server http://127.0.0.1:<port> [options]
   --token-file PATH     mode 0600 file holding one throwaway test token only (/livez does not authenticate the listener)
   --basic-file PATH     mode 0600 file holding one throwaway client_id:secret line, sent as HTTP Basic on /oauth/token
   --ref-data PATH       CATS --refData YAML file
+  --contract PATH       OpenAPI contract YAML file (default: api/openapi.yaml)
 EOF
 }
 
-server="" operations="" skip_operations="" fuzzers="" token_file="" basic_file="" ref_data=""
+server="" operations="" skip_operations="" fuzzers="" token_file="" basic_file="" ref_data="" contract_arg=""
 
 while (($# > 0)); do
 	arg=$1
@@ -91,6 +93,7 @@ while (($# > 0)); do
 	--token-file) token_file=$val ;;
 	--basic-file) basic_file=$val ;;
 	--ref-data) ref_data=$val ;;
+	--contract) contract_arg=$val ;;
 	*) usage_err "unknown argument '$arg'" ;;
 	esac
 done
@@ -165,6 +168,12 @@ if [[ -n $ref_data ]]; then
 	check_regular_owned "--ref-data" "$ref_data"
 	ref_dir=$(cd "$(dirname "$ref_data")" && pwd) || die "cannot resolve --ref-data directory"
 	ref_data=$ref_dir/$(basename "$ref_data")
+fi
+if [[ -n $contract_arg ]]; then
+	check_dir "$(dirname -- "$contract_arg")"
+	check_regular_owned "--contract" "$contract_arg"
+	c_dir=$(cd -- "$(dirname -- "$contract_arg")" && pwd) || die "cannot resolve --contract directory"
+	contract_arg=$c_dir/$(basename -- "$contract_arg")
 fi
 
 tmp_hdr=""
@@ -275,7 +284,7 @@ fi
 "$repo/scripts/check-tools.sh" cats jq >/dev/null
 command -v curl >/dev/null 2>&1 || die "curl: not found on PATH"
 
-contract=$repo/api/openapi.yaml
+contract=${contract_arg:-$repo/api/openapi.yaml}
 config_file=$repo/api/cats.yml
 [[ -f $contract ]] || die "OpenAPI contract not found at $contract"
 [[ -f $config_file ]] || die "CATS config not found at $config_file"

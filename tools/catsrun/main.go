@@ -1,9 +1,22 @@
-// Command catsrun makes the throwaway Postgres run that make cats serves from:
-// a run of the store harness (an owner with its schema, a runtime role and a
-// runtime login, all named amtest_<run id>_*), the two server configuration
-// files for it, and their password files:
+// Command catsrun prepares the throwaway Postgres run and per-run CATS inputs
+// that make cats serves from:
 //
 //	AGENTMESH_TEST_PG_PW=... go run ./tools/catsrun create --dir DIR --listen ADDR --bootstrap-file FILE
+//	go run ./tools/catsrun cats-spec --in OPENAPI --out FILE
+//	go run ./tools/catsrun jwt-client --client NAME --aud URL --jwk-out FILE --refdata-out FILE
+//
+// create makes a run of the store harness (an owner with its schema, a runtime
+// role and a runtime login, all named amtest_<run id>_*), the two server
+// configuration files for it, and their password files.
+//
+// cats-spec writes a derived OpenAPI spec for CATS with the RequestId header
+// $ref inlined so CATS 16's header fuzzers (EmptyStringsInHeaders,
+// OnlySpacesInHeaders, RemoveHeaders) exercise X-Request-Id under OpenAPI 3.1.
+//
+// jwt-client generates an ephemeral Ed25519 keypair in memory (never written
+// to disk or logged), writes its public JWK bootstrap entry to --jwk-out, and
+// writes a CATS --refData file carrying a freshly signed RFC 7523 client
+// assertion to --refdata-out.
 //
 // create logs in as the test admin (the key reaches it only through
 // scripts/with-keys.sh), checks its identity, writes DIR/run-id first, then
@@ -23,11 +36,16 @@ package main
 
 import (
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -35,6 +53,10 @@ import (
 	"strings"
 	"time"
 
+	"go.yaml.in/yaml/v4"
+
+	"github.com/ericfitz/agentmesh/internal/name"
+	"github.com/ericfitz/agentmesh/internal/oauth"
 	"github.com/ericfitz/agentmesh/internal/store/dialect"
 	"github.com/ericfitz/agentmesh/internal/store/storetest"
 )
@@ -75,59 +97,85 @@ type options struct {
 	dir, listen, bootstrap string
 }
 
+func parseFlags(args []string, dst map[string]*string) error {
+	seen := make(map[string]bool, len(dst))
+	for len(args) > 0 {
+		if len(args) < 2 {
+			return fmt.Errorf("%q needs a value", args[0])
+		}
+		target, ok := dst[args[0]]
+		if !ok {
+			return fmt.Errorf("unknown argument %q", args[0])
+		}
+		if seen[args[0]] {
+			return fmt.Errorf("%q given twice", args[0])
+		}
+		seen[args[0]] = true
+		*target = args[1]
+		args = args[2:]
+	}
+	return nil
+}
+
+func checkLoopback(flagName, hostPort string) error {
+	host, port, err := net.SplitHostPort(hostPort)
+	if ip := net.ParseIP(host); err != nil || ip == nil || !ip.IsLoopback() {
+		return fmt.Errorf("%s must use a loopback IP literal and a port", flagName)
+	}
+	if n, err := strconv.Atoi(port); err != nil || n < 1 || n > 65535 {
+		return fmt.Errorf("%s port must be from 1 to 65535", flagName)
+	}
+	return nil
+}
+
 func parse(args []string) (options, error) {
 	var o options
 	if len(args) == 0 || args[0] != "create" {
 		return o, errors.New("usage: catsrun create --dir DIR --listen ADDR --bootstrap-file FILE")
 	}
-	args = args[1:]
-	for len(args) > 0 {
-		if len(args) < 2 {
-			return o, fmt.Errorf("%s needs a value", args[0])
-		}
-		var dst *string
-		switch args[0] {
-		case "--dir":
-			dst = &o.dir
-		case "--listen":
-			dst = &o.listen
-		case "--bootstrap-file":
-			dst = &o.bootstrap
-		default:
-			return o, fmt.Errorf("unknown argument %q", args[0])
-		}
-		if *dst != "" {
-			return o, fmt.Errorf("%s given twice", args[0])
-		}
-		*dst = args[1]
-		args = args[2:]
+	if err := parseFlags(args[1:], map[string]*string{
+		"--dir":            &o.dir,
+		"--listen":         &o.listen,
+		"--bootstrap-file": &o.bootstrap,
+	}); err != nil {
+		return o, err
 	}
 	for _, p := range []struct{ name, v string }{{"--dir", o.dir}, {"--bootstrap-file", o.bootstrap}} {
-		if !filepath.IsAbs(p.v) || strings.ContainsAny(p.v, "'\"\n\r\\") {
-			return o, fmt.Errorf("%s must be an absolute path without quotes, backslashes or line breaks", p.name)
+		if err := checkAbsPath(p.name, p.v); err != nil {
+			return o, err
 		}
 	}
-	host, port, err := net.SplitHostPort(o.listen)
-	if ip := net.ParseIP(host); err != nil || ip == nil || !ip.IsLoopback() {
-		return o, errors.New("--listen must be a loopback IP literal and a port")
-	}
-	if n, err := strconv.Atoi(port); err != nil || n < 1 || n > 65535 {
-		return o, errors.New("--listen port must be from 1 to 65535")
+	if err := checkLoopback("--listen", o.listen); err != nil {
+		return o, err
 	}
 	return o, nil
 }
 
 func run(args []string, getenv func(string) string, stdout, stderr io.Writer) int {
-	o, err := parse(args)
-	if err != nil {
-		_, _ = fmt.Fprintln(stderr, "catsrun:", err)
+	if len(args) == 0 {
+		_, _ = fmt.Fprintln(stderr, "catsrun: usage: catsrun (create|cats-spec|jwt-client) ...")
 		return exitUsage
 	}
-	if err := create(o, getenv, stdout); err != nil {
-		_, _ = fmt.Fprintln(stderr, "catsrun:", err)
-		return exitFail
+	switch args[0] {
+	case "create":
+		o, err := parse(args)
+		if err != nil {
+			_, _ = fmt.Fprintln(stderr, "catsrun:", err)
+			return exitUsage
+		}
+		if err := create(o, getenv, stdout); err != nil {
+			_, _ = fmt.Fprintln(stderr, "catsrun:", err)
+			return exitFail
+		}
+		return exitOK
+	case "cats-spec":
+		return runCatsSpec(args[1:], stderr)
+	case "jwt-client":
+		return runJWTClient(args[1:], stderr)
+	default:
+		_, _ = fmt.Fprintf(stderr, "catsrun: unknown subcommand %q (want create, cats-spec or jwt-client)\n", args[0])
+		return exitUsage
 	}
-	return exitOK
 }
 
 // target is the postgres key of .local/test-db.json: the members the server's
@@ -287,4 +335,214 @@ func writeFile(path, text string) error {
 		return fmt.Errorf("cannot write %s: %w", filepath.Base(path), err)
 	}
 	return f.Close()
+}
+
+func checkAbsPath(flagName, v string) error {
+	if !filepath.IsAbs(v) || strings.ContainsAny(v, "'\"\n\r\\") {
+		return fmt.Errorf("%s must be an absolute path without quotes, backslashes or line breaks", flagName)
+	}
+	return nil
+}
+
+func runCatsSpec(args []string, stderr io.Writer) int {
+	var inPath, outPath string
+	if err := parseFlags(args, map[string]*string{"--in": &inPath, "--out": &outPath}); err != nil {
+		_, _ = fmt.Fprintln(stderr, "catsrun:", err)
+		return exitUsage
+	}
+	for _, p := range []struct{ flag, val string }{{"--in", inPath}, {"--out", outPath}} {
+		if err := checkAbsPath(p.flag, p.val); err != nil {
+			_, _ = fmt.Fprintln(stderr, "catsrun:", err)
+			return exitUsage
+		}
+	}
+	if err := writeCatsSpec(inPath, outPath); err != nil {
+		_, _ = fmt.Fprintln(stderr, "catsrun:", err)
+		return exitFail
+	}
+	return exitOK
+}
+
+// writeCatsSpec writes a copy of inPath to outPath with every operation's
+// $ref to #/components/parameters/RequestId inlined. CATS 16.0.1 does not
+// dereference $ref header parameters under OpenAPI 3.1.0. Only RequestId
+// (X-Request-Id) is inlined: IdempotencyKey and AgentmeshSession carry static
+// examples that cause 409/404 collisions across requests and require 400
+// validation on empty/space values where CATS expects 2xx for optional headers.
+func writeCatsSpec(inPath, outPath string) error {
+	raw, err := os.ReadFile(inPath) //nolint:gosec // operator-named contract file
+	if err != nil {
+		return fmt.Errorf("read %s: %w", filepath.Base(inPath), err)
+	}
+	var doc yaml.Node
+	if err := yaml.Unmarshal(raw, &doc); err != nil {
+		return fmt.Errorf("parse %s: %w", filepath.Base(inPath), err)
+	}
+	if doc.Kind != yaml.DocumentNode || len(doc.Content) != 1 || doc.Content[0].Kind != yaml.MappingNode {
+		return errors.New("unexpected OpenAPI document shape")
+	}
+	root := doc.Content[0]
+	var reqID, pathsNode *yaml.Node
+	for i := 0; i+1 < len(root.Content); i += 2 {
+		switch root.Content[i].Value {
+		case "paths":
+			if root.Content[i+1].Kind == yaml.MappingNode {
+				pathsNode = root.Content[i+1]
+			}
+		case "components":
+			comp := root.Content[i+1]
+			if comp.Kind != yaml.MappingNode {
+				continue
+			}
+			for j := 0; j+1 < len(comp.Content); j += 2 {
+				if comp.Content[j].Value == "parameters" && comp.Content[j+1].Kind == yaml.MappingNode {
+					p := comp.Content[j+1]
+					for k := 0; k+1 < len(p.Content); k += 2 {
+						if p.Content[k].Value == "RequestId" {
+							reqID = p.Content[k+1]
+						}
+					}
+				}
+			}
+		}
+	}
+	if reqID == nil || pathsNode == nil {
+		return errors.New("OpenAPI spec lacks paths or components.parameters.RequestId")
+	}
+	const ref = "#/components/parameters/RequestId"
+	replaced := 0
+	for i := 0; i+1 < len(pathsNode.Content); i += 2 {
+		item := pathsNode.Content[i+1]
+		if item.Kind != yaml.MappingNode {
+			continue
+		}
+		for j := 0; j+1 < len(item.Content); j += 2 {
+			op := item.Content[j+1]
+			if op.Kind != yaml.MappingNode {
+				continue
+			}
+			for k := 0; k+1 < len(op.Content); k += 2 {
+				if op.Content[k].Value == "parameters" && op.Content[k+1].Kind == yaml.SequenceNode {
+					seq := op.Content[k+1]
+					for idx, entry := range seq.Content {
+						if entry.Kind == yaml.MappingNode && len(entry.Content) == 2 &&
+							entry.Content[0].Kind == yaml.ScalarNode && entry.Content[1].Kind == yaml.ScalarNode &&
+							entry.Content[0].Value == "$ref" && entry.Content[1].Value == ref {
+							seq.Content[idx] = reqID
+							replaced++
+						}
+					}
+				}
+			}
+		}
+	}
+	if replaced == 0 {
+		return errors.New("no RequestId parameter $ref found in OpenAPI paths")
+	}
+	out, err := yaml.Marshal(&doc)
+	if err != nil {
+		return fmt.Errorf("marshal derived OpenAPI spec: %w", err)
+	}
+	return writeFile(outPath, string(out))
+}
+
+func runJWTClient(args []string, stderr io.Writer) int {
+	var clientID, aud, jwkOut, refDataOut string
+	if err := parseFlags(args, map[string]*string{
+		"--client":      &clientID,
+		"--aud":         &aud,
+		"--jwk-out":     &jwkOut,
+		"--refdata-out": &refDataOut,
+	}); err != nil {
+		_, _ = fmt.Fprintln(stderr, "catsrun:", err)
+		return exitUsage
+	}
+	if !name.Valid(clientID) {
+		_, _ = fmt.Fprintln(stderr, "catsrun: --client must be a valid non-reserved identity name")
+		return exitUsage
+	}
+	u, err := url.Parse(aud)
+	if err != nil || u.Scheme != "http" || u.User != nil || u.Path != "/oauth/token" || u.RawPath != "" || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
+		_, _ = fmt.Fprintln(stderr, "catsrun: --aud must be a loopback http://<ip>:<port>/oauth/token URL")
+		return exitUsage
+	}
+	if err := checkLoopback("--aud", u.Host); err != nil {
+		_, _ = fmt.Fprintln(stderr, "catsrun:", err)
+		return exitUsage
+	}
+	for _, p := range []struct{ flag, val string }{{"--jwk-out", jwkOut}, {"--refdata-out", refDataOut}} {
+		if err := checkAbsPath(p.flag, p.val); err != nil {
+			_, _ = fmt.Fprintln(stderr, "catsrun:", err)
+			return exitUsage
+		}
+	}
+	if err := writeJWTClient(clientID, aud, jwkOut, refDataOut); err != nil {
+		_, _ = fmt.Fprintln(stderr, "catsrun:", err)
+		return exitFail
+	}
+	return exitOK
+}
+
+// writeJWTClient generates an ephemeral Ed25519 keypair in memory, writes its
+// public JWK identity fragment for bootstrap.yaml, and writes a CATS --refData
+// YAML carrying a freshly signed RFC 7523 EdDSA client assertion. The private
+// key never leaves memory.
+func writeJWTClient(clientID, aud, jwkOut, refDataOut string) error {
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		return fmt.Errorf("generate Ed25519 key: %w", err)
+	}
+	const kid = "cats-jwt-1"
+	x := base64.RawURLEncoding.EncodeToString(pub)
+	jwkYAML := strings.Join([]string{
+		"  - name: " + quote(clientID),
+		"    kind: agent",
+		"    jwks:",
+		"      keys:",
+		"        - kty: OKP",
+		"          crv: Ed25519",
+		"          alg: EdDSA",
+		"          kid: " + kid,
+		"          x: " + x,
+		"",
+	}, "\n")
+	if err := writeFile(jwkOut, jwkYAML); err != nil {
+		return err
+	}
+
+	var jtiBytes [16]byte
+	if _, err := rand.Read(jtiBytes[:]); err != nil {
+		return fmt.Errorf("generate jti: %w", err)
+	}
+	now := time.Now().UTC().Unix()
+	hdrJSON, err := json.Marshal(map[string]any{"alg": "EdDSA", "kid": kid, "typ": "JWT"})
+	if err != nil {
+		return err
+	}
+	payJSON, err := json.Marshal(map[string]any{
+		"iss": clientID,
+		"sub": clientID,
+		"aud": aud,
+		"iat": now,
+		"exp": now + 300,
+		"jti": hex.EncodeToString(jtiBytes[:]),
+	})
+	if err != nil {
+		return err
+	}
+	signingInput := base64.RawURLEncoding.EncodeToString(hdrJSON) + "." + base64.RawURLEncoding.EncodeToString(payJSON)
+	sig := ed25519.Sign(priv, []byte(signingInput))
+	assertion := signingInput + "." + base64.RawURLEncoding.EncodeToString(sig)
+
+	refData := strings.Join([]string{
+		`"POST /oauth/token":`,
+		"  grant_type: client_credentials",
+		"  client_id: " + quote(clientID),
+		"  client_assertion_type: " + oauth.AssertionTypeJWTBearer,
+		"  client_assertion: " + assertion,
+		"  subject_token: cats_remove_field",
+		"  subject_token_type: cats_remove_field",
+		"",
+	}, "\n")
+	return writeFile(refDataOut, refData)
 }
