@@ -123,6 +123,11 @@ func (a *Authenticator) checkBlocked(clientID, addr string) *Error {
 
 // Client authenticates the request's client by its credential's method.
 //
+// Without HTTP Basic it takes the private_key_jwt branch: the keys are those of
+// the form client_id, the client_assertion must verify under them for a live
+// agent registered with that method, and its jti is recorded once. Every
+// refusal there returns ErrClient and records a failed attempt.
+//
 // Every HTTP Basic authentication failure performs one single-statement joined
 // lookup and one constant-time hash comparison, returns ErrClient, and records
 // a failed attempt against (client_id, addr). Bearer credentials and missing
