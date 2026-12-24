@@ -3,12 +3,14 @@ package ora
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"regexp"
 	"strconv"
 	"strings"
 	"time"
 
 	goora "github.com/sijms/go-ora/v2"
+	"github.com/sijms/go-ora/v2/network"
 
 	"github.com/ericfitz/agentmesh/internal/store/dialect"
 )
@@ -28,6 +30,13 @@ func (Dialect) Placeholder(n int) string { return ":" + strconv.Itoa(n) }
 
 // Now is the database clock in UTC.
 func (Dialect) Now() string { return "SYS_EXTRACT_UTC(SYSTIMESTAMP)" }
+
+// NoTable reports ORA-00942, which also answers a table the login holds no
+// grant on: a missing grant reads as absence.
+func (Dialect) NoTable(err error) bool {
+	var oe *network.OracleError
+	return errors.As(err, &oe) && oe.ErrCode == 942
+}
 
 // SessionSetup makes the owner (stored in upper case) the current schema and
 // sets the session time zone to UTC and NLS_SORT and NLS_COMP to BINARY (byte

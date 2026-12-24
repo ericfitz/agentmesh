@@ -118,6 +118,9 @@ type Dialect interface {
 	// written in code) and returns the new row's id column. Its error is
 	// described (Describe).
 	InsertReturningID(ctx context.Context, q Execer, insert string, args ...any) (int64, error)
+	// NoTable reports the engine's undefined-table answer. Oracle's
+	// (ORA-00942) also answers a table the login holds no grant on.
+	NoTable(err error) bool
 	// Classify sorts an error from this engine into a Class.
 	Classify(err error) Class
 	// Catalog is the engine's catalog reader for owner's schema. owner must

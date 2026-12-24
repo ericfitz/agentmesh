@@ -2,9 +2,12 @@ package pg
 
 import (
 	"context"
+	"errors"
 	"regexp"
 	"strconv"
 	"time"
+
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/ericfitz/agentmesh/internal/store/dialect"
 )
@@ -26,6 +29,13 @@ func (Dialect) Placeholder(n int) string { return "$" + strconv.Itoa(n) }
 // scalar subquery: never now(), which is the transaction's start (issue #2),
 // and a subquery so it can be an index condition.
 func (Dialect) Now() string { return "(SELECT clock_timestamp())" }
+
+// NoTable reports SQLSTATE 42P01. A table the login holds no grant on answers
+// 42501 instead, which is not this.
+func (Dialect) NoTable(err error) bool {
+	var pe *pgconn.PgError
+	return errors.As(err, &pe) && pe.Code == "42P01"
+}
 
 // SessionSetup sets the search path to the owner's schema alone.
 func (Dialect) SessionSetup(owner string) string { return `SET search_path TO "` + owner + `"` }

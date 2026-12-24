@@ -37,7 +37,8 @@ completed files stay with the old role, so revoke from the old role by hand.
 
 `serve` refuses to start when its login owns the schema, and when the stored
 schema version differs from the one the binary was built for; the message
-names both versions; see
+names both versions and says to run `admin schema apply`, or, when the stored
+version is the newer one, to upgrade the server; see
 [`internal/store/startup.go`](../internal/store/startup.go) (`CheckStartup`).
 On Postgres the owner check is `pg_has_role(..., 'MEMBER')` of both
 `session_user` and
