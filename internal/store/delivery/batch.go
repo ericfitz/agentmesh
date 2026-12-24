@@ -161,7 +161,7 @@ func (s *Store) newBatch(ctx context.Context, tx dialect.Execer, p ReceiveParams
 			return Batch{}, false, err
 		}
 	}
-	b, err := s.handOut(ctx, tx, next.seqs, next.touched)
+	b, err := s.handOut(ctx, tx, next.seqs, next.touched, allowedChannels(next.touched))
 	return b, true, err
 }
 
@@ -202,10 +202,7 @@ func (s *Store) pendingBatch(ctx context.Context, tx dialect.Execer, p ReceivePa
 	if err != nil {
 		return Batch{}, err
 	}
-	allowed := make(map[int64]bool, len(streams))
-	for _, v := range streams {
-		allowed[v.channel] = true
-	}
+	allowed := allowedChannels(streams)
 	// A deleted message is absent for a different reason from a lost
 	// permission. It must not start a hold. Do not fetch denied content.
 	stmt := "SELECT i.seq,i.channel_id FROM batch_items i JOIN messages m ON m.seq=i.seq AND m.channel_id=i.channel_id WHERE i.session_id=" + s.db.Dialect().Placeholder(1) + " ORDER BY i.seq"
@@ -237,7 +234,7 @@ func (s *Store) pendingBatch(ctx context.Context, tx dialect.Execer, p ReceivePa
 			return Batch{}, err
 		}
 	}
-	return s.handOut(ctx, tx, seqs, streams)
+	return s.handOut(ctx, tx, seqs, streams, allowed)
 }
 
 // At most 100 items can be omitted. The first withheld seq on a channel
@@ -259,11 +256,18 @@ func (s *Store) hold(ctx context.Context, tx dialect.Execer, session int64, chan
 	return nil
 }
 
-func (s *Store) handOut(ctx context.Context, tx dialect.Queryer, seqs []int64, streams []*deliveryStream) (Batch, error) {
+// allowedChannels is the set of the readable streams' channels.
+func allowedChannels(streams []*deliveryStream) map[int64]bool {
 	allowed := make(map[int64]bool, len(streams))
-	var gaps []Gap
 	for _, v := range streams {
 		allowed[v.channel] = true
+	}
+	return allowed
+}
+
+func (s *Store) handOut(ctx context.Context, tx dialect.Queryer, seqs []int64, streams []*deliveryStream, allowed map[int64]bool) (Batch, error) {
+	var gaps []Gap
+	for _, v := range streams {
 		if v.from != 0 {
 			gaps = append(gaps, Gap{ChannelID: v.channel, FromSeq: v.from, ToSeq: v.to, Reason: "catch_up"})
 		}
