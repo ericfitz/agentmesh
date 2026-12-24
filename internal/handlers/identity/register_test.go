@@ -73,8 +73,8 @@ func TestRegisterTxError_CommitUnknownAudited(t *testing.T) {
 		}
 		got := lines[0]
 		if got["level"] != "INFO" || got["audit"] != true || got["operation"] != "register_client" ||
-			got["target"] != "reg-ag" || got["outcome"] != "temporarily_unavailable" ||
-			got["commit_unknown"] != true || got["target_identity_id"] != float64(42) ||
+			got["target"] != "42" || got["target_name"] != "reg-ag" || got["outcome"] != "temporarily_unavailable" ||
+			got["commit_unknown"] != true ||
 			got["auth_method"] != authMethodSecret || got["replaced"] != false {
 			t.Errorf("unexpected audit record: %v", got)
 		}
@@ -101,7 +101,7 @@ func TestRegisterTxError_CommitUnknownAudited(t *testing.T) {
 		}
 		lines := decodeAuditLines(t, &buf)
 		if len(lines) != 1 || lines[0]["outcome"] != "temporarily_unavailable" || lines[0]["commit_unknown"] != true ||
-			lines[0]["target"] != "reg-ag" || lines[0]["auth_method"] != authMethodJWT || lines[0]["replaced"] != true {
+			lines[0]["target"] != "42" || lines[0]["target_name"] != "reg-ag" || lines[0]["auth_method"] != authMethodJWT || lines[0]["replaced"] != true {
 			t.Fatalf("unexpected audit lines: %v", lines)
 		}
 		// Verify the unified oauth.StoreError ERROR line also recorded operation and error_class.

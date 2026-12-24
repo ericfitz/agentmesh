@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"log/slog"
+	"strconv"
 	"strings"
 	"time"
 
@@ -97,9 +98,9 @@ func (h Handlers) UpdateClient(ctx context.Context, req api.UpdateClientRequestO
 			return
 		}
 		attrs := make([]slog.Attr, 0, 1+len(auditAttrs))
-		attrs = append(attrs, slog.Int64("target_identity_id", target.ID()))
+		attrs = append(attrs, slog.String("target_name", target.Name()))
 		attrs = append(attrs, auditAttrs...)
-		kit.Audit(ctx, h.d.Log, "update_client", target.Name(), auditOutcome, attrs...)
+		kit.Audit(ctx, h.d.Log, "update_client", strconv.FormatInt(target.ID(), 10), auditOutcome, attrs...)
 	}()
 
 	// The body the oauth middleware checked, never the generated request body.

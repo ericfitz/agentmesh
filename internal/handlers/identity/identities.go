@@ -140,8 +140,10 @@ func (h Handlers) CreateIdentity(ctx context.Context, req api.CreateIdentityRequ
 	if req.Body.Email != nil {
 		errs = append(errs, problem.MemberError{Member: "email", Reason: "not allowed for an agent"})
 	}
+	// The target is the new identity's id, so it stays empty on a refusal;
+	// the requested name goes in target_name (ADR 0005 Decision 34).
 	if name.Valid(req.Body.Name) {
-		attempt.Target(req.Body.Name)
+		attempt.Attr(slog.String("target_name", req.Body.Name))
 	} else {
 		errs = append(errs, problem.MemberError{Member: "name", Reason: "invalid or reserved name"})
 	}
@@ -217,10 +219,13 @@ func (h Handlers) CreateIdentity(ctx context.Context, req api.CreateIdentityRequ
 		return cerr
 	})
 	if err != nil {
+		if errors.Is(err, store.ErrCommitUnknown) && created.View.ID() > 0 {
+			attempt.Target(strconv.FormatInt(created.View.ID(), 10))
+		}
 		return nil, kit.Problem(h.d, err)
 	}
 
-	attempt.Target(created.View.Name())
+	attempt.Target(strconv.FormatInt(created.View.ID(), 10))
 
 	return api.CreateIdentity201JSONResponse{Body: ToAPICreatedIdentity(created)}, nil
 }

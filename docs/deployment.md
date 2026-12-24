@@ -499,9 +499,9 @@ agentmesh-server admin admins remove --config <file> --name <name>
 - **Audit durability on standard error:** Every changing host command that
   passes argument parsing writes one JSON audit line (`level: "info"`,
   `audit: true`, `actor: "host"`, `os_uid`, `operation`, `target`, `outcome`,
-  and, for a command that names an identity to change, `target_name`, the name
+  and, for a command that names an identity, `target_name`, the name
   as typed; its `target` is the identity id, as in the API's audit lines, and
-  empty when the name did not resolve) to standard error on
+  empty when the name did not resolve or nothing was created) to standard error on
   both success and failure/refusal, regardless of `log_level`
   (`enrollment-token list` is read-only and writes no audit line; failures
   during configuration load, store open, or `CheckStartup` exit before the

@@ -59,23 +59,37 @@ func TestRule_log_05_Outcomes_CreateIdentity(t *testing.T) {
 	}
 
 	taken := in.Env.Unique("aud-taken")
-	if st := create(&adm, map[string]any{"name": taken, "kind": "agent"}); st != 201 {
+	var made struct {
+		Identity struct {
+			ID int64 `json:"id"`
+		} `json:"identity"`
+	}
+	if st := in.JSON(t, "POST", "/v1/identities", &adm, map[string]any{"name": taken, "kind": "agent"}, &made); st != 201 {
 		t.Fatalf("create: %d", st)
 	}
-	wantAudit(t, in, "success", op, 1, "ok", adm.Name, taken)
+	wantAudit(t, in, "success", op, 1, "ok", adm.Name, strconv.FormatInt(made.Identity.ID, 10))
+	wantName := func(want any) {
+		t.Helper()
+		if got := auditLines(t, in, op); got[len(got)-1]["target_name"] != want {
+			t.Fatalf("audit line %v, want target_name %v", got[len(got)-1], want)
+		}
+	}
+	wantName(taken)
 
-	// A name already taken: conflict, the validated name is the target.
+	// A name already taken: conflict, no id, the validated name in target_name.
 	if st := create(&adm, map[string]any{"name": taken, "kind": "agent"}); st != 409 {
 		t.Fatalf("duplicate: %d, want 409", st)
 	}
-	wantAudit(t, in, "conflict", op, 2, "conflict", adm.Name, taken)
+	wantAudit(t, in, "conflict", op, 2, "conflict", adm.Name, "")
+	wantName(taken)
 
 	// A reserved name passes the schema and fails name.Valid in the handler:
-	// validation, and the name that failed is never the target.
+	// validation, and the name that failed is never logged.
 	if st := create(&adm, map[string]any{"name": "server", "kind": "agent"}); st != 400 {
 		t.Fatalf("reserved name: %d, want 400", st)
 	}
 	wantAudit(t, in, "validation", op, 3, "validation", adm.Name, "")
+	wantName(nil)
 
 	// A request the OpenAPI middleware refuses never reaches the handler: no line.
 	if st := create(&adm, map[string]any{"name": in.Env.Unique("aud-schema"), "kind": "nope"}); st != 400 {
@@ -90,7 +104,8 @@ func TestRule_log_05_Outcomes_CreateIdentity(t *testing.T) {
 	if st := create(&adm, map[string]any{"name": fresh, "kind": "agent", "scope": 999999999}); st != 404 {
 		t.Fatalf("unknown scope: %d, want 404", st)
 	}
-	wantAudit(t, in, "not_found", op, 4, "not_found", adm.Name, fresh)
+	wantAudit(t, in, "not_found", op, 4, "not_found", adm.Name, "")
+	wantName(fresh)
 
 	// A non-administrator and an unauthenticated caller write nothing.
 	if st := create(&non, map[string]any{"name": in.Env.Unique("aud-non"), "kind": "agent"}); st != 403 {

@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"log/slog"
+	"strconv"
 	"strings"
 	"time"
 
@@ -162,8 +163,8 @@ func (h Handlers) RegisterClient(ctx context.Context, _ api.RegisterClientReques
 		return h.registerTxError(ctx, addr, method, out.Agent.View.ID(), out.Agent.View.Name(), out.Replaced, txErr)
 	}
 
-	kit.Audit(ctx, h.d.Log, "register_client", out.Agent.View.Name(), "ok",
-		slog.Int64("target_identity_id", out.Agent.View.ID()),
+	kit.Audit(ctx, h.d.Log, "register_client", strconv.FormatInt(out.Agent.View.ID(), 10), "ok",
+		slog.String("target_name", out.Agent.View.Name()),
 		slog.String("auth_method", method),
 		slog.Bool("replaced", out.Replaced))
 
@@ -213,11 +214,15 @@ func (h Handlers) registerTxError(ctx context.Context, addr, method string, targ
 			slog.String("auth_method", method),
 			slog.Bool("replaced", replaced),
 		}
+		target := ""
 		if targetID > 0 {
-			attrs = append(attrs, slog.Int64("target_identity_id", targetID))
+			target = strconv.FormatInt(targetID, 10)
+		}
+		if targetName != "" {
+			attrs = append(attrs, slog.String("target_name", targetName))
 		}
 		// oauth.StoreError always returns non-nil 503 temporarily_unavailable for store.ErrCommitUnknown.
-		kit.Audit(ctx, h.d.Log, "register_client", targetName, oerr.Code, attrs...)
+		kit.Audit(ctx, h.d.Log, "register_client", target, oerr.Code, attrs...)
 	}
 	if oerr != nil {
 		return oauthErr(ctx, oerr), nil

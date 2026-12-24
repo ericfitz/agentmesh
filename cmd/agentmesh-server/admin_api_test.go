@@ -730,10 +730,10 @@ func TestRule_log_05_HostActions(t *testing.T) {
 			t.Fatalf("unexpected audit line: %v (want op=%s outcome=%s)", a, wantOp, wantOutcome)
 		}
 		// A command on an existing identity names it in target_name.
-		name := map[string]string{"reset_credential": "target_name", "add_admin": "target_name", "remove_admin": "target_name", "retire_identity": "target_name"}[wantOp]
+		name := map[string]string{"create_identity": "target_name", "reset_credential": "target_name", "add_admin": "target_name", "remove_admin": "target_name", "retire_identity": "target_name"}[wantOp]
 		if name == "" {
 			name = "target"
-		} else if target, _ := a["target"].(string); (target == "") != (wantOutcome == "not_found") {
+		} else if target, _ := a["target"].(string); (target == "") != (wantOutcome == "not_found" || (wantOp == "create_identity" && wantOutcome != "ok")) {
 			t.Fatalf("audit target = %q for outcome %s, want the id of a resolved identity only", target, wantOutcome)
 		}
 		if wantTarget != "" && a[name] != wantTarget {

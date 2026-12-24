@@ -8,6 +8,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"net/url"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -614,7 +615,7 @@ func TestRule_log_05_CreateIdentity(t *testing.T) {
 		if err := json.Unmarshal([]byte(line), &rec); err != nil {
 			continue
 		}
-		if rec["audit"] == true && rec["operation"] == "create_identity" && rec["actor"] == adm.Name && rec["target"] == targetName && rec["outcome"] == "ok" {
+		if rec["audit"] == true && rec["operation"] == "create_identity" && rec["actor"] == adm.Name && rec["target_name"] == targetName && rec["target"] == strconv.FormatInt(created.Identity.ID, 10) && rec["outcome"] == "ok" {
 			matched++
 		}
 	}
