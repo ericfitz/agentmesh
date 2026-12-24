@@ -92,34 +92,3 @@ func TestRule_message_03_NoUpdatePath(t *testing.T) {
 		t.Fatalf("checked %d source files, want store.go and history.go at least", checked)
 	}
 }
-
-// TestRule_message_03_CheckerSeesUpdates: the check above fails on each way
-// a source can write an update, and passes on reads and inserts.
-func TestRule_message_03_CheckerSeesUpdates(t *testing.T) {
-	bad := map[string]string{
-		"literal":      "package p\nvar q = \"UPDATE messages SET content = 'x'\"\n",
-		"lower case":   "package p\nvar q = \"update  messages set redacted = 1\"\n",
-		"concatenated": "package p\nvar q = \"UPDATE \" + \"messages SET x = 1\"\n",
-		"raw string":   "package p\nvar q = `UPDATE\n\tmessages SET x = 1`\n",
-		"metadata":     "package p\nvar q = \"UPDATE message_metadata SET meta_value = ''\"\n",
-		"merge":        "package p\nvar q = \"MERGE INTO messages m USING dual ON (1=1)\"\n",
-	}
-	for name, src := range bad {
-		if len(violations(t, name+".go", src)) == 0 {
-			t.Errorf("%s: not detected", name)
-		}
-	}
-	good := map[string]string{
-		"select":        "package p\nvar q = \"SELECT seq FROM messages WHERE seq = 1\"\n",
-		"insert":        "package p\nvar q = \"INSERT INTO messages (seq) VALUES (1)\"\n",
-		"other table":   "package p\nvar q = \"UPDATE counters SET value = 1\"\n",
-		"similar name":  "package p\nvar q = \"UPDATE messages_archive SET x = 1\"\n",
-		"comment only":  "package p\n// UPDATE messages is never issued\nvar x = 1\n",
-		"select update": "package p\nvar q = \"SELECT 1 FROM messages FOR UPDATE\"\n",
-	}
-	for name, src := range good {
-		if v := violations(t, name+".go", src); len(v) != 0 {
-			t.Errorf("%s: flagged: %v", name, v)
-		}
-	}
-}

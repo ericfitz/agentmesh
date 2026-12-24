@@ -14,6 +14,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/go-jose/go-jose/v4"
+
 	"github.com/ericfitz/agentmesh/internal/credential"
 	"github.com/ericfitz/agentmesh/internal/secret"
 )
@@ -350,4 +352,37 @@ func FuzzVerifyAssertion(f *testing.F) {
 			t.Fatalf("refused seed was accepted: %q", raw)
 		}
 	})
+}
+
+// TestVerifyAssertion_AlwaysVerifiesOnce: an alg or kid that matches no key
+// still costs one signature verification (#240).
+func TestVerifyAssertion_AlwaysVerifiesOnce(t *testing.T) {
+	calls := 0
+	orig := verifyJWS
+	verifyJWS = func(jws *jose.JSONWebSignature, key any) ([]byte, error) {
+		calls++
+		return orig(jws, key)
+	}
+	t.Cleanup(func() { verifyJWS = orig })
+
+	ed := genTestEdKey(t, "k1")
+	other := genTestECKey(t, "k2")
+	for name, tc := range map[string]struct {
+		header string
+		keys   []credential.JWK
+	}{
+		"wrong signature":           {`{"alg":"EdDSA","kid":"k1"}`, []credential.JWK{genTestEdKey(t, "k1").jwk}},
+		"unknown kid":               {`{"alg":"EdDSA","kid":"nope"}`, []credential.JWK{ed.jwk}},
+		"no key of the alg":         {`{"alg":"EdDSA"}`, []credential.JWK{other.jwk}},
+		"unknown client with a kid": {`{"alg":"EdDSA","kid":"k1"}`, dummyKeys},
+	} {
+		calls = 0
+		raw := secret.New(signEdRaw(tc.header, `{}`, ed.priv))
+		if _, err := VerifyAssertion(raw, "c", tc.keys, time.Now(), "https://i", "https://i/oauth/token"); !errors.Is(err, ErrClient) {
+			t.Errorf("%s: err = %v, want ErrClient", name, err)
+		}
+		if calls != 1 {
+			t.Errorf("%s: %d verifications, want 1", name, calls)
+		}
+	}
 }

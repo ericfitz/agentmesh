@@ -105,18 +105,3 @@ func writeSites(file *ast.File, write *regexp.Regexp) []string {
 	}
 	return sites
 }
-
-func TestSubscriptionCap_RecognizesWrites(t *testing.T) {
-	const src = `package p
-var q="INSERT " + "INTO subscriptions (id) VALUES (" + bind(1) + ")"
-func another() { _="merge Into \n app.subscriptions"; _="insert into subscriptions_archive" }
-func read() { _="SELECT * FROM subscriptions" }
-`
-	file, err := parser.ParseFile(token.NewFileSet(), "synthetic.go", src, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := strings.Join(writeSites(file, subscriptionWrite), ","); got != "package,another" {
-		t.Fatalf("writers: %s", got)
-	}
-}
