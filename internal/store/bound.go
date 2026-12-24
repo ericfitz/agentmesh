@@ -9,7 +9,7 @@ import (
 )
 
 // The connect bound covers a connection's whole handshake (dial, TLS, login
-// and session setup). Contexts alone do not do it: go-ora v2.9.0 does not end
+// and session setup). Contexts alone do not do it: go-ora does not end
 // a stalled TLS handshake or a stalled read when its context ends. So every
 // raw socket is made by Dial, which registers it with the connect attempt's
 // socketSet (carried in the context), and the session connector closes those

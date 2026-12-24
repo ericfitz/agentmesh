@@ -16,7 +16,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sijms/go-ora/v2/network"
+	"github.com/sijms/go-ora/v3/network"
 
 	"github.com/ericfitz/agentmesh/internal/store"
 	"github.com/ericfitz/agentmesh/internal/store/dialect"

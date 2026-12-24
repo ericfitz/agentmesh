@@ -2,6 +2,7 @@ package ora
 
 import (
 	"context"
+	"database/sql"
 	"database/sql/driver"
 	"errors"
 	"io"
@@ -12,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	goora "github.com/sijms/go-ora/v2"
+	"github.com/sijms/go-ora/v3/types"
 
 	"github.com/ericfitz/agentmesh/internal/store/dialect"
 )
@@ -185,17 +186,35 @@ func TestGuardConn_NotTCPConn(t *testing.T) {
 	}
 }
 
-// TestDialect_TextValue: a text column is a CLOB, bound as go-ora's Clob
-// (a plain string over 32767 bytes does not bind to one); an empty string is
-// NULL, as Oracle stores it. The live proof is TestText_RoundTrip.
+// TestDialect_TextValue: a text is bound as the string itself (no temporary
+// LOB); an empty string is NULL, as Oracle stores it. The live proof that a
+// long one fits a CLOB is TestText_RoundTrip.
 func TestDialect_TextValue(t *testing.T) {
 	d := Dialect{}
 	long := strings.Repeat("x", 65536)
-	got, ok := d.Text(long).(goora.Clob)
-	if !ok || !got.Valid || got.String != long {
-		t.Errorf("Text(long) = %#v, want a valid Clob holding the string", d.Text(long))
+	if got := d.Text(long); got != long {
+		t.Errorf("Text(long) is %T, want the string", got)
 	}
 	if got := d.Text(""); got != nil {
 		t.Errorf("Text(\"\") = %#v, want nil", got)
+	}
+}
+
+// TestBindTime: every form of a time argument is bound as a time stamp with
+// time zone; go-ora v3 would bind a bare time.Time as a DATE. The live proof
+// is TestTime_BindRoundTrip.
+func TestBindTime(t *testing.T) {
+	now := time.Now()
+	for name, v := range map[string]any{"time": now, "pointer": &now, "NullTime": sql.NullTime{Time: now, Valid: true}} {
+		nv := &driver.NamedValue{Value: v}
+		bound := BindTime(nv)
+		if _, ok := nv.Value.(*types.Date); !bound || !ok {
+			t.Errorf("%s: bound as %T", name, nv.Value)
+		}
+	}
+	for name, v := range map[string]any{"null": sql.NullTime{}, "nil pointer": (*time.Time)(nil), "string": "x", "nil": nil} {
+		if BindTime(&driver.NamedValue{Value: v}) {
+			t.Errorf("%s: taken for a time", name)
+		}
 	}
 }

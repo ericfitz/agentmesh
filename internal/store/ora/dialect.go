@@ -3,14 +3,15 @@ package ora
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"errors"
 	"regexp"
 	"strconv"
 	"strings"
 	"time"
 
-	goora "github.com/sijms/go-ora/v2"
-	"github.com/sijms/go-ora/v2/network"
+	"github.com/sijms/go-ora/v3/network"
+	"github.com/sijms/go-ora/v3/types"
 
 	"github.com/ericfitz/agentmesh/internal/store/dialect"
 )
@@ -54,14 +55,33 @@ func (Dialect) Bool(b bool) any {
 	return 0
 }
 
-// Text returns go-ora's Clob holding s: the column is a CLOB, and go-ora does
-// not bind a plain string over 32767 bytes to one. "" is nil (NULL), as Oracle
-// stores it.
+// Text returns s: the column is a CLOB, and go-ora v3 binds a plain string of
+// any length to one. go-ora's Clob would leave a temporary LOB per value on
+// the server until the session ends. "" is nil (NULL), as Oracle stores it.
 func (Dialect) Text(s string) any {
 	if s == "" {
 		return nil
 	}
-	return goora.Clob{String: s, Valid: true}
+	return s
+}
+
+// BindTime turns a time argument into a TIMESTAMP WITH TIME ZONE, reporting
+// whether nv held one. go-ora v3 binds a bare time.Time as a DATE, which
+// drops the fraction of a second and fails SYS_EXTRACT_UTC (ORA-30175). Every
+// Oracle connection's argument check calls it.
+func BindTime(nv *driver.NamedValue) bool {
+	switch nv.Value.(type) {
+	case time.Time, *time.Time, driver.Valuer:
+	default:
+		return false
+	}
+	v, err := driver.DefaultParameterConverter.ConvertValue(nv.Value)
+	t, ok := v.(time.Time)
+	if err != nil || !ok {
+		return false
+	}
+	nv.Value = types.NewTimeStampTZ(t.UTC())
+	return true
 }
 
 // TimeParam is SYS_EXTRACT_UTC(placeholder): go-ora binds a time.Time as

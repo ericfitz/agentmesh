@@ -17,7 +17,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/stdlib"
-	"github.com/sijms/go-ora/v2/network"
+	"github.com/sijms/go-ora/v3/network"
 
 	"github.com/ericfitz/agentmesh/internal/secret"
 	"github.com/ericfitz/agentmesh/internal/store/dialect"
@@ -276,7 +276,7 @@ func (d *DB) InTx(ctx context.Context, fn func(tx *sql.Tx) error) error {
 const serializable = "SET TRANSACTION ISOLATION LEVEL SERIALIZABLE"
 
 // InSerializableTx is InTx with a serializable transaction, begun the same
-// way on both engines: a plain BeginTx (go-ora v2.9.0 refuses any
+// way on both engines: a plain BeginTx (go-ora refuses any
 // sql.TxOptions isolation) and SET TRANSACTION ISOLATION LEVEL SERIALIZABLE
 // as each attempt's first statement. Every InTx rule applies (retries, the
 // session discard rule, ErrNotRetried, ErrCommitUnknown, described errors).

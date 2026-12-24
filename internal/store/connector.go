@@ -13,7 +13,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/stdlib"
-	goora "github.com/sijms/go-ora/v2"
+	goora "github.com/sijms/go-ora/v3"
 
 	"github.com/ericfitz/agentmesh/internal/secret"
 	"github.com/ericfitz/agentmesh/internal/store/dialect"
@@ -408,7 +408,8 @@ func (s *oraSession) noteLost(err error) {
 // error is described (code or class only).
 //
 // Keep the socket-first order: go-ora's Close alone sends a logoff, and a
-// clean logoff commits an open transaction on Oracle. Cutting the socket
+// clean logoff commits an open transaction on Oracle (v3.0.1 too:
+// TestSession_CloseRollsBack). Cutting the socket
 // first makes the server see a lost session and roll the abandoned
 // transaction back, which the applier relies on when it discards a session
 // interrupted by its own deadline (errDeadline) with a seed still open.
@@ -491,6 +492,14 @@ func (s *oraSession) ResetSession(ctx context.Context) error {
 	return s.Connection.ResetSession(ctx)
 }
 
+// CheckNamedValue binds times as time stamps (ora.BindTime).
+func (s *oraSession) CheckNamedValue(nv *driver.NamedValue) error {
+	if ora.BindTime(nv) {
+		return nil
+	}
+	return s.Connection.CheckNamedValue(nv)
+}
+
 // oraTx notes the BeginTx ctx after Commit and Rollback.
 type oraTx struct {
 	driver.Tx
@@ -516,6 +525,14 @@ func (t *oraTx) Rollback() error {
 type oraStmt struct {
 	*goora.Stmt
 	s *oraSession
+}
+
+// CheckNamedValue binds times as time stamps (ora.BindTime).
+func (st *oraStmt) CheckNamedValue(nv *driver.NamedValue) error {
+	if ora.BindTime(nv) {
+		return nil
+	}
+	return st.Stmt.CheckNamedValue(nv)
 }
 
 func (st *oraStmt) ExecContext(ctx context.Context, args []driver.NamedValue) (driver.Result, error) {

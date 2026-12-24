@@ -13,7 +13,7 @@ import (
 // the entry named alias, compared whole and without regard to case. An entry
 // written over several lines is returned whole, on one line. An absent alias,
 // an alias defined twice, unbalanced parentheses and a missing file are
-// refused, naming the alias or the file and never a host. go-ora v2.9.0 reads
+// refused, naming the alias or the file and never a host. go-ora reads
 // no tnsnames.ora itself: it dials the descriptor through its connStr option.
 func ResolveAlias(walletDir, alias string) (string, error) {
 	path := filepath.Join(walletDir, "tnsnames.ora")

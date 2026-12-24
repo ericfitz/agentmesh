@@ -27,7 +27,7 @@ import (
 	"github.com/ericfitz/agentmesh/internal/store/ora"
 	"github.com/ericfitz/agentmesh/internal/store/pg"
 	"github.com/ericfitz/agentmesh/internal/wire"
-	"github.com/sijms/go-ora/v2/network"
+	"github.com/sijms/go-ora/v3/network"
 )
 
 func runCLI(args ...string) (code int, out string) {

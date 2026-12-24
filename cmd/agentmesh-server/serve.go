@@ -22,7 +22,7 @@ import (
 	"github.com/ericfitz/agentmesh/internal/store/pg"
 	"github.com/ericfitz/agentmesh/internal/store/wake"
 	"github.com/ericfitz/agentmesh/internal/wire"
-	"github.com/sijms/go-ora/v2/network"
+	"github.com/sijms/go-ora/v3/network"
 )
 
 // Server-token lookups (api-34): a request waits up to authLookupWait for

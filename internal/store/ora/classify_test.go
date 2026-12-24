@@ -11,10 +11,10 @@ import (
 	"testing"
 	"time"
 
-	goora "github.com/sijms/go-ora/v2"
-	"github.com/sijms/go-ora/v2/configurations"
-	"github.com/sijms/go-ora/v2/network"
-	"github.com/sijms/go-ora/v2/trace"
+	goora "github.com/sijms/go-ora/v3"
+	"github.com/sijms/go-ora/v3/configurations"
+	"github.com/sijms/go-ora/v3/network"
+	"github.com/sijms/go-ora/v3/trace"
 
 	"github.com/ericfitz/agentmesh/internal/store/dialect"
 )
@@ -152,7 +152,6 @@ func TestClassify_DriverTextFormats(t *testing.T) {
 	for _, text := range []string{
 		"advanced negotiation error: during receive header",
 		"TTC error: received code 99 during response reading",
-		"buffer under-run during read operation",
 		"receive abnormal packet type 1 instead of data packet",
 		"unsupported packet type: 99",
 	} {

@@ -6,7 +6,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/sijms/go-ora/v2/network"
+	"github.com/sijms/go-ora/v3/network"
 
 	"github.com/ericfitz/agentmesh/internal/store/dialect"
 )
@@ -67,8 +67,7 @@ func lostText(err error) bool {
 		case "attempt to set timeout on closed connection",
 			"closed connection",
 			"connection refused by the server due to unknown reason",
-			"not data packet", // the connection dropped inside a listener's redirect
-			"buffer under-run during read operation":
+			"not data packet": // the connection dropped inside a listener's redirect
 			return true
 		}
 		return slices.ContainsFunc(lostPrefixes, func(p string) bool { return strings.HasPrefix(text, p) })

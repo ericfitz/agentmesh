@@ -9,7 +9,7 @@ import (
 	"net/url"
 	"strconv"
 
-	goora "github.com/sijms/go-ora/v2"
+	goora "github.com/sijms/go-ora/v3"
 )
 
 // DSN builds go-ora's URL for a full connect descriptor (passed through its
@@ -35,6 +35,10 @@ func DSN(connect, user, password, walletDir string, connectTimeoutSeconds int) s
 	q.Set("connStr", connect)
 	q.Set("connection timeout", strconv.Itoa(max(connectTimeoutSeconds, 1)))
 	q.Set("server location", "UTC")
+	// go-ora v3's one round-trip login caches server properties process-wide
+	// and logs in again by itself when that fails: off, so every login is the
+	// plain sequence.
+	q.Set("fast login", "false")
 	// TLS is always on. go-ora gives an ADDRESS that names no PROTOCOL the
 	// connection's default protocol, which is TCPS only with ssl set, so with
 	// it unset such an address would connect in plain text whatever the
@@ -62,7 +66,7 @@ func DSN(connect, user, password, walletDir string, connectTimeoutSeconds int) s
 // NewConnector returns go-ora's connector for the DSN. Every raw socket is made
 // by dial (required: a nil dial is refused) through go-ora's Dialer hook and
 // wrapped in the TLS guard, so the caller can close
-// a socket whose handshake stalls: go-ora v2.9.0 does not end a stalled TLS
+// a socket whose handshake stalls: go-ora does not end a stalled TLS
 // handshake or read when the connect context ends.
 //
 // With dial set, go-ora's "connection timeout" option no longer bounds the

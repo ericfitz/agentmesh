@@ -9,8 +9,8 @@ import (
 	"net"
 	"testing"
 
-	goora "github.com/sijms/go-ora/v2"
-	"github.com/sijms/go-ora/v2/network"
+	goora "github.com/sijms/go-ora/v3"
+	"github.com/sijms/go-ora/v3/network"
 )
 
 // TestOraSession_LostConnectionDiscarded: a session whose call failed with

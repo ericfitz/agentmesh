@@ -10,7 +10,7 @@ import (
 	"net"
 
 	"github.com/jackc/pgx/v5/pgconn"
-	"github.com/sijms/go-ora/v2/network"
+	"github.com/sijms/go-ora/v3/network"
 )
 
 // DescribeError is for the test harness and admin tooling only; production
