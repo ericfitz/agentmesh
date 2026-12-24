@@ -249,3 +249,21 @@ func TestHistory_RejectsBothCursors(t *testing.T) {
 		t.Fatalf("History(before+after) err = %v, want ErrBadQuery", err)
 	}
 }
+
+func TestPadded(t *testing.T) {
+	for n, want := range map[int]int{1: 8, 8: 8, 9: 16, 16: 16, 17: 32, 200: 256, 500: 512} {
+		in := make([]int64, n)
+		for i := range in {
+			in[i] = int64(i + 1)
+		}
+		got := padded(in)
+		if len(got) != want {
+			t.Errorf("padded(%d) has %d values, want %d", n, len(got), want)
+		}
+		for i, v := range got {
+			if i < n && v != in[i] || i >= n && v != in[n-1] {
+				t.Fatalf("padded(%d)[%d] = %d", n, i, v)
+			}
+		}
+	}
+}

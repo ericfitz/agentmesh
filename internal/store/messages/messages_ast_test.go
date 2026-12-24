@@ -13,15 +13,14 @@ import (
 )
 
 // writes matches SQL that changes the messages or message_metadata table in
-// place: an UPDATE or MERGE of either, or an upsert helper's table argument
-// (checked separately). Case is ignored; any whitespace may separate the
-// words, and "?" stands for a part of the text that is not a literal.
+// place: an UPDATE or MERGE of either. Case is ignored; any whitespace may
+// separate the words, and "?" stands for a part of the text that is not a
+// literal.
 var writes = regexp.MustCompile(`(?is)\b(update|merge\s+into)\s+(only\s+)?"?(messages|message_metadata)\b`)
 
 // violations returns the places of src (a Go source file) that build SQL
-// changing a message row in place: every string literal, every concatenation
-// of literals (a non-literal part reads as "?"), and every call of a method
-// named Upsert whose first argument is one of the two tables.
+// changing a message row in place: every string literal and every concatenation
+// of literals (a non-literal part reads as "?").
 func violations(t *testing.T, name string, src any) []string {
 	t.Helper()
 	fset := token.NewFileSet()
@@ -62,12 +61,6 @@ func violations(t *testing.T, name string, src any) []string {
 			if n.Kind == token.STRING && writes.MatchString(fold(n)) {
 				report(n, "SQL that updates a message")
 			}
-		case *ast.CallExpr:
-			if sel, ok := n.Fun.(*ast.SelectorExpr); ok && sel.Sel.Name == "Upsert" && len(n.Args) > 0 {
-				if tbl := strings.Trim(fold(n.Args[0]), `"`); tbl == "messages" || tbl == "message_metadata" {
-					report(n, "Upsert of a message table")
-				}
-			}
 		}
 		return true
 	})
@@ -104,14 +97,12 @@ func TestRule_message_03_NoUpdatePath(t *testing.T) {
 // a source can write an update, and passes on reads and inserts.
 func TestRule_message_03_CheckerSeesUpdates(t *testing.T) {
 	bad := map[string]string{
-		"literal":        "package p\nvar q = \"UPDATE messages SET content = 'x'\"\n",
-		"lower case":     "package p\nvar q = \"update  messages set redacted = 1\"\n",
-		"concatenated":   "package p\nvar q = \"UPDATE \" + \"messages SET x = 1\"\n",
-		"raw string":     "package p\nvar q = `UPDATE\n\tmessages SET x = 1`\n",
-		"metadata":       "package p\nvar q = \"UPDATE message_metadata SET meta_value = ''\"\n",
-		"merge":          "package p\nvar q = \"MERGE INTO messages m USING dual ON (1=1)\"\n",
-		"upsert":         "package p\nfunc f(d D) { d.Upsert(\"messages\", nil, nil) }\n",
-		"upsert (const)": "package p\nfunc f(d D) { _ = d.Upsert(\"message_metadata\", nil, nil) }\n",
+		"literal":      "package p\nvar q = \"UPDATE messages SET content = 'x'\"\n",
+		"lower case":   "package p\nvar q = \"update  messages set redacted = 1\"\n",
+		"concatenated": "package p\nvar q = \"UPDATE \" + \"messages SET x = 1\"\n",
+		"raw string":   "package p\nvar q = `UPDATE\n\tmessages SET x = 1`\n",
+		"metadata":     "package p\nvar q = \"UPDATE message_metadata SET meta_value = ''\"\n",
+		"merge":        "package p\nvar q = \"MERGE INTO messages m USING dual ON (1=1)\"\n",
 	}
 	for name, src := range bad {
 		if len(violations(t, name+".go", src)) == 0 {
@@ -123,7 +114,6 @@ func TestRule_message_03_CheckerSeesUpdates(t *testing.T) {
 		"insert":        "package p\nvar q = \"INSERT INTO messages (seq) VALUES (1)\"\n",
 		"other table":   "package p\nvar q = \"UPDATE counters SET value = 1\"\n",
 		"similar name":  "package p\nvar q = \"UPDATE messages_archive SET x = 1\"\n",
-		"upsert other":  "package p\nfunc f(d D) { d.Upsert(\"counters\", nil, nil) }\n",
 		"comment only":  "package p\n// UPDATE messages is never issued\nvar x = 1\n",
 		"select update": "package p\nvar q = \"SELECT 1 FROM messages FOR UPDATE\"\n",
 	}

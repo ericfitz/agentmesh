@@ -83,41 +83,6 @@ func (Dialect) ForUpdate(wait time.Duration) (setup, suffix, reset string, err e
 	return "", " FOR UPDATE WAIT " + strconv.FormatInt(int64(s), 10), "", nil
 }
 
-// Upsert is MERGE INTO table USING (SELECT :1 AS k ... FROM dual): each
-// placeholder appears once, so the arguments are the same as Postgres's.
-// The key columns are never in the UPDATE SET.
-func (d Dialect) Upsert(table string, keyCols, setCols []string) string {
-	dialect.MustIdent(table)
-	dialect.MustIdent(keyCols...)
-	dialect.MustIdent(setCols...)
-	if len(keyCols) == 0 {
-		panic("dialect: Upsert needs at least one key column")
-	}
-	cols := append(append([]string{}, keyCols...), setCols...)
-	sel := make([]string, len(cols))
-	vals := make([]string, len(cols))
-	for i, c := range cols {
-		sel[i] = d.Placeholder(i+1) + " AS " + c
-		vals[i] = "s." + c
-	}
-	on := make([]string, len(keyCols))
-	for i, c := range keyCols {
-		on[i] = "t." + c + " = s." + c
-	}
-	var b strings.Builder
-	b.WriteString("MERGE INTO " + table + " t USING (SELECT " + strings.Join(sel, ", ") + " FROM dual) s")
-	b.WriteString(" ON (" + strings.Join(on, " AND ") + ")")
-	if len(setCols) > 0 {
-		set := make([]string, len(setCols))
-		for i, c := range setCols {
-			set[i] = "t." + c + " = s." + c
-		}
-		b.WriteString(" WHEN MATCHED THEN UPDATE SET " + strings.Join(set, ", "))
-	}
-	b.WriteString(" WHEN NOT MATCHED THEN INSERT (" + strings.Join(cols, ", ") + ") VALUES (" + strings.Join(vals, ", ") + ")")
-	return b.String()
-}
-
 // SessionChildHint keeps a large IN list from scanning unrelated owners' rows.
 // The table and index must match the unaliased DELETE. The plan tests check
 // the actual range scan because Oracle can silently ignore a hint.

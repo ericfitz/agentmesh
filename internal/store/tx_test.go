@@ -41,26 +41,6 @@ func (f *fakeExecer) ExecContext(_ context.Context, q string, args ...any) (sql.
 	return nil, err
 }
 
-func TestExecUpsert_SecondTryOnOracleOnly(t *testing.T) {
-	oraDup := fmt.Errorf("x: %w", network.NewOracleError(1))
-	f := &fakeExecer{errs: []error{oraDup, nil}}
-	if _, err := ExecUpsert(t.Context(), f, ora.Dialect{}, "MERGE", 1); err != nil || len(f.calls) != 2 {
-		t.Errorf("Oracle: err %v, %d calls; want nil, 2", err, len(f.calls))
-	}
-	f = &fakeExecer{errs: []error{oraDup, oraDup, nil}}
-	if _, err := ExecUpsert(t.Context(), f, ora.Dialect{}, "MERGE", 1); err == nil || len(f.calls) != 2 {
-		t.Errorf("Oracle, two violations: err %v, %d calls; want the error, 2", err, len(f.calls))
-	}
-	f = &fakeExecer{errs: []error{fmt.Errorf("x: %w", network.NewOracleError(1400)), nil}}
-	if _, err := ExecUpsert(t.Context(), f, ora.Dialect{}, "MERGE", 1); err == nil || len(f.calls) != 1 {
-		t.Errorf("Oracle, other error: err %v, %d calls; want the error, 1", err, len(f.calls))
-	}
-	f = &fakeExecer{errs: []error{fmt.Errorf("x: %w", &pgconn.PgError{Code: "23505"}), nil}}
-	if _, err := ExecUpsert(t.Context(), f, pg.Dialect{}, "INSERT", 1); err == nil || len(f.calls) != 1 {
-		t.Errorf("Postgres: err %v, %d calls; want the error, 1", err, len(f.calls))
-	}
-}
-
 func TestOraInsertReturningID_OutBindLast(t *testing.T) {
 	f := &fakeExecer{}
 	if _, err := (ora.Dialect{}).InsertReturningID(t.Context(), f, "INSERT INTO probe (name, n) VALUES (:1, :2)", "a", 1); err != nil {
@@ -272,9 +252,7 @@ func TestErrors_Described(t *testing.T) {
 			t.Errorf("InTx fn %s: fn's error did not come back unchanged", c.name)
 		}
 		check("commit "+c.name, fakeDB(t, c.cause).InTx(t.Context(), func(*sql.Tx) error { return nil }), c.cause, c.want, pg.Dialect{})
-		_, err := ExecUpsert(t.Context(), &fakeExecer{errs: []error{c.cause}}, pg.Dialect{}, "INSERT", 1)
-		check("upsert "+c.name, err, c.cause, c.want, pg.Dialect{})
-		_, err = (ora.Dialect{}).InsertReturningID(t.Context(), &fakeExecer{errs: []error{c.cause}}, "INSERT INTO probe (name) VALUES (:1)", "a")
+		_, err := (ora.Dialect{}).InsertReturningID(t.Context(), &fakeExecer{errs: []error{c.cause}}, "INSERT INTO probe (name) VALUES (:1)", "a")
 		check("insert returning id "+c.name, err, c.cause, (ora.Dialect{}).Classify(c.cause), ora.Dialect{})
 	}
 	if err := fakeDB(t, nil).InTx(t.Context(), func(*sql.Tx) error { return mine }); err != mine { //nolint:errorlint // fn's own error must come back unwrapped

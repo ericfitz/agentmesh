@@ -12,8 +12,6 @@ import (
 	"github.com/ericfitz/agentmesh/internal/store"
 	"github.com/ericfitz/agentmesh/internal/store/dialect"
 	"github.com/ericfitz/agentmesh/internal/store/hook"
-	"github.com/ericfitz/agentmesh/internal/store/ora"
-	"github.com/ericfitz/agentmesh/internal/store/pg"
 	"github.com/ericfitz/agentmesh/internal/store/ports"
 )
 
@@ -106,7 +104,7 @@ func lockOne(ctx context.Context, q dialect.Execer, d dialect.Dialect, id int64)
 	}
 	p := d.Placeholder
 	var raw rawRow
-	found, err := dialect.LockRead(ctx, q, d, store.LockWait, func(err error) error { return describe(d, "idrow: lock", err) }, func(suffix string) (err error) {
+	found, err := store.LockRead(ctx, q, d, store.LockWait, "idrow: lock", func(suffix string) (err error) {
 		raw, err = scanRaw(d, "idrow: lock", q.QueryRowContext(ctx,
 			"SELECT id, name, kind, CASE WHEN admin = "+p(1)+" THEN 1 ELSE 0 END, scope_id, retired_at"+
 				" FROM identities WHERE id = "+p(2)+suffix,
@@ -138,7 +136,7 @@ func scanRaw(d dialect.Dialect, op string, row *sql.Row) (rawRow, error) {
 		return rawRow{}, sql.ErrNoRows
 	}
 	if err != nil {
-		return rawRow{}, describe(d, op, err)
+		return rawRow{}, store.Describe(d, op, err)
 	}
 	return r, nil
 }
@@ -165,11 +163,4 @@ func scanView(d dialect.Dialect, op string, row *sql.Row) (access.IdentityView, 
 		return access.IdentityView{}, err
 	}
 	return buildView(r)
-}
-
-func describe(d dialect.Dialect, op string, err error) error {
-	if d.Engine() == dialect.Oracle {
-		return ora.Describe(op, err)
-	}
-	return pg.Describe(op, err)
 }

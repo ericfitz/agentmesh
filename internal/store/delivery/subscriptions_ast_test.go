@@ -24,7 +24,7 @@ func TestSubscriptionCap_InsertSites(t *testing.T) {
 
 func checkWriteSites(t *testing.T, table string, write *regexp.Regexp, want map[string]int) {
 	t.Helper()
-	checkSQLSites(t, table+" writes", func(file *ast.File) []string { return writeSites(file, table, write) }, want)
+	checkSQLSites(t, table+" writes", func(file *ast.File) []string { return writeSites(file, write) }, want)
 }
 
 func checkSQLSites(t *testing.T, label string, scan func(*ast.File) []string, want map[string]int) {
@@ -64,7 +64,7 @@ func checkSQLSites(t *testing.T, label string, scan func(*ast.File) []string, wa
 var subscriptionWrite = regexp.MustCompile(`(?i)\b(?:insert|merge)\s+into\s+(?:[\w"]+\.)?"?subscriptions\b`)
 
 // Fold concatenated literals, treating each placeholder or expression as
-// unknown. Check the dialect Upsert helper as well as literal SQL.
+// unknown.
 func writeSQL(expr ast.Expr) string {
 	switch v := expr.(type) {
 	case *ast.BasicLit:
@@ -82,7 +82,7 @@ func writeSQL(expr ast.Expr) string {
 	return "?"
 }
 
-func writeSites(file *ast.File, table string, write *regexp.Regexp) []string {
+func writeSites(file *ast.File, write *regexp.Regexp) []string {
 	var sites []string
 	for _, decl := range file.Decls {
 		name := "package"
@@ -90,12 +90,7 @@ func writeSites(file *ast.File, table string, write *regexp.Regexp) []string {
 			name = fn.Name.Name
 		}
 		ast.Inspect(decl, func(n ast.Node) bool {
-			switch v := n.(type) {
-			case *ast.CallExpr:
-				if sel, ok := v.Fun.(*ast.SelectorExpr); ok && sel.Sel.Name == "Upsert" && len(v.Args) > 0 && strings.EqualFold(strings.Trim(writeSQL(v.Args[0]), `"`), table) {
-					sites = append(sites, name)
-					return false // The first argument already identified the table.
-				}
+			switch n.(type) {
 			case *ast.BinaryExpr, *ast.BasicLit:
 				sql := writeSQL(n.(ast.Expr))
 				if hits := write.FindAllStringIndex(sql, -1); len(hits) > 0 {
@@ -114,7 +109,6 @@ func writeSites(file *ast.File, table string, write *regexp.Regexp) []string {
 func TestSubscriptionCap_RecognizesWrites(t *testing.T) {
 	const src = `package p
 var q="INSERT " + "INTO subscriptions (id) VALUES (" + bind(1) + ")"
-func newRow() { _=d.Upsert("subscriptions",nil,nil) }
 func another() { _="merge Into \n app.subscriptions"; _="insert into subscriptions_archive" }
 func read() { _="SELECT * FROM subscriptions" }
 `
@@ -122,7 +116,7 @@ func read() { _="SELECT * FROM subscriptions" }
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := strings.Join(writeSites(file, "subscriptions", subscriptionWrite), ","); got != "package,newRow,another" {
+	if got := strings.Join(writeSites(file, subscriptionWrite), ","); got != "package,another" {
 		t.Fatalf("writers: %s", got)
 	}
 }

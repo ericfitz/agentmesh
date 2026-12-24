@@ -403,7 +403,7 @@ func (s *oraSession) Close() error {
 	if err == nil || closedTransport(err) {
 		return nil
 	}
-	return describe(ora.Dialect{}, "store: close oracle session", err)
+	return Describe(ora.Dialect{}, "store: close oracle session", err)
 }
 
 // closedTransport reports the error of a write or read on a socket that was

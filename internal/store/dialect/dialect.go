@@ -102,13 +102,6 @@ type Dialect interface {
 	// is not rounded up further: the applier's release relies on WAIT 4
 	// ending inside its 5 s context.
 	ForUpdate(wait time.Duration) (setup, suffix, reset string, err error)
-	// Upsert inserts a row of keyCols then setCols, bound in that order at
-	// placeholders 1 to n, or updates setCols of the row whose keyCols match.
-	// Run it through store.ExecUpsert. keyCols must carry a unique
-	// constraint: without one Oracle's MERGE inserts duplicates. The names
-	// must be lower-case SQL identifiers written in code; any other name
-	// panics.
-	Upsert(table string, keyCols, setCols []string) string
 	// SessionChildHint follows DELETE on a session child with no table alias.
 	// An unknown child panics.
 	SessionChildHint(child SessionChild) string

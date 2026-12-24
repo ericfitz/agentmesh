@@ -80,7 +80,7 @@ func parseAuthorization(vals []string) (Presented, *Error) {
 	case strings.EqualFold(scheme, "Basic"):
 		return parseBasic(rest)
 	case strings.EqualFold(scheme, "Bearer"):
-		if len(rest) > maxAuthSecretBytes || strings.ContainsAny(rest, " \t\r\n") || !ValidLine(rest) {
+		if len(rest) > maxAuthSecretBytes || strings.ContainsAny(rest, " \t\r\n") || !name.ValidLine(rest) {
 			return Presented{}, InvalidClient()
 		}
 		return Presented{Bearer: secret.New(rest)}, nil
@@ -110,7 +110,7 @@ func parseBasic(encoded string) (Presented, *Error) {
 		return Presented{}, InvalidClient()
 	}
 	sec, err := url.QueryUnescape(rawSec)
-	if err != nil || sec == "" || len(sec) > maxAuthSecretBytes || !ValidLine(sec) {
+	if err != nil || sec == "" || len(sec) > maxAuthSecretBytes || !name.ValidLine(sec) {
 		return Presented{}, InvalidClient()
 	}
 	return Presented{

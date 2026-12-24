@@ -322,51 +322,6 @@ func TestClassify_LostConnection(t *testing.T) {
 	})
 }
 
-func TestUpsert(t *testing.T) {
-	storetest.EachEngine(t, func(t *testing.T, env *storetest.Env) {
-		d, db := env.DB.Dialect(), env.DB.SQL()
-		stmt := d.Upsert("probe", []string{"name"}, []string{"n"})
-		count := func(name string) (rows, n int64) {
-			t.Helper()
-			if err := db.QueryRowContext(t.Context(), "SELECT count(*), max(n) FROM probe WHERE name = "+d.Placeholder(1), name).Scan(&rows, &n); err != nil {
-				t.Fatal(safe(env.DB, err))
-			}
-			return rows, n
-		}
-		name := env.Unique("up")
-		for _, n := range []int64{1, 2} {
-			if _, err := store.ExecUpsert(t.Context(), db, d, stmt, name, n); err != nil {
-				t.Fatal(safe(env.DB, err))
-			}
-		}
-		if rows, n := count(name); rows != 1 || n != 2 {
-			t.Fatalf("after two upserts: %d rows, n = %d; want 1 row, n = 2", rows, n)
-		}
-
-		second := env.SecondPool(t)
-		for i := range 20 {
-			name := env.Unique("upc")
-			start := make(chan struct{})
-			errs := make([]error, 2)
-			var wg sync.WaitGroup
-			for j, p := range []*sql.DB{db, second.SQL()} {
-				wg.Go(func() {
-					<-start
-					_, errs[j] = store.ExecUpsert(t.Context(), p, d, stmt, name, int64(j))
-				})
-			}
-			close(start)
-			wg.Wait()
-			if err := errors.Join(errs...); err != nil {
-				t.Fatalf("round %d: %s", i+1, safe(env.DB, err))
-			}
-			if rows, _ := count(name); rows != 1 {
-				t.Fatalf("round %d: %d rows, want 1", i+1, rows)
-			}
-		}
-	})
-}
-
 func TestNowPlus(t *testing.T) {
 	storetest.EachEngine(t, func(t *testing.T, env *storetest.Env) {
 		d := env.DB.Dialect()

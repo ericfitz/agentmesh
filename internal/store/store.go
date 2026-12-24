@@ -141,7 +141,7 @@ func openWith(ctx context.Context, cfg Config, inner driver.Connector, extra []s
 	defer cancel()
 	if err := db.PingContext(pctx); err != nil {
 		_ = db.Close()
-		return nil, describe(d, "store: open "+string(cfg.Engine)+" store", err)
+		return nil, Describe(d, "store: open "+string(cfg.Engine)+" store", err)
 	}
 	return &DB{db: db, d: d, owner: cfg.Owner}, nil
 }
@@ -197,10 +197,12 @@ func (d *DB) Class(err error) dialect.Class { return d.d.Classify(err) }
 // class under the store's dialect, never driver text (the dialect.Describe
 // rule). The cause stays reachable through errors.Is/As. Describe errors
 // before logging them or putting them in a response.
-func (d *DB) Describe(op string, err error) error { return describe(d.d, op, err) }
+func (d *DB) Describe(op string, err error) error { return Describe(d.d, op, err) }
 
-// describe is Describe for a dialect.
-func describe(dl dialect.Dialect, op string, err error) error {
+// Describe labels err with op and its server code (SQLSTATE or ORA-) or, for
+// any other error, its class under dl, never driver text (the dialect.Describe
+// rule). The cause stays reachable through errors.Is/As.
+func Describe(dl dialect.Dialect, op string, err error) error {
 	var pe *pgconn.PgError
 	var oe *network.OracleError
 	switch {
@@ -306,7 +308,7 @@ func (d *DB) run(ctx context.Context, setup string, fn func(tx *sql.Tx) error) e
 func (d *DB) attempt(ctx context.Context, setup string, fn func(tx *sql.Tx) error) (retry bool, err error) {
 	conn, err := d.db.Conn(ctx)
 	if err != nil {
-		return retryable(d.Class(err)), describe(d.d, "store: transaction", err)
+		return retryable(d.Class(err)), Describe(d.d, "store: transaction", err)
 	}
 	defer func() {
 		// go-ora runs Commit and Rollback under the transaction's ctx; once it
@@ -328,7 +330,7 @@ func (d *DB) attempt(ctx context.Context, setup string, fn func(tx *sql.Tx) erro
 			}
 			return nil
 		}); err != nil {
-			return retryable(d.Class(err)), describe(d.d, "store: transaction", err)
+			return retryable(d.Class(err)), Describe(d.d, "store: transaction", err)
 		}
 	}
 	tx, err := conn.BeginTx(ctx, nil)
@@ -336,7 +338,7 @@ func (d *DB) attempt(ctx context.Context, setup string, fn func(tx *sql.Tx) erro
 		if d.Class(err) == dialect.LostConnection {
 			discard(conn)
 		}
-		return retryable(d.Class(err)), describe(d.d, "store: transaction", err)
+		return retryable(d.Class(err)), Describe(d.d, "store: transaction", err)
 	}
 	finished := false
 	defer func() {
@@ -380,12 +382,12 @@ func (d *DB) attempt(ctx context.Context, setup string, fn func(tx *sql.Tx) erro
 		case rerr != nil && !lost:
 			return false, &attemptError{
 				text: label + "the rollback after an error of class " + c.String() +
-					" failed, not retried (" + describe(d.d, "rollback", rerr).Error() + ")",
+					" failed, not retried (" + Describe(d.d, "rollback", rerr).Error() + ")",
 				errs: causes,
 			}
 		}
 		if own {
-			return retryable(c), describe(d.d, "store: set transaction", ferr)
+			return retryable(c), Describe(d.d, "store: set transaction", ferr)
 		}
 		return retryable(c), ferr
 	}
@@ -398,10 +400,10 @@ func (d *DB) attempt(ctx context.Context, setup string, fn func(tx *sql.Tx) erro
 		// definite outcome, not an unknown one: the error keeps its class
 		// and is retried when the class is retryable.
 		if c := d.Class(cerr); definiteAtCommit(c) {
-			return retryable(c), describe(d.d, "store: commit", cerr)
+			return retryable(c), Describe(d.d, "store: commit", cerr)
 		}
 		waitForCleanup(cleanup)
-		return false, fmt.Errorf("%w: %w", ErrCommitUnknown, describe(d.d, "store: commit", cerr))
+		return false, fmt.Errorf("%w: %w", ErrCommitUnknown, Describe(d.d, "store: commit", cerr))
 	}
 	return false, nil
 }
@@ -471,20 +473,4 @@ func pause(ctx context.Context) error {
 	case <-ctx.Done():
 		return ctx.Err()
 	}
-}
-
-// ExecUpsert runs stmt, a Dialect.Upsert statement. On Oracle two sessions
-// merging one new key can leave the second with ORA-00001, so a
-// UniqueViolation there runs the statement once more (it then finds the
-// row). Postgres's ON CONFLICT needs no second try and never gets one. Its
-// error is described.
-func ExecUpsert(ctx context.Context, q dialect.Execer, d dialect.Dialect, stmt string, args ...any) (sql.Result, error) {
-	res, err := q.ExecContext(ctx, stmt, args...)
-	if err != nil && d.Engine() == dialect.Oracle && d.Classify(err) == dialect.UniqueViolation {
-		res, err = q.ExecContext(ctx, stmt, args...)
-	}
-	if err != nil {
-		return nil, describe(d, "store: upsert", err)
-	}
-	return res, nil
 }
