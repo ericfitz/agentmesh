@@ -113,7 +113,8 @@ func open(ctx context.Context, cfg Config, dial func(context.Context, string, st
 		dsn := ora.DSN(cfg.Connect, cfg.User, cfg.Password.Reveal(), cfg.WalletDir, int((connectTimeout+time.Second-1)/time.Second))
 		inner, err := ora.NewConnector(dsn, dial)
 		if err != nil {
-			return nil, err
+			// NewConnector's own error, fixed text without the connect string.
+			return nil, fmt.Errorf("store: open %s store: %w", cfg.Engine, err)
 		}
 		return openWith(ctx, cfg, inner, []string{dsn}, tlsQuery)
 	default:
