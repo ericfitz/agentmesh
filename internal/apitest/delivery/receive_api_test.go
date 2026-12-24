@@ -7,6 +7,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
+	"maps"
+	"net/http"
 	"slices"
 	"strings"
 	"testing"
@@ -435,5 +438,100 @@ func (r receiving) refusedAfterCheck(t *testing.T, body any, code problem.Code, 
 		if e := db.SQL().QueryRowContext(t.Context(), q+d.Placeholder(1), sessionRowID(t, r.session)).Scan(&n); e != nil || n != 0 {
 			t.Fatalf("pending after refused receive: count=%d err=%v", n, e)
 		}
+	}
+}
+
+// An admin whose only read grant comes from the admins group loses it before
+// LockCaller: receive must use the locked principal, so the pending batch
+// replays empty and its acknowledgment moves nothing (delivery-24, delivery-27).
+func TestReceive_AfterCallerDemoted(t *testing.T) {
+	in := apitest.StartReal(t)
+	a := fixture.NewAgent(t, in.Env, fixture.WithAdmin())
+	sender := fixture.NewAgent(t, in.Env)
+	adminsRead, err := channels.CreationEntry(0, "admins", []string{"read"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	senderWrite, err := channels.CreationEntry(sender.ID, "", []string{"read", "write"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := receiving{in: in, agent: a, channel: fixture.NewChannel(t, in.Env, a, adminsRead, senderWrite)}
+	if status, _ := in.Do(t, "PUT", subPath(r.channel), &a, nil); status != 200 {
+		t.Fatalf("subscribe: HTTP %d", status)
+	}
+	other := r
+	other.agent = sender
+	other.send(t, r.channel, map[string]string{"content": "before session"})
+	r.session = openSession(t, in, a, map[string]string{"backlog": "none"}, 201)
+	seq := other.send(t, r.channel, map[string]string{"content": "waiting"})
+	first := r.batch(t, nil, seq)
+	if first.Gaps == nil || len(*first.Gaps) != 1 {
+		t.Fatal("missing gap before demotion")
+	}
+	before := r.position(t)
+	if !before.seq.Valid || !before.gap.Valid {
+		t.Fatal("missing pending position")
+	}
+
+	reached, release := hook.Pause(t, "delivery.receive.before_lock")
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, "POST", in.URL+r.path(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer "+a.Token)
+	type answer struct {
+		status int
+		header http.Header
+		raw    []byte
+		err    error
+	}
+	done := make(chan answer, 1)
+	go func() {
+		resp, err := in.Client.Do(req)
+		if err != nil {
+			done <- answer{err: err}
+			return
+		}
+		defer func() { _ = resp.Body.Close() }()
+		raw, err := io.ReadAll(resp.Body)
+		done <- answer{resp.StatusCode, resp.Header, raw, err}
+	}()
+	defer release()
+	select {
+	case <-reached:
+	case <-ctx.Done():
+		t.Fatal("receive never reached caller lock")
+	}
+	d := in.Env.DB.Dialect()
+	if _, err := in.Env.DB.SQL().ExecContext(ctx, "UPDATE identities SET admin="+d.Placeholder(1)+" WHERE id="+d.Placeholder(2), d.Bool(false), a.ID); err != nil {
+		t.Fatal(err)
+	}
+	release()
+	got := <-done
+	if got.err != nil {
+		t.Fatal("receive transport failed")
+	}
+	var again api.Batch
+	if got.status != 200 || json.Unmarshal(got.raw, &again) != nil || again.Messages == nil {
+		t.Fatalf("demoted receive: HTTP %d %s", got.status, apitest.Redact(got.raw))
+	}
+	if len(again.Messages) != 0 || again.Gaps != nil || again.BatchToken == nil || *again.BatchToken != *first.BatchToken {
+		t.Fatalf("demoted receive: %d messages, gaps %t, same token %t, want 0, false, true",
+			len(again.Messages), again.Gaps != nil, again.BatchToken != nil && *again.BatchToken == *first.BatchToken)
+	}
+	names := slices.Sorted(maps.Keys(got.header))
+	if !slices.Equal(names, []string{"Cache-Control", "Content-Length", "Content-Type", "Date", "X-Request-Id"}) ||
+		got.header.Get("Cache-Control") != "no-store" || got.header.Get("Content-Type") != "application/json" {
+		t.Fatalf("demoted receive: headers %v", got.header)
+	}
+	if r.position(t) != before {
+		t.Fatal("demoted receive moved the cursor, gap or acknowledgement")
+	}
+	idle := r.batch(t, map[string]string{"ack": *first.BatchToken})
+	if idle.BatchToken != nil || idle.Gaps != nil || r.position(t) != before {
+		t.Fatal("acknowledgement of an unreadable channel returned data or advanced")
 	}
 }
