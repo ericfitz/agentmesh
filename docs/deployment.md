@@ -156,7 +156,7 @@ the start, naming the item. Units are in the names.
 | `db_connect` | required | See below. |
 | `db_user` | required | The login. |
 | `db_password_file` | required | A file holding the password on one line. |
-| `db_wallet_dir` | none | Oracle only; an existing directory. |
+| `db_wallet_dir` | none | Oracle only; an existing directory. Its `cwallet.sso` holds a private key: the server and the `admin` commands refuse it when its group or others can access it. |
 | `db_allow_plaintext` | `false` | `true` or `false`, nothing else. Postgres only (`true` is refused with db_engine `oracle`). Development only: see below. |
 | `db_owner` | required | The schema owner's name. |
 | `db_runtime_role` | none | Required by `admin schema apply`. |
@@ -258,6 +258,12 @@ volume gives a non-root server its files through a group (`fsGroup`), which is
 refused too: copy them to a memory-backed `emptyDir` with an init container
 that sets the owner and mode 0400. Do not run the server as root to get around
 this.
+
+The same mode rule covers the wallet's `cwallet.sso`, the one file of
+`db_wallet_dir` the server reads that holds a private key (run `chmod 600` on
+it after unzipping the wallet, and mount it as a secret the same way). The
+server does not check the file's owner or the directory, so a root-owned
+mounted secret that the server can read still works.
 
 **Postgres TLS is required.** `db_connect` must set `sslmode=verify-full`, and
 every host in it must be reached over TCP: the server checks the string and

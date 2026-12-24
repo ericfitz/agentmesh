@@ -397,6 +397,12 @@ func build(get func(string) string, list []string) (Config, error) {
 		if fi, err := os.Stat(c.DBWalletDir); err != nil || !fi.IsDir() {
 			return Config{}, errors.New("config: db_wallet_dir must be an existing directory")
 		}
+		// cwallet.sso holds the client's private key, and is the one wallet
+		// file go-ora reads: DSN sets no wallet password, so never
+		// ewallet.p12. A missing file is the driver's to report.
+		if fi, err := os.Stat(filepath.Join(c.DBWalletDir, "cwallet.sso")); err == nil && secret.CheckMode(fi) != nil {
+			return Config{}, errors.New("config: db_wallet_dir: cwallet.sso must not be accessible by group or others")
+		}
 	}
 	c.DBOwner, c.DBRuntimeRole = get("db_owner"), get("db_runtime_role")
 	if !namePattern.MatchString(c.DBOwner) {
