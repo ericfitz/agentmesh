@@ -190,12 +190,17 @@ func TestRule_log_05_Outcomes_ResetCredential(t *testing.T) {
 		t.Fatalf("missing: %d, want 404", st)
 	}
 	wantAudit(t, in, "not_found", op, 2, "not_found", adm.Name, "999999999")
+	// A bad session header is refused after the target is known.
+	if st, _ := in.Do(t, "POST", "/v1/identities/999999999/reset-credential", &adm, nil, "Agentmesh-Session", "999999999"); st != 404 {
+		t.Fatalf("bad session: %d, want 404", st)
+	}
+	wantAudit(t, in, "bad session", op, 3, "not_found", adm.Name, "999999999")
 	// Id 0 is refused by the schema before the handler: no line.
 	if st := reset(&adm, "0"); st != 400 {
 		t.Fatalf("id 0: %d, want 400", st)
 	}
-	if got := auditLines(t, in, op); len(got) != 2 {
-		t.Fatalf("a middleware refusal wrote a line: %d lines, want 2", len(got))
+	if got := auditLines(t, in, op); len(got) != 3 {
+		t.Fatalf("a middleware refusal wrote a line: %d lines, want 3", len(got))
 	}
 
 	live := fixture.NewAgent(t, in.Env)
@@ -205,15 +210,15 @@ func TestRule_log_05_Outcomes_ResetCredential(t *testing.T) {
 	if st := reset(nil, strconv.FormatInt(live.ID, 10)); st != 401 {
 		t.Fatalf("anonymous: %d, want 401", st)
 	}
-	if got := auditLines(t, in, op); len(got) != 2 {
-		t.Fatalf("refused callers changed the audit lines: %d, want 2", len(got))
+	if got := auditLines(t, in, op); len(got) != 3 {
+		t.Fatalf("refused callers changed the audit lines: %d, want 3", len(got))
 	}
 	if st := reset(&adm, strconv.FormatInt(live.ID, 10)); st != 200 {
 		t.Fatalf("success: %d, want 200", st)
 	}
-	wantAudit(t, in, "ok", op, 3, "ok", adm.Name, strconv.FormatInt(live.ID, 10))
-	if got := auditLines(t, in, op); got[2]["target_name"] != live.Name {
-		t.Fatalf("success line %v, want target_name %q", got[2], live.Name)
+	wantAudit(t, in, "ok", op, 4, "ok", adm.Name, strconv.FormatInt(live.ID, 10))
+	if got := auditLines(t, in, op); got[3]["target_name"] != live.Name {
+		t.Fatalf("success line %v, want target_name %q", got[3], live.Name)
 	} else if got[0]["target_name"] != nil {
 		t.Fatalf("a failed attempt logged target_name: %v", got[0])
 	}

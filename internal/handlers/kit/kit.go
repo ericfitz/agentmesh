@@ -229,6 +229,8 @@ func BeginAttempt(ctx context.Context, log *slog.Logger, operation string) *Atte
 func (a *Attempt) Target(target string) { a.target = target }
 
 // Attr adds an attribute to the line (the fixed keys stay the caller's to read).
+// As with Target, pass only a name that passed validation, an integer id or a
+// fixed value, never request text that was not validated.
 func (a *Attempt) Attr(at slog.Attr) { a.attrs = append(a.attrs, at) }
 
 // Skip drops the line: the attempt repeats one already audited (an

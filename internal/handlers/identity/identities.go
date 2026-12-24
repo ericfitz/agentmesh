@@ -357,6 +357,7 @@ func (h Handlers) ResetCredential(ctx context.Context, req api.ResetCredentialRe
 	// From here the caller is an administrator: every result is audited (Decision 34).
 	// The target is always the path id (an integer); the name goes in target_name on success.
 	attempt := kit.BeginAttempt(ctx, h.d.Log, "reset_credential")
+	attempt.Target(strconv.FormatInt(req.IdentityId, 10))
 	defer attempt.Finish(&err)
 	if _, err := kit.Session(ctx, h.d, p, req.Params.AgentmeshSession); err != nil {
 		return nil, err
@@ -365,7 +366,6 @@ func (h Handlers) ResetCredential(ctx context.Context, req api.ResetCredentialRe
 		return nil, problem.New(problem.NotFound, "The identity was not found.")
 	}
 
-	attempt.Target(strconv.FormatInt(req.IdentityId, 10))
 	hook.Reach(ctx, "identity.reset.before_lock")
 
 	var (

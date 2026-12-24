@@ -4,8 +4,10 @@ package identity_test
 
 import (
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/ericfitz/agentmesh/internal/api"
@@ -221,6 +223,14 @@ func runAdminWriteActorRace(t *testing.T, wantStatus int, wantCode string, mutat
 				t.Fatalf("%s = %d (%s), want %d %s", tc.name, got.status, safeErrCode(got.raw), wantStatus, wantCode)
 			}
 			checkUnchanged(t)
+			// A caller refused at the in-transaction recheck is not audited
+			// (ADR 0005 Decision 34).
+			for line := range strings.SplitSeq(a.LogText(), "\n") {
+				var rec map[string]any
+				if json.Unmarshal([]byte(line), &rec) == nil && rec["audit"] == true && rec["actor"] == actor.Name {
+					t.Fatalf("%s: refused caller was audited: operation %v outcome %v", tc.name, rec["operation"], rec["outcome"])
+				}
+			}
 		})
 	}
 }
