@@ -51,7 +51,7 @@ func credentialJWKsToAPI(keys []credential.JWK) *api.Jwks {
 }
 
 func (h Handlers) failAttempt(clientID, addr string) {
-	if h.s.Attempts != nil && addr != "" {
+	if h.s.Attempts != nil {
 		h.s.Attempts.Fail(clientID, addr)
 	}
 }
@@ -68,7 +68,12 @@ func (h Handlers) RegisterClient(ctx context.Context, _ api.RegisterClientReques
 	}
 
 	addr := middleware.SourceAddressFrom(ctx)
-	if h.s.Attempts != nil && addr != "" {
+	if h.s.Attempts != nil {
+		// An empty address means AddressLimit is not in the chain: never run
+		// an authentication endpoint without the failed-attempt limit (api-32).
+		if addr == "" {
+			return nil, errors.New("identity: no source address for the attempt limit")
+		}
 		if ra, blocked := h.s.Attempts.Blocked("", addr); blocked {
 			return oauthErr(ctx, oauth.TooManyRequests(ra)), nil
 		}
@@ -79,6 +84,26 @@ func (h Handlers) RegisterClient(ctx context.Context, _ api.RegisterClientReques
 	if presented.Basic {
 		h.failAttempt("", addr)
 		return oauthErr(ctx, oauth.InvalidClient()), nil
+	}
+
+	// The enrollment token is judged before the metadata (api-13), so a bad
+	// token is charged as a failed attempt whatever the body holds. Register
+	// rechecks it in the transaction before spending it.
+	if presented.Bearer.IsZero() {
+		if h.d.Settings.Registration == identities.ModeEnrollment {
+			return h.registerTxError(ctx, addr, "", 0, "", false, identities.ErrTokenRequired)
+		}
+	} else {
+		if h.d.DB == nil || h.s.Identities == nil {
+			return nil, problem.New(problem.Internal, problem.DetailInternal)
+		}
+		token, err := h.s.Identities.PeekEnrollToken(ctx, h.d.DB.SQL(), presented.Bearer.Reveal())
+		if err != nil {
+			return h.registerTxError(ctx, addr, "", 0, "", false, err)
+		}
+		if token.Replaces && token.IdentityID != nil && !middleware.AcquireClient(ctx, *token.IdentityID) {
+			return oauthErr(ctx, oauth.TooManyRequests(time.Second)), nil
+		}
 	}
 
 	// The body the oauth middleware checked, never the generated request body.
@@ -126,17 +151,6 @@ func (h Handlers) RegisterClient(ctx context.Context, _ api.RegisterClientReques
 		Token:  presented.Bearer,
 	}
 
-	// The credential, never the submitted name, determines the slot.
-	// Register rechecks the token in the transaction before spending it.
-	if !reg.Token.IsZero() {
-		token, err := h.s.Identities.PeekEnrollToken(ctx, h.d.DB.SQL(), reg.Token.Reveal())
-		if err != nil {
-			return h.registerTxError(ctx, addr, method, 0, "", false, err)
-		}
-		if token.Replaces && token.IdentityID != nil && !middleware.AcquireClient(ctx, *token.IdentityID) {
-			return oauthErr(ctx, oauth.TooManyRequests(time.Second)), nil
-		}
-	}
 	hook.Reach(ctx, "identity.register.before_lock")
 	var out identities.Registered
 	txErr := h.d.DB.InTx(ctx, func(tx *sql.Tx) error {
@@ -208,5 +222,6 @@ func (h Handlers) registerTxError(ctx context.Context, addr, method string, targ
 	if oerr != nil {
 		return oauthErr(ctx, oerr), nil
 	}
-	return nil, problem.New(problem.Internal, problem.DetailInternal)
+	// Unexpected: the response error handler logs its type and answers 500.
+	return nil, txErr
 }

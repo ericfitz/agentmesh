@@ -821,26 +821,25 @@ func TestRule_glossary_03_RegistrationNames(t *testing.T) {
 }
 
 func TestRegister_BadTokenRateLimited(t *testing.T) {
-	// Override AddressLimit to 100/min while keeping cfg.RateAuthPerMinute = 3
+	// Override AddressLimit to 100/min while keeping cfg.RateAuthPerMinute = 1
 	// for oauth.Attempts so the 429 proves the enrollment-token store-error
-	// charge and Attempts.Blocked path through production wiring.
+	// charge and Attempts.Blocked path through production wiring. One failure
+	// a minute, so no stall short of a minute refills the bucket between the
+	// two requests.
 	in := apitest.StartRealWithAddressLimit(t, 100, func(c *config.Config) {
 		c.Registration = "enrollment"
-		c.RateAuthPerMinute = 3
+		c.RateAuthPerMinute = 1
 		c.TrustedProxies = []netip.Prefix{netip.MustParsePrefix("127.0.0.1/32")}
 	})
 
-	for i := range 3 {
-		st, hdr, raw := rawReq(t, in, http.MethodPost, "/oauth/register", "application/json",
-			`{"client_name":"rl-a"}`,
-			"Authorization", "Bearer amenr_bad_token_guess",
-			"X-Forwarded-For", "198.51.100.10")
-		assertOAuthJSONErr(t, st, hdr, raw, http.StatusUnauthorized, "invalid_client")
-		_ = i
-	}
-
-	// Fourth failed attempt from the same resolved source address is 429 with Retry-After.
 	st, hdr, raw := rawReq(t, in, http.MethodPost, "/oauth/register", "application/json",
+		`{"client_name":"rl-a"}`,
+		"Authorization", "Bearer amenr_bad_token_guess",
+		"X-Forwarded-For", "198.51.100.10")
+	assertOAuthJSONErr(t, st, hdr, raw, http.StatusUnauthorized, "invalid_client")
+
+	// The second attempt from the same resolved source address is 429 with Retry-After.
+	st, hdr, raw = rawReq(t, in, http.MethodPost, "/oauth/register", "application/json",
 		`{"client_name":"rl-a"}`,
 		"Authorization", "Bearer amenr_bad_token_guess",
 		"X-Forwarded-For", "198.51.100.10")
@@ -856,4 +855,25 @@ func TestRegister_BadTokenRateLimited(t *testing.T) {
 		"Authorization", "Bearer amenr_bad_token_guess",
 		"X-Forwarded-For", "198.51.100.11")
 	assertOAuthJSONErr(t, st, hdr, raw, http.StatusUnauthorized, "invalid_client")
+}
+
+// A bad enrollment token is judged before the metadata, so it is charged as a
+// failed attempt whatever the body holds; a missing one is refused the same way.
+func TestRegister_TokenBeforeMetadata(t *testing.T) {
+	in := apitest.StartRealWithAddressLimit(t, 100, func(c *config.Config) {
+		c.Registration = "enrollment"
+		c.RateAuthPerMinute = 1
+		c.TrustedProxies = []netip.Prefix{netip.MustParsePrefix("127.0.0.1/32")}
+	})
+	for i, auth := range []string{"Bearer amenr_bad_token_guess", ""} {
+		hdrs := []string{"X-Forwarded-For", "198.51.100." + strconv.Itoa(20+i)}
+		if auth != "" {
+			hdrs = append(hdrs, "Authorization", auth)
+		}
+		body := `{"client_name":"tm","token_endpoint_auth_method":"none"}`
+		st, hdr, raw := rawReq(t, in, http.MethodPost, "/oauth/register", "application/json", body, hdrs...)
+		assertOAuthJSONErr(t, st, hdr, raw, http.StatusUnauthorized, "invalid_client")
+		st, hdr, raw = rawReq(t, in, http.MethodPost, "/oauth/register", "application/json", body, hdrs...)
+		assertOAuthJSONErr(t, st, hdr, raw, http.StatusTooManyRequests, "temporarily_unavailable")
+	}
 }

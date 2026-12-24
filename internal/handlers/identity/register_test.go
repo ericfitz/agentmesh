@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ericfitz/agentmesh/internal/api"
 	"github.com/ericfitz/agentmesh/internal/credential"
@@ -273,4 +274,29 @@ func TestEnrollTxError_CommitUnknownTarget(t *testing.T) {
 			t.Errorf("unexpected commit_unknown on non-commit error: %v", lines[0])
 		}
 	})
+}
+
+// An unexpected store error reaches the response error handler as it is, which
+// logs its type with the request id before answering 500.
+func TestRegisterTxError_UnexpectedReturnedAsIs(t *testing.T) {
+	h := Handlers{d: kit.Deps{Log: slog.New(slog.DiscardHandler)}}
+	txErr := errors.New("boom")
+	resp, err := h.registerTxError(t.Context(), "127.0.0.1", authMethodSecret, 0, "", false, txErr)
+	if resp != nil || err != txErr { //nolint:errorlint // the identical error, unwrapped
+		t.Fatalf("resp=%v err=%v, want the store error itself", resp, err)
+	}
+}
+
+// With the attempt limiter wired and no source address, registration and client
+// update fail instead of running unlimited.
+func TestRegisterClient_NoSourceAddressFails(t *testing.T) {
+	h := Handlers{s: Stores{Attempts: oauth.NewAttempts(1, time.Now)}}
+	resp, err := h.RegisterClient(t.Context(), api.RegisterClientRequestObject{})
+	if resp != nil || err == nil {
+		t.Fatalf("resp=%v err=%v, want an error", resp, err)
+	}
+	upd, err := h.UpdateClient(t.Context(), api.UpdateClientRequestObject{ClientId: "a"})
+	if upd != nil || err == nil || !strings.Contains(err.Error(), "no source address") {
+		t.Fatalf("update resp=%v err=%v, want the missing-address error", upd, err)
+	}
 }

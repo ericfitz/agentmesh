@@ -62,8 +62,12 @@ func (s *Store) checkLiveAgent(ctx context.Context, tx *sql.Tx, identityID int64
 // rotation (identity-25) must enforce that the method is unchanged and revoke
 // server tokens and rotate the registration token in the same transaction.
 func (s *Store) SetSecret(ctx context.Context, tx *sql.Tx, identityID int64, hash string) error {
-	if identityID <= 0 || !credential.ValidHash(hash) {
+	if identityID <= 0 {
 		return ErrBadInput
+	}
+	// The server computed the hash, so a bad one is its fault, not bad input.
+	if !credential.ValidHash(hash) {
+		return errors.New("identities: secret hash is not a lowercase hex SHA-256")
 	}
 	if err := s.checkLiveAgent(ctx, tx, identityID); err != nil {
 		return err

@@ -177,8 +177,8 @@ func TestRule_identity_20_OneValidCredential(t *testing.T) {
 		// committed transaction so rollback cannot hide a partial write).
 		for _, badHash := range []string{"", raw2.Reveal(), strings.ToUpper(hash2), hash2[:63], hash2 + "a", strings.Repeat("g", 64)} {
 			if err := env.DB.InTx(ctx, func(tx *sql.Tx) error {
-				if serr := s.SetSecret(ctx, tx, agent.ID(), badHash); !errors.Is(serr, identities.ErrBadInput) {
-					t.Errorf("SetSecret(badHash len=%d) = %v, want ErrBadInput", len(badHash), serr)
+				if serr := s.SetSecret(ctx, tx, agent.ID(), badHash); serr == nil || errors.Is(serr, identities.ErrBadInput) {
+					t.Errorf("SetSecret(badHash len=%d) = %v, want a server fault", len(badHash), serr)
 				}
 				return nil
 			}); err != nil {

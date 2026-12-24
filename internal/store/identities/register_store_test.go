@@ -3,6 +3,7 @@
 package identities_test
 
 import (
+	"context"
 	"crypto/ed25519"
 	"crypto/rand"
 	"database/sql"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/ericfitz/agentmesh/internal/credential"
 	"github.com/ericfitz/agentmesh/internal/secret"
+	"github.com/ericfitz/agentmesh/internal/store/dialect"
 	"github.com/ericfitz/agentmesh/internal/store/hook"
 	"github.com/ericfitz/agentmesh/internal/store/identities"
 	"github.com/ericfitz/agentmesh/internal/store/ports/portstest"
@@ -295,8 +297,8 @@ func TestRegister_Atomic(t *testing.T) {
 			_, err := s.Register(t.Context(), tx, identities.Registration{Name: agentName}, "unknown")
 			return err
 		})
-		if !errors.Is(err, identities.ErrBadInput) {
-			t.Fatalf("unknown mode err = %v, want ErrBadInput", err)
+		if err == nil || errors.Is(err, identities.ErrBadInput) {
+			t.Fatalf("unknown mode err = %v, want a server fault", err)
 		}
 	})
 }
@@ -633,6 +635,48 @@ func TestRegister_ReplaceConcurrentRace(t *testing.T) {
 		}
 		if rv, err := s.LookupRegToken(t.Context(), env.DB.SQL(), resB.reg.Agent.RegToken.Reveal()); err != nil || !rv.Valid() || rv.IdentityID() != origID {
 			t.Fatalf("winner reg token = (%+v, %v), want valid for %d", rv, err, origID)
+		}
+	})
+}
+
+// A new-agent registration waits a bounded time for its enrollment token row:
+// with the row held elsewhere it fails as a lock timeout, not by hanging.
+func TestRegister_HeldTokenRowTimesOut(t *testing.T) {
+	storetest.EachEngine(t, func(t *testing.T, env *storetest.Env) {
+		// A generous bound so a hang fails the test instead of blocking it.
+		ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+		defer cancel()
+		s := newStore(env.DB, true)
+
+		var (
+			id  int64
+			raw secret.String
+		)
+		if err := env.DB.InTx(ctx, func(tx *sql.Tx) error {
+			tok, r, err := s.IssueEnrollToken(ctx, tx, identities.NewEnrollToken{Uses: 1, Lifetime: identities.DefaultEnrollLifetime})
+			id, raw = tok.ID, r
+			return err
+		}); err != nil {
+			t.Fatalf("IssueEnrollToken: %v", err)
+		}
+
+		holder, err := env.DB.SQL().BeginTx(ctx, nil)
+		if err != nil {
+			t.Fatal(env.DB.Describe("begin", err))
+		}
+		defer func() { _ = holder.Rollback() }()
+		var held int64
+		if err := holder.QueryRowContext(ctx,
+			"SELECT id FROM enroll_tokens WHERE id = "+env.DB.Dialect().Placeholder(1)+" FOR UPDATE", id).Scan(&held); err != nil {
+			t.Fatal(env.DB.Describe("hold token row", err))
+		}
+
+		err = env.DB.InTx(ctx, func(tx *sql.Tx) error {
+			_, err := s.Register(ctx, tx, identities.Registration{Name: env.Unique("held"), Token: raw}, identities.ModeEnrollment)
+			return err
+		})
+		if err == nil || env.DB.Class(err) != dialect.LockTimeout {
+			t.Fatalf("Register over a held token row = %v, want a lock timeout", err)
 		}
 	})
 }

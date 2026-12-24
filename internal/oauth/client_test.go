@@ -266,3 +266,13 @@ func TestClientAssertion_Accepted(t *testing.T) {
 		t.Fatalf("client = %+v, recorded %q", got, recorded)
 	}
 }
+
+// With the attempt limiter wired and no source address, authentication fails
+// instead of running unlimited.
+func TestAuthenticator_NoSourceAddressFails(t *testing.T) {
+	a := NewAuthenticator(nil, nil, NewAttempts(1, time.Now), "")
+	_, err := a.Client(t.Context(), nil, "")
+	if err == nil || errors.Is(err, ErrClient) {
+		t.Fatalf("err = %v, want a server fault", err)
+	}
+}
