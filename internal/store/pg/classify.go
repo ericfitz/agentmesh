@@ -21,7 +21,7 @@ func Describe(op string, err error) error {
 }
 
 // Classify sorts a Postgres error by its SQLSTATE. Go-level errors are
-// dialect.ClassifyGo's.
+// dialect.ClassifyGo's, and pgx's ErrConnClosed is LostConnection.
 func Classify(err error) dialect.Class {
 	if err == nil {
 		return dialect.Other
@@ -30,7 +30,10 @@ func Classify(err error) dialect.Class {
 	if errors.As(err, &pe) {
 		return codeClass(pe.Code)
 	}
-	c, _ := dialect.ClassifyGo(err)
+	c, ok := dialect.ClassifyGo(err)
+	if !ok && errors.Is(err, pgconn.ErrConnClosed) {
+		return dialect.LostConnection
+	}
 	return c
 }
 
@@ -44,7 +47,9 @@ func codeClass(code string) dialect.Class {
 		return dialect.Serialization
 	case "40P01":
 		return dialect.Deadlock
-	case "57P01":
+	// The server is stopping, crashing or starting, or it ended the session on
+	// a timeout.
+	case "57P01", "57P02", "57P03", "57P05", "25P03", "25P04":
 		return dialect.LostConnection
 	case "23502", "23503", "23514", "22001", "23001", "22003", "23P01":
 		return dialect.Constraint

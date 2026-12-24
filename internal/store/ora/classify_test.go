@@ -11,7 +11,10 @@ import (
 	"testing"
 	"time"
 
+	goora "github.com/sijms/go-ora/v2"
+	"github.com/sijms/go-ora/v2/configurations"
 	"github.com/sijms/go-ora/v2/network"
+	"github.com/sijms/go-ora/v2/trace"
 
 	"github.com/ericfitz/agentmesh/internal/store/dialect"
 )
@@ -73,6 +76,11 @@ func TestClassify_Codes(t *testing.T) {
 		{"ORA-12547", oraErr(12547), dialect.LostConnection},
 		{"ORA-12570", oraErr(12570), dialect.LostConnection},
 		{"ORA-12571", oraErr(12571), dialect.LostConnection},
+		{"ORA-01014", oraErr(1014), dialect.LostConnection},
+		{"ORA-12500", oraErr(12500), dialect.LostConnection},
+		{"ORA-12525", oraErr(12525), dialect.LostConnection},
+		{"ORA-12529", oraErr(12529), dialect.LostConnection},
+		{"ORA-16456", oraErr(16456), dialect.LostConnection},
 		{"ORA-01555", oraErr(1555), dialect.Serialization},
 		{"go-ora ErrConnReset (break after a cancel)", fmt.Errorf("op: %w", network.ErrConnReset), dialect.Other},
 		{"ORA-01400", oraErr(1400), dialect.Constraint},
@@ -104,8 +112,57 @@ func TestClassify_Codes(t *testing.T) {
 			{"ORA-02391", oraErr(2391), dialect.SessionLimit},
 			{"ORA-12518", oraErr(12518), dialect.SessionLimit},
 			{"ORA-12519", oraErr(12519), dialect.SessionLimit},
+			{"ORA-12531", oraErr(12531), dialect.SessionLimit},
+			{"ORA-12540", oraErr(12540), dialect.SessionLimit},
+			{"ORA-12549", oraErr(12549), dialect.SessionLimit},
 		})
 	})
+}
+
+// TestClassify_DriverText: go-ora reports these lost or refused connections as
+// plain text with no ORA- code (#243). The errors come from the driver itself,
+// so a driver upgrade that rewords one fails here instead of answering 500.
+func TestClassify_DriverText(t *testing.T) {
+	closed := func() *network.Session {
+		return network.NewSession(&configurations.ConnectionConfig{}, trace.NilTracer())
+	}
+	_, lost := closed().GetByte()
+	check(t, []row{
+		{"write on a closed session", closed().WriteFinalPacket(), dialect.LostConnection},
+		{"read on a closed session", lost, dialect.LostConnection},
+		{"listener answers with a marker packet", dialListener(t, []byte{0, 11, 0, 0, 12, 0, 0, 0, 1, 0, 2}), dialect.LostConnection},
+		{"listener drops inside a redirect", dialListener(t, []byte{0, 10, 0, 0, 5, 0, 0, 0, 0, 0}), dialect.LostConnection},
+		{"described", Describe("op", lost), dialect.LostConnection},
+		{"joined", errors.Join(errors.New("x"), lost), dialect.LostConnection},
+		{"after the context ended", errors.Join(context.Canceled, lost), dialect.Other},
+		{"longer text", errors.New("x: closed connection"), dialect.Other},
+	})
+}
+
+// dialListener returns go-ora's error for a listener that answers the connect
+// packet with reply, then closes the connection.
+func dialListener(t *testing.T, reply []byte) error {
+	t.Helper()
+	ln, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = ln.Close() }()
+	go func() {
+		c, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer func() { _ = c.Close() }()
+		_, _ = c.Read(make([]byte, 4096))
+		_, _ = c.Write(reply)
+	}()
+	conn, err := goora.NewConnector("oracle://u:p@" + ln.Addr().String() + "/svc").Connect(t.Context())
+	if err == nil {
+		_ = conn.Close()
+	}
+	t.Logf("go-ora: %v", err)
+	return err
 }
 
 func TestForUpdate_RefusesNonPositiveWait(t *testing.T) {
