@@ -248,3 +248,50 @@ func stalled() bool {
 	n := runtime.Stack(buf, true)
 	return strings.Contains(string(buf[:n]), "stallingConnector.Connect")
 }
+
+// TestOpen_OracleCanceledMidConnect: a context that ends while go-ora is
+// connecting ends the attempt by closing its socket. go-ora never sees that
+// context: on its end it tears the session down from a second goroutine,
+// which races with the connect (run with -race) and can dereference nil.
+func TestOpen_OracleCanceledMidConnect(t *testing.T) {
+	ln, conns := listen(t)
+	port := ln.Addr().(*net.TCPAddr).Port
+	for range 20 {
+		ctx, cancel := context.WithCancel(context.Background())
+		accepted := make(chan net.Conn, 1)
+		go func() {
+			c := <-conns
+			cancel()
+			accepted <- c
+		}()
+		db, err := Open(ctx, testConfig(dialect.Oracle, port))
+		if err == nil {
+			_ = db.Close()
+		}
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("Open = %v, want context.Canceled", err)
+		}
+		_ = (<-accepted).Close()
+		for deadline := time.Now().Add(2 * time.Second); dialing() && time.Now().Before(deadline); {
+			time.Sleep(time.Millisecond)
+		}
+		if dialing() {
+			t.Fatal("the dial is still running")
+		}
+	}
+}
+
+// TestDial_UsesConnectContext: the dial is bounded by the connect's own
+// context, not by the unending one the Oracle driver is given.
+func TestDial_UsesConnectContext(t *testing.T) {
+	ln, _ := listen(t)
+	ended, cancel := context.WithCancel(context.Background())
+	cancel()
+	c, err := Dial(context.WithValue(context.Background(), dialContextKey{}, ended), "tcp", ln.Addr().String())
+	if c != nil {
+		_ = c.Close()
+	}
+	if !errors.Is(err, context.Canceled) {
+		t.Errorf("Dial = %v, want context.Canceled", err)
+	}
+}

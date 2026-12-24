@@ -284,8 +284,8 @@ func (p *Poller) poll(ctx context.Context) {
 // (database/sql dials under the context of whatever asks for the connection,
 // so a query's bound would cut the dial too).
 func (p *Poller) connect(ctx context.Context) error {
-	// Not cut by Stop: go-ora v2.9.0 races with itself (a data race in its
-	// own Session) when a connect's context ends mid-connect. A Stop that
+	// Not cut by Stop. (go-ora's own race on a connect context that ends is
+	// kept from it by the store's connector.) A Stop that
 	// arrives during a connect waits for it (at most ConnectTimeout); the
 	// poll then returns without a read.
 	cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), ConnectTimeout)

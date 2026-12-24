@@ -51,11 +51,22 @@ func (s *socketSet) closeAll() bool {
 	return true
 }
 
+// dialContextKey holds the context Dial dials under, where the driver was
+// given one that never ends (sessionConnector.Connect).
+type dialContextKey struct{}
+
+func dialContext(ctx context.Context) context.Context {
+	if c, ok := ctx.Value(dialContextKey{}).(context.Context); ok {
+		return c
+	}
+	return ctx
+}
+
 // Dial makes a raw socket for a driver and registers it with the connect
 // attempt in ctx, if any, so a stalled handshake can be ended by closing it.
 func Dial(ctx context.Context, network, addr string) (net.Conn, error) {
 	var d net.Dialer
-	c, err := d.DialContext(ctx, network, addr)
+	c, err := d.DialContext(dialContext(ctx), network, addr)
 	if err != nil {
 		return nil, err
 	}

@@ -100,8 +100,16 @@ func (c *sessionConnector) Connect(ctx context.Context) (driver.Conn, error) {
 	}()
 
 	done := make(chan connected, 1)
+	// go-ora tears a session down from a second goroutine when the context of
+	// its connect ends, which races with the connect and can dereference nil
+	// (#205). It gets a context that never ends: the socket close above ends
+	// the handshake, and Dial still dials under ctx.
+	inner := ctx
+	if c.oracle {
+		inner = context.WithValue(context.WithoutCancel(ctx), dialContextKey{}, ctx)
+	}
 	go func() {
-		conn, err := c.inner.Connect(ctx)
+		conn, err := c.inner.Connect(inner)
 		done <- connected{conn, err}
 	}()
 	var r connected

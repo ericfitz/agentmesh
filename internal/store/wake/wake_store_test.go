@@ -691,7 +691,7 @@ func TestWake_SlowFirstReadAfterReconnect(t *testing.T) {
 }
 
 // Regression test for #45: while a reconnect is blocked inside Connect (which
-// cannot be canceled mid-flight due to go-ora v2.9.0), StopContext closes
+// is not cut by Stop), StopContext closes
 // subscriptions immediately and returns ctx.Err() at its bound rather than
 // adding up to ConnectTimeout (10 s) to server shutdown.
 func TestWake_StopContextBoundedDuringSlowConnect(t *testing.T) {
