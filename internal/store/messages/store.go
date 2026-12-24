@@ -10,9 +10,9 @@ import (
 	"fmt"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/ericfitz/agentmesh/internal/access"
+	"github.com/ericfitz/agentmesh/internal/name"
 	"github.com/ericfitz/agentmesh/internal/store"
 	"github.com/ericfitz/agentmesh/internal/store/channels"
 	"github.com/ericfitz/agentmesh/internal/store/counters"
@@ -78,29 +78,6 @@ type Appended struct {
 
 func bad(why string) error { return fmt.Errorf("%w: %s", ErrBadMessage, why) }
 
-// text reports whether s is valid UTF-8 without a NUL (glossary-01).
-func text(s string) bool { return utf8.ValidString(s) && strings.IndexByte(s, 0) < 0 }
-
-// line reports whether s is a line (glossary-02): text without C0 and C1
-// controls, the line and paragraph separators, and the bidi embeddings,
-// overrides, isolates and marks. The empty string is a line.
-func line(s string) bool {
-	if !text(s) {
-		return false
-	}
-	for _, r := range s {
-		switch {
-		case r < 0x20, r >= 0x7f && r <= 0x9f,
-			r == 0x2028, r == 0x2029,
-			r >= 0x202a && r <= 0x202e,
-			r >= 0x2066 && r <= 0x2069,
-			r == 0x200e, r == 0x200f, r == 0x061c:
-			return false
-		}
-	}
-	return true
-}
-
 // stored validates the fields and returns the metadata entries that are
 // stored (an entry with an empty value is not, message-22) and the message's
 // size_bytes.
@@ -123,14 +100,14 @@ func stored(m NewMessage) (meta map[string]string, size int, err error) {
 		}
 		return nil, 0, bad("content is not valid UTF-8 without NUL")
 	}
-	if len(m.Subject) > MaxSubjectBytes || !line(m.Subject) {
+	if len(m.Subject) > MaxSubjectBytes || !name.ValidLine(m.Subject) {
 		return nil, 0, bad("subject")
 	}
 	if m.Session != nil {
 		if m.Session.ID() <= 0 || m.Session.IdentityID() != m.Sender.ID() {
 			return nil, 0, bad("session does not belong to the sender")
 		}
-		if d := m.Session.DisplayName(); len(d) > MaxDisplayNameBytes || !line(d) {
+		if d := m.Session.DisplayName(); len(d) > MaxDisplayNameBytes || !name.ValidLine(d) {
 			return nil, 0, bad("display name")
 		}
 	}
@@ -138,13 +115,13 @@ func stored(m NewMessage) (meta map[string]string, size int, err error) {
 	for k, v := range m.Metadata {
 		// A key is checked even when its value is empty: map keys are not
 		// normalized (api-04), so the schema's key rules apply to every key.
-		if k == "" || len(k) > MaxMetaKeyBytes || !line(k) {
+		if k == "" || len(k) > MaxMetaKeyBytes || !name.ValidLine(k) {
 			return nil, 0, bad("metadata key")
 		}
 		if v == "" {
 			continue // never stored (glossary-06, message-22)
 		}
-		if len(v) > MaxMetaValueBytes || !line(v) {
+		if len(v) > MaxMetaValueBytes || !name.ValidLine(v) {
 			return nil, 0, bad("metadata value")
 		}
 		if meta == nil {

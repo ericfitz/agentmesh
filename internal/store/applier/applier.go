@@ -20,8 +20,6 @@ import (
 
 	"github.com/ericfitz/agentmesh/internal/store"
 	"github.com/ericfitz/agentmesh/internal/store/dialect"
-	"github.com/ericfitz/agentmesh/internal/store/ora"
-	"github.com/ericfitz/agentmesh/internal/store/pg"
 	"github.com/ericfitz/agentmesh/internal/store/schema"
 )
 
@@ -611,10 +609,7 @@ func (r *run) describe(op string, err error) error {
 	if errors.Is(err, errDie) {
 		return err
 	}
-	if r.d.Engine() == dialect.Oracle {
-		return ora.Describe("applier: "+op, err)
-	}
-	return pg.Describe("applier: "+op, err)
+	return store.Describe(r.d, "applier: "+op, err)
 }
 
 // discard closes the pinned session instead of returning it to the pool

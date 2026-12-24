@@ -75,7 +75,7 @@ func record(ctx context.Context, db *store.DB, tx *sql.Tx, name, value string) (
 	d := db.Dialect()
 	p := d.Placeholder
 	var recorded string
-	found, err := dialect.LockRead(ctx, tx, d, store.LockWait, func(err error) error { return db.Describe("sharedsettings: lock", err) }, func(suffix string) error {
+	found, err := store.LockRead(ctx, tx, d, store.LockWait, "sharedsettings: lock", func(suffix string) error {
 		return tx.QueryRowContext(ctx, "SELECT value FROM shared_settings WHERE name = "+p(1)+suffix, name).Scan(&recorded) //nolint:gosec // dialect placeholder and suffix only; the name is bound
 	})
 	if err != nil {

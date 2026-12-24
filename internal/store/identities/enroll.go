@@ -89,7 +89,7 @@ func (s *Store) LockEnrollToken(ctx context.Context, tx *sql.Tx, id int64) error
 	d := s.db.Dialect()
 	p := d.Placeholder
 	var found int64
-	_, err := dialect.LockRead(ctx, tx, d, store.LockWait, func(err error) error { return s.db.Describe("identities: lock enroll token", err) }, func(suffix string) error {
+	_, err := store.LockRead(ctx, tx, d, store.LockWait, "identities: lock enroll token", func(suffix string) error {
 		return tx.QueryRowContext(ctx,
 			"SELECT id FROM enroll_tokens WHERE id = "+p(1)+suffix, //nolint:gosec // dialect text and placeholder only; id is bound
 			id).Scan(&found)
@@ -339,7 +339,7 @@ func (s *Store) RevokeEnrollToken(ctx context.Context, tx *sql.Tx, id int64) (En
 	d := s.db.Dialect()
 	p := d.Placeholder
 	var tok EnrollToken
-	found, err := dialect.LockRead(ctx, tx, d, store.LockWait, func(err error) error { return s.db.Describe("identities: lock enroll token", err) }, func(suffix string) (err error) {
+	found, err := store.LockRead(ctx, tx, d, store.LockWait, "identities: lock enroll token", func(suffix string) (err error) {
 		tok, err = scanEnrollToken(tx.QueryRowContext(ctx,
 			"SELECT "+s.enrollSelectColumns()+" FROM enroll_tokens WHERE id = "+p(2)+suffix, //nolint:gosec // dialect text and placeholders only; values are bound
 			d.Bool(true), id).Scan)
@@ -473,7 +473,7 @@ func (s *Store) lockBoundTokens(ctx context.Context, tx *sql.Tx, identityID int6
 	}
 	d := s.db.Dialect()
 	where, args := s.boundTokenWhere(identityID, identityName, replacesOnly)
-	_, err := dialect.LockRead(ctx, tx, d, store.LockWait, func(err error) error { return s.db.Describe("identities: lock bound enroll tokens", err) }, func(suffix string) error {
+	_, err := store.LockRead(ctx, tx, d, store.LockWait, "identities: lock bound enroll tokens", func(suffix string) error {
 		rows, err := tx.QueryContext(ctx, "SELECT id FROM enroll_tokens WHERE "+where+" ORDER BY id"+suffix, args...) //nolint:gosec // dialect text and placeholders only; values are bound
 		if err != nil {
 			return err

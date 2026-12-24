@@ -8,6 +8,7 @@ import (
 
 	"github.com/ericfitz/agentmesh/internal/api"
 	"github.com/ericfitz/agentmesh/internal/middleware/reqjson"
+	"github.com/ericfitz/agentmesh/internal/name"
 )
 
 type jsonSchema struct {
@@ -58,7 +59,7 @@ var (
 )
 
 // checkJSONTree walks every JSON value recursively and enforces:
-//   - ValidLine on every member name and string value (glossary-01, glossary-02);
+//   - name.ValidLine on every member name and string value (glossary-01, glossary-02);
 //   - no two member names in one JSON object are equal under Unicode case folding
 //     (strings.EqualFold), preventing encoding/json case-insensitive shadowing.
 func checkJSONTree(v any) bool {
@@ -67,11 +68,11 @@ func checkJSONTree(v any) bool {
 	}
 	switch x := v.(type) {
 	case string:
-		return ValidLine(x)
+		return name.ValidLine(x)
 	case map[string]any:
 		seen := make([]string, 0, len(x))
 		for k, val := range x {
-			if !ValidLine(k) || !checkJSONTree(val) {
+			if !name.ValidLine(k) || !checkJSONTree(val) {
 				return false
 			}
 			for _, prev := range seen {

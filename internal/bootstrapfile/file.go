@@ -338,29 +338,8 @@ func strictString(n *yaml.Node) (string, bool) {
 	return n.Value, true
 }
 
-func validLine(s string) bool {
-	if !utf8.ValidString(s) {
-		return false
-	}
-	for _, r := range s {
-		switch {
-		case r <= 0x1F, r >= 0x7F && r <= 0x9F:
-			return false
-		case r == 0x2028, r == 0x2029:
-			return false
-		case r >= 0x202A && r <= 0x202E:
-			return false
-		case r >= 0x2066 && r <= 0x2069:
-			return false
-		case r == 0x200E, r == 0x200F, r == 0x061C:
-			return false
-		}
-	}
-	return true
-}
-
 func validPath(p string) bool {
-	return len(p) > 0 && len(p) <= maxPathBytes && validLine(p)
+	return len(p) > 0 && len(p) <= maxPathBytes && name.ValidLine(p)
 }
 
 // eachEntry calls fn for each item of the list n, which must be a sequence of

@@ -139,13 +139,6 @@ func TestDialect_Text(t *testing.T) {
 		{d.Limit(":3"), " FETCH FIRST :3 ROWS ONLY"},
 		{d.KeysetAfter("n", "id", ":1", ":2", ":3"), "n >= :1 AND (n > :2 OR id > :3)"},
 		{d.SessionSetup("am_owner"), `ALTER SESSION SET CURRENT_SCHEMA = "AM_OWNER" TIME_ZONE = '+00:00' NLS_SORT = BINARY NLS_COMP = BINARY`},
-		{d.Upsert("probe", []string{"name"}, []string{"n", "flag"}),
-			"MERGE INTO probe t USING (SELECT :1 AS name, :2 AS n, :3 AS flag FROM dual) s ON (t.name = s.name)" +
-				" WHEN MATCHED THEN UPDATE SET t.n = s.n, t.flag = s.flag" +
-				" WHEN NOT MATCHED THEN INSERT (name, n, flag) VALUES (s.name, s.n, s.flag)"},
-		{d.Upsert("probe", []string{"name"}, nil),
-			"MERGE INTO probe t USING (SELECT :1 AS name FROM dual) s ON (t.name = s.name)" +
-				" WHEN NOT MATCHED THEN INSERT (name) VALUES (s.name)"},
 	} {
 		if c.got != c.want {
 			t.Errorf("got  %q\nwant %q", c.got, c.want)
@@ -153,27 +146,6 @@ func TestDialect_Text(t *testing.T) {
 	}
 	if d.Bool(true) != 1 || d.Bool(false) != 0 {
 		t.Error("Bool")
-	}
-}
-
-func TestUpsert_RefusesBadNames(t *testing.T) {
-	for _, c := range []struct {
-		table      string
-		keys, sets []string
-	}{
-		{"probe; drop", []string{"name"}, nil},
-		{"probe", []string{"Name"}, nil},
-		{"probe", []string{"name"}, []string{"n = 1"}},
-		{"probe", nil, []string{"n"}},
-	} {
-		func() {
-			defer func() {
-				if recover() == nil {
-					t.Errorf("Upsert(%q, %q, %q) did not panic", c.table, c.keys, c.sets)
-				}
-			}()
-			_ = Dialect{}.Upsert(c.table, c.keys, c.sets)
-		}()
 	}
 }
 

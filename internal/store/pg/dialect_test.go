@@ -45,9 +45,6 @@ func TestDialect_Text(t *testing.T) {
 		{d.TimeParam("$2"), "$2"},
 		{d.Limit("$3"), " LIMIT $3"},
 		{d.KeysetAfter("n", "id", "$1", "$2", "$3"), "n >= $1 AND (n > $2 OR id > $3)"},
-		{d.Upsert("probe", []string{"name"}, []string{"n", "flag"}),
-			"INSERT INTO probe (name, n, flag) VALUES ($1, $2, $3) ON CONFLICT (name) DO UPDATE SET n = EXCLUDED.n, flag = EXCLUDED.flag"},
-		{d.Upsert("probe", []string{"name"}, nil), "INSERT INTO probe (name) VALUES ($1) ON CONFLICT (name) DO NOTHING"},
 	} {
 		if c.got != c.want {
 			t.Errorf("got  %q\nwant %q", c.got, c.want)
@@ -55,27 +52,6 @@ func TestDialect_Text(t *testing.T) {
 	}
 	if d.Bool(true) != true || d.Bool(false) != false {
 		t.Error("Bool")
-	}
-}
-
-func TestUpsert_RefusesBadNames(t *testing.T) {
-	for _, c := range []struct {
-		table      string
-		keys, sets []string
-	}{
-		{"probe; drop", []string{"name"}, nil},
-		{"probe", []string{"Name"}, nil},
-		{"probe", []string{"name"}, []string{"n = 1"}},
-		{"probe", nil, []string{"n"}},
-	} {
-		func() {
-			defer func() {
-				if recover() == nil {
-					t.Errorf("Upsert(%q, %q, %q) did not panic", c.table, c.keys, c.sets)
-				}
-			}()
-			_ = Dialect{}.Upsert(c.table, c.keys, c.sets)
-		}()
 	}
 }
 

@@ -10,9 +10,8 @@ import (
 	"errors"
 	"time"
 
+	"github.com/ericfitz/agentmesh/internal/store"
 	"github.com/ericfitz/agentmesh/internal/store/dialect"
-	"github.com/ericfitz/agentmesh/internal/store/ora"
-	"github.com/ericfitz/agentmesh/internal/store/pg"
 )
 
 // The counters' names.
@@ -43,11 +42,11 @@ func Bump(ctx context.Context, tx *sql.Tx, d dialect.Dialect, name string, wait 
 	p := d.Placeholder(1)
 	res, err := tx.ExecContext(ctx, "UPDATE counters SET value = value + 1 WHERE name = "+p, name) //nolint:gosec // a dialect placeholder only; the name is bound
 	if err != nil {
-		return 0, describe(d, "bump", err)
+		return 0, store.Describe(d, "counters: bump", err)
 	}
 	n, err := res.RowsAffected()
 	if err != nil {
-		return 0, describe(d, "bump", err)
+		return 0, store.Describe(d, "counters: bump", err)
 	}
 	if n != 1 {
 		return 0, errors.New("counters: the " + name + " update changed no row")
@@ -58,7 +57,7 @@ func Bump(ctx context.Context, tx *sql.Tx, d dialect.Dialect, name string, wait 
 // lock locks the counter's row with ForUpdate(wait) and returns its value.
 func lock(ctx context.Context, tx *sql.Tx, d dialect.Dialect, name string, wait time.Duration) (int64, error) {
 	var v int64
-	found, err := dialect.LockRead(ctx, tx, d, wait, func(err error) error { return describe(d, "bump", err) }, func(suffix string) error {
+	found, err := store.LockRead(ctx, tx, d, wait, "counters: bump", func(suffix string) error {
 		return tx.QueryRowContext(ctx, "SELECT value FROM counters WHERE name = "+d.Placeholder(1)+suffix, name).Scan(&v)
 	})
 	if err != nil {
@@ -87,14 +86,14 @@ func NextSeq(ctx context.Context, tx *sql.Tx, d dialect.Dialect, wait time.Durat
 	upd := "UPDATE counters SET value = value + 1, last_created_at = GREATEST(" + d.Now() + ", last_created_at) WHERE name = " + p //nolint:gosec // dialect text only; the name is bound
 	if d.Engine() == dialect.Oracle {
 		if _, err := tx.ExecContext(ctx, upd, CommitOrder); err != nil {
-			return 0, time.Time{}, describe(d, "next seq", err)
+			return 0, time.Time{}, store.Describe(d, "counters: next seq", err)
 		}
 		err = tx.QueryRowContext(ctx, "SELECT value, last_created_at FROM counters WHERE name = "+p, CommitOrder).Scan(&seq, &createdAt)
 	} else {
 		err = tx.QueryRowContext(ctx, upd+" RETURNING value, last_created_at", CommitOrder).Scan(&seq, &createdAt)
 	}
 	if err != nil {
-		return 0, time.Time{}, describe(d, "next seq", err)
+		return 0, time.Time{}, store.Describe(d, "counters: next seq", err)
 	}
 	return seq, createdAt.UTC(), nil
 }
@@ -107,19 +106,10 @@ func Read(ctx context.Context, q dialect.Queryer, d dialect.Dialect) (commitOrde
 		"SELECT MAX(CASE WHEN name = '"+CommitOrder+"' THEN value END), MAX(CASE WHEN name = '"+Watch+"' THEN value END) FROM counters").
 		Scan(&c, &w)
 	if err != nil {
-		return 0, 0, describe(d, "read", err)
+		return 0, 0, store.Describe(d, "counters: read", err)
 	}
 	if !c.Valid || !w.Valid {
 		return 0, 0, errors.New("counters: a counter row is missing")
 	}
 	return c.Int64, w.Int64, nil
-}
-
-// describe labels err with op and its server code or class, never driver
-// text; the cause stays reachable.
-func describe(d dialect.Dialect, op string, err error) error {
-	if d.Engine() == dialect.Oracle {
-		return ora.Describe("counters: "+op, err)
-	}
-	return pg.Describe("counters: "+op, err)
 }

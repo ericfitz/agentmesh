@@ -136,7 +136,7 @@ func (s *Store) lockBatch(ctx context.Context, tx dialect.Execer, who, id int64)
 	d := s.db.Dialect()
 	p := d.Placeholder
 	var state batchState
-	found, err := dialect.LockRead(ctx, tx, d, store.LockWait, func(err error) error { return s.db.Describe("delivery: lock session", err) }, func(suffix string) error {
+	found, err := store.LockRead(ctx, tx, d, store.LockWait, "delivery: lock session", func(suffix string) error {
 		stmt := "SELECT next_batch_no,last_acked_batch,pending_batch_no FROM sessions WHERE id=" + p(1) + " AND identity_id=" + p(2) + suffix
 		return tx.QueryRowContext(ctx, stmt, id, who).Scan(&state.next, &state.last, &state.pending)
 	})

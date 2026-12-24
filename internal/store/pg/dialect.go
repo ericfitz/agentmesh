@@ -4,7 +4,6 @@ import (
 	"context"
 	"regexp"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/ericfitz/agentmesh/internal/store/dialect"
@@ -85,35 +84,6 @@ func (Dialect) ForUpdate(wait time.Duration) (setup, suffix, reset string, err e
 		" FOR NO KEY UPDATE",
 		"SELECT set_config('lock_timeout', current_setting('" + savedLockTimeout + "'), true)",
 		nil
-}
-
-// Upsert is INSERT ... ON CONFLICT (keyCols) DO UPDATE SET setCols (DO
-// NOTHING when setCols is empty).
-func (d Dialect) Upsert(table string, keyCols, setCols []string) string {
-	dialect.MustIdent(table)
-	dialect.MustIdent(keyCols...)
-	dialect.MustIdent(setCols...)
-	if len(keyCols) == 0 {
-		panic("dialect: Upsert needs at least one key column")
-	}
-	cols := append(append([]string{}, keyCols...), setCols...)
-	ph := make([]string, len(cols))
-	for i := range cols {
-		ph[i] = d.Placeholder(i + 1)
-	}
-	var b strings.Builder
-	b.WriteString("INSERT INTO " + table + " (" + strings.Join(cols, ", ") + ") VALUES (" + strings.Join(ph, ", ") + ")")
-	b.WriteString(" ON CONFLICT (" + strings.Join(keyCols, ", ") + ")")
-	if len(setCols) == 0 {
-		b.WriteString(" DO NOTHING")
-		return b.String()
-	}
-	set := make([]string, len(setCols))
-	for i, c := range setCols {
-		set[i] = c + " = EXCLUDED." + c
-	}
-	b.WriteString(" DO UPDATE SET " + strings.Join(set, ", "))
-	return b.String()
 }
 
 // SessionChildHint is empty on PostgreSQL.

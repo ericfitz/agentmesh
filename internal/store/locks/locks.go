@@ -9,9 +9,8 @@ import (
 	"errors"
 	"time"
 
+	"github.com/ericfitz/agentmesh/internal/store"
 	"github.com/ericfitz/agentmesh/internal/store/dialect"
-	"github.com/ericfitz/agentmesh/internal/store/ora"
-	"github.com/ericfitz/agentmesh/internal/store/pg"
 )
 
 // ErrNoLockRow is Acquire's answer for a name with no lock row.
@@ -31,7 +30,7 @@ const BootstrapWait = 60 * time.Second
 // dialect.MaxWait, is dialect.ErrBadWait, returned before any statement.
 func Acquire(ctx context.Context, tx *sql.Tx, d dialect.Dialect, name string, wait time.Duration) error {
 	var got string
-	found, err := dialect.LockRead(ctx, tx, d, wait, func(err error) error { return describe(d, err) }, func(suffix string) error {
+	found, err := store.LockRead(ctx, tx, d, wait, "locks: acquire", func(suffix string) error {
 		return tx.QueryRowContext(ctx, "SELECT name FROM lock_rows WHERE name = "+d.Placeholder(1)+suffix, name).Scan(&got)
 	})
 	if err != nil {
@@ -41,13 +40,4 @@ func Acquire(ctx context.Context, tx *sql.Tx, d dialect.Dialect, name string, wa
 		return ErrNoLockRow
 	}
 	return nil
-}
-
-// describe labels err with its server code or class, never driver text; the
-// cause stays reachable.
-func describe(d dialect.Dialect, err error) error {
-	if d.Engine() == dialect.Oracle {
-		return ora.Describe("locks: acquire", err)
-	}
-	return pg.Describe("locks: acquire", err)
 }

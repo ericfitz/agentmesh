@@ -107,7 +107,7 @@ func (s *Store) Create(ctx context.Context, tx *sql.Tx, n NewIdentity) (v access
 func (s *Store) lockScopeState(ctx context.Context, tx *sql.Tx, scopeID int64) (string, error) {
 	d := s.db.Dialect()
 	var state string
-	found, err := dialect.LockRead(ctx, tx, d, store.LockWait, func(err error) error { return s.db.Describe("identities: lock scope", err) }, func(suffix string) error {
+	found, err := store.LockRead(ctx, tx, d, store.LockWait, "identities: lock scope", func(suffix string) error {
 		return tx.QueryRowContext(ctx, "SELECT state FROM scopes WHERE id = "+d.Placeholder(1)+suffix, scopeID).Scan(&state) //nolint:gosec // dialect placeholder and suffix only; id is bound
 	})
 	if err != nil {

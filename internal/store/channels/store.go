@@ -152,7 +152,7 @@ func (s *Store) Get(ctx context.Context, q dialect.Queryer, id int64) (Channel, 
 func (s *Store) LockLive(ctx context.Context, tx *sql.Tx, id int64) (Channel, error) {
 	d := s.db.Dialect()
 	var locked int64
-	found, err := dialect.LockRead(ctx, tx, d, store.LockWait, func(err error) error { return s.db.Describe("channels: lock", err) }, func(suffix string) error {
+	found, err := store.LockRead(ctx, tx, d, store.LockWait, "channels: lock", func(suffix string) error {
 		stmt := "SELECT id FROM channels WHERE id = " + d.Placeholder(1) + " AND live_name IS NOT NULL" + suffix
 		return tx.QueryRowContext(ctx, stmt, id).Scan(&locked)
 	})

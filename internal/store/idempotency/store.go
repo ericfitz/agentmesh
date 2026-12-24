@@ -352,7 +352,7 @@ func (s *Store) lockRow(ctx context.Context, tx *sql.Tx, id int64) (rec receipt,
 	b := &dialect.Binder{D: s.d()}
 	cols := s.columns(b)
 	where := " WHERE id = " + b.Bind(id)
-	found, err = dialect.LockRead(ctx, tx, s.d(), store.LockWait, func(err error) error { return s.describe("lock", err) }, func(suffix string) (err error) {
+	found, err = store.LockRead(ctx, tx, s.d(), store.LockWait, "idempotency: lock", func(suffix string) (err error) {
 		hook.Reach(ctx, "idempotency.before_reclaim_lock")                                                            // immediately before the locking statement
 		rec, err = scanReceipt(tx.QueryRowContext(ctx, "SELECT "+cols+" FROM idem_receipts"+where+suffix, b.Args...)) //nolint:gosec // dialect text and placeholders only; values are bound
 		hook.Reach(ctx, "idempotency.after_reclaim_lock")                                                             // the locking statement has returned
@@ -476,7 +476,7 @@ func (s *Store) lockOwn(ctx context.Context, tx *sql.Tx, c claimed) error {
 	b := &dialect.Binder{D: s.d()}
 	where := " WHERE id = " + b.Bind(c.id) + " AND attempt = " + b.Bind(c.attempt) + " AND completed_at IS NULL"
 	var id int64
-	found, err := dialect.LockRead(ctx, tx, s.d(), store.LockWait, func(err error) error { return s.describe("lock own", err) }, func(suffix string) error {
+	found, err := store.LockRead(ctx, tx, s.d(), store.LockWait, "idempotency: lock own", func(suffix string) error {
 		return tx.QueryRowContext(ctx, "SELECT id FROM idem_receipts"+where+suffix, b.Args...).Scan(&id) //nolint:gosec // dialect text and placeholders only; values are bound
 	})
 	if err != nil {

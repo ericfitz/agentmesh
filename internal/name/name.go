@@ -1,9 +1,38 @@
-// Package name validates contract name components (glossary-03) and reserved
-// names (glossary-11; ADR 0005 Decision 29). It is a leaf package shared across
-// store and handler packages so every boundary enforces one rule.
+// Package name validates contract name components (glossary-03), reserved
+// names (glossary-11; ADR 0005 Decision 29), channel names (glossary-04), and
+// one-line text fields (glossary-01, glossary-02). It is a leaf package shared
+// across store and handler packages so every boundary enforces one rule.
 package name
 
-import "strings"
+import (
+	"strings"
+	"unicode/utf8"
+)
+
+// ValidLine reports whether s obeys glossary-01 and glossary-02: valid UTF-8,
+// no NUL, no C0/C1 control characters, no line/paragraph separators, and no
+// bidi embedding, override, isolate, or mark characters. The empty string is a
+// valid line.
+func ValidLine(s string) bool {
+	if !utf8.ValidString(s) {
+		return false
+	}
+	for _, r := range s {
+		switch {
+		case r <= 0x1F, r >= 0x7F && r <= 0x9F:
+			return false
+		case r == 0x2028, r == 0x2029: // line / paragraph separator
+			return false
+		case r >= 0x202A && r <= 0x202E: // bidi embeddings and overrides
+			return false
+		case r >= 0x2066 && r <= 0x2069: // bidi isolates
+			return false
+		case r == 0x200E, r == 0x200F, r == 0x061C: // bidi marks
+			return false
+		}
+	}
+	return true
+}
 
 // ValidComponent reports whether s satisfies glossary-03: 1 to 63 bytes of
 // lowercase ASCII letters, digits, '.', '_' and '-', starting with a letter or
