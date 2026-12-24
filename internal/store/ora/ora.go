@@ -27,6 +27,9 @@ import (
 // deadline; the store bounds that read by closing the session's sockets
 // store.AbortGrace after the context ended (every call on a session, in
 // internal/store's connector).
+//
+// EnableOOB must never be set: out-of-band break bytes go to the raw
+// descriptor, around TLS (with the guarded socket it fails closed).
 func DSN(connect, user, password, walletDir string, connectTimeoutSeconds int) string {
 	q := url.Values{}
 	q.Set("connStr", connect)
@@ -57,7 +60,7 @@ func DSN(connect, user, password, walletDir string, connectTimeoutSeconds int) s
 }
 
 // NewConnector returns go-ora's connector for the DSN. Every raw socket is made
-// by dial (a nil dial is a plain net.Dialer) through go-ora's Dialer hook and
+// by dial (required: a nil dial is refused) through go-ora's Dialer hook and
 // wrapped in the TLS guard, so the caller can close
 // a socket whose handshake stalls: go-ora v2.9.0 does not end a stalled TLS
 // handshake or read when the connect context ends.
@@ -67,10 +70,10 @@ func DSN(connect, user, password, walletDir string, connectTimeoutSeconds int) s
 // connector's bound does. If go-ora's connector is not the type whose Dialer
 // hook is known, NewConnector fails closed rather than drop the dialer.
 func NewConnector(dsn string, dial func(ctx context.Context, network, addr string) (net.Conn, error)) (driver.Connector, error) {
-	c := newGoOra(dsn)
 	if dial == nil {
-		dial = (&net.Dialer{}).DialContext
+		return nil, errors.New("ora: a dial function is required")
 	}
+	c := newGoOra(dsn)
 	oc, ok := c.(*goora.OracleConnector)
 	if !ok {
 		return nil, errors.New("ora: go-ora's connector has no known Dialer hook")

@@ -592,8 +592,9 @@ func checkConnect(e dialect.Engine, s string, allowPlaintext bool) error {
 		}
 		// Every address must be TCPS: the server never talks to Oracle in
 		// plain text. Each (ADDRESS=...) must hold its own PROTOCOL=TCPS; a
-		// PROTOCOL outside an ADDRESS does not count. The session check
-		// (store's checkSessionTLS) covers what this cannot: a redirect.
+		// PROTOCOL outside an ADDRESS does not count. This check cannot see a
+		// redirect: there the dial guard (ora's TLS guard on every socket) is
+		// the primary control, and store's session check is secondary.
 		groups, ok := addressGroups(s)
 		if !ok || len(groups) == 0 {
 			return errors.New("config: db_connect must hold at least one (ADDRESS=...) with PROTOCOL=TCPS, its parentheses matched")
@@ -604,7 +605,7 @@ func checkConnect(e dialect.Engine, s string, allowPlaintext bool) error {
 				return errors.New("config: db_connect must name PROTOCOL=TCPS in every ADDRESS")
 			}
 			for _, p := range protos {
-				if !asciiEqualFold(p[1], "tcps") {
+				if !store.EqualFoldASCII(p[1], "tcps") {
 					return errors.New("config: db_connect must name PROTOCOL=TCPS in every ADDRESS")
 				}
 			}
@@ -639,28 +640,6 @@ func checkConnect(e dialect.Engine, s string, allowPlaintext bool) error {
 		return errors.New("config: db_connect must carry no credentials (no password parameter)")
 	}
 	return pg.CheckConnect(s, allowPlaintext)
-}
-
-// asciiEqualFold compares a and b ignoring ASCII case only. strings.EqualFold
-// folds Unicode (U+017F equals 's'), which would accept look-alikes the
-// driver does not.
-func asciiEqualFold(a, b string) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	for i := 0; i < len(a); i++ {
-		x, y := a[i], b[i]
-		if 'A' <= x && x <= 'Z' {
-			x += 'a' - 'A'
-		}
-		if 'A' <= y && y <= 'Z' {
-			y += 'a' - 'A'
-		}
-		if x != y {
-			return false
-		}
-	}
-	return true
 }
 
 // readPassword reads the one-line password file; no error holds its content.

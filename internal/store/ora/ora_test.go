@@ -153,39 +153,35 @@ func TestNewConnector_DialerGuardsSockets(t *testing.T) {
 	connect := "(DESCRIPTION=(ADDRESS=(PROTOCOL=TCP)(HOST=" + ln.Addr().(*net.TCPAddr).IP.String() + ")(PORT=" + strconv.Itoa(ln.Addr().(*net.TCPAddr).Port) + "))(CONNECT_DATA=(SERVICE_NAME=x)))"
 	q := url.Values{"connStr": {connect}}
 	dsn := (&url.URL{Scheme: "oracle", User: url.UserPassword("u", "p"), Host: ":0", Path: "/", RawQuery: q.Encode()}).String()
-	for _, dial := range []func(context.Context, string, string) (net.Conn, error){
-		nil, (&net.Dialer{}).DialContext,
-	} {
-		c, err := NewConnector(dsn, dial)
-		if err != nil {
-			t.Fatal(err)
-		}
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		_, err = c.Connect(ctx)
-		cancel()
-		if !errors.Is(err, ErrNotTLS) {
-			t.Fatalf("Connect err = %v, want ErrNotTLS", err)
-		}
-		if Classify(err) != dialect.Other {
-			t.Fatalf("class = %v, want Other", Classify(err))
-		}
-		if strings.Contains(err.Error(), "127.0.0.1") {
-			t.Fatalf("error names the host: %v", err)
-		}
-		if n := <-got; n != 0 {
-			t.Fatalf("listener read %d bytes; want 0", n)
-		}
-		if dial == nil { // the listener serves once more
-			go func() {
-				c, err := ln.Accept()
-				if err != nil {
-					got <- -1
-					return
-				}
-				b, _ := io.ReadAll(c)
-				got <- len(b)
-			}()
-		}
+	if c, err := NewConnector(dsn, nil); err == nil || c != nil {
+		t.Fatalf("NewConnector with a nil dial = %v, %v; want a refusal", c, err)
+	}
+	c, err := NewConnector(dsn, (&net.Dialer{}).DialContext)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	_, err = c.Connect(ctx)
+	cancel()
+	if !errors.Is(err, ErrNotTLS) {
+		t.Fatalf("Connect err = %v, want ErrNotTLS", err)
+	}
+	if Classify(err) != dialect.Other {
+		t.Fatalf("class = %v, want Other", Classify(err))
+	}
+	if strings.Contains(err.Error(), "127.0.0.1") {
+		t.Fatalf("error names the host: %v", err)
+	}
+	if n := <-got; n != 0 {
+		t.Fatalf("listener read %d bytes; want 0", n)
+	}
+}
+
+// What the connector's dialer returns is never a *net.TCPConn, which is what
+// keeps go-ora's raw-descriptor out-of-band break unreachable.
+func TestGuardConn_NotTCPConn(t *testing.T) {
+	if _, ok := guardConn(&net.TCPConn{}).(*net.TCPConn); ok {
+		t.Error("the guarded connection is a *net.TCPConn")
 	}
 }
 
