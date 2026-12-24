@@ -20,8 +20,9 @@
 # --shared-index-path names a shared index, or core.splitIndex is true or not
 # a boolean; a write of the copy could add a shared-index file to the
 # repository's git directory) and unmerged entries. Every git command runs
-# with core.fsmonitor=false and core.hooksPath=/dev/null, so no fsmonitor
-# daemon starts and no hook runs in the repository. No ignored file (.local/,
+# with core.fsmonitor=false, core.hooksPath=/dev/null and
+# hook.post-index-change.enabled=false, so no fsmonitor daemon starts and no
+# hook runs in the repository. No ignored file (.local/,
 # .superpowers/, keys, test output), no .git and no file that is not in the
 # tree is in it; a gitlink
 # (submodule) is archived as an empty directory. The snapshot lives in a
@@ -46,9 +47,11 @@ set +xv
 while IFS= read -r v; do unset "$v"; done < <(env | sed -n 's/^\(GIT_[A-Za-z0-9_]*\)=.*/\1/p')
 # No fsmonitor daemon may start in the source repository (core.fsmonitor=true
 # would start one on the first git add), and no repository hook may run (the
-# temporary index's git add would fire post-index-change): every git call
-# below turns both off.
-git() { command git -c core.fsmonitor=false -c core.hooksPath=/dev/null "$@"; }
+# temporary index's git add would fire post-index-change; on Git 2.56+ a
+# config-defined hook.<name>.event still runs under core.hooksPath=/dev/null
+# unless hook.post-index-change.enabled=false): every git call below turns all
+# three off.
+git() { command git -c core.fsmonitor=false -c core.hooksPath=/dev/null -c hook.post-index-change.enabled=false "$@"; }
 
 repo=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 dockerfile=$repo/deploy/Dockerfile
