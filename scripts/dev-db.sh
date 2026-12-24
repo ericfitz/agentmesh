@@ -200,37 +200,64 @@ BEGIN;
 -- one allowed membership is granted again, and every attribute is restated.
 -- A grant of a managed role (the role is one of the three) is revoked with its
 -- own grantor and CASCADE: what depends on it is a grant of that same role. A
--- grant to a managed login of an UNRELATED role is revoked without CASCADE: if
--- other roles hold that role through the login's grant option, the revoke is
--- refused (dependent privileges) and this run stops, naming the role, the
--- managed role and those grantees, for a database administrator to resolve by
--- hand; nothing of theirs is revoked. The edge is re-checked before each
--- revoke, because an earlier CASCADE may have removed it.
+-- grant to a managed login of an UNRELATED role is revoked without CASCADE,
+-- leaf-first so a managed role that granted the unrelated role to another
+-- managed role is revoked cleanly before its parent grant. If an unrelated
+-- role is still held by a non-managed grantee through a managed role's grant
+-- option, the transaction aborts, naming the role, the managed role and those
+-- grantees, for a database administrator to resolve by hand; nothing of theirs
+-- is revoked and the development roles are not changed.
 DO \$conv\$
-DECLARE m record; deps text;
+DECLARE m record; deps text; revoked int;
 BEGIN
   FOR m IN
-    SELECT am.roleid, am.member, am.grantor, r.rolname AS role_name, u.rolname AS member_name, g.rolname AS grantor_name,
-           (r.rolname IN ('$dev_owner', '$dev_role', '$dev_app')) AS role_is_managed
+    SELECT am.roleid, am.member, am.grantor, r.rolname AS role_name, u.rolname AS member_name, g.rolname AS grantor_name
     FROM pg_auth_members am
     JOIN pg_roles r ON r.oid = am.roleid
     JOIN pg_roles u ON u.oid = am.member
     JOIN pg_roles g ON g.oid = am.grantor
-    WHERE r.rolname IN ('$dev_owner', '$dev_role', '$dev_app') OR u.rolname IN ('$dev_owner', '$dev_role', '$dev_app')
+    WHERE r.rolname IN ('$dev_owner', '$dev_role', '$dev_app')
   LOOP
     CONTINUE WHEN NOT EXISTS (SELECT 1 FROM pg_auth_members x WHERE x.roleid = m.roleid AND x.member = m.member AND x.grantor = m.grantor);
-    IF m.role_is_managed THEN
-      EXECUTE format('REVOKE %I FROM %I GRANTED BY %I CASCADE', m.role_name, m.member_name, m.grantor_name);
-    ELSE
-      BEGIN
-        EXECUTE format('REVOKE %I FROM %I GRANTED BY %I', m.role_name, m.member_name, m.grantor_name);
-      EXCEPTION WHEN dependent_objects_still_exist THEN
-        SELECT string_agg(pg_get_userbyid(d.member), ', ') INTO deps
-        FROM pg_auth_members d WHERE d.roleid = m.roleid AND d.grantor = m.member;
-        RAISE EXCEPTION 'dev-db: cannot revoke role % from the development role %: % hold it through that role''s grant; a database administrator must resolve it by hand (nothing was changed)',
-          m.role_name, m.member_name, coalesce(deps, 'other roles');
-      END;
-    END IF;
+    EXECUTE format('REVOKE %I FROM %I GRANTED BY %I CASCADE', m.role_name, m.member_name, m.grantor_name);
+  END LOOP;
+  LOOP
+    revoked := 0;
+    FOR m IN
+      SELECT am.roleid, am.member, am.grantor, r.rolname AS role_name, u.rolname AS member_name, g.rolname AS grantor_name
+      FROM pg_auth_members am
+      JOIN pg_roles r ON r.oid = am.roleid
+      JOIN pg_roles u ON u.oid = am.member
+      JOIN pg_roles g ON g.oid = am.grantor
+      WHERE u.rolname IN ('$dev_owner', '$dev_role', '$dev_app')
+        AND r.rolname NOT IN ('$dev_owner', '$dev_role', '$dev_app')
+        AND NOT EXISTS (
+          SELECT 1 FROM pg_auth_members d
+          WHERE d.roleid = am.roleid AND d.grantor = am.member
+        )
+    LOOP
+      EXECUTE format('REVOKE %I FROM %I GRANTED BY %I', m.role_name, m.member_name, m.grantor_name);
+      revoked := revoked + 1;
+    END LOOP;
+    EXIT WHEN revoked = 0;
+  END LOOP;
+  FOR m IN
+    SELECT am.roleid, am.member, r.rolname AS role_name, u.rolname AS member_name
+    FROM pg_auth_members am
+    JOIN pg_roles r ON r.oid = am.roleid
+    JOIN pg_roles u ON u.oid = am.member
+    WHERE u.rolname IN ('$dev_owner', '$dev_role', '$dev_app')
+      AND r.rolname NOT IN ('$dev_owner', '$dev_role', '$dev_app')
+    ORDER BY EXISTS (
+      SELECT 1 FROM pg_auth_members d JOIN pg_roles dm ON dm.oid = d.member
+      WHERE d.roleid = am.roleid AND d.grantor = am.member
+        AND dm.rolname NOT IN ('$dev_owner', '$dev_role', '$dev_app')
+    ) DESC, r.rolname, u.rolname
+  LOOP
+    SELECT string_agg(pg_get_userbyid(d.member), ', ') INTO deps
+    FROM pg_auth_members d WHERE d.roleid = m.roleid AND d.grantor = m.member;
+    RAISE EXCEPTION 'dev-db: cannot revoke role % from the development role %: % hold it through that role''s grant; a database administrator must resolve it by hand (the development roles were not changed)',
+      m.role_name, m.member_name, coalesce(deps, 'other roles');
   END LOOP;
 END
 \$conv\$;

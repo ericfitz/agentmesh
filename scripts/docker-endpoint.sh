@@ -9,9 +9,11 @@
 # unset, so every later docker call reaches the same daemon. Call it before
 # any other docker call and before any key is read. It also pins the image
 # builder: BUILDX_BUILDER is set to default (the builder bound to the pinned
-# DOCKER_HOST) and BUILDKIT_HOST is unset, so no inherited setting can send a
-# build to another engine. Prints the reason and
-# returns 1 when it refuses.
+# DOCKER_HOST) and BUILDKIT_HOST, COMPOSE_ENV_FILES, COMPOSE_PROFILES,
+# COMPOSE_PROJECT_DIRECTORY and COMPOSE_PATH_SEPARATOR are unset, so no
+# inherited setting can send a build to another engine or alter compose file
+# inputs, paths or active profiles. Prints the reason and returns 1 when it
+# refuses.
 # safe_context NAME: NAME if it matches ^[A-Za-z0-9._-]{1,64}$, else "(unnamed)".
 safe_context() {
 	if [[ $1 =~ ^[A-Za-z0-9._-]{1,64}$ ]]; then echo "$1"; else echo "(unnamed)"; fi
@@ -45,5 +47,5 @@ pin_docker_endpoint() {
 	fi
 	export DOCKER_HOST=$endpoint
 	export BUILDX_BUILDER=default
-	unset DOCKER_CONTEXT BUILDKIT_HOST
+	unset DOCKER_CONTEXT BUILDKIT_HOST COMPOSE_ENV_FILES COMPOSE_PROFILES COMPOSE_PROJECT_DIRECTORY COMPOSE_PATH_SEPARATOR
 }
