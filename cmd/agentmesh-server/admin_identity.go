@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"io"
+	"log/slog"
 
 	"github.com/ericfitz/agentmesh/internal/api"
 	"github.com/ericfitz/agentmesh/internal/credential"
@@ -170,6 +171,7 @@ func adminIdentityReset(ctx context.Context, cfgPath, idName string, env []strin
 func adminIdentityRetire(ctx context.Context, cfgPath, idName string, env []string, stdout, stderr io.Writer) int {
 	const cmd = "admin identity retire"
 	var rec identities.Record
+	changed := slog.Bool("changed", false)
 	code := hostIdentityCommand(ctx, cfgPath, idName, cmd, "retire_identity", env, stderr,
 		func(ctx context.Context, tx *sql.Tx, db *store.DB, ids *identities.Store, id int64) (int64, error) {
 			found, err := ids.LockForRetire(ctx, tx, id)
@@ -183,12 +185,14 @@ func adminIdentityRetire(ctx context.Context, cfgPath, idName string, env []stri
 			if err != nil {
 				return 0, err
 			}
-			if _, _, err := ids.Retire(ctx, tx, locked, true); err != nil {
+			_, chg, err := ids.Retire(ctx, tx, locked, true)
+			if err != nil {
 				return 0, err
 			}
+			changed = slog.Bool("changed", chg)
 			rec, err = ids.RecordByID(ctx, tx, locked.ID())
 			return 0, err
-		})
+		}, &changed)
 	if code != exitOK {
 		return code
 	}

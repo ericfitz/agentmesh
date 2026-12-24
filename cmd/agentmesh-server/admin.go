@@ -161,18 +161,12 @@ func hostAdminStore(ctx context.Context, cfgPath string, env []string, cmd strin
 		}
 		return nil, nil, fail(stderr, cmd, "start check", err)
 	}
-	// Mirrors internal/wire/delivery.go so CreateAgent (Inbox) and Retire
-	// (OnRetire) share the same delivery store configuration as the serving
-	// binary (including Log for endSessions diagnostics).
+	// Host commands reach only the delivery store's inbox, retire and reset
+	// seams, which read just these two options.
 	ch := channels.NewStore(db)
 	del := storedelivery.NewStore(db, ch, storedelivery.Options{
-		Log:                         middleware.NewLogger(stderr, cfg.LogLevel),
-		Inboxes:                     cfg.InboxesEnabled,
-		SessionRetention:            cfg.SessionRetention,
-		SessionLease:                cfg.SessionLease,
-		CatchupMaxAge:               cfg.CatchupMaxAge,
-		CatchupMaxMessages:          cfg.CatchupMaxMessages,
-		MaxSubscriptionsPerIdentity: cfg.MaxSubscriptionsPerIdentity,
+		Log:     middleware.NewLogger(stderr, cfg.LogLevel),
+		Inboxes: cfg.InboxesEnabled,
 	})
 	ids := identities.NewStore(db, identities.Seams{Inbox: del, Retire: del, Reset: del})
 	return db, ids, exitOK
@@ -183,11 +177,13 @@ func hostAdminStore(ctx context.Context, cfgPath string, env []string, cmd strin
 // locks the administrator list, finds the identity and calls fn with its id;
 // then it audits the outcome (log-05). fn answers ports.ErrNotFound for an
 // identity that has gone, and the id of a row it inserted, or 0, which is
-// reported when the commit's outcome is unknown.
+// reported when the commit's outcome is unknown. okAttrs are added to the audit
+// line of a success; fn may set them.
 //
 // Global lock order: lock_rows("admins") -> ViewByName (on tx) -> fn's locks.
 func hostIdentityCommand(ctx context.Context, cfgPath, idName, cmd, op string, env []string, stderr io.Writer,
 	fn func(ctx context.Context, tx *sql.Tx, db *store.DB, ids *identities.Store, id int64) (inserted int64, err error),
+	okAttrs ...*slog.Attr,
 ) int {
 	if !name.ValidComponent(idName) {
 		return failHostProblem(ctx, stderr, cmd, op, "", nil,
@@ -227,7 +223,11 @@ func hostIdentityCommand(ctx context.Context, cfgPath, idName, cmd, op string, e
 	if err != nil {
 		return failHostProblem(txCtx, stderr, cmd, op, target, db, err, inserted, targetName)
 	}
-	hostAudit(ctx, stderr, op, target, "ok", targetName)
+	attrs := []slog.Attr{targetName}
+	for _, a := range okAttrs {
+		attrs = append(attrs, *a)
+	}
+	hostAudit(ctx, stderr, op, target, "ok", attrs...)
 	return exitOK
 }
 
@@ -332,11 +332,18 @@ func failHostProblem(ctx context.Context, stderr io.Writer, cmd, operation, targ
 		hostAudit(ctx, stderr, operation, target, string(pe.Code), attrs...)
 	}
 	if commitUnknown {
-		msg := string(pe.Code) + ": commit outcome unknown; inspect database state before retrying"
-		if allocatedID > 0 {
-			msg = fmt.Sprintf("%s: commit outcome unknown (allocated id %d); inspect database state before retrying", pe.Code, allocatedID)
+		var ids []string
+		if target != "" {
+			ids = append(ids, "target "+target)
 		}
-		return fail(stderr, cmd, msg, nil)
+		if allocatedID > 0 {
+			ids = append(ids, fmt.Sprintf("allocated id %d", allocatedID))
+		}
+		msg := string(pe.Code) + ": commit outcome unknown"
+		if len(ids) > 0 {
+			msg += " (" + strings.Join(ids, ", ") + ")"
+		}
+		return fail(stderr, cmd, msg+"; inspect database state before retrying", nil)
 	}
 	msg := string(pe.Code)
 	if len(pe.Errors) > 0 {
