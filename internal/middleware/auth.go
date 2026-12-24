@@ -158,7 +158,7 @@ func lookup(ctx context.Context, auth Authenticator, hash string, timeout time.D
 // gone (debug).
 func lookupProblem(r *http.Request, err error, b LookupBound) *problem.Error {
 	switch c := b.Class(err); c {
-	case dialect.LostConnection, dialect.SessionLimit, dialect.LockTimeout, dialect.Serialization, dialect.Deadlock:
+	case dialect.LostConnection, dialect.SessionLimit, dialect.LockTimeout, dialect.Serialization, dialect.Deadlock, dialect.LoginRefused:
 		warnUnavailable(r, b, "token lookup unavailable", err)
 		return StoreProblem(c, false)
 	}

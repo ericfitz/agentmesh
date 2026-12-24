@@ -98,7 +98,7 @@ func challenge(ctx context.Context) string {
 // and returns nil for any non-retryable class.
 func Unavailable(class dialect.Class) *Error {
 	switch class {
-	case dialect.LockTimeout, dialect.LostConnection, dialect.SessionLimit, dialect.Serialization, dialect.Deadlock:
+	case dialect.LockTimeout, dialect.LostConnection, dialect.SessionLimit, dialect.Serialization, dialect.Deadlock, dialect.LoginRefused:
 		return &Error{Status: http.StatusServiceUnavailable, Code: "temporarily_unavailable"}
 	default:
 		return nil

@@ -7,8 +7,9 @@
 // first retry comes at the next tick; later consecutive failures back off
 // exponentially with jitter, up to MaxBackoff, skipping ticks meanwhile. The
 // count resets on a successful read, not a successful connect. This slows
-// repeated logins (a rotated password, a locked account, the session cap);
-// it does not prevent a lockout.
+// repeated logins (the session cap). A refused login (a rotated password, a
+// locked account) waits loginRefusedDelay; requests still log in, so this does
+// not prevent a lockout.
 //
 // The bound (delivery-32..35): a commit just after a poll is seen one
 // interval plus one query later, then waits out the 2-second merge window
@@ -53,6 +54,11 @@ const (
 	OutageRepeat = 60 * time.Second
 	// MaxBackoff caps the wait between retries after consecutive failed polls.
 	MaxBackoff = 2 * time.Second
+	// loginRefusedDelay is the wait after a refused login, so the poller does
+	// not lock the account (Oracle's default profile locks after 10 failures).
+	// shortcut: a fixed delay, so polling resumes up to this long after an
+	// operator's fix; make it a setting if that is too slow.
+	loginRefusedDelay = 5 * time.Minute
 )
 
 // Event is both counters' values after a change.
@@ -362,7 +368,9 @@ func (p *Poller) fail(ctx context.Context, err error) {
 		return
 	}
 	p.fails++
-	if p.fails > 1 {
+	if p.db.Class(err) == dialect.LoginRefused {
+		p.retryAt = time.Now().Add(loginRefusedDelay)
+	} else if p.fails > 1 {
 		d := min(MaxBackoff, p.interval<<min(p.fails-1, 16))
 		d = d/2 + jitter(d/2)
 		p.retryAt = time.Now().Add(d)

@@ -8,6 +8,8 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/sijms/go-ora/v2/network"
 	"log/slog"
 	"net"
 	"slices"
@@ -595,6 +597,32 @@ func TestWake_ConnectBackoff(t *testing.T) {
 		other := ownPool(t, env)
 		v := bump(t, env, other, counters.Watch)
 		await(t, events, counters.Watch, v, wake.MaxBackoff+2*time.Second)
+	})
+}
+
+// TestWake_RefusedLoginWaits: a refused login is not tried again for minutes,
+// so the poller does not lock the account (#246).
+func TestWake_RefusedLoginWaits(t *testing.T) {
+	storetest.EachEngine(t, func(t *testing.T, env *storetest.Env) {
+		var failing atomic.Bool
+		var attempts atomic.Int32
+		wake.SetHooks(t, wake.Hooks{Connect: func(context.Context) error {
+			if !failing.Load() {
+				return nil
+			}
+			attempts.Add(1)
+			if env.DB.Dialect().Engine() == dialect.Oracle {
+				return network.NewOracleError(1017)
+			}
+			return &pgconn.PgError{Code: "28P01"}
+		}})
+		start(t, env)
+		failing.Store(true)
+		kill(t, env)
+		time.Sleep(3 * time.Second)
+		if n := attempts.Load(); n != 1 {
+			t.Errorf("%d logins in about 3 s after a refused one, want 1", n)
+		}
 	})
 }
 

@@ -18,6 +18,7 @@ import (
 	"github.com/ericfitz/agentmesh/internal/secret"
 	"github.com/ericfitz/agentmesh/internal/store/dialect"
 	"github.com/ericfitz/agentmesh/internal/store/ora"
+	"github.com/ericfitz/agentmesh/internal/store/pg"
 )
 
 // sessionConnector wraps an engine's connector: every new connection runs the
@@ -42,6 +43,19 @@ type sessionConnector struct {
 func newSessionConnector(inner driver.Connector, setup string, oracle bool) *sessionConnector {
 	return &sessionConnector{inner: inner, setup: setup, oracle: oracle, tlsQuery: sessionProtocolQuery, tlsCheck: checkSessionTLS,
 		isPG: func(c driver.Conn) bool { _, ok := c.(*stdlib.Conn); return ok },
+	}
+}
+
+// logRefusedLogin reports a login the database refused, naming the class and
+// the server code only (no user, host or driver text). Every physical
+// connection logs in here, so no caller has to.
+func (c *sessionConnector) logRefusedLogin(err error) {
+	var d dialect.Dialect = pg.Dialect{}
+	if c.oracle {
+		d = ora.Dialect{}
+	}
+	if class := d.Classify(err); class == dialect.LoginRefused {
+		slog.Error("store: database login refused", "class", class.String(), "error", Describe(d, "login", err).Error())
 	}
 }
 
@@ -110,6 +124,7 @@ func (c *sessionConnector) Connect(ctx context.Context) (driver.Conn, error) {
 		if ctx.Err() != nil {
 			return nil, fmt.Errorf("connect: %w", ctx.Err())
 		}
+		c.logRefusedLogin(r.err)
 		return nil, secret.Redact(r.err, c.redact...)
 	}
 	// Verify the engine's driver before running any session setup.

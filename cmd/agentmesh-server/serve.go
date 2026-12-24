@@ -161,6 +161,9 @@ func openStore(ctx context.Context, cfg config.Config, cmd string, stderr io.Wri
 	if err == nil {
 		return db, exitOK
 	}
+	if pg.Classify(err) == dialect.LoginRefused || ora.Classify(err) == dialect.LoginRefused {
+		return nil, fail(stderr, cmd, "store refused the database login", err)
+	}
 	// Before unreachable: a file error's errno reads as a network error.
 	if cause := connectCause(err); cause != "" {
 		return nil, fail(stderr, cmd, "store: "+cause, nil)

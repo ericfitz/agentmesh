@@ -143,10 +143,13 @@ const (
 	SessionLimit
 	Privilege
 	TxAborted
+	// LoginRefused: the database refused the server's own login (a wrong or
+	// expired password, a locked account). Only an operator can fix it.
+	LoginRefused
 )
 
 var classNames = [...]string{"Other", "UniqueViolation", "LockTimeout", "Serialization", "Deadlock",
-	"LostConnection", "Constraint", "SessionLimit", "Privilege", "TxAborted"}
+	"LostConnection", "Constraint", "SessionLimit", "Privilege", "TxAborted", "LoginRefused"}
 
 func (c Class) String() string {
 	if c >= 0 && int(c) < len(classNames) {

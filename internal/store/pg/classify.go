@@ -59,6 +59,10 @@ func codeClass(code string) dialect.Class {
 		return dialect.Constraint
 	case "53300":
 		return dialect.SessionLimit
+	// invalid_authorization_specification and invalid_password (an expired
+	// password included).
+	case "28000", "28P01":
+		return dialect.LoginRefused
 	case "42501":
 		return dialect.Privilege
 	case "25P02":
