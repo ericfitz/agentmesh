@@ -25,7 +25,7 @@ type loggedStmt struct {
 }
 
 type recordingTx struct {
-	tx   *sql.Tx
+	*sql.Tx
 	mu   sync.Mutex
 	logs []loggedStmt
 }
@@ -34,21 +34,21 @@ func (r *recordingTx) ExecContext(ctx context.Context, q string, args ...any) (s
 	r.mu.Lock()
 	r.logs = append(r.logs, loggedStmt{query: q, args: append([]any(nil), args...)})
 	r.mu.Unlock()
-	return r.tx.ExecContext(ctx, q, args...)
+	return r.Tx.ExecContext(ctx, q, args...)
 }
 
 func (r *recordingTx) QueryContext(ctx context.Context, q string, args ...any) (*sql.Rows, error) {
 	r.mu.Lock()
 	r.logs = append(r.logs, loggedStmt{query: q, args: append([]any(nil), args...)})
 	r.mu.Unlock()
-	return r.tx.QueryContext(ctx, q, args...)
+	return r.Tx.QueryContext(ctx, q, args...)
 }
 
 func (r *recordingTx) QueryRowContext(ctx context.Context, q string, args ...any) *sql.Row {
 	r.mu.Lock()
 	r.logs = append(r.logs, loggedStmt{query: q, args: append([]any(nil), args...)})
 	r.mu.Unlock()
-	return r.tx.QueryRowContext(ctx, q, args...)
+	return r.Tx.QueryRowContext(ctx, q, args...)
 }
 
 func TestIdrow_ViewAndViewByName(t *testing.T) {
@@ -180,7 +180,7 @@ func TestIdrow_LockAllOrder(t *testing.T) {
 
 		// Verify statement log: three single-row statements in ascending id order.
 		if err := env.DB.InTx(ctx, func(tx *sql.Tx) error {
-			rec := &recordingTx{tx: tx}
+			rec := &recordingTx{Tx: tx}
 			got, err := lockAll(ctx, rec, d, id3, id1, id2, id1, 999999999)
 			if err != nil {
 				return err

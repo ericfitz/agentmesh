@@ -386,6 +386,12 @@ func TestInTx_ErrNotRetried(t *testing.T) {
 	if !errors.Is(err, ErrNotRetried) {
 		t.Errorf("ended transaction: %v is not ErrNotRetried", err)
 	}
+	// fn committed itself, then returned a duplicate key.
+	dup := fmt.Errorf("x: %w", &pgconn.PgError{Code: "23505"})
+	err = fakeDB(t, nil).InTx(t.Context(), func(tx *sql.Tx) error { _ = tx.Commit(); return dup })
+	if !errors.Is(err, ErrNotRetried) || !errors.Is(err, dup) {
+		t.Errorf("committed, then 23505: %v is not ErrNotRetried wrapping fn's error", err)
+	}
 	// fn's own unclassified error and a rollback failing with 57P01.
 	mine := errors.New("my own error")
 	err = fakeDBWith(t, &txDriver{rollbackErr: fmt.Errorf("x: %w", &pgconn.PgError{Code: "57P01"})}, 0).

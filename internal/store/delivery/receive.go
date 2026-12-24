@@ -84,7 +84,7 @@ func (s *Store) Receive(ctx context.Context, tx *sql.Tx, p ReceiveParams) (Batch
 	return s.receive(ctx, tx, p)
 }
 
-func (s *Store) receive(ctx context.Context, tx dialect.Execer, p ReceiveParams) (Batch, error) {
+func (s *Store) receive(ctx context.Context, tx store.Tx, p ReceiveParams) (Batch, error) {
 	if err := s.checkLease(); err != nil {
 		return Batch{}, err
 	}
@@ -132,7 +132,7 @@ func (s *Store) receive(ctx context.Context, tx dialect.Execer, p ReceiveParams)
 	return out, nil
 }
 
-func (s *Store) lockBatch(ctx context.Context, tx dialect.Execer, who, id int64) (batchState, error) {
+func (s *Store) lockBatch(ctx context.Context, tx store.Tx, who, id int64) (batchState, error) {
 	d := s.db.Dialect()
 	p := d.Placeholder
 	var state batchState

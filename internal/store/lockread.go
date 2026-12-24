@@ -9,13 +9,22 @@ import (
 	"github.com/ericfitz/agentmesh/internal/store/dialect"
 )
 
+// Tx is a transaction: *sql.Tx, or a wrapper that embeds one. LockRead takes
+// it so that neither a *sql.DB nor a *sql.Conn compiles: a FOR UPDATE outside
+// a transaction leaves its transaction and row locks on a pooled session.
+type Tx interface {
+	dialect.Execer
+	Commit() error
+	Rollback() error
+}
+
 // LockRead runs one locking read in tx: ForUpdate's setup, read with the
 // suffix its SELECT ends in, and the reset. It reports whether read found a row
 // (sql.ErrNoRows is found false, not an error). Every error but
 // dialect.ErrBadWait goes through Describe(d, op, err). On Postgres a failed
 // read aborts tx, where the reset would fail too, so the reset is skipped and
 // tx must be rolled back.
-func LockRead(ctx context.Context, tx dialect.Execer, d dialect.Dialect, wait time.Duration, op string, read func(suffix string) error) (found bool, err error) {
+func LockRead(ctx context.Context, tx Tx, d dialect.Dialect, wait time.Duration, op string, read func(suffix string) error) (found bool, err error) {
 	setup, suffix, reset, err := d.ForUpdate(wait)
 	if err != nil {
 		return false, err

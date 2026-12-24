@@ -70,7 +70,7 @@ func LockAll(ctx context.Context, tx *sql.Tx, d dialect.Dialect, ids ...int64) (
 	return lockAll(ctx, tx, d, ids...)
 }
 
-func lockAll(ctx context.Context, q dialect.Execer, d dialect.Dialect, ids ...int64) (map[int64]access.IdentityView, error) {
+func lockAll(ctx context.Context, q store.Tx, d dialect.Dialect, ids ...int64) (map[int64]access.IdentityView, error) {
 	ordered := make([]int64, 0, len(ids))
 	for _, id := range ids {
 		if id > 0 {
@@ -100,7 +100,7 @@ func lockAll(ctx context.Context, q dialect.Execer, d dialect.Dialect, ids ...in
 	return out, nil
 }
 
-func lockOne(ctx context.Context, q dialect.Execer, d dialect.Dialect, id int64) (access.IdentityView, error) {
+func lockOne(ctx context.Context, q store.Tx, d dialect.Dialect, id int64) (access.IdentityView, error) {
 	if id <= 0 {
 		return access.IdentityView{}, ports.ErrNotFound
 	}

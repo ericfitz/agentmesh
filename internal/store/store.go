@@ -453,9 +453,14 @@ func (e *attemptError) Unwrap() []error { return e.errs }
 // database/sql can race here: when ctx ended, its awaitDone goroutine may
 // still be rolling back and releasing the connection while Raw grabs it, and
 // a double release panics. The panic is recovered; database/sql's own path
-// then closes the session (a ctx-end rollback discards it).
+// then closes the session (a ctx-end rollback discards it). Only the panic
+// value's type is logged: its text is not ours.
 func discard(conn *sql.Conn) {
-	defer func() { _ = recover() }()
+	defer func() {
+		if v := recover(); v != nil {
+			slog.Warn("store: discarding a session panicked", "panic_type", fmt.Sprintf("%T", v))
+		}
+	}()
 	_ = conn.Raw(func(any) error { return driver.ErrBadConn })
 }
 
