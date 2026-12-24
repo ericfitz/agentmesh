@@ -117,6 +117,10 @@ Do this only after the stop for a lone password file that was never written or e
 
 A binding recorded by hand is not proven to match the kept admin password. Only the first `ADMIN` login, in the account phase, proves it. If that login is refused as a wrong password, the run stops with status 6; if `ADMIN` is locked or its password has expired, with status 7. Take the step that the stop prints (the rows above); keep the files and the binding.
 
+## Login lockout
+
+The test accounts keep the database's `DEFAULT` profile, whose limits, read on 2026-12-24 from `USER_PASSWORD_LIMITS` by the test owner and runtime logins, are `FAILED_LOGIN_ATTEMPTS` = 10 and `PASSWORD_LOCK_TIME` = 1 (day): ten failed logins in a row lock an account for a day.
+
 ## Secrets and local files
 
 | Location | File | Contents |
