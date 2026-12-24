@@ -44,7 +44,7 @@ func bootstrapSteps(b *Base) []StartStep {
 		}
 		f, err := bootstrapfile.Load(b.Cfg.BootstrapFile)
 		if err != nil {
-			return err
+			return fmt.Errorf("bootstrap %q: %w", b.Cfg.BootstrapFile, err)
 		}
 		res, err := bootstrap.NewStore(b.DB, b.Identities, b.Channels).Apply(ctx, f)
 		if err != nil {

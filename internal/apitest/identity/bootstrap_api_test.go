@@ -468,3 +468,12 @@ admins:
 		}
 	}
 }
+
+// A bootstrap file that does not parse stops the start with its path named.
+func TestBootstrap_LoadErrorNamesPath(t *testing.T) {
+	boot := writeBootstrapFixture(t, "version: 2\n", nil)
+	in, err := apitest.TryStartReal(t, func(c *config.Config) { c.BootstrapFile = boot })
+	if err == nil || in != nil || !strings.Contains(err.Error(), boot) {
+		t.Fatalf("err = %v, want a refusal naming %q", err, boot)
+	}
+}
