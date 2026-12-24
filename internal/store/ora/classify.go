@@ -44,9 +44,11 @@ func Classify(err error) dialect.Class {
 }
 
 // lostText reports whether err's tree holds an error whose whole text is one
-// go-ora (network/session.go) uses for a lost or refused connection. The driver
-// exports no values for them. Its "attempt to write on closed connection" is
-// not listed: setting the deadline, under the same lock, always fails first.
+// go-ora (its network package) uses for a lost or refused connection. The
+// driver exports no values for them. Two of its texts never reach a caller and
+// are not listed: "attempt to write on closed connection" (setting the
+// deadline, under the same lock, fails first) and "no available servers to
+// connect to" (an empty server list is refused when the config is parsed).
 func lostText(err error) bool {
 	if err == nil {
 		return false
@@ -54,8 +56,8 @@ func lostText(err error) bool {
 	switch err.Error() {
 	case "attempt to set timeout on closed connection",
 		"closed connection",
-		"no available servers to connect to",
-		"connection refused by the server due to unknown reason":
+		"connection refused by the server due to unknown reason",
+		"not data packet": // the connection dropped inside a listener's redirect
 		return true
 	}
 	switch u := err.(type) { //nolint:errorlint // walks the tree itself
@@ -79,12 +81,13 @@ func codeClass(code int) dialect.Class {
 		return dialect.Deadlock
 	// The instance is down, starting, stopping or restricted, the listener
 	// refused the connection, or the session was ended.
-	case 28, 603, 1012, 1033, 1034, 1035, 1089, 1090, 1092, 1109, 2392, 2396, 2399, 3113, 3114, 3135,
-		12505, 12506, 12514, 12521, 12526, 12527, 12528, 12537, 12541, 12547, 12564, 12570, 12571, 25408:
+	case 28, 603, 1012, 1014, 1033, 1034, 1035, 1089, 1090, 1092, 1109, 2392, 2396, 2399, 3113, 3114, 3135,
+		12500, 12505, 12506, 12514, 12521, 12525, 12526, 12527, 12528, 12529, 12537, 12541, 12547, 12564, 12570, 12571,
+		16456, 25408:
 		return dialect.LostConnection
 	case 1400, 1407, 1438, 2291, 2292, 12899, 2290:
 		return dialect.Constraint
-	case 18, 20, 2391, 12516, 12518, 12519, 12520:
+	case 18, 20, 2391, 12516, 12518, 12519, 12520, 12531, 12540, 12549:
 		return dialect.SessionLimit
 	case 1031, 942, 41900: // 41900: "missing <privilege> privilege on <object>" (23ai)
 		return dialect.Privilege
