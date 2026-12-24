@@ -84,14 +84,16 @@ func (e *CatalogMismatchError) Error() string {
 }
 
 // ChangedFileError is a file whose checksum differs from the one recorded
-// when it was applied. No statement ran.
+// when it was applied. No statement ran. Until the first release the one
+// initial file is edited in place (ADR 0003), so this is also what a database
+// made from an earlier form of it answers.
 type ChangedFileError struct {
 	File string
 }
 
 func (e *ChangedFileError) Error() string {
 	return fmt.Sprintf("applier: %s changed after it was applied (its checksum differs from the recorded one); "+
-		"an applied file is never edited: put the change in a new file", e.File)
+		"until the first release, drop the database's schema and apply again (ADR 0003)", e.File)
 }
 
 // UnverifiedCheckError is a resumed check constraint that answered "already

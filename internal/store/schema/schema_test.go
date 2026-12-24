@@ -40,60 +40,32 @@ func TestLoad_Product(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	names := []string{"0001_foundation.sql", "0002_part2.sql", "0003_reg_token_grace.sql", "0004_unclosed_sessions.sql", "0005_drop_sess_identity_ix.sql"}
 	for _, c := range []struct {
 		engine dialect.Engine
 		files  []File
 	}{{dialect.Postgres, pg}, {dialect.Oracle, ora}} {
-		if len(c.files) != len(names) {
-			t.Fatalf("%s files: %d, want %d", c.engine, len(c.files), len(names))
-		}
-		for i, f := range c.files {
-			if f.Version != i+1 || f.Name != names[i] {
-				t.Fatalf("%s file %d: %d %s, want %d %s", c.engine, i, f.Version, f.Name, i+1, names[i])
-			}
+		if len(c.files) != 1 || c.files[0].Version != 1 || c.files[0].Name != "0001_foundation.sql" {
+			t.Fatalf("%s files: %d, want the one initial file, 0001_foundation.sql", c.engine, len(c.files))
 		}
 	}
 	if !reflect.DeepEqual(headers(pg), headers(ora)) {
 		t.Fatalf("header sequences differ:\npostgres %+v\noracle   %+v", headers(pg), headers(ora))
 	}
-	if got := Version(); got != 5 {
-		t.Fatalf("Version() = %d, want 5", got)
+	if got := Version(); got != 1 {
+		t.Fatalf("Version() = %d, want 1", got)
 	}
-	for i, f := range pg {
-		kinds := map[dialect.Kind]int{}
-		for _, s := range f.Statements {
-			kinds[s.Kind]++
-			if strings.HasSuffix(strings.TrimSpace(s.SQL), ";") || strings.TrimSpace(s.SQL) == "" {
-				t.Fatalf("%s statement %d: %q", f.Name, s.Index, s.SQL)
-			}
+	kinds := map[dialect.Kind]int{}
+	for _, s := range pg[0].Statements {
+		kinds[s.Kind]++
+		if strings.HasSuffix(strings.TrimSpace(s.SQL), ";") || strings.TrimSpace(s.SQL) == "" {
+			t.Fatalf("statement %d: %q", s.Index, s.SQL)
 		}
-		var want map[dialect.Kind]int
-		switch i {
-		case 0:
-			want = map[dialect.Kind]int{dialect.KindTable: 4, dialect.KindSeed: 1, dialect.KindIndex: 2, dialect.KindGrant: 4}
-		case 1:
-			// 21 new tables, each granted; the identities-to-scopes foreign
-			// key; the counters column and its not-null; three seeds (the
-			// counters clock, the server identity, the lock rows).
-			want = map[dialect.Kind]int{dialect.KindTable: 21, dialect.KindGrant: 21, dialect.KindColumn: 1, dialect.KindNotNull: 1,
-				dialect.KindConstraint: 1, dialect.KindSeed: 3}
-			want[dialect.KindIndex] = kinds[dialect.KindIndex]
-			if kinds[dialect.KindIndex] < 1 {
-				t.Fatalf("%s has no index statement", f.Name)
-			}
-		case 3:
-			want = map[dialect.Kind]int{dialect.KindIndex: 1}
-		case 4:
-			// sess_identity_id_ix is a prefix of 0004's sess_unclosed_ix.
-			want = map[dialect.Kind]int{dialect.KindDropIndex: 1}
-		case 2:
-			// The registration access token's window: the column and its index.
-			want = map[dialect.Kind]int{dialect.KindColumn: 1, dialect.KindIndex: 1}
-		}
-		if !reflect.DeepEqual(kinds, want) {
-			t.Fatalf("%s kinds %v, want %v", f.Name, kinds, want)
-		}
+	}
+	// Every table is created in its final form and granted; three seeds (the
+	// lock rows, the counters rows and the server identity).
+	want := map[dialect.Kind]int{dialect.KindTable: 25, dialect.KindGrant: 25, dialect.KindSeed: 3, dialect.KindIndex: kinds[dialect.KindIndex]}
+	if kinds[dialect.KindIndex] < 1 || !reflect.DeepEqual(kinds, want) {
+		t.Fatalf("kinds %v, want %v", kinds, want)
 	}
 }
 

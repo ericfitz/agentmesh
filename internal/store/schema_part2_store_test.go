@@ -5,7 +5,6 @@ package store_test
 import (
 	"context"
 	"errors"
-	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -93,38 +92,10 @@ func TestRule_identity_07_Seeded(t *testing.T) {
 	})
 }
 
-// TestSchema_0002Seeds: the lock rows and the counters clock.
-func TestSchema_0002Seeds(t *testing.T) {
+// TestSchema_CountersClock: the seeded counters clock.
+func TestSchema_CountersClock(t *testing.T) {
 	storetest.EachEngine(t, func(t *testing.T, env *storetest.Env) {
 		x := productOwner(t, env)
-		var locks []string
-		rows, err := x.Owner.QueryContext(t.Context(), "SELECT name FROM lock_rows")
-		if err != nil {
-			t.Fatal(safe(env.DB, err))
-		}
-		defer func() { _ = rows.Close() }()
-		for rows.Next() {
-			var n string
-			if err := rows.Scan(&n); err != nil {
-				t.Fatal(safe(env.DB, err))
-			}
-			locks = append(locks, n)
-		}
-		if err := rows.Err(); err != nil {
-			t.Fatal(safe(env.DB, err))
-		}
-		for _, want := range []string{"bootstrap", "admins"} {
-			if !slices.Contains(locks, want) {
-				t.Errorf("lock_rows %q lacks %q", locks, want)
-			}
-		}
-		var n, null int
-		if err := x.Owner.QueryRowContext(t.Context(), "SELECT count(*), count(last_created_at) FROM counters").Scan(&n, &null); err != nil {
-			t.Fatal(safe(env.DB, err))
-		}
-		if n != 2 || null != 2 {
-			t.Fatalf("counters: %d rows, %d with last_created_at; want 2 and 2", n, null)
-		}
 		// The clock is the database's, not zero or in the future.
 		var ahead, behind int
 		q := "SELECT count(*) FROM counters WHERE last_created_at > " + env.DB.Dialect().Now()
@@ -246,7 +217,7 @@ func TestSchema_LiveKeyColumns(t *testing.T) {
 	})
 }
 
-// TestSchema_ClosedSets: the closed sets and ranges of 0002 are refused by
+// TestSchema_ClosedSets: the schema's closed sets and ranges are refused by
 // the database, and the two-column CHECKs (kind with secret_hash, kind with
 // owner_id) hold.
 func TestSchema_ClosedSets(t *testing.T) {

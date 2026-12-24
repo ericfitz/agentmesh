@@ -64,8 +64,20 @@ agentmesh-server admin schema apply --config <file> [--take-over <holder>]
 ```
 
 Stop every replica first: do not run the apply while replicas are serving.
-No DDL runs against live replicas' tables from a replica, and there are no
-rolling schema upgrades before the first release.
+No DDL runs against live replicas' tables from a replica.
+
+Until the first release there are no upgrades at all: each engine has one
+initial schema file, edited in place
+([ADR 0003](adr/0003-schema-applier.md), amendment by Eric). A database made
+from an earlier form of it is dropped (the owner's schema on Postgres, the
+owner's objects on Oracle) and recreated before the apply. The apply refuses
+such a database with `the database is at schema version <n>, ahead of the files
+(1)` or `0001_foundation.sql changed after it was applied`, and `serve` refuses
+a version other than its own. On the local development stack, run
+`scripts/dev-down.sh --purge`, then `scripts/dev-up.sh`. The purge removes the
+whole database volume, the test database included, so run it while no test run
+is active.
+
 The configuration is the usual one, with `db_user` (and `db_password_file`)
 of the schema owner's login and `db_runtime_role` set. The command prints
 `holder <name>` before its first statement and `applied <from> -> <to>, <n>
@@ -102,8 +114,7 @@ fence).
 - **A repeat apply after success** runs zero schema-file statements: it takes
   and releases the lease and reissues the metadata grants (`SELECT` on the
   version table, and on Postgres `USAGE` on the owner's schema), and changes
-  nothing else. A file that changed after it was applied is refused (an applied
-  file is never edited).
+  nothing else. A file that changed after it was applied is refused.
 - **A resumed check constraint** that answers "already exists" cannot have its
   predicate verified. The run stops naming the constraint and, as for any
   error it handles, releases its lease on the way out. Compare the constraint
@@ -606,18 +617,6 @@ lookup then waits for one.
 A wrong password under a restart loop can lock the runtime user (ORA-28000 on
 Oracle). The local compose stack never restarts the server by itself
 (`restart: "no"`). Under any supervisor, set a restart backoff.
-
-After applying migration 0004, check for identities above the unclosed session limit before starting the server.
-
-```sql
-SELECT identity_id, COUNT(*) AS unclosed
-FROM sessions
-WHERE closed_at IS NULL
-GROUP BY identity_id
-HAVING COUNT(*) > 200
-```
-
-An affected identity cannot open, resume or retire until an operator resolves the excess. With replicas stopped, identify which excess sessions to remove. Delete their cursors, batch items and batch channels before removing those session rows in the same transaction. Repeat the check before restarting.
 
 A credential reset or retirement that fails with "delivery: session cleanup exceeds limit" means the unclosed-session cap was broken. Escalate it.
 

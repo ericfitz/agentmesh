@@ -94,3 +94,13 @@ Decided by the controller's rulings on the Task 10 reviews:
 - A release that answers `LockTimeout` is not retried on a fresh session: the row is held by another session, and a fresh session would wait as long.
 - Any other failure of the pinned release, and every return after the applier's own deadline fired (`errDeadline`), releases on a fresh session instead. After `errDeadline` the pinned session is never used for the release: a seed transaction may still be open on the interrupted session, and the release's commit must never commit it. Acquiring the fresh session, checking that it is the owner's, and the release all use one bounded, cancellation-independent context.
 - The lease must outlast the longest statement. A statement longer than the lease loses the fence: on Postgres (and for a seed on both engines) it rolls back with its fenced record, and it repeats on every run until the lease is made longer.
+
+## Amendment: one initial schema file until the first release (Eric, 2026-12-23)
+
+Decided by Eric, a human decision, in his words: "Both changes, but don't do any migrations or anything. We're not even code complete so I only want the initial migration; we'll drop and recreate whenever we need to test."
+
+- Until the first release there is one initial schema file per engine, `0001_foundation.sql`, edited in place. Schema changes go into it, with final column definitions and no `ALTER` or `DROP` history.
+- A database made from an earlier form of the file is dropped and recreated. There is no upgrade path.
+- "An applied file is never edited" takes effect at the first release: from then on a change is a new numbered pair of files.
+- The applier is unchanged: it still applies several files in order, refuses a changed file (by checksum) and refuses a database at a version ahead of its files.
+- The former files 0002 to 0005 are folded into 0001. File numbers in earlier records (this ADR, ADR 0005, the specs and plans) name those former files.
