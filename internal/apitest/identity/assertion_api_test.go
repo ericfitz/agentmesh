@@ -572,7 +572,8 @@ func TestRule_identity_28_ExpiryEdge_API(t *testing.T) {
 			release()
 			t.Fatal(err)
 		}
-		if now.After(expTime) {
+		// PurgeJTIs leaves rows for 5 s past exp (jtiPurgeMargin).
+		if now.After(expTime.Add(5 * time.Second)) {
 			break
 		}
 		if time.Now().After(deadline) {

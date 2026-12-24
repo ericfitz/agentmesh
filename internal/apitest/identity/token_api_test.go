@@ -21,6 +21,7 @@ import (
 	"github.com/ericfitz/agentmesh/internal/apitest"
 	"github.com/ericfitz/agentmesh/internal/config"
 	"github.com/ericfitz/agentmesh/internal/credential"
+	"github.com/ericfitz/agentmesh/internal/oauth"
 	"github.com/ericfitz/agentmesh/internal/store/channels"
 	storedelivery "github.com/ericfitz/agentmesh/internal/store/delivery"
 	"github.com/ericfitz/agentmesh/internal/store/identities"
@@ -574,6 +575,93 @@ func TestToken_CredentialChangedBeforeInsert(t *testing.T) {
 			}
 			if tokCount != 0 {
 				t.Fatalf("expected 0 tokens for %s agent, got %d", tc.name, tokCount)
+			}
+		})
+	}
+}
+
+// An identities row held elsewhere makes the token endpoint answer 503, and the
+// refusal is not charged as a failed attempt (api-32).
+func TestToken_LockedIdentityUnavailable(t *testing.T) {
+	in := apitest.StartRealWithAddressLimit(t, 100, func(c *config.Config) {
+		c.RateAuthPerMinute = 1
+	})
+	id, sec := seedSecretAgent(t, in, "locked-agent")
+	post := func() (int, []byte) {
+		st, _, raw := rawReq(t, in, http.MethodPost, "/oauth/token", "application/x-www-form-urlencoded",
+			"grant_type=client_credentials", "Authorization", basicHeader("locked-agent", sec))
+		return st, raw
+	}
+
+	tx, err := in.Store.SQL().BeginTx(t.Context(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	var held int64
+	if err := tx.QueryRowContext(t.Context(),
+		"SELECT id FROM identities WHERE id = "+in.Store.Dialect().Placeholder(1)+" FOR UPDATE", id).Scan(&held); err != nil {
+		t.Fatal(err)
+	}
+
+	if st, raw := post(); st != http.StatusServiceUnavailable || safeErrCode(raw) != "temporarily_unavailable" {
+		t.Fatalf("locked identity = %d (%s), want 503 temporarily_unavailable", st, safeErrCode(raw))
+	}
+	if err := tx.Rollback(); err != nil {
+		t.Fatal(err)
+	}
+	// With one failure a minute, a charge would answer 429 here.
+	if st, raw := post(); st != http.StatusOK {
+		t.Fatalf("after release = %d (%s), want 200", st, safeErrCode(raw))
+	}
+}
+
+// Retiring or rotating a private_key_jwt client after its assertion verified
+// and before it is recorded refuses the request and issues no token.
+func TestToken_JWTClientChangedBeforeRecord(t *testing.T) {
+	for _, change := range []string{"retired", "rotated"} {
+		t.Run(change, func(t *testing.T) {
+			in := apitest.StartReal(t)
+			key := genAPIEdKey(t, "chg-k1")
+			name := "chg-" + change
+			agentID := seedJWTAgentWithKeys(t, in, name, []credential.JWK{key.jwk})
+			dbNow, err := in.Store.Now(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			tok := signAPIEd(`{"alg":"EdDSA","kid":"chg-k1"}`, mustMarshalAPI(t, map[string]any{
+				"iss": name, "sub": name, "aud": in.URL,
+				"iat": dbNow.Unix(), "exp": dbNow.Add(2 * time.Minute).Unix(), "jti": "chg-jti",
+			}), key.priv)
+
+			release, ch := pauseClientReq(t, "identity.assertion.before_record",
+				in, http.MethodPost, "/oauth/token", "application/x-www-form-urlencoded",
+				assertionForm(name, oauth.AssertionTypeJWTBearer, tok))
+			p := in.Store.Dialect().Placeholder
+			if err := in.Store.InTx(t.Context(), func(tx *sql.Tx) error {
+				if change == "rotated" {
+					return newIdentitiesStore(in).SetKeys(t.Context(), tx, agentID, []credential.JWK{key.jwk})
+				}
+				_, err := tx.ExecContext(t.Context(),
+					"UPDATE identities SET retired_at = "+in.Store.Dialect().Now()+" WHERE id = "+p(1), agentID) //nolint:gosec // dialect SQL fragments only; id is bound
+				return err
+			}); err != nil {
+				release()
+				t.Fatal(err)
+			}
+			release()
+
+			got := awaitPausedReq(t, ch)
+			if got.status != http.StatusUnauthorized || safeErrCode(got.raw) != "invalid_client" {
+				t.Fatalf("%s before record = %d (%s), want 401 invalid_client", change, got.status, safeErrCode(got.raw))
+			}
+			var n int
+			if err := in.Store.SQL().QueryRowContext(t.Context(),
+				"SELECT count(*) FROM server_tokens WHERE identity_id = "+p(1), agentID).Scan(&n); err != nil {
+				t.Fatal(err)
+			}
+			if n != 0 {
+				t.Fatalf("server tokens = %d, want 0", n)
 			}
 		})
 	}
