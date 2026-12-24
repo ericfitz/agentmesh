@@ -215,10 +215,8 @@ func (h Handlers) registerTxError(ctx context.Context, addr, method string, targ
 			slog.Bool("replaced", replaced),
 		}
 		target := ""
-		if targetID > 0 {
+		if targetID > 0 { // the id and the name come from one view
 			target = strconv.FormatInt(targetID, 10)
-		}
-		if targetName != "" {
 			attrs = append(attrs, slog.String("target_name", targetName))
 		}
 		// oauth.StoreError always returns non-nil 503 temporarily_unavailable for store.ErrCommitUnknown.

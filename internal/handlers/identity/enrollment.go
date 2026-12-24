@@ -171,7 +171,7 @@ func (h Handlers) CreateEnrollmentToken(ctx context.Context, req api.CreateEnrol
 		return ierr
 	})
 	if err != nil {
-		return nil, enrollTxError(h.d, attempt, tok.ID, err)
+		return nil, createTxError(h.d, attempt, tok.ID, err)
 	}
 	attempt.Target(strconv.FormatInt(tok.ID, 10))
 	return api.CreateEnrollmentToken201JSONResponse{
@@ -182,12 +182,12 @@ func (h Handlers) CreateEnrollmentToken(ctx context.Context, req api.CreateEnrol
 	}, nil
 }
 
-// enrollTxError maps an enrollment-token creation transaction error to its
-// problem while attaching the allocated numeric token id to the audit target
-// when the commit outcome is unknown (#132).
-func enrollTxError(d kit.Deps, attempt *kit.Attempt, tokID int64, err error) error {
-	if errors.Is(err, store.ErrCommitUnknown) && tokID > 0 {
-		attempt.Target(strconv.FormatInt(tokID, 10))
+// createTxError maps a creation transaction error (an enrollment token or an
+// identity) to its problem, attaching the allocated numeric id to the audit
+// target when the commit outcome is unknown (#132).
+func createTxError(d kit.Deps, attempt *kit.Attempt, id int64, err error) error {
+	if errors.Is(err, store.ErrCommitUnknown) && id > 0 {
+		attempt.Target(strconv.FormatInt(id, 10))
 	}
 	return kit.Problem(d, err)
 }

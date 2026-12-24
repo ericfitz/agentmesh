@@ -234,7 +234,7 @@ func TestEnrollTxError_CommitUnknownTarget(t *testing.T) {
 		a := kit.BeginAttempt(t.Context(), log, "create_enrollment_token")
 		func() {
 			defer a.Finish(&err)
-			err = enrollTxError(kit.Deps{}, a, 77, fmt.Errorf("commit: %w", store.ErrCommitUnknown))
+			err = createTxError(kit.Deps{}, a, 77, fmt.Errorf("commit: %w", store.ErrCommitUnknown))
 		}()
 		lines := decodeAuditLines(t, &buf)
 		if len(lines) != 1 || lines[0]["target"] != "77" || lines[0]["outcome"] != "unavailable" || lines[0]["commit_unknown"] != true {
@@ -249,7 +249,7 @@ func TestEnrollTxError_CommitUnknownTarget(t *testing.T) {
 		a := kit.BeginAttempt(t.Context(), log, "create_enrollment_token")
 		func() {
 			defer a.Finish(&err)
-			err = enrollTxError(kit.Deps{}, a, 0, fmt.Errorf("commit: %w", store.ErrCommitUnknown))
+			err = createTxError(kit.Deps{}, a, 0, fmt.Errorf("commit: %w", store.ErrCommitUnknown))
 		}()
 		lines := decodeAuditLines(t, &buf)
 		if len(lines) != 1 || lines[0]["target"] != "" || lines[0]["outcome"] != "unavailable" || lines[0]["commit_unknown"] != true {
@@ -264,7 +264,7 @@ func TestEnrollTxError_CommitUnknownTarget(t *testing.T) {
 		a := kit.BeginAttempt(t.Context(), log, "create_enrollment_token")
 		func() {
 			defer a.Finish(&err)
-			err = enrollTxError(kit.Deps{}, a, 77, context.DeadlineExceeded)
+			err = createTxError(kit.Deps{}, a, 77, context.DeadlineExceeded)
 		}()
 		lines := decodeAuditLines(t, &buf)
 		if len(lines) != 1 || lines[0]["target"] != "" || lines[0]["outcome"] != "unavailable" {

@@ -219,10 +219,7 @@ func (h Handlers) CreateIdentity(ctx context.Context, req api.CreateIdentityRequ
 		return cerr
 	})
 	if err != nil {
-		if errors.Is(err, store.ErrCommitUnknown) && created.View.ID() > 0 {
-			attempt.Target(strconv.FormatInt(created.View.ID(), 10))
-		}
-		return nil, kit.Problem(h.d, err)
+		return nil, createTxError(h.d, attempt, created.View.ID(), err)
 	}
 
 	attempt.Target(strconv.FormatInt(created.View.ID(), 10))
