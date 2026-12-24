@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
-# Starts the local development Postgres (compose project agentmesh-dev) and
-# prepares the test database.
+# Starts the checkout's local Postgres and prepares the test database.
+# The main checkout uses compose project agentmesh-dev on 127.0.0.1:55433;
+# linked worktrees derive their own compose project (agentmesh-wt-<8-hex>) and
+# loopback port (55434..56433) from the canonical worktree path
+# (scripts/lib/pg-target.sh).
 #
 #   scripts/dev-db.sh up
 #
@@ -29,16 +32,28 @@
 # never replaces an existing file. Every docker compose call runs through
 # scripts/with-keys.sh.
 #
-# State: a second run changes nothing but the logins' password verifiers
-# (same passwords, new salts) and rewrites the same postgres key. Overlapping runs are
-# serialized by the machine-wide lock directory ~/.keys/.agentmesh-dev-db.lock:
-# a run waits up to 120 s for it, then stops naming it. A second INT, TERM or
-# HUP during the exit cleanup is ignored, so the locks are always released. It
-# is never taken over: a lock left by a run that died is removed by hand. .local/test-db.json
-# is merged under .local/test-db.json.lock (a wait of up to 10 s), which
-# scripts/provision-test-adb.sh takes too, so neither drops the other's key.
-# A run that failed midway is finished by the next: every step is idempotent;
-# a temporary file it left is never read.
+# State:
+# - Second run: reuses the running container's published port (no probe and no
+#   container recreate), changes only the logins' password verifiers (same
+#   passwords, new salts) and rewrites the same postgres key in
+#   .local/test-db.json.
+# - Port collision: the main checkout fails fast naming 55433 (never drifts off
+#   55433). A linked worktree probes up to 32 ports in 55434..56433 (serialized
+#   across fresh container startups by ~/.keys/.agentmesh-pg-port.lock) and
+#   writes the bound port to .local/test-db.json; if all 32 are busy it fails.
+# - Overlapping runs: runs in the same checkout serialize on its per-project
+#   lock (~/.keys/.agentmesh-dev-db.lock for main, or
+#   ~/.keys/.agentmesh-dev-db-<project>.lock for a worktree; wait up to 120 s).
+#   Runs in different worktrees hold distinct project locks, containers, ports
+#   and .local/test-db.json files, and do not block each other once started. A
+#   second INT, TERM or HUP during the exit cleanup is ignored, so locks are
+#   always released. Locks are never taken over: one left by a SIGKILLed run is
+#   removed by hand. .local/test-db.json is merged under .local/test-db.json.lock
+#   (wait up to 10 s), shared with scripts/provision-test-adb.sh.
+# - Failed run leftovers: every SQL step is idempotent; a stopped/created
+#   container is started or recreated on a free port keeping its pgdata volume;
+#   temporary files are never read. Remove a worktree's container and volume
+#   with scripts/dev-down.sh --purge (or --prune after the worktree is gone).
 #
 set -euo pipefail
 set +xv
@@ -70,12 +85,16 @@ die() {
 [[ $# -eq 1 && $1 == up ]] || die "usage: dev-db.sh up"
 
 lock_wait=120
+port_lock_wait=150
 json_lock_wait=10
 keys_dir=$HOME/.keys
 local_dir=$repo/.local
-project=agentmesh-dev
-port=55433
-export AGENTMESH_DEV_PG_PORT=$port
+
+# shellcheck source=scripts/lib/pg-target.sh
+. "$repo/scripts/lib/pg-target.sh"
+resolve_pg_target "$repo" || die "could not resolve Postgres target"
+project=$pg_project
+export AGENTMESH_DEV_WORKTREE=$pg_worktree
 
 # The Docker endpoint: a local unix socket only, resolved before any key is
 # touched and pinned for every docker call that follows.
@@ -85,14 +104,17 @@ pin_docker_endpoint || die "refused: see the line above"
 endpoint=$DOCKER_HOST
 
 "$repo/scripts/check-tools.sh" compose jq >/dev/null
+command -v perl >/dev/null || die "perl is not on PATH"
 docker info >/dev/null 2>&1 || die "Docker is not running at $endpoint (docker info failed); start Docker Desktop"
 [[ -d $keys_dir && ! -L $keys_dir ]] || die "keys directory $keys_dir does not exist or is a symlink"
 [[ ! -L $local_dir ]] || die "$local_dir is a symlink"
 mkdir -p "$local_dir"
 
-lock_dir=$keys_dir/.agentmesh-dev-db.lock
+lock_dir=$keys_dir/$pg_db_lock
+port_lock=$keys_dir/.agentmesh-pg-port.lock
 json_lock=$local_dir/test-db.json.lock
 own_lock=0
+own_port_lock=0
 own_json_lock=0
 temps=()
 cleanup() {
@@ -102,6 +124,7 @@ cleanup() {
 	trap '' INT TERM HUP
 	for t in ${temps[@]+"${temps[@]}"}; do rm -f "$t"; done
 	if ((own_json_lock)); then rmdir "$json_lock" 2>/dev/null || true; fi
+	if ((own_port_lock)); then rmdir "$port_lock" 2>/dev/null || true; fi
 	if ((own_lock)); then rmdir "$lock_dir" 2>/dev/null || true; fi
 }
 trap cleanup EXIT
@@ -153,6 +176,28 @@ gen_key "$super_key"
 gen_key "$admin_key"
 gen_key "$owner_key"
 gen_key "$app_key"
+
+port=$(pg_running_port "$project" "$compose_file")
+if [[ -z $port ]]; then
+	take_lock "$port_lock" "$port_lock_wait"
+	own_port_lock=1
+	if ((pg_is_main)); then
+		pg_port_free "$pg_base_port" ||
+			die "127.0.0.1:$pg_base_port is already in use; the main checkout requires port $pg_base_port"
+		port=$pg_base_port
+	else
+		for offset in $(seq 0 31); do
+			cand=$((55434 + ((pg_base_port - 55434 + offset) % 1000)))
+			if pg_port_free "$cand"; then
+				port=$cand
+				break
+			fi
+		done
+		[[ -n $port ]] ||
+			die "no free loopback port found for $project near $pg_base_port (tried 32 ports in 55434..56433)"
+	fi
+fi
+export AGENTMESH_DEV_PG_PORT=$port
 
 compose up -d --wait postgres >/dev/null ||
 	die "docker compose up of the postgres service failed (see docker compose -p $project -f deploy/compose.yaml logs postgres)"

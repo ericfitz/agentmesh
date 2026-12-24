@@ -1,11 +1,14 @@
-# Local development services, compose project agentmesh-dev.
+# Local development services.
+# The main checkout uses compose project agentmesh-dev and loopback port 55433;
+# linked worktrees derive their own project (agentmesh-wt-<hash>) and loopback
+# port (55434..56433) via scripts/lib/pg-target.sh, passed with -p and
+# AGENTMESH_DEV_PG_PORT.
 # Started by scripts/dev-db.sh up, which runs every docker compose call through
 # scripts/with-keys.sh: the superuser password reaches the container only as a
 # compose secret read through POSTGRES_PASSWORD_FILE. Every TCP connection
 # from outside the container uses scram-sha-256 (the image's default); nothing
 # here sets a trust method. The image keeps trust on the container's own local
 # socket and loopback, reachable only through Docker's control (docker exec).
-# AGENTMESH_DEV_PG_PORT is set by dev-db.sh (55433).
 #
 # The server (agentmesh-server:dev, built from deploy/Dockerfile) and its
 # one-shot schema-apply run only through scripts/dev-up.sh, which sets
@@ -48,6 +51,8 @@ services:
     # A failed statement is not logged with its text: a failed CREATE ROLE of
     # the store harness carries a SCRAM verifier.
     command: ["postgres", "-c", "log_min_error_statement=panic"]
+    labels:
+      agentmesh.worktree: "${AGENTMESH_DEV_WORKTREE:-}"
     ports:
       - "127.0.0.1:${AGENTMESH_DEV_PG_PORT:-55433}:5432"
     environment:
@@ -134,3 +139,5 @@ secrets:
 
 volumes:
   pgdata:
+    labels:
+      agentmesh.worktree: "${AGENTMESH_DEV_WORKTREE:-}"

@@ -17,28 +17,25 @@ import (
 // test checks the worst case against the sessions it counts, not against this.
 const OracleSessionCap = 30
 
-// ConcurrentSuiteSessions is what one other store suite holds at once, the
-// headroom a pair leaves: per suite 2 admin sessions, the owner, 6 for the
-// runtime user, and up to 2 more while the admin tests run (docs/test-databases.md,
-// "about 11").
+// ConcurrentSuiteSessions is what one store suite holds at once under the
+// ADR 0009 session budget: up to 2 admin sessions, 1 owner session, 4 runtime
+// sessions, and 2 to 4 sessions across SecondPool calls (secondPoolCap = 2,
+// extra owner pools idle at 0): 9 to 11 sessions at peak.
 const ConcurrentSuiteSessions = 11
 
 // AdminSessions is the test admin's pinned sessions in one suite.
 const AdminSessions = 2
 
 // PairSessionBudget is the most sessions one suite's pair of real server
-// instances may hold, with the run's own pools. It counts both instance pools,
-// both wake pollers (one session each), the owner pool, the runtime pool
-// (Env.DB) and the admin's pinned sessions. With the runtime pool at 4 it gives
-// each instance a pool of 2 (the least that serves requests: AuthLookups is half
-// the pool) and a pair worst case of 14, which leaves 16 of OracleSessionCap for
-// whatever else runs on the ADB at once: a store suite measured at about
-// ConcurrentSuiteSessions, and 14 to 17 for the storetest tests that open
-// extra owner pools of 2 each (ExtraOwners in admin_store_test.go,
-// store_store_test.go and applier_store_test.go); it also fits two pairs
-// at once (28). A larger budget would flake with ORA-12516 or ORA-00018 when
-// suites overlap.
-const PairSessionBudget = 15
+// instances may hold, with the run's own pools (ADR 0009). It counts both
+// instance pools, both wake pollers (one session each), the owner pool (1),
+// the runtime pool (Env.DB, 4) and the admin's pinned sessions (2). With
+// FixedSessions at 7 it gives each instance a pool of 2 (the least that serves
+// requests: AuthLookups is half the pool) and a pair worst case of 13, leaving
+// 17 of OracleSessionCap for another concurrent suite (a store suite peaks at
+// about ConcurrentSuiteSessions, or a second pair at 13 for 26 total). A larger
+// budget would flake with ORA-12516 or ORA-00018 when suites overlap.
+const PairSessionBudget = 13
 
 // pollerSessions is a wake poller's pool: one connection.
 const pollerSessions = 1

@@ -64,7 +64,7 @@ STORE_DIRS_chat := internal/store/channels internal/store/messages
 STORE_DIRS_delivery := internal/store/delivery
 STORE_DIRS_idempotency := internal/store/idempotency
 STORE_AREA_PATHS := $(foreach a,$(STORE_AREAS),$(addsuffix /%,$(STORE_DIRS_$(a))))
-STORE_PATHS := internal/store/% internal/handlers/kit/% internal/handlers/identity/% internal/bootstrapfile/% internal/access/% internal/secret/% internal/credential/% internal/cursor/% internal/name/% tools/dbreset/% tools/adbsetup/% tools/pgscram/% deploy/compose.yaml scripts/dev-db.sh scripts/test-preflight.sh scripts/db-reset.sh scripts/with-keys.sh Makefile go.mod go.sum
+STORE_PATHS := internal/store/% internal/handlers/kit/% internal/handlers/identity/% internal/bootstrapfile/% internal/access/% internal/secret/% internal/credential/% internal/cursor/% internal/name/% tools/dbreset/% tools/adbsetup/% tools/pgscram/% deploy/compose.yaml scripts/dev-db.sh scripts/lib/pg-target.sh scripts/test-preflight.sh scripts/db-reset.sh scripts/with-keys.sh Makefile go.mod go.sum
 STORE_CHANGED := $(filter $(STORE_PATHS),$(CODE_CHANGED))
 STORE_AREA_SUITES := $(foreach a,$(STORE_AREAS),$(if $(filter $(addsuffix /%,$(STORE_DIRS_$(a))),$(STORE_CHANGED)),store-test-$(a)))
 STORE_SUITE := $(if $(STORE_CHANGED),$(if $(filter-out $(STORE_AREA_PATHS),$(STORE_CHANGED)),store-test,$(STORE_AREA_SUITES)))
@@ -154,10 +154,13 @@ release-check:
 image:
 	. scripts/docker-endpoint.sh && pin_docker_endpoint && docker build -f deploy/Dockerfile -t agentmesh-server:dev .
 
-# The local stack (compose project agentmesh-dev): the server with TLS at
+# The local stack (compose project agentmesh-dev in the main checkout, or
+# agentmesh-wt-<hash> in a linked worktree): the server with TLS at
 # https://localhost:8421. dev-down keeps the database volume; run
-# scripts/dev-down.sh --purge to remove it. dev-up passes nothing to
-# scripts/dev-up.sh; run it directly for --take-over.
+# scripts/dev-down.sh --purge to remove it (and before removing a worktree),
+# or scripts/dev-down.sh --prune to remove orphaned worktree containers and
+# volumes. dev-up passes nothing to scripts/dev-up.sh; run it directly for
+# --take-over.
 dev-up:
 	scripts/dev-up.sh
 

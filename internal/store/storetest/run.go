@@ -41,8 +41,12 @@ func (o Options) validate() error {
 // runtimePoolCap is the runtime pool's cap per run.
 const runtimePoolCap = 4
 
-// ownerPoolCap is the run's owner pool.
-const ownerPoolCap = 2
+// ownerPoolCap is the run's owner pool (ADR 0009 session budget).
+const ownerPoolCap = 1
+
+// secondPoolCap is the cap for pools opened by Env.SecondPool (ADR 0009).
+// Every caller uses a second pool for one competing transaction or probe.
+const secondPoolCap = 2
 
 // Env is one engine's run: the runtime store, the owner's pool and the names.
 type Env struct {
@@ -247,15 +251,20 @@ func (env *Env) open(ctx context.Context, tg targets) error {
 		return err
 	}
 	for _, x := range n.ExtraOwners {
-		db, err := store.Open(ctx, storeConfig(tg, env.ora, env.Engine, x, x.Name, 2))
+		xCfg := storeConfig(tg, env.ora, env.Engine, x, x.Name, 2)
+		xCfg.MaxIdleConns = 1
+		db, err := store.Open(ctx, xCfg)
 		if err != nil {
 			return err
 		}
+		// Release the ping session immediately so idle extra owners hold 0 sessions
+		// until a test uses them (store.Open requires MaxIdleConns >= 1 on Login).
+		db.SQL().SetMaxIdleConns(0)
 		env.extraDBs = append(env.extraDBs, db)
 		env.extras = append(env.extras, ExtraOwner{
 			Name: x.Name, Owner: db.SQL(),
 			Config: storeConfig(tg, env.ora, env.Engine, n.Runtime, x.Name, runtimePoolCap),
-			Login:  storeConfig(tg, env.ora, env.Engine, x, x.Name, 2),
+			Login:  xCfg,
 		})
 	}
 	return nil
@@ -387,10 +396,15 @@ func (env *Env) Unique(prefix string) string {
 	return b.String()
 }
 
-// SecondPool opens another runtime pool with the run's configuration.
+// SecondPool opens another runtime pool with the run's configuration, capped at
+// secondPoolCap (ADR 0009) so two concurrent Oracle suites stay under the ADB
+// session limit.
 func (env *Env) SecondPool(t *testing.T) *store.DB {
 	t.Helper()
-	db, err := store.Open(t.Context(), env.Config)
+	c := env.Config
+	c.MaxOpenConns = secondPoolCap
+	c.MaxIdleConns = 1
+	db, err := store.Open(t.Context(), c)
 	if err != nil {
 		t.Fatal(err)
 	}

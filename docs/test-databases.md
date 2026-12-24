@@ -7,13 +7,27 @@ The store suite runs every store test on two engines:
 
 ## Local Postgres
 
-The Postgres side is the `postgres` service of `deploy/compose.yaml` (compose project `agentmesh-dev`, image `postgres:18` pinned by digest), published on `127.0.0.1:55433`. `scripts/dev-db.sh up` is the only step that prepares it, and `make preflight` (every store run with postgres selected) and `make api-test-postgres` both run it. It refuses a Docker endpoint that is not a local unix socket, starts the service and waits for its health check, then, over the container's own socket:
+The Postgres side is the `postgres` service of `deploy/compose.yaml` (image `postgres:18` pinned by digest). By ADR 0009 (`scripts/lib/pg-target.sh`), each checkout gets its own container, volume and loopback port:
+
+- **Main checkout** (`.git` is a directory): compose project `agentmesh-dev`, published on `127.0.0.1:55433`.
+- **Linked worktree** (`.git` is a file): compose project `agentmesh-wt-<8-hex>` and loopback port in `55434..56433` derived from the canonical worktree path.
+
+`scripts/dev-db.sh up` is the only step that prepares it, and `make preflight` (every store run with postgres selected), `make api-test-postgres`, `scripts/cats-gate.sh` and `scripts/dev-up.sh` all run it. It refuses a Docker endpoint that is not a local unix socket, starts the service and waits for its health check, then, over the container's own socket:
 
 - creates the database `agentmesh_test` and the login role `am_test_admin` if missing (CREATEROLE, CREATE on that database, member of `pg_signal_backend`, not a superuser; its `createrole_self_grant` is `set, inherit`), and sets its password on every run;
 - makes the development database `agentmesh_dev` for the compose server (the owner login `agentmesh_owner`, the schema `agentmesh_owner`, the role `agentmesh_runtime` and the runtime login `agentmesh_app`);
-- writes the `postgres` key of `.local/test-db.json`, keeping every other key.
+- writes the `postgres` key of `.local/test-db.json` (including that checkout's port), keeping every other key.
 
-The passwords live in `~/.keys/` (`AGENTMESH_TEST_PG_PW` for `am_test_admin`, `AGENTMESH_DEV_PG_SUPER_PW`, `AGENTMESH_DEV_PG_OWNER_PW` and `AGENTMESH_DEV_PG_APP_PW`); `dev-db.sh` generates a missing one and never replaces an existing one. A second run changes nothing but the logins' password verifiers; overlapping runs wait on a machine-wide lock (up to 120 s). `make dev-down` keeps the database volume; `scripts/dev-down.sh --purge` removes it.
+The passwords live in `~/.keys/` (`AGENTMESH_TEST_PG_PW` for `am_test_admin`, `AGENTMESH_DEV_PG_SUPER_PW`, `AGENTMESH_DEV_PG_OWNER_PW` and `AGENTMESH_DEV_PG_APP_PW`); `dev-db.sh` generates a missing one atomically with `ln` and never replaces an existing one.
+
+| Run | What happens |
+| --- | --- |
+| Second run | Reuses the running container's published port (no probe, no recreate), updates only the logins' password verifiers (same passwords, new salts), and rewrites the same `postgres` key in `.local/test-db.json`. |
+| Port collision | The main checkout fails fast naming `55433` so it never drifts off `55433`. A linked worktree probes up to 32 consecutive ports in `55434..56433` (serialized across fresh container startups by `~/.keys/.agentmesh-pg-port.lock`) and writes the bound port to `.local/test-db.json`; if all 32 are busy, it fails. |
+| Overlapping runs | Runs in the same checkout serialize on its per-project lock (`~/.keys/.agentmesh-dev-db.lock` for main, `~/.keys/.agentmesh-dev-db-<project>.lock` for a worktree; wait up to 120 s). Runs in different worktrees hold distinct project locks, containers, ports and `.local/test-db.json` files and run in parallel without blocking each other. |
+| Failed run leftovers | Every SQL step is idempotent; a stopped/created container is restarted or recreated on a free port keeping its `pgdata` volume; temporary files are never read; a lock left by a `SIGKILL`ed run is named in the refusal and removed by hand. |
+
+`make dev-down` stops this checkout's stack and keeps its volume; `scripts/dev-down.sh --purge` removes its containers and volume (run it before removing a worktree). `scripts/dev-down.sh --prune` removes containers and volumes left behind by deleted worktrees (matching `agentmesh-wt-*` labels against `git worktree list` and disk; never touches `agentmesh-dev` or any live worktree).
 
 The rest of this page covers the ADB. Its names (OCI profile, region, compartment, display name and database name) are machine-local. They live in `.local/test-adb.json` and appear nowhere in the repository.
 
@@ -177,8 +191,8 @@ Measured on 2026-12-09, from one machine, on the first conformance run (plan Tas
 | Figure | Value | How |
 | --- | --- | --- |
 | Sessions, two suites at once | Peak 11 over two measured runs. Per run: the owner 1, the runtime user up to 5 (tests that open pools of their own beside the capped one are counted), and 2 `am_test_admin` sessions. Measured before the wake tests (plan Task 13), which raise the runtime user's count to 6 (see the worst case) | `TestOra_MeasureSessions`, sampling `GV$SESSION` every 200 ms while two Oracle store suites ran at once; both suites passed |
-| Worst case, two suites at once | About 22: per suite 2 `am_test_admin` + 1 owner + 6 runtime = 9 (`TestWake_OwnConnection` holds the 4 of the capped pool beside the poller's 1 and a bumping pool of 1), plus up to 2 more while the `storetest` admin tests run two extra admins (`env.NewAdmin`) beside the run's own, and a killed session's slot that can stay open briefly while the server rolls it back: about 11, times 2 suites. A suite runs one test process at a time (`-p 1`), and no test starts another process. A 200 ms sample can miss a short peak, so the worst case, not the sample, is what is compared with the limit | Counted from the breakdown above and the `storetest` admin tests |
-| Session limit | 30: "Maximum of 30 simultaneous database sessions" for an Always Free Autonomous Database ([Oracle's Always Free documentation](https://docs.oracle.com/en/cloud/paas/autonomous-database/serverless/adbsb/autonomous-always-free.html), read 2026-12-09). Not readable from the database: the account gets ORA-00942 on `V$PARAMETER`, and `SESSIONS_PER_USER` is `UNLIMITED` | The worst case (about 22) stays under 30, so the harness pool cap stays 4; no refusal (ORA-00018, ORA-12516, ORA-02391) was seen |
+| Worst case, two suites at once | 18 to 26 under the ADR 0009 session budget: per store suite up to 2 `am_test_admin` + 1 owner (`ownerPoolCap = 1`) + 4 runtime + 2 to 4 across `Env.SecondPool` (`secondPoolCap = 2`, idle 1; `ExtraOwners` idle 0) = 9 to 11 at peak; per API pair suite `PairSessionBudget = 13` (7 fixed + 2 instances x (2 pool + 1 poller)). Two concurrent store suites peak at 18 to 22, one store suite plus one API pair at 22 to 24, and two API pairs at 26. A suite runs one test process at a time (`-p 1`), and no test starts another process. Any test whose pass criterion is performance must still take exclusive use of the ADB via an agentbus lease (`agentmesh/oracle-adb`; ADR 0009) | Counted from the pool caps in `internal/store/storetest/run.go` and `pair.go` and verified with two concurrent Oracle store runs |
+| Session limit | 30: "Maximum of 30 simultaneous database sessions" for an Always Free Autonomous Database ([Oracle's Always Free documentation](https://docs.oracle.com/en/cloud/paas/autonomous-database/serverless/adbsb/autonomous-always-free.html), read 2026-12-09). Not readable from the database: the account gets ORA-00942 on `V$PARAMETER`, and `SESSIONS_PER_USER` is `UNLIMITED` | The worst case (18 to 26) stays under 30, so the harness pool cap stays 4; no refusal (ORA-00018, ORA-12516, ORA-02391) was seen |
 | A new connection (dial, mTLS, login, session setup) | Median 0.58 s (0.54 s to 0.59 s over 5) | `TestOra_Figures`: `store.Open` with its ping |
 | One-row primary-key `SELECT` on `probe` | Median 84 ms (78 ms to 169 ms over 20) | `TestOra_Figures`, on one held session |
 
