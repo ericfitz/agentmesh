@@ -158,7 +158,7 @@ type body struct {
 
 // Write answers e as application/problem+json. internal always carries
 // DetailInternal and unavailable only an approved fixed detail (api-12),
-// whatever e holds. The request id is read from
+// and neither carries member errors, whatever e holds. The request id is read from
 // the response's X-Request-Id header, which the request-id middleware sets
 // before anything else runs.
 func Write(w http.ResponseWriter, r *http.Request, e *Error) {
@@ -171,11 +171,12 @@ func Write(w http.ResponseWriter, r *http.Request, e *Error) {
 		info = codes[Internal]
 	}
 	record(r.Context(), e.Code)
-	detail := e.Detail
+	detail, members := e.Detail, e.Errors
 	switch e.Code {
 	case Internal:
-		detail = DetailInternal
+		detail, members = DetailInternal, nil
 	case Unavailable:
+		members = nil
 		if !slices.Contains(unavailableDetails, detail) {
 			detail = DetailStoreUnreachable
 		}
@@ -188,7 +189,7 @@ func Write(w http.ResponseWriter, r *http.Request, e *Error) {
 		Detail:    detail,
 		Retryable: e.Retryable,
 		RequestID: w.Header().Get("X-Request-Id"),
-		Errors:    e.Errors,
+		Errors:    members,
 	})
 	if err != nil {
 		b = []byte(`{"type":"urn:agentmesh:problem:internal","title":"Internal error","status":500,"code":"internal","detail":"An internal error occurred.","retryable":true}`)

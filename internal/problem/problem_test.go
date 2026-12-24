@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"sort"
+	"strings"
 	"testing"
 	"time"
 )
@@ -178,5 +179,19 @@ func TestWriteOAuth(t *testing.T) {
 	var body map[string]any
 	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil || body["error"] != "temporarily_unavailable" || len(body) != 1 {
 		t.Errorf("WriteOAuth body %s", rec.Body.String())
+	}
+}
+
+// The member list belongs to validation: internal and unavailable never carry
+// one, whatever the typed error holds.
+func TestWrite_NoErrorsOnInternalOrUnavailable(t *testing.T) {
+	for _, c := range []Code{Internal, Unavailable} {
+		e := New(c, "")
+		e.Errors = []MemberError{{Member: "SECRET", Reason: "x"}}
+		rec := httptest.NewRecorder()
+		Write(rec, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", nil), e)
+		if strings.Contains(rec.Body.String(), "errors") {
+			t.Errorf("%s: %s", c, rec.Body)
+		}
 	}
 }

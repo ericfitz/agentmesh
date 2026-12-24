@@ -5,18 +5,16 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log/slog"
 	"net/http"
-	"net/http/httptest"
 	"net/http/httptrace"
 	"regexp"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/ericfitz/agentmesh/internal/access"
 	"github.com/ericfitz/agentmesh/internal/api"
 	"github.com/ericfitz/agentmesh/internal/handlers/handlerstest"
-	"github.com/ericfitz/agentmesh/internal/middleware"
 	"github.com/ericfitz/agentmesh/internal/opmeta"
 	"github.com/ericfitz/agentmesh/internal/problem"
 )
@@ -68,24 +66,20 @@ func TestBounds_EarlyAnswersClose(t *testing.T) {
 	}
 }
 
+// panicAuth panics during the token lookup, before the body is read.
+type panicAuth struct{}
+
+func (panicAuth) Lookup(context.Context, string) (access.Principal, error) { panic("boom") }
+
 // TestRecover_UnreadBodyCloses: a panic answered while the body is unread
-// closes an HTTP/1.1 connection at once (Task 15's security fix). Through
-// the real chain a stub handler can no longer panic with the body unread (a
-// body on a bodyless operation is refused, and every other body is read
-// first), but a middleware before the body read, or an OAuth operation, can
-// still reach this path. So it runs on a hand-built chain in production's
-// order (BodyGuard, Recover, RequestID) over a handler that panics without
-// reading the body, on the wire. New exposes no seam to panic before the body
-// read, so the production order itself is pinned only by reading server.go.
+// closes an HTTP/1.1 connection at once (Task 15's security fix). The token
+// lookup panics in the production chain, which pins BodyGuard outside
+// Recover.
 func TestRecover_UnreadBodyCloses(t *testing.T) {
-	var h http.Handler = http.HandlerFunc(func(http.ResponseWriter, *http.Request) { panic("boom") })
-	h = middleware.RequestID(h)
-	h = middleware.Recover(slog.New(slog.DiscardHandler))(h)
-	h = middleware.BodyGuard(h)
-	srv := httptest.NewServer(h)
-	t.Cleanup(srv.Close)
+	ts := newTestServer(t, func(d *Deps) { d.Auth = panicAuth{} })
+	srv, _ := ts.Serve(h1)
 	start := time.Now()
-	a, b, conn := rawH1(t, srv, "POST /x HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 10", nil)
+	a, b, conn := rawH1(t, srv, "POST /v1/channels/1/messages HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer "+validToken+"\r\nContent-Length: 10", nil)
 	checkProblem(t, a, b, 500, "internal")
 	expectClosedFast(t, "panic", a, start, conn)
 }

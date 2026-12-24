@@ -186,6 +186,37 @@ func TestRecover_AfterHeaders(t *testing.T) {
 	t.Error("no panic")
 }
 
+// TestAccessLog_PanicAfterHeaders: the status already sent is logged as it
+// is, marked as an internal error rather than left as a plain success.
+func TestAccessLog_PanicAfterHeaders(t *testing.T) {
+	var b strings.Builder
+	quiet := slog.New(slog.DiscardHandler)
+	h := AccessLog(NewLogger(&b, slog.LevelInfo))(Recover(quiet)(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(200)
+		panic("late")
+	})))
+	func() {
+		defer func() { _ = recover() }()
+		h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", nil))
+	}()
+	for _, want := range []string{`"status":200`, `"code":"internal"`, `"level":"error"`} {
+		if !strings.Contains(b.String(), want) {
+			t.Errorf("log %s lacks %s", b.String(), want)
+		}
+	}
+}
+
+// TestNotImplemented_NoOperation: a request with no operation is a routing
+// bug, answered internal and never passed on.
+func TestNotImplemented_NoOperation(t *testing.T) {
+	h := NotImplemented(nil)(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { t.Error("passed on") }))
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", nil))
+	if rec.Code != 500 || !strings.Contains(rec.Body.String(), `"code":"internal"`) {
+		t.Errorf("status %d, body %s, want 500 internal", rec.Code, rec.Body)
+	}
+}
+
 // TestNewLogger_Levels: levels between the four are mapped to them (log-02).
 func TestNewLogger_Levels(t *testing.T) {
 	var b strings.Builder
@@ -196,7 +227,11 @@ func TestNewLogger_Levels(t *testing.T) {
 		log.Log(t.Context(), l, "x")
 	}
 	want := []string{"debug", "debug", "info", "info", "warn", "warn", "error", "error"}
-	for i, line := range strings.Split(strings.TrimSpace(b.String()), "\n") {
+	lines := strings.Split(strings.TrimSpace(b.String()), "\n")
+	if len(lines) != len(want) {
+		t.Fatalf("%d lines, want %d: %s", len(lines), len(want), b.String())
+	}
+	for i, line := range lines {
 		if !strings.Contains(line, `"level":"`+want[i]+`"`) {
 			t.Errorf("line %d: %s, want level %s", i, line, want[i])
 		}
