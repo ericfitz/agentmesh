@@ -147,7 +147,7 @@ func TestClassify_DriverText(t *testing.T) {
 // connect packet with neither an accept, a redirect nor a refusal.
 func dialMarkerListener(t *testing.T) error {
 	t.Helper()
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	ln, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
