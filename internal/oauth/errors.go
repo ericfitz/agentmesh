@@ -94,15 +94,13 @@ func challenge(ctx context.Context) string {
 	return `Basic realm="agentmesh"`
 }
 
-// Unavailable maps a retryable store error class to 503 temporarily_unavailable,
-// and returns nil for any non-retryable class.
+// Unavailable maps a class middleware.StoreProblem answers unavailable to 503
+// temporarily_unavailable, and returns nil for any other class.
 func Unavailable(class dialect.Class) *Error {
-	switch class {
-	case dialect.LockTimeout, dialect.LostConnection, dialect.SessionLimit, dialect.Serialization, dialect.Deadlock, dialect.LoginRefused:
-		return &Error{Status: http.StatusServiceUnavailable, Code: "temporarily_unavailable"}
-	default:
+	if middleware.StoreProblem(class, false).Code != problem.Unavailable {
 		return nil
 	}
+	return &Error{Status: http.StatusServiceUnavailable, Code: "temporarily_unavailable"}
 }
 
 // StoreError maps a retryable store error or store.ErrCommitUnknown on an

@@ -21,7 +21,6 @@ import (
 	"context"
 	crand "crypto/rand"
 	"database/sql"
-	"database/sql/driver"
 	"encoding/binary"
 	"errors"
 	"log/slog"
@@ -54,8 +53,9 @@ const (
 	OutageRepeat = 60 * time.Second
 	// MaxBackoff caps the wait between retries after consecutive failed polls.
 	MaxBackoff = 2 * time.Second
-	// loginRefusedDelay is the wait after a refused login, so the poller does
-	// not lock the account (Oracle's default profile locks after 10 failures).
+	// loginRefusedDelay is the wait after a refused login, so the poller
+	// alone takes about 45 minutes, not seconds, to lock the account (Oracle's
+	// default profile locks after 10 failures).
 	// shortcut: a fixed delay, so polling resumes up to this long after an
 	// operator's fix; make it a setting if that is too slow.
 	loginRefusedDelay = 5 * time.Minute
@@ -341,19 +341,13 @@ func (p *Poller) read(ctx context.Context) (Event, error) {
 }
 
 // closeConn gives the connection back; a lost or interrupted one is
-// discarded (database/sql closes a connection whose Raw callback returns
-// driver.ErrBadConn) so the next connect dials a new session. Raw can race
-// database/sql's own release after an ended context and panic on a double
-// release; the panic is recovered (as store.discard does).
+// discarded, so the next connect dials a new session.
 func (p *Poller) closeConn(discard bool) {
 	if p.conn == nil {
 		return
 	}
 	if discard {
-		func() {
-			defer func() { _ = recover() }()
-			_ = p.conn.Raw(func(any) error { return driver.ErrBadConn })
-		}()
+		store.Discard(p.conn)
 	}
 	_ = p.conn.Close()
 	p.conn = nil

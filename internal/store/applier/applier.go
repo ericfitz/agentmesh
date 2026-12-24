@@ -7,7 +7,6 @@ package applier
 import (
 	"context"
 	"database/sql"
-	"database/sql/driver"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -624,14 +623,8 @@ func (r *run) describe(op string, err error) error {
 	return store.Describe(r.d, "applier: "+op, err)
 }
 
-// discard closes the pinned session instead of returning it to the pool
-// (database/sql closes a connection whose Raw callback returns
-// driver.ErrBadConn). A panic from a release race in database/sql is
-// recovered, as store's discard does.
+// discard closes the pinned session instead of returning it to the pool.
 func discard(conn *sql.Conn) {
-	defer func() {
-		_ = recover()
-		_ = conn.Close()
-	}()
-	_ = conn.Raw(func(any) error { return driver.ErrBadConn })
+	store.Discard(conn)
+	_ = conn.Close()
 }

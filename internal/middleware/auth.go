@@ -175,10 +175,9 @@ func lookupAbandoned(w http.ResponseWriter, r *http.Request, b LookupBound, err 
 // classes of a store that cannot answer now are unavailable and retryable; anything
 // else is internal, its class logged at error level.
 func lookupProblem(r *http.Request, err error, b LookupBound) *problem.Error {
-	switch c := b.Class(err); c {
-	case dialect.LostConnection, dialect.SessionLimit, dialect.LockTimeout, dialect.Serialization, dialect.Deadlock, dialect.LoginRefused:
+	if p := StoreProblem(b.Class(err), false); p.Code == problem.Unavailable {
 		warnUnavailable(r, b, "token lookup unavailable", err)
-		return StoreProblem(c, false)
+		return p
 	}
 	if b.Log != nil {
 		b.Log.LogAttrs(r.Context(), slog.LevelError, "token lookup failed",

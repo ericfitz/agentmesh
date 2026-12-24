@@ -317,7 +317,7 @@ func (d *DB) attempt(ctx context.Context, setup string, fn func(tx *sql.Tx) erro
 		// session's next call (ORA-01013). A session whose ctx ended is never
 		// pooled, whatever its rollback or commit returned.
 		if ctx.Err() != nil {
-			discard(conn)
+			Discard(conn)
 		}
 		_ = conn.Close()
 	}()
@@ -337,7 +337,7 @@ func (d *DB) attempt(ctx context.Context, setup string, fn func(tx *sql.Tx) erro
 	tx, err := conn.BeginTx(ctx, nil)
 	if err != nil {
 		if d.Class(err) == dialect.LostConnection {
-			discard(conn)
+			Discard(conn)
 		}
 		return retryable(d.Class(err)), Describe(d.d, "store: transaction", err)
 	}
@@ -345,7 +345,7 @@ func (d *DB) attempt(ctx context.Context, setup string, fn func(tx *sql.Tx) erro
 	defer func() {
 		// Only a panic in fn gets here unfinished.
 		if !finished && tx.Rollback() != nil {
-			discard(conn)
+			Discard(conn)
 		}
 	}()
 	var ferr error
@@ -364,7 +364,7 @@ func (d *DB) attempt(ctx context.Context, setup string, fn func(tx *sql.Tx) erro
 		lost := c == dialect.LostConnection
 		rerr := tx.Rollback()
 		if lost || rerr != nil {
-			discard(conn)
+			Discard(conn)
 		}
 		if rerr != nil {
 			waitForCleanup(cleanup)
@@ -395,7 +395,7 @@ func (d *DB) attempt(ctx context.Context, setup string, fn func(tx *sql.Tx) erro
 	if cerr := tx.Commit(); cerr != nil {
 		// The discard stays unconditional: go-ora does not mark a session bad
 		// after a read reset, so a reused session would hide an unknown commit.
-		discard(conn)
+		Discard(conn)
 		// A server error that says the transaction was rolled back (a
 		// serialization failure at COMMIT, a deferred constraint) is a
 		// definite outcome, not an unknown one: the error keeps its class
@@ -446,7 +446,7 @@ type attemptError struct {
 func (e *attemptError) Error() string   { return e.text }
 func (e *attemptError) Unwrap() []error { return e.errs }
 
-// discard closes conn's session instead of returning it to the pool:
+// Discard closes conn's session instead of returning it to the pool:
 // database/sql closes a connection whose Raw callback returns
 // driver.ErrBadConn.
 //
@@ -455,7 +455,7 @@ func (e *attemptError) Unwrap() []error { return e.errs }
 // a double release panics. The panic is recovered; database/sql's own path
 // then closes the session (a ctx-end rollback discards it). Only the panic
 // value's type is logged: its text is not ours.
-func discard(conn *sql.Conn) {
+func Discard(conn *sql.Conn) {
 	defer func() {
 		if v := recover(); v != nil {
 			slog.Warn("store: discarding a session panicked", "panic_type", fmt.Sprintf("%T", v))

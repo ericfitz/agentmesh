@@ -10,8 +10,8 @@ import (
 )
 
 // StoreProblem is the one place a store error becomes an answer. Transient
-// classes and a refused database login are unavailable and retryable; an unknown commit outcome is
-// unavailable and not retryable, whatever the class; a repeated key is
+// classes and a refused database login are unavailable and retryable; an
+// unknown commit outcome is unavailable and not retryable, whatever the class; a repeated key is
 // conflict and any other constraint validation; everything else, and any
 // class the table does not name, is internal.
 func StoreProblem(c dialect.Class, commitUnknown bool) *problem.Error {
