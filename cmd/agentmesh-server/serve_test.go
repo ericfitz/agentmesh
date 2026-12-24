@@ -413,8 +413,12 @@ func TestConnectCause(t *testing.T) {
 		{tls.RecordHeaderError{Msg: "x"}, "TLS: the server did not answer with TLS"},
 		{errors.New("dial db.example.test:1522"), ""},
 	} {
-		if got := connectCause(fmt.Errorf("dial db.example.test:1522: %w", c.err)); got != c.want {
+		if got := connectCause(dialect.Oracle, fmt.Errorf("dial db.example.test:1522: %w", c.err)); got != c.want {
 			t.Errorf("%T: %q, want %q", c.err, got, c.want)
 		}
+	}
+	// Postgres has no wallet to blame for a file error.
+	if got := connectCause(dialect.Postgres, &fs.PathError{Op: "open", Path: "/x/ca.pem", Err: fs.ErrNotExist}); got != "" {
+		t.Errorf("Postgres file error: %q, want none", got)
 	}
 }

@@ -129,8 +129,9 @@ func (a *Authenticator) checkBlocked(clientID, addr string) *Error {
 // refusal there returns ErrClient and records a failed attempt.
 //
 // Every HTTP Basic authentication failure performs one single-statement joined
-// lookup and one constant-time hash comparison, returns ErrClient, and records
-// a failed attempt against (client_id, addr). Bearer credentials and missing
+// lookup (none for a name no identity can have) and one constant-time hash
+// comparison, returns ErrClient, and records a failed attempt against
+// (client_id, addr). Bearer credentials and missing
 // credentials fail with ErrClient before any store lookup and record a failed
 // attempt. Combining HTTP Basic with any body client credential parameter
 // (client_id — even when equal to the Basic username — client_assertion, or

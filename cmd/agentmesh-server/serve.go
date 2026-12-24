@@ -129,7 +129,7 @@ func oraCode(err error) string {
 // error's own text can hold the host, a path or a credential's name. It is ""
 // for any other error. go-ora has no wallet error type, so its wallet errors
 // are told by their text.
-func connectCause(err error) string {
+func connectCause(engine dialect.Engine, err error) string {
 	var (
 		pe      *fs.PathError
 		unknown x509.UnknownAuthorityError
@@ -138,7 +138,7 @@ func connectCause(err error) string {
 		record  tls.RecordHeaderError
 	)
 	switch {
-	case errors.As(err, &pe): // only a wallet file is read during an open
+	case engine == dialect.Oracle && errors.As(err, &pe): // only a wallet file is read during an open
 		return "wallet: cannot read a wallet file: " + pe.Err.Error()
 	case errors.As(err, &unknown):
 		return "TLS: the server certificate is signed by an unknown authority"
@@ -148,7 +148,7 @@ func connectCause(err error) string {
 		return "TLS: the server certificate is expired or otherwise invalid"
 	case errors.As(err, &record):
 		return "TLS: the server did not answer with TLS"
-	case err != nil && strings.Contains(strings.ToLower(err.Error()), "wallet"):
+	case engine == dialect.Oracle && err != nil && strings.Contains(strings.ToLower(err.Error()), "wallet"):
 		return "wallet: the wallet file is not valid"
 	}
 	return ""
@@ -165,7 +165,7 @@ func openStore(ctx context.Context, cfg config.Config, cmd string, stderr io.Wri
 		return nil, fail(stderr, cmd, "store refused the database login", err)
 	}
 	// Before unreachable: a file error's errno reads as a network error.
-	if cause := connectCause(err); cause != "" {
+	if cause := connectCause(cfg.DBEngine, err); cause != "" {
 		return nil, fail(stderr, cmd, "store: "+cause, nil)
 	}
 	if ctx.Err() == nil && unreachable(cfg.DBEngine, err) {
