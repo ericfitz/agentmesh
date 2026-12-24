@@ -4856,6 +4856,14 @@ components:
         $ref: '#/components/schemas/Name'
       example: orchestrator
   headers:
+    WWWAuthenticate:
+      description: The challenge of a 401 invalid_client, picked by the endpoint alone (identity-21).
+      schema:
+        type: string
+        maxLength: 64
+        pattern: ^(Basic|Bearer) realm="agentmesh"$
+        example: Basic realm="agentmesh"
+      example: Basic realm="agentmesh"
     CacheControl:
       description: no-store on every response (api-74; RFC 6749 requires it of the OAuth responses).
       schema:
@@ -5173,6 +5181,8 @@ components:
     OAuthInvalidClient:
       description: Client authentication failed, which does not say which part (invalid_client; HTTP 401).
       headers:
+        WWW-Authenticate:
+          $ref: '#/components/headers/WWWAuthenticate'
         X-Request-Id:
           $ref: '#/components/headers/XRequestId'
         Cache-Control:

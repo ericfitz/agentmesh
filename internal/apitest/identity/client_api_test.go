@@ -405,6 +405,9 @@ func TestUpdateClient_FailuresAreAlike(t *testing.T) {
 		nh := normHdr(hdr)
 		if i == 0 {
 			baseSt, baseHdr, baseBody = st, nh, raw
+			if got := nh.Get("WWW-Authenticate"); got != `Bearer realm="agentmesh"` {
+				t.Fatalf("WWW-Authenticate = %q, want the Bearer challenge", got)
+			}
 			continue
 		}
 		if st != baseSt || !bytes.Equal(raw, baseBody) || fmt.Sprint(nh) != fmt.Sprint(baseHdr) {
@@ -680,7 +683,8 @@ func TestRevokeToken_DoesNotPurgeExpiredJTIs(t *testing.T) {
 			"client_assertion_type": {oauth.AssertionTypeJWTBearer},
 			"client_assertion":      {revAssert},
 		}.Encode())
-	if st != http.StatusUnauthorized || hdr.Get("Cache-Control") != "no-store" || safeErrCode(raw) != "invalid_client" {
+	if st != http.StatusUnauthorized || hdr.Get("Cache-Control") != "no-store" || safeErrCode(raw) != "invalid_client" ||
+		hdr.Get("WWW-Authenticate") != `Basic realm="agentmesh"` {
 		t.Fatalf("replayed revoke assertion = %d cc=%q (%s), want 401 no-store invalid_client", st, hdr.Get("Cache-Control"), safeErrCode(raw))
 	}
 	if st, _, _ := rawReq(t, in, http.MethodGet, "/v1/whoami", "", "", "Authorization", "Bearer "+tok2); st != http.StatusOK {

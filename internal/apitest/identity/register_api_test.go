@@ -307,6 +307,9 @@ func TestRule_identity_10_Modes(t *testing.T) {
 		})
 		st, hdr, raw := rawReq(t, in, http.MethodPost, "/oauth/register", "application/json", `{"client_name":"mode-enroll-no-tok"}`)
 		assertOAuthJSONErr(t, st, hdr, raw, http.StatusUnauthorized, "invalid_client")
+		if got := hdr.Get("WWW-Authenticate"); got != `Bearer realm="agentmesh"` {
+			t.Errorf("WWW-Authenticate = %q, want the Bearer challenge", got)
+		}
 	})
 
 	t.Run("public_base_url_forces_enrollment_by_default", func(t *testing.T) {

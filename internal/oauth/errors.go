@@ -78,7 +78,20 @@ func Write(w http.ResponseWriter, r *http.Request, e *Error) {
 	if e == nil || e.Status == 0 || e.Code == "" {
 		e = InvalidRequest()
 	}
+	if e.Status == http.StatusUnauthorized {
+		w.Header().Set("WWW-Authenticate", challenge(r.Context()))
+	}
 	problem.WriteOAuth(w, r, e.Status, e.Code, e.RetryAfter)
+}
+
+// challenge is the WWW-Authenticate value of a 401 (RFC 6749 section 5.2,
+// RFC 7235). The endpoint alone picks it, never the request's credentials or
+// the cause, so failures stay alike (identity-21).
+func challenge(ctx context.Context) string {
+	if op := middleware.OpFrom(ctx); op != nil && (op.ID == "registerClient" || op.ID == "updateClient") {
+		return `Bearer realm="agentmesh"`
+	}
+	return `Basic realm="agentmesh"`
 }
 
 // Unavailable maps a retryable store error class to 503 temporarily_unavailable,

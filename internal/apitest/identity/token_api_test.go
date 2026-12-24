@@ -177,7 +177,8 @@ func TestRule_identity_21_FailuresAreAlike(t *testing.T) {
 		if i == 0 {
 			firstHdr = clean
 			firstBody = raw
-			if clean.Get("Content-Type") != "application/json" || clean.Get("Cache-Control") != "no-store" || safeErrCode(raw) != "invalid_client" {
+			if clean.Get("Content-Type") != "application/json" || clean.Get("Cache-Control") != "no-store" || safeErrCode(raw) != "invalid_client" ||
+				clean.Get("WWW-Authenticate") != `Basic realm="agentmesh"` {
 				t.Fatalf("%s: hdr=%v (%s)", tc.name, clean, safeErrCode(raw))
 			}
 			continue
