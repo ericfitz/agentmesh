@@ -102,9 +102,10 @@ func codeClass(code int) dialect.Class {
 		return dialect.Constraint
 	case 18, 20, 2391, 12516, 12518, 12519, 12520, 12531, 12540, 12549:
 		return dialect.SessionLimit
-	// A null or wrong password, no CREATE SESSION, a locked account and an
-	// expired password.
-	case 1005, 1017, 1045, 28000, 28001:
+	// A null or wrong password, no CREATE SESSION, a locked account, an
+	// expired password, and one in its grace period (28002: only a warning to
+	// Oracle, but go-ora fails the login on it).
+	case 1005, 1017, 1045, 28000, 28001, 28002:
 		return dialect.LoginRefused
 	case 1031, 942, 41900: // 41900: "missing <privilege> privilege on <object>" (23ai)
 		return dialect.Privilege

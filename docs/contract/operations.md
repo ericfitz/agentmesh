@@ -70,7 +70,7 @@ agent status board, health, the write-inspection webhook, and metrics.
 
 **log-01** The server writes its log to standard output, one JSON object per line. There is no logs endpoint; collecting and shipping the log is the platform's job.
 
-**log-02** Every line has `time` (RFC 3339, UTC with the `Z` designator, millisecond precision, for example `2026-12-06T14:03:07.123Z`), `level` (`debug`, `info`, `warn` or `error`), `msg` and, when a request caused it, `request_id`; where they apply it also has `operation`, `identity` (the identity's name, never an email), `session`, `channel` and the error `code`. `log_level` sets the lowest level written (default `info`).
+**log-02** Every line has `time` (RFC 3339, UTC with the `Z` designator, millisecond precision, for example `2026-12-06T14:03:07.123Z`), `level` (`debug`, `info`, `warn` or `error`), `msg` and, when a request caused it, `request_id`; where they apply it also has `operation`, `identity` (the identity's name, never an email), `session`, `channel` and the error `code`. A request's line has its `status`; 499 there means the server saw that the client had left before it was answered, so no answer with that status is ever sent. `log_level` sets the lowest level written (default `info`).
 
 **log-03** No log line contains message, memory or task content, metadata or context values, tokens, secrets, key material, connection strings or emails.
 

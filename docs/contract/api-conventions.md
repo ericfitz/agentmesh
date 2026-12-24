@@ -50,7 +50,7 @@ An input that steers such a field is a separate, named input and stays allowed: 
 | `rate_limited` | 429 | yes | Over a rate limit; carries `Retry-After` (api-31) |
 | `internal` | 500 | yes | A server fault; the cause is logged, never returned |
 | `not_implemented` | 501 | no | The server does not implement the operation, or a feature the request uses (api-13) |
-| `unavailable` | 503 | per case | A dependency is unavailable (database, inspector, embedding provider) |
+| `unavailable` | 503 | per case | A dependency is unavailable (database, inspector, embedding provider), or the database refuses the server's own login |
 
 The OAuth endpoints answer their RFCs' error bodies (`invalid_client`, `invalid_grant`, `invalid_request`, `invalid_client_metadata`, `unsupported_grant_type`, `temporarily_unavailable`; identity-21, identity-28) instead of problems, registration and client update included. `not_implemented` and `payload_too_large` are the exceptions: they are problems on every endpoint (api-13, api-20), since the RFCs define no error for either.
 

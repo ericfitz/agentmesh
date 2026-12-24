@@ -630,6 +630,17 @@ ms is answered 503 `server busy` (retryable), and nobody is locked out. With
 no connection is reserved, so other work can hold both connections and a
 lookup then waits for one.
 
+When the database refuses the server's own login (a wrong, expired or expiring
+password, or a locked account), requests that need a new connection answer 503
+and the log has an `error` line with the class `LoginRefused` and the
+database's code. The wake poller then waits 5 minutes between logins, so watch
+wake-ups can stay late for that long after the fix. Requests are not held
+back: each new connection tries one login, and Oracle's default profile locks
+the account for a day after 10 failures. To change the database password,
+stop every replica, change it, update `db_password_file`, and start them
+again. After ORA-28000, unlock the account once no replica has the old
+password.
+
 A wrong password under a restart loop can lock the runtime user (ORA-28000 on
 Oracle). The local compose stack never restarts the server by itself
 (`restart: "no"`). Under any supervisor, set a restart backoff.

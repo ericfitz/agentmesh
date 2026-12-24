@@ -100,6 +100,7 @@ func TestClassify_Codes(t *testing.T) {
 		{"ORA-01045", oraErr(1045), dialect.LoginRefused},
 		{"ORA-28000 account locked", oraErr(28000), dialect.LoginRefused},
 		{"ORA-28001 password expired", oraErr(28001), dialect.LoginRefused},
+		{"ORA-28002 password expiring", oraErr(28002), dialect.LoginRefused},
 		{"unlisted code", oraErr(904), dialect.Other},
 		{"driver.ErrBadConn", fmt.Errorf("op: %w", driver.ErrBadConn), dialect.LostConnection},
 		{"io.EOF", fmt.Errorf("op: %w", io.EOF), dialect.LostConnection},
