@@ -216,15 +216,16 @@ db-reset:
 	scripts/db-reset.sh
 
 # A run that died is finished by the next: the stale sweep runs first.
-# -timeout 30m: the applier's package alone takes about 10 minutes on the ADB,
-# go test's default package timeout.
+# -timeout 60m: on the ADB the applier's and the delivery package take 20 to 30
+# minutes each, and longer beside a second suite (ADR 0009); this is a hang
+# bound, not a target (ADR 0007 Decision 2).
 store-test: preflight
 	@$(if $(strip $(STORE_KEYS)),:,echo "store-test: AGENTMESH_TEST_ENGINES selects no known engine" >&2; exit 1)
 	env -u DB_RESET_RUN -u DB_RESET_RUN_GIVEN scripts/db-reset.sh --no-preflight
 	@mkdir -p $(STORE_OUT)
 	TZ=Asia/Kolkata AGENTMESH_TEST_OUT='$(CURDIR)/$(STORE_OUT)' scripts/with-keys.sh --scan $(STORE_OUT) $(strip $(STORE_KEYS)) -- \
 		go tool -modfile=tools.mod gotestsum --format pkgname-and-test-fails --jsonfile $(STORE_OUT)/store.json -- \
-		-tags store -count=1 -p 1 -timeout 30m $(STORE_PKGS)
+		-tags store -count=1 -p 1 -timeout 60m $(STORE_PKGS)
 	@scripts/sentinel-scan.sh store-test $(STORE_OUT)
 
 # store-test with one area's packages alone: the same recipe, so its sweep,

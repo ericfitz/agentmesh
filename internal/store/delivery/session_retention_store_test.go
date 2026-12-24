@@ -44,7 +44,12 @@ func TestSession_RetentionBoundary(t *testing.T) {
 					} else if strings.HasPrefix(q, "SELECT id FROM sessions ") {
 						idx = 1
 					}
-					bound, ok := args[idx].Value.(time.Time)
+					arg := any(args[idx].Value)
+					// Oracle's argument check has turned the time into go-ora's own type.
+					if v, ok := arg.(interface{ Value() (any, error) }); ok {
+						arg, _ = v.Value()
+					}
+					bound, ok := arg.(time.Time)
 					if !ok {
 						t.Error("expected a bound cutoff")
 						return
