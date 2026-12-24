@@ -406,3 +406,28 @@ func TestEnroll_DoneScope_API(t *testing.T) {
 		t.Errorf("done scope: code %q, want conflict", code)
 	}
 }
+
+// A cursor issued by the enrollment token list carries no name, so the identity
+// list refuses it.
+func TestListIdentities_RefusesEnrollmentTokenCursor(t *testing.T) {
+	in := apitest.StartReal(t)
+	adm := fixture.NewAgent(t, in.Env, fixture.WithAdmin())
+	for range 2 {
+		if st, raw := in.Do(t, "POST", "/v1/enrollment-tokens", &adm, map[string]any{"uses": 1}); st != 201 {
+			t.Fatalf("create: %d (%s)", st, safeErrCode(raw))
+		}
+	}
+	var page struct {
+		NextCursor string `json:"next_cursor"`
+	}
+	if st := in.JSON(t, "GET", "/v1/enrollment-tokens?limit=1", &adm, nil, &page); st != 200 || page.NextCursor == "" {
+		t.Fatalf("list: %d, has cursor %t", st, page.NextCursor != "")
+	}
+	st, raw := in.Do(t, "GET", "/v1/identities?cursor="+url.QueryEscape(page.NextCursor), &adm, nil)
+	if st != 400 {
+		t.Fatalf("status = %d (%s), want 400", st, safeErrCode(raw))
+	}
+	if code, _, _ := in.Problem(t, raw); code != "validation" {
+		t.Fatalf("code = %q, want validation", code)
+	}
+}
