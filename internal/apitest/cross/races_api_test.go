@@ -156,16 +156,6 @@ func assertNoSecretInLog(t *testing.T, rawLog string, forbidden map[string]strin
 	}
 }
 
-func requireProblem(t *testing.T, status int, raw []byte, wantStatus int, wantCode string) {
-	t.Helper()
-	var p struct {
-		Code string `json:"code"`
-	}
-	if status != wantStatus || json.Unmarshal(raw, &p) != nil || p.Code != wantCode {
-		t.Fatalf("HTTP %d code=%q, want %d %s", status, p.Code, wantStatus, wantCode)
-	}
-}
-
 func TestRule_api_72_NameRaces(t *testing.T) {
 	a, b := apitest.StartRealPair(t, func(c *config.Config) {
 		c.RateAuthPerMinute = 100
@@ -407,7 +397,7 @@ func testDeadWatch(t *testing.T, trigger, outcome string, reference map[string][
 	elapsed, after := end.Sub(began), end.Sub(died)
 	t.Logf("watch elapsed=%v after_trigger=%v", elapsed, after)
 	if outcome == "replaced" {
-		requireProblem(t, answer.status, answer.raw, 409, "replaced")
+		requireProblem(t, answer.status, answer.raw, 409, "replaced", false)
 		if after > hangBound {
 			t.Fatal("reset did not end the watch")
 		}
@@ -486,7 +476,7 @@ func checkDeadRequest(t *testing.T, in *apitest.Instance, agent fixture.Agent, o
 	request := func(a fixture.Agent) []byte {
 		t.Helper()
 		st, raw := in.Do(t, r.method, r.path, &a, r.body, "X-Request-Id", rid)
-		requireProblem(t, st, raw, 401, "unauthenticated")
+		requireProblem(t, st, raw, 401, "unauthenticated", false)
 		return raw
 	}
 	raw := request(agent)

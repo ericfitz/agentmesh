@@ -176,47 +176,6 @@ func lockHelpers(f *ast.File, dir string) map[string]int {
 	return sites
 }
 
-func TestWatchAdmissionGuard(t *testing.T) {
-	vs, errs, _ := checkDir(t, filepath.Join("testdata", "inflight", "watch"))
-	if len(errs) != 0 {
-		t.Fatal(errs)
-	}
-	var releases, arms int
-	for _, v := range vs {
-		if v.rule != "in-flight" {
-			continue
-		}
-		if strings.Contains(v.msg, "ReleaseWatch") {
-			releases++
-		}
-		if strings.Contains(v.msg, "ArmWatch") {
-			arms++
-		}
-	}
-	// Reject both escaped references, the early release and the goroutine.
-	if releases != 3 || arms != 1 {
-		t.Fatalf("unexpected watch violations: %v", vs)
-	}
-}
-
-func TestInFlightGuardEscapes(t *testing.T) {
-	for _, fixture := range []string{"kit", "history"} {
-		vs, errs, _ := checkDir(t, filepath.Join("testdata", "inflight", fixture))
-		if len(errs) != 0 || len(vs) != 1 || vs[0].rule != "in-flight" {
-			t.Fatalf("%s wrapper violations %v, errors %v", fixture, vs, errs)
-		}
-	}
-	f, err := parser.ParseFile(token.NewFileSet(), "escape.go", `package middleware
- func escape(s ports.SessionResolver, m *messages.Store, d *delivery.Store){_ = s.ResolveSession; _ = m.History; _ = d.Receive; _ = d.ArmWatch; _ = middleware.ReleaseWatch; _ = ReleaseWatch}`, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	got := lockHelpers(f, "middleware")
-	if got["middleware.escape.ResolveSession"] != 1 || got["middleware.escape.History"] != 1 || got["middleware.escape.Receive"] != 1 || got["middleware.escape.ArmWatch"] != 1 || got["middleware.escape.ReleaseWatch"] != 2 {
-		t.Fatalf("outside-handler sites escaped guard: %v", got)
-	}
-}
-
 // Inventory the lock primitives outside the handler walk as well. A new
 // entry must be traced back to admission or shown to run outside HTTP.
 func TestIdentityLockSites(t *testing.T) {

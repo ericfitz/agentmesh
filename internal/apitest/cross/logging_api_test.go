@@ -205,7 +205,7 @@ func TestRule_api_11_NewCodes(t *testing.T) {
 			t.Fatal("watch transport failed")
 		}
 		apitest.CheckShape(t, "watch", result.status, result.raw)
-		replayProblem(t, result.status, result.raw, 409, "replaced", false)
+		requireProblem(t, result.status, result.raw, 409, "replaced", false)
 	})
 }
 
