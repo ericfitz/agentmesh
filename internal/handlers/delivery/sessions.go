@@ -68,8 +68,11 @@ func (h Handlers) OpenSession(ctx context.Context, req api.OpenSessionRequestObj
 		opened, err = h.s.Delivery.Open(ctx, tx, params)
 		return err
 	})
+	if errors.Is(err, storedelivery.ErrUnclosedSessionLimit) {
+		return nil, problem.New(problem.Conflict, "The unclosed-session limit is reached. Close a live or lapsed session, then retry.")
+	}
 	if errors.Is(err, storedelivery.ErrSessionLimit) {
-		return nil, problem.New(problem.Conflict, "Close a session before opening or resuming another.")
+		return nil, problem.New(problem.Conflict, "The live-session limit is reached. Close a live session or let one lapse, then retry.")
 	}
 	if err != nil {
 		return nil, kit.Problem(h.d, err)

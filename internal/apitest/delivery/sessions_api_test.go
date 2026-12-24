@@ -87,8 +87,9 @@ func TestRule_delivery_47_SessionCap(t *testing.T) {
 			Status    int
 			Retryable *bool
 			RequestID string `json:"request_id"`
+			Detail    string
 		}
-		if status != 409 || json.Unmarshal(raw, &problem) != nil || problem.Code != "conflict" || problem.Status != 409 || problem.Retryable == nil || *problem.Retryable || problem.RequestID == "" || bytes.Contains(raw, []byte("resume_token")) || bytes.Contains(raw, []byte(first.ResumeToken)) {
+		if status != 409 || json.Unmarshal(raw, &problem) != nil || problem.Code != "conflict" || problem.Status != 409 || problem.Retryable == nil || *problem.Retryable || problem.RequestID == "" || !strings.HasPrefix(problem.Detail, "The live-session limit") || bytes.Contains(raw, []byte("resume_token")) || bytes.Contains(raw, []byte(first.ResumeToken)) {
 			t.Fatalf("open: HTTP %d, want non-retryable conflict without a token", status)
 		}
 	}
@@ -283,6 +284,9 @@ func TestSession_UnclosedLimit(t *testing.T) {
 	var body struct{ Detail string }
 	if err := json.Unmarshal(raw, &body); err != nil || strings.Contains(body.Detail, "200") {
 		t.Fatal("conflict disclosed limit")
+	}
+	if !strings.HasPrefix(body.Detail, "The unclosed-session limit") {
+		t.Fatalf("detail=%q, want the unclosed cap", body.Detail)
 	}
 	// A retry after losing the resume response uses the old token. It
 	// needs a new slot and must leave the rotated session intact.
