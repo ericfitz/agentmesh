@@ -11,12 +11,10 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
-	"go/ast"
 	"go/parser"
 	"go/token"
 	"path/filepath"
 	"regexp"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -632,48 +630,6 @@ func updatesIdentitiesKind(sql string) bool {
 	return false
 }
 
-func findIdentitiesKindUpdates(t *testing.T, fset *token.FileSet, f *ast.File) []string {
-	t.Helper()
-	var hits []string
-	var flatten func(ast.Expr) string
-	flatten = func(e ast.Expr) string {
-		switch n := e.(type) {
-		case *ast.BasicLit:
-			if n.Kind == token.STRING {
-				if s, err := strconv.Unquote(n.Value); err == nil {
-					return s
-				}
-			}
-		case *ast.BinaryExpr:
-			if n.Op == token.ADD {
-				return flatten(n.X) + " " + flatten(n.Y)
-			}
-		case *ast.ParenExpr:
-			return flatten(n.X)
-		}
-		return ""
-	}
-	ast.Inspect(f, func(n ast.Node) bool {
-		switch node := n.(type) {
-		case *ast.BinaryExpr:
-			if node.Op == token.ADD {
-				if s := flatten(node); updatesIdentitiesKind(s) {
-					hits = append(hits, fmt.Sprintf("%s: %q", fset.Position(node.Pos()), s))
-				}
-				return false
-			}
-		case *ast.BasicLit:
-			if node.Kind == token.STRING {
-				if s, err := strconv.Unquote(node.Value); err == nil && updatesIdentitiesKind(s) {
-					hits = append(hits, fmt.Sprintf("%s: %q", fset.Position(node.Pos()), s))
-				}
-			}
-		}
-		return true
-	})
-	return hits
-}
-
 func TestRule_identity_01_KindFixed(t *testing.T) {
 	// 1. AST check: no non-test file in internal/store/identities updates identities.kind.
 	files, err := filepath.Glob("*.go")
@@ -691,7 +647,7 @@ func TestRule_identity_01_KindFixed(t *testing.T) {
 			t.Fatalf("parse %s: %v", path, err)
 		}
 		checked++
-		if hits := findIdentitiesKindUpdates(t, fset, f); len(hits) > 0 {
+		if hits := findSQL(fset, f, updatesIdentitiesKind); len(hits) > 0 {
 			t.Fatalf("identities.kind updated in %s: %v", path, hits)
 		}
 	}
@@ -705,7 +661,7 @@ func TestRule_identity_01_KindFixed(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parse synthetic: %v", err)
 	}
-	if hits := findIdentitiesKindUpdates(t, synthFset, synthFile); len(hits) == 0 {
+	if hits := findSQL(synthFset, synthFile, updatesIdentitiesKind); len(hits) == 0 {
 		t.Fatal("AST checker failed to detect synthetic UPDATE identities SET kind")
 	}
 

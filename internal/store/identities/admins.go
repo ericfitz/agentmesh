@@ -23,7 +23,12 @@ var (
 // AddAdmin adds an {identity} reference for identityID to admin_refs and sets
 // identities.admin = true in tx (identity-40, identity-41, identity-42,
 // access-04). It acquires the admins lock row first and then locks the
-// identity row (global lock order: lock_rows before identities).
+// identity row.
+//
+// Global lock order: lock_rows ("bootstrap" before "admins"), then
+// enroll_tokens, scopes and identities. A caller takes the admins lock row
+// while it holds no enroll_tokens or scopes lock; one that needs those too
+// takes admins first, and the acquire here is then a no-op.
 //
 // Lock precondition: a handler that also locks identity rows via kit.LockCaller
 // must acquire the admins lock row before kit.LockCaller so the global lock
@@ -90,6 +95,9 @@ func (s *Store) grantAdmin(ctx context.Context, tx *sql.Tx, v access.IdentityVie
 // the admins lock row first and then locks the identity row.
 //
 // Lock and isolation preconditions:
+//   - The global lock order of AddAdmin applies: "bootstrap" before "admins",
+//     and no enroll_tokens or scopes lock is held when "admins" is first
+//     acquired.
 //   - A handler that also locks identity rows via kit.LockCaller must acquire
 //     the admins lock row before kit.LockCaller.
 //   - Every other path that lowers the live-administrator count (retirement in
