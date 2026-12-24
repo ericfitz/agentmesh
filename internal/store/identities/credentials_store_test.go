@@ -615,8 +615,22 @@ func TestRule_identity_02_NameNeverReused(t *testing.T) {
 	})
 }
 
-// updateIdentitiesKindRe matches any UPDATE identities ... SET ... kind = ... SQL string.
-var updateIdentitiesKindRe = regexp.MustCompile(`(?is)\bupdate\s+identities\b.*\bset\b.*\bkind\s*=`)
+// updateIdentitiesKindRe matches kind = ... in the SET list of an UPDATE
+// identities: the first group runs from SET to the first WHERE, so a WHERE kind =
+// predicate does not count. A subquery with a WHERE in the SET list would hide
+// an assignment after it.
+var updateIdentitiesKindRe = regexp.MustCompile(`(?is)\bupdate\s+identities\b.*?\bset\b(.*?)(?:\bwhere\b|$)`)
+
+var assignsKindRe = regexp.MustCompile(`(?i)\bkind\s*=`)
+
+func updatesIdentitiesKind(sql string) bool {
+	for _, m := range updateIdentitiesKindRe.FindAllStringSubmatch(sql, -1) {
+		if assignsKindRe.MatchString(m[1]) {
+			return true
+		}
+	}
+	return false
+}
 
 func findIdentitiesKindUpdates(t *testing.T, fset *token.FileSet, f *ast.File) []string {
 	t.Helper()
@@ -643,14 +657,14 @@ func findIdentitiesKindUpdates(t *testing.T, fset *token.FileSet, f *ast.File) [
 		switch node := n.(type) {
 		case *ast.BinaryExpr:
 			if node.Op == token.ADD {
-				if s := flatten(node); updateIdentitiesKindRe.MatchString(s) {
+				if s := flatten(node); updatesIdentitiesKind(s) {
 					hits = append(hits, fmt.Sprintf("%s: %q", fset.Position(node.Pos()), s))
 				}
 				return false
 			}
 		case *ast.BasicLit:
 			if node.Kind == token.STRING {
-				if s, err := strconv.Unquote(node.Value); err == nil && updateIdentitiesKindRe.MatchString(s) {
+				if s, err := strconv.Unquote(node.Value); err == nil && updatesIdentitiesKind(s) {
 					hits = append(hits, fmt.Sprintf("%s: %q", fset.Position(node.Pos()), s))
 				}
 			}
