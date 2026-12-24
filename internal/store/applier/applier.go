@@ -306,28 +306,38 @@ func (r *run) prepare(ctx context.Context) error {
 }
 
 // checkTarget refuses a session that is not the owner's: on Oracle its
-// SESSION_USER and CURRENT_SCHEMA, on Postgres its current_schema(), must be
-// the owner.
+// SESSION_USER and CURRENT_SCHEMA must be the owner; on Postgres its
+// current_schema() must be the owner and both session_user and current_user
+// must own that schema.
 func (r *run) checkTarget(ctx context.Context) error {
 	want := r.o.Owner
-	var user, sch string
+	var user, curUser, sch string
+	var ownerOK bool
 	var err error
 	switch r.d.Engine() {
 	case dialect.Oracle:
 		want = strings.ToUpper(want)
 		err = r.conn.QueryRowContext(ctx,
 			"SELECT SYS_CONTEXT('USERENV', 'SESSION_USER'), SYS_CONTEXT('USERENV', 'CURRENT_SCHEMA') FROM dual").Scan(&user, &sch)
+		curUser = user
+		ownerOK = user == want
 	case dialect.Postgres:
-		var cs sql.NullString
-		err = r.conn.QueryRowContext(ctx, "SELECT current_schema()").Scan(&cs)
-		user, sch = want, cs.String
+		var cs, schemaOwner sql.NullString
+		err = r.conn.QueryRowContext(ctx,
+			"SELECT session_user, current_user, current_schema(), (SELECT pg_catalog.pg_get_userbyid(n.nspowner) FROM pg_catalog.pg_namespace n WHERE n.nspname = $1)",
+			want).Scan(&user, &curUser, &cs, &schemaOwner)
+		sch = cs.String
+		ownerOK = schemaOwner.Valid && user == schemaOwner.String && curUser == schemaOwner.String
 	default:
 		return fmt.Errorf("applier: unknown engine %q", r.d.Engine())
 	}
 	if err != nil {
 		return r.describe("check the session's owner", err)
 	}
-	if user != want || sch != want {
+	if !ownerOK || sch != want {
+		if curUser != "" && curUser != user {
+			return fmt.Errorf("applier: the session is not the owner %s's (user %q, current_user %q, schema %q)", r.o.Owner, user, curUser, sch)
+		}
 		return fmt.Errorf("applier: the session is not the owner %s's (user %q, schema %q)", r.o.Owner, user, sch)
 	}
 	return nil

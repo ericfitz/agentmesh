@@ -45,7 +45,8 @@ On Postgres the owner check is `pg_has_role(..., 'MEMBER')` of both
 `current_user`, so a member of the owner's role (inherited or not: it could
 `SET ROLE` to the owner) and a superuser (a member of every role) are refused
 too (`ownsSchema` in the same file); `admin schema apply` refuses a session
-whose `current_schema()` is not the owner's
+whose `current_schema()` is not the owner's or whose login (`session_user` and
+`current_user`) does not own that schema
 ([`applier.go`](../internal/store/applier/applier.go), `checkTarget`).
 On Oracle the check compares `SESSION_USER` with the owner, and nothing more.
 
