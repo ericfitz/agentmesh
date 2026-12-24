@@ -16,6 +16,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -527,6 +528,43 @@ func TestRule_identity_26_Revoke(t *testing.T) {
 	// Secrets and reg tokens of both agents still work!
 	_ = issueBasicToken(t, in, agA.ClientID, agA.ClientSecret)
 	_ = issueBasicToken(t, in, agB.ClientID, agB.ClientSecret)
+}
+
+// A revocation racing the rotation that deletes the same token: both answer 200
+// and the token is dead (identity-25, identity-26).
+func TestRevokeToken_RacesRotation(t *testing.T) {
+	a, b := apitest.StartRealPair(t, func(c *config.Config) {
+		c.RateAuthPerMinute = 200
+	})
+	agent := registerSecretAgent(t, a, "race-revoke")
+	sec, reg := agent.ClientSecret, agent.RegistrationAccessToken
+	for round := range 10 {
+		tok := issueBasicToken(t, a, agent.ClientID, sec)
+		ctx := t.Context()
+		var (
+			wg             sync.WaitGroup
+			revoke, rotate int
+			raw            []byte
+			errA, errB     error
+		)
+		wg.Go(func() {
+			revoke, _, _, errA = tryRawReq(ctx, a, http.MethodPost, "/oauth/revoke", "application/x-www-form-urlencoded", "token="+url.QueryEscape(tok))
+		})
+		wg.Go(func() {
+			rotate, _, raw, errB = tryRawReq(ctx, b, http.MethodPut, "/oauth/register/"+agent.ClientID, "application/json",
+				fmt.Sprintf(`{"client_id":%q}`, agent.ClientID), "Authorization", "Bearer "+reg)
+		})
+		wg.Wait()
+		if errA != nil || errB != nil || revoke != http.StatusOK || rotate != http.StatusOK {
+			t.Fatalf("round %d: revoke=%d %v rotate=%d %v (%s), want 200 and 200", round, revoke, errA, rotate, errB, safeErrCode(raw))
+		}
+		var out updClientRegResp
+		decodeJSON(t, raw, &out, "updateClient response")
+		sec, reg = out.ClientSecret, out.RegistrationAccessToken
+		if st, _, _ := rawReq(t, a, http.MethodGet, "/v1/whoami", "", "", "Authorization", "Bearer "+tok); st != http.StatusUnauthorized {
+			t.Fatalf("round %d: whoami with the revoked token = %d, want 401", round, st)
+		}
+	}
 }
 
 func TestRevokeToken_TokenTypeHint(t *testing.T) {

@@ -83,6 +83,9 @@ func TestIdrow_ViewAndViewByName(t *testing.T) {
 		if _, err := ViewByName(ctx, env.DB.SQL(), d, env.Unique("missing")); !errors.Is(err, ports.ErrNotFound) {
 			t.Errorf("ViewByName(missing) = %v, want ports.ErrNotFound", err)
 		}
+		if _, err := ViewByName(ctx, env.DB.SQL(), d, "a\x00b"); !errors.Is(err, ports.ErrNotFound) {
+			t.Errorf("ViewByName(NUL) = %v, want ports.ErrNotFound", err)
+		}
 		if _, err := ViewByName(ctx, env.DB.SQL(), d, ""); !errors.Is(err, ports.ErrNotFound) {
 			t.Errorf("ViewByName(empty) = %v, want ports.ErrNotFound", err)
 		}

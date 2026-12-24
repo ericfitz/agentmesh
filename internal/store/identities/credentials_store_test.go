@@ -738,6 +738,9 @@ func TestLookupClient(t *testing.T) {
 		}
 
 		// Empty name -> ports.ErrNotFound.
+		if _, _, _, err := s.LookupClient(ctx, env.DB.SQL(), "a\x00b"); !errors.Is(err, ports.ErrNotFound) {
+			t.Errorf("LookupClient(NUL) = %v, want ports.ErrNotFound", err)
+		}
 		if _, _, _, err := s.LookupClient(ctx, env.DB.SQL(), ""); !errors.Is(err, ports.ErrNotFound) {
 			t.Fatalf("empty LookupClient err = %v, want ports.ErrNotFound", err)
 		}

@@ -149,7 +149,7 @@ func (s *Store) CreateScope(ctx context.Context, tx *sql.Tx, scopeName string) (
 
 // ScopeByName returns a scope's id and state, or ports.ErrNotFound when absent.
 func (s *Store) ScopeByName(ctx context.Context, q dialect.Queryer, scopeName string) (id int64, state string, err error) {
-	if scopeName == "" {
+	if !name.ValidComponent(scopeName) {
 		return 0, "", ports.ErrNotFound
 	}
 	p := s.db.Dialect().Placeholder

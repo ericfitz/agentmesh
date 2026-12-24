@@ -7,6 +7,7 @@ import (
 
 	"github.com/ericfitz/agentmesh/internal/access"
 	"github.com/ericfitz/agentmesh/internal/credential"
+	"github.com/ericfitz/agentmesh/internal/name"
 	"github.com/ericfitz/agentmesh/internal/secret"
 	"github.com/ericfitz/agentmesh/internal/store/dialect"
 	"github.com/ericfitz/agentmesh/internal/store/ports"
@@ -381,9 +382,9 @@ func (s *Store) RevokeCredentials(ctx context.Context, tx *sql.Tx, identityID in
 //
 // Public keys for private_key_jwt credentials are not loaded here; the
 // assertion branch loads them separately. Returns ports.ErrNotFound when no
-// identity row matches name.
-func (s *Store) LookupClient(ctx context.Context, q dialect.Queryer, name string) (access.IdentityView, Credential, bool, error) {
-	if name == "" {
+// identity row matches name, an invalid name included.
+func (s *Store) LookupClient(ctx context.Context, q dialect.Queryer, clientName string) (access.IdentityView, Credential, bool, error) {
+	if !name.ValidComponent(clientName) {
 		return access.IdentityView{}, Credential{}, false, ports.ErrNotFound
 	}
 	d := s.db.Dialect()
@@ -404,7 +405,7 @@ func (s *Store) LookupClient(ctx context.Context, q dialect.Queryer, name string
 			" c.id, c.kind, c.secret_hash"+
 			" FROM identities i LEFT JOIN credentials c ON c.live_identity_id = i.id AND c.revoked_at IS NULL"+
 			" WHERE i.name = "+p(2),
-		d.Bool(true), name).Scan(
+		d.Bool(true), clientName).Scan(
 		&id, &gotName, &kind, &admin, &scope, &retiredAt,
 		&credID, &credKind, &secretHash,
 	)
