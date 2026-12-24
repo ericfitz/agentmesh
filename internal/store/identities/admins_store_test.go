@@ -447,6 +447,13 @@ func TestRule_access_04_ScopedAdminRefused(t *testing.T) {
 		if !errors.Is(err, identities.ErrScoped) {
 			t.Fatalf("AddAdmin(scoped) = %v, want ErrScoped", err)
 		}
+
+		// The database refuses the state too, for a write outside the store.
+		d := env.DB.Dialect()
+		_, err = env.Owner.ExecContext(ctx, "UPDATE identities SET admin = "+d.Placeholder(1)+" WHERE id = "+d.Placeholder(2), d.Bool(true), scopedID) //nolint:gosec // dialect placeholders only; values are bound
+		if err == nil || !strings.Contains(strings.ToLower(err.Error()), "identities_admin_scope_ck") {
+			t.Fatalf("a direct write of a scoped administrator = %v, want identities_admin_scope_ck to refuse it", err)
+		}
 	})
 }
 

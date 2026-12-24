@@ -44,7 +44,8 @@ CREATE TABLE identities (
     retired_at timestamptz(3),
     CONSTRAINT identities_pk PRIMARY KEY (id),
     CONSTRAINT identities_name_uq UNIQUE (name),
-    CONSTRAINT identities_scope_fk FOREIGN KEY (scope_id) REFERENCES scopes (id)
+    CONSTRAINT identities_scope_fk FOREIGN KEY (scope_id) REFERENCES scopes (id),
+    CONSTRAINT identities_admin_scope_ck CHECK (admin = false OR scope_id IS NULL)
 )
 
 -- +stmt index identities_scope_ix identities(scope_id)
@@ -117,9 +118,6 @@ CREATE TABLE reg_tokens (
     CONSTRAINT regt_live_identity_id_uq UNIQUE (live_identity_id),
     CONSTRAINT regt_live_ck CHECK ((live_identity_id IS NULL AND revoked_at IS NOT NULL) OR (live_identity_id IS NOT NULL AND live_identity_id = identity_id AND revoked_at IS NULL))
 )
-
--- +stmt index regt_identity_id_ix reg_tokens(identity_id)
-CREATE INDEX regt_identity_id_ix ON reg_tokens (identity_id)
 
 -- +stmt index regt_grace_ix reg_tokens(identity_id,grace_until)
 CREATE INDEX regt_grace_ix ON reg_tokens (identity_id, grace_until)

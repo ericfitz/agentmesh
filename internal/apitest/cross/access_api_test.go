@@ -4,7 +4,6 @@ package cross
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,7 +11,6 @@ import (
 	"net/url"
 	"slices"
 	"strconv"
-	"strings"
 	"testing"
 	"time"
 
@@ -22,7 +20,6 @@ import (
 	"github.com/ericfitz/agentmesh/internal/config"
 	"github.com/ericfitz/agentmesh/internal/credential"
 	"github.com/ericfitz/agentmesh/internal/opmeta"
-	"github.com/ericfitz/agentmesh/internal/problem"
 	"github.com/ericfitz/agentmesh/internal/store/channels"
 	"github.com/ericfitz/agentmesh/internal/store/fixture"
 )
@@ -342,61 +339,6 @@ func TestRule_access_01_Order(t *testing.T) {
 			}
 		})
 	}
-}
-
-func TestRule_access_01_ScopeGateOnAdminRows(t *testing.T) {
-	in := apitest.StartReal(t)
-	scope := fixture.NewScope(t, in.Env, in.Env.Unique("scope"))
-	a := fixture.NewAgent(t, in.Env, fixture.WithScope(scope))
-	target := fixture.NewAgent(t, in.Env)
-	admin := fixture.NewAgent(t, in.Env, fixture.WithAdmin())
-	requests := adminRequests(in, target.ID, createToken(t, in, admin), scope)
-	// access-04 forbids this state. A corrupt row bypasses provisioning,
-	// so ErrBadPrincipal must fail closed before any administrator action.
-	d := in.Env.DB.Dialect()
-	setAdmin := func(on bool) {
-		t.Helper()
-		ctx, cancel := context.WithTimeout(context.WithoutCancel(t.Context()), 30*time.Second)
-		defer cancel()
-		//nolint:gosec // Only the dialect placeholders are composed. Values are bound.
-		res, err := in.Env.Owner.ExecContext(ctx, "UPDATE identities SET admin="+d.Placeholder(1)+" WHERE id="+d.Placeholder(2), d.Bool(on), a.ID)
-		if err != nil {
-			t.Fatal("cannot change scoped admin fixture")
-		}
-		if n, err := res.RowsAffected(); err != nil || n != 1 {
-			t.Fatal("scoped admin fixture did not update one identity")
-		}
-	}
-	t.Cleanup(func() { setAdmin(false) })
-	setAdmin(true)
-	before := snapshotTables(t, in)
-	var first []byte
-	for id, r := range requests {
-		t.Run(id, func(t *testing.T) {
-			st, raw := r.do(t, in, &a)
-			requireRefusal(t, st, raw, 500, problem.DetailInternal)
-			if first == nil {
-				first = raw
-			} else if !bytes.Equal(first, raw) {
-				t.Fatal("corrupt principal produced different problems")
-			}
-			log := in.LogText()
-			if strings.Contains(log, a.Token) {
-				t.Fatal("access log contains the bearer token")
-			}
-			count := 0
-			for _, rec := range logRecords(t, log) {
-				if rec["msg"] == "request" && rec["request_id"] == accessRequestID && rec["operation"] == opmeta.SnakeName(id) &&
-					rec["status"] == float64(500) && rec["code"] == "internal" && rec["level"] == "error" && rec["identity"] == a.Name {
-					count++
-				}
-			}
-			if count != 1 {
-				t.Fatalf("got %d matching error records, want one", count)
-			}
-		})
-	}
-	assertTablesUnchanged(t, in, before)
 }
 
 func TestRule_access_01_NoShortPages(t *testing.T) {
