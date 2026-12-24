@@ -406,18 +406,30 @@ func (env *Env) OwnerStore() *store.DB { return env.ownerDB }
 // the test's cleanup revokes it.
 func (env *Env) GrantOwnerRole(t *testing.T, member string, inherit bool) {
 	t.Helper()
+	env.grantRole(t, env.OwnerName, member, inherit)
+}
+
+// GrantRuntimeRole makes member, one of the run's extra owners, a member of
+// the run's runtime role until the test ends. Postgres only.
+func (env *Env) GrantRuntimeRole(t *testing.T, member string) {
+	t.Helper()
+	env.grantRole(t, env.RuntimeRole, member, true)
+}
+
+func (env *Env) grantRole(t *testing.T, role, member string, inherit bool) {
+	t.Helper()
 	a, err := env.ownerRoleAdmin(member)
 	if err != nil {
 		t.Fatal(err)
 	}
-	stmt := `GRANT "` + env.OwnerName + `" TO "` + member + `" WITH INHERIT ` + strings.ToUpper(strconv.FormatBool(inherit))
-	if err := a.membership(t.Context(), "grant "+env.OwnerName+" to "+member, stmt); err != nil {
+	stmt := `GRANT "` + role + `" TO "` + member + `" WITH INHERIT ` + strings.ToUpper(strconv.FormatBool(inherit))
+	if err := a.membership(t.Context(), "grant "+role+" to "+member, stmt); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 		defer cancel()
-		if err := a.membership(ctx, "revoke "+env.OwnerName+" from "+member, `REVOKE "`+env.OwnerName+`" FROM "`+member+`"`); err != nil {
+		if err := a.membership(ctx, "revoke "+role+" from "+member, `REVOKE "`+role+`" FROM "`+member+`"`); err != nil {
 			t.Errorf("storetest: %v", err)
 		}
 	})
