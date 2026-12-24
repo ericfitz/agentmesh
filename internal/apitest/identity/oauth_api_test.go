@@ -19,7 +19,6 @@ import (
 	"github.com/ericfitz/agentmesh/internal/config"
 	"github.com/ericfitz/agentmesh/internal/handlers"
 	"github.com/ericfitz/agentmesh/internal/opmeta"
-	"github.com/ericfitz/agentmesh/internal/problem"
 )
 
 // tryRawReq sends one HTTP request and returns any build, transport, or read
@@ -68,32 +67,8 @@ func rawReq(t *testing.T, in *apitest.Instance, method, path, contentType, body 
 	return st, hdr, raw
 }
 
-// safeErrCode extracts only known non-secret OAuth/problem error codes from raw
-// response bytes so test failure messages never print issued credentials or
-// arbitrary response content.
-func safeErrCode(raw []byte) string {
-	var body struct {
-		Error string `json:"error"`
-		Code  string `json:"code"`
-	}
-	if err := json.Unmarshal(raw, &body); err == nil {
-		switch body.Error {
-		case "invalid_request",
-			"unsupported_grant_type",
-			"invalid_client",
-			"invalid_client_metadata",
-			"temporarily_unavailable":
-			return body.Error
-		}
-		if body.Code != "" && slices.Contains(problem.Codes(), problem.Code(body.Code)) {
-			return body.Code
-		}
-		if body.Error != "" || body.Code != "" {
-			return fmt.Sprintf("<unknown> len=%d", len(raw))
-		}
-	}
-	return fmt.Sprintf("len=%d", len(raw))
-}
+// safeErrCode is what a failure message may say about a response body.
+var safeErrCode = apitest.Redact
 
 // decodeJSON unmarshals raw into out without printing raw bytes or decoder
 // error text (which can include overflowing JSON literals) on failure.

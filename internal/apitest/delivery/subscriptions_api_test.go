@@ -123,7 +123,7 @@ func TestRule_delivery_11_NeedsRead(t *testing.T) {
 	expectSubProblem(t, in, status, raw, 403, "forbidden")
 	var detail struct{ Detail string }
 	if err := json.Unmarshal(raw, &detail); err != nil || !strings.Contains(detail.Detail, "read") {
-		t.Fatalf("missing read: %s", raw)
+		t.Fatalf("missing read: %s", apitest.Redact(raw))
 	}
 }
 
@@ -149,7 +149,7 @@ func TestRule_access_15_Unsubscribe(t *testing.T) {
 	expectSubProblem(t, in, status, raw, 404, "not_found")
 	status, raw = in.Do(t, "DELETE", path, &a, nil)
 	if status != 204 || len(raw) != 0 {
-		t.Fatalf("unsubscribe: %d %s", status, raw)
+		t.Fatalf("unsubscribe: %d %s", status, apitest.Redact(raw))
 	}
 	status, raw = in.Do(t, "DELETE", path, &a, nil)
 	expectSubProblem(t, in, status, raw, 404, "not_found")
@@ -165,7 +165,7 @@ func TestRule_channel_09_OwnInbox(t *testing.T) {
 	}
 	other := fixture.NewAgent(t, in.Env)
 	if status, raw := in.Do(t, "DELETE", path, &other, nil); status != 204 || len(raw) != 0 {
-		t.Fatalf("other visible: %d %s", status, raw)
+		t.Fatalf("other visible: %d %s", status, apitest.Redact(raw))
 	}
 	scoped := fixture.NewAgent(t, in.Env, fixture.WithScope(fixture.NewScope(t, in.Env, in.Env.Unique("scope"))))
 	status, raw := in.Do(t, "DELETE", path, &scoped, nil)
@@ -191,7 +191,7 @@ func changeBeforeSubscription(t *testing.T, method, op string, want int, revoke 
 	path := subPath(ch)
 	if method == "DELETE" {
 		if status, raw := in.Do(t, "PUT", path, &a, map[string]string{"from": "oldest"}); status != 200 {
-			t.Fatalf("setup: %d %s", status, raw)
+			t.Fatalf("setup: %d %s", status, apitest.Redact(raw))
 		}
 	}
 	reached, release := hook.Pause(t, "delivery."+op+".before_lock")
@@ -207,7 +207,7 @@ func changeBeforeSubscription(t *testing.T, method, op string, want int, revoke 
 	select {
 	case <-reached:
 	case err := <-done:
-		t.Fatalf("early result %d %s %v", status, raw, err)
+		t.Fatalf("early result %d %s %v", status, apitest.Redact(raw), err)
 	case <-time.After(30 * time.Second):
 		t.Fatal("request did not reach lock")
 	}

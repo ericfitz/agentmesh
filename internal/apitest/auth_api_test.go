@@ -39,7 +39,7 @@ func problemOf(t *testing.T, b []byte) map[string]any {
 	t.Helper()
 	var m map[string]any
 	if err := json.Unmarshal(b, &m); err != nil {
-		t.Fatalf("not JSON: %q", b)
+		t.Fatalf("not JSON: %s", Redact(b))
 	}
 	return m
 }
@@ -49,7 +49,7 @@ func TestRule_identity_23(t *testing.T) {
 	_, name, tok := seed(t, a, time.Hour)
 	status, body := a.Get(t, pathWhoami, tok)
 	if status != 200 || problemOf(t, body)["name"] != name {
-		t.Fatalf("whoami: %d %s", status, body)
+		t.Fatalf("whoami: %d %s", status, Redact(body))
 	}
 
 	_, _, short := seed(t, a, time.Second)
@@ -100,7 +100,7 @@ func TestRule_api_30(t *testing.T) {
 		}
 		status, body := in.Get(t, pathChannels, second)
 		if status != 429 || problemOf(t, body)["code"] != "rate_limited" {
-			t.Errorf("4th through the second token: %d %s", status, body)
+			t.Errorf("4th through the second token: %d %s", status, Redact(body))
 		}
 	})
 }
@@ -141,7 +141,7 @@ func TestRule_api_34(t *testing.T) {
 		for range 5 {
 			status, body := in.Get(t, pathChannels, tok)
 			if status != 200 && (status != 503 || problemOf(t, body)["retryable"] != true) {
-				t.Errorf("valid token during the flood: %d %s", status, body)
+				t.Errorf("valid token during the flood: %d %s", status, Redact(body))
 			}
 		}
 		wg.Wait()
@@ -215,7 +215,7 @@ func TestProxy_Scope(t *testing.T) {
 	a.Proxy.Stop()
 	t.Cleanup(a.Proxy.Start)
 	if status, body := a.Get(t, pathChannels, tok); status != 503 {
-		t.Errorf("instance A during its outage: %d %s", status, body)
+		t.Errorf("instance A during its outage: %d %s", status, Redact(body))
 	}
 	if status, _ := b.Get(t, pathChannels, tok); status != 200 {
 		t.Errorf("instance B during A's outage: %d", status)

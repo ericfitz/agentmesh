@@ -231,10 +231,10 @@ func list(t *testing.T, in *apitest.Instance, path string, caller fixture.Agent,
 	var pg pageBody
 	if status == 200 {
 		if err := json.Unmarshal(raw, &pg); err != nil {
-			t.Fatalf("GET %s?%.80s: not a page: %v (%.200s)", path, query, err, raw)
+			t.Fatalf("GET %s?%.80s: not a page (%s)", path, query, apitest.Redact(raw))
 		}
 		if pg.Items == nil {
-			t.Fatalf("GET %s?%.80s: a page with no items member: %.200s", path, query, raw)
+			t.Fatalf("GET %s?%.80s: a page with no items member: %s", path, query, apitest.Redact(raw))
 		}
 	}
 	return status, pg, raw
@@ -244,7 +244,7 @@ func mustList(t *testing.T, in *apitest.Instance, path string, caller fixture.Ag
 	t.Helper()
 	status, pg, raw := list(t, in, path, caller, query)
 	if status != 200 {
-		t.Fatalf("GET %s?%.80s: status %d %.300s", path, query, status, raw)
+		t.Fatalf("GET %s?%.80s: status %d %s", path, query, status, apitest.Redact(raw))
 	}
 	return pg
 }
@@ -327,7 +327,7 @@ func validationReasons(t *testing.T, in *apitest.Instance, status int, raw []byt
 	t.Helper()
 	code, _, errs := in.Problem(t, raw)
 	if status != 400 || code != "validation" {
-		t.Fatalf("got %d %.300s, want 400 validation", status, raw)
+		t.Fatalf("got %d %s, want 400 validation", status, apitest.Redact(raw))
 	}
 	var reasons []string
 	for _, e := range errs {
@@ -337,7 +337,7 @@ func validationReasons(t *testing.T, in *apitest.Instance, status int, raw []byt
 		}
 	}
 	if len(reasons) == 0 {
-		t.Fatalf("a validation answer with no error for member %q: %.300s", member, raw)
+		t.Fatalf("a validation answer with no error for member %q: %s", member, apitest.Redact(raw))
 	}
 	return reasons
 }
@@ -567,7 +567,7 @@ func TestRule_api_40_PositionOnly(t *testing.T) {
 			c := *issued.NextCursor
 			status, raw := in.Do(t, "GET", "/v1/enrollment-tokens?limit=200&"+cursorQ(c), &w, nil)
 			if code, _, _ := in.Problem(t, raw); status != 403 || code != "forbidden" {
-				t.Fatalf("scoped non-administrator with an administrator's cursor: %d %.300s, want 403 forbidden", status, raw)
+				t.Fatalf("scoped non-administrator with an administrator's cursor: %d %s, want 403 forbidden", status, apitest.Redact(raw))
 			}
 		})
 	})
@@ -732,7 +732,7 @@ func TestRule_api_40_PositionOnly(t *testing.T) {
 				if dst.name != "listEnrollmentTokens" {
 					astatus, apg, araw := list(t, in, dst.path, adm, "limit=200&"+cursorQ(issued[si]))
 					if astatus != status {
-						t.Errorf("%s cursor on %s: administrator got %d, caller %d (%.200s)", src.name, dst.name, astatus, status, araw)
+						t.Errorf("%s cursor on %s: administrator got %d, caller %d (%s)", src.name, dst.name, astatus, status, apitest.Redact(araw))
 					}
 					if status == 200 {
 						for _, it := range apg.Items {
@@ -763,7 +763,7 @@ func TestRule_api_40_PositionOnly(t *testing.T) {
 						}
 					}
 				default:
-					t.Errorf("%s cursor on %s: status %d %.300s, want validation or a page", src.name, dst.name, status, raw)
+					t.Errorf("%s cursor on %s: status %d %s, want validation or a page", src.name, dst.name, status, apitest.Redact(raw))
 				}
 			}
 		}
@@ -771,7 +771,7 @@ func TestRule_api_40_PositionOnly(t *testing.T) {
 		for si, src := range ks[:2] {
 			status, raw := in.Do(t, "GET", "/v1/enrollment-tokens?limit=200&"+cursorQ(issued[si]), &worlds[si].caller, nil)
 			if code, _, _ := in.Problem(t, raw); status != 403 || code != "forbidden" {
-				t.Errorf("%s cursor on the token list by a scoped caller: %d %.300s, want 403 forbidden", src.name, status, raw)
+				t.Errorf("%s cursor on the token list by a scoped caller: %d %s, want 403 forbidden", src.name, status, apitest.Redact(raw))
 			}
 		}
 	})
