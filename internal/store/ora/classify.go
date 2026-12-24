@@ -3,6 +3,7 @@ package ora
 import (
 	"errors"
 	"fmt"
+	"slices"
 
 	"github.com/sijms/go-ora/v2/network"
 
@@ -22,7 +23,8 @@ func Describe(op string, err error) error {
 
 // Classify sorts an Oracle error by its ORA- code, and the shared Go-level
 // errors with dialect.ClassifyGo. go-ora's ErrConnReset (the break it sends
-// after a cancel, on a session that stays usable) is Other.
+// after a cancel, on a session that stays usable) is Other. A connection error
+// go-ora reports only as text (lostText) is LostConnection.
 func Classify(err error) dialect.Class {
 	if err == nil {
 		return dialect.Other
@@ -34,8 +36,35 @@ func Classify(err error) dialect.Class {
 	if errors.Is(err, network.ErrConnReset) {
 		return dialect.Other
 	}
-	c, _ := dialect.ClassifyGo(err)
+	c, ok := dialect.ClassifyGo(err)
+	if !ok && lostText(err) {
+		return dialect.LostConnection
+	}
 	return c
+}
+
+// lostText reports whether err's tree holds an error whose whole text is one
+// go-ora (network/session.go) uses for a lost or refused connection. The driver
+// exports no values for them. Its "attempt to write on closed connection" is
+// not listed: setting the deadline, under the same lock, always fails first.
+func lostText(err error) bool {
+	if err == nil {
+		return false
+	}
+	switch err.Error() {
+	case "attempt to set timeout on closed connection",
+		"closed connection",
+		"no available servers to connect to",
+		"connection refused by the server due to unknown reason":
+		return true
+	}
+	switch u := err.(type) { //nolint:errorlint // walks the tree itself
+	case interface{ Unwrap() error }:
+		return lostText(u.Unwrap())
+	case interface{ Unwrap() []error }:
+		return slices.ContainsFunc(u.Unwrap(), lostText)
+	}
+	return false
 }
 
 func codeClass(code int) dialect.Class {

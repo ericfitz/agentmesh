@@ -11,7 +11,10 @@ import (
 	"testing"
 	"time"
 
+	goora "github.com/sijms/go-ora/v2"
+	"github.com/sijms/go-ora/v2/configurations"
 	"github.com/sijms/go-ora/v2/network"
+	"github.com/sijms/go-ora/v2/trace"
 
 	"github.com/ericfitz/agentmesh/internal/store/dialect"
 )
@@ -106,6 +109,64 @@ func TestClassify_Codes(t *testing.T) {
 			{"ORA-12519", oraErr(12519), dialect.SessionLimit},
 		})
 	})
+}
+
+// TestClassify_DriverText: go-ora reports these lost or refused connections as
+// plain text with no ORA- code (#243). The errors come from the driver itself,
+// so a driver upgrade that rewords one fails here instead of answering 500.
+func TestClassify_DriverText(t *testing.T) {
+	closed := func() *network.Session {
+		return network.NewSession(&configurations.ConnectionConfig{}, trace.NilTracer())
+	}
+	_, readErr := closed().GetByte()
+	for _, r := range []struct {
+		text string
+		err  error
+	}{
+		{"attempt to set timeout on closed connection", closed().WriteFinalPacket()},
+		{"closed connection", readErr},
+		{"no available servers to connect to", closed().Connect(t.Context())},
+		{"connection refused by the server due to unknown reason", dialMarkerListener(t)},
+	} {
+		if r.err == nil || r.err.Error() != r.text {
+			t.Errorf("go-ora returned %v, want %q", r.err, r.text)
+			continue
+		}
+		check(t, []row{
+			{r.text, r.err, dialect.LostConnection},
+			{r.text + " (wrapped)", fmt.Errorf("op: %w", r.err), dialect.LostConnection},
+			{r.text + " (described)", Describe("op", r.err), dialect.LostConnection},
+			{r.text + " (joined)", errors.Join(errors.New("x"), r.err), dialect.LostConnection},
+			{r.text + " (after the context ended)", errors.Join(context.Canceled, r.err), dialect.Other},
+		})
+	}
+	check(t, []row{{"text that only contains one", errors.New("x: closed connection"), dialect.Other}})
+}
+
+// dialMarkerListener returns go-ora's error for a listener that answers the
+// connect packet with neither an accept, a redirect nor a refusal.
+func dialMarkerListener(t *testing.T) error {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = ln.Close() }()
+	go func() {
+		c, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer func() { _ = c.Close() }()
+		_, _ = c.Read(make([]byte, 4096))
+		_, _ = c.Write([]byte{0, 11, 0, 0, 12, 0, 0, 0, 1, 0, 2}) // a TNS marker packet
+		_, _ = io.Copy(io.Discard, c)
+	}()
+	conn, err := goora.NewConnector("oracle://u:p@" + ln.Addr().String() + "/svc").Connect(t.Context())
+	if err == nil {
+		_ = conn.Close()
+	}
+	return err
 }
 
 func TestForUpdate_RefusesNonPositiveWait(t *testing.T) {
