@@ -91,13 +91,16 @@ func WriteBytes(l *ratelimit.Limiter) (around, check func(http.Handler) http.Han
 				return
 			}
 			c := &charge{}
+			// Deferred, so that a panic before the check still charges.
+			defer func() {
+				if n := BodyBytes(r.Context()); !c.done && n > 0 {
+					// The read ended early: its bytes are consumed, so the charge
+					// drains whatever is left (never below zero); the read's own
+					// answer stands.
+					l.Charge(identityKey(p), clampCost(n))
+				}
+			}()
 			next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), chargeKey{}, c)))
-			if n := BodyBytes(r.Context()); !c.done && n > 0 {
-				// The read ended early: its bytes are consumed, so the charge
-				// drains whatever is left (never below zero); the read's own
-				// answer stands.
-				l.Charge(identityKey(p), clampCost(n))
-			}
 		})
 	}
 	check = func(next http.Handler) http.Handler {

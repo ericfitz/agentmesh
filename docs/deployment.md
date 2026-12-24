@@ -584,6 +584,9 @@ effective limit is up to N times the setting, and a restart clears the counts.
   than pass a client's header through unchanged. A proxy absent from
   `trusted_proxies` puts every client behind it in one bucket, as Docker's
   gateway does for the local stack, which therefore never trusts the gateway.
+  Each `X-Forwarded-For` entry must be a bare IP address: a proxy that writes
+  `address:port` or a bracketed IPv6 address makes the entry unreadable, and
+  all its clients then share the proxy's own bucket.
   Bearer authentication has no api-32 bucket: nobody is locked out of a server
   token by earlier failures.
 - For operations that take a body: no body is read before authentication on an
