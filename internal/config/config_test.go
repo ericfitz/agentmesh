@@ -316,12 +316,12 @@ func TestConfig_PasswordFile(t *testing.T) {
 	if err := os.WriteFile(open, []byte(sentinel+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Chmod(open, 0o644); err != nil { //nolint:gosec // the mode under test
+	if err := os.Chmod(open, 0o640); err != nil { //nolint:gosec // the mode under test
 		t.Fatal(err)
 	}
 	_, err = Load(write(t, ""), []string{"AGENTMESH_SERVER_DB_PASSWORD_FILE=" + open})
 	if !errors.Is(err, secret.ErrTooOpen) || strings.Contains(err.Error(), sentinel) {
-		t.Errorf("mode 0644: err = %v, want ErrTooOpen", err)
+		t.Errorf("mode 0640: err = %v, want ErrTooOpen", err)
 	}
 }
 

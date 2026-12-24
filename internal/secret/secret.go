@@ -21,14 +21,12 @@ var (
 	ErrReadFailed = errors.New("secret: file cannot be read")
 	ErrEmpty      = errors.New("secret: file is empty")
 	ErrMultiLine  = errors.New("secret: file must hold one line")
-	ErrTooOpen    = errors.New("secret: file must not be writable by its group or accessible to others (use mode 0600, or 0640 for a group the server runs in)")
+	ErrTooOpen    = errors.New("secret: file must be accessible to its owner only (use mode 0600 or 0400)")
 )
 
-// CheckMode refuses a secret file its group can write or others can access.
-// Group read is allowed: a container that runs as a non-root user often gets
-// its mounted secrets through a group (Kubernetes fsGroup).
+// CheckMode refuses a secret file its group or others can access in any way.
 func CheckMode(fi os.FileInfo) error {
-	if fi.Mode().Perm()&0o027 != 0 {
+	if fi.Mode().Perm()&0o077 != 0 {
 		return ErrTooOpen
 	}
 	return nil
