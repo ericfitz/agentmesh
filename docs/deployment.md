@@ -709,8 +709,10 @@ removes it. The server container cannot reach that file.
 
 `make release-check` runs every suite once: lint, generate-check, unit, vuln,
 the store suite on both engines (which also compares the two applied catalogs),
-the API suite on Postgres, the CATS gate and the API suite again on the ADB, the unit tests in a Linux container of the pinned Go image,
-the image build and the compose smoke test (`make dev-up-test`, which leaves the
+the API suite on Postgres, the store and API suites on Postgres once more under
+the race detector (not on the ADB: go-ora has a known race), the CATS gate and
+the API suite again on the ADB, the unit tests in a Linux container of the
+pinned Go image, the image build and the compose smoke test (`make dev-up-test`, which leaves the
 stack up).
 
 The Linux pass runs over a snapshot built from git objects: the real index
@@ -732,7 +734,8 @@ Each step starts from a cleared environment: only `PATH`, `HOME`, `USER`,
 `DOCKER_CONTEXT`, `DOCKER_CONFIG`, `XDG_CONFIG_HOME` and the Go settings
 `GOPATH`, `GOROOT`, `GOCACHE`, `GOMODCACHE`, `GOTOOLCHAIN`, `GOPROXY`,
 `GOSUMDB`, `GONOSUMDB`, `GONOPROXY`, `GOPRIVATE`, `GOENV` and `GOTMPDIR` pass
-through (so a `GOPROXY` stays in force), `GOFLAGS` is `-count=1`, and the
+through (so a `GOPROXY` stays in force), `GOFLAGS` is `-count=1` (`-race`, on the
+make command line, for the two race steps), and the
 engine selection is on the make command line. Everything else is cleared,
 among it `MAKEFLAGS`, `STORE_PKGS`, every `AGENTMESH_*` variable,
 `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, `NO_PROXY` and `SSL_CERT_FILE` and

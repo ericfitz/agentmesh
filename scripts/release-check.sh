@@ -8,7 +8,9 @@
 #   scripts/release-check.sh
 #
 # Steps: lint, generate-check, unit, vuln, store-test (both
-# engines), api-test on Postgres, the CATS gate, api-test on the ADB, the unit tests in a
+# engines), api-test on Postgres, the store and API suites on Postgres again
+# under the race detector (not on the ADB: go-ora has a known race), the CATS
+# gate, api-test on the ADB, the unit tests in a
 # Linux container, the image, and the compose smoke test (make dev-up-test,
 # which leaves the local stack up; make dev-down stops it).
 #
@@ -23,6 +25,8 @@
 # environment; only the engine selectors are make command-line assignments. So
 # nothing the caller exported or passed to make (MAKEFLAGS, GOFLAGS, STORE_PKGS,
 # an engine) changes the step list, the engine assignments or the test flags.
+# The two race steps alone set GOFLAGS on the make command line, to -race (their
+# recipes pass -count=1 themselves).
 # The kept settings are not neutralized (PATH, GOENV and GOPROXY, say, change
 # what a step does). The ADB steps load their key and run the preflight
 # through their make targets; nothing here touches a key.
@@ -112,6 +116,8 @@ steps=(
 	"vuln|vuln|"
 	"store-test|store-test|AGENTMESH_TEST_ENGINES=postgres,oracle"
 	"api-test-postgres|api-test|AGENTMESH_API_ENGINE=postgres"
+	"race-store|store-test|AGENTMESH_TEST_ENGINES=postgres GOFLAGS=-race"
+	"race-api|api-test|AGENTMESH_API_ENGINE=postgres GOFLAGS=-race"
 	"cats|cats|"
 	"api-test-oracle|api-test|AGENTMESH_API_ENGINE=oracle"
 	"unit-linux|unit-linux|"
