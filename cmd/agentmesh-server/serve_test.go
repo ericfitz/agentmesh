@@ -4,10 +4,13 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"go/build/constraint"
 	"io"
+	"io/fs"
 	"log/slog"
 	"os"
 	"os/exec"
@@ -21,6 +24,7 @@ import (
 	"github.com/ericfitz/agentmesh/internal/middleware"
 	"github.com/ericfitz/agentmesh/internal/store"
 	"github.com/ericfitz/agentmesh/internal/store/dialect"
+	"github.com/ericfitz/agentmesh/internal/store/ora"
 	"github.com/ericfitz/agentmesh/internal/store/pg"
 	"github.com/ericfitz/agentmesh/internal/wire"
 	"github.com/sijms/go-ora/v2/network"
@@ -367,4 +371,50 @@ func TestStopPoller_Bounded(t *testing.T) {
 			t.Errorf("error-level logs lack wake poller timeout message: %s", logs.String())
 		}
 	})
+}
+
+// A failed apply says the schema may be partly applied and keeps the
+// described error, without the driver's text.
+func TestApplyFailed(t *testing.T) {
+	lost := fmt.Errorf("dial db.example.test:1522: %w", &network.OracleError{ErrCode: 3113, ErrMsg: "db.example.test"})
+	for _, c := range []struct {
+		err  error
+		want []string
+	}{
+		{lost, []string{"store unreachable", "may be partly applied", "apply: ORA-03113"}},
+		{errors.New("applier: x"), []string{"may be partly applied", "applier: x"}},
+	} {
+		var out bytes.Buffer
+		if code := applyFailed(&out, ora.Dialect{}, c.err); code != exitFailure {
+			t.Fatalf("code = %d", code)
+		}
+		for _, w := range c.want {
+			if !strings.Contains(out.String(), w) {
+				t.Errorf("output %q lacks %q", out.String(), w)
+			}
+		}
+		if strings.Contains(out.String(), "example.test") {
+			t.Errorf("output names the host: %q", out.String())
+		}
+	}
+}
+
+// Wallet and TLS failures are named, without the host, the path or the text.
+func TestConnectCause(t *testing.T) {
+	for _, c := range []struct {
+		err  error
+		want string
+	}{
+		{&fs.PathError{Op: "open", Path: "/secret/wallet/cwallet.sso", Err: fs.ErrNotExist}, "wallet: cannot read a wallet file: file does not exist"},
+		{errors.New("TCPS: Invalid SSL Wallet (Magic)"), "wallet: the wallet file is not valid"},
+		{&tls.CertificateVerificationError{Err: x509.UnknownAuthorityError{}}, "TLS: the server certificate is signed by an unknown authority"},
+		{&tls.CertificateVerificationError{Err: x509.HostnameError{Host: "db.example.test", Certificate: &x509.Certificate{}}}, "TLS: the server certificate does not match the host name"},
+		{x509.CertificateInvalidError{}, "TLS: the server certificate is expired or otherwise invalid"},
+		{tls.RecordHeaderError{Msg: "x"}, "TLS: the server did not answer with TLS"},
+		{errors.New("dial db.example.test:1522"), ""},
+	} {
+		if got := connectCause(fmt.Errorf("dial db.example.test:1522: %w", c.err)); got != c.want {
+			t.Errorf("%T: %q, want %q", c.err, got, c.want)
+		}
+	}
 }

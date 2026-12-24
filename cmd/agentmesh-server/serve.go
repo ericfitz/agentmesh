@@ -2,10 +2,14 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
+	"strings"
 	"time"
 
 	"github.com/ericfitz/agentmesh/internal/config"
@@ -121,12 +125,45 @@ func oraCode(err error) string {
 	return fmt.Sprintf(" (ORA-%05d)", oe.ErrCode)
 }
 
+// connectCause names a wallet or TLS failure of an open, in fixed words: the
+// error's own text can hold the host, a path or a credential's name. It is ""
+// for any other error. go-ora has no wallet error type, so its wallet errors
+// are told by their text.
+func connectCause(err error) string {
+	var (
+		pe      *fs.PathError
+		unknown x509.UnknownAuthorityError
+		name    x509.HostnameError
+		invalid x509.CertificateInvalidError
+		record  tls.RecordHeaderError
+	)
+	switch {
+	case errors.As(err, &pe): // only a wallet file is read during an open
+		return "wallet: cannot read a wallet file: " + pe.Err.Error()
+	case errors.As(err, &unknown):
+		return "TLS: the server certificate is signed by an unknown authority"
+	case errors.As(err, &name):
+		return "TLS: the server certificate does not match the host name"
+	case errors.As(err, &invalid):
+		return "TLS: the server certificate is expired or otherwise invalid"
+	case errors.As(err, &record):
+		return "TLS: the server did not answer with TLS"
+	case err != nil && strings.Contains(strings.ToLower(err.Error()), "wallet"):
+		return "wallet: the wallet file is not valid"
+	}
+	return ""
+}
+
 // openStore opens the store, describing a failure without host, port or
 // connect string.
 func openStore(ctx context.Context, cfg config.Config, cmd string, stderr io.Writer) (*store.DB, int) {
 	db, err := store.Open(ctx, cfg.Store())
 	if err == nil {
 		return db, exitOK
+	}
+	// Before unreachable: a file error's errno reads as a network error.
+	if cause := connectCause(err); cause != "" {
+		return nil, fail(stderr, cmd, "store: "+cause, nil)
 	}
 	if ctx.Err() == nil && unreachable(cfg.DBEngine, err) {
 		return nil, fail(stderr, cmd, "store unreachable"+oraCode(err), nil)

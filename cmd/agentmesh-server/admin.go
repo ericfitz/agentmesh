@@ -131,13 +131,20 @@ func adminApply(ctx context.Context, cfgPath, takeOver string, lease time.Durati
 			held.Holder, at, takeOverCommand(cfgPath, held.Holder, lease)), nil)
 	}
 	if err != nil {
-		if unreachable(cfg.DBEngine, err) {
-			return fail(stderr, cmd, "store unreachable"+oraCode(err), nil)
-		}
-		return fail(stderr, cmd, "apply", err)
+		return applyFailed(stderr, db.Dialect(), err)
 	}
 	_, _ = fmt.Fprintf(stdout, "applied %d -> %d, %d statements\n", res.FromVersion, res.ToVersion, res.Statements)
 	return exitOK
+}
+
+// applyFailed reports a failed apply. It may have run statements already
+// (Oracle's DDL commits by itself), and the message says so.
+func applyFailed(w io.Writer, d dialect.Dialect, err error) int {
+	const cmd, partly = "admin schema apply", "; the schema may be partly applied"
+	if unreachable(d.Engine(), err) {
+		return fail(w, cmd, "store unreachable"+partly, store.Describe(d, "apply", err))
+	}
+	return fail(w, cmd, "apply failed"+partly, err)
 }
 
 // takeOverCommand is the recovery command, quoted for POSIX sh. It keeps this
