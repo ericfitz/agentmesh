@@ -633,13 +633,16 @@ lookup then waits for one.
 When the database refuses the server's own login (a wrong, expired or expiring
 password, or a locked account), requests that need a new connection answer 503
 and the log has an `error` line with the class `LoginRefused` and the
-database's code. The wake poller then waits 5 minutes between logins, so watch
-wake-ups can stay late for that long after the fix. Requests are not held
-back: each new connection tries one login, and Oracle's default profile locks
-the account for a day after 10 failures. To change the database password,
-stop every replica, change it, update `db_password_file`, and start them
-again. After ORA-28000, unlock the account once no replica has the old
-password.
+database's code. The server then tries no login for 5 minutes, and after that
+one at a time, so traffic does not use up the 10 failures after which Oracle's
+default profile locks the account for a day. The request pool and the wake
+poller count apart, and so does each replica, and a pool can run 3 logins at
+once before it sees the first refusal: a wrong password left in place still
+locks the account, in about 15 minutes with one replica and sooner with more.
+Logins resume up to 5 minutes after a fix made in the database; restarting the
+server resumes them at once. To change the database password, stop every
+replica, change it, update `db_password_file`, and start them again. After
+ORA-28000, unlock the account once no replica has the old password.
 
 A wrong password under a restart loop can lock the runtime user (ORA-28000 on
 Oracle). The local compose stack never restarts the server by itself

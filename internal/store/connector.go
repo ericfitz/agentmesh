@@ -38,25 +38,94 @@ type sessionConnector struct {
 	// tlsCheck is checkSessionTLS; unit tests over a fake go-ora session,
 	// which cannot answer a query, replace it.
 	tlsCheck func(context.Context, driver.QueryerContext, string) error
+	logins   *loginGate
 }
 
 func newSessionConnector(inner driver.Connector, setup string, oracle bool) *sessionConnector {
 	return &sessionConnector{inner: inner, setup: setup, oracle: oracle, tlsQuery: sessionProtocolQuery, tlsCheck: checkSessionTLS,
-		isPG: func(c driver.Conn) bool { _, ok := c.(*stdlib.Conn); return ok },
+		logins: &loginGate{slots: make(chan struct{}, maxLogins)},
+		isPG:   func(c driver.Conn) bool { _, ok := c.(*stdlib.Conn); return ok },
 	}
 }
 
-// logRefusedLogin reports a login the database refused, naming the class and
-// the server code only (no user, host or driver text). Every physical
-// connection logs in here, so no caller has to.
-func (c *sessionConnector) logRefusedLogin(err error) {
+const (
+	// loginRefusedDelay is how long a connector tries no login after a refused
+	// one: Oracle's default profile locks the account for a day after 10
+	// failures in a row, and any request can need a new connection.
+	// shortcut: a fixed delay, so logins resume up to this long after a fix
+	// made on the database's side (a restart ends it); make it a setting if
+	// that is too slow.
+	loginRefusedDelay = 5 * time.Minute
+	// maxLogins is how many logins one connector runs at once, so a full
+	// pool's first burst cannot fail 10 times before one refusal is seen.
+	// shortcut: per connector (the pool, the wake poller) and per replica; lower
+	// it if several replicas share an account that locks after few failures.
+	maxLogins = 3
+)
+
+// loginGate holds logins back after the database refused one (#249). Until
+// loginRefusedDelay has passed every connect fails at once with that refusal;
+// then one login is tried, and the others keep failing until it succeeds.
+type loginGate struct {
+	slots   chan struct{}
+	mu      sync.Mutex
+	refused error // the last refusal; nil while logins are accepted
+	retryAt time.Time
+}
+
+// enter takes a login slot, or returns why no login may be tried. A nil error
+// must be followed by leave. probe marks the one login tried after the delay.
+func (g *loginGate) enter(ctx context.Context) (probe bool, err error) {
+	select {
+	case g.slots <- struct{}{}:
+	case <-ctx.Done():
+		return false, fmt.Errorf("connect: %w", ctx.Err())
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.refused == nil {
+		return false, nil
+	}
+	if time.Now().Before(g.retryAt) {
+		<-g.slots
+		return false, g.refused
+	}
+	g.retryAt = time.Now().Add(loginRefusedDelay)
+	return true, nil
+}
+
+// leave gives the slot back and records the login: refused is the refusal, ok
+// a login the database accepted. A probe that was neither (a lost connection,
+// a caller that left) lets the next connect try.
+func (g *loginGate) leave(probe, ok bool, refused error) {
+	g.mu.Lock()
+	switch {
+	case refused != nil:
+		g.refused, g.retryAt = refused, time.Now().Add(loginRefusedDelay)
+	case ok:
+		g.refused = nil
+	case probe:
+		g.retryAt = time.Time{}
+	}
+	g.mu.Unlock()
+	<-g.slots
+}
+
+// refusedLogin reports whether err is a login the database refused, and logs
+// it, naming the class and the server code only (no user, host or driver
+// text). Every physical connection logs in here, so no caller has to.
+func (c *sessionConnector) refusedLogin(err error) bool {
 	var d dialect.Dialect = pg.Dialect{}
 	if c.oracle {
 		d = ora.Dialect{}
 	}
-	if class := d.Classify(err); class == dialect.LoginRefused {
-		slog.Error("store: database login refused", "class", class.String(), "error", Describe(d, "login", err).Error())
+	class := d.Classify(err)
+	if class != dialect.LoginRefused {
+		return false
 	}
+	slog.Error("store: database login refused", "class", class.String(), "error", Describe(d, "login", err).Error(),
+		"next_login_seconds", int(loginRefusedDelay.Seconds()))
+	return true
 }
 
 // errUnknownOracleConn refuses an Oracle connection of a type other than
@@ -84,6 +153,13 @@ func (c *sessionConnector) Connect(ctx context.Context) (driver.Conn, error) {
 		ctx, cancel = context.WithTimeout(ctx, connectTimeout)
 		defer cancel()
 	}
+	probe, err := c.logins.enter(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var accepted bool
+	var refused error
+	defer func() { c.logins.leave(probe, accepted, refused) }()
 	// The sockets Dial makes for this attempt are closed when ctx ends, which
 	// unblocks a driver that ignores ctx; disarmed once setup has succeeded.
 	// An Oracle session keeps the set after that, for its socket-first Close
@@ -129,12 +205,17 @@ func (c *sessionConnector) Connect(ctx context.Context) (driver.Conn, error) {
 		if errors.Is(r.err, ora.ErrNotTLS) {
 			return nil, ErrConnNotTLS
 		}
+		// Before the context: a refusal counts even when the caller has left.
+		if c.refusedLogin(r.err) {
+			refused = secret.Redact(r.err, c.redact...)
+			return nil, refused
+		}
 		if ctx.Err() != nil {
 			return nil, fmt.Errorf("connect: %w", ctx.Err())
 		}
-		c.logRefusedLogin(r.err)
 		return nil, secret.Redact(r.err, c.redact...)
 	}
+	accepted = true
 	// Verify the engine's driver before running any session setup.
 	oc, isOra := r.conn.(*goora.Connection)
 	if c.oracle && !isOra {
