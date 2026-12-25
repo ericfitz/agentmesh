@@ -6,7 +6,6 @@ import (
 	"crypto/tls"
 	"errors"
 	"fmt"
-	"io"
 	stdlog "log"
 	"log/slog"
 	"net"
@@ -61,23 +60,13 @@ func checkListenRule(listen string, withTLS bool) error {
 	return nil
 }
 
-// loadKeyPair loads the certificate and its key. The key is opened once, so
-// the bytes read are those of the file whose mode was checked.
+// loadKeyPair loads the certificate and its key.
 func loadKeyPair(certFile, keyFile string) (tls.Certificate, error) {
 	refused := errors.New("tls_cert_file and tls_key_file do not load as a certificate and its key")
-	f, err := os.Open(keyFile) //nolint:gosec // the operator names the key file
-	if err != nil {
-		return tls.Certificate{}, refused
-	}
-	defer func() { _ = f.Close() }()
-	fi, err := f.Stat()
-	if err != nil {
-		return tls.Certificate{}, refused
-	}
-	if err := secret.CheckMode(fi); err != nil {
+	key, err := secret.ReadFile(keyFile)
+	if errors.Is(err, secret.ErrTooOpen) {
 		return tls.Certificate{}, fmt.Errorf("tls_key_file: %w", err)
 	}
-	key, err := io.ReadAll(f)
 	if err != nil {
 		return tls.Certificate{}, refused
 	}

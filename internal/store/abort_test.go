@@ -60,7 +60,7 @@ func TestConnector_OracleCloseAbortsSocket(t *testing.T) {
 		return nil
 	}
 	t.Cleanup(func() { oraClose = (*goora.Connection).Close })
-	sc := newSessionConnector(goOraFake{ln.Addr().String()}, "", true)
+	sc := newSessionConnector(goOraFake{ln.Addr().String()}, "", dialect.Oracle)
 	// The fake session cannot answer the TLS check's query.
 	sc.tlsCheck = func(context.Context, driver.QueryerContext, string) error { return nil }
 	conn, err := sc.Connect(t.Context())
@@ -96,13 +96,13 @@ func (otherConnector) Driver() driver.Driver                          { return n
 // oraSessions; a connection of another type is closed and refused.
 func TestConnector_OracleRefusesUnknownConn(t *testing.T) {
 	closed := false
-	conn, err := newSessionConnector(otherConnector{&closed}, "", true).Connect(t.Context())
+	conn, err := newSessionConnector(otherConnector{&closed}, "", dialect.Oracle).Connect(t.Context())
 	if !errors.Is(err, errUnknownOracleConn) || conn != nil || !closed {
 		t.Fatalf("conn %v, err %v, closed %v: want the refusal and the connection closed", conn, err, closed)
 	}
 	// Postgres must reject a connection without the pgx cleanup signal.
 	closed = false
-	if conn, err := newSessionConnector(otherConnector{&closed}, "", false).Connect(t.Context()); !errors.Is(err, errUnknownPGConn) || conn != nil || !closed {
+	if conn, err := newSessionConnector(otherConnector{&closed}, "", dialect.Postgres).Connect(t.Context()); !errors.Is(err, errUnknownPGConn) || conn != nil || !closed {
 		t.Fatalf("Postgres: err=%v closed=%v", err, closed)
 	}
 }

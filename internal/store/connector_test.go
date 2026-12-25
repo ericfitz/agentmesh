@@ -7,8 +7,6 @@ import (
 
 	"context"
 	"errors"
-	"github.com/jackc/pgx/v5/pgconn"
-	"github.com/sijms/go-ora/v3/network"
 	"net"
 	"runtime"
 	"strconv"
@@ -18,10 +16,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/sijms/go-ora/v3/network"
+
 	"github.com/ericfitz/agentmesh/internal/secret"
 	"github.com/ericfitz/agentmesh/internal/store/dialect"
-	"github.com/ericfitz/agentmesh/internal/store/ora"
-	"github.com/ericfitz/agentmesh/internal/store/pg"
 )
 
 func TestValidOwner(t *testing.T) {
@@ -224,7 +223,7 @@ func TestConnector_EachConnectBounded(t *testing.T) {
 	old := connectTimeout
 	connectTimeout = 200 * time.Millisecond
 	t.Cleanup(func() { connectTimeout = old })
-	c := newSessionConnector(stallingConnector{}, "SET x", false)
+	c := newSessionConnector(stallingConnector{}, "SET x", dialect.Postgres)
 	done := make(chan error, 1)
 	go func() {
 		_, err := c.Connect(context.Background())
@@ -326,12 +325,9 @@ func TestConnector_RefusedLoginHoldsLogins(t *testing.T) {
 		dialect.Oracle:   func() error { return network.NewOracleError(1017) },
 	} {
 		t.Run(string(engine), func(t *testing.T) {
-			var d dialect.Dialect = pg.Dialect{}
-			if engine == dialect.Oracle {
-				d = ora.Dialect{}
-			}
+			d := DialectFor(engine)
 			inner := &scriptedConnector{next: func() error { time.Sleep(10 * time.Millisecond); return refusal() }}
-			c := newSessionConnector(inner, "", engine == dialect.Oracle)
+			c := newSessionConnector(inner, "", engine)
 			burst := func() {
 				var wg sync.WaitGroup
 				for range 30 {

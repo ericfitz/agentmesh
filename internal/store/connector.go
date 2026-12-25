@@ -18,7 +18,6 @@ import (
 	"github.com/ericfitz/agentmesh/internal/secret"
 	"github.com/ericfitz/agentmesh/internal/store/dialect"
 	"github.com/ericfitz/agentmesh/internal/store/ora"
-	"github.com/ericfitz/agentmesh/internal/store/pg"
 )
 
 // sessionConnector wraps an engine's connector: every new connection runs the
@@ -31,6 +30,7 @@ type sessionConnector struct {
 	// oracle: every connection must be go-ora's; any other type is refused.
 	// PostgreSQL needs pgx for the transaction cleanup signal.
 	oracle bool
+	d      dialect.Dialect
 	isPG   func(driver.Conn) bool // replaced only by the raw socket setup test
 	// tlsQuery is the session protocol query (sessionProtocolQuery); only a
 	// store test sets another.
@@ -41,8 +41,8 @@ type sessionConnector struct {
 	logins   *loginGate
 }
 
-func newSessionConnector(inner driver.Connector, setup string, oracle bool) *sessionConnector {
-	return &sessionConnector{inner: inner, setup: setup, oracle: oracle, tlsQuery: sessionProtocolQuery, tlsCheck: checkSessionTLS,
+func newSessionConnector(inner driver.Connector, setup string, engine dialect.Engine) *sessionConnector {
+	return &sessionConnector{inner: inner, setup: setup, oracle: engine == dialect.Oracle, d: DialectFor(engine), tlsQuery: sessionProtocolQuery, tlsCheck: checkSessionTLS,
 		logins: &loginGate{slots: make(chan struct{}, maxLogins)},
 		isPG:   func(c driver.Conn) bool { _, ok := c.(*stdlib.Conn); return ok },
 	}
@@ -115,15 +115,11 @@ func (g *loginGate) leave(probe, ok bool, refused error) {
 // it, naming the class and the server code only (no user, host or driver
 // text). Every physical connection logs in here, so no caller has to.
 func (c *sessionConnector) refusedLogin(err error) bool {
-	var d dialect.Dialect = pg.Dialect{}
-	if c.oracle {
-		d = ora.Dialect{}
-	}
-	class := d.Classify(err)
+	class := c.d.Classify(err)
 	if class != dialect.LoginRefused {
 		return false
 	}
-	slog.Error("store: database login refused", "class", class.String(), "error", Describe(d, "login", err).Error(),
+	slog.Error("store: database login refused", "class", class.String(), "error", Describe(c.d, "login", err).Error(),
 		"next_login_seconds", int(loginRefusedDelay.Seconds()))
 	return true
 }
@@ -296,7 +292,7 @@ func NewBoundedConnector(inner driver.Connector, engine dialect.Engine) (driver.
 	if !engine.Valid() {
 		return nil, fmt.Errorf("store: bounded connector: unknown engine %q", engine)
 	}
-	return newSessionConnector(inner, "", engine == dialect.Oracle), nil
+	return newSessionConnector(inner, "", engine), nil
 }
 
 func (c *sessionConnector) runSetup(ctx context.Context, conn driver.Conn) error {

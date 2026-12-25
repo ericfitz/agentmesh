@@ -122,15 +122,20 @@ func open(ctx context.Context, cfg Config, dial func(context.Context, string, st
 	}
 }
 
+// DialectFor is the dialect of engine, which the configuration has checked.
+func DialectFor(engine dialect.Engine) dialect.Dialect {
+	if engine == dialect.Oracle {
+		return ora.Dialect{}
+	}
+	return pg.Dialect{}
+}
+
 // openWith opens the pool over inner; extra are more values errors are
 // redacted of (the DSN).
 func openWith(ctx context.Context, cfg Config, inner driver.Connector, extra []string, tlsQuery string) (*DB, error) {
-	var d dialect.Dialect = pg.Dialect{}
-	if cfg.Engine == dialect.Oracle {
-		d = ora.Dialect{}
-	}
+	d := DialectFor(cfg.Engine)
 	redact := append([]string{cfg.Password.Reveal(), cfg.Connect}, extra...)
-	conn := newSessionConnector(inner, d.SessionSetup(cfg.Owner), cfg.Engine == dialect.Oracle)
+	conn := newSessionConnector(inner, d.SessionSetup(cfg.Owner), cfg.Engine)
 	conn.redact = redact
 	conn.tlsQuery = tlsQuery
 	db := sql.OpenDB(conn)

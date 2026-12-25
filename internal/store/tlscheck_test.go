@@ -132,7 +132,7 @@ func TestSessionConnector_RunsTLSCheck(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			closes = 0
 			calls := 0
-			sc := newSessionConnector(goOraFake{ln.Addr().String()}, "", true)
+			sc := newSessionConnector(goOraFake{ln.Addr().String()}, "", dialect.Oracle)
 			sc.tlsCheck = func(_ context.Context, q driver.QueryerContext, query string) error {
 				calls++
 				if q == nil || query != sessionProtocolQuery {
@@ -168,7 +168,7 @@ func TestSessionConnector_RunsTLSCheck(t *testing.T) {
 // fixed text, no host, however go-ora wrapped it.
 func TestSessionConnector_GuardRefusalIsErrConnNotTLS(t *testing.T) {
 	inner := errConnector{fmt.Errorf("dial 10.0.0.1:1522: %w", ora.ErrNotTLS)}
-	_, err := newSessionConnector(inner, "", true).Connect(t.Context())
+	_, err := newSessionConnector(inner, "", dialect.Oracle).Connect(t.Context())
 	if !errors.Is(err, ErrConnNotTLS) {
 		t.Fatalf("err = %v, want ErrConnNotTLS", err)
 	}
