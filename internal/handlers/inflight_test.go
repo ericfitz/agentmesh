@@ -211,6 +211,7 @@ func TestIdentityLockSites(t *testing.T) {
 		// Data fields, not calls.
 		"store/messages.stored.Session": 1,
 		"store/messages.Append.Session": 4,
+		"store/tasks.write.Session":     1,
 	}
 	root := filepath.Join("..", "..")
 	fset := token.NewFileSet()

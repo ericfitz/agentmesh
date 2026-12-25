@@ -60,7 +60,7 @@ CODE_CHANGED := $(filter-out $(DOCS_PATHS),$(CHANGED))
 # runs api-test too.
 STORE_AREAS := identity chat delivery idempotency
 STORE_DIRS_identity := internal/store/identities internal/store/tokens internal/store/bootstrap internal/handlers/kit internal/handlers/identity internal/bootstrapfile
-STORE_DIRS_chat := internal/store/channels internal/store/messages
+STORE_DIRS_chat := internal/store/channels internal/store/messages internal/store/tasks
 STORE_DIRS_delivery := internal/store/delivery
 STORE_DIRS_idempotency := internal/store/idempotency
 STORE_AREA_PATHS := $(foreach a,$(STORE_AREAS),$(addsuffix /%,$(STORE_DIRS_$(a))))

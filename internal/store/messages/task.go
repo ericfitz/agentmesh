@@ -58,21 +58,31 @@ func TaskSizes(r TaskRevision) (revision, message int64) {
 	return revision, revision + mapSize(r.Context)
 }
 
-// WriteTaskRevision inserts the task_revisions row and its task_revision_maps
-// rows. It validates every field and returns ErrBadMessage for a bad one,
-// before any statement.
-func (s *Store) WriteTaskRevision(ctx context.Context, tx *sql.Tx, rev TaskRevision) error {
+// StoredTaskRevision validates rev's caller text and returns it with only the
+// metadata and context entries that are stored: an entry with an empty value is
+// not, and a map left empty is nil. A bad field is ErrBadMessage.
+func StoredTaskRevision(rev TaskRevision) (TaskRevision, error) {
 	if rev.Subject == "" || len(rev.Subject) > MaxSubjectBytes || !name.ValidLine(rev.Subject) {
-		return bad("subject")
+		return TaskRevision{}, bad("subject")
 	}
 	if rev.Description != "" && store.CheckText(rev.Description) != nil {
-		return bad("description is not at most 65536 bytes of UTF-8 without NUL")
+		return TaskRevision{}, bad("description is not at most 65536 bytes of UTF-8 without NUL")
 	}
-	meta, _, err := storedMap(rev.Metadata, metadataKind)
-	if err != nil {
-		return err
+	var err error
+	if rev.Metadata, _, err = storedMap(rev.Metadata, metadataKind); err != nil {
+		return TaskRevision{}, err
 	}
-	extra, _, err := storedMap(rev.Context, contextKind)
+	if rev.Context, _, err = storedMap(rev.Context, contextKind); err != nil {
+		return TaskRevision{}, err
+	}
+	return rev, nil
+}
+
+// WriteTaskRevision inserts the task_revisions row and its task_revision_maps
+// rows. It validates every field (StoredTaskRevision) and returns
+// ErrBadMessage for a bad one, before any statement.
+func (s *Store) WriteTaskRevision(ctx context.Context, tx *sql.Tx, rev TaskRevision) error {
+	rev, err := StoredTaskRevision(rev)
 	if err != nil {
 		return err
 	}
@@ -116,7 +126,7 @@ func (s *Store) WriteTaskRevision(ctx context.Context, tx *sql.Tx, rev TaskRevis
 	}
 
 	var rows [][]any
-	for kind, m := range map[string]map[string]string{metadataKind: meta, contextKind: extra} {
+	for kind, m := range map[string]map[string]string{metadataKind: rev.Metadata, contextKind: rev.Context} {
 		for k, v := range m {
 			rows = append(rows, []any{rev.TaskID, rev.Revision, kind, k, v})
 		}
