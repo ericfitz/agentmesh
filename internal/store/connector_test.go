@@ -253,8 +253,8 @@ func stalled() bool {
 }
 
 // TestOpen_OracleCanceledMidConnect: a context that ends while go-ora is
-// connecting ends the attempt by closing its socket. go-ora never sees that
-// context: on its end it tears the session down from a second goroutine,
+// connecting ends the wait; the login itself runs on to the server's answer or
+// connectTimeout. go-ora never sees that context: on its end it tears the session down from a second goroutine,
 // which races with the connect (run with -race) and can dereference nil.
 func TestOpen_OracleCanceledMidConnect(t *testing.T) {
 	ln, conns := listen(t)
@@ -315,8 +315,8 @@ func (s *scriptedConnector) Connect(context.Context) (driver.Conn, error) {
 func (*scriptedConnector) Driver() driver.Driver { return nil }
 
 // TestConnector_RefusedLoginHoldsLogins: after a refused login no connect
-// tries another until the delay has passed, and then only one does, so
-// traffic cannot lock the account (#249).
+// tries another until the delay has passed, and then maxLogins at most, so
+// traffic cannot lock the account at once (#249).
 func TestConnector_RefusedLoginHoldsLogins(t *testing.T) {
 	// A new error each time, as the drivers do: go-ora's fills its text in on
 	// first use.
@@ -355,28 +355,38 @@ func TestConnector_RefusedLoginHoldsLogins(t *testing.T) {
 			}
 			delayOver()
 			burst()
-			if n := inner.calls.Load(); n != 1 {
-				t.Fatalf("%d logins after the delay, want 1", n)
+			if n := inner.calls.Load(); n == 0 || n > maxLogins {
+				t.Fatalf("%d logins after the delay, want 1 to %d", n, maxLogins)
 			}
 
-			// A probe the network failed says nothing: the next connect tries.
+			// Callers that leave mid-login hide no refusal.
 			delayOver()
+			inner.calls.Store(0)
+			for range 20 {
+				ctx, cancel := context.WithTimeout(t.Context(), time.Millisecond)
+				_, _ = c.Connect(ctx)
+				cancel()
+			}
+			time.Sleep(50 * time.Millisecond)
+			burst()
+			if n := inner.calls.Load(); n > maxLogins {
+				t.Fatalf("%d logins by callers that left, want at most %d", n, maxLogins)
+			}
+
+			// A login the network failed starts no new delay, and an accepted one
+			// ends it (the fake session is refused later, for its type).
+			delayOver()
+			inner.calls.Store(0)
 			inner.next = func() error { return net.ErrClosed }
-			for range 2 {
-				_, _ = c.Connect(t.Context())
-			}
-			if n := inner.calls.Load(); n != 3 {
-				t.Fatalf("%d logins, want 3: a lost probe must not start a new delay", n)
-			}
-			// An accepted login ends it (the fake session is refused later).
+			_, _ = c.Connect(t.Context())
 			inner.next = func() error { return nil }
 			for range 2 {
 				if _, err := c.Connect(t.Context()); d.Classify(err) == dialect.LoginRefused {
 					t.Fatalf("connect after an accepted login: %v", err)
 				}
 			}
-			if n := inner.calls.Load(); n != 5 {
-				t.Fatalf("%d logins, want 5: an accepted login must end the delay", n)
+			if n := inner.calls.Load(); n != 3 {
+				t.Fatalf("%d logins, want 3", n)
 			}
 		})
 	}

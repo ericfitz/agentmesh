@@ -139,7 +139,7 @@ func TestConnector_EngineIsExplicit(t *testing.T) {
 			t.Fatalf("%s: %v", e, err)
 		}
 		sc, ok := bc.(*sessionConnector)
-		if !ok || sc.oracle != (e == dialect.Oracle) {
+		if !ok || sc.oracle() != (e == dialect.Oracle) {
 			t.Fatalf("%s: the connector's Oracle mode is not the engine's", e)
 		}
 		// The fake session cannot answer the TLS check's query.

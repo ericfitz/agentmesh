@@ -9393,8 +9393,10 @@ components:
         context:
           $ref: '#/components/schemas/Context'
         if_revision:
-          description: A precondition on `revision`, not a value for it (memory-03, api-07).
-          $ref: '#/components/schemas/Revision'
+          description: A precondition on `revision`, not a value for it (memory-03, api-07); null sets none.
+          oneOf:
+          - $ref: '#/components/schemas/Revision'
+          - type: 'null'
       additionalProperties: false
       example:
         content: Tag the release, then publish.

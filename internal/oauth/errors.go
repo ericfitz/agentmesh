@@ -131,18 +131,14 @@ func StoreError(ctx context.Context, db *store.DB, log *slog.Logger, operation s
 		ctx.Err() != nil && ora.CallCanceled(err)) {
 		class = dialect.LostConnection
 	}
+	oerr, level, msg := Unavailable(class), slog.LevelWarn, "oauth store call failed"
+	quiet := errors.Is(ctx.Err(), context.Canceled)
 	if errors.Is(err, store.ErrCommitUnknown) {
-		if log != nil {
-			log.LogAttrs(context.WithoutCancel(ctx), slog.LevelError, "oauth commit outcome unknown",
-				slog.String("request_id", middleware.RequestIDFrom(ctx)),
-				slog.String("operation", operation),
-				slog.String("error_class", class.String()))
-		}
-		return &Error{Status: http.StatusServiceUnavailable, Code: "temporarily_unavailable"}
+		oerr = &Error{Status: http.StatusServiceUnavailable, Code: "temporarily_unavailable"}
+		level, msg, quiet = slog.LevelError, "oauth commit outcome unknown", false
 	}
-	oerr := Unavailable(class)
-	if oerr != nil && log != nil && !errors.Is(ctx.Err(), context.Canceled) {
-		log.LogAttrs(ctx, slog.LevelWarn, "oauth store call failed",
+	if oerr != nil && log != nil && !quiet {
+		log.LogAttrs(context.WithoutCancel(ctx), level, msg,
 			slog.String("request_id", middleware.RequestIDFrom(ctx)),
 			slog.String("operation", operation),
 			slog.String("error_class", class.String()))

@@ -78,7 +78,7 @@ if ((prune)); then
 		fi
 		# compose down leaves a volume whose project has no container.
 		if docker compose -p "$p" -f "$compose_file" down --remove-orphans -v &&
-			{ ! docker volume inspect "$v" >/dev/null 2>&1 || docker volume rm "$v" >/dev/null; }; then
+			docker volume rm -f "$v" >/dev/null; then
 			rm_image "$p"
 			echo "dev-down: pruned $p (removed worktree $wt)"
 			pruned=$((pruned + 1))

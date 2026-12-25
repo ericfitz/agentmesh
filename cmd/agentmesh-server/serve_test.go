@@ -385,7 +385,7 @@ func TestApplyFailed(t *testing.T) {
 	}{
 		{true, lost, []string{"store unreachable", "may be partly applied", "apply: ORA-03113"}},
 		{true, errors.New("applier: x"), []string{"may be partly applied", "applier: x"}},
-		{false, errors.New("applier: x"), []string{"no schema statement ran", "applier: x"}},
+		{false, errors.New("applier: x"), []string{"no statement of a schema file ran", "applier: x"}},
 	} {
 		var out bytes.Buffer
 		if code := applyFailed(&out, ora.Dialect{}, c.started, c.err); code != exitFailure {

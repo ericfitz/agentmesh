@@ -147,7 +147,8 @@ unit-linux:
 release-check:
 	scripts/release-check.sh
 
-# The server image, agentmesh-server:dev (deploy/Dockerfile; the context
+# The server image, agentmesh-server:dev in every checkout, for release-check;
+# dev-up builds its own tag in a worktree (deploy/Dockerfile; the context
 # excludes .local/ and .git/ through .dockerignore).
 # Docker is reached through the same endpoint pinning as the scripts: a local
 # unix socket only, never a remote DOCKER_HOST or context.

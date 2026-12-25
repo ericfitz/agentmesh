@@ -141,7 +141,7 @@ func adminApply(ctx context.Context, cfgPath, takeOver string, lease time.Durati
 // (Oracle's DDL commits by itself), and the message says so.
 func applyFailed(w io.Writer, d dialect.Dialect, started bool, err error) int {
 	const cmd = "admin schema apply"
-	partly := "; no schema statement ran"
+	partly := "; no statement of a schema file ran"
 	if started {
 		partly = "; the schema may be partly applied"
 	}
