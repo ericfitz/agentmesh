@@ -82,7 +82,9 @@ func (g *guard) checkInFlight(f *ast.File) {
 				client = true
 			case modPath + "/internal/middleware.AcquireClient":
 				acquire = true
-			case "messages.History", modPath + "/internal/store/messages.History":
+			case "messages.History", modPath + "/internal/store/messages.History",
+				modPath + "/internal/store/tasks.Get", modPath + "/internal/store/tasks.List",
+				modPath + "/internal/store/tasks.Comments", modPath + "/internal/store/tasks.History":
 				history = true
 			case modPath + "/internal/store/idrow.LockAll":
 				if fd == nil || fd.Name.Name != "LockCaller" || g.pkg.Name() != "kit" {

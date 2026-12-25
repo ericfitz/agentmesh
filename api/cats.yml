@@ -29,13 +29,14 @@ options:
 # Ignored findings. Each line carries its reason; a fuzzer's expected code is
 # in the fuzzersConfig block below, the request data in api/cats-refdata.yml.
 #
-# No global ignore of 409. A create whose name is already taken answers 409
+# No global ignore of 409: the only 409 answers ignored whatever the path are the
+# two exact claim and release details of ignoreResponseRegex above. A create whose name is already taken answers 409
 # (the contract's answer): CATS sends the same example name in every test and
 # cannot make one unique per test, so a fuzzer that sends a still-valid create
 # after the first one gets 409 and cannot pass. The fuzzers below are skipped
 # only on the creates where the run showed it (POST /oauth/register,
 # POST /v1/identities, POST /v1/channels, POST /v1/scopes); every other path and fuzzer keeps
-# its 409 as a finding.
+# any other 409 as a finding.
 # POST /v1/enrollment-tokens/{token_id}/revoke takes no body (the contract and
 # the OpenAPI document declare none), but CATS posts "{}" to every POST; the
 # server rightly answers 400 "takes no request body" (api-05), so the three

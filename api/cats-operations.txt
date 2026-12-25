@@ -30,3 +30,7 @@ createTask
 updateTask
 claimTask
 releaseTask
+getTask
+listTasks
+listTaskComments
+getTaskHistory

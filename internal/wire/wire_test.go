@@ -36,6 +36,7 @@ func TestWire_NothingUnwired(t *testing.T) {
 		"subscribe", "unsubscribe", "openSession", "closeSession", "touchSession",
 		"receive", "watch", "getLiveness", "createScope",
 		"createTask", "updateTask", "claimTask", "releaseTask",
+		"getTask", "listTasks", "listTaskComments", "getTaskHistory",
 	}
 	got := slices.Sorted(maps.Keys(app.Implemented))
 	if slices.Sort(want); !slices.Equal(got, want) {

@@ -89,7 +89,7 @@ func channelRequests(id int64) map[string]accessRequest {
 	}
 }
 
-// taskRequests are the writes on one task of the list id.
+// taskRequests are the writes and reads on one task of the list id.
 func taskRequests(id, task int64) map[string]accessRequest {
 	list := fmt.Sprintf("/v1/channels/%d/tasks", id)
 	one := fmt.Sprintf("%s/%d", list, task)
@@ -98,6 +98,11 @@ func taskRequests(id, task int64) map[string]accessRequest {
 		"updateTask":  {"PATCH", one, map[string]string{"subject": "changed"}},
 		"claimTask":   {"POST", one + "/claim", "{}"},
 		"releaseTask": {"POST", one + "/release", "{}"},
+
+		"getTask":          {"GET", one, nil},
+		"listTasks":        {"GET", list, nil},
+		"listTaskComments": {"GET", one + "/comments", nil},
+		"getTaskHistory":   {"GET", one + "/history", nil},
 	}
 }
 

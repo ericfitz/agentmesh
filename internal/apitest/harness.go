@@ -292,7 +292,7 @@ func emptyArrayAllowed(op, key string) bool {
 	case "receive":
 		return key == "messages"
 	case "listAdmins", "listChannels", "listEnrollmentTokens", "listIdentities", "listScopes",
-		"listTagSubscriptions", "listTasks", "listUsers", "getHistory", "getMemoryHistory",
+		"listTagSubscriptions", "listTasks", "listTaskComments", "listUsers", "getHistory", "getMemoryHistory",
 		"getTaskHistory", "getStatusHistory", "search":
 		return key == "items"
 	}

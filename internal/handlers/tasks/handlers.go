@@ -32,7 +32,10 @@ type Stores struct {
 }
 
 // Implemented names, by exact operationId, the operations Handlers implements.
-var Implemented = []string{"createTask", "updateTask", "claimTask", "releaseTask"}
+var Implemented = []string{
+	"createTask", "updateTask", "claimTask", "releaseTask",
+	"getTask", "listTasks", "listTaskComments", "getTaskHistory",
+}
 
 // Unsupported lists the inputs of those operations that the server does not
 // implement (api-13).
@@ -43,6 +46,9 @@ var Unsupported = []opmeta.Input{
 	{Operation: "createTask", In: "body", Name: "deferred_until"},
 	{Operation: "updateTask", In: "body", Name: "references"},
 	{Operation: "updateTask", In: "body", Name: "blocks"},
+	{Operation: "listTasks", In: "query", Name: "ready"},
+	{Operation: "listTasks", In: "query", Name: "owner"},
+	{Operation: "listTasks", In: "query", Name: "include_deferred"},
 }
 
 // New builds the handlers.

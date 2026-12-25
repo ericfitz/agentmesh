@@ -2,42 +2,26 @@ package tasks
 
 import (
 	"errors"
-	"time"
 
 	"github.com/ericfitz/agentmesh/internal/api"
+	"github.com/ericfitz/agentmesh/internal/handlers/kit"
 	"github.com/ericfitz/agentmesh/internal/problem"
 	"github.com/ericfitz/agentmesh/internal/store/messages"
 	"github.com/ericfitz/agentmesh/internal/store/ports"
 	storetasks "github.com/ericfitz/agentmesh/internal/store/tasks"
 )
 
-// toTask projects an Item for a reader. Optional members that are empty are
-// absent (glossary-06), and the derived ones describe the present, so only a
-// current revision has them.
+// toTask projects an Item for a reader: the stored fields as a task message
+// has them, and the derived ones, which describe the present and so only a
+// current revision has.
 func toTask(it storetasks.Item) api.Task {
+	m := kit.TaskMember(it.TaskRevision)
 	out := api.Task{
-		Id: it.TaskID, Channel: it.ChannelID, Revision: it.Revision, Comment: it.Comment, Subject: it.Subject,
-		Owner: it.OwnerID, Parent: it.ParentID, Priority: it.Priority, ReclaimedFrom: it.ReclaimedFrom,
-		LeasedUntil: apiTime(it.LeasedUntil), ReclaimedAt: apiTime(it.ReclaimedAt),
-		UpdatedAt: api.Time(it.UpdatedAt), UpdatedBy: it.UpdatedBy,
-	}
-	if it.Description != "" {
-		out.Description = &it.Description
-	}
-	if it.Status != "" {
-		s := api.TaskStatus(it.Status)
-		out.Status = &s
-	}
-	if it.Rank != "" {
-		out.Rank = &it.Rank
-	}
-	if len(it.Metadata) > 0 {
-		m := api.Metadata(it.Metadata)
-		out.Metadata = &m
-	}
-	if len(it.Context) > 0 {
-		c := api.Context(it.Context)
-		out.Context = &c
+		Id: m.Id, Channel: m.Channel, Revision: m.Revision, Comment: m.Comment, Subject: m.Subject,
+		Description: m.Description, Status: (*api.TaskStatus)(m.Status), Rank: m.Rank,
+		Owner: m.Owner, Parent: m.Parent, Priority: m.Priority, Metadata: m.Metadata, Context: m.Context,
+		LeasedUntil: m.LeasedUntil, ReclaimedFrom: m.ReclaimedFrom, ReclaimedAt: m.ReclaimedAt,
+		UpdatedAt: m.UpdatedAt, UpdatedBy: m.UpdatedBy,
 	}
 	if it.Derived {
 		blocked := false // nothing can be blocked before references exist
@@ -48,8 +32,6 @@ func toTask(it storetasks.Item) api.Task {
 	}
 	return out
 }
-
-func apiTime(t *time.Time) *api.Time { return (*api.Time)(t) }
 
 // body is a write's response: the task for a reader, else the receipt
 // (access-24). The four writes' response types share this one's underlying type.

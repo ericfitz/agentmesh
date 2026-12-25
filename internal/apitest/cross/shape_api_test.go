@@ -125,6 +125,14 @@ func TestRule_api_04_Responses(t *testing.T) {
 	} {
 		check(id, accessRequest{"GET", path, nil}, &admin)
 	}
+	reads := fixture.NewTaskList(t, in.Env, admin)
+	var made api.RevisionReceipt
+	if st := in.JSON(t, "POST", taskRequests(reads, 0)["createTask"].path, &admin, map[string]string{"subject": "read"}, &made); st != 201 {
+		t.Fatalf("task setup HTTP %d", st)
+	}
+	for _, id := range []string{"getTask", "listTasks", "listTaskComments", "getTaskHistory"} {
+		check(id, taskRequests(reads, made.Id)[id], &admin)
+	}
 	empty := channelRequests(fixture.NewChannel(t, in.Env, admin))
 	check("getChannel", empty["getChannel"], &admin)
 	check("getHistory", empty["getHistory"], &admin)

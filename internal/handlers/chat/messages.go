@@ -167,7 +167,7 @@ func (h Handlers) SendMessage(ctx context.Context, req api.SendMessageRequestObj
 	return api.SendMessage201JSONResponse{Body: out}, nil
 }
 
-func toMessage(m messages.Message) api.Message {
+func toMessage(m messages.Message) (api.Message, error) {
 	out := api.Message{Channel: m.ChannelID, Seq: m.Seq, CreatedAt: api.Time(m.CreatedAt), Sender: m.SenderID, SenderKind: api.MessageSenderKind(m.SenderKind), Type: api.MessageType(m.Type), ThreadRoot: m.ThreadRoot, ReplyTo: m.ReplyTo, Redacted: m.Redacted}
 	if m.SessionID != nil {
 		id := strconv.FormatInt(*m.SessionID, 10)
@@ -175,7 +175,15 @@ func toMessage(m messages.Message) api.Message {
 		out.DisplayName = &m.DisplayName
 	}
 	if !m.Redacted {
-		out.Content = &m.Content
+		if m.Type == "chat" {
+			out.Content = &m.Content
+		}
+		if m.Task != nil {
+			out.Task = new(api.Message_Task)
+			if err := out.Task.FromTaskRevision(kit.TaskMember(*m.Task)); err != nil {
+				return api.Message{}, err
+			}
+		}
 		if m.Subject != "" {
 			out.Subject = &m.Subject
 		}
@@ -184,7 +192,7 @@ func toMessage(m messages.Message) api.Message {
 			out.Metadata = &meta
 		}
 	}
-	return out
+	return out, nil
 }
 
 // GetHistory reads the channel in the direction selected by the cursor.
@@ -234,7 +242,11 @@ func (h Handlers) GetHistory(ctx context.Context, req api.GetHistoryRequestObjec
 		LowestRetainedSeq: page.LowestRetained,
 	}
 	for _, m := range page.Items {
-		out.Items = append(out.Items, toMessage(m))
+		item, err := toMessage(m)
+		if err != nil {
+			return nil, kit.Problem(h.d, err)
+		}
+		out.Items = append(out.Items, item)
 	}
 	return api.GetHistory200JSONResponse{Body: out}, nil
 }

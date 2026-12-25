@@ -37,7 +37,7 @@ func receiveParams(body *api.ReceiveJSONRequestBody) storedelivery.ReceiveParams
 
 // An idle batch and a pending batch rebuilt without any readable messages
 // both have an empty messages array. Only the latter carries a token.
-func batchBody(batch storedelivery.Batch) api.Batch {
+func batchBody(batch storedelivery.Batch) (api.Batch, error) {
 	out := api.Batch{Messages: make([]api.DeliveredMessage, 0, len(batch.Messages))}
 	if batch.Token != "" {
 		out.BatchToken = &batch.Token
@@ -61,7 +61,15 @@ func batchBody(batch storedelivery.Batch) api.Batch {
 			item.DisplayName = &m.DisplayName
 		}
 		if !m.Redacted {
-			item.Content = &m.Content
+			if m.Type == "chat" {
+				item.Content = &m.Content
+			}
+			if m.Task != nil {
+				item.Task = new(api.DeliveredMessage_Task)
+				if err := item.Task.FromTaskRevision(kit.TaskMember(*m.Task)); err != nil {
+					return api.Batch{}, err
+				}
+			}
 			if m.Subject != "" {
 				item.Subject = &m.Subject
 			}
@@ -72,7 +80,7 @@ func batchBody(batch storedelivery.Batch) api.Batch {
 		}
 		out.Messages = append(out.Messages, item)
 	}
-	return out
+	return out, nil
 }
 
 // Receive acknowledges and hands out a batch under the caller and session locks.
@@ -129,5 +137,9 @@ func (h Handlers) Receive(ctx context.Context, req api.ReceiveRequestObject) (ap
 	if err != nil {
 		return nil, kit.Problem(h.d, err)
 	}
-	return api.Receive200JSONResponse{Body: batchBody(batch)}, nil
+	body, err := batchBody(batch)
+	if err != nil {
+		return nil, kit.Problem(h.d, err)
+	}
+	return api.Receive200JSONResponse{Body: body}, nil
 }

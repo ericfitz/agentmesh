@@ -11,12 +11,14 @@ import (
 	"time"
 
 	"github.com/ericfitz/agentmesh/internal/access"
+	"github.com/ericfitz/agentmesh/internal/api"
 	"github.com/ericfitz/agentmesh/internal/middleware"
 	"github.com/ericfitz/agentmesh/internal/problem"
 	"github.com/ericfitz/agentmesh/internal/store"
 	storedelivery "github.com/ericfitz/agentmesh/internal/store/delivery"
 	"github.com/ericfitz/agentmesh/internal/store/dialect"
 	"github.com/ericfitz/agentmesh/internal/store/idrow"
+	"github.com/ericfitz/agentmesh/internal/store/messages"
 	"github.com/ericfitz/agentmesh/internal/store/ora"
 	"github.com/ericfitz/agentmesh/internal/store/ports"
 )
@@ -372,4 +374,34 @@ func RefreshCaller(p access.Principal, me access.IdentityView) (access.Principal
 		scopePtr = &scope
 	}
 	return access.NewPrincipal(me.ID(), me.Name(), me.Kind(), me.Admin(), scopePtr, p.TokenExpiresAt()), nil
+}
+
+// TaskMember renders a task message's typed member from stored fields only
+// (message-13). Optional members that are empty are absent (glossary-06).
+func TaskMember(r messages.TaskRevision) api.TaskRevision {
+	out := api.TaskRevision{
+		Id: r.TaskID, Channel: r.ChannelID, Revision: r.Revision, Comment: r.Comment, Subject: r.Subject,
+		Owner: r.OwnerID, Parent: r.ParentID, Priority: r.Priority, ReclaimedFrom: r.ReclaimedFrom,
+		LeasedUntil: (*api.Time)(r.LeasedUntil), ReclaimedAt: (*api.Time)(r.ReclaimedAt),
+		UpdatedAt: api.Time(r.UpdatedAt), UpdatedBy: r.UpdatedBy,
+	}
+	if r.Description != "" {
+		out.Description = &r.Description
+	}
+	if r.Status != "" {
+		s := api.TaskRevisionStatus(r.Status)
+		out.Status = &s
+	}
+	if r.Rank != "" {
+		out.Rank = &r.Rank
+	}
+	if len(r.Metadata) > 0 {
+		m := api.Metadata(r.Metadata)
+		out.Metadata = &m
+	}
+	if len(r.Context) > 0 {
+		c := api.Context(r.Context)
+		out.Context = &c
+	}
+	return out
 }
