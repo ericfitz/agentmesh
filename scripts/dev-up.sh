@@ -123,11 +123,15 @@ own_lock=1
 
 # shortcut: one server at a time on this machine, because every stack publishes
 # port 8421; give a worktree a port of its own when two must run side by side.
-holder=$(docker ps --filter publish=8421 --format '{{.Label "com.docker.compose.project"}}') || die "docker ps failed"
-if [[ $holder != "$project" ]]; then
+# check_port: refuses when anything but this project's server holds the port.
+check_port() {
+	local holder
+	holder=$(docker ps --filter publish=8421 --format '{{.Label "com.docker.compose.project"}}') || die "docker ps failed"
+	[[ $holder != "$project" ]] || return 0
 	[[ -z $holder ]] || die "port 8421 is used by the stack $holder; run scripts/dev-down.sh in its checkout first"
 	pg_port_free 8421 || die "port 8421 is in use by another program; stop it first"
-fi
+}
+check_port
 
 bash "$repo/scripts/local-tls.sh"
 bash "$repo/scripts/dev-db.sh" up
@@ -190,6 +194,8 @@ temps+=("$up_err")
 if ! compose up -d --no-build --remove-orphans >/dev/null 2>"$up_err"; then
 	tail -n 20 "$up_err" >&2
 	apply_failure
+	# Another stack may have taken the port since the check above.
+	check_port
 	die "docker compose up failed; the server was not started"
 fi
 

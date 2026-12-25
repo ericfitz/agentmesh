@@ -44,6 +44,8 @@ func ValidOwner(name string) bool { return ownerPattern.MatchString(name) }
 
 // connectTimeout bounds the whole handshake (dial, TLS, login and session
 // setup) of every new connection, not only Open's first; tests shorten it.
+// A refusal that arrives later is not seen by the login gate (loginGate), so
+// check how long the database takes to refuse a login before lowering it.
 var connectTimeout = 10 * time.Second
 
 // DB is an open store.
