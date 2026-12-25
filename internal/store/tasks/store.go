@@ -22,11 +22,14 @@ type Store struct {
 	channels *channels.Store
 	messages *messages.Store
 	grace    time.Duration // how long an owner without a lease may be away (task-15)
+	// shortcut: a sweep takes 100 tasks and Current gives a list 10 sweeps;
+	// raise them if a list can have more than 1000 tasks due at once.
+	batch, sweeps int
 }
 
 // NewStore returns the task store over db.
 func NewStore(db *store.DB, grace time.Duration) *Store {
-	return &Store{db: db, channels: channels.NewStore(db), messages: messages.NewStore(db), grace: grace}
+	return &Store{db: db, channels: channels.NewStore(db), messages: messages.NewStore(db), grace: grace, batch: 100, sweeps: 10}
 }
 
 // Item is a revision and, when Derived, the fields derived from the list's present state.
