@@ -49,6 +49,7 @@ var table = map[string]requirement{
 	"create_identity":         reqAdministrator,
 	"reset_credential":        reqAdministrator,
 	"retire_identity":         reqAdministrator,
+	"create_scope":            reqAdministrator,
 
 	"create_channel": reqCreation,
 	"get_channel":    reqSee,

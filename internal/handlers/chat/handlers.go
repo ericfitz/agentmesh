@@ -1,4 +1,4 @@
-// Package chat holds the chat stream's handlers. Stream B owns it: channels and messages (6 operations).
+// Package chat holds the chat stream's handlers. Stream B owns it: channels, messages and scope creation.
 // It never imports internal/handlers: the server composes it.
 package chat
 
@@ -23,7 +23,7 @@ type Stores struct {
 }
 
 // Implemented names, by exact operationId, the operations Handlers implements.
-var Implemented = []string{"createChannel", "getChannel", "listChannels", "sendMessage", "getHistory"}
+var Implemented = []string{"createChannel", "getChannel", "listChannels", "sendMessage", "getHistory", "createScope"}
 
 // Unsupported lists the inputs of those operations that the server does not
 // implement (api-13).

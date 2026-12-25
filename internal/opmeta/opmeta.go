@@ -184,7 +184,7 @@ type Input struct {
 func LocksIdentity(id string) bool {
 	switch id {
 	case "createChannel", "sendMessage", "openSession", "closeSession", "subscribe", "unsubscribe",
-		"createEnrollmentToken", "revokeEnrollmentToken", "createIdentity", "resetCredential", "retireIdentity",
+		"createEnrollmentToken", "revokeEnrollmentToken", "createIdentity", "createScope", "resetCredential", "retireIdentity",
 		"issueToken", "updateClient", "revokeToken", "registerClient", "touchSession", "receive", "watch":
 		return true
 	}

@@ -63,11 +63,12 @@ func assertTablesUnchanged(t *testing.T, in *apitest.Instance, before map[string
 	}
 }
 
-// Use the same six endpoints for ordinary, missing-target and impossible
-// principals. List has no target. The two creates can name a scope.
+// Use the same endpoints for ordinary, missing-target and impossible
+// principals. List has no target. Two of the creates can name a scope.
 func adminRequests(in *apitest.Instance, identity, token, scope int64) map[string]accessRequest {
 	return map[string]accessRequest{
 		"createIdentity":        {"POST", "/v1/identities", map[string]any{"name": in.Env.Unique("newagent"), "kind": "agent", "scope": scope}},
+		"createScope":           {"POST", "/v1/scopes", map[string]any{"name": in.Env.Unique("newscope")}},
 		"resetCredential":       {"POST", fmt.Sprintf("/v1/identities/%d/reset-credential", identity), nil},
 		"retireIdentity":        {"POST", fmt.Sprintf("/v1/identities/%d/retire", identity), nil},
 		"createEnrollmentToken": {"POST", "/v1/enrollment-tokens", map[string]any{"uses": 1, "scope": scope}},

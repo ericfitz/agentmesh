@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"time"
 
 	"github.com/ericfitz/agentmesh/internal/access"
 	"github.com/ericfitz/agentmesh/internal/name"
@@ -145,6 +146,35 @@ func (s *Store) CreateScope(ctx context.Context, tx *sql.Tx, scopeName string) (
 		return 0, err // already described
 	}
 	return id, nil
+}
+
+// Scope is a scope's row.
+type Scope struct {
+	ID                int64
+	Name, State       string
+	CreatedAt         time.Time
+	DoneAt, RetiredAt *time.Time
+}
+
+// ScopeByID returns a scope, or ports.ErrNotFound when absent.
+func (s *Store) ScopeByID(ctx context.Context, q dialect.Queryer, id int64) (Scope, error) {
+	out := Scope{ID: id}
+	var done, retired sql.NullTime
+	err := q.QueryRowContext(ctx, "SELECT name, state, created_at, done_at, retired_at FROM scopes WHERE id = "+s.db.Dialect().Placeholder(1), id).
+		Scan(&out.Name, &out.State, &out.CreatedAt, &done, &retired)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Scope{}, ports.ErrNotFound
+	}
+	if err != nil {
+		return Scope{}, s.db.Describe("identities: scope by id", err)
+	}
+	if done.Valid {
+		out.DoneAt = &done.Time
+	}
+	if retired.Valid {
+		out.RetiredAt = &retired.Time
+	}
+	return out, nil
 }
 
 // ScopeByName returns a scope's id and state, or ports.ErrNotFound when absent.

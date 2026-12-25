@@ -34,7 +34,7 @@ func TestWire_NothingUnwired(t *testing.T) {
 		"updateClient", "revokeToken", "resetCredential", "retireIdentity",
 		"createChannel", "getChannel", "listChannels", "sendMessage", "getHistory",
 		"subscribe", "unsubscribe", "openSession", "closeSession", "touchSession",
-		"receive", "watch", "getLiveness",
+		"receive", "watch", "getLiveness", "createScope",
 	}
 	got := slices.Sorted(maps.Keys(app.Implemented))
 	if slices.Sort(want); !slices.Equal(got, want) {

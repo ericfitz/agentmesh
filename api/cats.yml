@@ -24,7 +24,7 @@ options:
 # cannot make one unique per test, so a fuzzer that sends a still-valid create
 # after the first one gets 409 and cannot pass. The fuzzers below are skipped
 # only on the creates where the run showed it (POST /oauth/register,
-# POST /v1/identities, POST /v1/channels); every other path and fuzzer keeps
+# POST /v1/identities, POST /v1/channels, POST /v1/scopes); every other path and fuzzer keeps
 # its 409 as a finding.
 # POST /v1/enrollment-tokens/{token_id}/revoke takes no body (the contract and
 # the OpenAPI document declare none), but CATS posts "{}" to every POST; the
@@ -81,7 +81,7 @@ options:
 # api/cats-refdata.yml, leaving a valid request that rightly answers 200.
 # POST touch, retire and reset-credential take no body: a Content-Type alone
 # leaves the 200 unchanged, as for DELETE below (CATS 16 DummyContentTypeHeaders).
-# POST /v1/identities OnlyRequiredFields (CATS 16 runs it after HappyPath
+# POST /v1/identities and /v1/scopes OnlyRequiredFields (CATS 16 runs it after HappyPath
 # created the example name): the 409 of a taken name is right.
 # NewFields adds an undeclared query parameter to these bodyless POSTs; the server
 # refuses it with 400 (api-05), the fuzzer expects 2xx.
@@ -99,7 +99,7 @@ options:
 # X-Request-Id header fuzzing (EmptyStringsInHeaders, OnlySpacesInHeaders,
 # RemoveHeaders via catsrun cats-spec's inlined RequestId) expects 2xx, so it is
 # skipped only on operations where repeated valid requests cannot answer 2xx:
-# the three duplicate-name creates (409), PUT /oauth/register/{client_id} (401
+# the four duplicate-name creates (409), PUT /oauth/register/{client_id} (401
 # rotating registration access token), and DELETE subscription (404 once the
 # subscription is deleted). IdempotencyKey and AgentmeshSession stay $ref in
 # the derived spec because their static examples collide (409/404) and CATS
@@ -114,6 +114,7 @@ options:
     - "POST /oauth/register=ExamplesFields;OnlyRequiredFields;RemoveFields;NullValuesInFields;MinLengthExactValuesInStringFields;EmptyStringsInHeaders;OnlySpacesInHeaders;RemoveHeaders"
     - "PUT /oauth/register/*=ExamplesFields"
     - "POST /v1/identities=OnlyRequiredFields;ExamplesFields;RemoveFields;NullValuesInFields;EmptyStringsInFields;EmptyStringsInHeaders;OnlySpacesInHeaders;RemoveHeaders"
+    - "POST /v1/scopes=OnlyRequiredFields;ExamplesFields;EmptyStringsInHeaders;OnlySpacesInHeaders;RemoveHeaders"
     - "PUT /v1/channels/{channel_id}/subscription=EmptyJsonBody;RemoveFields;NullValuesInFields"
     - "PUT /oauth/register/{client_id}=HappyPath;OnlyRequiredFields;EmptyJsonBody;InvalidValuesInEnumsFields;MaxLengthExactValuesInStringFields;MinLengthExactValuesInStringFields;NullValuesInFields;RandomResources;RemoveFields;StringFieldsLeftBoundary;StringFieldsRightBoundary;EmptyStringsInHeaders;OnlySpacesInHeaders;RemoveHeaders"
     - "POST /v1/sessions=StringFieldsLeftBoundary"

@@ -250,7 +250,6 @@ func TestRule_api_13_Operations(t *testing.T) {
 		"deferTask":              `{"deferred":true}`,
 		"releaseTask":            `{}`,
 		"undeferTask":            `{}`,
-		"createScope":            `{"name":"sample"}`,
 		"search":                 `{"query":"sample"}`,
 		"setStatus":              `{"tag":"implementing","text":"sample"}`,
 		"subscribeTags":          `{"tags":["release"]}`,
@@ -287,8 +286,8 @@ func TestRule_api_13_Operations(t *testing.T) {
 			checkUnsupported(t, st, raw, "The operation "+op.Name+" is not implemented.")
 		})
 	}
-	if outside != 43 {
-		t.Fatalf("outside slice = %d, want 43", outside)
+	if outside != 42 {
+		t.Fatalf("outside slice = %d, want 42", outside)
 	}
 }
 

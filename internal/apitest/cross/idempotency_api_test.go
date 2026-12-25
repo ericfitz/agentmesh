@@ -104,7 +104,7 @@ func oneAudit(t *testing.T, in *apitest.Instance, actor fixture.Agent, operation
 	}
 }
 
-func TestRule_api_50_AcceptedOnSeven(t *testing.T) {
+func TestRule_api_50_AcceptedOnEight(t *testing.T) {
 	in := apitest.StartReal(t)
 	a := fixture.NewAgent(t, in.Env)
 	p := in.Env.DB.Dialect().Placeholder
@@ -143,6 +143,13 @@ func TestRule_api_50_AcceptedOnSeven(t *testing.T) {
 		repeatWrite(t, in, admin, "POST", revokePath(id), nil, 200)
 		checkCount(t, in, 1, "SELECT COUNT(*) FROM enroll_tokens WHERE id="+p(1)+" AND revoked_at IS NOT NULL", id)
 		oneAudit(t, in, admin, "revoke_enrollment_token")
+	})
+	t.Run("createScope", func(t *testing.T) {
+		admin := fixture.NewAgent(t, in.Env, fixture.WithAdmin())
+		name := in.Env.Unique("once")
+		repeatWrite(t, in, admin, "POST", "/v1/scopes", map[string]string{"name": name}, 201)
+		checkCount(t, in, 1, "SELECT COUNT(*) FROM scopes WHERE name="+p(1), name)
+		oneAudit(t, in, admin, "create_scope")
 	})
 	t.Run("retireIdentity", func(t *testing.T) {
 		admin := fixture.NewAgent(t, in.Env, fixture.WithAdmin())

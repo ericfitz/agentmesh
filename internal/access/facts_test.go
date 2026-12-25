@@ -777,8 +777,8 @@ func TestAccess_TableRows(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(sliceOps) != 27 || len(table) != 27 {
-		t.Fatalf("%d slice operations and %d table rows, want 27 each", len(sliceOps), len(table))
+	if len(sliceOps) != 28 || len(table) != 28 {
+		t.Fatalf("%d slice operations and %d table rows, want 28 each", len(sliceOps), len(table))
 	}
 	seen := make(map[string]bool, len(sliceOps))
 	for _, id := range sliceOps {
@@ -1086,7 +1086,7 @@ func TestAccess_ConstructorRowMatrix(t *testing.T) {
 			}
 		}
 	}
-	if cells != 6*27*2 {
-		t.Fatalf("tested %d cells, want %d", cells, 6*27*2)
+	if cells != 6*28*2 {
+		t.Fatalf("tested %d cells, want %d", cells, 6*28*2)
 	}
 }
