@@ -62,21 +62,21 @@ Not in this slice; each keeps answering 501, or does not exist yet:
 | `id` | id | identity, never reused |
 | `channel_id` | id, NOT NULL | FK `channels` |
 | `revision` | integer, NOT NULL | the current revision number, from 1 |
-| `comment` | boolean, NOT NULL | fixed at creation |
+| `is_comment` | boolean, NOT NULL | fixed at creation (`comment` is a reserved word on Oracle) |
 | `parent_id` | id | FK `tasks`; same list, enforced in code |
-| `rank` | string(64) | NULL on a comment |
+| `rank_key` | string(64) | the task's `rank`; NULL on a comment |
 | `status` | string(12) | NULL on a comment |
 | `owner_id` | id | FK `identities` |
 | `priority` | integer | 0 to 4 |
 | `leased_until` | time | |
 | `deferred`, `deferred_until` | boolean NOT NULL, time | added in step 3 |
 
-Checks: `status` in the four values; `priority` 0 to 4; `revision >= 1`; a comment has a parent and no status, rank, owner, priority or lease, and a task has a status and a rank; `status <> 'in_progress' OR owner_id IS NOT NULL` (task-11); `leased_until IS NULL OR status = 'in_progress'` (task-14); in step 3, a deferral only on a `pending` task and never both forms at once (task-50). Indexes: `(channel_id, status)` and `(parent_id)`.
+Checks: `status` in the four values; `priority` 0 to 4; `revision >= 1`; a comment has a parent and no status, rank, owner, priority or lease, and a task has a status and a rank; `status <> 'in_progress' OR owner_id IS NOT NULL` (task-11); `leased_until IS NULL OR status = 'in_progress'` (task-14); in step 3, a deferral only on a `pending` task and never both forms at once (task-50). Indexes: `(channel_id, status)`, `(parent_id)` and `(owner_id)`: a store test requires an index that leads with each foreign key's columns (`TestSchema_EveryForeignKeyIndexed`).
 
-**`task_revisions` (new, step 1): one immutable row per revision.** Primary key (`task_id`, `revision`); `task_id` references `tasks`. Columns: `subject` string(200) NOT NULL; `description` text; `size_bytes` integer NOT NULL; and the snapshot of `status`, `owner_id`, `priority`, `rank`, `parent_id`, `leased_until`, `reclaimed_from`, `reclaimed_at`, and in step 3 `deferred` and `deferred_until`. The snapshot columns carry no foreign keys. `updated_at`, `updated_by` and the session are the message row's.
+**`task_revisions` (new, step 1): one immutable row per revision.** Primary key (`task_id`, `revision`); `task_id` references `tasks`. Columns: `subject` string(200) NOT NULL; `description` text; `size_bytes` integer NOT NULL; and the snapshot of `status`, `owner_id`, `priority`, `rank_key`, `parent_id`, `leased_until`, `reclaimed_from`, `reclaimed_at`, and in step 3 `deferred` and `deferred_until`. The snapshot columns carry no foreign keys. `updated_at`, `updated_by` and the session are the message row's.
 
 - Every revision stores its description in full. Storing it once and pointing at it from later revisions was considered and rejected: task-70 deletes every revision of a closed task but the current one, which rarely is the one that set the description, so retention would have to rewrite rows this design keeps immutable, and metadata is copied with every revision anyway (see "Stored bytes").
-- `size_bytes` is the bytes of the revision's subject, description and metadata, so a reclaim copies it and a write computes it without reading the description.
+- `size_bytes` is the bytes of the revision's subject, description and metadata, so a reclaim copies it, and takes its message's size from it, without reading any text.
 
 **`task_revision_maps` (new, step 1).** (`task_id`, `revision`, `map_kind` in `metadata`/`context`, `map_key` string(64), `map_value` string(1024) NOT NULL); primary key on the first four; foreign key to `task_revisions`. Every revision stores its full metadata.
 
@@ -91,7 +91,7 @@ Checks: `status` in the four values; `priority` 0 to 4; `revision >= 1`; a comme
 - `internal/store/messages/task.go`: the `TaskRevision` type; `WriteTaskRevisions` (the revision and child rows, before the counter; it checks byte bounds, UTF-8 and the line rules exactly as `stored()` does for a chat message, whatever the handler checked); `AppendTasks` (the counter, then the `messages` rows, type `task`, no content, `thread_root` its own seq); the readers by (`task_id`, `revision`). `BySeqs` attaches the revision to each `task` message, so `get_history` and `receive` share one path.
 - `internal/store/tasks/`: `store.go` (the store, its errors, the head), `write.go` (`Create`, `Update`, `Claim`, `Release`: each loads the task under the list's lock, computes the new state in Go, and calls one `write`), `rules.go` (pure: transitions, owner and lease rules, comment rules, the merge), `rank.go` (pure), `tree.go` (pure, over the list's skeleton: tree order, depth, comment counts, `ready`), `read.go` (`Get`, `List`, `Comments`, `History`), `sweep.go` (the due predicate, the probe, `Sweep`, `Current`). Step 2 adds `refs.go`; step 3 adds deferral and delete to `write.go`.
 - `internal/store/counters`: `NextSeq` takes a count and returns the first seq of the range.
-- `internal/store/channels/create.go`: `ports.NewChannel` gains `Kind`. The bootstrap apply passes `chat`.
+- `internal/store/channels/create.go`: `ports.NewChannel` gains `Kind`, whose zero value is `chat`, so the bootstrap apply and the other existing callers do not change.
 - `internal/maintenance/` (step 3): the loop. It takes the pass to run as one function; it is not a registry.
 
 **The three paged reads (task-65).** Each reads ids and sizes first, cuts the page, then reads the page's revisions and maps by id, so no text is read for an item that is not returned. The cut is `limit` items or `messages.MaxPageBytes` of the messages' `size_bytes`, whichever comes first, with `messages.PageFits` (the first item always fits). Without the byte bound a page of 200 items of about 130 KiB each (description, metadata and context at their bounds) would be about 26 MiB.
@@ -124,7 +124,7 @@ Every revision a request writes is charged to the caller's `rate_write_bytes_per
 
 ### `update_task`: null against absent
 
-The middleware puts its list of top-level members sent as `null` in the request context, and `kit.PatchNulls(ctx)` returns it. The handler builds a typed patch: a generated pointer that is set is a value; a nil pointer whose name is in the list is a removal; any other nil pointer is absent. No generator option and no second decode. The merge is typed and lives in `rules.go`; `reqjson.Merge`, which has no caller, is deleted in step 1.
+The middleware puts its list of top-level members sent as `null` in the request context, and `middleware.PatchNulls(ctx)` returns it. The handler builds a typed patch: a generated pointer that is set is a value; a nil pointer whose name is in the list is a removal; any other nil pointer is absent. No generator option and no second decode. The merge is typed and lives in `rules.go`; `reqjson.Merge`, which has no caller, is deleted in step 1.
 
 - Removal applies to `description`, `owner`, `priority`, `parent`, `references`, `leased_until` and `metadata` (task-61), subject to task-11 and task-14. `null` on `blocks`, `before`, `after` or `context` does nothing (api-04). `null` on `subject` or `status` is `validation`.
 - "Changes nothing" compares the stored fields other than `context`. `{}`, removable nulls on absent fields, and an update carrying only `context` write nothing and return the current revision.
@@ -228,7 +228,7 @@ Checks on the split:
 
 ## Tests, by rule
 
-One `TestRule_<area>_<NN>` per rule, store tests on both engines through `storetest.EachEngine` (`internal/store/tasks`, `internal/store/messages`), API tests in `internal/apitest/tasks`. Races are forced with `hook.Pause`, never left to timing. `tasks` joins the Makefile's store areas. Test code stays within 1.5 times the product code of each package.
+One `TestRule_<area>_<NN>` per rule, store tests on both engines through `storetest.EachEngine` (`internal/store/tasks`, `internal/store/messages`), API tests in `internal/apitest/tasks`. Races are forced with `hook.Pause`, never left to timing. `internal/store/tasks` joins the directories of the Makefile's `chat` store area, whose packages it imports. Test code stays within 1.5 times the product code of each package.
 
 | Rule | Test |
 |---|---|
