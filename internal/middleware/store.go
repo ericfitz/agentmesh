@@ -35,6 +35,24 @@ func StoreProblem(c dialect.Class, commitUnknown bool) *problem.Error {
 // reports as canceled. When the client has left, that is why.
 var ErrCallCanceled = errors.New("middleware: the store call was canceled")
 
+// StoreFailure is the problem of a store call that failed: the answer, and
+// the error's class for the log.
+type StoreFailure struct {
+	Problem *problem.Error
+	Class   dialect.Class
+	Mark    error // ErrCallCanceled, store.ErrCommitUnknown or nil
+}
+
+func (e StoreFailure) Error() string { return e.Problem.Error() }
+
+// Unwrap gives the problem and the mark, never the driver's error.
+func (e StoreFailure) Unwrap() []error {
+	if e.Mark == nil {
+		return []error{e.Problem}
+	}
+	return []error{e.Problem, e.Mark}
+}
+
 // statusClientClosed is the access log's status of a request whose client
 // left before it was answered; nobody reads it.
 const statusClientClosed = 499

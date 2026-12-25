@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
@@ -98,9 +99,9 @@ func TestUpdateTxError_CommitUnknownAndStoreDown(t *testing.T) {
 		}
 		kit.Audit(t.Context(), h.d.Log, "update_client", "upd-ag", outcome, attrs...)
 
-		lines := decodeJSONLogLines(t, &buf)
-		if len(lines) != 1 || lines[0]["audit"] != true || lines[0]["outcome"] != "temporarily_unavailable" {
-			t.Fatalf("lines = %v, want 1 audit line with outcome=temporarily_unavailable", lines)
+		lines := slices.DeleteFunc(decodeJSONLogLines(t, &buf), func(l map[string]any) bool { return l["audit"] != true })
+		if len(lines) != 1 || lines[0]["outcome"] != "temporarily_unavailable" {
+			t.Fatalf("audit lines = %v, want 1 with outcome=temporarily_unavailable", lines)
 		}
 		if _, ok := lines[0]["commit_unknown"]; ok {
 			t.Errorf("store-down audit line unexpectedly set commit_unknown: %v", lines[0])

@@ -35,14 +35,8 @@ import (
 func (h Handlers) UpdateClient(ctx context.Context, req api.UpdateClientRequestObject) (api.UpdateClientResponseObject, error) {
 	clientID := string(req.ClientId)
 	addr := middleware.SourceAddressFrom(ctx)
-	if h.s.Attempts != nil {
-		// As in RegisterClient: never run without the failed-attempt limit.
-		if addr == "" {
-			return nil, errors.New("identity: no source address for the attempt limit")
-		}
-		if ra, blocked := h.s.Attempts.Blocked(clientID, addr); blocked {
-			return nil, oauth.TooManyRequests(ra)
-		}
+	if err := h.s.Attempts.Check(clientID, addr); err != nil {
+		return nil, err
 	}
 	if h.d.DB == nil || h.s.Identities == nil {
 		return nil, problem.New(problem.Internal, problem.DetailInternal)
@@ -82,9 +76,7 @@ func (h Handlers) UpdateClient(ctx context.Context, req api.UpdateClientRequestO
 		return nil, kit.Problem(h.d, err)
 	}
 	if !dec.Allowed() {
-		if h.s.Attempts != nil {
-			h.s.Attempts.Fail(clientID, addr)
-		}
+		h.s.Attempts.Fail(clientID, addr)
 		return nil, oauth.InvalidClient()
 	}
 
@@ -223,7 +215,7 @@ func (h Handlers) updateTxError(
 ) (auditOutcome string, auditAttrs []slog.Attr, resp api.UpdateClientResponseObject, err error) {
 	switch {
 	case errors.Is(txErr, identities.ErrTokenInvalid):
-		h.failAttempt(clientID, addr)
+		h.s.Attempts.Fail(clientID, addr)
 		return "", nil, oauthErr(ctx, oauth.InvalidClient()), nil
 	case errors.Is(txErr, identities.ErrMethodFixed),
 		errors.Is(txErr, identities.ErrBadInput),

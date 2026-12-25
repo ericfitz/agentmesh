@@ -105,22 +105,6 @@ func NewAuthenticator(db *store.DB, creds ClientStore, attempts *Attempts, issue
 	return a
 }
 
-func (a *Authenticator) fail(clientID, addr string) {
-	if a.attempts != nil {
-		a.attempts.Fail(clientID, addr)
-	}
-}
-
-func (a *Authenticator) checkBlocked(clientID, addr string) *Error {
-	if a.attempts == nil {
-		return nil
-	}
-	if ra, blocked := a.attempts.Blocked(clientID, addr); blocked {
-		return TooManyRequests(ra)
-	}
-	return nil
-}
-
 // Client authenticates the request's client by its credential's method.
 //
 // Without HTTP Basic it takes the private_key_jwt branch: the keys are those of
@@ -140,19 +124,14 @@ func (a *Authenticator) checkBlocked(clientID, addr string) *Error {
 // returns *Error (429 temporarily_unavailable with Retry-After). Store errors
 // pass through without counting as a failed attempt.
 func (a *Authenticator) Client(ctx context.Context, form map[string]string, addr string) (Client, error) {
-	// An empty address means AddressLimit is not in the chain: never
-	// authenticate without the failed-attempt limit (api-32).
-	if a.attempts != nil && addr == "" {
-		return Client{}, errors.New("oauth: no source address for the attempt limit")
-	}
 	presented := From(ctx)
 
 	// Bearer credentials are never accepted on issueToken or revokeToken.
 	if !presented.Bearer.IsZero() {
-		if oerr := a.checkBlocked("", addr); oerr != nil {
-			return Client{}, oerr
+		if err := a.attempts.Check("", addr); err != nil {
+			return Client{}, err
 		}
-		a.fail("", addr)
+		a.attempts.Fail("", addr)
 		return Client{}, ErrClient
 	}
 
@@ -161,8 +140,8 @@ func (a *Authenticator) Client(ctx context.Context, form map[string]string, addr
 	}
 
 	clientID := presented.ClientID
-	if oerr := a.checkBlocked(clientID, addr); oerr != nil {
-		return Client{}, oerr
+	if err := a.attempts.Check(clientID, addr); err != nil {
+		return Client{}, err
 	}
 
 	// RFC 6749 sections 2.3 and 5.2: strictly refuse combining HTTP Basic with
@@ -185,7 +164,7 @@ func (a *Authenticator) Client(ctx context.Context, form map[string]string, addr
 	if err != nil {
 		if errors.Is(err, ports.ErrNotFound) {
 			_ = subtle.ConstantTimeCompare(presentedHash, dummySecretHashBytes)
-			a.fail(clientID, addr)
+			a.attempts.Fail(clientID, addr)
 			return Client{}, ErrClient
 		}
 		return Client{}, err
@@ -196,12 +175,12 @@ func (a *Authenticator) Client(ctx context.Context, form map[string]string, addr
 	if v.Retired() || v.Kind() != access.Agent || !hasCred ||
 		cred.Kind != authMethodSecret || len(cred.SecretHash) != len(dummySecretHashBytes) {
 		_ = subtle.ConstantTimeCompare(presentedHash, dummySecretHashBytes)
-		a.fail(clientID, addr)
+		a.attempts.Fail(clientID, addr)
 		return Client{}, ErrClient
 	}
 
 	if subtle.ConstantTimeCompare(presentedHash, []byte(cred.SecretHash)) != 1 {
-		a.fail(clientID, addr)
+		a.attempts.Fail(clientID, addr)
 		return Client{}, ErrClient
 	}
 
@@ -216,14 +195,14 @@ func (a *Authenticator) clientAssertion(ctx context.Context, form map[string]str
 	// Per ADR 0006 condition 4 and OpenAPI TokenRequest, keys are loaded
 	// strictly from the form client_id, never from an unverified iss claim.
 	clientID := form["client_id"]
-	if oerr := a.checkBlocked(clientID, addr); oerr != nil {
-		return Client{}, oerr
+	if err := a.attempts.Check(clientID, addr); err != nil {
+		return Client{}, err
 	}
 
 	assertType := form["client_assertion_type"]
 	rawAssert := form["client_assertion"]
 	if assertType != AssertionTypeJWTBearer || rawAssert == "" || !name.ValidComponent(clientID) {
-		a.fail(clientID, addr)
+		a.attempts.Fail(clientID, addr)
 		return Client{}, ErrClient
 	}
 
@@ -262,7 +241,7 @@ func (a *Authenticator) clientAssertion(ctx context.Context, form map[string]str
 	}
 	claims, err := VerifyAssertion(secret.New(rawAssert), clientID, keys, now, a.issuer, tokenEndpoint)
 	if err != nil || !usable {
-		a.fail(clientID, addr)
+		a.attempts.Fail(clientID, addr)
 		return Client{}, ErrClient
 	}
 
@@ -270,7 +249,7 @@ func (a *Authenticator) clientAssertion(ctx context.Context, form map[string]str
 
 	if err := a.recordJTI(ctx, v.ID(), claims.Jti, claims.Exp); err != nil {
 		if errors.Is(err, ErrClient) {
-			a.fail(clientID, addr)
+			a.attempts.Fail(clientID, addr)
 			return Client{}, ErrClient
 		}
 		return Client{}, err

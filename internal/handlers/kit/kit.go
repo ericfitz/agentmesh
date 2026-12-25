@@ -111,10 +111,11 @@ func SessionBeforeError(ctx context.Context, d Deps, p access.Principal, header 
 // Problem returns err as a *problem.Error (api-11, api-12): a problem passes
 // through; the seams' errors map to their codes; a store error is classified
 // by the store's dialect; anything else is internal with the fixed detail,
-// its text never returned. The result is never nil.
+// its text never returned. A store failure answered unavailable or internal is
+// a middleware.StoreFailure around its problem. The result is never nil.
 func Problem(d Deps, err error) error {
 	if e, ok := errors.AsType[*problem.Error](err); ok && e != nil {
-		return e
+		return err // whole: it may be a middleware.StoreFailure
 	}
 	switch {
 	case errors.Is(err, ports.ErrNotFound), errors.Is(err, ports.ErrSessionNotFound):
@@ -150,33 +151,17 @@ func Problem(d Deps, err error) error {
 		class = dialect.LostConnection
 	}
 	p := middleware.StoreProblem(class, commitUnknown)
-	if commitUnknown {
-		return commitUnknownError{pe: p}
+	f := middleware.StoreFailure{Problem: p, Class: class}
+	switch {
+	case commitUnknown:
+		f.Mark = store.ErrCommitUnknown // audit marking reads it (#132)
+	case class == dialect.Other && ora.CallCanceled(err):
+		f.Mark = middleware.ErrCallCanceled
+	case p.Code != problem.Unavailable && p.Code != problem.Internal:
+		return p
 	}
-	if class == dialect.Other && ora.CallCanceled(err) {
-		return canceledError{pe: p}
-	}
-	return p
+	return f
 }
-
-// canceledError marks the problem of a canceled driver call
-// (middleware.ErrCallCanceled); the answer is unchanged.
-type canceledError struct{ pe *problem.Error }
-
-func (e canceledError) Error() string { return e.pe.Error() }
-
-func (e canceledError) Unwrap() []error { return []error{e.pe, middleware.ErrCallCanceled} }
-
-// commitUnknownError wraps a store.ErrCommitUnknown problem so problem.From
-// sees the exact *problem.Error while errors.Is(err, store.ErrCommitUnknown)
-// remains the single source of truth for audit marking (#132).
-type commitUnknownError struct {
-	pe *problem.Error
-}
-
-func (e commitUnknownError) Error() string { return e.pe.Error() }
-
-func (e commitUnknownError) Unwrap() []error { return []error{e.pe, store.ErrCommitUnknown} }
 
 // Idem returns the request's Idempotency-Key ("" when it carries none) and
 // the fingerprint of the request, both set by the chain's idempotency step.

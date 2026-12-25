@@ -64,9 +64,11 @@ type Options struct {
 }
 
 // Result is what one Apply did: the schema version before and after, and the
-// number of file statements it counted as done.
+// number of file statements it counted as done. Started says that it came to
+// a file statement, so a failure may have left the schema partly applied.
 type Result struct {
 	FromVersion, ToVersion, Statements int
+	Started                            bool
 }
 
 // CatalogMismatchError is a resumed statement that answered "already
@@ -425,6 +427,7 @@ func (r *run) apply(ctx context.Context) (Result, error) {
 		}
 		for j := p.done; j < len(f.Statements); j++ {
 			s := &f.Statements[j]
+			res.Started = true
 			if err := r.statement(ctx, f, s, s.Index == resumeAt); err != nil {
 				return res, err
 			}

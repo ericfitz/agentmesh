@@ -188,6 +188,14 @@ func TestValidate_BodylessOperation(t *testing.T) {
 	}
 }
 
+// A refused key of a map is reported on the map, never echoed (#250).
+func TestValidate_BadMapKey(t *testing.T) {
+	ts := newTestServer(t)
+	for _, member := range []string{"metadata", "context"} {
+		wantValidation(t, ts.send("PATCH", pathTask, `{"`+member+`":{"a\u0001b":"v"}}`, "application/json"), member)
+	}
+}
+
 func TestValidate_UpdateNull(t *testing.T) {
 	ts := newTestServer(t)
 	for _, ct := range []string{"application/merge-patch+json", "application/json"} {

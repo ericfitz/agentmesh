@@ -6563,7 +6563,7 @@ components:
           example: eric@example.com
         inbox:
           $ref: '#/components/schemas/ChannelId'
-          description: The caller's inbox channel id. Present when `inboxes` is enabled (channel-06); the caller is live (identity-27).
+          description: The caller's inbox channel id. Present when `inboxes` is enabled (channel-06) and the caller is not retired (identity-27).
         expires_at:
           type: string
           format: date-time
