@@ -194,6 +194,11 @@ func TestValidate_UpdateNull(t *testing.T) {
 		if rec := ts.send("PATCH", pathTask, `{"metadata":null,"context":null}`, ct); rec.Code != 200 {
 			t.Errorf("%s: metadata null: %d %s", ct, rec.Code, rec.Body)
 		}
+		// blocks, before and after only steer the update: null is accepted, as
+		// for every member the create does not require (#3).
+		if rec := ts.send("PATCH", pathTask, `{"blocks":[],"before":null,"after":null}`, ct); rec.Code != 200 {
+			t.Errorf("%s: blocks empty: %d %s", ct, rec.Code, rec.Body)
+		}
 		wantValidation(t, ts.send("PATCH", pathTask, `{"subject":null}`, ct), "subject")
 	}
 	c := newCaptureChain(t, 1<<20)
