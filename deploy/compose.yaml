@@ -77,6 +77,8 @@ services:
   schema-apply:
     <<: *agentmesh-image
     command: ["admin", "schema", "apply", "--config", "/etc/agentmesh/apply.yaml"]
+    labels:
+      agentmesh.worktree: "${AGENTMESH_DEV_WORKTREE:-}"
     depends_on:
       postgres:
         condition: service_healthy
@@ -100,6 +102,7 @@ services:
     # dev-up.sh sets the certificate's fingerprint: a renewed certificate
     # changes this label and so recreates the container.
     labels:
+      agentmesh.worktree: "${AGENTMESH_DEV_WORKTREE:-}"
       agentmesh.dev.tls-cert-sha256: "${AGENTMESH_DEV_TLS_SHA256:-unset}"
     depends_on:
       schema-apply:

@@ -147,13 +147,15 @@ unit-linux:
 release-check:
 	scripts/release-check.sh
 
-# The server image, agentmesh-server:dev in every checkout, for release-check;
-# dev-up builds its own tag in a worktree (deploy/Dockerfile; the context
-# excludes .local/ and .git/ through .dockerignore).
+# The server image for release-check, under the tag dev-up uses in this
+# checkout: agentmesh-server:dev, or :<project> in a worktree
+# (deploy/Dockerfile; the context excludes .local/ and .git/ through
+# .dockerignore).
 # Docker is reached through the same endpoint pinning as the scripts: a local
 # unix socket only, never a remote DOCKER_HOST or context.
 image:
-	. scripts/docker-endpoint.sh && pin_docker_endpoint && docker build -f deploy/Dockerfile -t agentmesh-server:dev .
+	. scripts/docker-endpoint.sh && pin_docker_endpoint && . scripts/lib/pg-target.sh && resolve_pg_target . && \
+		docker build -f deploy/Dockerfile -t "agentmesh-server:$$pg_image_tag" .
 
 # The local stack (compose project agentmesh-dev in the main checkout, or
 # agentmesh-wt-<hash> in a linked worktree): the server with TLS at

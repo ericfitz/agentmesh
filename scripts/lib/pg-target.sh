@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Sourced by scripts/dev-db.sh, scripts/dev-up.sh, scripts/dev-down.sh and
-# scripts/dev-up-smoke.sh; running it does nothing.
+# Sourced by scripts/dev-db.sh, scripts/dev-up.sh, scripts/dev-down.sh,
+# scripts/dev-up-smoke.sh and make image; running it does nothing.
 #
 # resolve_pg_target REPO: derives the Postgres compose project, default
 # loopback port, lock names and canonical checkout path for REPO.

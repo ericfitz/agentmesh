@@ -60,6 +60,8 @@ const (
 	// pool's first burst cannot fail 10 times before one refusal is seen.
 	// shortcut: per connector (the pool, the wake poller) and per replica; lower
 	// it if several replicas share an account that locks after few failures.
+	// A login that a stalled database never answers holds its slot for up to
+	// connectTimeout, so new connections can lag that long after it recovers.
 	maxLogins = 2
 )
 

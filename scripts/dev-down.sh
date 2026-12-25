@@ -61,24 +61,25 @@ rm_image() { docker image rm "agentmesh-server:$1" >/dev/null 2>&1 || true; }
 if ((prune)); then
 	worktrees=$(git -C "$repo" worktree list --porcelain) || die "git worktree list failed"
 	[[ $worktrees == "worktree "* ]] || die "git worktree list returned no worktrees; refusing to prune"
-	# Every project has the labeled pgdata volume, for as long as it has a container.
-	volumes=$(docker volume ls -q --filter 'label=agentmesh.worktree') || die "docker volume ls failed"
 	pruned=0
 	failed=0
-	for v in $volumes; do
-		labels=$(docker volume inspect "$v" | jq -r '.[0].Labels | .["com.docker.compose.project"] // "", .["agentmesh.worktree"] // ""') ||
-			die "could not read the labels of volume $v"
-		{ IFS= read -r p && IFS= read -r wt; } <<<"$labels" || continue
-		# A path that is not one line is not one dev-up wrote whole: kept.
-		[[ $p =~ ^agentmesh-wt-[0-9a-f]{8}$ && -n $wt && $labels == "$p"$'\n'"$wt" ]] || continue
+	# A project may be left with its volume alone or with containers alone.
+	format='{{.Label "com.docker.compose.project"}} {{.Label "agentmesh.worktree"}}'
+	volumes=$(docker volume ls --filter 'label=agentmesh.worktree' --format "$format") || die "docker volume ls failed"
+	containers=$(docker container ls -a --filter 'label=agentmesh.worktree' --format "$format") || die "docker container ls failed"
+	projects=$(sort -u <<<"$volumes"$'\n'"$containers")
+	while read -r p wt; do
+		# The project of a worktree is named by its path's hash (pg-target.sh):
+		# anything else, a path cut at a line break included, is kept.
+		[[ -n $wt && $p == "agentmesh-wt-$(printf '%s' "$wt" | shasum -a 256 | cut -c 1-8)" ]] || continue
 		if [[ -e $wt ]] || grep -Fxq -- "worktree $wt" <<<"$worktrees"; then continue; fi
 		if [[ -e "$keys_dir/.agentmesh-dev-db-$p.lock" || -e "$keys_dir/.agentmesh-dev-up-$p.lock" ]]; then
 			echo "dev-down: skipping locked project $p" >&2
 			continue
 		fi
 		# compose down leaves a volume whose project has no container.
-		if docker compose -p "$p" -f "$compose_file" down --remove-orphans -v &&
-			docker volume rm -f "$v" >/dev/null; then
+		if docker compose -p "$p" -f "$compose_file" down --remove-orphans -v </dev/null &&
+			docker volume rm -f "${p}_pgdata" >/dev/null; then
 			rm_image "$p"
 			echo "dev-down: pruned $p (removed worktree $wt)"
 			pruned=$((pruned + 1))
@@ -86,7 +87,7 @@ if ((prune)); then
 			echo "dev-down: failed to prune $p" >&2
 			failed=1
 		fi
-	done
+	done <<<"$projects"
 	if ((pruned == 0 && failed == 0)); then
 		echo "dev-down: no orphaned worktree Postgres projects to prune"
 	fi
