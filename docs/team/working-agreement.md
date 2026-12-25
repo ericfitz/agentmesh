@@ -44,6 +44,7 @@ Rewritten 2026-12-19 for ADR 0007 (workflow reset, Eric). It replaces the three-
 
 ## Integration
 
+- Until the first release there are no pull requests (Eric, 2026-12-24). The lead merges a finished branch into `main` with a merge commit and pushes it, once its gate and reviews pass; the merge commit names the tested SHA and the results. Where these documents say "PR", read the branch and its final diff.
 - The lead alone merges `part-2` into `main`, after one `make release-check` and one whole-branch review. After that, PRs target `main` directly and an agent may merge them once their gate and reviews pass. Merges use a merge commit.
 - Follow-ups go into one issue per branch, with a checklist. A bug that a use case hits gets its own issue. When more than 15 follow-up issues are open, feature work stops for a triage pass.
 
