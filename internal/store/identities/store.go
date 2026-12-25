@@ -117,11 +117,19 @@ func (s *Store) lockScopeState(ctx context.Context, tx *sql.Tx, scopeID int64) (
 	if !found {
 		return "", ports.ErrNotFound
 	}
+	if err := checkScopeState(state); err != nil {
+		return "", err
+	}
+	return state, nil
+}
+
+// checkScopeState refuses a stored state this server does not know.
+func checkScopeState(state string) error {
 	switch state {
 	case "open", "done", "retired":
-		return state, nil
+		return nil
 	default:
-		return "", errors.New("identities: unknown scope state")
+		return errors.New("identities: unknown scope state")
 	}
 }
 
@@ -168,6 +176,9 @@ func (s *Store) ScopeByID(ctx context.Context, q dialect.Queryer, id int64) (Sco
 	if err != nil {
 		return Scope{}, s.db.Describe("identities: scope by id", err)
 	}
+	if err := checkScopeState(out.State); err != nil {
+		return Scope{}, err
+	}
 	if done.Valid {
 		out.DoneAt = &done.Time
 	}
@@ -190,10 +201,8 @@ func (s *Store) ScopeByName(ctx context.Context, q dialect.Queryer, scopeName st
 	if err != nil {
 		return 0, "", s.db.Describe("identities: scope by name", err)
 	}
-	switch state {
-	case "open", "done", "retired":
-		return id, state, nil
-	default:
-		return 0, "", errors.New("identities: unknown scope state")
+	if err := checkScopeState(state); err != nil {
+		return 0, "", err
 	}
+	return id, state, nil
 }

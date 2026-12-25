@@ -45,6 +45,13 @@ func TestRule_identity_13_LastUseRace(t *testing.T) {
 		}); err != nil {
 			t.Fatalf("IssueEnrollToken: %v", err)
 		}
+		var stored string
+		if err := env.DB.SQL().QueryRowContext(ctx, "SELECT token_hash FROM enroll_tokens WHERE id = "+env.DB.Dialect().Placeholder(1), tok.ID).Scan(&stored); err != nil { //nolint:gosec // dialect placeholder only
+			t.Fatalf("read token_hash: %v", env.DB.Describe("read token_hash", err))
+		}
+		if stored != credential.Hash(raw.Reveal()) {
+			t.Error("token_hash is not the token's SHA-256 alone")
+		}
 
 		reached, release := hook.Pause(t, "identities.enroll.after_spend")
 		errCh1 := make(chan error, 1)

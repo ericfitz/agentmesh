@@ -92,13 +92,11 @@ func (f *Sessions) ResolveSession(_ context.Context, identityID int64, sessionID
 
 // Channels fakes ports.ChannelCreator.
 type Channels struct {
-	mu        sync.Mutex
-	ID        int64
-	Name      string
-	FirstSeen bool
-	Err       error
-	Created   []ports.NewChannel
-	Firsts    []string
+	mu      sync.Mutex
+	ID      int64
+	Name    string
+	Err     error
+	Created []ports.NewChannel
 }
 
 // CreateChannel records c and answers ID and Err.
@@ -116,12 +114,11 @@ func (f *Channels) LiveName(context.Context, dialect.Queryer, int64) (string, er
 	return f.Name, f.Err
 }
 
-// HasFirstComponent records first and answers FirstSeen and Err.
-func (f *Channels) HasFirstComponent(_ context.Context, _ dialect.Queryer, first string) (bool, error) {
+// CreateScope answers ID and Err.
+func (f *Channels) CreateScope(context.Context, *sql.Tx, string) (int64, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.Firsts = append(f.Firsts, first)
-	return f.FirstSeen, f.Err
+	return f.ID, f.Err
 }
 
 // Idem fakes ports.Idempotency: it calls authorize (twice for a replay), then do with a nil

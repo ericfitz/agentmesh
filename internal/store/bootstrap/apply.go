@@ -203,21 +203,17 @@ func (s *Store) applyScopes(ctx context.Context, tx *sql.Tx, f bootstrapfile.Fil
 			continue
 		}
 
-		// Unbound: check no existing scope or channel prefix already claims the name (identity-68, access-33).
+		// Unbound: no existing scope (identity-68) or channel prefix (access-33) may claim the name.
 		if _, _, err := s.ids.ScopeByName(ctx, tx, sc); err == nil {
 			return nil, entryErr(entry, "scope name is already held by a scope the bootstrap file did not create")
 		} else if !errors.Is(err, ports.ErrNotFound) {
 			return nil, err
 		}
-		hasPrefix, err := s.ch.HasFirstComponent(ctx, tx, sc)
+		id, err := s.ch.CreateScope(ctx, tx, sc)
 		if err != nil {
-			return nil, err
-		}
-		if hasPrefix {
-			return nil, entryErr(entry, "scope name conflicts with an existing channel prefix")
-		}
-		id, err := s.ids.CreateScope(ctx, tx, sc)
-		if err != nil {
+			if errors.Is(err, ports.ErrPrefixInUse) {
+				return nil, entryErr(entry, "scope name conflicts with an existing channel prefix")
+			}
 			if errors.Is(err, identities.ErrNameTaken) || errors.Is(err, identities.ErrBadInput) {
 				return nil, entryErr(entry, err.Error())
 			}

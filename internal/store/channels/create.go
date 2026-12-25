@@ -26,9 +26,6 @@ var (
 	ErrScopeName    = errors.New("channels: channel name and scope disagree")
 	ErrScopeNotOpen = errors.New("channels: scope is not open")
 	ErrACL          = errors.New("channels: invalid ACL")
-	// ErrPrefixInUse refuses a scope named like an existing channel's first
-	// component (access-33).
-	ErrPrefixInUse = errors.New("channels: name is the first component of a channel")
 	// ErrACLIdentity distinguishes an unavailable grantee from a malformed grant.
 	ErrACLIdentity = fmt.Errorf("%w: identity unavailable", ErrACL)
 )
@@ -49,7 +46,7 @@ func LockPrefixes(ctx context.Context, tx *sql.Tx, db *store.DB) error {
 }
 
 // CreateScope creates an open scope unless its name is the first component of
-// a live channel (ErrPrefixInUse) or taken by a scope (identities.ErrNameTaken).
+// a live channel (ports.ErrPrefixInUse) or taken by a scope (identities.ErrNameTaken).
 // The caller holds LockPrefixes.
 func (s *Store) CreateScope(ctx context.Context, tx *sql.Tx, scopeName string) (int64, error) {
 	used, err := s.HasFirstComponent(ctx, tx, scopeName)
@@ -57,7 +54,7 @@ func (s *Store) CreateScope(ctx context.Context, tx *sql.Tx, scopeName string) (
 		return 0, err
 	}
 	if used {
-		return 0, ErrPrefixInUse
+		return 0, ports.ErrPrefixInUse
 	}
 	id, err := identities.NewStore(s.db, identities.Seams{}).CreateScope(ctx, tx, scopeName)
 	if err != nil {

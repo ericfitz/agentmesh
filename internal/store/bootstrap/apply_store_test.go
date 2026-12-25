@@ -601,7 +601,7 @@ func TestRule_access_33_ScopesFromFile(t *testing.T) {
 			t.Fatalf("ScopeByName(%s) = state %q, err %v; want open", scName, state, err)
 		}
 
-		// 2. Scope matching an existing channel's first component fails via HasFirstComponent.
+		// 2. Scope matching an existing channel's first component is refused.
 		var ee *bootstrapfile.EntryError
 		prefix := env.Unique("pfx")
 		if err := env.DB.InTx(t.Context(), func(tx *sql.Tx) error {

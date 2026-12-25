@@ -457,18 +457,6 @@ func retireError(reqCtx, txCtx context.Context, d kit.Deps, err error) error {
 	return p
 }
 
-// allowAdmin is the access decision of an administrator's operation.
-func allowAdmin(p access.Principal, op string) error {
-	dec, err := access.Decide(&p, op, access.ServerFacts(op))
-	if err != nil {
-		return err
-	}
-	if !dec.Allowed() {
-		return problem.New(dec.Code(), "Administrator access is required.")
-	}
-	return nil
-}
-
 // RetireIdentity retires an identity and revokes all of its credentials,
 // tokens, sessions, subscriptions, and inbox in one transaction (identity-51,
 // identity-55 to identity-59, identity-69, identity-70, identity-43,
@@ -508,7 +496,7 @@ func (h Handlers) RetireIdentity(ctx context.Context, req api.RetireIdentityRequ
 		Key:         key,
 		Fingerprint: fp,
 	}, kit.Authorizer(h.d, &p, func(ctx context.Context) error {
-		if err := allowAdmin(p, "retire_identity"); err != nil {
+		if err := kit.AllowAdmin(p, "retire_identity"); err != nil {
 			return err
 		}
 		_, err := kit.Session(ctx, h.d, p, req.Params.AgentmeshSession)

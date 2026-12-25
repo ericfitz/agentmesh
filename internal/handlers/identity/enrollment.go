@@ -270,7 +270,7 @@ func (h Handlers) RevokeEnrollmentToken(ctx context.Context, req api.RevokeEnrol
 		Key:         key,
 		Fingerprint: fp,
 	}, kit.Authorizer(h.d, &p, func(ctx context.Context) error {
-		if err := allowAdmin(p, "revoke_enrollment_token"); err != nil {
+		if err := kit.AllowAdmin(p, "revoke_enrollment_token"); err != nil {
 			return err
 		}
 		_, err := kit.Session(ctx, h.d, p, req.Params.AgentmeshSession)

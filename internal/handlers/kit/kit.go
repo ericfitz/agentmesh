@@ -108,6 +108,20 @@ func SessionBeforeError(ctx context.Context, d Deps, p access.Principal, header 
 	return Problem(d, err)
 }
 
+// AllowAdmin refuses p unless op, an administrator's server operation, is
+// allowed. It is for the check Idempotency.Run repeats before a replay; an
+// operation's own decisions stay inline, where the handlers' guard test sees them.
+func AllowAdmin(p access.Principal, op string) error {
+	dec, err := access.Decide(&p, op, access.ServerFacts(op))
+	if err != nil {
+		return err
+	}
+	if !dec.Allowed() {
+		return problem.New(dec.Code(), "Administrator access is required.")
+	}
+	return nil
+}
+
 // Problem returns err as a *problem.Error (api-11, api-12): a problem passes
 // through; the seams' errors map to their codes; a store error is classified
 // by the store's dialect; anything else is internal with the fixed detail,
