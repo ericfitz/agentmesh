@@ -23,6 +23,8 @@ var (
 	ErrSessionLapsed   = errors.New("ports: the session has lapsed")
 	ErrKeyInUse        = errors.New("ports: the key is in use")
 	ErrKeyMismatch     = errors.New("ports: the key was used with another request")
+	// ErrPrefixInUse refuses a scope named like a live channel's first component (access-33).
+	ErrPrefixInUse = errors.New("ports: the name is the first component of a channel")
 )
 
 // InboxProvisioner creates an identity's inbox.
@@ -70,7 +72,7 @@ type NewChannel struct {
 	ACL        []access.Entry
 }
 
-// ChannelCreator creates channels and answers the bootstrap apply's two reads.
+// ChannelCreator creates channels and scopes, and answers the bootstrap apply's read.
 type ChannelCreator interface {
 	// CreateChannel requires namespace locks before identity locks. For scoped callers lock
 	// only their own scope. Otherwise hold bootstrap for unclaimed prefixes, then matching
@@ -79,8 +81,10 @@ type ChannelCreator interface {
 	CreateChannel(ctx context.Context, tx *sql.Tx, c NewChannel) (id int64, err error)
 	// LiveName returns the channel's live name: ErrNotFound for a hidden or missing channel.
 	LiveName(ctx context.Context, q dialect.Queryer, id int64) (name string, err error)
-	// HasFirstComponent reports whether a live channel's name has this first component (access-33).
-	HasFirstComponent(ctx context.Context, q dialect.Queryer, first string) (bool, error)
+	// CreateScope creates an open scope: ErrPrefixInUse when a live channel's
+	// name has scopeName as its first component (access-33). The caller holds
+	// the "bootstrap" lock row.
+	CreateScope(ctx context.Context, tx *sql.Tx, scopeName string) (id int64, err error)
 }
 
 // IdemRequest identifies one idempotent request.

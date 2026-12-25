@@ -19,18 +19,6 @@ import (
 	"github.com/ericfitz/agentmesh/internal/store/ports"
 )
 
-// allowCreateScope is the decision Idem.Run repeats before a replay.
-func allowCreateScope(p access.Principal) error {
-	dec, err := access.Decide(&p, "create_scope", access.ServerFacts("create_scope"))
-	if err != nil {
-		return err
-	}
-	if !dec.Allowed() {
-		return problem.New(dec.Code(), "Administrator access is required.")
-	}
-	return nil
-}
-
 func toScope(s identities.Scope) api.Scope {
 	return api.Scope{
 		Id: s.ID, Name: s.Name, State: api.ScopeState(s.State), CreatedAt: api.Time(s.CreatedAt),
@@ -65,7 +53,7 @@ func (h Handlers) CreateScope(ctx context.Context, req api.CreateScopeRequestObj
 	r := ports.IdemRequest{IdentityID: p.IdentityID(), Operation: "create_scope", Key: key, Fingerprint: fp}
 	var scope identities.Scope
 	res, replayed, err := h.d.Idem.Run(ctx, r, kit.Authorizer(h.d, &p, func(ctx context.Context) error {
-		if err := allowCreateScope(p); err != nil {
+		if err := kit.AllowAdmin(p, "create_scope"); err != nil {
 			return err
 		}
 		_, err := kit.Session(ctx, h.d, p, header)
@@ -89,7 +77,7 @@ func (h Handlers) CreateScope(ctx context.Context, req api.CreateScopeRequestObj
 		}
 		id, err := h.s.Channels.CreateScope(ctx, tx, req.Body.Name)
 		switch {
-		case errors.Is(err, channels.ErrPrefixInUse):
+		case errors.Is(err, ports.ErrPrefixInUse):
 			return ports.IdemResult{Problem: problem.New(problem.Conflict, "The name is the first component of an existing channel.")}, nil
 		case errors.Is(err, identities.ErrNameTaken):
 			return ports.IdemResult{Problem: problem.New(problem.Conflict, "The scope name is taken.")}, nil
