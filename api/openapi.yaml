@@ -2194,7 +2194,7 @@ paths:
       description: |-
         Access: task list `read` (access table). Rules: task-42, task-33, task-34.
 
-        Returns the current revision with its derived fields, `comment_count` among them. Its comments are read with `list_task_comments` (task-42). Shares the per-identity concurrent request limit (api-30).
+        Returns the current revision with its derived fields, `comment_count` among them. Its comments are read with `list_task_comments` (task-42). A task id that names a comment, or no task of this list, is `not_found`. Shares the per-identity concurrent request limit (api-30).
       parameters:
       - $ref: '#/components/parameters/RequestId'
       - $ref: '#/components/parameters/PathChannelId'

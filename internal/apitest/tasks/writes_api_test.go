@@ -18,7 +18,6 @@ import (
 	"github.com/ericfitz/agentmesh/internal/config"
 	"github.com/ericfitz/agentmesh/internal/store/channels"
 	"github.com/ericfitz/agentmesh/internal/store/fixture"
-	"github.com/ericfitz/agentmesh/internal/store/hook"
 )
 
 type obj = map[string]any
@@ -173,38 +172,7 @@ func TestRule_task_12_api_72(t *testing.T) {
 	list := fixture.NewTaskList(t, in.Env, a, grant(t, a, "read", "write"), grant(t, b, "read", "write"), grant(t, writer, "write"))
 	task := id(create(t, in, a, list, obj{"subject": "x"}))
 	path := taskURL(list, task) + "/claim"
-
-	reached, release := hook.Pause(t, "tasks.write.locked")
-	type answer struct {
-		status int
-		raw    []byte
-		err    error
-	}
-	send := func(who fixture.Agent) <-chan answer {
-		done := make(chan answer, 1)
-		go func() {
-			status, raw, err := in.TryDo(t.Context(), "POST", path, &who, obj{})
-			done <- answer{status, raw, err}
-		}()
-		return done
-	}
-	first := send(a)
-	select {
-	case <-reached:
-	case <-time.After(30 * time.Second):
-		t.Fatal("the first claim did not reach the lock")
-	}
-	second := send(b)
-	select {
-	case r := <-second:
-		t.Fatalf("the second claim did not wait: HTTP %d %v", r.status, r.err)
-	case <-time.After(300 * time.Millisecond):
-	}
-	release()
-	won, lost := <-first, <-second
-	if won.err != nil || lost.err != nil || won.status != 200 || lost.status != 409 {
-		t.Fatalf("claims HTTP %d and %d (%v, %v), want 200 and 409", won.status, lost.status, won.err, lost.err)
-	}
+	claim(t, in, a, list, task)
 	reader := refused(t, in, b, 409, "conflict", "", "POST", path, obj{})
 	blind := refused(t, in, writer, 409, "conflict", "", "POST", path, obj{})
 	var p obj

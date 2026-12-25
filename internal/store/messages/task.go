@@ -11,7 +11,6 @@ import (
 	"github.com/ericfitz/agentmesh/internal/store"
 	"github.com/ericfitz/agentmesh/internal/store/counters"
 	"github.com/ericfitz/agentmesh/internal/store/dialect"
-	"github.com/ericfitz/agentmesh/internal/store/hook"
 )
 
 // TaskKey names one stored revision.
@@ -146,7 +145,6 @@ func (s *Store) AppendTask(ctx context.Context, tx *sql.Tx, sender access.Identi
 		return TaskRevision{}, err
 	}
 	d := s.db.Dialect()
-	hook.Reach(ctx, "messages.append_task.before_counter")
 	seq, createdAt, err := counters.NextSeq(ctx, tx, d, 1, store.LockWait)
 	if err != nil {
 		return TaskRevision{}, err // already described

@@ -53,7 +53,7 @@ func ids(items []Item) (out []int64) {
 func TestRule_task_32(t *testing.T) {
 	storetest.EachEngine(t, func(t *testing.T, env *storetest.Env) {
 		x := fixture.NewAgent(t, env)
-		list := taskList(t, env, x)
+		list := fixture.NewCleanedTaskList(t, env, x)
 		a, s := actor(t, env, x), newStore(env)
 		first := add(t, env, list, a, NewTask{Subject: "1"})
 		second := add(t, env, list, a, NewTask{Subject: "2"})
@@ -90,7 +90,7 @@ func TestRule_task_32(t *testing.T) {
 func TestRule_task_42(t *testing.T) {
 	storetest.EachEngine(t, func(t *testing.T, env *storetest.Env) {
 		x := fixture.NewAgent(t, env)
-		list, other := taskList(t, env, x), taskList(t, env, x)
+		list, other := fixture.NewCleanedTaskList(t, env, x), fixture.NewCleanedTaskList(t, env, x)
 		a, s, q := actor(t, env, x), newStore(env), env.DB.SQL()
 		task := add(t, env, list, a, NewTask{Subject: "t"})
 		elsewhere := add(t, env, other, a, NewTask{Subject: "o"})
@@ -143,7 +143,7 @@ func TestRule_task_42(t *testing.T) {
 func TestRule_task_63(t *testing.T) {
 	storetest.EachEngine(t, func(t *testing.T, env *storetest.Env) {
 		x, y := fixture.NewAgent(t, env), fixture.NewAgent(t, env)
-		list := taskList(t, env, x)
+		list := fixture.NewCleanedTaskList(t, env, x)
 		ax, ay, s, q := actor(t, env, x), actor(t, env, y), newStore(env), env.DB.SQL()
 		ax.Context, ay.Context = map[string]string{"by": "x"}, map[string]string{"by": "y"}
 		first, err := create(t, env, list, ax, NewTask{Subject: "one"})
@@ -193,7 +193,7 @@ func TestRule_task_63(t *testing.T) {
 func TestRule_task_65(t *testing.T) {
 	storetest.EachEngine(t, func(t *testing.T, env *storetest.Env) {
 		x := fixture.NewAgent(t, env)
-		list, other := taskList(t, env, x), taskList(t, env, x)
+		list, other := fixture.NewCleanedTaskList(t, env, x), fixture.NewCleanedTaskList(t, env, x)
 		a, s, q := actor(t, env, x), newStore(env), env.DB.SQL()
 		long := strings.Repeat("d", 65536)
 		var task int64
@@ -250,7 +250,7 @@ func TestRule_task_65(t *testing.T) {
 func TestList_CursorTaskMoved(t *testing.T) {
 	storetest.EachEngine(t, func(t *testing.T, env *storetest.Env) {
 		x := fixture.NewAgent(t, env)
-		list := taskList(t, env, x)
+		list := fixture.NewCleanedTaskList(t, env, x)
 		a, s, q := actor(t, env, x), newStore(env), env.DB.SQL()
 		var made []int64
 		for i := range 4 {

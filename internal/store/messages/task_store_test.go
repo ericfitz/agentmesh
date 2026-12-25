@@ -21,26 +21,6 @@ import (
 	"github.com/ericfitz/agentmesh/internal/store/storetest"
 )
 
-// taskList makes a task list whose rows the cleanup removes.
-func taskList(t *testing.T, env *storetest.Env, a fixture.Agent) int64 {
-	t.Helper()
-	ch := fixture.NewTaskList(t, env, a)
-	p := env.DB.Dialect().Placeholder(1)
-	t.Cleanup(func() {
-		mine := " WHERE task_id IN (SELECT id FROM tasks WHERE channel_id = " + p + ")"
-		for _, q := range []string{
-			"DELETE FROM messages WHERE channel_id = " + p,
-			"DELETE FROM task_revision_maps" + mine,
-			"DELETE FROM task_revisions" + mine,
-			"DELETE FROM tasks WHERE channel_id = " + p + " AND parent_id IS NOT NULL",
-			"DELETE FROM tasks WHERE channel_id = " + p,
-		} {
-			ownerExec(t, env, q, ch)
-		}
-	})
-	return ch
-}
-
 // head inserts a head row: a task, or a comment on parent.
 func head(t *testing.T, env *storetest.Env, ch int64, parent *int64) int64 {
 	t.Helper()
@@ -94,7 +74,7 @@ func readTasks(t *testing.T, env *storetest.Env, keys ...messages.TaskKey) map[m
 func TestRule_message_13_TaskRows(t *testing.T) {
 	storetest.EachEngine(t, func(t *testing.T, env *storetest.Env) {
 		a := fixture.NewAgent(t, env)
-		ch := taskList(t, env, a)
+		ch := fixture.NewCleanedTaskList(t, env, a)
 		sender := view(t, env, a)
 		// Access views are built by stores only.
 		sid, ok := delivery.ParseSessionID(fixture.OpenSession(t, env, a))
@@ -169,7 +149,7 @@ func TestRule_message_13_TaskRows(t *testing.T) {
 func TestTaskRevision_ByteBounds(t *testing.T) {
 	storetest.EachEngine(t, func(t *testing.T, env *storetest.Env) {
 		a := fixture.NewAgent(t, env)
-		ch := taskList(t, env, a)
+		ch := fixture.NewCleanedTaskList(t, env, a)
 		task := head(t, env, ch, nil)
 		rev := messages.TaskRevision{
 			TaskID: task, ChannelID: ch, Revision: 1, Status: "pending", Rank: "a",
@@ -192,7 +172,7 @@ func TestTaskRevision_ByteBounds(t *testing.T) {
 func TestTaskRevision_Refused(t *testing.T) {
 	storetest.EachEngine(t, func(t *testing.T, env *storetest.Env) {
 		a := fixture.NewAgent(t, env)
-		ch := taskList(t, env, a)
+		ch := fixture.NewCleanedTaskList(t, env, a)
 		task := head(t, env, ch, nil)
 		many := map[string]string{}
 		for i := range 33 {

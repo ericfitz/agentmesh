@@ -4,11 +4,11 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"fmt"
 	"slices"
 	"time"
 
 	"github.com/ericfitz/agentmesh/internal/access"
+	"github.com/ericfitz/agentmesh/internal/store/dialect"
 	"github.com/ericfitz/agentmesh/internal/store/hook"
 	"github.com/ericfitz/agentmesh/internal/store/messages"
 	"github.com/ericfitz/agentmesh/internal/store/ports"
@@ -118,14 +118,9 @@ func (s *Store) load(ctx context.Context, tx *sql.Tx, list, task int64) (cur mes
 	if err != nil {
 		return cur, 0, now, s.db.Describe("tasks: head", err)
 	}
-	key := messages.TaskKey{TaskID: task, Revision: revision}
-	revisions, err := s.messages.TaskRevisions(ctx, tx, []messages.TaskKey{key})
+	revisions, err := s.revisions(ctx, tx, []messages.TaskKey{{TaskID: task, Revision: revision}})
 	if err != nil {
 		return cur, 0, now, err
-	}
-	cur, ok := revisions[key]
-	if !ok {
-		return cur, 0, now, fmt.Errorf("tasks: task %d has no revision %d", task, revision)
 	}
 	//nolint:gosec // dialect text only; values are bound
 	err = tx.QueryRowContext(ctx, "SELECT COUNT(*) FROM tasks WHERE parent_id = "+p(1)+" AND channel_id = "+p(2)+" AND is_comment = "+p(3),
@@ -133,7 +128,7 @@ func (s *Store) load(ctx context.Context, tx *sql.Tx, list, task int64) (cur mes
 	if err != nil {
 		return cur, 0, now, s.db.Describe("tasks: comment count", err)
 	}
-	return cur, comments, now.UTC(), nil
+	return revisions[0], comments, now.UTC(), nil
 }
 
 // write charges and stores one revision: the head (inserted when next has no
@@ -169,47 +164,33 @@ func (s *Store) write(ctx context.Context, tx *sql.Tx, a Actor, nodes []Node, ne
 // head to next.
 func (s *Store) writeHead(ctx context.Context, tx *sql.Tx, next *messages.TaskRevision) error {
 	d := s.db.Dialect()
-	var args []any
-	bind := func(v any) string {
-		args = append(args, v)
-		return d.Placeholder(len(args))
-	}
-	text := func(v string) string { return bind(sql.NullString{String: v, Valid: v != ""}) }
-	number := func(v *int64) string { return bind(sql.NullInt64{Int64: id(v), Valid: v != nil}) }
+	b := dialect.Binder{D: d}
+	text := func(v string) string { return b.Bind(sql.NullString{String: v, Valid: v != ""}) }
+	number := func(v *int64) string { return b.Bind(sql.NullInt64{Int64: id(v), Valid: v != nil}) }
 	var priority *int64
 	if next.Priority != nil {
 		v := int64(*next.Priority)
 		priority = &v
 	}
 	// The values are bound in the order of the text.
-	columns := func() (values [7]string) {
-		values[0] = bind(next.Revision)
-		values[1] = number(next.ParentID)
-		values[2] = text(next.Rank)
-		values[3] = text(next.Status)
-		values[4] = number(next.OwnerID)
-		values[5] = number(priority)
-		values[6] = "NULL" // an absent time is not passed through TimeParam
-		if next.LeasedUntil != nil {
-			values[6] = d.TimeParam(bind(*next.LeasedUntil))
-		}
-		return values
+	v := [7]string{b.Bind(next.Revision), number(next.ParentID), text(next.Rank), text(next.Status), number(next.OwnerID), number(priority),
+		"NULL"} // an absent time is not passed through TimeParam
+	if next.LeasedUntil != nil {
+		v[6] = d.TimeParam(b.Bind(*next.LeasedUntil))
 	}
 	if next.TaskID == 0 {
-		list, comment := bind(next.ChannelID), bind(d.Bool(next.Comment))
-		v := columns()
 		//nolint:gosec // only dialect text and placeholders are interpolated
-		stmt := "INSERT INTO tasks (channel_id, is_comment, revision, parent_id, rank_key, status, owner_id, priority, leased_until) VALUES (" +
-			list + ", " + comment + ", " + v[0] + ", " + v[1] + ", " + v[2] + ", " + v[3] + ", " + v[4] + ", " + v[5] + ", " + v[6] + ")"
+		stmt := "INSERT INTO tasks (revision, parent_id, rank_key, status, owner_id, priority, leased_until, channel_id, is_comment) VALUES (" +
+			v[0] + ", " + v[1] + ", " + v[2] + ", " + v[3] + ", " + v[4] + ", " + v[5] + ", " + v[6] + ", " +
+			b.Bind(next.ChannelID) + ", " + b.Bind(d.Bool(next.Comment)) + ")"
 		var err error
-		next.TaskID, err = d.InsertReturningID(ctx, tx, stmt, args...)
+		next.TaskID, err = d.InsertReturningID(ctx, tx, stmt, b.Args...)
 		return err
 	}
-	v := columns()
 	//nolint:gosec // only dialect text and placeholders are interpolated
 	stmt := "UPDATE tasks SET revision = " + v[0] + ", parent_id = " + v[1] + ", rank_key = " + v[2] + ", status = " + v[3] +
-		", owner_id = " + v[4] + ", priority = " + v[5] + ", leased_until = " + v[6] + " WHERE id = " + bind(next.TaskID)
-	if _, err := tx.ExecContext(ctx, stmt, args...); err != nil {
+		", owner_id = " + v[4] + ", priority = " + v[5] + ", leased_until = " + v[6] + " WHERE id = " + b.Bind(next.TaskID)
+	if _, err := tx.ExecContext(ctx, stmt, b.Args...); err != nil {
 		return s.db.Describe("tasks: head update", err)
 	}
 	return nil

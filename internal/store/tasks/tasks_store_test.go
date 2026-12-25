@@ -44,26 +44,6 @@ func ownerInt(t *testing.T, env *storetest.Env, stmt string, args ...any) int64 
 
 func newStore(env *storetest.Env) *Store { return NewStore(env.DB, 15*time.Minute) }
 
-// taskList makes a task list whose rows the cleanup removes.
-func taskList(t *testing.T, env *storetest.Env, a fixture.Agent) int64 {
-	t.Helper()
-	ch := fixture.NewTaskList(t, env, a)
-	p := env.DB.Dialect().Placeholder(1)
-	t.Cleanup(func() {
-		mine := " WHERE task_id IN (SELECT id FROM tasks WHERE channel_id = " + p + ")"
-		for _, q := range []string{
-			"DELETE FROM messages WHERE channel_id = " + p,
-			"DELETE FROM task_revision_maps" + mine,
-			"DELETE FROM task_revisions" + mine,
-			"DELETE FROM tasks WHERE channel_id = " + p + " AND parent_id IS NOT NULL",
-			"DELETE FROM tasks WHERE channel_id = " + p,
-		} {
-			ownerExec(t, env, q, ch)
-		}
-	})
-	return ch
-}
-
 // actor reads the writer's stored row; its charge accepts everything.
 func actor(t *testing.T, env *storetest.Env, a fixture.Agent) Actor {
 	t.Helper()

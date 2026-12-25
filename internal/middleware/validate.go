@@ -274,7 +274,6 @@ func removableNulls(raw []byte, required []string, known bool) []string {
 			out = append(out, k)
 		}
 	}
-	slices.Sort(out)
 	return out
 }
 

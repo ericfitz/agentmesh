@@ -13,7 +13,6 @@ import (
 	"github.com/ericfitz/agentmesh/internal/credential"
 	"github.com/ericfitz/agentmesh/internal/store/fixture"
 	"github.com/ericfitz/agentmesh/internal/store/hook"
-	"github.com/ericfitz/agentmesh/internal/store/messages"
 	"github.com/ericfitz/agentmesh/internal/store/ports"
 	"github.com/ericfitz/agentmesh/internal/store/storetest"
 	"github.com/ericfitz/agentmesh/internal/store/tokens"
@@ -26,11 +25,8 @@ func TestRule_task_11_Owner(t *testing.T) {
 		me := fixture.NewAgent(t, env, fixture.WithScope(mine))
 		stranger := fixture.NewAgent(t, env, fixture.WithScope(other))
 		retired := fixture.NewAgent(t, env, fixture.WithScope(mine))
-		d := env.DB.Dialect()
-		ownerExec(t, env, "UPDATE identities SET retired_at = "+d.Now()+" WHERE id = "+d.Placeholder(1), retired.ID) //nolint:gosec // dialect text only
-		name := env.Unique("human")
-		ownerExec(t, env, "INSERT INTO identities (name, kind, admin, created_at) VALUES ("+d.Placeholder(1)+", 'human', "+d.Placeholder(2)+", "+d.Now()+")", name, d.Bool(false)) //nolint:gosec // dialect text only
-		human := ownerInt(t, env, "SELECT id FROM identities WHERE name = "+d.Placeholder(1), name)                                                                                //nolint:gosec // dialect placeholder only
+		retire(t, env, retired.ID)
+		human := newHuman(t, env)
 		server := ownerInt(t, env, "SELECT id FROM identities WHERE name = 'server'")
 
 		p, err := tokens.NewStore(env.DB).Lookup(t.Context(), credential.Hash(me.Token))
@@ -80,7 +76,7 @@ func held(t *testing.T, first, second func(context.Context) (Item, error)) (a, b
 func TestRule_task_12(t *testing.T) {
 	storetest.EachEngine(t, func(t *testing.T, env *storetest.Env) {
 		x, y := fixture.NewAgent(t, env), fixture.NewAgent(t, env)
-		list := taskList(t, env, x)
+		list := fixture.NewCleanedTaskList(t, env, x)
 		ax, ay := actor(t, env, x), actor(t, env, y)
 		made, err := create(t, env, list, ax, NewTask{Subject: "s"})
 		check(t, err)
@@ -108,7 +104,7 @@ func TestRule_task_12(t *testing.T) {
 func TestRule_task_13(t *testing.T) {
 	storetest.EachEngine(t, func(t *testing.T, env *storetest.Env) {
 		x, y := fixture.NewAgent(t, env), fixture.NewAgent(t, env)
-		list := taskList(t, env, x)
+		list := fixture.NewCleanedTaskList(t, env, x)
 		made, err := create(t, env, list, actor(t, env, x), NewTask{Subject: "s"})
 		check(t, err)
 		until := time.Now().UTC().Add(time.Hour)
@@ -131,7 +127,7 @@ func TestRule_task_13(t *testing.T) {
 func TestRule_task_14_LeaseTimes(t *testing.T) {
 	storetest.EachEngine(t, func(t *testing.T, env *storetest.Env) {
 		x := fixture.NewAgent(t, env)
-		list := taskList(t, env, x)
+		list := fixture.NewCleanedTaskList(t, env, x)
 		a := actor(t, env, x)
 		made, err := create(t, env, list, a, NewTask{Subject: "s"})
 		check(t, err)
@@ -146,13 +142,11 @@ func TestRule_task_14_LeaseTimes(t *testing.T) {
 		got, err := claimIt(t.Context(), env, list, made.TaskID, a, &offset)
 		check(t, err)
 		stored := func() time.Time {
-			key := messages.TaskKey{TaskID: made.TaskID, Revision: ownerInt(t, env, "SELECT revision FROM tasks WHERE id = "+env.DB.Dialect().Placeholder(1), made.TaskID)} //nolint:gosec // dialect placeholder only
-			revs, err := messages.NewStore(env.DB).TaskRevisions(t.Context(), env.DB.SQL(), []messages.TaskKey{key})
-			check(t, err)
-			if revs[key].LeasedUntil == nil {
+			r := head(t, env, made.TaskID)
+			if r.LeasedUntil == nil {
 				t.Fatal("no lease stored")
 			}
-			return *revs[key].LeasedUntil
+			return *r.LeasedUntil
 		}
 		want := time.Date(2030, 1, 1, 0, 0, 0, 123e6, time.UTC)
 		if !got.LeasedUntil.Equal(want) || !stored().Equal(want) {
@@ -173,20 +167,18 @@ func TestRule_task_14_LeaseTimes(t *testing.T) {
 func TestRule_task_31(t *testing.T) {
 	storetest.EachEngine(t, func(t *testing.T, env *storetest.Env) {
 		x := fixture.NewAgent(t, env)
-		list, elsewhere := taskList(t, env, x), taskList(t, env, x)
+		list, elsewhere := fixture.NewCleanedTaskList(t, env, x), fixture.NewCleanedTaskList(t, env, x)
 		a := actor(t, env, x)
-		add := func(n NewTask) int64 {
+		put := func(n NewTask) int64 {
 			t.Helper()
 			n.Subject = "s"
-			got, err := create(t, env, list, a, n)
-			check(t, err)
-			return got.TaskID
+			return add(t, env, list, a, n)
 		}
-		first := add(NewTask{})
-		last := add(NewTask{})
-		before := add(NewTask{Before: &first})
-		after := add(NewTask{After: &first})
-		sub := add(NewTask{Parent: &first})
+		first := put(NewTask{})
+		last := put(NewTask{})
+		before := put(NewTask{Before: &first})
+		after := put(NewTask{After: &first})
+		sub := put(NewTask{Parent: &first})
 		nodes, err := newStore(env).skeleton(t.Context(), env.DB.SQL(), list)
 		check(t, err)
 		if got, want := NewTree(nodes).Order(), []int64{before, first, sub, after, last}; !reflect.DeepEqual(got, want) {
@@ -220,7 +212,7 @@ func rows(t *testing.T, env *storetest.Env, list int64) [3]int64 {
 func TestRule_task_60_62(t *testing.T) {
 	storetest.EachEngine(t, func(t *testing.T, env *storetest.Env) {
 		x := fixture.NewAgent(t, env)
-		list, elsewhere := taskList(t, env, x), taskList(t, env, x)
+		list, elsewhere := fixture.NewCleanedTaskList(t, env, x), fixture.NewCleanedTaskList(t, env, x)
 		a := actor(t, env, x)
 		a.Context = map[string]string{"host": "one", "empty": ""}
 		made, err := create(t, env, list, a, NewTask{Subject: "s", Metadata: map[string]string{"k": "v", "empty": ""}})
@@ -285,7 +277,7 @@ func TestRule_task_60_62(t *testing.T) {
 func TestRule_api_30_Charge(t *testing.T) {
 	storetest.EachEngine(t, func(t *testing.T, env *storetest.Env) {
 		x := fixture.NewAgent(t, env)
-		list := taskList(t, env, x)
+		list := fixture.NewCleanedTaskList(t, env, x)
 		a := actor(t, env, x)
 		a.Context = map[string]string{"host": "h"}
 		var charged []int64
@@ -368,7 +360,7 @@ func TestRule_api_30_Charge(t *testing.T) {
 func TestWrite_OverlappingCreates(t *testing.T) {
 	storetest.EachEngine(t, func(t *testing.T, env *storetest.Env) {
 		x, y := fixture.NewAgent(t, env), fixture.NewAgent(t, env)
-		list := taskList(t, env, x)
+		list := fixture.NewCleanedTaskList(t, env, x)
 		add := func(a Actor) func(context.Context) (Item, error) {
 			return func(ctx context.Context) (Item, error) {
 				return inTx(ctx, env, a.Sender, func(tx *sql.Tx) (Item, error) {

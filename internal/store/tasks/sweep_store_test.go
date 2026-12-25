@@ -97,7 +97,7 @@ func passLease(t *testing.T, env *storetest.Env, task int64) {
 func TestRule_task_15(t *testing.T) {
 	storetest.EachEngine(t, func(t *testing.T, env *storetest.Env) {
 		x := fixture.NewAgent(t, env)
-		list := taskList(t, env, x)
+		list := fixture.NewCleanedTaskList(t, env, x)
 		ax := actor(t, env, x)
 		later := time.Now().UTC().Add(time.Hour)
 		const long, short = time.Hour, 5 * time.Minute
@@ -157,7 +157,7 @@ func TestRule_task_15(t *testing.T) {
 func TestRule_task_16(t *testing.T) {
 	storetest.EachEngine(t, func(t *testing.T, env *storetest.Env) {
 		x, owner := fixture.NewAgent(t, env), fixture.NewAgent(t, env)
-		list := taskList(t, env, x)
+		list := fixture.NewCleanedTaskList(t, env, x)
 		ax := actor(t, env, x)
 		ax.Context = map[string]string{"host": "one"}
 		priority := 2
@@ -190,7 +190,7 @@ func TestRule_task_16(t *testing.T) {
 func TestRule_task_64_identity_71(t *testing.T) {
 	storetest.EachEngine(t, func(t *testing.T, env *storetest.Env) {
 		x, gone := fixture.NewAgent(t, env), fixture.NewAgent(t, env)
-		list := taskList(t, env, x)
+		list := fixture.NewCleanedTaskList(t, env, x)
 		ax := actor(t, env, x)
 		later := time.Now().UTC().Add(time.Hour)
 		held := running(t, env, list, ax, gone.ID, &later)
@@ -227,7 +227,7 @@ func TestRule_task_64_identity_71(t *testing.T) {
 func dueTasks(t *testing.T, env *storetest.Env, n int) (list int64, ids []int64) {
 	t.Helper()
 	x := fixture.NewAgent(t, env)
-	list = taskList(t, env, x)
+	list = fixture.NewCleanedTaskList(t, env, x)
 	a := actor(t, env, x)
 	for range n {
 		later := time.Now().UTC().Add(time.Hour)

@@ -20,6 +20,10 @@ import (
 // in between.
 
 // Get returns the current revision of a task or comment of the list.
+//
+// shortcut: one task reads the whole list's skeleton and comment counts, move
+// to stored derived fields and a count of this task's comments when a list
+// outgrows that.
 func (s *Store) Get(ctx context.Context, q dialect.Queryer, list, task int64) (Item, error) {
 	nodes, err := s.skeleton(ctx, q, list)
 	if err != nil {
@@ -99,8 +103,7 @@ func (s *Store) List(ctx context.Context, q dialect.Queryer, list, after int64, 
 	if err != nil {
 		return nil, 0, err
 	}
-	keys, more := cut(rest, limit)
-	revisions, err := s.revisions(ctx, q, keys)
+	revisions, more, err := s.page(ctx, q, rest, limit)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -108,7 +111,7 @@ func (s *Store) List(ctx context.Context, q dialect.Queryer, list, after int64, 
 		items = append(items, derive(tree, r, counts[r.TaskID]))
 	}
 	if more {
-		next = keys[len(keys)-1].TaskID
+		next = revisions[len(revisions)-1].TaskID
 	}
 	return items, next, nil
 }
@@ -140,8 +143,7 @@ func (s *Store) Comments(ctx context.Context, q dialect.Queryer, list, task, aft
 	if err != nil {
 		return nil, 0, err
 	}
-	keys, more := cut(rest, limit)
-	revisions, err := s.revisions(ctx, q, keys)
+	revisions, more, err := s.page(ctx, q, rest, limit)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -149,7 +151,7 @@ func (s *Store) Comments(ctx context.Context, q dialect.Queryer, list, task, aft
 		items = append(items, derive(nil, r, 0)) // a comment needs no tree
 	}
 	if more {
-		next = keys[len(keys)-1].TaskID
+		next = revisions[len(revisions)-1].TaskID
 	}
 	return items, next, nil
 }
@@ -179,8 +181,7 @@ func (s *Store) History(ctx context.Context, q dialect.Queryer, list, task, befo
 	if err != nil {
 		return nil, 0, err
 	}
-	keys, more := cut(rest, limit)
-	revisions, err := s.revisions(ctx, q, keys)
+	revisions, more, err := s.page(ctx, q, rest, limit)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -188,7 +189,7 @@ func (s *Store) History(ctx context.Context, q dialect.Queryer, list, task, befo
 		items = append(items, Item{TaskRevision: r})
 	}
 	if more {
-		next = keys[len(keys)-1].Revision
+		next = revisions[len(revisions)-1].Revision
 	}
 	return items, next, nil
 }
@@ -214,6 +215,13 @@ func cut(rest []sized, limit int) (keys []messages.TaskKey, more bool) {
 	return keys, false
 }
 
+// page reads the revisions of the page that cut takes from rest.
+func (s *Store) page(ctx context.Context, q dialect.Queryer, rest []sized, limit int) (revisions []messages.TaskRevision, more bool, err error) {
+	keys, more := cut(rest, limit)
+	revisions, err = s.revisions(ctx, q, keys)
+	return revisions, more, err
+}
+
 // sizes runs a statement that selects task id, revision and size_bytes.
 func (s *Store) sizes(ctx context.Context, q dialect.Queryer, stmt string, args ...any) ([]sized, error) {
 	rows, err := q.QueryContext(ctx, stmt, args...)
@@ -236,7 +244,7 @@ func (s *Store) sizes(ctx context.Context, q dialect.Queryer, stmt string, args 
 }
 
 // revisions reads the revisions named by keys, in their order. Each is one the
-// caller just saw, so a missing one is an internal error, as in load.
+// caller just saw, so a missing one is an internal error.
 func (s *Store) revisions(ctx context.Context, q dialect.Queryer, keys []messages.TaskKey) ([]messages.TaskRevision, error) {
 	found, err := s.messages.TaskRevisions(ctx, q, keys)
 	if err != nil {

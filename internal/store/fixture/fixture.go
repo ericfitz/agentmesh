@@ -169,6 +169,29 @@ func NewTaskList(t *testing.T, env *storetest.Env, creator Agent, acl ...access.
 	return newChannel(t, env, creator, access.ChannelTasks, acl)
 }
 
+// NewCleanedTaskList is NewTaskList for a store test that writes tasks: its
+// task rows and messages are removed when the test ends.
+func NewCleanedTaskList(t *testing.T, env *storetest.Env, creator Agent) int64 {
+	t.Helper()
+	ch := NewTaskList(t, env, creator)
+	p := env.DB.Dialect().Placeholder(1)
+	t.Cleanup(func() {
+		mine := " WHERE task_id IN (SELECT id FROM tasks WHERE channel_id = " + p + ")"
+		for _, q := range []string{
+			"DELETE FROM messages WHERE channel_id = " + p,
+			"DELETE FROM task_revision_maps" + mine,
+			"DELETE FROM task_revisions" + mine,
+			"DELETE FROM tasks WHERE channel_id = " + p + " AND parent_id IS NOT NULL",
+			"DELETE FROM tasks WHERE channel_id = " + p,
+		} {
+			if _, err := env.Owner.ExecContext(context.WithoutCancel(t.Context()), q, ch); err != nil {
+				t.Fatal(env.DB.Describe("fixture: task list cleanup", err))
+			}
+		}
+	})
+	return ch
+}
+
 func newChannel(t *testing.T, env *storetest.Env, creator Agent, kind access.ChannelKind, acl []access.Entry) int64 {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)

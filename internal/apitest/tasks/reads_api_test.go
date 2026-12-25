@@ -188,29 +188,6 @@ func TestRule_task_18_access_Reads(t *testing.T) {
 	}
 }
 
-func TestRule_task_15_Api(t *testing.T) {
-	in, a, list := setup(t)
-	lease := obj{"leased_until": time.Now().Add(time.Hour).UTC().Format("2006-01-02T15:04:05.000Z")}
-	expired := id(create(t, in, a, list, obj{"subject": "expired"}))
-	held := id(create(t, in, a, list, obj{"subject": "held"}))
-	for _, task := range []int64{expired, held} {
-		call(t, in, a, 200, "POST", taskURL(list, task)+"/claim", lease)
-	}
-	expireLease(t, in, expired)
-	// Past the grace for both: only the lease protects the held one.
-	d := in.Env.DB.Dialect()
-	stmt := "UPDATE messages SET created_at = " + d.NowPlusMillis(d.Placeholder(1)) + " WHERE channel_id = " + d.Placeholder(2) //nolint:gosec // dialect text only
-	if _, err := in.Env.Owner.ExecContext(t.Context(), stmt, -(24 * time.Hour).Milliseconds(), list); err != nil {
-		t.Fatal(err)
-	}
-	if got := get(t, in, a, taskURL(list, expired)); got["status"] != "pending" || got["owner"] != nil || got["reclaimed_from"] != float64(a.ID) {
-		t.Errorf("expired lease %v", got)
-	}
-	if got := get(t, in, a, taskURL(list, held)); got["status"] != "in_progress" || got["owner"] != float64(a.ID) {
-		t.Errorf("unexpired lease %v", got)
-	}
-}
-
 func TestRule_task_16_identity_71(t *testing.T) {
 	in, a, _ := setup(t)
 	b := fixture.NewAgent(t, in.Env)
