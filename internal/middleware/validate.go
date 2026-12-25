@@ -223,6 +223,7 @@ func Validate(doc *openapi3.T, table *opmeta.Table, unsupported *Unsupported) fu
 			if op.MergePatch {
 				req, known := required[op.ID]
 				removable = removableNulls(raw, req, known)
+				r = r.WithContext(context.WithValue(r.Context(), patchNullsKey{}, removable))
 			}
 			if errs := validateSchema(r.Context(), doc, item, op, params, r, query, raw, schema, removable); errs != nil {
 				refuse(w, r, errs)
@@ -244,6 +245,16 @@ func Validate(doc *openapi3.T, table *opmeta.Table, unsupported *Unsupported) fu
 	}
 }
 
+type patchNullsKey struct{}
+
+// PatchNulls returns the top-level members a merge-patch body sent as null
+// (api-04), sorted; nil for any other request. A member the create operation
+// requires is not listed: validation refuses its null.
+func PatchNulls(ctx context.Context) []string {
+	s, _ := ctx.Value(patchNullsKey{}).([]string)
+	return s
+}
+
 // removableNulls lists the top-level members of a merge patch set to null
 // that the create operation does not require: in an update null removes
 // such a member (api-04), so it is not validated as a value. Without a
@@ -262,6 +273,7 @@ func removableNulls(raw []byte, required []string, known bool) []string {
 			out = append(out, k)
 		}
 	}
+	slices.Sort(out)
 	return out
 }
 

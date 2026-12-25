@@ -1,13 +1,24 @@
 package httpserver
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
 	"net/netip"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/getkin/kin-openapi/openapi3"
+
 	"github.com/ericfitz/agentmesh/internal/access"
+	"github.com/ericfitz/agentmesh/internal/middleware"
+	"github.com/ericfitz/agentmesh/internal/opmeta"
+	"github.com/ericfitz/agentmesh/internal/problem"
+	"github.com/ericfitz/agentmesh/internal/ratelimit"
 )
 
 var fixedInstant = time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
@@ -325,5 +336,84 @@ func TestNew_DefaultLimits(t *testing.T) {
 	}
 	if rec := ts.ServeDirect(ts.NewRequest("", "POST", pathMessages, xs(1), as)); rec.Code != 429 {
 		t.Errorf("1 byte over 8 MiB: %d, want 429", rec.Code)
+	}
+}
+
+// api-30: a task write charges its stored size against the write-bytes
+// bucket, less the body bytes already charged for the request.
+func TestRule_api_30_ChargeStored(t *testing.T) {
+	now := func() time.Time { return time.Date(2026, 12, 13, 0, 0, 0, 0, time.UTC) }
+	bob := access.NewPrincipal(2, "bob", access.Agent, false, nil, time.Time{})
+	// run sends a request of alice through WriteBytes; body "" is none.
+	run := func(lim *ratelimit.Limiter, contentWrite bool, body string, handle func(context.Context)) {
+		t.Helper()
+		around, check := middleware.WriteBytes(lim)
+		ran := false
+		final := http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+			ran = true
+			handle(r.Context())
+		})
+		mux := http.NewServeMux()
+		mux.Handle("POST /{$}", final)
+		routes := map[string]*opmeta.Op{"POST /{$}": {ID: "op", Method: http.MethodPost, ContentWrite: contentWrite, Spec: &openapi3.Operation{RequestBody: &openapi3.RequestBodyRef{}}}}
+		h := middleware.BodyGuard(middleware.Operation(mux, routes)(around(middleware.BodyRead(1<<10, time.Second)(check(final)))))
+		ctx := access.WithPrincipal(t.Context(), alice)
+		h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequestWithContext(ctx, http.MethodPost, "/", strings.NewReader(body)))
+		if !ran {
+			t.Fatal("the handler did not run")
+		}
+	}
+	charge := func(ctx context.Context, n int64) {
+		t.Helper()
+		if err := middleware.ChargeStored(ctx, n); err != nil {
+			t.Fatalf("ChargeStored(%d): %v", n, err)
+		}
+	}
+	// left checks that p's bucket holds exactly n.
+	left := func(lim *ratelimit.Limiter, p access.Principal, n int) {
+		t.Helper()
+		if ok, _ := lim.Allow(strconv.FormatInt(p.IdentityID(), 10), n); !ok {
+			t.Errorf("less than %d left", n)
+		}
+		if ok, _ := lim.Allow(strconv.FormatInt(p.IdentityID(), 10), 1); ok {
+			t.Errorf("more than %d left", n)
+		}
+	}
+	wantRefused := func(err error) {
+		t.Helper()
+		var p *problem.Error
+		if !errors.As(err, &p) || p.Code != problem.RateLimited || p.RetryAfter <= 0 {
+			t.Errorf("err = %v, want rate_limited with Retry-After", err)
+		}
+	}
+	body := strings.Repeat("x", 300)
+
+	// No body.
+	lim := ratelimit.New(1000, 16, now)
+	run(lim, false, "", func(ctx context.Context) { charge(ctx, 400) })
+	left(lim, alice, 600)
+	left(lim, bob, 1000)
+
+	// Body not charged twice.
+	lim = ratelimit.New(1000, 16, now)
+	run(lim, true, body, func(ctx context.Context) { charge(ctx, 400) })
+	left(lim, alice, 600)
+	lim = ratelimit.New(1000, 16, now)
+	run(lim, true, body, func(ctx context.Context) { charge(ctx, 250) })
+	left(lim, alice, 700)
+
+	// Over the limit.
+	lim = ratelimit.New(1000, 16, now)
+	run(lim, false, "", func(ctx context.Context) { charge(ctx, 400) })
+	run(lim, false, "", func(ctx context.Context) { wantRefused(middleware.ChargeStored(ctx, 601)) })
+	left(lim, alice, 600)
+	lim = ratelimit.New(1000, 16, now)
+	run(lim, false, "", func(ctx context.Context) { wantRefused(middleware.ChargeStored(ctx, 1001)) })
+	left(lim, alice, 1000)
+
+	// No record.
+	var p *problem.Error
+	if err := middleware.ChargeStored(t.Context(), 1); !errors.As(err, &p) || p.Code != problem.Internal {
+		t.Errorf("err = %v, want internal", err)
 	}
 }
