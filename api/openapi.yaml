@@ -57,7 +57,7 @@ tags:
 - name: Status
   description: Agent statuses.
 - name: Task
-  description: Tasks. Every operation here names a channel of kind `tasks`; on a channel of another kind it is refused with `validation` (task-18).
+  description: Tasks. Every operation here names a channel of kind `tasks`; on a channel of another kind it is refused with `validation` (task-18). A task write is charged the stored size of every revision it writes against `rate_write_bytes_per_minute`, and over the limit it is `rate_limited` and writes nothing (api-30).
 - name: Users
   description: 'The users list: who may sign in.'
 paths:
@@ -2097,7 +2097,7 @@ paths:
       description: |-
         Access: task list `read` (access table). Rules: task-32, task-33 to task-35, task-41, task-42, task-52, task-65, api-40, api-41.
 
-        Lists tasks in depth-first tree order by rank, each with its `depth`; with `ready: true` only ready tasks, flat, by priority then tree order. Comments and deferred tasks are left out unless asked; the page reports how many deferred tasks it left out. A page holds at most `limit` items and 1 MiB of stored task content (the first item is always included); a short page is not the end, only a missing `next_cursor` is (task-65). Shares the per-identity concurrent request limit (api-30).
+        Lists tasks in depth-first tree order by rank, each with its `depth`; with `ready: true` only ready tasks, flat, by priority then tree order. Comments are never listed: `list_task_comments` reads them (task-42). Deferred tasks are left out unless asked; the page reports how many it left out. A page holds at most `limit` items and 1 MiB of stored task content (the first item is always included); a short page is not the end, only a missing `next_cursor` is (task-65). Shares the per-identity concurrent request limit (api-30).
       parameters:
       - $ref: '#/components/parameters/RequestId'
       - $ref: '#/components/parameters/PathChannelId'
@@ -2119,15 +2119,6 @@ paths:
         schema:
           $ref: '#/components/schemas/IdentityId'
         example: 7
-      - name: include_comments
-        in: query
-        description: Include comments (task-42).
-        required: false
-        schema:
-          type: boolean
-          default: false
-          example: false
-        example: false
       - name: include_deferred
         in: query
         description: Include deferred tasks (task-52).

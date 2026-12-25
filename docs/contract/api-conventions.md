@@ -68,7 +68,7 @@ The OAuth endpoints answer their RFCs' error bodies (`invalid_client`, `invalid_
 
 ## Rate limits
 
-**api-30** Rate limits are per identity, shared by all its sessions: `rate_requests_per_minute` (default 600) for all operations, and `rate_write_bytes_per_minute` (default 8 MiB) for the bodies of content writes (inspect-01's operations). `health`, `/livez` and the metrics listener are not limited. A write refused by inspection is charged (archive ADR 0013 decision 13).
+**api-30** Rate limits are per identity, shared by all its sessions: `rate_requests_per_minute` (default 600) for all operations, and `rate_write_bytes_per_minute` (default 8 MiB) for the bodies of content writes (inspect-01's operations). `health`, `/livez` and the metrics listener are not limited. A write refused by inspection is charged (archive ADR 0013 decision 13). A task write is charged, against the same `rate_write_bytes_per_minute`, the stored size (task-65) of every revision it writes: its own task's, a claim's or a release's, and the revisions a `blocks` write adds to other tasks. Body bytes already charged for the request are not charged again. The charge is made before anything is written: a request over the limit is refused with `rate_limited` (api-31) and writes nothing, and one whose stored size exceeds the whole per-minute limit is always refused. A replay (api-51) and an update that changes nothing are not charged for revisions they do not write. Revisions the server writes on its own account (task-64) are charged to nobody.
 
 Each replica admits at most two concurrent requests per authenticated identity that can lock the caller’s identity row, read channel history (`history`, message-50) or read a task list (`get_task`, `list_tasks`, `list_task_comments`, `task_history`), or one if the request pool has fewer than four connections. All sessions and credentials of the same identity share this limit, so a client reading `history` while its `receive` or another counted operation is in flight can receive HTTP 429 `rate_limited` with `Retry-After: 1` (api-31) and should retry. An administrator acts under the administrator’s own limit. A watch counts while arming and during any lock-taking cleanup, and releases its slot while waiting. Admission happens after authentication and before starting the first transaction or looking up any target object: after authentication, an over-limit request uses no connection and is refused immediately.
 
@@ -325,3 +325,9 @@ Each replica admits at most two concurrent requests per authenticated identity t
 - Sources: security review of the tasks slice design (2026-12-24): a task read can make the server write reclaims and returns up to 1 MiB, as `history` does, but was not counted.
 - Choice: api-30 names `get_task`, `list_tasks`, `list_task_comments` and `task_history` beside `history`.
 - Call: proposal
+
+### Stored bytes are charged
+- Sources: security re-review of the tasks slice design (2026-12-25): every task change stores a full copy of the task (up to about 99 KiB) while `rate_write_bytes_per_minute` counted only the request body, and a `blocks` write copies up to 32 other tasks, so one identity could store about 1 GiB a minute.
+- Options: count stored bytes against the existing limit; a separate limit; store less.
+- Choice: api-30 charges the stored size of every revision a task write writes to `rate_write_bytes_per_minute`, with no new setting; reclaims are charged to nobody.
+- Call: Eric, 2026-12-25
