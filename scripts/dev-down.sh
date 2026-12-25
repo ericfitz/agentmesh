@@ -70,7 +70,7 @@ if ((prune)); then
 		objects=$("${list[@]}" --filter 'label=agentmesh.worktree') || die "docker $kind ls failed"
 		for o in $objects; do
 			labels=$(docker "$kind" inspect "$o" | jq -r '.[0] | (.Config.Labels // .Labels) | .["com.docker.compose.project"] // "", .["agentmesh.worktree"] // ""') ||
-				die "could not read the labels of $kind $o"
+				continue # gone since the listing: its project was pruned above, or its own dev-down ran
 			{ IFS= read -r p && IFS= read -r wt; } <<<"$labels" || continue
 			# A path that is not one line is not one dev-up wrote whole: kept.
 			[[ $p =~ ^agentmesh-wt-[0-9a-f]{8}$ && -n $wt && $labels == "$p"$'\n'"$wt" ]] || continue
