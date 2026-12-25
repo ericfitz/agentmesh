@@ -203,7 +203,7 @@ func TestCatalog_OwnerSession(t *testing.T) {
 			if err != nil {
 				t.Fatal(safe(env.DB, err))
 			}
-			if len(applied(got).Tables) != 28 || !reflect.DeepEqual(got, want) {
+			if len(applied(got).Tables) != storetest.CatalogTables || !reflect.DeepEqual(got, want) {
 				t.Fatalf("snapshot with search_path public:\n got %+v\nwant %+v", got, want)
 			}
 		}
@@ -430,7 +430,7 @@ func TestSchema_IDMax(t *testing.T) {
 		}
 		var want []string
 		for _, tb := range []string{"admin_refs", "bootstrap_bindings", "channels", "credential_keys", "credentials", "enroll_tokens",
-			"identities", "idem_receipts", "probe", "probe_parent", "reg_tokens", "scopes", "server_tokens", "sessions", "subscriptions"} {
+			"identities", "idem_receipts", "probe", "probe_parent", "reg_tokens", "scopes", "server_tokens", "sessions", "subscriptions", "tasks"} {
 			want = append(want, tb+".id=9007199254740991")
 		}
 		slices.Sort(want) // the query's ORDER BY follows each engine's collation

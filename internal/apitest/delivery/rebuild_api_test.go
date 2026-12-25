@@ -101,7 +101,7 @@ func TestReceive_RebuildRedactedMessage(t *testing.T) {
 	db := r.in.Env.DB
 	d := db.Dialect()
 	//nolint:gosec // The dialect supplies only placeholders. All values are bound.
-	if _, err := r.in.Env.Owner.ExecContext(t.Context(), "UPDATE messages SET redacted="+d.Placeholder(1)+" WHERE seq="+d.Placeholder(2), d.Bool(true), seq); err != nil {
+	if _, err := r.in.Env.Owner.ExecContext(t.Context(), "UPDATE messages SET content=NULL, redacted="+d.Placeholder(1)+" WHERE seq="+d.Placeholder(2), d.Bool(true), seq); err != nil {
 		t.Fatal(db.Describe("test: redact", err))
 	}
 	again := r.batch(t, nil, seq)

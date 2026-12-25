@@ -895,7 +895,7 @@ func TestMessages_RedactedReadsEmpty(t *testing.T) {
 		out, err := appendOn(t.Context(), env.DB, messages.NewMessage{ChannelID: ch, Sender: view(t, env, a), Content: "secret", Subject: "s", Metadata: map[string]string{"k": "v"}, SenderMayRead: true}, nil)
 		check(t, err)
 		d := env.DB.Dialect()
-		ownerExec(t, env, "UPDATE messages SET redacted = "+d.Placeholder(1)+" WHERE seq = "+d.Placeholder(2), d.Bool(true), out.Seq)
+		ownerExec(t, env, "UPDATE messages SET content = NULL, redacted = "+d.Placeholder(1)+" WHERE seq = "+d.Placeholder(2), d.Bool(true), out.Seq)
 		got := history(t, env, messages.HistoryQuery{ChannelID: ch, Limit: 1}).Items[0]
 		if !got.Redacted || got.Content != "" || got.Subject != "" || got.Metadata != nil {
 			t.Fatalf("redacted message: %+v", got)

@@ -243,7 +243,7 @@ CREATE TABLE acl_groups (
     CONSTRAINT aclg_pk PRIMARY KEY (channel_id, group_name)
 )
 
--- +stmt table messages(seq,channel_id,sender_id,sender_kind,session_id,display_name,created_at,msg_type,subject,content,reply_to,thread_root,redacted,size_bytes)
+-- +stmt table messages(seq,channel_id,sender_id,sender_kind,session_id,display_name,created_at,msg_type,subject,content,reply_to,thread_root,redacted,size_bytes,task_id,task_revision)
 CREATE TABLE messages (
     seq bigint NOT NULL,
     channel_id bigint NOT NULL CONSTRAINT msg_channel_id_fk REFERENCES channels (id),
@@ -256,12 +256,16 @@ CREATE TABLE messages (
     msg_type text COLLATE "C" NOT NULL CONSTRAINT msg_msg_type_len CHECK (octet_length(msg_type) <= 12)
         CONSTRAINT msg_msg_type_ck CHECK (msg_type IN ('chat', 'task', 'memory', 'acl_change', 'notice')),
     subject text COLLATE "C" CONSTRAINT msg_subject_len CHECK (octet_length(subject) <= 200),
-    content text COLLATE "C" NOT NULL CONSTRAINT msg_content_len CHECK (octet_length(content) <= 65536),
+    content text COLLATE "C" CONSTRAINT msg_content_len CHECK (octet_length(content) <= 65536),
     reply_to bigint,
     thread_root bigint NOT NULL,
     redacted boolean NOT NULL,
     size_bytes bigint NOT NULL CONSTRAINT msg_size_bytes_ck CHECK (size_bytes >= 1),
-    CONSTRAINT msg_pk PRIMARY KEY (seq)
+    task_id bigint,
+    task_revision bigint,
+    CONSTRAINT msg_pk PRIMARY KEY (seq),
+    CONSTRAINT msg_content_ck CHECK ((content IS NOT NULL AND msg_type = 'chat' AND redacted = false) OR (content IS NULL AND (msg_type <> 'chat' OR redacted = true))),
+    CONSTRAINT msg_task_ck CHECK ((msg_type = 'task' AND task_id IS NOT NULL AND task_revision IS NOT NULL) OR (msg_type <> 'task' AND task_id IS NULL AND task_revision IS NULL))
 )
 
 -- +stmt index msg_channel_seq_ix messages(channel_id,seq)
@@ -273,12 +277,74 @@ CREATE INDEX msg_channel_thread_seq_ix ON messages (channel_id, thread_root, seq
 -- +stmt index msg_sender_id_ix messages(sender_id)
 CREATE INDEX msg_sender_id_ix ON messages (sender_id)
 
+-- +stmt index msg_task_rev_uq messages(task_id,task_revision) unique
+CREATE UNIQUE INDEX msg_task_rev_uq ON messages (task_id, task_revision)
+
 -- +stmt table message_metadata(seq,meta_key,meta_value)
 CREATE TABLE message_metadata (
     seq bigint NOT NULL CONSTRAINT mmeta_seq_fk REFERENCES messages (seq),
     meta_key text COLLATE "C" NOT NULL CONSTRAINT mmeta_meta_key_len CHECK (octet_length(meta_key) <= 64),
     meta_value text COLLATE "C" NOT NULL CONSTRAINT mmeta_meta_value_len CHECK (octet_length(meta_value) <= 1024),
     CONSTRAINT mmeta_pk PRIMARY KEY (seq, meta_key)
+)
+
+-- +stmt table tasks(id,channel_id,revision,is_comment,parent_id,rank_key,status,owner_id,priority,leased_until)
+CREATE TABLE tasks (
+    id bigint GENERATED ALWAYS AS IDENTITY (MAXVALUE 9007199254740991),
+    channel_id bigint NOT NULL CONSTRAINT task_channel_id_fk REFERENCES channels (id),
+    revision bigint NOT NULL CONSTRAINT task_revision_ck CHECK (revision >= 1),
+    is_comment boolean NOT NULL,
+    parent_id bigint,
+    rank_key text COLLATE "C" CONSTRAINT task_rank_key_len CHECK (octet_length(rank_key) <= 64),
+    status text COLLATE "C" CONSTRAINT task_status_len CHECK (octet_length(status) <= 12)
+        CONSTRAINT task_status_ck CHECK (status IN ('pending', 'in_progress', 'completed', 'rejected')),
+    owner_id bigint CONSTRAINT task_owner_id_fk REFERENCES identities (id),
+    priority bigint CONSTRAINT task_priority_ck CHECK (priority BETWEEN 0 AND 4),
+    leased_until timestamptz(3),
+    CONSTRAINT task_pk PRIMARY KEY (id),
+    CONSTRAINT task_parent_id_fk FOREIGN KEY (parent_id) REFERENCES tasks (id),
+    CONSTRAINT task_comment_ck CHECK ((is_comment = false AND status IS NOT NULL AND rank_key IS NOT NULL) OR (is_comment = true AND parent_id IS NOT NULL AND status IS NULL AND rank_key IS NULL AND owner_id IS NULL AND priority IS NULL AND leased_until IS NULL)),
+    CONSTRAINT task_owner_ck CHECK (status <> 'in_progress' OR owner_id IS NOT NULL),
+    CONSTRAINT task_lease_ck CHECK (leased_until IS NULL OR status = 'in_progress')
+)
+
+-- +stmt index task_channel_status_ix tasks(channel_id,status)
+CREATE INDEX task_channel_status_ix ON tasks (channel_id, status)
+
+-- +stmt index task_parent_id_ix tasks(parent_id)
+CREATE INDEX task_parent_id_ix ON tasks (parent_id)
+
+-- +stmt index task_owner_id_ix tasks(owner_id)
+CREATE INDEX task_owner_id_ix ON tasks (owner_id)
+
+-- +stmt table task_revisions(task_id,revision,subject,description,size_bytes,status,owner_id,priority,rank_key,parent_id,leased_until,reclaimed_from,reclaimed_at)
+CREATE TABLE task_revisions (
+    task_id bigint NOT NULL CONSTRAINT trev_task_id_fk REFERENCES tasks (id),
+    revision bigint NOT NULL CONSTRAINT trev_revision_ck CHECK (revision >= 1),
+    subject text COLLATE "C" NOT NULL CONSTRAINT trev_subject_len CHECK (octet_length(subject) <= 200),
+    description text COLLATE "C" CONSTRAINT trev_description_len CHECK (octet_length(description) <= 65536),
+    size_bytes bigint NOT NULL CONSTRAINT trev_size_bytes_ck CHECK (size_bytes >= 1),
+    status text COLLATE "C" CONSTRAINT trev_status_len CHECK (octet_length(status) <= 12),
+    owner_id bigint,
+    priority bigint,
+    rank_key text COLLATE "C" CONSTRAINT trev_rank_key_len CHECK (octet_length(rank_key) <= 64),
+    parent_id bigint,
+    leased_until timestamptz(3),
+    reclaimed_from bigint,
+    reclaimed_at timestamptz(3),
+    CONSTRAINT trev_pk PRIMARY KEY (task_id, revision)
+)
+
+-- +stmt table task_revision_maps(task_id,revision,map_kind,map_key,map_value)
+CREATE TABLE task_revision_maps (
+    task_id bigint NOT NULL,
+    revision bigint NOT NULL,
+    map_kind text COLLATE "C" NOT NULL CONSTRAINT trmap_map_kind_len CHECK (octet_length(map_kind) <= 8)
+        CONSTRAINT trmap_map_kind_ck CHECK (map_kind IN ('metadata', 'context')),
+    map_key text COLLATE "C" NOT NULL CONSTRAINT trmap_map_key_len CHECK (octet_length(map_key) <= 64),
+    map_value text COLLATE "C" NOT NULL CONSTRAINT trmap_map_value_len CHECK (octet_length(map_value) <= 1024),
+    CONSTRAINT trmap_pk PRIMARY KEY (task_id, revision, map_kind, map_key),
+    CONSTRAINT trmap_revision_fk FOREIGN KEY (task_id, revision) REFERENCES task_revisions (task_id, revision)
 )
 
 -- +stmt table sessions(id,identity_id,display_name,hint,resume_hash,opened_at,lease_expires_at,closed_at,next_batch_no,last_acked_batch,pending_batch_no,watch_generation)
@@ -431,6 +497,15 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON messages TO ${RUNTIME_ROLE}
 
 -- +stmt grant
 GRANT SELECT, INSERT, UPDATE, DELETE ON message_metadata TO ${RUNTIME_ROLE}
+
+-- +stmt grant
+GRANT SELECT, INSERT, UPDATE, DELETE ON tasks TO ${RUNTIME_ROLE}
+
+-- +stmt grant
+GRANT SELECT, INSERT, UPDATE, DELETE ON task_revisions TO ${RUNTIME_ROLE}
+
+-- +stmt grant
+GRANT SELECT, INSERT, UPDATE, DELETE ON task_revision_maps TO ${RUNTIME_ROLE}
 
 -- +stmt grant
 GRANT SELECT, INSERT, UPDATE, DELETE ON sessions TO ${RUNTIME_ROLE}

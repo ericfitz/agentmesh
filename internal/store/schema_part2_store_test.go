@@ -267,6 +267,93 @@ func TestSchema_ClosedSets(t *testing.T) {
 	})
 }
 
+// TestSchema_TaskChecks: the database refuses a message whose content or task
+// columns disagree with its type, two messages of one revision, a task or
+// comment whose columns disagree with its form, and an unknown map kind.
+func TestSchema_TaskChecks(t *testing.T) {
+	storetest.EachEngine(t, func(t *testing.T, env *storetest.Env) {
+		d := env.DB.Dialect()
+		p := d.Placeholder
+		id := storetest.SeedIdentity(t, env, env.Unique("taskck"), access.Agent, false)
+		name := env.Unique("taskckch")
+		channel, err := d.InsertReturningID(t.Context(), env.DB.SQL(),
+			"INSERT INTO channels (name, live_name, kind, created_at) VALUES ("+p(1)+", "+p(2)+", 'tasks', "+d.Now()+")", name, name) //nolint:gosec // dialect text only; values are bound
+		if err != nil {
+			t.Fatal(safe(env.DB, err))
+		}
+		t.Cleanup(func() {
+			mine := " WHERE task_id IN (SELECT id FROM tasks WHERE channel_id = " + p(1) + ")"
+			for _, q := range []string{
+				"DELETE FROM messages WHERE channel_id = " + p(1),
+				"DELETE FROM task_revision_maps" + mine,
+				"DELETE FROM task_revisions" + mine,
+				"DELETE FROM tasks WHERE channel_id = " + p(1) + " AND parent_id IS NOT NULL",
+				"DELETE FROM tasks WHERE channel_id = " + p(1),
+				"DELETE FROM channels WHERE id = " + p(1),
+			} {
+				if err := runtimeExec(t, env, q, channel); err != nil {
+					t.Errorf("cleanup: %s", safe(env.DB, err))
+				}
+			}
+		})
+
+		// tasks: one row per task or comment.
+		ins := "INSERT INTO tasks (channel_id, revision, is_comment, parent_id, rank_key, status, owner_id, priority, leased_until) VALUES (" + //nolint:gosec // dialect text only; values are bound
+			p(1) + ", 1, " + p(2) + ", " + p(3) + ", " + p(4) + ", " + p(5) + ", " + p(6) + ", " + p(7) + ", "
+		var parent int64
+		parent, err = d.InsertReturningID(t.Context(), env.DB.SQL(), ins+"NULL)", channel, d.Bool(false), nil, "a", "pending", nil, 0)
+		if err != nil {
+			t.Fatal(safe(env.DB, err))
+		}
+		task := func(what string, want dialect.Class, comment bool, parent, rank, status, owner, priority any, leased bool) {
+			t.Helper()
+			lease := "NULL)"
+			if leased {
+				lease = d.Now() + ")"
+			}
+			wantErrClass(t, env, what, runtimeExec(t, env, ins+lease, channel, d.Bool(comment), parent, rank, status, owner, priority), want)
+		}
+		task("in_progress without an owner", dialect.Constraint, false, nil, "a", "in_progress", nil, nil, false)
+		task("in_progress with an owner and a lease", ok, false, nil, "a", "in_progress", id, 4, true)
+		task("lease on a pending task", dialect.Constraint, false, nil, "a", "pending", id, nil, true)
+		task("unknown status", dialect.Constraint, false, nil, "a", "bogus", nil, nil, false)
+		task("priority 5", dialect.Constraint, false, nil, "a", "pending", nil, 5, false)
+		task("comment with a status", dialect.Constraint, true, parent, nil, "pending", nil, nil, false)
+		task("comment", ok, true, parent, nil, nil, nil, nil, false)
+		task("task without a rank", dialect.Constraint, false, nil, nil, "pending", nil, nil, false)
+
+		// task_revisions and task_revision_maps.
+		rev := "INSERT INTO task_revisions (task_id, revision, subject, size_bytes) VALUES (" + p(1) + ", 1, 's', 1)" //nolint:gosec // dialect text only; values are bound
+		wantErrClass(t, env, "revision", runtimeExec(t, env, rev, parent), ok)
+		kv := "INSERT INTO task_revision_maps (task_id, revision, map_kind, map_key, map_value) VALUES (" + p(1) + ", 1, " + p(2) + ", 'k', 'v')" //nolint:gosec // dialect text only; values are bound
+		wantErrClass(t, env, "metadata entry", runtimeExec(t, env, kv, parent, "metadata"), ok)
+		wantErrClass(t, env, "context entry", runtimeExec(t, env, kv, parent, "context"), ok)
+		wantErrClass(t, env, "unknown map kind", runtimeExec(t, env, kv, parent, "bogus"), dialect.Constraint)
+
+		// messages: content exactly on an unredacted chat message, the task
+		// columns exactly on a task message, one message per revision.
+		msg := "INSERT INTO messages (seq, channel_id, sender_id, sender_kind, created_at, msg_type, content, task_id, task_revision, thread_root, redacted, size_bytes) VALUES (" + //nolint:gosec // dialect text only; values are bound
+			p(1) + ", " + p(2) + ", " + p(3) + ", 'agent', " + d.Now() + ", " + p(4) + ", " + p(5) + ", " + p(6) + ", " + p(7) + ", " + p(8) + ", " + p(9) + ", 1)"
+		seq := time.Now().UnixMicro() // within NUMBER(16); unique enough for one test
+		message := func(what string, want dialect.Class, typ string, content, taskID, revision any, redacted bool) {
+			t.Helper()
+			seq++
+			wantErrClass(t, env, what, runtimeExec(t, env, msg, seq, channel, id, typ, content, taskID, revision, seq, d.Bool(redacted)), want)
+		}
+		message("chat without content", dialect.Constraint, "chat", nil, nil, nil, false)
+		message("chat with content", ok, "chat", "c", nil, nil, false)
+		message("redacted chat with content", dialect.Constraint, "chat", "c", nil, nil, true)
+		message("redacted chat without content", ok, "chat", nil, nil, nil, true)
+		message("task message with content", dialect.Constraint, "task", "c", parent, 1, false)
+		message("task message without task_id", dialect.Constraint, "task", nil, nil, 1, false)
+		message("task message without task_revision", dialect.Constraint, "task", nil, parent, nil, false)
+		message("task message", ok, "task", nil, parent, 1, false)
+		message("chat with task_id", dialect.Constraint, "chat", "c", parent, nil, false)
+		message("second message of one revision", dialect.UniqueViolation, "task", nil, parent, 1, false)
+		message("message of the next revision", ok, "task", nil, parent, 2, false)
+	})
+}
+
 // TestSchema_NoCascades: no foreign key of the schema deletes or nulls its
 // children (the delete rules are NO ACTION).
 func TestSchema_NoCascades(t *testing.T) {
@@ -326,8 +413,8 @@ func TestSchema_EveryTableGranted(t *testing.T) {
 				t.Errorf("runtime SELECT on %s: %s", tb.Name, safe(env.DB, err))
 			}
 		}
-		if n != 25 {
-			t.Errorf("%d product tables, want 25", n)
+		if n != 28 {
+			t.Errorf("%d product tables, want 28", n)
 		}
 	})
 }
