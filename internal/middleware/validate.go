@@ -409,7 +409,7 @@ func paramErrors(name string, err error) []problem.MemberError {
 func bodyErrors(schema *openapi3.Schema, root map[string]any, err error) []problem.MemberError {
 	var out []problem.MemberError
 	for _, se := range schemaErrors(err) {
-		ptr := se.JSONPointer()
+		ptr := se.pointer
 		if se.SchemaField == "required" && se.Schema != nil {
 			obj, prefix := objectAt(root, ptr)
 			for _, name := range se.Schema.Required {
@@ -456,37 +456,44 @@ func objectAt(root map[string]any, ptr []string) (map[string]any, []string) {
 	return obj, ptr[:at]
 }
 
-// schemaErrors flattens err into its innermost schema errors.
-func schemaErrors(err error) []*openapi3.SchemaError {
-	var out []*openapi3.SchemaError
-	var walk func(error)
-	walk = func(err error) {
-		if err == nil {
-			return
-		}
-		var me openapi3.MultiError
-		if errors.As(err, &me) {
-			for _, e := range me {
-				walk(e)
-			}
-			return
-		}
-		var re *openapi3filter.RequestError
-		if errors.As(err, &re) {
-			walk(re.Err)
-			return
-		}
-		var se *openapi3.SchemaError
-		if errors.As(err, &se) {
-			var sub openapi3.MultiError
-			if se.Origin != nil && errors.As(se.Origin, &sub) && len(sub) > 0 && se.SchemaField != "oneOf" && se.SchemaField != "anyOf" {
-				walk(sub)
+// schemaError is a schema error and the JSON pointer of the value it is about.
+type schemaError struct {
+	*openapi3.SchemaError
+	pointer []string
+}
+
+// schemaErrors flattens err into its innermost schema errors. An error with
+// no pointer of its own (a refused key of a map, which is no value of the
+// body) takes the one of the error around it: the map's.
+func schemaErrors(err error) []schemaError {
+	var out []schemaError
+	var walk func(err error, around []string)
+	walk = func(err error, around []string) {
+		// One layer at a time: errors.As would reach through a schema error
+		// into the errors inside it and lose its pointer.
+		for ; err != nil; err = errors.Unwrap(err) {
+			switch e := err.(type) { //nolint:errorlint // walks the chain itself
+			case openapi3.MultiError:
+				for _, sub := range e {
+					walk(sub, around)
+				}
+				return
+			case *openapi3.SchemaError:
+				ptr := e.JSONPointer()
+				if len(ptr) == 0 {
+					ptr = around
+				}
+				var sub openapi3.MultiError
+				if e.Origin != nil && errors.As(e.Origin, &sub) && len(sub) > 0 && e.SchemaField != "oneOf" && e.SchemaField != "anyOf" {
+					walk(sub, ptr)
+					return
+				}
+				out = append(out, schemaError{e, ptr})
 				return
 			}
-			out = append(out, se)
 		}
 	}
-	walk(err)
+	walk(err, nil)
 	return out
 }
 

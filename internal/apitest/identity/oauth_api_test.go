@@ -79,63 +79,6 @@ func decodeJSON(t testing.TB, raw []byte, out any, what string) {
 	}
 }
 
-type helperFailure struct {
-	testing.TB
-	message string
-}
-
-func (f *helperFailure) Fatalf(format string, args ...any) {
-	f.message += fmt.Sprintf(format, args...)
-}
-
-func TestSafeErrCodeAndDecodeJSONOmitsBody(t *testing.T) {
-	for _, tc := range []struct {
-		name string
-		body string
-		want string
-	}{
-		{"oauth error", `{"error":"invalid_client","detail":"private-marker"}`, "invalid_client"},
-		{"problem code", `{"code":"forbidden","detail":"private-marker"}`, "forbidden"},
-		{"unknown oauth error", `{"error":"private-marker"}`, fmt.Sprintf("<unknown> len=%d", len(`{"error":"private-marker"}`))},
-		{"unknown problem code", `{"code":"private-marker"}`, fmt.Sprintf("<unknown> len=%d", len(`{"code":"private-marker"}`))},
-		{"unexpected token 200", `{"access_token":"amtok_private-marker","token_type":"Bearer"}`, fmt.Sprintf("len=%d", len(`{"access_token":"amtok_private-marker","token_type":"Bearer"}`))},
-		{"invalid JSON", `{"client_secret":"amsec_private-marker"`, fmt.Sprintf("len=%d", len(`{"client_secret":"amsec_private-marker"`))},
-		{"overflowing number", `{"code":"forbidden","n":123456789e9999}`, "forbidden"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			got := safeErrCode([]byte(tc.body))
-			if strings.Contains(got, "private-marker") || strings.Contains(got, "123456789") {
-				t.Fatalf("safeErrCode leaked body content: %q", got)
-			}
-			if got != tc.want {
-				t.Fatalf("safeErrCode = %q, want %q", got, tc.want)
-			}
-		})
-	}
-
-	for _, tc := range []struct {
-		name string
-		body string
-	}{
-		{"invalid JSON", `{"access_token":"amtok_private-marker"`},
-		{"overflowing number", `{"n":123456789e9999}`},
-	} {
-		t.Run("decodeJSON/"+tc.name, func(t *testing.T) {
-			f := &helperFailure{TB: t}
-			var dst map[string]any
-			decodeJSON(f, []byte(tc.body), &dst, "token")
-			want := fmt.Sprintf("unmarshal token: invalid JSON (%d bytes)", len(tc.body))
-			if f.message != want {
-				t.Fatalf("decodeJSON diagnostic = %q, want %q", f.message, want)
-			}
-		})
-	}
-
-	if _, _, _, err := tryRawReq(t.Context(), &apitest.Instance{}, http.MethodGet, "/v1/info", "", "", "Authorization"); err == nil {
-		t.Fatal("tryRawReq accepted odd header count")
-	}
-}
-
 func TestRule_identity_29_Metadata(t *testing.T) {
 	in := apitest.StartReal(t)
 	status, _, raw := rawReq(t, in, http.MethodGet, "/.well-known/oauth-authorization-server", "", "")

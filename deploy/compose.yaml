@@ -10,7 +10,8 @@
 # here sets a trust method. The image keeps trust on the container's own local
 # socket and loopback, reachable only through Docker's control (docker exec).
 #
-# The server (agentmesh-server:dev, built from deploy/Dockerfile) and its
+# The server (agentmesh-server:dev, or :<project> in a worktree, built from
+# deploy/Dockerfile) and its
 # one-shot schema-apply run only through scripts/dev-up.sh, which sets
 # AGENTMESH_DEV_UID and AGENTMESH_DEV_GID (the host user: the 0600 server key
 # is bind-mounted read-only and stays readable without loosening its mode).
@@ -28,7 +29,7 @@ name: agentmesh-dev
 # the same tag would leave different image ids, and dev-up would recreate the
 # containers each run).
 x-agentmesh-image: &agentmesh-image
-  image: agentmesh-server:dev
+  image: "agentmesh-server:${AGENTMESH_DEV_IMAGE_TAG:-dev}"
   pull_policy: never
   user: "${AGENTMESH_DEV_UID:-65532}:${AGENTMESH_DEV_GID:-65532}"
   restart: "no"

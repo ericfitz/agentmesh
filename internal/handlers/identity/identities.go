@@ -452,7 +452,7 @@ func retireError(reqCtx, txCtx context.Context, d kit.Deps, err error) error {
 	p := kit.Problem(d, err)
 	if pe, ok := errors.AsType[*problem.Error](p); ok && pe.Code == problem.Internal &&
 		errors.Is(txCtx.Err(), context.DeadlineExceeded) && reqCtx.Err() == nil {
-		return middleware.StoreProblem(dialect.LostConnection, false)
+		return middleware.StoreFailure{Problem: middleware.StoreProblem(dialect.LostConnection, false), Class: dialect.LostConnection}
 	}
 	return p
 }

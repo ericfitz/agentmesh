@@ -18,7 +18,6 @@ import (
 	"github.com/ericfitz/agentmesh/internal/secret"
 	"github.com/ericfitz/agentmesh/internal/store/dialect"
 	"github.com/ericfitz/agentmesh/internal/store/ora"
-	"github.com/ericfitz/agentmesh/internal/store/pg"
 )
 
 // sessionConnector wraps an engine's connector: every new connection runs the
@@ -28,35 +27,92 @@ type sessionConnector struct {
 	inner  driver.Connector
 	setup  string
 	redact []string
-	// oracle: every connection must be go-ora's; any other type is refused.
+	// d is the engine's dialect. For Oracle every connection must be go-ora's;
+	// any other type is refused.
 	// PostgreSQL needs pgx for the transaction cleanup signal.
-	oracle bool
-	isPG   func(driver.Conn) bool // replaced only by the raw socket setup test
+	d    dialect.Dialect
+	isPG func(driver.Conn) bool // replaced only by the raw socket setup test
 	// tlsQuery is the session protocol query (sessionProtocolQuery); only a
 	// store test sets another.
 	tlsQuery string
 	// tlsCheck is checkSessionTLS; unit tests over a fake go-ora session,
 	// which cannot answer a query, replace it.
 	tlsCheck func(context.Context, driver.QueryerContext, string) error
+	logins   *loginGate
 }
 
-func newSessionConnector(inner driver.Connector, setup string, oracle bool) *sessionConnector {
-	return &sessionConnector{inner: inner, setup: setup, oracle: oracle, tlsQuery: sessionProtocolQuery, tlsCheck: checkSessionTLS,
-		isPG: func(c driver.Conn) bool { _, ok := c.(*stdlib.Conn); return ok },
+func newSessionConnector(inner driver.Connector, setup string, engine dialect.Engine) *sessionConnector {
+	return &sessionConnector{inner: inner, setup: setup, d: DialectFor(engine), tlsQuery: sessionProtocolQuery, tlsCheck: checkSessionTLS,
+		logins: &loginGate{slots: make(chan struct{}, maxLogins)},
+		isPG:   func(c driver.Conn) bool { _, ok := c.(*stdlib.Conn); return ok },
 	}
 }
 
-// logRefusedLogin reports a login the database refused, naming the class and
-// the server code only (no user, host or driver text). Every physical
-// connection logs in here, so no caller has to.
-func (c *sessionConnector) logRefusedLogin(err error) {
-	var d dialect.Dialect = pg.Dialect{}
-	if c.oracle {
-		d = ora.Dialect{}
+const (
+	// loginRefusedDelay is how long a connector tries no login after a refused
+	// one: Oracle's default profile locks the account for a day after 10
+	// failures in a row, and any request can need a new connection.
+	// shortcut: a fixed delay, so logins resume up to this long after a fix
+	// made on the database's side (a restart ends it); make it a setting if
+	// that is too slow.
+	loginRefusedDelay = 5 * time.Minute
+	// maxLogins is how many logins one connector runs at once, so a full
+	// pool's first burst cannot fail 10 times before one refusal is seen.
+	// shortcut: per connector (the pool, the wake poller) and per replica; lower
+	// it if several replicas share an account that locks after few failures.
+	maxLogins = 2
+)
+
+// loginGate holds logins back after the database refused one (#249): until
+// loginRefusedDelay has passed every connect fails at once with that refusal.
+type loginGate struct {
+	slots   chan struct{}
+	mu      sync.Mutex
+	refused error // the last refusal; nil once a login was accepted
+	retryAt time.Time
+}
+
+// enter takes a login slot, or returns why no login may be tried. A nil error
+// must be followed by leave.
+func (g *loginGate) enter(ctx context.Context) error {
+	select {
+	case g.slots <- struct{}{}:
+	case <-ctx.Done():
+		return fmt.Errorf("connect: %w", ctx.Err())
 	}
-	if class := d.Classify(err); class == dialect.LoginRefused {
-		slog.Error("store: database login refused", "class", class.String(), "error", Describe(d, "login", err).Error())
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.refused != nil && time.Now().Before(g.retryAt) {
+		<-g.slots
+		return g.refused
 	}
+	return nil
+}
+
+// leave gives the slot back and records what the database answered: a refusal,
+// or an accepted login. A login that got no answer changes nothing.
+func (g *loginGate) leave(accepted bool, refused error) {
+	g.mu.Lock()
+	if refused != nil {
+		g.refused, g.retryAt = refused, time.Now().Add(loginRefusedDelay)
+	} else if accepted {
+		g.refused = nil
+	}
+	g.mu.Unlock()
+	<-g.slots
+}
+
+// refusedLogin reports whether err is a login the database refused, and logs
+// it, naming the class and the server code only (no user, host or driver
+// text). Every physical connection logs in here, so no caller has to.
+func (c *sessionConnector) refusedLogin(err error) bool {
+	class := c.d.Classify(err)
+	if class != dialect.LoginRefused {
+		return false
+	}
+	slog.Error("store: database login refused", "class", class.String(), "error", Describe(c.d, "login", err).Error(),
+		"next_login_seconds", int(loginRefusedDelay.Seconds()))
+	return true
 }
 
 // errUnknownOracleConn refuses an Oracle connection of a type other than
@@ -67,23 +123,52 @@ var errUnknownPGConn = errors.New("store: the PostgreSQL driver returned a conne
 
 func (c *sessionConnector) Driver() driver.Driver { return c.inner.Driver() }
 
+func (c *sessionConnector) oracle() bool { return c.d.Engine() == dialect.Oracle }
+
 type connected struct {
 	conn driver.Conn
 	err  error
 }
 
-// Connect dials under ctx. A driver that does not honor ctx while it waits on
-// a stalled server is abandoned when ctx ends; its connection, if one arrives
-// later, is closed.
+// Connect logs in, waiting for a login slot and for the answer under ctx. A
+// login that has started runs on to the database's answer when ctx ends, so a
+// refusal counts even when the caller has left: a client that hangs up early
+// cannot hide failed logins from the gate. Its connection is then closed.
 func (c *sessionConnector) Connect(ctx context.Context) (driver.Conn, error) {
-	// Every physical connection's whole handshake (dial, TLS, login, session
-	// setup) is bounded, not only Open's first ping: the pool dials later
-	// under the caller's context, which may have no deadline.
-	if dl, ok := ctx.Deadline(); !ok || time.Until(dl) > connectTimeout {
-		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, connectTimeout)
-		defer cancel()
+	// The pool dials under the caller's context, which may have no deadline.
+	ctx, cancel := context.WithTimeout(ctx, connectTimeout)
+	defer cancel()
+	if err := c.logins.enter(ctx); err != nil {
+		return nil, err
 	}
+	lctx, lcancel := context.WithTimeout(context.WithoutCancel(ctx), connectTimeout)
+	done := make(chan connected, 1)
+	go func() {
+		defer lcancel()
+		conn, err := c.login(lctx)
+		done <- connected{conn, err}
+	}()
+	select {
+	case r := <-done:
+		return r.conn, r.err
+	case <-ctx.Done():
+		go func() {
+			if late := <-done; late.conn != nil {
+				_ = late.conn.Close()
+			}
+		}()
+		return nil, fmt.Errorf("connect: %w", ctx.Err())
+	}
+}
+
+// login makes one physical connection and leaves the login gate. ctx bounds
+// the whole handshake (dial, TLS, login, session setup). A driver that does
+// not honor ctx while it waits on a stalled server is abandoned when ctx ends;
+// its connection, if one arrives later, is closed.
+func (c *sessionConnector) login(ctx context.Context) (driver.Conn, error) {
+	var accepted bool
+	var refused error
+	defer func() { c.logins.leave(accepted, refused) }()
 	// The sockets Dial makes for this attempt are closed when ctx ends, which
 	// unblocks a driver that ignores ctx; disarmed once setup has succeeded.
 	// An Oracle session keeps the set after that, for its socket-first Close
@@ -105,7 +190,7 @@ func (c *sessionConnector) Connect(ctx context.Context) (driver.Conn, error) {
 	// (#205). It gets a context that never ends: the socket close above ends
 	// the handshake, and Dial still dials under ctx.
 	inner := ctx
-	if c.oracle {
+	if c.oracle() {
 		inner = context.WithValue(context.WithoutCancel(ctx), dialContextKey{}, ctx)
 	}
 	go func() {
@@ -129,19 +214,23 @@ func (c *sessionConnector) Connect(ctx context.Context) (driver.Conn, error) {
 		if errors.Is(r.err, ora.ErrNotTLS) {
 			return nil, ErrConnNotTLS
 		}
+		if c.refusedLogin(r.err) {
+			refused = secret.Redact(r.err, c.redact...)
+			return nil, refused
+		}
 		if ctx.Err() != nil {
 			return nil, fmt.Errorf("connect: %w", ctx.Err())
 		}
-		c.logRefusedLogin(r.err)
 		return nil, secret.Redact(r.err, c.redact...)
 	}
+	accepted = true
 	// Verify the engine's driver before running any session setup.
 	oc, isOra := r.conn.(*goora.Connection)
-	if c.oracle && !isOra {
+	if c.oracle() && !isOra {
 		_ = r.conn.Close()
 		return nil, errUnknownOracleConn
 	}
-	if !c.oracle && !c.isPG(r.conn) {
+	if !c.oracle() && !c.isPG(r.conn) {
 		if isOra {
 			sockets.closeAll()
 			_ = oraClose(oc)
@@ -215,7 +304,7 @@ func NewBoundedConnector(inner driver.Connector, engine dialect.Engine) (driver.
 	if !engine.Valid() {
 		return nil, fmt.Errorf("store: bounded connector: unknown engine %q", engine)
 	}
-	return newSessionConnector(inner, "", engine == dialect.Oracle), nil
+	return newSessionConnector(inner, "", engine), nil
 }
 
 func (c *sessionConnector) runSetup(ctx context.Context, conn driver.Conn) error {

@@ -15,6 +15,7 @@ import (
 	"github.com/ericfitz/agentmesh/internal/problem"
 	"github.com/ericfitz/agentmesh/internal/store"
 	"github.com/ericfitz/agentmesh/internal/store/dialect"
+	"github.com/ericfitz/agentmesh/internal/store/ora"
 )
 
 var errRevokeNoop = errors.New("oauth: token revocation no-op")
@@ -32,6 +33,8 @@ type Error struct {
 	Status     int
 	Code       string
 	RetryAfter time.Duration
+	// CommitUnknown keeps a 503 on record even when the client has left.
+	CommitUnknown bool
 }
 
 // Error implements error without revealing any request secrets.
@@ -73,10 +76,14 @@ func TooManyRequests(retryAfter time.Duration) *Error {
 }
 
 // Write writes e as an RFC 6749 JSON error body with Cache-Control: no-store
-// through problem.WriteOAuth.
+// through problem.WriteOAuth. A 503 to a client that has left is recorded as
+// middleware.ClientGone does, unless the commit's outcome is unknown.
 func Write(w http.ResponseWriter, r *http.Request, e *Error) {
 	if e == nil || e.Status == 0 || e.Code == "" {
 		e = InvalidRequest()
+	}
+	if e.Status == http.StatusServiceUnavailable && !e.CommitUnknown && middleware.ClientGone(w, r) {
+		return
 	}
 	if e.Status == http.StatusUnauthorized {
 		w.Header().Set("WWW-Authenticate", challenge(r.Context()))
@@ -110,7 +117,8 @@ func Unavailable(class dialect.Class) *Error {
 //
 // When err wraps store.ErrCommitUnknown, StoreError logs one ERROR line with
 // request_id, operation and error_class (never driver error text), detaching
-// request cancellation so the line survives canceled or expired contexts.
+// request cancellation so the line survives canceled or expired contexts. Any
+// other 503 logs its class at WARN, unless the client has left.
 func StoreError(ctx context.Context, db *store.DB, log *slog.Logger, operation string, err error) *Error {
 	if err == nil {
 		return nil
@@ -121,17 +129,21 @@ func StoreError(ctx context.Context, db *store.DB, log *slog.Logger, operation s
 	} else if c, ok := dialect.ClassifyGo(err); ok {
 		class = c
 	}
-	if class == dialect.Other && (errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)) {
+	if class == dialect.Other && (errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) ||
+		ctx.Err() != nil && ora.CallCanceled(err)) {
 		class = dialect.LostConnection
 	}
+	oerr, level, msg := Unavailable(class), slog.LevelWarn, "oauth store call failed"
+	quiet := errors.Is(ctx.Err(), context.Canceled)
 	if errors.Is(err, store.ErrCommitUnknown) {
-		if log != nil {
-			log.LogAttrs(context.WithoutCancel(ctx), slog.LevelError, "oauth commit outcome unknown",
-				slog.String("request_id", middleware.RequestIDFrom(ctx)),
-				slog.String("operation", operation),
-				slog.String("error_class", class.String()))
-		}
-		return &Error{Status: http.StatusServiceUnavailable, Code: "temporarily_unavailable"}
+		oerr = &Error{Status: http.StatusServiceUnavailable, Code: "temporarily_unavailable", CommitUnknown: true}
+		level, msg, quiet = slog.LevelError, "oauth commit outcome unknown", false
 	}
-	return Unavailable(class)
+	if oerr != nil && log != nil && !quiet {
+		log.LogAttrs(context.WithoutCancel(ctx), level, msg,
+			slog.String("request_id", middleware.RequestIDFrom(ctx)),
+			slog.String("operation", operation),
+			slog.String("error_class", class.String()))
+	}
+	return oerr
 }

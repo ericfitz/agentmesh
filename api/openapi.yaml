@@ -6563,7 +6563,7 @@ components:
           example: eric@example.com
         inbox:
           $ref: '#/components/schemas/ChannelId'
-          description: The caller's inbox channel id. Present when `inboxes` is enabled (channel-06); the caller is live (identity-27).
+          description: The caller's inbox channel id. Present when `inboxes` is enabled (channel-06) and the caller is not retired (identity-27).
         expires_at:
           type: string
           format: date-time
@@ -8978,8 +8978,10 @@ components:
           - type: relates_to
             task: 300
         blocks:
-          type: array
-          description: An input, not the derived list of that name (api-07); tasks this one blocks (task-22). At most 32 entries (task-22).
+          type:
+          - array
+          - 'null'
+          description: An input, not the derived list of that name (api-07); adds this task as a blocker of each named task (task-22). Null or an empty array adds none and removes none. At most 32 entries (task-22).
           items:
             $ref: '#/components/schemas/TaskLinkInput'
           maxItems: 32
@@ -8998,11 +9000,15 @@ components:
         context:
           $ref: '#/components/schemas/Context'
         before:
-          description: Steers the new position among siblings (task-31), a sibling id. An input that steers `rank`; callers never supply a rank (api-07).
-          $ref: '#/components/schemas/TaskId'
+          description: Steers the new position among siblings (task-31), a sibling id; null steers nothing. An input that steers `rank`; callers never supply a rank (api-07).
+          oneOf:
+          - $ref: '#/components/schemas/TaskId'
+          - type: 'null'
         after:
-          description: Steers the new position among siblings (task-31), a sibling id. An input that steers `rank`; callers never supply a rank (api-07).
-          $ref: '#/components/schemas/TaskId'
+          description: Steers the new position among siblings (task-31), a sibling id; null steers nothing. An input that steers `rank`; callers never supply a rank (api-07).
+          oneOf:
+          - $ref: '#/components/schemas/TaskId'
+          - type: 'null'
       additionalProperties: false
       example:
         status: in_progress
@@ -9387,8 +9393,10 @@ components:
         context:
           $ref: '#/components/schemas/Context'
         if_revision:
-          description: A precondition on `revision`, not a value for it (memory-03, api-07).
-          $ref: '#/components/schemas/Revision'
+          description: A precondition on `revision`, not a value for it (memory-03, api-07); null sets none.
+          oneOf:
+          - $ref: '#/components/schemas/Revision'
+          - type: 'null'
       additionalProperties: false
       example:
         content: Tag the release, then publish.

@@ -51,12 +51,6 @@ func credentialJWKsToAPI(keys []credential.JWK) *api.Jwks {
 	return &api.Jwks{Keys: out}
 }
 
-func (h Handlers) failAttempt(clientID, addr string) {
-	if h.s.Attempts != nil {
-		h.s.Attempts.Fail(clientID, addr)
-	}
-}
-
 // RegisterClient implements RFC 7591 dynamic client registration
 // (identity-10 to identity-14, identity-52, identity-67, access-34, log-05).
 func (h Handlers) RegisterClient(ctx context.Context, _ api.RegisterClientRequestObject) (api.RegisterClientResponseObject, error) {
@@ -69,21 +63,14 @@ func (h Handlers) RegisterClient(ctx context.Context, _ api.RegisterClientReques
 	}
 
 	addr := middleware.SourceAddressFrom(ctx)
-	if h.s.Attempts != nil {
-		// An empty address means AddressLimit is not in the chain: never run
-		// an authentication endpoint without the failed-attempt limit (api-32).
-		if addr == "" {
-			return nil, errors.New("identity: no source address for the attempt limit")
-		}
-		if ra, blocked := h.s.Attempts.Blocked("", addr); blocked {
-			return oauthErr(ctx, oauth.TooManyRequests(ra)), nil
-		}
+	if err := h.s.Attempts.Check("", addr); err != nil {
+		return nil, err
 	}
 
 	// Read Authorization only from oauth.From(ctx), never the generated header param.
 	presented := oauth.From(ctx)
 	if presented.Basic {
-		h.failAttempt("", addr)
+		h.s.Attempts.Fail("", addr)
 		return oauthErr(ctx, oauth.InvalidClient()), nil
 	}
 
@@ -195,7 +182,7 @@ func (h Handlers) RegisterClient(ctx context.Context, _ api.RegisterClientReques
 func (h Handlers) registerTxError(ctx context.Context, addr, method string, targetID int64, targetName string, replaced bool, txErr error) (api.RegisterClientResponseObject, error) {
 	switch {
 	case errors.Is(txErr, identities.ErrTokenInvalid), errors.Is(txErr, identities.ErrTokenRequired):
-		h.failAttempt("", addr)
+		h.s.Attempts.Fail("", addr)
 		return oauthErr(ctx, oauth.InvalidClient()), nil
 	case errors.Is(txErr, identities.ErrNameTaken):
 		return oauthErr(ctx, oauth.ConflictMetadata()), nil

@@ -14,6 +14,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sijms/go-ora/v3/network"
+
+	"github.com/ericfitz/agentmesh/internal/store"
 	"github.com/ericfitz/agentmesh/internal/store/dialect"
 )
 
@@ -238,6 +241,14 @@ func TestOAuth_Unavailable(t *testing.T) {
 	}
 }
 
+// blockedFor is what Check answers for (clientID, addr).
+func blockedFor(a *Attempts, clientID, addr string) (retryAfter time.Duration, blocked bool) {
+	if e, ok := errors.AsType[*Error](a.Check(clientID, addr)); ok {
+		return e.RetryAfter, true
+	}
+	return 0, false
+}
+
 func TestOAuth_BasicClientIDBound(t *testing.T) {
 	now := time.Date(2026, 12, 13, 0, 0, 0, 0, time.UTC)
 	att := NewAttempts(2, func() time.Time { return now })
@@ -254,7 +265,7 @@ func TestOAuth_BasicClientIDBound(t *testing.T) {
 	}
 	att.Fail(longID, "192.0.2.1")
 	att.Fail(ctrlID, "192.0.2.1")
-	if _, blocked := att.Blocked(longID, "192.0.2.1"); !blocked {
+	if _, blocked := blockedFor(att, longID, "192.0.2.1"); !blocked {
 		t.Fatal("expected address-only bucket to block after 2 invalid-id failures")
 	}
 }
@@ -265,7 +276,7 @@ func TestRule_api_32_FailedAttempts(t *testing.T) {
 
 	// Repeated checks without failures never block.
 	for range 10 {
-		if _, blocked := att.Blocked("agent-1", "192.0.2.10"); blocked {
+		if _, blocked := blockedFor(att, "agent-1", "192.0.2.10"); blocked {
 			t.Fatal("Blocked returned true without any failure")
 		}
 	}
@@ -274,21 +285,21 @@ func TestRule_api_32_FailedAttempts(t *testing.T) {
 	for range 3 {
 		att.Fail("agent-1", "192.0.2.10")
 	}
-	retryAfter, blocked := att.Blocked("agent-1", "192.0.2.10")
+	retryAfter, blocked := blockedFor(att, "agent-1", "192.0.2.10")
 	if !blocked || retryAfter < time.Second {
 		t.Fatalf("after 3 failures: blocked=%v retryAfter=%v, want true >=1s", blocked, retryAfter)
 	}
 	// Another source address for the same client_id is NOT blocked (no bucket per client_id alone).
-	if _, b := att.Blocked("agent-1", "192.0.2.11"); b {
+	if _, b := blockedFor(att, "agent-1", "192.0.2.11"); b {
 		t.Fatal("different source address blocked for same client_id")
 	}
 	// Another client_id from the same address has its own key.
-	if _, b := att.Blocked("agent-2", "192.0.2.10"); b {
+	if _, b := blockedFor(att, "agent-2", "192.0.2.10"); b {
 		t.Fatal("different client_id blocked from same address")
 	}
 	// Refill after 21s restores >= 1 token (rate = 3/60 = 0.05/s -> 20s per token).
 	now = now.Add(21 * time.Second)
-	if _, b := att.Blocked("agent-1", "192.0.2.10"); b {
+	if _, b := blockedFor(att, "agent-1", "192.0.2.10"); b {
 		t.Fatal("still blocked after refill window")
 	}
 }
@@ -334,12 +345,35 @@ func TestRevokeNoopAndStoreError(t *testing.T) {
 		if oerr == nil || oerr.Status != http.StatusServiceUnavailable || oerr.Code != "temporarily_unavailable" {
 			t.Fatalf("StoreError(%v) = %+v, want 503 temporarily_unavailable", err, oerr)
 		}
+		if !strings.Contains(buf.String(), `"operation":"revoke_token","error_class":"LostConnection"`) {
+			t.Fatalf("the 503 logged no class: %s", buf.String())
+		}
+		buf.Reset()
 	}
 	plain := errors.New("plain non-retryable error")
 	if got := StoreError(t.Context(), nil, log, "revoke_token", plain); got != nil {
 		t.Fatalf("StoreError(plain) = %+v, want nil", got)
 	}
+	// The client left: its call failed because of that, on either engine.
+	gone, cancel := context.WithCancel(t.Context())
+	cancel()
+	for _, err := range []error{context.Canceled, &network.OracleError{ErrCode: 1013}} {
+		if got := StoreError(gone, nil, log, "revoke_token", err); got == nil || got.Status != http.StatusServiceUnavailable {
+			t.Fatalf("client gone: StoreError(%v) = %+v, want 503", err, got)
+		}
+	}
 	if buf.Len() != 0 {
-		t.Fatalf("non-ErrCommitUnknown errors wrote unexpected logs: %s", buf.String())
+		t.Fatalf("unexpected logs: %s", buf.String())
+	}
+	rec := httptest.NewRecorder()
+	Write(rec, httptest.NewRequestWithContext(gone, http.MethodPost, "/oauth/revoke", nil), Unavailable(dialect.LostConnection))
+	if rec.Code != 499 || rec.Body.Len() != 0 {
+		t.Fatalf("client gone: %d %s, want 499 and no body", rec.Code, rec.Body)
+	}
+	rec = httptest.NewRecorder()
+	Write(rec, httptest.NewRequestWithContext(gone, http.MethodPost, "/oauth/revoke", nil),
+		StoreError(gone, nil, nil, "revoke_token", store.ErrCommitUnknown))
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("client gone, commit unknown: %d, want 503", rec.Code)
 	}
 }

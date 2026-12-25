@@ -180,6 +180,25 @@ func TestJTI_PurgeBounded(t *testing.T) {
 		if remExpired != 150 || remLive != 5 {
 			t.Fatalf("remaining expired=%d live=%d, want 150 and 5", remExpired, remLive)
 		}
+
+		// Purged to the end, a row that expired only just now stays: it is
+		// inside the margin for the next few seconds.
+		if dbNow, err = env.DB.Now(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := env.DB.SQL().ExecContext(ctx,
+			"INSERT INTO assertion_jtis (identity_id, jti, expires_at) VALUES ("+p(1)+", "+p(2)+", "+p(3)+")", //nolint:gosec // dialect placeholders only; values are bound
+			ids[0], "just", dbNow); err != nil {
+			t.Fatal(env.DB.Describe("seed jti", err))
+		}
+		for n := int64(1); n > 0; {
+			if n, err = s.PurgeJTIs(ctx); err != nil {
+				t.Fatalf("PurgeJTIs: %v", err)
+			}
+		}
+		if just, old := countJTIs(t, env, ids[0], "just"), countJTIs(t, env, ids[4], "exp-249"); just != 1 || old != 0 {
+			t.Fatalf("after the last purge just=%d old=%d, want 1 and 0", just, old)
+		}
 	})
 }
 

@@ -363,6 +363,20 @@ func runCatsSpec(args []string, stderr io.Writer) int {
 	return exitOK
 }
 
+// member is the value of key in the mapping n, or nil when n is no mapping or
+// has no such key.
+func member(n *yaml.Node, key string) *yaml.Node {
+	if n == nil || n.Kind != yaml.MappingNode {
+		return nil
+	}
+	for i := 0; i+1 < len(n.Content); i += 2 {
+		if n.Content[i].Value == key {
+			return n.Content[i+1]
+		}
+	}
+	return nil
+}
+
 // writeCatsSpec writes a copy of inPath to outPath with every operation's
 // $ref to #/components/parameters/RequestId inlined. CATS 16.0.1 does not
 // dereference $ref header parameters under OpenAPI 3.1.0. Only RequestId
@@ -382,31 +396,9 @@ func writeCatsSpec(inPath, outPath string) error {
 		return errors.New("unexpected OpenAPI document shape")
 	}
 	root := doc.Content[0]
-	var reqID, pathsNode *yaml.Node
-	for i := 0; i+1 < len(root.Content); i += 2 {
-		switch root.Content[i].Value {
-		case "paths":
-			if root.Content[i+1].Kind == yaml.MappingNode {
-				pathsNode = root.Content[i+1]
-			}
-		case "components":
-			comp := root.Content[i+1]
-			if comp.Kind != yaml.MappingNode {
-				continue
-			}
-			for j := 0; j+1 < len(comp.Content); j += 2 {
-				if comp.Content[j].Value == "parameters" && comp.Content[j+1].Kind == yaml.MappingNode {
-					p := comp.Content[j+1]
-					for k := 0; k+1 < len(p.Content); k += 2 {
-						if p.Content[k].Value == "RequestId" {
-							reqID = p.Content[k+1]
-						}
-					}
-				}
-			}
-		}
-	}
-	if reqID == nil || pathsNode == nil {
+	pathsNode := member(root, "paths")
+	reqID := member(member(member(root, "components"), "parameters"), "RequestId")
+	if reqID == nil || pathsNode == nil || pathsNode.Kind != yaml.MappingNode {
 		return errors.New("OpenAPI spec lacks paths or components.parameters.RequestId")
 	}
 	const ref = "#/components/parameters/RequestId"
@@ -417,21 +409,14 @@ func writeCatsSpec(inPath, outPath string) error {
 			continue
 		}
 		for j := 0; j+1 < len(item.Content); j += 2 {
-			op := item.Content[j+1]
-			if op.Kind != yaml.MappingNode {
+			seq := member(item.Content[j+1], "parameters")
+			if seq == nil || seq.Kind != yaml.SequenceNode {
 				continue
 			}
-			for k := 0; k+1 < len(op.Content); k += 2 {
-				if op.Content[k].Value == "parameters" && op.Content[k+1].Kind == yaml.SequenceNode {
-					seq := op.Content[k+1]
-					for idx, entry := range seq.Content {
-						if entry.Kind == yaml.MappingNode && len(entry.Content) == 2 &&
-							entry.Content[0].Kind == yaml.ScalarNode && entry.Content[1].Kind == yaml.ScalarNode &&
-							entry.Content[0].Value == "$ref" && entry.Content[1].Value == ref {
-							seq.Content[idx] = reqID
-							replaced++
-						}
-					}
+			for idx, entry := range seq.Content {
+				if r := member(entry, "$ref"); r != nil && r.Value == ref {
+					seq.Content[idx] = reqID
+					replaced++
 				}
 			}
 		}

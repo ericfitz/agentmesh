@@ -7,6 +7,8 @@ require (
 	github.com/go-jose/go-jose/v4 v4.1.9
 	github.com/jackc/pgx/v5 v5.13.0
 	github.com/oapi-codegen/runtime v1.10.0
+	// On each upgrade, re-read internal/store/ora/tlsguard.go against the new
+	// version's dial: it relies on the first write being the TLS handshake.
 	github.com/sijms/go-ora/v3 v3.0.1
 	go.yaml.in/yaml/v4 v4.0.0
 )

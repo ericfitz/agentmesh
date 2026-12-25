@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ericfitz/agentmesh/internal/store/dialect"
 	"github.com/ericfitz/agentmesh/internal/store/ora"
 	"github.com/ericfitz/agentmesh/internal/store/pg"
 )
@@ -114,7 +115,7 @@ func TestConnector_StalledHandshakeClosesSocket(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			sc := newSessionConnector(inner, "SELECT 1", false)
+			sc := newSessionConnector(inner, "SELECT 1", dialect.Postgres)
 			done := make(chan error, 1)
 			go func() {
 				conn, err := sc.Connect(context.Background())
@@ -195,7 +196,7 @@ func TestConnector_StalledSetupClosesSocket(t *testing.T) {
 	connectTimeout = 300 * time.Millisecond
 	t.Cleanup(func() { connectTimeout = old })
 	port, accepted := stalledListener(t)
-	sc := newSessionConnector(rawConnector{"127.0.0.1:" + strconv.Itoa(port)}, "SET x", false)
+	sc := newSessionConnector(rawConnector{"127.0.0.1:" + strconv.Itoa(port)}, "SET x", dialect.Postgres)
 	sc.isPG = func(c driver.Conn) bool { _, ok := c.(rawConn); return ok }
 	start := time.Now()
 	if _, err := sc.Connect(context.Background()); err == nil {
@@ -210,7 +211,7 @@ func TestConnector_StalledSetupClosesSocket(t *testing.T) {
 		t.Fatalf("the socket was not closed: %v", err)
 	}
 
-	ok := newSessionConnector(rawConnector{"127.0.0.1:" + strconv.Itoa(port)}, "", false)
+	ok := newSessionConnector(rawConnector{"127.0.0.1:" + strconv.Itoa(port)}, "", dialect.Postgres)
 	ok.isPG = func(c driver.Conn) bool { _, ok := c.(rawConn); return ok }
 	ctx, cancel := context.WithCancel(context.Background())
 	conn, err := ok.Connect(ctx)

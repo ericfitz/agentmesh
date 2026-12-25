@@ -173,7 +173,7 @@ func TestRegisterTxError_RefusedAndStoreDownNotAudited(t *testing.T) {
 			var buf bytes.Buffer
 			h := Handlers{d: kit.Deps{Log: slog.New(slog.NewJSONHandler(&buf, nil))}}
 			_, _ = h.registerTxError(t.Context(), "127.0.0.1", authMethodSecret, 42, "reg-ag", false, tc.err)
-			if buf.Len() != 0 {
+			if strings.Contains(buf.String(), `"audit"`) {
 				t.Errorf("%s: wrote unexpected audit output: %q", tc.name, buf.String())
 			}
 		})

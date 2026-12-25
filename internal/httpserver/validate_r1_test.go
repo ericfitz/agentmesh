@@ -188,11 +188,24 @@ func TestValidate_BodylessOperation(t *testing.T) {
 	}
 }
 
+// A refused key of a map is reported on the map, never echoed (#250).
+func TestValidate_BadMapKey(t *testing.T) {
+	ts := newTestServer(t)
+	for _, member := range []string{"metadata", "context"} {
+		wantValidation(t, ts.send("PATCH", pathTask, `{"`+member+`":{"a\u0001b":"v"}}`, "application/json"), member)
+	}
+}
+
 func TestValidate_UpdateNull(t *testing.T) {
 	ts := newTestServer(t)
 	for _, ct := range []string{"application/merge-patch+json", "application/json"} {
 		if rec := ts.send("PATCH", pathTask, `{"metadata":null,"context":null}`, ct); rec.Code != 200 {
 			t.Errorf("%s: metadata null: %d %s", ct, rec.Code, rec.Body)
+		}
+		// blocks, before and after only steer the update: null is accepted, as
+		// for every member the create does not require (#3).
+		if rec := ts.send("PATCH", pathTask, `{"blocks":[],"before":null,"after":null}`, ct); rec.Code != 200 {
+			t.Errorf("%s: blocks empty: %d %s", ct, rec.Code, rec.Body)
 		}
 		wantValidation(t, ts.send("PATCH", pathTask, `{"subject":null}`, ct), "subject")
 	}

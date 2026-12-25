@@ -26,7 +26,9 @@ type VersionMismatchError struct {
 func (e *VersionMismatchError) Error() string {
 	step := "run agentmesh-server admin schema apply"
 	if e.Have > e.Want {
-		step = "upgrade the server" // apply cannot downgrade
+		// apply cannot downgrade. shortcut: the second half is for databases
+		// of the old, numbered schema files; drop it at the first release.
+		step = "upgrade the server, or, if the database was created before the first release, drop and recreate it"
 	}
 	return fmt.Sprintf("schema version %d, this server needs %d: %s", e.Have, e.Want, step)
 }

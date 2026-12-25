@@ -1,6 +1,7 @@
 package oauth
 
 import (
+	"errors"
 	"time"
 
 	"github.com/ericfitz/agentmesh/internal/name"
@@ -27,13 +28,27 @@ func attemptKey(clientID, addr string) string {
 	return "a:" + addr
 }
 
-// Blocked reports whether (clientID, addr) has exhausted its failed-attempt
-// budget, without charging a token.
-func (a *Attempts) Blocked(clientID, addr string) (retryAfter time.Duration, blocked bool) {
-	return a.l.Exhausted(attemptKey(clientID, addr))
+// Check returns why (clientID, addr) may not try now, without charging it: a
+// 429 *Error once its failed attempts are used up, or an error when addr is
+// empty, which means AddressLimit is not in the chain: nothing authenticates
+// without the limit (api-32). A nil a limits nothing.
+func (a *Attempts) Check(clientID, addr string) error {
+	if a == nil {
+		return nil
+	}
+	if addr == "" {
+		return errors.New("oauth: no source address for the attempt limit")
+	}
+	if ra, blocked := a.l.Exhausted(attemptKey(clientID, addr)); blocked {
+		return TooManyRequests(ra)
+	}
+	return nil
 }
 
-// Fail records one failed authentication attempt for (clientID, addr).
+// Fail records one failed authentication attempt for (clientID, addr). It
+// does nothing on a nil a.
 func (a *Attempts) Fail(clientID, addr string) {
-	a.l.Charge(attemptKey(clientID, addr), 1)
+	if a != nil {
+		a.l.Charge(attemptKey(clientID, addr), 1)
+	}
 }

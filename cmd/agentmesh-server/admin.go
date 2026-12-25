@@ -131,16 +131,20 @@ func adminApply(ctx context.Context, cfgPath, takeOver string, lease time.Durati
 			held.Holder, at, takeOverCommand(cfgPath, held.Holder, lease)), nil)
 	}
 	if err != nil {
-		return applyFailed(stderr, db.Dialect(), err)
+		return applyFailed(stderr, db.Dialect(), res.Started, err)
 	}
 	_, _ = fmt.Fprintf(stdout, "applied %d -> %d, %d statements\n", res.FromVersion, res.ToVersion, res.Statements)
 	return exitOK
 }
 
-// applyFailed reports a failed apply. It may have run statements already
+// applyFailed reports a failed apply. Once started it may have run statements
 // (Oracle's DDL commits by itself), and the message says so.
-func applyFailed(w io.Writer, d dialect.Dialect, err error) int {
-	const cmd, partly = "admin schema apply", "; the schema may be partly applied"
+func applyFailed(w io.Writer, d dialect.Dialect, started bool, err error) int {
+	const cmd = "admin schema apply"
+	partly := "; no statement of a schema file ran"
+	if started {
+		partly = "; the schema may be partly applied"
+	}
 	if unreachable(d.Engine(), err) {
 		return fail(w, cmd, "store unreachable"+partly, store.Describe(d, "apply", err))
 	}

@@ -13,7 +13,7 @@ import (
 
 const (
 	redacted      = "[redacted]"
-	maxSecretFile = 64 << 10 // 64 KiB cap for a one-line secret file
+	maxSecretFile = 64 << 10 // 64 KiB cap for a secret file
 )
 
 // Errors returned by ReadLine; none carries the file's content.
@@ -32,33 +32,44 @@ func CheckMode(fi os.FileInfo) error {
 	return nil
 }
 
-// ReadLine reads a one-line regular secret file: one trailing LF or CRLF is
-// removed; a missing, non-regular (e.g. FIFO or directory), unreadable, or
-// oversized file, an empty value, or a second line (any remaining CR or LF) is
-// an error whose text never contains the file's bytes; so is a file whose mode
-// CheckMode refuses. Symlinks to regular
-// files are followed (mounted secrets are commonly symlinks).
-func ReadLine(path string) (String, error) {
+// ReadFile reads a regular secret file. A missing, non-regular (e.g. FIFO or
+// directory), unreadable or oversized file, and one whose mode CheckMode
+// refuses, is an error whose text never contains the file's bytes. The file is
+// opened once, so the bytes read are those of the file whose mode was checked.
+// Symlinks to regular files are followed (mounted secrets are commonly
+// symlinks).
+func ReadFile(path string) ([]byte, error) {
 	// Stat before Open so naming a FIFO never blocks startup waiting for a writer.
 	fi, err := os.Stat(path)
 	if err != nil || !fi.Mode().IsRegular() {
-		return String{}, ErrReadFailed
+		return nil, ErrReadFailed
 	}
 	f, err := os.Open(path) //nolint:gosec // the operator names the secret file
 	if err != nil {
-		return String{}, ErrReadFailed
+		return nil, ErrReadFailed
 	}
 	defer func() { _ = f.Close() }()
 	fi2, err := f.Stat()
 	if err != nil || !fi2.Mode().IsRegular() {
-		return String{}, ErrReadFailed
+		return nil, ErrReadFailed
 	}
 	if err := CheckMode(fi2); err != nil {
-		return String{}, err
+		return nil, err
 	}
 	b, err := io.ReadAll(io.LimitReader(f, maxSecretFile+1))
 	if err != nil || len(b) > maxSecretFile {
-		return String{}, ErrReadFailed
+		return nil, ErrReadFailed
+	}
+	return b, nil
+}
+
+// ReadLine reads a one-line secret file with ReadFile: one trailing LF or CRLF
+// is removed; an empty value or a second line (any remaining CR or LF) is an
+// error, which never contains the file's bytes either.
+func ReadLine(path string) (String, error) {
+	b, err := ReadFile(path)
+	if err != nil {
+		return String{}, err
 	}
 	s := string(b)
 	switch {

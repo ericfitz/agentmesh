@@ -7,14 +7,17 @@ import (
 
 	"context"
 	"errors"
-	"github.com/jackc/pgx/v5/pgconn"
-	"github.com/sijms/go-ora/v3/network"
 	"net"
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/sijms/go-ora/v3/network"
 
 	"github.com/ericfitz/agentmesh/internal/secret"
 	"github.com/ericfitz/agentmesh/internal/store/dialect"
@@ -220,7 +223,7 @@ func TestConnector_EachConnectBounded(t *testing.T) {
 	old := connectTimeout
 	connectTimeout = 200 * time.Millisecond
 	t.Cleanup(func() { connectTimeout = old })
-	c := newSessionConnector(stallingConnector{}, "SET x", false)
+	c := newSessionConnector(stallingConnector{}, "SET x", dialect.Postgres)
 	done := make(chan error, 1)
 	go func() {
 		_, err := c.Connect(context.Background())
@@ -250,8 +253,8 @@ func stalled() bool {
 }
 
 // TestOpen_OracleCanceledMidConnect: a context that ends while go-ora is
-// connecting ends the attempt by closing its socket. go-ora never sees that
-// context: on its end it tears the session down from a second goroutine,
+// connecting ends the wait; the login itself runs on to the server's answer or
+// connectTimeout. go-ora never sees that context: on its end it tears the session down from a second goroutine,
 // which races with the connect (run with -race) and can dereference nil.
 func TestOpen_OracleCanceledMidConnect(t *testing.T) {
 	ln, conns := listen(t)
@@ -293,5 +296,98 @@ func TestDial_UsesConnectContext(t *testing.T) {
 	}
 	if !errors.Is(err, context.Canceled) {
 		t.Errorf("Dial = %v, want context.Canceled", err)
+	}
+}
+
+// scriptedConnector counts its connects and answers each with next.
+type scriptedConnector struct {
+	calls atomic.Int32
+	next  func() error
+}
+
+func (s *scriptedConnector) Connect(context.Context) (driver.Conn, error) {
+	s.calls.Add(1)
+	if err := s.next(); err != nil {
+		return nil, err
+	}
+	return otherConn{new(bool)}, nil
+}
+func (*scriptedConnector) Driver() driver.Driver { return nil }
+
+// TestConnector_RefusedLoginHoldsLogins: after a refused login no connect
+// tries another until the delay has passed, and then maxLogins at most, so
+// traffic cannot lock the account at once (#249).
+func TestConnector_RefusedLoginHoldsLogins(t *testing.T) {
+	// A new error each time, as the drivers do: go-ora's fills its text in on
+	// first use.
+	for engine, refusal := range map[dialect.Engine]func() error{
+		dialect.Postgres: func() error { return &pgconn.PgError{Code: "28P01"} },
+		dialect.Oracle:   func() error { return network.NewOracleError(1017) },
+	} {
+		t.Run(string(engine), func(t *testing.T) {
+			d := DialectFor(engine)
+			inner := &scriptedConnector{next: func() error { time.Sleep(10 * time.Millisecond); return refusal() }}
+			c := newSessionConnector(inner, "", engine)
+			burst := func() {
+				var wg sync.WaitGroup
+				for range 30 {
+					wg.Go(func() {
+						if _, err := c.Connect(t.Context()); d.Classify(err) != dialect.LoginRefused {
+							t.Errorf("connect: %v, want a refused login", err)
+						}
+					})
+				}
+				wg.Wait()
+			}
+			delayOver := func() {
+				c.logins.mu.Lock()
+				c.logins.retryAt = time.Now()
+				c.logins.mu.Unlock()
+			}
+			burst()
+			if n := inner.calls.Load(); n > maxLogins {
+				t.Fatalf("%d logins in the first burst, want at most %d", n, maxLogins)
+			}
+			inner.calls.Store(0)
+			burst()
+			if n := inner.calls.Load(); n != 0 {
+				t.Fatalf("%d logins during the delay, want none", n)
+			}
+			delayOver()
+			burst()
+			if n := inner.calls.Load(); n == 0 || n > maxLogins {
+				t.Fatalf("%d logins after the delay, want 1 to %d", n, maxLogins)
+			}
+
+			// Callers that leave mid-login hide no refusal.
+			delayOver()
+			inner.calls.Store(0)
+			for range 20 {
+				ctx, cancel := context.WithTimeout(t.Context(), time.Millisecond)
+				_, _ = c.Connect(ctx)
+				cancel()
+			}
+			time.Sleep(50 * time.Millisecond)
+			burst()
+			if n := inner.calls.Load(); n > maxLogins {
+				t.Fatalf("%d logins by callers that left, want at most %d", n, maxLogins)
+			}
+
+			// A login the network failed starts no new delay, and an accepted one
+			// ends it (the fake session is refused later, for its type).
+			delayOver()
+			inner.calls.Store(0)
+			inner.next = func() error { return net.ErrClosed }
+			_, _ = c.Connect(t.Context())
+			inner.next = func() error { return nil }
+			for range 2 {
+				if _, err := c.Connect(t.Context()); d.Classify(err) == dialect.LoginRefused {
+					t.Fatalf("connect after an accepted login: %v", err)
+				}
+			}
+			if n := inner.calls.Load(); n != 3 {
+				t.Fatalf("%d logins, want 3", n)
+			}
+		})
 	}
 }

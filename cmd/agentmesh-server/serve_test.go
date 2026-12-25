@@ -19,6 +19,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sijms/go-ora/v3/network"
+
 	"github.com/ericfitz/agentmesh/internal/config"
 	"github.com/ericfitz/agentmesh/internal/handlers"
 	"github.com/ericfitz/agentmesh/internal/middleware"
@@ -27,7 +29,6 @@ import (
 	"github.com/ericfitz/agentmesh/internal/store/ora"
 	"github.com/ericfitz/agentmesh/internal/store/pg"
 	"github.com/ericfitz/agentmesh/internal/wire"
-	"github.com/sijms/go-ora/v3/network"
 )
 
 func runCLI(args ...string) (code int, out string) {
@@ -373,19 +374,21 @@ func TestStopPoller_Bounded(t *testing.T) {
 	})
 }
 
-// A failed apply says the schema may be partly applied and keeps the
+// A failed apply says whether the schema may be partly applied and keeps the
 // described error, without the driver's text.
 func TestApplyFailed(t *testing.T) {
 	lost := fmt.Errorf("dial db.example.test:1522: %w", &network.OracleError{ErrCode: 3113, ErrMsg: "db.example.test"})
 	for _, c := range []struct {
-		err  error
-		want []string
+		started bool
+		err     error
+		want    []string
 	}{
-		{lost, []string{"store unreachable", "may be partly applied", "apply: ORA-03113"}},
-		{errors.New("applier: x"), []string{"may be partly applied", "applier: x"}},
+		{true, lost, []string{"store unreachable", "may be partly applied", "apply: ORA-03113"}},
+		{true, errors.New("applier: x"), []string{"may be partly applied", "applier: x"}},
+		{false, errors.New("applier: x"), []string{"no statement of a schema file ran", "applier: x"}},
 	} {
 		var out bytes.Buffer
-		if code := applyFailed(&out, ora.Dialect{}, c.err); code != exitFailure {
+		if code := applyFailed(&out, ora.Dialect{}, c.started, c.err); code != exitFailure {
 			t.Fatalf("code = %d", code)
 		}
 		for _, w := range c.want {

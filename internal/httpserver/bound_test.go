@@ -22,6 +22,7 @@ import (
 	"github.com/ericfitz/agentmesh/internal/handlers/kit"
 	"github.com/ericfitz/agentmesh/internal/middleware"
 	"github.com/ericfitz/agentmesh/internal/problem"
+	"github.com/ericfitz/agentmesh/internal/store"
 	"github.com/ericfitz/agentmesh/internal/store/dialect"
 	"github.com/ericfitz/agentmesh/internal/store/tokens"
 )
@@ -392,14 +393,27 @@ func wantGone(t *testing.T, ts *testServer, rec *httptest.ResponseRecorder) {
 	}
 }
 
-// TestRule_api_34_CanceledCall: a driver's "canceled" answer is internal
-// while the client waits and 499 once it has left (#205).
+// TestRule_api_34_CanceledCall: a canceled store call is answered as its error
+// says while the client waits, with the class in the log, and is 499 once the
+// client has left (#205, #250): Oracle's driver gives ORA-01013, Postgres'
+// the context's error.
 func TestRule_api_34_CanceledCall(t *testing.T) {
-	for _, gone := range []bool{true, false} {
+	for _, tc := range []struct {
+		err   error
+		gone  bool
+		want  int
+		class string
+	}{
+		{&network.OracleError{ErrCode: 1013}, true, 499, ""},
+		{&network.OracleError{ErrCode: 1013}, false, 500, "Other"},
+		{context.Canceled, true, 499, ""},
+		{context.DeadlineExceeded, false, 503, "LostConnection"},
+		{store.ErrCommitUnknown, true, 503, "Other"},
+	} {
 		ctx, cancel := context.WithCancel(t.Context())
 		ts := newTestServer(t, func(d *Deps) {
-			d.Impl = canceledImpl{Stub: handlerstest.New(), during: func() {
-				if gone {
+			d.Impl = canceledImpl{Stub: handlerstest.New(), err: tc.err, during: func() {
+				if tc.gone {
 					cancel()
 				}
 			}}
@@ -407,10 +421,10 @@ func TestRule_api_34_CanceledCall(t *testing.T) {
 		ts.Auth.Add(tokenN(87), access.NewPrincipal(1, "a", access.Agent, false, nil, time.Time{}))
 		r := ts.NewRequest("", "GET", pathChannels, nil, withHeader("Authorization", "Bearer "+tokenN(87))).WithContext(ctx)
 		rec := ts.ServeDirect(r)
-		if gone {
+		if tc.want == 499 {
 			wantGone(t, ts, rec)
-		} else if rec.Code != 500 {
-			t.Errorf("client still there: %d %s, want 500", rec.Code, rec.Body)
+		} else if rec.Code != tc.want || !strings.Contains(ts.Log.String(), `"error_class":"`+tc.class+`"`) {
+			t.Errorf("%v, client gone %v: %d, want %d and the class %s logged: %s", tc.err, tc.gone, rec.Code, tc.want, tc.class, ts.Log)
 		}
 		cancel()
 	}
@@ -418,12 +432,13 @@ func TestRule_api_34_CanceledCall(t *testing.T) {
 
 type canceledImpl struct {
 	*handlerstest.Stub
+	err    error
 	during func()
 }
 
 func (i canceledImpl) ListChannels(context.Context, api.ListChannelsRequestObject) (api.ListChannelsResponseObject, error) {
 	i.during()
-	return nil, kit.Problem(kit.Deps{}, &network.OracleError{ErrCode: 1013})
+	return nil, kit.Problem(kit.Deps{}, kit.Problem(kit.Deps{}, i.err)) // twice, as some handlers do
 }
 
 func TestRule_api_34_ClientGoneNotError(t *testing.T) {

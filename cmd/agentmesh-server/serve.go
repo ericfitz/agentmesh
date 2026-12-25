@@ -12,17 +12,16 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sijms/go-ora/v3/network"
+
 	"github.com/ericfitz/agentmesh/internal/config"
 	"github.com/ericfitz/agentmesh/internal/handlers"
 	"github.com/ericfitz/agentmesh/internal/httpserver"
 	"github.com/ericfitz/agentmesh/internal/middleware"
 	"github.com/ericfitz/agentmesh/internal/store"
 	"github.com/ericfitz/agentmesh/internal/store/dialect"
-	"github.com/ericfitz/agentmesh/internal/store/ora"
-	"github.com/ericfitz/agentmesh/internal/store/pg"
 	"github.com/ericfitz/agentmesh/internal/store/wake"
 	"github.com/ericfitz/agentmesh/internal/wire"
-	"github.com/sijms/go-ora/v3/network"
 )
 
 // Server-token lookups (api-34): a request waits up to authLookupWait for
@@ -107,11 +106,7 @@ func unreachable(e dialect.Engine, err error) bool {
 	if c, ok := dialect.ClassifyGo(err); ok && c == dialect.LostConnection {
 		return true
 	}
-	var d dialect.Dialect = pg.Dialect{}
-	if e == dialect.Oracle {
-		d = ora.Dialect{}
-	}
-	return d.Classify(err) == dialect.LostConnection
+	return store.DialectFor(e).Classify(err) == dialect.LostConnection
 }
 
 // oraCode names the Oracle error in err (" (ORA-12514)"), so a wrong service
@@ -161,7 +156,7 @@ func openStore(ctx context.Context, cfg config.Config, cmd string, stderr io.Wri
 	if err == nil {
 		return db, exitOK
 	}
-	if pg.Classify(err) == dialect.LoginRefused || ora.Classify(err) == dialect.LoginRefused {
+	if store.DialectFor(cfg.DBEngine).Classify(err) == dialect.LoginRefused {
 		return nil, fail(stderr, cmd, "store refused the database login", err)
 	}
 	// Before unreachable: a file error's errno reads as a network error.

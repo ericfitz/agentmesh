@@ -18,6 +18,7 @@ import (
 	"github.com/ericfitz/agentmesh/internal/opmeta"
 	"github.com/ericfitz/agentmesh/internal/problem"
 	"github.com/ericfitz/agentmesh/internal/ratelimit"
+	"github.com/ericfitz/agentmesh/internal/store"
 	"github.com/ericfitz/agentmesh/internal/store/dialect"
 )
 
@@ -249,10 +250,21 @@ func newMux(impl api.StrictServerInterface, log *slog.Logger) *http.ServeMux {
 				oauth.Write(w, r, oerr)
 				return
 			}
-			if errors.Is(err, middleware.ErrCallCanceled) && middleware.ClientGone(w, r) {
+			// A client that left is why its call failed. An unknown commit
+			// outcome stays on record whoever is there.
+			lost := problem.From(err).Code == problem.Unavailable && !errors.Is(err, store.ErrCommitUnknown)
+			if (lost || errors.Is(err, middleware.ErrCallCanceled)) && middleware.ClientGone(w, r) {
 				return
 			}
-			if _, ok := errors.AsType[*problem.Error](err); !ok {
+			if f, ok := errors.AsType[middleware.StoreFailure](err); ok {
+				level := slog.LevelWarn
+				if f.Problem.Code == problem.Internal {
+					level = slog.LevelError
+				}
+				log.LogAttrs(r.Context(), level, "store call failed",
+					slog.String("request_id", middleware.RequestIDFrom(r.Context())),
+					slog.String("error_class", f.Class.String()))
+			} else if _, ok := errors.AsType[*problem.Error](err); !ok {
 				// The cause's text may hold a host or a secret (api-12, log-03): only its type is logged.
 				log.LogAttrs(r.Context(), slog.LevelError, "handler error",
 					slog.String("request_id", middleware.RequestIDFrom(r.Context())),
