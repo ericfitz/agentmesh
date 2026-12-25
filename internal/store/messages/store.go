@@ -1,6 +1,7 @@
-// Package messages stores chat messages: Append writes one, History and
-// BySeqs read them. A message is immutable once written (message-03), so no
-// statement of this package updates the messages table.
+// Package messages stores messages: Append writes a chat message and
+// AppendTask a task revision, History and BySeqs read them. A message is
+// immutable once written (message-03), so no statement of this package updates
+// the messages table.
 package messages
 
 import (
@@ -85,11 +86,8 @@ func stored(m NewMessage) (meta map[string]string, size int, err error) {
 	if m.ChannelID <= 0 {
 		return nil, 0, bad("no channel")
 	}
-	if m.Sender.ID() <= 0 || (m.Sender.Kind() != access.Agent && m.Sender.Kind() != access.Human) {
-		return nil, 0, bad("no sender")
-	}
-	if m.Sender.Retired() {
-		return nil, 0, ports.ErrRetired
+	if err := checkSender(m.Sender, m.Session); err != nil {
+		return nil, 0, err
 	}
 	if err := store.CheckText(m.Content); err != nil {
 		switch {
@@ -103,37 +101,58 @@ func stored(m NewMessage) (meta map[string]string, size int, err error) {
 	if len(m.Subject) > MaxSubjectBytes || !name.ValidLine(m.Subject) {
 		return nil, 0, bad("subject")
 	}
-	if m.Session != nil {
-		if m.Session.ID() <= 0 || m.Session.IdentityID() != m.Sender.ID() {
-			return nil, 0, bad("session does not belong to the sender")
+	meta, size, err = storedMap(m.Metadata, "metadata")
+	if err != nil {
+		return nil, 0, err
+	}
+	return meta, len(m.Content) + len(m.Subject) + size, nil
+}
+
+// checkSender refuses a sender that may not write, and a session that is not
+// the sender's or has a bad display name.
+func checkSender(sender access.IdentityView, session *access.SessionView) error {
+	if sender.ID() <= 0 || (sender.Kind() != access.Agent && sender.Kind() != access.Human) {
+		return bad("no sender")
+	}
+	if sender.Retired() {
+		return ports.ErrRetired
+	}
+	if session != nil {
+		if session.ID() <= 0 || session.IdentityID() != sender.ID() {
+			return bad("session does not belong to the sender")
 		}
-		if d := m.Session.DisplayName(); len(d) > MaxDisplayNameBytes || !name.ValidLine(d) {
-			return nil, 0, bad("display name")
+		if d := session.DisplayName(); len(d) > MaxDisplayNameBytes || !name.ValidLine(d) {
+			return bad("display name")
 		}
 	}
-	size = len(m.Content) + len(m.Subject)
-	for k, v := range m.Metadata {
+	return nil
+}
+
+// storedMap checks a metadata or context map and returns the entries that are
+// stored (an entry with an empty value is not, message-22) and their bytes.
+func storedMap(m map[string]string, what string) (kept map[string]string, size int, err error) {
+	for k, v := range m {
 		// A key is checked even when its value is empty: map keys are not
 		// normalized (api-04), so the schema's key rules apply to every key.
 		if k == "" || len(k) > MaxMetaKeyBytes || !name.ValidLine(k) {
-			return nil, 0, bad("metadata key")
+			return nil, 0, bad(what + " key")
 		}
 		if v == "" {
 			continue // never stored (glossary-06, message-22)
 		}
 		if len(v) > MaxMetaValueBytes || !name.ValidLine(v) {
-			return nil, 0, bad("metadata value")
+			return nil, 0, bad(what + " value")
 		}
-		if meta == nil {
-			meta = make(map[string]string, len(m.Metadata))
+		if kept == nil {
+			kept = make(map[string]string, len(m))
 		}
-		meta[k] = v
+		kept[k] = v
 		size += len(k) + len(v)
 	}
-	if len(meta) > MaxMetadataEntries {
-		return nil, 0, bad("more than 32 metadata entries")
+	if len(kept) > MaxMetadataEntries {
+		return nil, 0, bad("more than 32 " + what + " entries")
 	}
-	return meta, size, nil
+	return kept, size, nil
 }
 
 // replyRoot checks message-30 and returns the target's thread_root. Any
@@ -186,7 +205,7 @@ func (s *Store) Append(ctx context.Context, tx *sql.Tx, m NewMessage) (Appended,
 	}
 	d := s.db.Dialect()
 	hook.Reach(ctx, "messages.append.before_counter")
-	seq, createdAt, err := counters.NextSeq(ctx, tx, d, store.LockWait)
+	seq, createdAt, err := counters.NextSeq(ctx, tx, d, 1, store.LockWait)
 	if err != nil {
 		return Appended{}, err // already described
 	}
@@ -223,35 +242,48 @@ func (s *Store) Append(ctx context.Context, tx *sql.Tx, m NewMessage) (Appended,
 // insertMetadata writes every entry in one statement, so the counter row is
 // held for one round trip, not one per entry.
 func (s *Store) insertMetadata(ctx context.Context, tx *sql.Tx, seq int64, meta map[string]string) error {
+	rows := make([][]any, 0, len(meta))
+	for k, v := range meta {
+		rows = append(rows, []any{seq, k, v})
+	}
+	return s.insertRows(ctx, tx, "messages: metadata", "message_metadata (seq, meta_key, meta_value)", rows)
+}
+
+// insertRows inserts rows (at least one, all of one width) into the table and
+// columns into names, in one statement. into is constant text.
+func (s *Store) insertRows(ctx context.Context, tx *sql.Tx, op, into string, rows [][]any) error {
 	d := s.db.Dialect()
-	var b strings.Builder
-	args := make([]any, 0, 3*len(meta))
 	oracle := d.Engine() == dialect.Oracle
+	var b strings.Builder
+	var args []any
 	if oracle {
 		b.WriteString("INSERT ALL")
 	} else {
-		b.WriteString("INSERT INTO message_metadata (seq, meta_key, meta_value) VALUES ")
+		b.WriteString("INSERT INTO " + into + " VALUES ")
 	}
-	first := true
-	for k, v := range meta {
-		base := len(args)
-		args = append(args, seq, k, v)
-		row := "(" + d.Placeholder(base+1) + ", " + d.Placeholder(base+2) + ", " + d.Placeholder(base+3) + ")"
+	for i, row := range rows {
 		switch {
 		case oracle:
-			b.WriteString(" INTO message_metadata (seq, meta_key, meta_value) VALUES " + row)
-		case first:
-			b.WriteString(row)
-		default:
-			b.WriteString(", " + row)
+			b.WriteString(" INTO " + into + " VALUES ")
+		case i > 0:
+			b.WriteString(", ")
 		}
-		first = false
+		for j, v := range row {
+			args = append(args, v)
+			if j == 0 {
+				b.WriteString("(")
+			} else {
+				b.WriteString(", ")
+			}
+			b.WriteString(d.Placeholder(len(args)))
+		}
+		b.WriteString(")")
 	}
 	if oracle {
 		b.WriteString(" SELECT 1 FROM dual")
 	}
 	if _, err := tx.ExecContext(ctx, b.String(), args...); err != nil {
-		return s.db.Describe("messages: metadata", err)
+		return s.db.Describe(op, err)
 	}
 	return nil
 }

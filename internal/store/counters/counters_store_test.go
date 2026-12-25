@@ -231,7 +231,7 @@ func nextSeqIn(ctx context.Context, db *store.DB) (seqAt, error) {
 	var r seqAt
 	err := db.InTx(ctx, func(tx *sql.Tx) error {
 		var err error
-		r.seq, r.at, err = counters.NextSeq(ctx, tx, db.Dialect(), 30*time.Second)
+		r.seq, r.at, err = counters.NextSeq(ctx, tx, db.Dialect(), 1, 30*time.Second)
 		return err
 	})
 	return r, err
@@ -311,7 +311,7 @@ func TestCounters_NextSeqReturnsStored(t *testing.T) {
 	storetest.EachEngine(t, func(t *testing.T, env *storetest.Env) {
 		for range 20 {
 			tx := begin(t, env.DB)
-			seq, at, err := counters.NextSeq(t.Context(), tx, env.DB.Dialect(), time.Second)
+			seq, at, err := counters.NextSeq(t.Context(), tx, env.DB.Dialect(), 1, time.Second)
 			if err != nil {
 				t.Fatal(safe(env.DB, err))
 			}
@@ -331,18 +331,41 @@ func TestCounters_NextSeqReturnsStored(t *testing.T) {
 	})
 }
 
+// TestCounters_NextSeqRange: NextSeq(n) takes n consecutive seqs; n below 1
+// takes none.
+func TestCounters_NextSeqRange(t *testing.T) {
+	storetest.EachEngine(t, func(t *testing.T, env *storetest.Env) {
+		d := env.DB.Dialect()
+		tx := begin(t, env.DB)
+		first, _, err := counters.NextSeq(t.Context(), tx, d, 3, time.Second)
+		if err != nil {
+			t.Fatal(safe(env.DB, err))
+		}
+		if _, _, err := counters.NextSeq(t.Context(), tx, d, 0, time.Second); err == nil {
+			t.Fatal("NextSeq(0) succeeded")
+		}
+		next, _, err := counters.NextSeq(t.Context(), tx, d, 1, time.Second)
+		if err != nil {
+			t.Fatal(safe(env.DB, err))
+		}
+		if next != first+3 {
+			t.Fatalf("after NextSeq(3) = %d came %d, want %d", first, next, first+3)
+		}
+	})
+}
+
 // TestCounters_NextSeqLockTimeout: a second transaction waiting behind a held
 // commit_order row gets a LockTimeout class error within wait plus 2 seconds.
 func TestCounters_NextSeqLockTimeout(t *testing.T) {
 	storetest.EachEngine(t, func(t *testing.T, env *storetest.Env) {
 		d := env.DB.Dialect()
 		a := begin(t, env.DB)
-		if _, _, err := counters.NextSeq(t.Context(), a, d, time.Second); err != nil {
+		if _, _, err := counters.NextSeq(t.Context(), a, d, 1, time.Second); err != nil {
 			t.Fatal(safe(env.DB, err))
 		}
 		b := begin(t, env.DB)
 		start := time.Now()
-		_, _, err := counters.NextSeq(t.Context(), b, d, time.Second)
+		_, _, err := counters.NextSeq(t.Context(), b, d, 1, time.Second)
 		if el := time.Since(start); el > 3*time.Second {
 			t.Errorf("the lock wait took %v, want within 3s", el)
 		}

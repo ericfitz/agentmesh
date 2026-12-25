@@ -209,7 +209,7 @@ func TestIdentityLockSites(t *testing.T) {
 		"cmd/agentmesh-server.adminAdminsSet.AddAdmin":    1,
 		"cmd/agentmesh-server.adminAdminsSet.RemoveAdmin": 1,
 		// Data fields, not calls.
-		"store/messages.stored.Session": 4,
+		"store/messages.stored.Session": 1,
 		"store/messages.Append.Session": 4,
 	}
 	root := filepath.Join("..", "..")

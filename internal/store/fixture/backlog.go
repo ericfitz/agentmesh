@@ -38,7 +38,7 @@ func GrowBacklog(t *testing.T, env *storetest.Env, who int64, subs []delivery.Su
 				return err
 			}
 		}
-		next, created, err := counters.NextSeq(ctx, tx, d, store.LockWait)
+		next, created, err := counters.NextSeq(ctx, tx, d, 1, store.LockWait)
 		if err != nil {
 			return err
 		}

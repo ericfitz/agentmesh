@@ -1342,7 +1342,7 @@ func seedBudgetChannel(t *testing.T, env *storetest.Env, ch int64, other, target
 		if _, err := channels.NewStore(db).LockLive(ctx, tx, ch); err != nil {
 			return err
 		}
-		next, _, err := counters.NextSeq(ctx, tx, d, store.LockWait)
+		next, _, err := counters.NextSeq(ctx, tx, d, 1, store.LockWait)
 		if err != nil {
 			return err
 		}

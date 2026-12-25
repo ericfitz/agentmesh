@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"slices"
 	"strconv"
 	"strings"
@@ -50,8 +51,9 @@ func EffectiveSizeBytes(sizeBytes int) int {
 // PageFits reports whether adding a message of itemSize bytes fits within
 // MaxPageBytes alongside count already-selected messages consuming used bytes.
 // The first matching message (count == 0) is always included (message-50,
-// delivery-22); this is bounded because every valid message is at most
-// MaxMessageSizeBytes (~98 KiB: 64 KiB content plus subject and metadata).
+// delivery-22); this is bounded because every valid message is: a chat message
+// by MaxMessageSizeBytes (~98 KiB), a task message by its field bounds
+// (~132 KiB: description, subject, metadata and context).
 func PageFits(used, itemSize, count int) bool {
 	if count == 0 {
 		return true
@@ -73,6 +75,8 @@ type Message struct {
 	ThreadRoot               int64
 	Redacted                 bool
 	SizeBytes                int
+	Task                     *TaskRevision // set exactly when Type is "task"
+	taskKey                  TaskKey       // the row's task_id and task_revision
 }
 
 // HistoryQuery selects a page of a channel's messages (message-50).
@@ -114,21 +118,22 @@ func (q *query) selectMessages() string {
 	return "SELECT m.seq, m.channel_id, m.sender_id, i.name, m.sender_kind, m.session_id, m.display_name, m.created_at," +
 		" m.msg_type, CASE WHEN m.redacted = " + q.Bind(q.D.Bool(true)) + " THEN NULL ELSE m.subject END," +
 		" CASE WHEN m.redacted = " + q.Bind(q.D.Bool(true)) + " THEN NULL ELSE m.content END," +
-		" m.reply_to, m.thread_root, CASE WHEN m.redacted = " + q.Bind(q.D.Bool(true)) + " THEN 1 ELSE 0 END, m.size_bytes" +
+		" m.reply_to, m.thread_root, CASE WHEN m.redacted = " + q.Bind(q.D.Bool(true)) + " THEN 1 ELSE 0 END, m.size_bytes, m.task_id, m.task_revision" +
 		" FROM messages m"
 }
 
 func scanMessage(rows *sql.Rows) (Message, error) {
 	var m Message
-	var session, reply sql.NullInt64
+	var session, reply, taskID, revision sql.NullInt64
 	var display, subject, content sql.NullString
 	var kind string
 	var redacted int64
 	if err := rows.Scan(&m.Seq, &m.ChannelID, &m.SenderID, &m.SenderName, &kind, &session, &display, &m.CreatedAt,
-		&m.Type, &subject, &content, &reply, &m.ThreadRoot, &redacted, &m.SizeBytes); err != nil {
+		&m.Type, &subject, &content, &reply, &m.ThreadRoot, &redacted, &m.SizeBytes, &taskID, &revision); err != nil {
 		return Message{}, err
 	}
 	m.SenderKind = access.Kind(kind)
+	m.taskKey = TaskKey{TaskID: taskID.Int64, Revision: revision.Int64}
 	m.CreatedAt = m.CreatedAt.UTC()
 	if session.Valid {
 		m.SessionID = &session.Int64
@@ -493,10 +498,38 @@ func (s *Store) lowest(ctx context.Context, qr dialect.Queryer, channelID int64)
 	return &low, nil
 }
 
+// addTasks fills Task of the messages of type task. A revision that is missing
+// is an error.
+// shortcut: nothing deletes a revision yet; when something does (task-70), a
+// message may outlive its revision.
+func (s *Store) addTasks(ctx context.Context, qr dialect.Queryer, items []Message) error {
+	var keys []TaskKey
+	for _, m := range items {
+		if m.Type == "task" {
+			keys = append(keys, m.taskKey)
+		}
+	}
+	revs, err := s.TaskRevisions(ctx, qr, keys)
+	if err != nil {
+		return err
+	}
+	for i := range items {
+		if items[i].Type != "task" {
+			continue
+		}
+		r, ok := revs[items[i].taskKey]
+		if !ok {
+			return fmt.Errorf("messages: message %d has no task revision", items[i].Seq)
+		}
+		items[i].Task = &r
+	}
+	return nil
+}
+
 // padded returns ids repeated at the end up to the next bucket size (8, 16,
 // 32 and so on), so an IN list takes few distinct shapes and Oracle parses
 // few distinct statements. A repeated value in an IN list matches a row once.
-func padded(ids []int64) []int64 {
+func padded[T any](ids []T) []T {
 	n := 8
 	for n < len(ids) {
 		n *= 2
@@ -540,6 +573,9 @@ func (s *Store) BySeqs(ctx context.Context, qr dialect.Queryer, seqs []int64, ke
 		return nil, err
 	}
 	if err := s.addMetadata(ctx, qr, items); err != nil {
+		return nil, err
+	}
+	if err := s.addTasks(ctx, qr, items); err != nil {
 		return nil, err
 	}
 	return items, nil

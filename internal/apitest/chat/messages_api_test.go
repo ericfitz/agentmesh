@@ -345,7 +345,7 @@ func TestSend_CounterLockTimeout(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = tx.Rollback() }()
-	if _, _, err := counters.NextSeq(ctx, tx, db.Dialect(), store.LockWait); err != nil {
+	if _, _, err := counters.NextSeq(ctx, tx, db.Dialect(), 1, store.LockWait); err != nil {
 		t.Fatal(err)
 	}
 	body := map[string]any{"content": "blocked"}
@@ -517,7 +517,7 @@ func TestRule_message_50_HistoryByteBoundAndContinuation(t *testing.T) {
 		if _, err := channels.NewStore(db).LockLive(ctx, tx, chBudget); err != nil {
 			return err
 		}
-		next, _, err := counters.NextSeq(ctx, tx, d, store.LockWait)
+		next, _, err := counters.NextSeq(ctx, tx, d, 1, store.LockWait)
 		if err != nil {
 			return err
 		}
