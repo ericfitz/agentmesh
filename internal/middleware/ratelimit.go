@@ -134,7 +134,9 @@ func WriteBytes(l *ratelimit.Limiter) (around, check func(http.Handler) http.Han
 }
 
 // ChargeStored charges the caller's write-bytes bucket (api-30) for n stored
-// bytes, less the bytes this request has already been charged. Over the limit
+// bytes, less the bytes this request has already been charged. n is the total
+// of every revision the request writes, not an increment, so a retried
+// transaction is not charged twice. Call it on the request's goroutine. Over the limit
 // it returns the rate_limited problem with Retry-After and charges nothing.
 // Nothing is refunded.
 func ChargeStored(ctx context.Context, n int64) error {

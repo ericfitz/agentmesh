@@ -249,7 +249,8 @@ type patchNullsKey struct{}
 
 // PatchNulls returns the top-level members a merge-patch body sent as null
 // (api-04), sorted; nil for any other request. A member the create operation
-// requires is not listed: validation refuses its null.
+// requires is not listed: validation refuses its null. Any other member is,
+// removable or not (status, before), so a handler names the ones it removes.
 func PatchNulls(ctx context.Context) []string {
 	s, _ := ctx.Value(patchNullsKey{}).([]string)
 	return s
