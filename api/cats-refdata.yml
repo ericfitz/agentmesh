@@ -22,8 +22,9 @@ all:
   kind: chat
   acl[0].group: everyone
 
+# cats-scope itself is the bootstrap file's (scripts/cats-gate.sh).
 "POST /v1/scopes":
-  name: cats-scope
+  name: cats-new-scope
 
 "POST /v1/identities":
   name: cats-identity
