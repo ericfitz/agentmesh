@@ -1,8 +1,15 @@
 # Tasks slice: design
 
-Status: draft for Eric's approval, 2026-12-24. Not planned or built. The contract is fixed and this document does not change it: `docs/contract/tasks.md`, access-10, access-13, access-24, message-10 to message-13, channel-01, channel-03, channel-10, channel-14, identity-71, api-04, api-13, api-51, delivery-08, health-05 and `api/openapi.yaml`. Where a rule is silent or two rules disagree, the point is listed under "Contract questions" with the answer this design builds.
+Status: approved by Eric 2026-12-24 with these changes (the three rulings below, the six answered contract points and the fixes from the design's security review). Not planned or built. The contract and `api/openapi.yaml` were changed in the same commit as this revision; rule numbers below are the amended rules.
 
 Settled before this spec: the slice lands in three steps under this one spec, each merged on its own, and anything not built yet answers 501 naming the operation or input (api-13). There are no pull requests before the first release (Eric, 2026-12-24, working agreement). Source references are to `main` at `2865704`.
+
+## Decisions made by Eric (2026-12-24)
+
+1. **Retirement leaves task lists alone (identity-71).** Retiring an identity writes nothing to a task list. A task of a retired owner is due for reclaim, so the next read or write of its list, or maintenance, returns it to `pending` (and clears the owner of a `pending` task). No reader sees it as `in_progress`.
+2. **Comments are not capped; they are paged (task-42).** `get_task` returns no comments. One task's comments are read in pages.
+3. **A lease protects a claim (task-15).** While an `in_progress` task has an unexpired lease the agent grace does not apply. Without a lease the grace applies, measured from the later of the owner's last live session and the owner's own last revision of the task. A retired owner's task is abandoned whatever its lease.
+4. **The recommended answers to the six contract points are approved** and are now contract text: the grace counts the owner's own last revision (task-15); reclaims and deferral expiries are always sent by `server` (task-64, identity-09); a task operation on a channel that is not a task list is `validation` (task-18); no rank left between two siblings is `conflict` (task-31); `metadata: null` removes all metadata and `status: null` is `validation` (task-61); a change of `status` on a deferred task is `conflict` (task-50).
 
 ## Goal and non-goals
 
@@ -13,50 +20,38 @@ Not in this slice; each keeps answering 501, or does not exist yet:
 - Write inspection (inspect-01 to inspect-05): no `inspection_endpoint` setting exists. `createTask` and `updateTask` are already flagged as content writes in `internal/opmeta`.
 - The session default context (task-62's second clause, delivery-01): `open_session` still refuses `context` with 501, so a revision written without `context` has none.
 - Retention and compaction (task-70, task-71, channel-13, channel-16, channel-17) and `health` (health-02 to health-04). Step 3 builds the maintenance loop with one duty, the task sweep; it records nothing for `health`.
-- Search over tasks (task-52's mention of search), `delete_channel`, `change_acl`, `redact_message`.
+- Search over tasks, `delete_channel`, `change_acl`, `redact_message`.
 - A `tasks` channel in the bootstrap file: `internal/bootstrapfile` keeps refusing every kind but `chat`. The controller of use case 2 creates channels through the API.
-- New caps or latency work (moratorium). The limits here are the contract's own.
 
 ## What exists today (checked against the source)
 
-- `channels.CreateChannel` writes the literal kind `'chat'` (`internal/store/channels/create.go`); the handler refuses any other kind, and `chat.Unsupported` answers 501 for `kind` `tasks` and `memory` on `createChannel` and `listChannels` (`internal/handlers/chat`).
-- `messages.content` is NOT NULL and `messages.Append` writes type `'chat'` only, for an agent or human sender (`internal/store/messages/store.go`). `Append` locks the channel's row (`channels.LockLive`) and takes the commit-order counter last, so writes to one channel already run one at a time.
-- The lock order is fixed (part 2 plan, "Code"): the request's idempotency receipt, lock rows, enrollment tokens, scopes, identities, sessions, channels in ascending id, then the counter rows, `watch` before `commit_order`; no row lock after a counter row, and as few round trips as possible after `commit_order`.
-- `identities.Retire` calls one seam, `ports.Retirer.OnRetire`, implemented by the delivery store (sessions, subscriptions, the inbox, the watch counter). Its comment forbids writing a message there (`internal/store/delivery/retire.go`).
-- A handler's access decision is inline and named after its own operation, and `kit.LockCaller` is called directly in the operation method (`internal/handlers/guard_test.go`, `inflight_test.go`). `kit.Authorizer` repeats the decision before a replay; `ports.IdemResult` stores a status, an id, a seq, a reference number and a time.
+- `channels.CreateChannel` writes the literal kind `'chat'` (`internal/store/channels/create.go`); `chat.Unsupported` answers 501 for `kind` `tasks` and `memory` on `createChannel` and `listChannels`.
+- `messages.content` is NOT NULL and `messages.Append` writes type `'chat'` only (`internal/store/messages/store.go`). `Append` locks the channel's row (`channels.LockLive`) and takes the commit-order counter last, one seq per call (`counters.NextSeq`).
+- The lock order is fixed (part 2 plan, "Code"): the idempotency receipt, lock rows (`bootstrap` before `admins`), enrollment tokens, scopes, identities, sessions, channels in ascending id, then the counter rows, `watch` before `commit_order`; no row lock after a counter row, and as few round trips as possible after `commit_order`.
+- A handler's access decision is inline and named after its own operation, and `kit.LockCaller` is called directly in the operation method (`internal/handlers/guard_test.go`, `inflight_test.go`). `access.FilterChannel` and `access.MayRead` are the helpers that decide on a channel under a fixed table row, through `DecideChannel`.
+- The in-flight limiter counts the operations of `opmeta.InFlightLimited`: those that lock the caller's identity row, plus `getHistory`. It admits before the handler runs.
+- `history` bounds a page by bytes: `messages.MaxPageBytes` (1 MiB) and `messages.PageFits`, the first item always included (message-50).
 - The validation middleware keeps `null` members in a merge-patch body and already computes which top-level members were sent as `null` (`removableNulls`, `internal/middleware/validate.go`), but the generated `UpdateTaskRequest` has pointer fields, so the handler cannot tell `null` from absent. `reqjson.Merge` exists and has no caller.
-- There is no maintenance loop and no setting for one. The pool has at least two connections (`db_max_open_conns` is 2 to 100).
+- There is no maintenance loop and no setting for one. The pool has at least two connections.
 
 ## Approaches considered
 
-### Storage of tasks and revisions
+**Storage.** (1) The revision as JSON in `messages.content`: rejected, a revision exceeds the column's 65536 bytes and every query would parse text. (2) Revisions only, current state being the latest per task: rejected, "latest per task" has no shared form on the two engines. (3) A `tasks` row plus revision rows keyed by the message's `seq`: rejected, `seq` is known only under the server-wide counter, so every revision's rows would be written while it is held. (4) **Chosen: a `tasks` head row, immutable revision rows keyed by (`task_id`, `revision`), and the message row pointing at its revision.** The revision number is known under the list's lock before the counter, so only the `messages` insert runs under the counter, and a reader holding a head's revision number reads rows that never change. A revision's maps and references are child tables, not JSON text (the Oracle store note in issue #2).
 
-1. **The revision as JSON in `messages.content`.** No new table. Rejected: a revision holds a 64 KiB description plus subject, metadata and context, over the column's 65536-byte bound; every list, claim and ready query would parse text; a current-state table is needed anyway.
-2. **Revisions only**, current state being the latest revision per task. Rejected: every list query needs "latest per task", which has no shared form on the two engines, and the indexes would hold all history.
-3. **A `tasks` row plus revision rows keyed by the message's `seq`** (the lead's first lean). Workable, but `seq` is known only after the commit-order counter is taken, so the revision row and its child rows are written while the server-wide counter is held: four statements per revision instead of one, and for a retirement or a reclaim of N tasks, 4N.
-4. **Chosen: a `tasks` head row, immutable revision rows keyed by (`task_id`, `revision`), and the message row pointing at its revision.** The revision number is known under the list's lock before the counter, so everything except the one `messages` insert is written first. A reader that has a head row's revision number reads a row that never changes, so a multi-statement read is stable without a transaction.
-
-Within approach 4, the maps and references of a revision are child tables keyed by (`task_id`, `revision`), not text columns (the Oracle store note in issue #2: one form, not both; JSON text of 32 entries can pass the text bound after escaping). Current metadata, context and references are read from the current revision's rows; there is no second copy.
-
-### Reclaim (task-15, task-16)
-
-1. **Maintenance only.** Rejected: task-16 requires that no reader sees an abandoned task as `in_progress`.
-2. **Reclaim virtually on read**, show the task as `pending` and write the revision later. Rejected: the reader would see a state no revision holds, with a fabricated `reclaimed_at`, and a claim still needs the real write.
-3. **Take the list's lock on every read.** Rejected: every `get_task` and `list_tasks` would serialize with the list's writers.
-4. **Chosen: one function, `Sweep`, run under the list's channel lock.** Every task write runs it first, inside the write's transaction. Every task read first asks one unlocked question ("does this list hold an abandoned task?") and only on yes runs `Sweep` in a short transaction of its own, then reads. Step 3's maintenance loop calls the same function per list. `Sweep` re-evaluates under the lock, so whoever arrives second finds nothing to do.
+**Reclaim (task-15, task-16).** Maintenance only: rejected, a reader would see an abandoned task as `in_progress`. Showing the task as `pending` without writing: rejected, the reader would see a state no revision holds. Taking the list's lock on every read: rejected, reads would queue behind writers. **Chosen: one function, `Sweep`, in its own transaction under the list's lock, and one unlocked probe.** Every task request, read or write, first probes the lists it names and sweeps those with something due; step 3's maintenance loop calls the same function.
 
 ## Schema
 
-`0001_foundation.sql` is edited in place on both engines with matching statement sequences (ADR 0003 amendment); databases are dropped and recreated. Types below are the file's logical types (id, integer, boolean, string(n), time, text) and take the same engine forms the file already uses. Every new table gets the runtime grant.
+`0001_foundation.sql` is edited in place on both engines with matching statement sequences (ADR 0003 amendment). Types are the file's logical types. Every new table gets the runtime grant.
 
 **`messages` (changed, step 1).** Closes the #250 checklist item.
 
 - `content` becomes nullable. `msg_content_ck`: content is present exactly when `msg_type = 'chat'` and the message is not redacted. Three test fixtures that set `redacted` by a direct UPDATE must also clear `content`.
 - New nullable columns `task_id` and `task_revision` (integers, no foreign key: the final message of a deleted task outlives it). `msg_task_ck`: both are present exactly when `msg_type = 'task'`.
-- New unique index `msg_task_rev_uq (task_id, task_revision)`: one message per revision, and the path from a revision to its `created_at`, sender and session. Rows with both columns NULL do not collide on either engine.
-- `msg_size_bytes_ck` stays (`>= 1`). A task message's `size_bytes` is the bytes of the revision's subject, description and map entries; a deletion message stores 1.
+- New unique index `msg_task_rev_uq (task_id, task_revision)`: one message per revision, and the path from a revision to its `created_at`, sender, session and `size_bytes`.
+- A task message's `size_bytes` is its revision's `size_bytes` plus the bytes of the revision's context entries; a deletion message stores 1.
 
-**`tasks` (new, step 1): the head, one row per task or comment.** It holds what queries filter and order by; the text lives in the revision.
+**`tasks` (new, step 1): the head, one row per task or comment.**
 
 | Column | Type | Notes |
 |---|---|---|
@@ -72,143 +67,150 @@ Within approach 4, the maps and references of a revision are child tables keyed 
 | `leased_until` | time | |
 | `deferred`, `deferred_until` | boolean NOT NULL, time | added in step 3 |
 
-Checks, inline in the table statement: `status` in the four values; `priority` 0 to 4; `revision >= 1`; a comment has a parent and no status, rank, owner, priority or lease, and a task has a status and a rank; `status <> 'in_progress' OR owner_id IS NOT NULL` (task-11); `leased_until IS NULL OR status = 'in_progress'` (task-14); in step 3, a deferral only on a `pending` task and never both forms at once (task-50).
+Checks: `status` in the four values; `priority` 0 to 4; `revision >= 1`; a comment has a parent and no status, rank, owner, priority or lease, and a task has a status and a rank; `status <> 'in_progress' OR owner_id IS NOT NULL` (task-11); `leased_until IS NULL OR status = 'in_progress'` (task-14); in step 3, a deferral only on a `pending` task and never both forms at once (task-50). Indexes: `(channel_id, status)` and `(parent_id)`.
 
-Indexes: `(channel_id, status)` for the list read, the channel foreign key and the per-list probe; `(parent_id)` for the self reference and a task's comments; `(owner_id)` for retirement and the owner foreign key. Step 3's maintenance pass scans `tasks` once per interval with no index of its own (performance work is parked).
+**`task_revisions` (new, step 1): one immutable row per revision.** Primary key (`task_id`, `revision`); `task_id` references `tasks`. Columns: `subject` string(200) NOT NULL; `description` text; `size_bytes` integer NOT NULL; and the snapshot of `status`, `owner_id`, `priority`, `rank`, `parent_id`, `leased_until`, `reclaimed_from`, `reclaimed_at`, and in step 3 `deferred` and `deferred_until`. The snapshot columns carry no foreign keys. `updated_at`, `updated_by` and the session are the message row's.
 
-**`task_revisions` (new, step 1): one immutable row per revision.** Primary key (`task_id`, `revision`); `task_id` references `tasks`. Columns: `subject` string(200) NOT NULL, `description` text, and the snapshot of `status`, `owner_id`, `priority`, `rank`, `parent_id`, `leased_until`, `reclaimed_from`, `reclaimed_at`, and in step 3 `deferred` and `deferred_until`. The snapshot columns carry no foreign keys: they were checked when written, and identities are never deleted. `updated_at`, `updated_by` and the session are the message row's `created_at`, `sender_id` and `session_id`.
+- Every revision stores its description in full. Storing it once and pointing at it from later revisions was considered and rejected: task-70 deletes every revision of a closed task but the current one, which rarely is the one that set the description, so retention would have to rewrite rows this design keeps immutable, and metadata is copied with every revision anyway (see "Stored bytes").
+- `size_bytes` is the bytes of the revision's subject, description and metadata, so a reclaim copies it and a write computes it without reading the description.
 
-**`task_revision_maps` (new, step 1).** (`task_id`, `revision`, `map_kind` in `metadata`/`context`, `map_key` string(64), `map_value` string(1024) NOT NULL); primary key on the first four; foreign key to `task_revisions`.
+**`task_revision_maps` (new, step 1).** (`task_id`, `revision`, `map_kind` in `metadata`/`context`, `map_key` string(64), `map_value` string(1024) NOT NULL); primary key on the first four; foreign key to `task_revisions`. Every revision stores its full metadata.
 
-**`task_revision_refs` (new, step 2).** (`task_id`, `revision`, `ordinal`, `ref_type` in the four types, `target_id`); primary key on the first three; foreign key to `task_revisions`; no foreign key on `target_id` (task-23: a reference outlives its target); index `(target_id)` for the derived `blocks` list.
+**`task_revision_refs` (new, step 2).** (`task_id`, `revision`, `ordinal`, `ref_type`, `target_id`); primary key on the first three; foreign key to `task_revisions`; no foreign key on `target_id` (task-23); index `(target_id)`. `shortcut:` the derived `blocks` lookup reads every stored revision's reference to the target and keeps those of current revisions; give current references their own table when a list's history makes that slow.
 
-**`lock_rows` seed.** Step 2 adds `task_graph`; step 3 adds `maintenance`.
-
-`shortcut:` the derived `blocks` lookup reads every stored revision's reference to the target and keeps those of current revisions; give current references their own table when a list's history makes that slow.
+**Seeds.** Step 2 adds the counter row `task_graph`. Step 3 adds the one-row table `maintenance_lease` (`holder` string(64), `expires_at` time).
 
 ## Store and handlers
 
 ### Store
 
-- `internal/store/messages/task.go`: the `TaskRevision` type (a revision's stored fields); `WriteTaskRevisions` (the revision and child rows, before the counter); `AppendTasks` (the counter, then one `messages` row per revision, type `task`, no content, `thread_root` its own seq; the sender may be the `server` identity); the readers by (`task_id`, `revision`) used by `get_task`, `list_tasks`, `get_task_history` and replays. `BySeqs` attaches the revision to each `task` message, so `get_history` and `receive` share one path. The package owns the message log and its typed members; memories will follow the same shape.
-- `internal/store/tasks/`: `store.go` (the store, its errors, the `tasks` head), `write.go` (`Create`, `Update`, `Claim`, `Release`: each loads the task under the list's lock, computes the new state in Go, and calls one `write` that updates the head and hands the revision to `messages`), `rules.go` (pure: transitions, owner and lease rules, comment rules, the merge), `rank.go` (pure: a rank strictly between two neighbors), `tree.go` (pure, over the list's skeleton: tree order, depth, comment counts, `ready`), `read.go` (`Get`, `List`, `History`), `sweep.go` (`Sweep` and the unlocked probe), `retire.go` (identity-71). Step 2 adds `refs.go` (references, `blocks`, the cycle walk, the derived fields). Step 3 adds deferral and delete to `write.go` and `SweepAll` to `sweep.go`.
-- `internal/store/channels/create.go`: `ports.NewChannel` gains `Kind`; `CreateChannel` binds it. The bootstrap apply passes `chat`.
+- `internal/store/messages/task.go`: the `TaskRevision` type; `WriteTaskRevisions` (the revision and child rows, before the counter; it checks byte bounds, UTF-8 and the line rules exactly as `stored()` does for a chat message, whatever the handler checked); `AppendTasks` (the counter, then the `messages` rows, type `task`, no content, `thread_root` its own seq); the readers by (`task_id`, `revision`). `BySeqs` attaches the revision to each `task` message, so `get_history` and `receive` share one path.
+- `internal/store/tasks/`: `store.go` (the store, its errors, the head), `write.go` (`Create`, `Update`, `Claim`, `Release`: each loads the task under the list's lock, computes the new state in Go, and calls one `write`), `rules.go` (pure: transitions, owner and lease rules, comment rules, the merge), `rank.go` (pure), `tree.go` (pure, over the list's skeleton: tree order, depth, comment counts, `ready`), `read.go` (`Get`, `List`, `Comments`, `History`), `sweep.go` (the due predicate, the probe, `Sweep`, `Current`). Step 2 adds `refs.go`; step 3 adds deferral and delete to `write.go`.
+- `internal/store/counters`: `NextSeq` takes a count and returns the first seq of the range.
+- `internal/store/channels/create.go`: `ports.NewChannel` gains `Kind`. The bootstrap apply passes `chat`.
 - `internal/maintenance/` (step 3): the loop. It takes the pass to run as one function; it is not a registry.
 
-`list_tasks` reads the list's skeleton (id, revision, parent, rank, comment, status, owner, priority, and from step 3 the deferral) in one statement, computes order, depth, counts and readiness in Go, cuts the page, then reads the page's revisions and maps by id. This is a deliberate departure from "every list filter in SQL": tree order, `ready`, `depth` and the left-out count are properties of the whole tree, the access filter is one decision on the channel, and no row is dropped after a LIMIT. The cursor is the last item's task id (`cursor.Position.ID`). `shortcut:` every page reads the whole list's skeleton (no text); move to a stored tree key when a list outgrows that.
+**The three paged reads (task-65).** Each reads ids and sizes first, cuts the page, then reads the page's revisions and maps by id, so no text is read for an item that is not returned. The cut is `limit` items or `messages.MaxPageBytes` of the messages' `size_bytes`, whichever comes first, with `messages.PageFits` (the first item always fits). Without the byte bound a page of 200 items of about 130 KiB each (description, metadata and context at their bounds) would be about 26 MiB.
 
-Rank is a fractional index: a string over the ASCII letters and digits, compared by bytes (glossary-12), strictly between its neighbors. `shortcut:` when two neighbors leave no rank of at most 64 bytes between them (several hundred inserts into the same gap) the write is refused with `conflict`; upgrade to re-ranking the sibling group when a list reaches that.
+- `list_tasks` reads the list's skeleton (id, revision, parent, rank, comment, status, owner, priority, size, and from step 3 the deferral) in one statement and computes order, depth, counts and readiness in Go. This departs from "every list filter in SQL" on purpose: tree order, `ready`, `depth` and the left-out count are properties of the whole tree, and the access filter is one decision on the channel. The cursor is the last item's task id. `shortcut:` every page reads the whole list's skeleton (no text); move to a stored tree key when a list outgrows that.
+- `list_task_comments` (`GET .../tasks/{task_id}/comments`, new) returns one task's comments by id, oldest first (task-41), as a `TaskPage`; the cursor is the last comment's id. It is `task_history`'s shape with another filter and order: same parameters, same page type, same store path.
+- `task_history` pages by revision number, newest first.
+- A cursor that names no task of this list, whether the task is missing, deleted or in another list, is the one `validation` of an invalid cursor.
+
+Rank is a fractional index over the ASCII letters and digits, compared by bytes (glossary-12). `shortcut:` when two neighbors leave no rank of at most 64 bytes between them the write is `conflict` (task-31); upgrade to re-ranking the sibling group when a list reaches that.
 
 ### Handlers
 
 - `internal/handlers/tasks/`: `handlers.go` (`Handlers`, `Stores`, `Implemented`, `Unsupported`), `write.go` and `read.go` (one method per operation), `project.go` (a revision to `api.Task` for a reader, or the receipt; store errors to problems).
-- Each write method follows `SendMessage`: principal; `Channels.Load`; `access.DecideChannel` with its own operation name; the gate; the channel must be of kind `tasks`; `Idem.Run` with `kit.Authorizer` (decision and session again); inside the transaction `kit.LockCaller` (the caller and, when the request sets one, the owner), `Channels.LockLive`, the ACL, the decision again with the locked principal, then the store call. The response is built inside the transaction.
-- `internal/access/table.go` gains rows: `create_task`, `update_task`, `claim_task`, `release_task` (and in step 3 `defer_task`, `undefer_task`, `delete_task`) need `write`; `get_task`, `list_tasks`, `get_task_history` need `read`. The write operations join `opmeta.LocksIdentity`. The reads are not added to the in-flight limiter (moratorium).
-- `internal/handlers/server.go` embeds the fourth handler set; `internal/wire/tasks.go` builds the stores and handlers and wraps the retirement seam; `chat` and `delivery` handlers render the `task` member of a message through one shared function in `kit`.
-- `send_message` to a `tasks` channel is refused with `validation` (channel-03), checked after the decision; the kind never changes (channel-01).
+- Every operation: principal; `Channels.Load`; `access.DecideChannel` with its own operation name; the gate; the channel must be of kind `tasks`, else `validation` on `channel_id` (task-18); then `tasks.Current` on the lists the request names (see "Reclaim").
+- Each write then follows `SendMessage`: `Idem.Run` with `kit.Authorizer`; inside the transaction `kit.LockCaller` (the caller only), `Channels.LockLive`, the ACL, the decision again with the locked principal, then the store call. The response is built inside the transaction.
+- `internal/access/table.go` gains rows: the write operations need `write`; `get_task`, `list_tasks`, `list_task_comments`, `get_task_history` need `read`. The writes join `opmeta.LocksIdentity`; the four reads join `opmeta.InFlightLimited` (api-30), so an over-limit read is refused before `Channels.Load` and uses no connection.
+- `internal/handlers/server.go` embeds the fourth handler set; `internal/wire/tasks.go` builds it; `chat` and `delivery` render the `task` member of a message through one shared function in `kit`.
+- `send_message` to a `tasks` channel is refused with `validation` (channel-03), after the decision.
 
 ### `update_task`: null against absent
 
-The middleware already knows which top-level members were sent as `null`. It puts that list in the request context (as it does the idempotency key), and `kit.PatchNulls(ctx)` returns it. The handler builds a typed patch from the two sources: a generated pointer that is set is a value; a nil pointer whose name is in the list is a removal; a nil pointer that is not is absent. `metadata` needs no help: its generated type is `map[string]*string`. No generator option and no second decode. The merge is typed and lives in `rules.go`; `reqjson.Merge`, which has no caller, is deleted in step 1 (memories will take the same typed path).
+The middleware puts its list of top-level members sent as `null` in the request context, and `kit.PatchNulls(ctx)` returns it. The handler builds a typed patch: a generated pointer that is set is a value; a nil pointer whose name is in the list is a removal; any other nil pointer is absent. No generator option and no second decode. The merge is typed and lives in `rules.go`; `reqjson.Merge`, which has no caller, is deleted in step 1.
 
-- Removal applies to `description`, `owner`, `priority`, `parent`, `references`, `leased_until` and `metadata` (task-61, api-04), subject to task-11 and task-14.
-- `null` on `blocks`, `before`, `after` or `context` does nothing (api-04).
-- `null` on `status` is `validation` naming `status`, as for `subject`: a task always has one (api-04, "removing a required member"). It never clears state (the note carried from #25).
+- Removal applies to `description`, `owner`, `priority`, `parent`, `references`, `leased_until` and `metadata` (task-61), subject to task-11 and task-14. `null` on `blocks`, `before`, `after` or `context` does nothing (api-04). `null` on `subject` or `status` is `validation`.
 - "Changes nothing" compares the stored fields other than `context`. `{}`, removable nulls on absent fields, and an update carrying only `context` write nothing and return the current revision.
 
 ## Locking and concurrency
 
 All writes to one list hold that list's channel row lock, so no task row is locked on its own. Revision numbers, ranks, the parent check, the depth check and the claim are decided under it.
 
-| Operation | Locks, in order |
+| Transaction | Locks, in order |
 |---|---|
-| create, update, claim, release; step 3: defer, undefer, delete | receipt; caller's identity row, and the owner's when the request sets one, ascending; the list's channel row; `commit_order` |
-| step 2: a request with a `blocked_by` reference or `blocks` | receipt; lock row `task_graph`; identities; the channel rows of the list and of every `blocks` target's list, ascending (at most 33); `commit_order` |
-| `Sweep` before a read, or from maintenance | the list's channel row; `commit_order` only when it writes |
-| the maintenance pass (step 3) | lock row `maintenance`, alone in its own transaction for the pass |
-| retirement | as today, with the owned lists' channel rows (ascending) taken before the delivery half, and `commit_order` last |
+| `Sweep(list)`, from any request or from maintenance | the list's channel row; `commit_order` |
+| create, update, claim, release; step 3: defer, undefer, delete | receipt; the caller's identity row; the list's channel row; `commit_order` |
+| step 2: a request with `blocks` or a new `blocked_by` reference | receipt; the caller's identity row; the channel rows of the list and of every `blocks` target's list, ascending (at most 33); counter `task_graph` when it adds a `blocked_by` edge; `commit_order` |
+| the maintenance tick (step 3) | the `maintenance_lease` row, in one UPDATE, and nothing else |
 
+- **Order.** This slice adds no lock row: `bootstrap` and `admins` stay the only two, and no task transaction takes either. The maintenance lease is one UPDATE that commits at once, so it is never held with another lock. Counter rows are taken in the order `task_graph`, `watch`, `commit_order`. A request first writes every head and revision row it changes, then takes its counters and inserts its message rows. Nothing is locked after a counter.
 - **Claim (task-12, api-72).** Two claims serialize on the channel row; the second sees `in_progress` and answers `conflict`. A lock wait past `store.LockWait` is the usual retryable `unavailable`.
-- **Owner (task-11).** Every request that sets an owner, on create or update and on `pending` tasks too, locks that identity's row with the caller's (`kit.LockCaller`) and checks it there: live, an agent or a human, visible to the caller (`channels.GranteeVisible`). All four failures give one `validation` on `owner` with one detail. The id is looked up before the transaction, so a missing row never surfaces as a foreign-key error. Retirement holds the same row lock, which is the serialization task-11 asks for.
-- **The dependency graph (step 2, task-21, task-22).** A request that adds a `blocked_by` edge takes the lock row `task_graph` first, so cycle checks never race across lists. The walk is in Go, breadth first, with a visited set, over all the request's new edges at once, reading edges in groups of at most 1000 ids; it counts edges against the 10000 budget and levels against the 1000 chain bound, ignores the caller's read access, and its refusal names no task. `shortcut:` every request that adds a `blocked_by` edge serializes server-wide on that row; narrow it when such requests queue.
-- **Cross-list blockers.** A read that shows a readable target's `status` from another list first runs the probe on that list and, when it is due, `Sweep` (task-16), once per list per request. `blocked` then reads a target's status without that list's lock. A blocker reopened while a claim commits gives the same result as the claim followed by the reopen, which the contract allows.
-- **Order after the counter.** A request first writes every head and revision row it changes, then takes `commit_order` and inserts its message rows, one seq each. Nothing is locked after the counter.
-- **A refused write** rolls back with its transaction (`Idem.Run`), and with it any reclaim its `Sweep` wrote. The refusal was still judged on the swept state; the next read, write or maintenance pass writes the reclaim.
+- **Owner (task-11) and retirement.** The owner a request sets is checked once, as the first step inside `Idem.Run`'s callback and before `kit.LockCaller`, with no lock on that identity's row: it exists, is live, is an agent or a human, and is visible to the caller (`channels.GranteeVisible`). All four failures give one byte-identical `validation` on `owner`. A replay never reaches the check, so it returns the first result (api-51). The race with retirement is safe without a lock: if the retirement commits first the check refuses; if it commits at any later moment, the commit of the assignment included, the task names a retired owner, which is due by `Sweep`'s predicate, and the next request on the list reclaims it before anything is returned. That is the same outcome as an assignment followed by a retirement, and a row the caller may not see is never locked.
+- **The dependency graph (step 2, task-21, task-22).** The cycle walk runs at the start of `Idem.Run`'s callback, before `kit.LockCaller`, when the request holds only its own receipt row. It reads the counter `task_graph`, then walks in Go, breadth first with a visited set, over all the request's new edges at once, reading edges in groups of at most 1000 ids; it counts edges against the 10000 budget and levels against the 1000 chain bound and ignores the caller's read access. In the transaction, after its row writes, a request that adds a `blocked_by` edge bumps the counter; if the new value is not the value read plus one, another edge was committed after the walk began, and the request rolls back with `unavailable` (retryable). Edges removed meanwhile cannot make a cycle. Worst case: one request reads at most 10000 edges in at most 1000 statements on one connection, holding nothing another request waits for; the counter row is held only from the bump to the commit. `shortcut:` a request whose walk overlaps another's edge commit is refused, not retried by the server, so an identity adding edges at its rate limit can keep refusing other requests whose walks are longer than the gap between its commits; add a server-side second attempt when clients see these refusals.
+- **A refused write** rolls back with its transaction (`Idem.Run`). Reclaims are never part of it.
 
-### Reclaim, retirement and maintenance: second runs, overlaps, leftovers
+### Reclaim: `Current`, `Sweep`, and maintenance
 
-**`Sweep(list)`.** Under the list's lock it selects the abandoned tasks and writes one revision for each: `pending`, no owner, no lease, `reclaimed_from`, `reclaimed_at`, sent by the `server` identity with no session and no context. A task is abandoned when it is `in_progress` and its lease has passed, or its owner is retired, or its owner is an agent with no session live at any moment in the last `task_owner_grace_minutes` (default 15; delivery-03's liveness, read from `sessions.lease_expires_at` and `closed_at`) and no revision of the task sent by the owner in that time either. A `pending` task whose owner is retired is due too: `Sweep` clears the owner and sets no `reclaimed_from` (identity-71). All comparisons use the database clock. In step 3 `Sweep` also clears each `deferred_until` that has passed.
+**The due predicate.** One SQL predicate, with the list ids as an optional filter, serves the probe and `Sweep`, for a request's lists and for step 3's maintenance pass over all lists. A task is due when it is `in_progress` and its owner is retired, or its `leased_until` has passed, or it has no lease and its owner is an agent with no session live at any moment in the last `task_owner_grace_minutes` (delivery-03's liveness, from `sessions.lease_expires_at` and `closed_at`) and no message of this task sent by the owner in that time; or when it is `pending` and its owner is retired; or, in step 3, when its `deferred_until` has passed. All comparisons use the database clock.
 
-One SQL predicate, with the list id as an optional filter, serves the unlocked probe, `Sweep`'s select under the lock and step 3's `SweepAll`, so a new term is added in one place. `Sweep` writes heads and revisions and returns the messages; its caller appends them last. A request sweeps every list it locks, the lists of its `blocks` targets included.
+**`Sweep(list)`** is one transaction with a fixed number of statements whatever the number of due tasks. Under the list's channel row lock (a hidden list is skipped):
 
-- Second run: nothing is abandoned, nothing is written.
-- Overlapping runs (two readers, a writer, maintenance): each waits for the channel row and re-selects under it; the later one finds nothing.
-- A failed run: it is one transaction, so it leaves nothing. A read whose `Sweep` fails answers `unavailable` (retryable) instead of showing an abandoned task as `in_progress`.
-- A read reflects the list as of its sweep's clock reading; a task that becomes abandoned a moment later is reclaimed by the next read or write.
-- Constraint on the later purge of session rows (maintenance slice): it must keep a session row until its last live moment is older than the grace.
+1. One INSERT ... SELECT writes the next revision row of at most 100 due tasks, by task id: `pending`, no owner, no lease; `reclaimed_from` and `reclaimed_at` for a task that was `in_progress`; subject, description and `size_bytes` carried over; no context.
+2. One INSERT ... SELECT copies those tasks' metadata rows to the new revisions, then one UPDATE moves each head to the revision row one past its own.
+3. `NextSeq(n)` once, then one INSERT ... SELECT gives the n revisions a seq each from the range (ROW_NUMBER) and writes their `messages` rows: sender `server`, no session (task-64). If it does not insert n rows the transaction fails.
 
-**Retirement (identity-71).** `tasks.Retirer` wraps the delivery store's `OnRetire` and is what `identities.Seams.Retire` holds. `identities.Retire` sets `retired_at` before it calls the seam, so inside the retirement transaction the identity's open tasks are already due by `Sweep`'s own predicate; retirement has no select or write of its own. The wrapper (1) finds the lists holding a `pending` or `in_progress` task the identity owns, locks their channel rows in ascending id (a list hidden meanwhile is skipped) and runs `Sweep` on each; (2) runs the delivery half unchanged (sessions, subscriptions, inbox, watch counter); (3) appends the messages, sender `server`. Nobody can add to the set after the identity lock: setting an owner needs that lock. Other tasks already due in those lists are reclaimed with them. `completed` and `rejected` tasks keep their owner (task-11).
+Only step 3 runs under `commit_order`: one statement of at most 100 rows, then the commit. The batch size 100 is a constant: it bounds what one sweep copies (at most about 10 MiB of descriptions and metadata, before the counter) and how long it holds the server-wide counter, not how many tasks a list may hold.
 
-- Lock-order note: the lists' rows are taken before the delivery half's session update and inbox row, which bends "sessions, then channels ascending". It cannot deadlock: sessions of the identity are only touched under its identity lock, retirements run one at a time under the `admins` lock row, and no other transaction holds an inbox row and a task list's row together. The counters keep their order, `watch` then `commit_order`.
-- Second run: `Retire` returns early for a retired identity and writes nothing. Overlap: serialized by `admins` and the identity row. Failure: one transaction, nothing left. An identity that owns no open task takes no list's lock and no `commit_order`, so such a retirement still writes no message (identity-69's test).
-- Backstop: a `pending` or `in_progress` task still naming a retired owner is due at the next `Sweep` of its list.
+**`Current(lists)`** is what every task request calls after its access decision and before its own work: one statement probes all the named lists and returns those with a due task; each of those is swept, one transaction per sweep, until a sweep takes fewer than 100 tasks. A request names its own list, the lists of its `blocks` targets and, in step 2, the readable lists whose tasks' `status` the response shows (resolved after the page is cut, before those statuses are read).
 
-**Maintenance (step 3, health-05).** Every `maintenance_interval_seconds` (1 to 3600, default 60) the loop opens a transaction that takes the lock row `maintenance`; if another replica holds it, the tick is skipped. While holding it, `SweepAll` selects the lists with an abandoned task or a passed `deferred_until` and runs `Sweep` on each in its own transaction, logging a failed list and going on.
+- A reader never sees an abandoned task as `in_progress` (task-16): it reads only after every due list was swept to the end, and `Sweep` selects again under the lock. A list with more than 100 due tasks takes several sweeps, each committed; if the request's deadline ends first it answers `unavailable` (retryable), as does a failed sweep, and the next request continues from what was committed.
+- The request reflects its lists as of that probe's clock reading. A task that becomes due a moment later is reclaimed by the next request; a write judges on the same state, so a claim arriving in that moment answers `conflict` and succeeds when retried.
+- `blocked` does not depend on a sweep: a reclaim moves a blocker from `in_progress` to `pending`, and both block. So an unreadable list is never probed for the reader.
+- Second run: nothing is due, nothing is written. Overlapping runs: each waits for the channel row and selects again under it; the later one finds nothing. A failed run is one transaction and leaves nothing.
+- Retirement (identity-71) has no code here: `identities.Retire` is unchanged, and a retired owner's tasks are due by the predicate. A retirement writes no message and moves no counter for tasks.
+- Constraint on the later purge of session rows: it must keep a session row until its last live moment is older than the grace.
 
-- Second run: nothing is due. Overlap (the lock lost, or a read sweeping the same list): `Sweep` is idempotent under the channel lock. A crash: the database releases the lock row with the session; lists already swept stay swept, the rest wait one interval. A pass longer than the interval delays the next tick; passes of one process never overlap.
-- Until step 3 lands, an abandoned task in a list nobody reads or writes stays stored as `in_progress`. No reader can see it, but subscribers are not woken by its reclaim until someone touches the list.
+**Maintenance (step 3, health-05).** The maintenance lock is a lease, as the contract's guidance to the builder says (delivery.md, "Maintenance lease ideas"). Every `maintenance_interval_seconds` (1 to 3600, default 60) the loop runs one conditional UPDATE on `maintenance_lease`: it sets `holder` to this process's random id and `expires_at` three intervals ahead when the lease is its own, free or expired. A tick that changes no row is skipped. The holder then calls `Current` with no list filter, logging a list whose sweep fails and going on. Nothing is held open during the pass; a clean shutdown clears the lease.
+
+- Second run: nothing is due. Overlap, with a request or with a second replica after a lease expired under a slow pass: `Sweep` is idempotent under the channel lock. A crash: the lease expires after three intervals; lists already swept stay swept. Passes of one process never overlap.
+- Until step 3 lands, a due task in a list nobody reads or writes stays stored as `in_progress`. No reader can see it, but subscribers are not woken by its reclaim until someone touches the list.
 
 ## Access and disclosure
 
-- **The list.** Every operation decides on the channel first. A hidden list is `not_found`, a missing permission `forbidden` naming it, as for messages. A task id that is unknown, deleted or in another list is one `not_found`. `parent`, `before` and `after` that do not name a usable task of the same list are one `validation`, whatever the reason, so they are not a probe for other lists.
-- **Receipts (access-24).** The transaction already holds the locked ACL: `access.MayRead` picks the full task or `{id, revision}`. A write-only caller's `conflict` carries a fixed reason word (`not_pending`, `owned`, `blocked`, `deferred`, `comment`, `not_in_progress`) and names no identity or task.
-- **Replays (api-51).** The receipt stores the status, the task id and the revision number. A replay runs the decision and the session check again, then reads that revision: the full task when the caller may read the list now, the receipt when not or when the revision is gone. A stored `validation` or `conflict` replays its code and errors only (api-52); `not_found` and `forbidden` are never stored. `delete_task` stores the task's id and final revision; its replay is 204 with no body, so api-52's "each object's id" has nothing to show.
+- **The list.** Every operation decides on the channel first. A hidden list is `not_found`, a missing permission `forbidden`, as for messages. A task id that is unknown, deleted or in another list is one `not_found`. `parent`, `before` and `after` that do not name a usable task of the same list are one `validation`, whatever the reason.
+- **Conflicts.** Every `conflict` of a task operation carries one fixed reason word for its cause and nothing else, for every caller, with or without `read`: `not_pending`, `owned`, `blocked`, `deferred` and `comment` for a claim (task-12), and one word each for an illegal transition, a release of a task that is not `in_progress`, a deferral of one that is, a parent with subtasks and no rank left. It names no task and no identity.
+- **Receipts (access-24).** The transaction holds the locked ACL: `access.MayRead` picks the full task or `{id, revision}`.
+- **Replays (api-51).** The receipt stores the status, the task id and the revision number. A replay runs the decision and the session check again, then reads that revision: the full task when the caller may read the list now, the receipt when not or when the revision is gone. A stored `validation` or `conflict` replays its code and errors only (api-52); `not_found`, `forbidden` and `unavailable` are never stored.
 - **Messages.** `get_history`, `receive` and `watch` need `read` on the list, as today. The `task` member carries stored fields only, with references as `{type, task}` (message-13), so a message never names another list.
-- **Reads that write.** A caller with only `read` can cause a reclaim. It is the server's write, the same whoever triggers it, and it happens only after the caller's decision allowed the read, so a hidden list is never probed.
-- **Cross-list references (step 2).** Adding a reference to another list needs `read` there: unseen is `not_found`, visible without `read` is `forbidden`, a task not in the named list is `not_found`. A `blocks` entry needs `write` on the target's list, with the same two answers. These are decisions on a second channel, which the guard does not allow under the operation's own name, so `internal/access` gains one function in the style of `FilterChannel` (`TaskTarget`, with a flag for the `blocks` case) and the guard's allowed list names it: a trust-boundary change with its own security review. Its refusals are returned as errors, never stored in a receipt.
+- **Reads that write.** A caller with only `read` can cause a reclaim. It is the server's write, sent by `server` whoever triggers it (task-64), and it happens only after the caller's decision allowed the request.
+- **Targets in other lists (step 2).** `internal/access` gains one function, `TaskTarget`, in the style of `FilterChannel`: it delegates to `DecideChannel` under the table row of `get_task` (a reference: `read`) or `update_task` (a `blocks` entry: `write`), and any error fails closed to `not_found`. The guard's allowed list names it: a trust-boundary change with its own security review. Unseen is `not_found`, visible without the permission is `forbidden`, and a target whose channel is not of kind `tasks`, or whose task is not in the named list, is `not_found`; all of this is decided from unlocked reads at the start of `Idem.Run`'s callback, before `kit.LockCaller`. A `blocks` target's list is then locked with the request's own, and `TaskTarget` is decided again on the locked ACL. These refusals are returned as errors, never stored.
+- **Cycle refusals (task-21).** A cycle, a chain over the bound and an exhausted budget are one identical `validation` problem that names no task.
 - **Derived fields for the reader (task-23, task-33).** `blocked` and `ready` are computed over every target. Readability of each referenced list is resolved once per request with `access.MayRead`: a readable target adds `channel`, `subject` and `status`; an unreadable one is `{type, task}`; a target with no row is `missing`. `open_blockers` and `blocks` list only readable tasks.
-- **Revisions written into another list by `blocks`** carry the acting identity as sender (task-64), with the request's session and context, and go only to that list's readers. The response returns the caller's own task only.
-- **Server-written revisions** are full snapshots, subject and description included, and are delivered only to readers of the list.
-- **Client times (#191).** `leased_until` and `deferred_until` are compared with the database clock and never added to, so no stored client time can leave the range that renders.
+- **Revisions written into another list by `blocks`** carry the acting identity as sender (task-64), with the request's session and context, and go only to that list's readers.
+- **The `owner` filter of `list_tasks` (step 2)** is not validated: an unknown, retired or invisible identity gives an empty page, the same as an identity that owns nothing.
+- **Client times (#191).** `leased_until` and `deferred_until` are compared with the database clock and never added to.
+- **No way to remove a secret in steps 1 and 2.** A secret written into a task or comment stays readable in `task_history` and in the list's messages until step 3's `delete_task`, which removes the task, its comments, their revisions and their earlier messages. `redact_message` and write inspection are not built. Until step 3 the only removal is by an administrator in the database.
+- **Stored bytes outside `rate_write_bytes_per_minute`.** A revision stores its subject, description and metadata again, whatever the request sent. So a claim, a release, a reclaim or a one-key update costs up to about 99 KiB of rows (64 KiB of description, about 34 KiB of metadata) that no write-bytes budget counted; only `rate_requests_per_minute` bounds it, at about 59 MiB a minute per identity with the default 600. Nothing in steps 1 to 3 shrinks it; task-70's retention does, for closed tasks.
 
 ## The three steps
 
-**Step 1: lists, tasks, comments, claim, reclaim, retirement.**
-`create_channel` and `list_channels` accept kind `tasks`; `send_message` refuses a `tasks` channel (channel-01, channel-03, channel-10). Operations: `createTask`, `getTask`, `listTasks`, `updateTask`, `claimTask`, `releaseTask`, `getTaskHistory`. Task messages in `get_history`, `receive` and `watch` (message-10 to message-13). `Sweep` on reads and writes; retirement (identity-71); the setting `task_owner_grace_minutes` (default 15, 1 to 1440).
+**Step 1: lists, tasks, comments, claim, reclaim.**
+`create_channel` and `list_channels` accept kind `tasks`; `send_message` refuses a `tasks` channel. Operations: `createTask`, `getTask`, `listTasks`, `listTaskComments`, `updateTask`, `claimTask`, `releaseTask`, `getTaskHistory`. Task messages in `get_history`, `receive` and `watch`. `Current` and `Sweep` on every task request; the setting `task_owner_grace_minutes`; the four reads in the in-flight limiter.
 Answering 501: the operations `deleteTask`, `deferTask`, `undeferTask`; the inputs `references`, `blocks`, `deferred`, `deferred_until` on `createTask`; `references`, `blocks` on `updateTask`; `ready`, `owner`, `include_deferred` on `listTasks`; kind `memory` as today.
 
 **Step 2: references and readiness.**
-`references`, `blocks`, the cycle check, the derived `blocked`, `open_blockers` and `blocks`, the `blocked` term of claim, and `ready` and `owner` on `listTasks`. Adds `task_revision_refs`, the `task_graph` lock row and the access function.
+`references`, `blocks`, the cycle walk, the derived `blocked`, `open_blockers` and `blocks`, the `blocked` term of claim, and `ready` and `owner` on `listTasks`. Adds `task_revision_refs`, the `task_graph` counter and `access.TaskTarget`.
 
 **Step 3: deferral, delete, maintenance.**
-`deferTask`, `undeferTask`, `deleteTask`; `deferred` and `deferred_until` on create; `include_deferred` and `deferred_left_out`; the deferral terms of claim, `ready` and the ready filter; the maintenance loop and `maintenance_interval_seconds`. `delete_task` removes the task, its comments, their revision rows and their earlier messages, and writes one final message per deleted task whose (`task_id`, `task_revision`) names no revision row; a reader renders such a message as `{id, revision, deleted: true}`, told apart from a row lost to a concurrent delete by an EXISTS in the same statement.
+`deferTask`, `undeferTask`, `deleteTask`; `deferred` and `deferred_until` on create; `include_deferred` and `deferred_left_out`; the deferral terms of claim, `ready`, the ready filter and the due predicate; the maintenance loop and `maintenance_interval_seconds`. `delete_task` removes the task, its comments, their revision rows and their earlier messages, and writes one final message per deleted task whose (`task_id`, `task_revision`) names no revision row; a reader renders such a message as `{id, revision, deleted: true}`.
 
 | Rule | Step | Note |
 |---|---|---|
-| task-10, task-11, task-13, task-14, task-17 | 1 | |
+| task-10, task-11, task-13, task-14, task-17, task-18 | 1 | |
 | task-12 | 1 | the `blocked` term in 2, the `deferred` term in 3; neither state can exist earlier |
-| task-15, task-16 | 1 | on reads and writes; by maintenance in 3 |
+| task-15, task-16, identity-71 | 1 | on every task request; by maintenance in 3 |
 | task-20, task-30, task-31, task-32 | 1 | |
 | task-21, task-22, task-33, task-35 | 2 | task-35's deferral term in 3 |
 | task-23 | 2 | `missing` falls out of the join; tested in 3, when a target can be deleted |
 | task-24, task-50, task-51, task-52 | 3 | |
 | task-34 | 1 | the derived `ready` member; its `blocked` term in 2, its deferral terms in 3 |
-| task-40, task-41, task-42 | 1 | |
-| task-60, task-61 | 1 | defer, undefer, delete in 3; `references` in 2 |
+| task-40, task-41, task-42, task-65 | 1 | |
+| task-60, task-61, task-63 | 1 | defer, undefer, delete in 3; `references` in 2 |
 | task-62 | 1 | explicit `context` only; the session default waits for `open_session` |
-| task-63 | 1 | |
-| task-64 | 1 | reclaim and retirement; `blocks` writes in 2; expiry in 3 |
+| task-64 | 1 | reclaims; `blocks` writes in 2; expiry in 3 |
 | task-70, task-71 | none | retention slice |
-| identity-71; channel-01, -03, -10; message-10 to -13; access-24; api-04; api-51 | 1 | |
-| health-05 | 3 | the loop and its lock only |
+| channel-01, -03, -10; message-10 to -13; access-24; api-04; api-30; api-51 | 1 | |
+| health-05 | 3 | the loop and its lease only |
 
 Checks on the split:
 
-- Moved: channel-03's refusal of `send` lands in step 1 with the kind; otherwise step 1 ships task lists that accept chat messages.
-- Moved: the derived `ready` and `blocked` members are returned from step 1 (`blocked` is false: nothing can be blocked yet). Only the filter waits for step 2. The alternative, omitting them and adding them later, changes the response shape twice.
-- Confirmed: claim is right in step 1 because `references`, `blocks` and deferral are refused with 501 until the step that also adds their term to claim. Each of those steps must land the input and the claim term in the same merge.
-- Confirmed: retirement belongs in step 1, with claim; a claim without it would leave tasks nobody can release.
-- Accepted gap, steps 1 and 2: no maintenance reclaim (see above). Comments cannot be deleted until step 3.
+- channel-03's refusal of `send` lands in step 1 with the kind; otherwise step 1 ships task lists that accept chat messages.
+- The derived `ready` and `blocked` members are returned from step 1 (`blocked` is false: nothing can be blocked yet), so the response shape does not change twice. Only the filter waits for step 2.
+- Claim is right in step 1 because `references`, `blocks` and deferral are refused with 501 until the step that also adds their term to claim. Each of those steps lands the input and the claim term in the same merge.
+- Accepted gaps in steps 1 and 2: no maintenance reclaim, and nothing can be deleted (see "No way to remove a secret").
 
 ## Tests, by rule
 
@@ -217,59 +219,39 @@ One `TestRule_<area>_<NN>` per rule, store tests on both engines through `storet
 | Rule | Test |
 |---|---|
 | task-10 | every allowed transition, and one refused (`completed` to `in_progress`) |
-| task-11 | the four owner failures give byte-identical problems; an assignment held at the lock while the owner is retired, both orders |
-| task-12, api-72 | two claims, one held inside its transaction: one 200, one `conflict`; step 2: a blocked task; step 3: a deferred task |
+| task-11 | the four owner failures give byte-identical problems |
+| task-12, api-72 | two claims, one held inside its transaction: one 200, one `conflict`; the conflict body is identical for a caller with `read` and one without; step 2: a blocked task; step 3: a deferred task |
 | task-13, task-14 | release by a non-owner; a lease in the past; leaving `in_progress` clears it; the largest accepted `leased_until` round-trips (#191) |
-| task-15, task-16 | lease passed; agent without a live session past the grace, and inside it; a human owner without a lease is not reclaimed; the reader never sees `in_progress`; two readers held to overlap write one revision; the mark clears on claim |
-| identity-71 | `in_progress` and `pending` tasks in two lists; sender `server`; a retirement with no tasks moves no counter; a second retirement writes nothing |
+| task-15, task-16 | lease passed; an agent with an unexpired lease and no session is not reclaimed; without a lease, past the grace and inside it; the owner's own revision renews the grace and another identity's does not; a human without a lease is not reclaimed; the reader never sees `in_progress`; two readers held to overlap write one revision; more due tasks than one batch; a replayed assignment returns its first result after the owner retired |
+| identity-71 | retiring an owner writes no message; the next read shows its `in_progress` task `pending` with `reclaimed_from`, and its `pending` task unowned, both sent by `server`; a retired owner's unexpired lease does not protect; an assignment that commits after the retirement is reclaimed by the next request |
+| task-18 | a task operation on a chat channel is `validation`; on a hidden one `not_found` |
 | task-20, task-31, task-32 | own ancestor, depth 9 with a subtree, a parent in another list; `before`, `after`, default last; tree order and `depth` across pages |
-| task-34, task-35 | each term of `ready`; step 2: the filter's order and the `owner` form |
-| task-40 to task-42 | a comment with a forbidden field; a comment on a comment; `include_comments`; `comment_count` |
+| task-34, task-35 | each term of `ready`; step 2: the filter's order, the `owner` form, an unknown owner gives an empty page |
+| task-40 to task-42 | a comment with a forbidden field; a comment on a comment; `get_task` returns none; `list_task_comments` across pages; a comment id as its task is `not_found`; `comment_count` |
+| task-65 | each of the three reads cuts a page at 1 MiB and always returns the first item; a cursor naming a task of another list is refused as a missing one is |
 | task-60, access-24 | a write-only caller gets the receipt from every write, the no-change update included; one transaction, one revision |
-| task-61, api-04 | `null`, absent and a value for each removable field; `metadata` key removal; `status: null` refused; `{}` writes nothing |
-| task-62, task-63, task-64 | context per revision, never merged; history newest first; reclaim sent by `server` |
-| message-13, channel-03 | the `task` member in `get_history` and `receive`, stored fields only; a watch wakes on a revision; `send` to a list refused |
+| task-61, api-04 | `null`, absent and a value for each removable field; `metadata: null`; `status: null` refused; `{}` writes nothing |
+| task-62 to task-64 | context per revision, never merged; history newest first; a reclaim triggered by a read is sent by `server` |
+| message-13, channel-03 | the `task` member in `get_history` and `receive`, stored fields only; a watch wakes on a revision; `send` to a list refused; `WriteTaskRevisions` refuses an over-long or invalid field |
 | channel-01, channel-10 | create and list a `tasks` channel |
-| api-51 | a replay after losing `read` is a receipt; a replay after regaining it is the task |
-| api-13 | each step's 501 inputs, by name, before any lookup |
-| task-21 to task-23, task-33 (step 2) | unseen and unreadable target lists; a cycle across two lists with both requests held; the 1000 and 10000 bounds as a unit test of the walk over in-memory edges; `blocks` writes one revision per target; reader-filtered `open_blockers` and `blocks` |
-| task-24, task-50 to task-52 (step 3) | delete with comments and the final messages; delete of a parent refused; defer rules; hidden subtree and the left-out count; `missing` on a reference |
-| health-05, task-51 (step 3) | a pass reclaims and clears a passed deferral; two loops, one holding the lock; a second pass writes nothing |
+| api-30, api-51, api-13 | a third concurrent task read is 429; a replay after losing `read` is a receipt; each step's 501 inputs, by name, before any lookup |
+| task-21 to task-23, task-33 (step 2) | `TaskTarget`: unseen, unreadable, wrong kind, a `blocks` target losing `write` while the request waits for its lock; a cycle across two lists; two edge-adding requests held to overlap: one commits, one `unavailable`; cycle, chain and budget refusals are byte-identical; the bounds as a unit test of the walk over in-memory edges; reader-filtered `open_blockers` and `blocks` |
+| task-24, task-50 to task-52 (step 3) | delete with comments and the final messages; delete of a parent refused; defer rules; a status change on a deferred task; hidden subtree and the left-out count; `missing` on a reference |
+| health-05, task-51 (step 3) | a pass reclaims and clears a passed deferral; a second loop's take changes no row while the lease runs and takes it once expired; a second pass writes nothing |
 
 ## Defaults I chose
 
-1. A reclaim or deferral expiry is sent by the `server` identity even when a request's read or write triggered it (contract question 2).
-2. The agent grace runs from the later of the owner's last live session and the owner's own last revision of the task (contract question 1).
-3. A task operation on a channel that is not of kind `tasks` is `validation` naming `channel_id`, after the access decision (contract question 3).
-4. `status: null` is `validation`; `metadata: null` removes all metadata (contract question 5); an update carrying only `context` writes nothing.
-5. `leased_until` on a task that the same request does not leave `in_progress` is `validation`.
-6. A request's session and `context` go on every revision it writes, the `blocks` targets included; server-written revisions have neither.
-7. History items, and a replay of a revision that is no longer current, carry stored fields and reader-filtered references but not `blocked`, `ready`, `open_blockers`, `blocks`, `depth` or `comment_count`, which describe the present.
-8. In `list_tasks` with `include_comments`, a task's comments follow it in creation order, before its subtasks, one level deeper. A comment's parent may be changed to another task of the list, never removed.
-9. A `list_tasks` cursor whose task no longer exists is `validation` (invalid cursor); the client starts the listing again.
-10. `owner` without `ready` on `list_tasks` is `validation`; two references with the same type and target in one request are `validation`.
-11. Rank exhaustion is `conflict` (`shortcut:`, contract question 4). Tree order is computed per request (`shortcut:`). `blocked_by` writers serialize server-wide (`shortcut:`).
-12. A read whose sweep fails answers `unavailable` rather than stale state.
-13. `task_owner_grace_minutes` accepts 1 to 1440. Task reads are not counted by the in-flight limiter.
-14. A deferred task's status cannot be changed by `update_task` (`conflict`; contract question 6).
-15. Comments per task are not capped (moratorium; contract question 7). A read sweeps the readable lists its references point into, as well as its own.
-16. The bootstrap file keeps refusing kind `tasks`. `reqjson.Merge` is deleted.
-
-## Contract questions
-
-Each has a recommended answer, which is what this design builds. None blocks step 1.
-
-1. **task-15, an agent owner with no session.** An agent that claims without a session, or whose session rows are gone, "has had no live session" from the first instant, so its claim would be reclaimed by the next read. Recommended: the grace is measured from the later of the owner's last live session and the owner's own last revision of the task; another identity's revision does not renew it. Note what the rule already means as written: a lease does not protect an agent from the grace, so a harness that never opens a session keeps a task at most `task_owner_grace_minutes` after its own last write to it.
-2. **task-64 against identity-09, the sender of a reclaim that a request triggers.** task-64 gives the acting identity "when a request caused" a server-written revision; identity-09 lists reclaims as the server's. Read literally, a caller with only `read` becomes the sender of a message on the list. Recommended: reclaims and deferral expiries are always sent by `server`; only `blocks` writes carry the acting identity.
-3. **A task operation on a channel that is not a task list.** No rule states the answer. Recommended: `validation`, as channel-03 answers a `send` to a task list; a caller who passed the decision may already read the kind from `get_channel`.
-4. **task-31, no rank left between two siblings.** The 64-byte bound can be exhausted. Recommended for now: `conflict`; later, the server re-ranks the sibling group, one server-written revision per changed task.
-5. **task-61 and `metadata: null`.** api-04 and memory-02 say a `null` member is removed; task-61's list of removable fields leaves `metadata` out. Recommended: it removes all metadata, and task-61's list gains it.
-6. **task-50 and a status change on a deferred task.** Only a `pending` task may be deferred, and claim refuses a deferred task, but `update_task` to another status is unstated. Recommended: `conflict`, undefer first, the same answer claim gives.
-7. **`TaskDetail.comments` has `maxItems: 10000` and no rule caps comments.** Recommended: drop the bound from the schema; this design builds no cap. The alternative is a rule that refuses the next comment.
-
-## Questions for Eric
-
-None that changes what gets built: every open point above has a fail-closed default. Two things to confirm when approving, because they are easy to miss:
-
-- Three read operations (`get_task`, `list_tasks`, `get_task_history`) can write a server-sent revision. task-16 requires it.
-- Contract question 1's note: as the contract stands, an agent must keep a session alive to hold a task longer than the grace, lease or not. If custom harnesses without sessions (use case 1) should be able to hold a leased task, that is a contract change to task-15, not part of this design.
+1. The owner's identity row is not locked. The security review asked for "check unlocked, then lock and check again"; with Eric's first decision a retired owner is reclaimed by the next request either way, so the lock would protect nothing, and not taking it means no request ever locks a row its caller may not see. Flagged for the security re-review.
+2. A write does not sweep inside its own transaction; it judges on the list as `Current` left it a moment earlier. This keeps reclaims in transactions of their own, with a fixed size.
+3. `Sweep` takes at most 100 tasks per transaction. The maintenance lock is a lease row taken by one UPDATE, not a lock row held in an open transaction, which with a pool of two connections would leave one for requests.
+4. The dependency race is refused with `unavailable` and not retried by the server (`shortcut:`); `task_graph` is a counter, not a lock.
+5. `list_task_comments` is a new operation that returns a `TaskPage`; `list_tasks` keeps `include_comments`, where a task's comments follow it in creation order, before its subtasks, one level deeper. A comment's `parent` cannot be changed (`validation`).
+6. The byte bound of task-65 covers all three paged task reads, not only comments.
+7. Every revision stores its description and metadata in full; the exposure is stated under "Stored bytes".
+8. `task_owner_grace_minutes` accepts 1 to 1440.
+9. `leased_until` on a task that the same request does not leave `in_progress` is `validation`.
+10. A request's session and `context` go on every revision it writes, the `blocks` targets included; server-written revisions have neither.
+11. History items, and a replay of a revision that is no longer current, carry stored fields and reader-filtered references but not `blocked`, `ready`, `open_blockers`, `blocks`, `depth` or `comment_count`, which describe the present.
+12. `owner` without `ready` on `list_tasks` is `validation`; two references with the same type and target in one request are `validation`.
+13. Tree order is computed per request (`shortcut:`). Rank exhaustion is `conflict` (`shortcut:`, task-31).
+14. The bootstrap file keeps refusing kind `tasks`. `reqjson.Merge` is deleted.

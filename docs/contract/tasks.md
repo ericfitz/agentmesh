@@ -37,25 +37,27 @@ Derived on read, never stored: `blocked` (boolean), `open_blockers` ({`task`, `c
 
 **task-10** A task is created `pending` (a comment has no status). The transitions are: `pending` to `in_progress`, `completed` or `rejected`; `in_progress` to `pending`, `completed` or `rejected`; `completed` and `rejected` to `pending` (reopen). Every other change of `status` (for example `completed` or `rejected` to `in_progress`: reopen first) is refused with `conflict` (not retryable).
 
-**task-11** An `in_progress` task always has an owner; a change that would leave it without one is refused with `validation`. The owner set by a change must be a live `agent` or `human` the caller may see (access-30): naming a retired identity, the `server` identity, an unknown id or one the caller may not see is `validation`, the same answer for all four, and the check is serialized with retirement (identity-71). `completed` and `rejected` keep the owner as the record of who closed it. Moving to `pending` clears the owner unless the same change sets one.
+**task-11** An `in_progress` task always has an owner; a change that would leave it without one is refused with `validation`. The owner set by a change must be a live `agent` or `human` the caller may see (access-30): naming a retired identity, the `server` identity, an unknown id or one the caller may not see is `validation`, the same answer for all four. The check is not serialized with retirement: a task whose owner is retired, at any moment after the check included, is handled by task-15 and task-16 (identity-71). `completed` and `rejected` keep the owner as the record of who closed it. Moving to `pending` clears the owner unless the same change sets one.
 
-**task-12** `claim` sets `in_progress` and makes the caller the owner, atomically. It succeeds only when the task is `pending`, unowned or owned by the caller, not blocked, not deferred (task-52), and not a comment; otherwise it is refused with `conflict` naming the reason. Of two claims racing for one task, exactly one succeeds; the other gets `conflict`.
+**task-12** `claim` sets `in_progress` and makes the caller the owner, atomically. It succeeds only when the task is `pending`, unowned or owned by the caller, not blocked, not deferred (task-52), and not a comment; otherwise it is refused with `conflict` naming the reason as one fixed word (`not_pending`, `owned`, `blocked`, `deferred` or `comment`). Every `conflict` of a task operation carries only a fixed word for its cause, the same for every caller, and names no task and no identity. Of two claims racing for one task, exactly one succeeds; the other gets `conflict`.
 
 **task-13** `release` returns an `in_progress` task to `pending` and clears its owner and lease. Anyone with `write` may release a task, its owner or not (task-17). Releasing a task that is not `in_progress` is refused with `conflict` (not retryable).
 
 **task-14** `leased_until` is an absolute time the owner chooses for an `in_progress` task; it must be in the future when set, else `validation`. Leaving `in_progress` clears it.
 
-**task-15** An `in_progress` task is *abandoned* when its lease has passed, or when its owner is an agent that has had no live session (delivery-03) for `task_owner_grace_minutes` (default 15). The grace applies to agent owners only: a task owned by a human is abandoned only when its `leased_until` has passed, and without a lease a human's claim holds until the human releases or completes it, or someone with `write` releases it (task-13). A task whose owner is retired is abandoned whatever its lease.
+**task-15** An `in_progress` task is *abandoned* when any of these holds: its owner is retired, whatever its lease; its `leased_until` has passed; or it has no lease, its owner is an agent, and for `task_owner_grace_minutes` (default 15) that agent has neither had a live session (delivery-03) nor written a revision of the task. The grace therefore runs from the later of the owner's last live session and the owner's own last revision of the task; another identity's revision does not renew it. An unexpired lease protects the task from the grace, so an agent that opens no session holds a leased task until the lease passes. The grace applies to agent owners only: a task owned by a human is abandoned only when its `leased_until` has passed or the human is retired, and without a lease a human's claim holds until the human releases or completes it, or someone with `write` releases it (task-13).
 
-**task-16** The server reclaims an abandoned task: it writes a revision returning it to `pending` with no owner and no lease, setting `reclaimed_from` (the previous owner) and `reclaimed_at`. Reclaim happens in maintenance and before any read or write of the list returns, so a reader never sees an abandoned task as `in_progress`. The mark clears when the task is claimed, gets an owner, or leaves `pending`.
+**task-16** The server reclaims an abandoned task: it writes a revision returning it to `pending` with no owner and no lease, setting `reclaimed_from` (the previous owner) and `reclaimed_at`. It also clears the owner of a `pending` task whose owner is retired, as a revision that sets no `reclaimed_from`. Both happen in maintenance and before any read or write of the list returns, so a reader never sees an abandoned task as `in_progress`, nor a retired identity as the owner of a `pending` task; a request that cannot bring its list up to date is refused with `unavailable` (retryable). The mark clears when the task is claimed, gets an owner, or leaves `pending`.
 
 **task-17** There is no owner guard: anyone with `write` on the list may change any task, owned or not (access-10).
+
+**task-18** Every task operation names a channel of kind `tasks`. On a channel of another kind it is refused with `validation` naming `channel_id`, after the access decision, so a channel the caller cannot see still answers `not_found` (access-13).
 
 ## Structure and references
 
 **task-20** `parent` names a task of the same list; a parent in another list, a missing parent, a comment as parent of a non-comment, or a change that would make a task its own ancestor is refused with `validation`. A task whose depth (counting the top level as 1) would exceed 8 is refused with `validation`.
 
-**task-21** A reference is {`type`, `task`, `channel`}: `channel` is the target's list, required when the target is in another list and defaulting to the same list. The types are `blocked_by` (readiness: task-33), `relates_to`, `duplicates` and `supersedes` (no effect on readiness). A reference may name a task in another list; adding one needs `read` on that list: a list the caller cannot see (access-13) answers `not_found`, and a visible list without `read` answers `forbidden`. A task that is not in the named list answers `not_found`. A `blocked_by` reference to the task itself, or one that would make a cycle of `blocked_by` references, is refused with `validation`. The cycle check walks every `blocked_by` edge regardless of the caller's read access, and a refusal names no task. One request's cycle checks are one walk over the graph with all the edges the request adds; for every reference it adds, they share a budget of 10000 edges visited, and no task's `blocked_by` edges are walked twice in one request; a request whose references would make a chain longer than 1000 edges (measured as the largest shortest-path distance, in `blocked_by` edges, from a new reference's target to any task reachable from it, so the answer does not depend on walk order), or whose checks exhaust the budget, is refused with `validation` and changes nothing.
+**task-21** A reference is {`type`, `task`, `channel`}: `channel` is the target's list, required when the target is in another list and defaulting to the same list. The types are `blocked_by` (readiness: task-33), `relates_to`, `duplicates` and `supersedes` (no effect on readiness). A reference may name a task in another list; adding one needs `read` on that list: a list the caller cannot see (access-13) answers `not_found`, and a visible list without `read` answers `forbidden`. A task that is not in the named list answers `not_found`, as does a named channel that is not a task list. A `blocked_by` reference to the task itself, or one that would make a cycle of `blocked_by` references, is refused with `validation`. The cycle check walks every `blocked_by` edge regardless of the caller's read access, and a refusal names no task. One request's cycle checks are one walk over the graph with all the edges the request adds; for every reference it adds, they share a budget of 10000 edges visited, and no task's `blocked_by` edges are walked twice in one request; a request whose references would make a chain longer than 1000 edges (measured as the largest shortest-path distance, in `blocked_by` edges, from a new reference's target to any task reachable from it, so the answer does not depend on walk order), or whose checks exhaust the budget, is refused with `validation` and changes nothing. A cycle, a chain over the bound and an exhausted budget give the same problem. A request that adds a `blocked_by` reference while another such request commits may be refused with `unavailable` (retryable).
 
 **task-22** `blocked_by` is stored on the waiting task. A create or update may also give `blocks` (at most 32 entries, {`task`, `channel`} of tasks this one blocks, `channel` required when the target is in another list): the server writes a `blocked_by` reference onto each named task in the same transaction, as a revision of that task, which needs `write` on its list; a `blocks` entry naming this task, or one that would make a cycle, is refused with `validation` (task-21); the cycle checks for `blocks` entries draw on the same per-request budget as the request's `blocked_by` references. `blocks` only adds references: an update whose `blocks` is `null` or an empty array adds none and removes none (api-04). A reference is removed by updating the `references` of the task that holds it.
 
@@ -67,7 +69,7 @@ Derived on read, never stored: `blocked` (boolean), `open_blockers` ({`task`, `c
 
 **task-30** `priority` is optional, 0 to 4, 0 the most urgent.
 
-**task-31** Siblings (tasks with the same parent, or the top level) are ordered by `rank`, which the server computes from the caller's `before` or `after` (a sibling id) on create and update; with neither, a new task goes last. Callers never supply a rank.
+**task-31** Siblings (tasks with the same parent, or the top level) are ordered by `rank`, which the server computes from the caller's `before` or `after` (a sibling id) on create and update; with neither, a new task goes last. Callers never supply a rank. When no rank of at most 64 bytes is left between two siblings, the write is refused with `conflict` (not retryable).
 
 **task-32** `list_tasks` returns tasks in depth-first tree order by rank, each with its `depth`, unless `ready` is set (task-35).
 
@@ -83,13 +85,13 @@ Derived on read, never stored: `blocked` (boolean), `open_blockers` ({`task`, `c
 
 **task-41** Comments are never ready, never claimed, never counted as blockers or children for task-33 and task-34, and are ordered by creation, not rank.
 
-**task-42** `get_task` and `list_tasks` leave comments out unless `include_comments` is true, and return each task's `comment_count`.
+**task-42** `get_task` and `list_tasks` return each task's `comment_count`. `get_task` never returns comments; `list_tasks` leaves them out unless `include_comments` is true. `list_task_comments` returns the comments of one task, oldest first, in pages (task-65); it needs `read` on the list, and a task id that names a comment, or no task of the list, is `not_found`. The number of comments on a task is not capped.
 
 ## Deferral
 
-**task-50** A `pending` task may be deferred until a time (`deferred_until`, in the future, else `validation`) or indefinitely (`deferred: true`). Deferring a task that is `in_progress` is refused with `conflict` (release it first); a comment cannot be deferred.
+**task-50** A `pending` task may be deferred until a time (`deferred_until`, in the future, else `validation`) or indefinitely (`deferred: true`). Deferring a task that is `in_progress` is refused with `conflict` (release it first); a comment cannot be deferred. A change of `status` on a deferred task is refused with `conflict` (undefer it first), as a claim is (task-12).
 
-**task-51** Anyone with `write` may defer (`defer`) or undefer (`undefer`, which clears `deferred_until` and `deferred`). When `deferred_until` passes, the server writes a revision clearing it (by maintenance, within one `maintenance_interval_seconds`, health-05), which wakes the list's watchers like any revision.
+**task-51** Anyone with `write` may defer (`defer`) or undefer (`undefer`, which clears `deferred_until` and `deferred`). When `deferred_until` passes, the server writes a revision clearing it (by maintenance, within one `maintenance_interval_seconds`, health-05, or earlier, before a read or write of the list returns), which wakes the list's watchers like any revision.
 
 **task-52** A task is deferred while its own deferral holds; a task with a deferred ancestor is hidden with it. `list_tasks`, the ready filter and search leave deferred tasks out unless `include_deferred` is true, and report how many they left out.
 
@@ -97,13 +99,15 @@ Derived on read, never stored: `blocked` (boolean), `open_blockers` ({`task`, `c
 
 **task-60** `create_task`, `update_task`, `claim`, `release`, `defer`, `undefer` and `delete_task` need `write` on the list. Each writes one revision (message) per changed task, in one transaction, and returns the new revision, except `delete_task`, which answers 204 and writes the final messages of task-24. An update that changes nothing writes nothing and returns the current revision. A caller without `read` on the list receives only the receipt `{id, revision}` instead of the revision (access-24).
 
-**task-61** An update follows api-04 (JSON Merge Patch): `metadata` merges key by key (a key set to `null` or an empty value is removed, glossary-06); every other field it names replaces the old value, and a field set to `null` is removed (`description`, `owner`, `priority`, `parent`, `references`, `leased_until`), subject to the rules on it (task-11, task-14). `subject` cannot be removed.
+**task-61** An update follows api-04 (JSON Merge Patch): `metadata` merges key by key (a key set to `null` or an empty value is removed, glossary-06); every other field it names replaces the old value, and a field set to `null` is removed (`description`, `owner`, `priority`, `parent`, `references`, `leased_until`, and `metadata`, which loses every key), subject to the rules on it (task-11, task-14). `subject` and `status` cannot be removed: `null` for either is `validation`.
 
 **task-62** `context` describes the writer of one revision (for example `repo`, `branch`, `commit`, `worktree`, `pr`, `host`, `harness`, `model`) and is never merged: each revision carries the context given with it, or, when none is given, the default context of the session the request names (delivery-08, delivery-01); a request that names no session has no default. Context is self-asserted by the client and never feeds an access decision.
 
 **task-63** `task_history` returns a task's revisions, newest first, each with its fields, `updated_by`, `updated_at` and `context`.
 
-**task-64** Server-written revisions (reclaim, deferral expiry, `blocks` writes) have the acting identity as sender when a request caused them, and the reserved `server` identity otherwise (identity-09); the revisions written by a retirement (its reclaims and its clearing of `pending` owners) are the exception and have the `server` identity as sender (identity-71).
+**task-64** A reclaim, the clearing of a retired owner (task-16) and a deferral expiry (task-51) always have the reserved `server` identity as sender (identity-09), with no session and no context, also when a request's read or write made the server write them. A `blocks` write (task-22) has the acting identity as sender.
+
+**task-65** A page of `list_tasks`, `list_task_comments` or `task_history` holds at most `limit` items (api-21) and at most 1 MiB of the items' stored size (the bytes of each item's subject, description, metadata and context); the first item of a page is always included whatever its size, as in `history` (message-50). A page can be shorter than `limit`: only a missing `next_cursor` ends a listing (api-40).
 
 ## Compaction
 
@@ -216,4 +220,31 @@ Derived on read, never stored: `blocked` (boolean), `open_blockers` ({`task`, `c
 - Sources: security review of the contract (2026-12-06): the 1000-edge bound limited one chain, not the work of a check, so a branching graph could still cost an unbounded traversal; a task could be assigned to a retired identity, and a claim committed just after retirement left a task nobody could release.
 - Choice: task-21 (a 10000-edge budget per request shared across its references, each task's edges walked once, exhaustion is `validation`); task-11 (an owner must be live, serialized with retirement); task-15 (a retired owner's task is abandoned whatever its lease).
 - Reason: the work of one request must be bounded, not only the length of one chain; ownership must always rest with an identity that can act.
+- Call: proposal
+
+### Retirement leaves task lists to reclaim
+- Sources: design of the tasks slice (2026-12-24): identity-71 returned a retired identity's tasks in the retirement's own transaction, so an identity given enough tasks could make its retirement time out, and retirement had to lock every list it touched.
+- Options: the retirement's transaction; normal reclaim.
+- Choice: normal reclaim. Retirement writes nothing to a task list (identity-71). A retired owner's `in_progress` task is abandoned whatever its lease (task-15); it is reclaimed, and a `pending` task loses a retired owner, before the next read or write of its list returns and by maintenance (task-16). task-11 no longer serializes the owner check with retirement.
+- Call: Eric, 2026-12-24
+
+### Comments are paged and not capped
+- Sources: design of the tasks slice (2026-12-24): `get_task` returned every comment of a task in one response, each up to 64 KiB, and no rule capped comments.
+- Options: a cap on comments per task; a cap on the response; no cap, with comments paged.
+- Choice: no cap. `get_task` returns no comments; `list_task_comments` pages one task's comments (task-42). Every page of tasks, comments or revisions is bounded by bytes as `history` is (task-65).
+- Call: Eric, 2026-12-24 (no cap, paged); proposal (the operation and the byte bound)
+
+### A lease protects a claim from the grace
+- Sources: design of the tasks slice (2026-12-24): task-15 reclaimed an agent's task after 15 minutes without a live session even while its lease ran, so a harness that opens no session could not hold a task.
+- Choice: task-15: the grace applies only to a task without a lease, and runs from the later of the owner's last live session and the owner's own last revision of the task. A retired owner's task is abandoned whatever its lease.
+- Call: Eric, 2026-12-24
+
+### Points the task rules left open
+- Sources: design of the tasks slice (2026-12-24), six questions with a recommended answer each.
+- Choice: the grace also counts the owner's own last revision (task-15); reclaims and deferral expiries are always sent by `server` (task-64, identity-09); a task operation on a channel that is not a task list is `validation` (task-18); no rank left between two siblings is `conflict` (task-31); `metadata: null` removes all metadata, and `status: null` is `validation` (task-61); a change of `status` on a deferred task is `conflict` (task-50).
+- Call: Eric, 2026-12-24 (the recommended answers approved)
+
+### Fixed conflict words, one cycle problem, a retryable dependency race
+- Sources: security review of the tasks slice design (2026-12-24): a conflict or a cycle refusal that varied with the cause or the caller could describe tasks the caller may not read; one request could hold the server-wide cycle-check lock for a whole walk.
+- Choice: task-12 (a task `conflict` carries one fixed word and names no task or identity); task-21 (cycle, chain bound and budget give one problem; a target channel that is not a task list is `not_found`; the walk holds no lock, and a request that adds a `blocked_by` reference while another commits may get `unavailable`).
 - Call: proposal

@@ -60,7 +60,7 @@ func TestRule_api_13(t *testing.T) {
 				}
 			}
 		}
-		if n != 70-len(handlerstest.Implemented) {
+		if n != 71-len(handlerstest.Implemented) {
 			t.Errorf("checked %d operations", n)
 		}
 	})

@@ -206,8 +206,8 @@ func TestRule_access_01(t *testing.T) {
 				want401(t, op.ID+" "+name, ts.ServeDirect(ts.NewRequest("", op.Method, concretePath(op), body, opt)))
 			}
 		}
-		if required != 62 {
-			t.Errorf("%d operations require a bearer, want 62", required)
+		if required != 63 {
+			t.Errorf("%d operations require a bearer, want 63", required)
 		}
 		want401(t, "getHealth unknown", ts.ServeDirect(ts.NewRequest("", "GET", concretePath(opByID(t, "getHealth")), nil, withHeader("Authorization", "Bearer "+tokenN(99)))))
 		if rec := ts.ServeDirect(ts.NewRequest("", "GET", "/v1/nope", nil, withoutToken())); rec.Code != 404 {

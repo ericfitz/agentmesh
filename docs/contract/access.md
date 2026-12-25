@@ -125,7 +125,7 @@ Each row is an operation, the object it acts on, what it requires after the scop
 | watch | delivery | session | own session; wakes only for channels it may `read`; a filter as for receive (access-15) | `not_found`, `session_lapsed` |
 | tag subscribe, tag unsubscribe, list tag subscriptions | delivery | self | authenticated | `unauthenticated` |
 | create, update, claim, release, defer, undefer, delete task | task | task list | `write`; a cross-list reference also `read` on its target's list (task-21); `blocks` also `write` on each target's list | `forbidden`, `not_found` |
-| get task, list tasks, task history | task | task list | `read` | `forbidden` |
+| get task, list tasks, list task comments, task history | task | task list | `read` | `forbidden` |
 | create, edit, delete memory | memory | memory channel | `write`; for an agent, never a pruned memory (memory-41) | `forbidden`, `not_found` |
 | get memory, memory history | memory | memory channel | `read`; for an agent, never a pruned memory | `forbidden`, `not_found` |
 | memory feedback | memory | memory channel | `read` on each memory's channel; any id that is not a live memory the caller may read is `not_found` (memory-31) | `not_found`, `validation` |
