@@ -17,7 +17,7 @@ import (
 	"github.com/ericfitz/agentmesh/internal/store/fixture"
 )
 
-func TestRule_delivery_08_HeaderOnNine(t *testing.T) {
+func TestRule_delivery_08_HeaderOnEveryWrite(t *testing.T) {
 	in := apitest.StartReal(t)
 	admin := fixture.NewAgent(t, in.Env, fixture.WithAdmin())
 	// Separate target sets keep the named and unnamed requests independent.

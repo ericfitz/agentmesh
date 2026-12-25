@@ -26,6 +26,9 @@ var (
 	ErrScopeName    = errors.New("channels: channel name and scope disagree")
 	ErrScopeNotOpen = errors.New("channels: scope is not open")
 	ErrACL          = errors.New("channels: invalid ACL")
+	// ErrPrefixInUse refuses a scope named like an existing channel's first
+	// component (access-33).
+	ErrPrefixInUse = errors.New("channels: name is the first component of a channel")
 	// ErrACLIdentity distinguishes an unavailable grantee from a malformed grant.
 	ErrACLIdentity = fmt.Errorf("%w: identity unavailable", ErrACL)
 )
@@ -38,11 +41,37 @@ func component(n string) (string, error) {
 	return first, nil
 }
 
+// LockPrefixes takes the "bootstrap" lock row, which every scope creator and
+// every channel create under an unclaimed prefix holds until commit
+// (access-33). Global lock order: before any scope or identity row.
+func LockPrefixes(ctx context.Context, tx *sql.Tx, db *store.DB) error {
+	return locks.Acquire(ctx, tx, db.Dialect(), "bootstrap", store.LockWait)
+}
+
+// CreateScope creates an open scope unless its name is the first component of
+// a live channel (ErrPrefixInUse) or taken by a scope (identities.ErrNameTaken).
+// The caller holds LockPrefixes.
+func (s *Store) CreateScope(ctx context.Context, tx *sql.Tx, scopeName string) (int64, error) {
+	used, err := s.HasFirstComponent(ctx, tx, scopeName)
+	if err != nil {
+		return 0, err
+	}
+	if used {
+		return 0, ErrPrefixInUse
+	}
+	id, err := identities.NewStore(s.db, identities.Seams{}).CreateScope(ctx, tx, scopeName)
+	if err != nil {
+		return 0, err
+	}
+	hook.Reach(ctx, "channels.create_scope.after_insert")
+	return id, nil
+}
+
 // LockScopes takes the authenticated principal (nil for trusted setup only).
 // A scoped caller locks only its own row, regardless of the supplied names.
 // For an unscoped caller it locks matching scopes in id order before locking
-// identities. If a prefix is unclaimed, serialize with bootstrap (the only
-// scope creator) and resolve it again under that lock. Otherwise a new scope
+// identities. If a prefix is unclaimed, serialize with the scope creators
+// (LockPrefixes) and resolve it again under that lock. Otherwise a new scope
 // and an unrelated channel could both claim the prefix (access-33).
 // This serializes unclaimed-prefix creates until commit, including the
 // identity-lock waits. Leave validation and disclosure of scope state to CreateChannel.
@@ -67,7 +96,7 @@ func LockScopes(ctx context.Context, tx *sql.Tx, db *store.DB, caller *access.Pr
 		if errors.Is(err, ports.ErrNotFound) && !bootstrap {
 			// shortcut: every create under an unclaimed prefix takes this one
 			// row, so they run one at a time; lock per prefix when creates queue.
-			if err := locks.Acquire(ctx, tx, db.Dialect(), "bootstrap", store.LockWait); err != nil {
+			if err := LockPrefixes(ctx, tx, db); err != nil {
 				return err
 			}
 			bootstrap = true

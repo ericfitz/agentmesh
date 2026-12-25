@@ -55,7 +55,7 @@ func TestRule_api_03_Times(t *testing.T) {
 
 func shapeStatus(id string) int {
 	switch id {
-	case "registerClient", "createIdentity", "createEnrollmentToken", "createChannel", "sendMessage", "openSession":
+	case "registerClient", "createIdentity", "createEnrollmentToken", "createChannel", "createScope", "sendMessage", "openSession":
 		return 201
 	case "unsubscribe", "closeSession":
 		return 204

@@ -55,7 +55,7 @@ func TestRule_api_74_NoStore(t *testing.T) {
 		{"problem document: unauthenticated", "GET", "/v1/whoami", "", nil, 401},
 		{"problem document: validation", "POST", "/v1/enrollment-tokens", `{"uses":0}`, &adm, 400},
 		{"unsupported input", "POST", "/v1/identities", `{"name":"probe","kind":"human"}`, &adm, 501},
-		{"unsupported operation", "POST", "/v1/scopes", `{"name":"probe"}`, &adm, 501},
+		{"unsupported operation", "GET", "/v1/scopes", "", &adm, 501},
 		{"unknown path", "GET", "/v1/no-such-path", "", &adm, 404},
 	}
 	for _, c := range cases {

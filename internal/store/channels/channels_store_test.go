@@ -361,37 +361,27 @@ func TestRule_access_34_ChannelInClosedScope(t *testing.T) {
 	})
 }
 
-func TestChannels_BootstrapClaimsPrefix(t *testing.T) {
+func TestChannels_NewScopeClaimsPrefix(t *testing.T) {
 	storetest.EachEngine(t, func(t *testing.T, env *storetest.Env) {
 		n := env.Unique("bootstrap")
 		var scope, id int64
-		check(t, overlap(t, env, "test.bootstrap.prefix", func(ctx context.Context, db *store.DB) error {
+		check(t, overlap(t, env, "channels.create_scope.after_insert", func(ctx context.Context, db *store.DB) error {
 			if db != env.DB {
 				var err error
 				id, err = create(ctx, db, ports.NewChannel{Name: n + "/topic"})
 				return err
 			}
 			return db.InTx(ctx, func(tx *sql.Tx) error {
-				if err := locks.Acquire(ctx, tx, db.Dialect(), "bootstrap", store.LockWait); err != nil {
+				if err := channels.LockPrefixes(ctx, tx, db); err != nil {
 					return err
 				}
-				used, err := channels.NewStore(db).HasFirstComponent(ctx, tx, n)
-				if err != nil {
-					return err
-				}
-				if used {
-					return channels.ErrScopeName
-				}
-				scope, err = identities.NewStore(db, identities.Seams{}).CreateScope(ctx, tx, n)
-				if err != nil {
-					return err
-				}
-				hook.Reach(ctx, "test.bootstrap.prefix")
-				return nil
+				var err error
+				scope, err = channels.NewStore(db).CreateScope(ctx, tx, n)
+				return err
 			})
 		}))
 		if got, ok := get(t, env, id).View.ScopeID(); !ok || got != scope {
-			t.Fatal("did not re-resolve prefix after bootstrap")
+			t.Fatal("did not re-resolve the prefix after the new scope")
 		}
 	})
 }

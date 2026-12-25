@@ -265,7 +265,7 @@ func TestRule_access_40(t *testing.T) {
 }
 
 var adminOps = []string{"create_enrollment_token", "list_enrollment_tokens", "revoke_enrollment_token",
-	"create_identity", "reset_credential", "retire_identity"}
+	"create_identity", "create_scope", "reset_credential", "retire_identity"}
 
 func TestRule_access_42(t *testing.T) {
 	for _, op := range adminOps {
@@ -316,7 +316,7 @@ var sliceOps = []string{
 	"createEnrollmentToken", "listEnrollmentTokens", "revokeEnrollmentToken",
 	"createIdentity", "listIdentities", "resetCredential", "retireIdentity", "whoami", "getInfo",
 	"createChannel", "listChannels", "getChannel", "sendMessage", "getHistory", "subscribe", "unsubscribe",
-	"openSession", "closeSession", "touchSession", "receive", "watch", "getLiveness",
+	"openSession", "closeSession", "touchSession", "receive", "watch", "getLiveness", "createScope",
 }
 
 func TestTable_CoversSlice(t *testing.T) {
@@ -328,8 +328,8 @@ func TestTable_CoversSlice(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(sliceOps) != 27 || len(table) != 27 {
-		t.Fatalf("%d slice operations and %d rows, want 27 each", len(sliceOps), len(table))
+	if len(sliceOps) != 28 || len(table) != 28 {
+		t.Fatalf("%d slice operations and %d rows, want 28 each", len(sliceOps), len(table))
 	}
 	for _, id := range sliceOps {
 		if _, ok := tab.ByID(id); !ok {

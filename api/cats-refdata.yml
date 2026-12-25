@@ -22,6 +22,9 @@ all:
   kind: chat
   acl[0].group: everyone
 
+"POST /v1/scopes":
+  name: cats-scope
+
 "POST /v1/identities":
   name: cats-identity
   # With useSchemaExamples=false, CATS populates every optional property.

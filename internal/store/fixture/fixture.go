@@ -135,27 +135,20 @@ func NewAgent(t *testing.T, env *storetest.Env, opts ...AgentOption) Agent {
 	}
 }
 
-// NewScope creates an open scope named name through identities.CreateScope.
+// NewScope creates an open scope named name through channels.CreateScope.
 func NewScope(t *testing.T, env *storetest.Env, name string) int64 {
 	t.Helper()
 	// Bound fixture DB writes so a stuck duplicate-name wait fails fast rather
 	// than hanging until go test -timeout.
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(t.Context()), 30*time.Second)
 	defer cancel()
-	ids := newIdentitiesStore(env.DB)
 	var id int64
 	if err := env.DB.InTx(ctx, func(tx *sql.Tx) error {
-		if err := locks.Acquire(ctx, tx, env.DB.Dialect(), "bootstrap", store.LockWait); err != nil {
+		if err := channels.LockPrefixes(ctx, tx, env.DB); err != nil {
 			return err
 		}
-		used, err := channels.NewStore(env.DB).HasFirstComponent(ctx, tx, name)
-		if err != nil {
-			return err
-		}
-		if used {
-			return channels.ErrScopeName
-		}
-		id, err = ids.CreateScope(ctx, tx, name)
+		var err error
+		id, err = channels.NewStore(env.DB).CreateScope(ctx, tx, name)
 		return err
 	}); err != nil {
 		t.Fatalf("fixture.NewScope(%q): %v", name, env.DB.Describe("fixture: new scope", err))
