@@ -33,6 +33,8 @@ type Error struct {
 	Status     int
 	Code       string
 	RetryAfter time.Duration
+	// CommitUnknown keeps a 503 on record even when the client has left.
+	CommitUnknown bool
 }
 
 // Error implements error without revealing any request secrets.
@@ -75,12 +77,12 @@ func TooManyRequests(retryAfter time.Duration) *Error {
 
 // Write writes e as an RFC 6749 JSON error body with Cache-Control: no-store
 // through problem.WriteOAuth. A 503 to a client that has left is recorded as
-// middleware.ClientGone does.
+// middleware.ClientGone does, unless the commit's outcome is unknown.
 func Write(w http.ResponseWriter, r *http.Request, e *Error) {
 	if e == nil || e.Status == 0 || e.Code == "" {
 		e = InvalidRequest()
 	}
-	if e.Status == http.StatusServiceUnavailable && middleware.ClientGone(w, r) {
+	if e.Status == http.StatusServiceUnavailable && !e.CommitUnknown && middleware.ClientGone(w, r) {
 		return
 	}
 	if e.Status == http.StatusUnauthorized {
@@ -134,7 +136,7 @@ func StoreError(ctx context.Context, db *store.DB, log *slog.Logger, operation s
 	oerr, level, msg := Unavailable(class), slog.LevelWarn, "oauth store call failed"
 	quiet := errors.Is(ctx.Err(), context.Canceled)
 	if errors.Is(err, store.ErrCommitUnknown) {
-		oerr = &Error{Status: http.StatusServiceUnavailable, Code: "temporarily_unavailable"}
+		oerr = &Error{Status: http.StatusServiceUnavailable, Code: "temporarily_unavailable", CommitUnknown: true}
 		level, msg, quiet = slog.LevelError, "oauth commit outcome unknown", false
 	}
 	if oerr != nil && log != nil && !quiet {

@@ -16,6 +16,7 @@ import (
 
 	"github.com/sijms/go-ora/v3/network"
 
+	"github.com/ericfitz/agentmesh/internal/store"
 	"github.com/ericfitz/agentmesh/internal/store/dialect"
 )
 
@@ -368,5 +369,11 @@ func TestRevokeNoopAndStoreError(t *testing.T) {
 	Write(rec, httptest.NewRequestWithContext(gone, http.MethodPost, "/oauth/revoke", nil), Unavailable(dialect.LostConnection))
 	if rec.Code != 499 || rec.Body.Len() != 0 {
 		t.Fatalf("client gone: %d %s, want 499 and no body", rec.Code, rec.Body)
+	}
+	rec = httptest.NewRecorder()
+	Write(rec, httptest.NewRequestWithContext(gone, http.MethodPost, "/oauth/revoke", nil),
+		StoreError(gone, nil, nil, "revoke_token", store.ErrCommitUnknown))
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("client gone, commit unknown: %d, want 503", rec.Code)
 	}
 }
