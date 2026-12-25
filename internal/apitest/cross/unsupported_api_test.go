@@ -26,9 +26,7 @@ type unsupportedInput struct{ op, in, member, value string }
 
 // In the order of the part 2 ledger. An empty value means any occurrence.
 var unsupportedInputs = []unsupportedInput{
-	{"createChannel", "body", "kind", "tasks"},
 	{"createChannel", "body", "kind", "memory"},
-	{"listChannels", "query", "kind", "tasks"},
 	{"listChannels", "query", "kind", "memory"},
 	{"sendMessage", "body", "tags", ""},
 	{"sendMessage", "body", "on_behalf_of", ""},
@@ -60,8 +58,8 @@ func TestRule_api_13_LedgerMatches(t *testing.T) {
 		}
 		want[row] = 1
 	}
-	if len(unsupportedInputs) != 20 || len(forms) != 3 || len(want) != 17 {
-		t.Fatal("expected 17 distinct list inputs and three token exchange inputs")
+	if len(unsupportedInputs) != 18 || len(forms) != 3 || len(want) != 15 {
+		t.Fatal("expected 15 distinct list inputs and three token exchange inputs")
 	}
 	got := make(map[unsupportedInput]int)
 	for _, item := range handlers.Unsupported() {

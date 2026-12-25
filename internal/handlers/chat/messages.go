@@ -77,6 +77,11 @@ func (h Handlers) SendMessage(ctx context.Context, req api.SendMessageRequestObj
 		return nil, problem.New(dec.Code(), "The object was not found.")
 	}
 	kit.NoteChannel(ctx, ch.View)
+	// A task list and a memory channel take only their own operations
+	// (channel-03, channel-04). The kind never changes, so no recheck under lock.
+	if k := ch.View.Kind(); k != access.ChannelChat && k != access.ChannelInbox {
+		return nil, kit.SessionBeforeError(ctx, h.d, p, req.Params.AgentmeshSession, invalid("channel_id", "not a chat channel"))
+	}
 	if req.Body == nil {
 		return nil, kit.SessionBeforeError(ctx, h.d, p, req.Params.AgentmeshSession, invalid("content", "required"))
 	}

@@ -160,6 +160,17 @@ func NewScope(t *testing.T, env *storetest.Env, name string) int64 {
 // selects the default; a non-nil empty slice selects an empty ACL.
 func NewChannel(t *testing.T, env *storetest.Env, creator Agent, acl ...access.Entry) int64 {
 	t.Helper()
+	return newChannel(t, env, creator, access.ChannelChat, acl)
+}
+
+// NewTaskList is NewChannel for a channel of kind tasks.
+func NewTaskList(t *testing.T, env *storetest.Env, creator Agent, acl ...access.Entry) int64 {
+	t.Helper()
+	return newChannel(t, env, creator, access.ChannelTasks, acl)
+}
+
+func newChannel(t *testing.T, env *storetest.Env, creator Agent, kind access.ChannelKind, acl []access.Entry) int64 {
+	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
 	db := env.DB
@@ -170,13 +181,13 @@ func NewChannel(t *testing.T, env *storetest.Env, creator Agent, acl ...access.E
 	if v.IdentityID() != creator.ID {
 		t.Fatal("token does not name creator")
 	}
-	n := "general/" + env.Unique("chat")
+	n := "general/" + env.Unique(string(kind))
 	if sid, ok := v.ScopeID(); ok {
 		var prefix string
 		if err := db.SQL().QueryRowContext(ctx, "SELECT name FROM scopes WHERE id = "+db.Dialect().Placeholder(1), sid).Scan(&prefix); err != nil {
 			t.Fatal(db.Describe("fixture: channel scope", err))
 		}
-		n = prefix + "/" + env.Unique("chat")
+		n = prefix + "/" + env.Unique(string(kind))
 	}
 	ids := []int64{creator.ID}
 	for _, e := range acl {
@@ -193,10 +204,10 @@ func NewChannel(t *testing.T, env *storetest.Env, creator Agent, acl ...access.E
 			return err
 		}
 		var err error
-		id, err = channels.NewStore(db).CreateChannel(ctx, tx, ports.NewChannel{Name: n, CreatorID: &creator.ID, DefaultACL: acl == nil, ACL: acl})
+		id, err = channels.NewStore(db).CreateChannel(ctx, tx, ports.NewChannel{Name: n, Kind: kind, CreatorID: &creator.ID, DefaultACL: acl == nil, ACL: acl})
 		return err
 	}); err != nil {
-		t.Fatalf("fixture.NewChannel: %v", err)
+		t.Fatalf("fixture: new %s channel: %v", kind, err)
 	}
 	return id
 }

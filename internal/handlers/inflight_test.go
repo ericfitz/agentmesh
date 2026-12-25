@@ -197,7 +197,7 @@ func TestIdentityLockSites(t *testing.T) {
 		"store/channels.SetACLForTest":             true,
 		"store/fixture.GrowBacklog":                true,
 		"store/fixture.NewAgent":                   true,
-		"store/fixture.NewChannel":                 true,
+		"store/fixture.newChannel":                 true,
 		"store/fixture.OpenSession":                true,
 	}
 	helpers := map[string]int{

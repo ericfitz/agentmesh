@@ -566,3 +566,18 @@ func TestRule_message_50_HistoryByteBoundAndContinuation(t *testing.T) {
 		wantProblem(t, in, status, raw, 400, "validation")
 	}
 }
+
+func TestRule_channel_03(t *testing.T) {
+	in := apitest.StartReal(t)
+	a, b := fixture.NewAgent(t, in.Env), fixture.NewAgent(t, in.Env)
+	list := fixture.NewTaskList(t, in.Env, a, messageGrant(t, a, "read", "write"))
+	status, raw := in.Do(t, "POST", messagesURL(list), &a, map[string]any{"content": "x"})
+	code, _, errs := in.Problem(t, raw)
+	if status != 400 || code != "validation" || len(errs) != 1 || errs[0]["member"] != "channel_id" || errs[0]["reason"] != "not a chat channel" {
+		t.Fatalf("send to a task list: %d %s %v", status, code, errs)
+	}
+	refusedMessage(t, in, b, list, "POST", "")
+	if h := history(t, in, a, list, ""); len(h.Items) != 0 {
+		t.Fatalf("a refused send wrote %d messages", len(h.Items))
+	}
+}
