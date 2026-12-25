@@ -8,7 +8,8 @@
 #   - Linked worktree (.git is a file): project=agentmesh-wt-<8-hex>, default
 #     port in 55434..56433 derived from the canonical worktree path.
 # Sets pg_worktree, pg_is_main, pg_project, pg_base_port, pg_db_lock,
-# pg_up_lock. Prints a reason and returns 1 when REPO has no .git entry.
+# pg_up_lock and pg_image_tag (the tag of agentmesh-server this checkout
+# builds: dev, or the project name in a worktree). Prints a reason and returns 1 when REPO has no .git entry.
 #
 # pg_port_free PORT: returns 0 when 127.0.0.1:PORT accepts a TCP listen socket
 # (without SO_REUSEADDR), 1 otherwise.
@@ -29,6 +30,7 @@ resolve_pg_target() {
 		pg_base_port=55433
 		pg_db_lock=.agentmesh-dev-db.lock
 		pg_up_lock=.agentmesh-dev-up.lock
+		pg_image_tag=dev
 		return 0
 	fi
 	if [[ -f $pg_worktree/.git ]]; then
@@ -42,6 +44,7 @@ resolve_pg_target() {
 		pg_base_port=$((55434 + (16#${hash:0:4} % 1000)))
 		pg_db_lock=".agentmesh-dev-db-${pg_project}.lock"
 		pg_up_lock=".agentmesh-dev-up-${pg_project}.lock"
+		pg_image_tag=$pg_project
 		return 0
 	fi
 	echo "pg-target: $pg_worktree has no .git directory or worktree file" >&2

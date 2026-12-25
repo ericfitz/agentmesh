@@ -10,7 +10,7 @@
 # keys directory); runs scripts/local-tls.sh (the local CA and server
 # certificate) and scripts/dev-db.sh up (the postgres service, the databases,
 # the logins and the role, their passwords from ~/.keys); builds the image
-# agentmesh-server:dev; and starts the stack with docker compose up -d, which
+# agentmesh-server:dev (:<project> in a worktree); and starts the stack with docker compose up -d, which
 # runs the schema apply to completion before it starts the server. It then
 # waits for https://localhost:8421/livez to answer over TLS, trusting the
 # local CA given to curl alone (never a system trust store).
@@ -62,7 +62,7 @@ die() {
 . "$repo/scripts/lib/pg-target.sh"
 resolve_pg_target "$repo" || die "could not resolve Postgres target"
 project=$pg_project
-export AGENTMESH_DEV_WORKTREE=$pg_worktree
+export AGENTMESH_DEV_WORKTREE=$pg_worktree AGENTMESH_DEV_IMAGE_TAG=$pg_image_tag
 
 take_over=""
 case $# in
@@ -120,6 +120,14 @@ until mkdir "$lock_dir" 2>/dev/null; do
 	left=$((left - 1))
 done
 own_lock=1
+
+# shortcut: one server at a time on this machine, because every stack publishes
+# port 8421; give a worktree a port of its own when two must run side by side.
+holder=$(docker ps --filter publish=8421 --format '{{.Label "com.docker.compose.project"}}') || die "docker ps failed"
+if [[ $holder != "$project" ]]; then
+	[[ -z $holder ]] || die "port 8421 is used by the stack $holder; run scripts/dev-down.sh in its checkout first"
+	pg_port_free 8421 || die "port 8421 is in use by another program; stop it first"
+fi
 
 bash "$repo/scripts/local-tls.sh"
 bash "$repo/scripts/dev-db.sh" up

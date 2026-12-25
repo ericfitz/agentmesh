@@ -18,6 +18,7 @@ repo=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 # shellcheck source=scripts/lib/pg-target.sh
 . "$repo/scripts/lib/pg-target.sh"
 resolve_pg_target "$repo" || { echo "dev-up-smoke: could not resolve Postgres target" >&2; exit 1; }
+export AGENTMESH_DEV_IMAGE_TAG=$pg_image_tag # read by every docker compose call below
 scripts_dir=$repo/scripts
 dev_up=$scripts_dir/dev-up.sh
 dev_down=$scripts_dir/dev-down.sh
@@ -176,12 +177,12 @@ if docker build -q -f "$repo/deploy/Dockerfile" --target build -t "$build_tag" "
 	build_made=1
 	vm=$(docker run --rm --entrypoint go "$build_tag" version -m /out/agentmesh-server 2>&1 || true)
 	set +e
-	docker run --rm --entrypoint /bin/sh agentmesh-server:dev -c true >/dev/null 2>&1
+	docker run --rm --entrypoint /bin/sh "agentmesh-server:$pg_image_tag" -c true >/dev/null 2>&1
 	sh1=$?
-	docker run --rm --entrypoint /busybox/sh agentmesh-server:dev -c true >/dev/null 2>&1
+	docker run --rm --entrypoint /busybox/sh "agentmesh-server:$pg_image_tag" -c true >/dev/null 2>&1
 	sh2=$?
 	set -e
-	tmpc=$(docker create agentmesh-server:dev)
+	tmpc=$(docker create "agentmesh-server:$pg_image_tag")
 	roots=$(docker cp "$tmpc:/etc/ssl/certs/ca-certificates.crt" - 2>/dev/null | tar -t 2>/dev/null || true)
 	docker rm -f "$tmpc" >/dev/null 2>&1 || true
 	grep -q 'CGO_ENABLED=0' <<<"$vm" && [[ $sh1 -ne 0 && $sh2 -ne 0 && $roots == *ca-certificates.crt* ]] && ok=1
