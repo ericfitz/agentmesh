@@ -17,16 +17,16 @@ func TestStartReal_Liveness(t *testing.T) {
 		t.Errorf("/livez: %d", status)
 	}
 	a := fixture.NewAgent(t, in.Env)
-	// updateTask stays outside the slice: 501 with the agent's token, 401 without.
-	status, raw := in.Do(t, "PATCH", taskPath, &a, map[string]any{}, "Content-Type", "application/merge-patch+json")
+	// deleteTask stays outside the slice: 501 with the agent's token, 401 without.
+	status, raw := in.Do(t, "DELETE", taskPath, &a, nil)
 	if status != 501 {
-		t.Fatalf("updateTask with a token: %d %s", status, apitest.Redact(raw))
+		t.Fatalf("deleteTask with a token: %d %s", status, apitest.Redact(raw))
 	}
 	if code, retryable, _ := in.Problem(t, raw); code != "not_implemented" || retryable {
-		t.Errorf("updateTask: code %q retryable %v", code, retryable)
+		t.Errorf("deleteTask: code %q retryable %v", code, retryable)
 	}
-	if status, _ := in.Do(t, "PATCH", taskPath, nil, map[string]any{}, "Content-Type", "application/merge-patch+json"); status != 401 {
-		t.Errorf("updateTask without a token: %d", status)
+	if status, _ := in.Do(t, "DELETE", taskPath, nil, nil); status != 401 {
+		t.Errorf("deleteTask without a token: %d", status)
 	}
 }
 
@@ -46,7 +46,7 @@ func TestStartRealPair_SessionBudget(t *testing.T) {
 		}
 	}
 	ag := fixture.NewAgent(t, a.Env)
-	if status, _ := b.Do(t, "PATCH", taskPath, &ag, map[string]any{}, "Content-Type", "application/merge-patch+json"); status != 501 {
+	if status, _ := b.Do(t, "DELETE", taskPath, &ag, nil); status != 501 {
 		t.Errorf("the second instance authenticates a token minted through the store: %d", status)
 	}
 }

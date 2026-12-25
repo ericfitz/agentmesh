@@ -308,6 +308,26 @@ printf '%s\n' "$token" >"$tmp/token"
 chmod 600 "$tmp/token"
 token=""
 
+# The task operations need a task list, and CATS' own channel is a chat one:
+# one list, and a task each for updateTask, claimTask and releaseTask (claimed
+# here, so that a release has something to release). Their ids replace the
+# @...@ words of api/cats-refdata.yml.
+printf 'header = "Authorization: Bearer %s"\n' "$(cat "$tmp/token")" >"$tmp/auth.curl"
+# post PATH BODY: the id of what the request made or changed.
+post() {
+	curl -q --noproxy '*' --silent --show-error --fail --max-time 15 -K "$tmp/auth.curl" \
+		-H 'Content-Type: application/json' -d "$2" "$server_url$1" | jq -er '.id'
+}
+list=$(post /v1/channels '{"name":"general/cats-tasks","kind":"tasks"}') || die "could not create the task list"
+tasks=()
+for _ in update claim release; do
+	tasks+=("$(post "/v1/channels/$list/tasks" '{"subject":"cats"}')") || die "could not create a task"
+done
+post "/v1/channels/$list/tasks/${tasks[2]}/claim" '{}' >/dev/null || die "could not claim a task"
+rm -f "$tmp/auth.curl"
+sed -e "s/@TASK_LIST@/$list/" -e "s/@UPDATE_TASK@/${tasks[0]}/" -e "s/@CLAIM_TASK@/${tasks[1]}/" \
+	-e "s/@RELEASE_TASK@/${tasks[2]}/" "$repo/api/cats-refdata.yml" >"$tmp/refdata.yml"
+
 # 6. Fuzz. Each phase's output is kept and printed; its counts are summed.
 total=0 passed=0 failed=0 warnings=0 status=0
 run_cats_phase() {
@@ -334,7 +354,7 @@ phase() {
 	local label=$1
 	shift
 	run_cats_phase "$label" --token-file "$tmp/token" --basic-file "$tmp/basic" \
-		--ref-data "$repo/api/cats-refdata.yml" "$@"
+		--ref-data "$tmp/refdata.yml" "$@"
 }
 # private_key_jwt profile on POST /oauth/token (no Authorization header):
 # Run immediately after server startup so the freshly signed 5-minute assertion

@@ -44,6 +44,12 @@ var unsupportedInputs = []unsupportedInput{
 	{"watch", "query", "exclude_origin_system", ""},
 	{"createChannel", "body", "acl[].permissions", "relay"},
 	{"openSession", "body", "context", ""},
+	{"createTask", "body", "references", ""},
+	{"createTask", "body", "blocks", ""},
+	{"createTask", "body", "deferred", ""},
+	{"createTask", "body", "deferred_until", ""},
+	{"updateTask", "body", "references", ""},
+	{"updateTask", "body", "blocks", ""},
 }
 
 func TestRule_api_13_LedgerMatches(t *testing.T) {
@@ -58,8 +64,8 @@ func TestRule_api_13_LedgerMatches(t *testing.T) {
 		}
 		want[row] = 1
 	}
-	if len(unsupportedInputs) != 18 || len(forms) != 3 || len(want) != 15 {
-		t.Fatal("expected 15 distinct list inputs and three token exchange inputs")
+	if len(unsupportedInputs) != 24 || len(forms) != 3 || len(want) != 21 {
+		t.Fatal("expected 21 distinct list inputs and three token exchange inputs")
 	}
 	got := make(map[unsupportedInput]int)
 	for _, item := range handlers.Unsupported() {
@@ -207,6 +213,17 @@ func TestRule_api_13_Inputs(t *testing.T) {
 						check("GET", path+"/watch?"+row.member+"=probe", &caller, nil)
 					}
 				}
+			case "createTask", "updateTask":
+				link := []map[string]any{{"task": 1}}
+				value := map[string]any{"blocks": link, "references": []map[string]any{{"task": 1, "type": "relates_to"}}, "deferred": true, "deferred_until": "2030-01-01T00:00:00Z"}[row.member]
+				body := map[string]any{"subject": "probe", row.member: value}
+				for _, ch := range []string{channel, missing, hidden} {
+					if row.op == "createTask" {
+						check("POST", "/v1/channels/"+ch+"/tasks", &caller, body)
+					} else {
+						check("PATCH", "/v1/channels/"+ch+"/tasks/1", &caller, body)
+					}
+				}
 			case "openSession":
 				check("POST", "/v1/sessions", &caller, map[string]any{"context": map[string]string{"harness": "probe"}})
 			default:
@@ -284,8 +301,8 @@ func TestRule_api_13_Operations(t *testing.T) {
 			checkUnsupported(t, st, raw, "The operation "+op.Name+" is not implemented.")
 		})
 	}
-	if outside != 43 {
-		t.Fatalf("outside slice = %d, want 43", outside)
+	if outside != 39 {
+		t.Fatalf("outside slice = %d, want 39", outside)
 	}
 }
 

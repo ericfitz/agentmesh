@@ -75,3 +75,40 @@ all:
   client_assertion: cats_remove_field
   subject_token: cats_remove_field
   subject_token_type: cats_remove_field
+
+# The task operations (scripts/cats-gate.sh makes the list and the tasks and
+# replaces the @...@ words). The example ids name no task or identity here,
+# and references, blocks and deferral answer 501 until steps 2 and 3 (api-13).
+"POST /v1/channels/{channel_id}/tasks":
+  channel_id: "@TASK_LIST@"
+  owner: cats_remove_field
+  parent: cats_remove_field
+  before: cats_remove_field
+  after: cats_remove_field
+  references: cats_remove_field
+  blocks: cats_remove_field
+  deferred: cats_remove_field
+  deferred_until: cats_remove_field
+
+# status and leased_until depend on the task's state (task-10, task-14).
+"PATCH /v1/channels/{channel_id}/tasks/{task_id}":
+  channel_id: "@TASK_LIST@"
+  task_id: "@UPDATE_TASK@"
+  owner: cats_remove_field
+  parent: cats_remove_field
+  before: cats_remove_field
+  after: cats_remove_field
+  status: cats_remove_field
+  leased_until: cats_remove_field
+  references: cats_remove_field
+  blocks: cats_remove_field
+
+# The example leased_until is in the past (task-14).
+"POST /v1/channels/{channel_id}/tasks/{task_id}/claim":
+  channel_id: "@TASK_LIST@"
+  task_id: "@CLAIM_TASK@"
+  leased_until: "2099-01-01T00:00:00.000Z"
+
+"POST /v1/channels/{channel_id}/tasks/{task_id}/release":
+  channel_id: "@TASK_LIST@"
+  task_id: "@RELEASE_TASK@"

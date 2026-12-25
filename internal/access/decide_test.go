@@ -317,6 +317,7 @@ var sliceOps = []string{
 	"createIdentity", "listIdentities", "resetCredential", "retireIdentity", "whoami", "getInfo",
 	"createChannel", "listChannels", "getChannel", "sendMessage", "getHistory", "subscribe", "unsubscribe",
 	"openSession", "closeSession", "touchSession", "receive", "watch", "getLiveness", "createScope",
+	"createTask", "updateTask", "claimTask", "releaseTask", "getTask", "listTasks", "listTaskComments", "getTaskHistory",
 }
 
 func TestTable_CoversSlice(t *testing.T) {
@@ -328,8 +329,8 @@ func TestTable_CoversSlice(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(sliceOps) != 28 || len(table) != 28 {
-		t.Fatalf("%d slice operations and %d rows, want 28 each", len(sliceOps), len(table))
+	if len(sliceOps) != 36 || len(table) != 36 {
+		t.Fatalf("%d slice operations and %d rows, want 36 each", len(sliceOps), len(table))
 	}
 	for _, id := range sliceOps {
 		if _, ok := tab.ByID(id); !ok {
@@ -339,7 +340,7 @@ func TestTable_CoversSlice(t *testing.T) {
 			t.Errorf("%s has no row", opmeta.SnakeName(id))
 		}
 	}
-	for _, op := range []string{"create_task", "", "sendMessage", "set_status"} {
+	for _, op := range []string{"delete_task", "", "sendMessage", "set_status"} {
 		if d, err := Decide(&admin, op, ServerFacts(op)); !errors.Is(err, ErrNoRow) || d.allowed {
 			t.Errorf("Decide(%q) = %+v, %v; want ErrNoRow", op, d, err)
 		}

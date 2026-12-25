@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -19,6 +20,7 @@ import (
 	"github.com/ericfitz/agentmesh/internal/apitest"
 	"github.com/ericfitz/agentmesh/internal/config"
 	"github.com/ericfitz/agentmesh/internal/credential"
+	"github.com/ericfitz/agentmesh/internal/handlers"
 	"github.com/ericfitz/agentmesh/internal/opmeta"
 	"github.com/ericfitz/agentmesh/internal/store/channels"
 	"github.com/ericfitz/agentmesh/internal/store/fixture"
@@ -87,6 +89,18 @@ func channelRequests(id int64) map[string]accessRequest {
 	}
 }
 
+// taskRequests are the writes on one task of the list id.
+func taskRequests(id, task int64) map[string]accessRequest {
+	list := fmt.Sprintf("/v1/channels/%d/tasks", id)
+	one := fmt.Sprintf("%s/%d", list, task)
+	return map[string]accessRequest{
+		"createTask":  {"POST", list, map[string]string{"subject": "new"}},
+		"updateTask":  {"PATCH", one, map[string]string{"subject": "changed"}},
+		"claimTask":   {"POST", one + "/claim", "{}"},
+		"releaseTask": {"POST", one + "/release", "{}"},
+	}
+}
+
 func sessionRequests(id string) map[string]accessRequest {
 	path := "/v1/sessions/" + id
 	return map[string]accessRequest{
@@ -120,6 +134,10 @@ func checkAccessRows(t *testing.T, cases map[string]func(*testing.T)) {
 	// or credential, only the open rows can allow a request.
 	denied := 0
 	var open []string
+	implemented, err := handlers.Implemented()
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, id := range api.OperationIDs() {
 		op := opmeta.SnakeName(id)
 		d, err := access.Decide(nil, op, access.ServerFacts(op))
@@ -131,6 +149,11 @@ func checkAccessRows(t *testing.T, cases map[string]func(*testing.T)) {
 		}
 		if d.Allowed() {
 			open = append(open, id)
+			continue
+		}
+		// An operation that is not built yet has a row and answers 501 before
+		// any lookup (TestRule_api_13_Operations): it has no refusal to show.
+		if !implemented[id] {
 			continue
 		}
 		if cases[id] == nil {
@@ -193,11 +216,12 @@ func TestRule_access_01_EveryOperationRefuses(t *testing.T) {
 	attached := channelRequests(hidden)
 	attached["unsubscribe"] = accessRequest{"DELETE", attached["subscribe"].path, nil}
 	maps.Copy(attached, sessionRequests(session))
+	maps.Copy(attached, taskRequests(hidden, absentID))
 	callerSession := fixture.OpenSession(t, in.Env, caller)
 	for id, r := range attached {
 		cases[id] = func(t *testing.T) {
 			var headers []string
-			if id == "sendMessage" || id == "subscribe" || id == "unsubscribe" {
+			if id == "sendMessage" || id == "subscribe" || id == "unsubscribe" || strings.HasSuffix(id, "Task") {
 				// With these headers a write would leave a receipt or move a lease,
 				// which the sweep's table snapshot catches.
 				headers = []string{"Idempotency-Key", in.Env.Unique("denied"), "Agentmesh-Session", callerSession}

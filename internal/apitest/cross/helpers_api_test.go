@@ -33,6 +33,23 @@ func sweepWrites(t *testing.T, in *apitest.Instance, admin fixture.Agent) map[st
 		t.Fatalf("subscription setup HTTP %d", st)
 	}
 	reqs["unsubscribe"] = accessRequest{"DELETE", sub.path, nil}
+	// One task per write: a claim needs a pending task, a release a claimed one.
+	list := fixture.NewTaskList(t, in.Env, admin)
+	task := func() int64 {
+		var made api.RevisionReceipt
+		if st := in.JSON(t, "POST", taskRequests(list, 0)["createTask"].path, &admin, map[string]string{"subject": "sweep"}, &made); st != 201 {
+			t.Fatalf("task setup HTTP %d", st)
+		}
+		return made.Id
+	}
+	claimed := task()
+	if st, _ := taskRequests(list, claimed)["claimTask"].do(t, in, &admin); st != 200 {
+		t.Fatalf("claim setup HTTP %d", st)
+	}
+	reqs["createTask"] = taskRequests(list, 0)["createTask"]
+	reqs["updateTask"] = taskRequests(list, task())["updateTask"]
+	reqs["claimTask"] = taskRequests(list, task())["claimTask"]
+	reqs["releaseTask"] = taskRequests(list, claimed)["releaseTask"]
 	return reqs
 }
 

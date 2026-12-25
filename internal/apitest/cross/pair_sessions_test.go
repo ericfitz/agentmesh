@@ -90,7 +90,7 @@ func TestStartRealPair_OracleSessionCount(t *testing.T) {
 			}
 			for range perWorker {
 				// Authenticated: every request takes a token lookup on the pool.
-				status, _, err := in.TryDo(t.Context(), "PATCH", taskPath, &agent, map[string]any{}, "Content-Type", "application/merge-patch+json")
+				status, _, err := in.TryDo(t.Context(), "DELETE", taskPath, &agent, nil)
 				if err != nil || status != http.StatusNotImplemented {
 					bad.Add(1)
 					firstBad.CompareAndSwap(nil, fmt.Sprintf("status %d, error %v", status, err))
