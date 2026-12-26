@@ -12,12 +12,13 @@ listed by [`internal/handlers/server.go`](../internal/handlers/server.go)
 (`Implemented`, assembled from
 [`internal/handlers/identity/handlers.go`](../internal/handlers/identity/handlers.go),
 [`internal/handlers/chat/handlers.go`](../internal/handlers/chat/handlers.go),
-and [`internal/handlers/delivery/handlers.go`](../internal/handlers/delivery/handlers.go)):
+[`internal/handlers/delivery/handlers.go`](../internal/handlers/delivery/handlers.go),
+and [`internal/handlers/tasks/handlers.go`](../internal/handlers/tasks/handlers.go)):
 liveness (`/livez`), agent identity/OAuth/enrollment/credential operations,
-core chat channels/messages/history, and the implemented delivery operations
-(subscriptions, sessions, `receive`, and `watch`). Every other operation in the contract
-(including `peek`, and later slices such as tasks, memories, and
-search) answers `not_implemented` if it reaches dispatch (the `Host` check,
+core chat channels/messages/history, the implemented delivery operations
+(subscriptions, sessions, `receive`, and `watch`), and the task operations. Every
+other operation in the contract (including `peek`, and later slices such as
+memories and search) answers `not_implemented` if it reaches dispatch (the `Host` check,
 bearer authentication, declared size checks, and rate limits can answer first).
 
 ## Database accounts
