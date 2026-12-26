@@ -399,7 +399,7 @@ Every proposed table and column name above was checked by script against `intern
 - Own-message exclusion: `(session_id IS NULL OR session_id <> :s)` (#2; delivery-25).
 - `has_newer`: fetch page size plus one (#2).
 - The bootstrap transaction contains no DDL and locks a row of `lock_rows` (#2; identity-63).
-- #2 note 2: identity values are cached per RAC instance on the ADB, so id order is not creation order. `listEnrollmentTokens` is "ordered by id" (identity-54), which holds; nothing may promise that this is creation order.
+- #2 note 2: identity values are cached per RAC instance on the ADB, so id order is not creation order. `listEnrollmentTokens` is "ordered by id" (identity-54), which holds; nothing may promise that this is creation order. Exception: the Oracle identity of `tasks.id` is declared `ORDER`, because task-42 lists comments by id, oldest first.
 - #27 (not in this inventory's input list, but it says "fix before the first write handler (part 2)"): Postgres 23001, 23P01, 22003 and Oracle ORA-01407, ORA-01438 classify as `Other` and would answer 500.
 - The index `sessions(identity_id, lease_expires_at)` that #2 note 4 asks for is rewritten by every lease renewal, and delivery-08's decision says every write naming a session renews with no throttle. A point for the `oracle-db-admin` review.
 

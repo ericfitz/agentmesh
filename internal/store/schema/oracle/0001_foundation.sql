@@ -285,7 +285,7 @@ CREATE TABLE message_metadata (
 
 -- +stmt table tasks(id,channel_id,revision,is_comment,parent_id,rank_key,status,owner_id,priority,leased_until,deferred,deferred_until)
 CREATE TABLE tasks (
-    id NUMBER(16) GENERATED ALWAYS AS IDENTITY (MAXVALUE 9007199254740991),
+    id NUMBER(16) GENERATED ALWAYS AS IDENTITY (MAXVALUE 9007199254740991 ORDER),
     channel_id NUMBER(16) NOT NULL CONSTRAINT task_channel_id_fk REFERENCES channels (id),
     revision NUMBER(16) NOT NULL CONSTRAINT task_revision_ck CHECK (revision >= 1),
     is_comment NUMBER(1) NOT NULL CONSTRAINT task_is_comment_ck CHECK (is_comment IN (0, 1)),
