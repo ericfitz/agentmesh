@@ -1,5 +1,5 @@
 // Package messages stores messages: Append writes a chat message and
-// AppendTask a task revision, History and BySeqs read them. A message is
+// AppendTasks task revisions, History and BySeqs read them. A message is
 // immutable once written (message-03), so no statement of this package updates
 // the messages table.
 package messages
@@ -249,6 +249,9 @@ func (s *Store) insertMetadata(ctx context.Context, tx *sql.Tx, seq int64, meta 
 	return s.insertRows(ctx, tx, "messages: metadata", "message_metadata (seq, meta_key, meta_value)", rows)
 }
 
+// timeArg is a time that insertRows binds through the dialect's TimeParam.
+type timeArg time.Time
+
 // insertRows inserts rows (at least one, all of one width) into the table and
 // columns into names, in one statement. into is constant text.
 func (s *Store) insertRows(ctx context.Context, tx *sql.Tx, op, into string, rows [][]any) error {
@@ -269,13 +272,21 @@ func (s *Store) insertRows(ctx context.Context, tx *sql.Tx, op, into string, row
 			b.WriteString(", ")
 		}
 		for j, v := range row {
+			t, isTime := v.(timeArg)
+			if isTime {
+				v = time.Time(t)
+			}
 			args = append(args, v)
 			if j == 0 {
 				b.WriteString("(")
 			} else {
 				b.WriteString(", ")
 			}
-			b.WriteString(d.Placeholder(len(args)))
+			if isTime {
+				b.WriteString(d.TimeParam(d.Placeholder(len(args))))
+			} else {
+				b.WriteString(d.Placeholder(len(args)))
+			}
 		}
 		b.WriteString(")")
 	}

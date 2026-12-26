@@ -149,10 +149,11 @@ func (s *Store) write(ctx context.Context, tx *sql.Tx, a Actor, nodes []Node, ne
 	if err := s.messages.WriteTaskRevision(ctx, tx, next); err != nil {
 		return Item{}, err
 	}
-	next, err = s.messages.AppendTask(ctx, tx, a.Sender, a.Session, next)
+	appended, err := s.messages.AppendTasks(ctx, tx, a.Sender, a.Session, []messages.TaskRevision{next})
 	if err != nil {
 		return Item{}, err
 	}
+	next = appended[0]
 	if !next.Comment {
 		node := Node{ID: next.TaskID, Parent: id(next.ParentID), Rank: next.Rank, Status: next.Status, Owner: id(next.OwnerID), Revision: next.Revision, Size: size}
 		nodes = append(slices.DeleteFunc(nodes, func(n Node) bool { return n.ID == node.ID }), node)

@@ -8,12 +8,14 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/ericfitz/agentmesh/internal/access"
 	"github.com/ericfitz/agentmesh/internal/store/channels"
+	"github.com/ericfitz/agentmesh/internal/store/counters"
 	"github.com/ericfitz/agentmesh/internal/store/delivery"
 	"github.com/ericfitz/agentmesh/internal/store/fixture"
 	"github.com/ericfitz/agentmesh/internal/store/idrow"
@@ -39,24 +41,42 @@ func head(t *testing.T, env *storetest.Env, ch int64, parent *int64) int64 {
 	return id
 }
 
-// writeTask writes and appends rev as a store caller does: under the sender's
-// and the list's row locks.
+// writeTask writes and appends rev.
 func writeTask(ctx context.Context, env *storetest.Env, sender access.IdentityView, session *access.SessionView, rev messages.TaskRevision) (messages.TaskRevision, error) {
-	var out messages.TaskRevision
+	out, err := writeTasks(ctx, env, sender, session, rev)
+	if err != nil {
+		return messages.TaskRevision{}, err
+	}
+	return out[0], nil
+}
+
+// writeTasks writes and appends revs as a store caller does: under the
+// sender's and the lists' row locks, the lists in ascending id.
+func writeTasks(ctx context.Context, env *storetest.Env, sender access.IdentityView, session *access.SessionView, revs ...messages.TaskRevision) ([]messages.TaskRevision, error) {
+	var out []messages.TaskRevision
 	db := env.DB
 	err := db.InTx(ctx, func(tx *sql.Tx) error {
 		if _, err := idrow.LockLive(ctx, tx, db.Dialect(), sender.ID()); err != nil {
 			return err
 		}
-		if _, err := channels.NewStore(db).LockLive(ctx, tx, rev.ChannelID); err != nil {
-			return err
+		var lists []int64
+		for _, r := range revs {
+			lists = append(lists, r.ChannelID)
+		}
+		slices.Sort(lists)
+		for _, ch := range slices.Compact(lists) {
+			if _, err := channels.NewStore(db).LockLive(ctx, tx, ch); err != nil {
+				return err
+			}
 		}
 		s := messages.NewStore(db)
-		if err := s.WriteTaskRevision(ctx, tx, rev); err != nil {
-			return err
+		for _, r := range revs {
+			if err := s.WriteTaskRevision(ctx, tx, r); err != nil {
+				return err
+			}
 		}
 		var err error
-		out, err = s.AppendTask(ctx, tx, sender, session, rev)
+		out, err = s.AppendTasks(ctx, tx, sender, session, revs)
 		return err
 	})
 	return out, err
@@ -205,6 +225,116 @@ func TestTaskRevision_Refused(t *testing.T) {
 			if n := ownerInt(t, env, "SELECT COUNT(*) FROM "+table+" WHERE task_id = "+p, task); n != 0 { //nolint:gosec // constant table names
 				t.Errorf("%s: %d rows, want none", table, n)
 			}
+		}
+	})
+}
+
+// TestRule_message_13_References: a task message carries the revision's
+// references in stored order, also one whose target names no task, and they are
+// not part of its size.
+func TestRule_message_13_References(t *testing.T) {
+	storetest.EachEngine(t, func(t *testing.T, env *storetest.Env) {
+		a := fixture.NewAgent(t, env)
+		ch := fixture.NewCleanedTaskList(t, env, a)
+		task, other := head(t, env, ch, nil), head(t, env, ch, nil)
+		got, err := writeTask(t.Context(), env, view(t, env, a), nil, messages.TaskRevision{
+			TaskID: task, ChannelID: ch, Revision: 1, Status: "pending", Rank: "a", Subject: "s",
+			References: []messages.TaskRef{
+				{Type: "supersedes", Target: 1 << 40}, // no such task
+				{Type: "blocked_by", Target: other},
+				{Type: "relates_to", Target: other},
+			},
+		})
+		check(t, err)
+		want := got
+		want.References = []messages.TaskRef{{Type: "supersedes", Target: 1 << 40}, {Type: "blocked_by", Target: other}, {Type: "relates_to", Target: other}}
+
+		p := env.DB.Dialect().Placeholder(1)
+		if n := ownerInt(t, env, "SELECT size_bytes FROM messages WHERE seq = "+p, got.Seq); n != 1 {
+			t.Fatalf("message size_bytes %d, want 1", n)
+		}
+		if n := ownerInt(t, env, "SELECT size_bytes FROM task_revisions WHERE task_id = "+p, task); n != 1 {
+			t.Fatalf("revision size_bytes %d, want 1", n)
+		}
+
+		key := messages.TaskKey{TaskID: task, Revision: 1}
+		if read := readTasks(t, env, key)[key]; !reflect.DeepEqual(read, want) {
+			t.Fatalf("TaskRevisions = %+v, want %+v", read, want)
+		}
+		bySeqs, err := messages.NewStore(env.DB).BySeqs(t.Context(), env.DB.SQL(), []int64{got.Seq}, all)
+		check(t, err)
+		page := history(t, env, messages.HistoryQuery{ChannelID: ch, After: p64(0)})
+		for what, items := range map[string][]messages.Message{"BySeqs": bySeqs, "History": page.Items} {
+			if len(items) != 1 || items[0].Task == nil || !reflect.DeepEqual(*items[0].Task, want) {
+				t.Fatalf("%s: %+v, want one task %+v", what, items, want)
+			}
+		}
+	})
+}
+
+// TestTaskRevision_ReferencesRefused: a bad reference list is ErrBadMessage
+// and writes no row.
+func TestTaskRevision_ReferencesRefused(t *testing.T) {
+	storetest.EachEngine(t, func(t *testing.T, env *storetest.Env) {
+		a := fixture.NewAgent(t, env)
+		ch := fixture.NewCleanedTaskList(t, env, a)
+		task := head(t, env, ch, nil)
+		sender := view(t, env, a)
+		for what, refs := range map[string][]messages.TaskRef{
+			"33 references": slices.Repeat([]messages.TaskRef{{Type: "relates_to", Target: 1}}, 33),
+			"unknown type":  {{Type: "bogus", Target: 1}},
+			"target 0":      {{Type: "relates_to", Target: 0}},
+		} {
+			rev := messages.TaskRevision{TaskID: task, ChannelID: ch, Revision: 1, Status: "pending", Rank: "a", Subject: "s", References: refs}
+			if _, err := writeTask(t.Context(), env, sender, nil, rev); !errors.Is(err, messages.ErrBadMessage) {
+				t.Errorf("%s: %v, want ErrBadMessage", what, err)
+			}
+		}
+		p := env.DB.Dialect().Placeholder(1)
+		for _, table := range []string{"task_revisions", "task_revision_refs", "messages"} {
+			if n := ownerInt(t, env, "SELECT COUNT(*) FROM "+table+" WHERE task_id = "+p, task); n != 0 { //nolint:gosec // constant table names
+				t.Errorf("%s: %d rows, want none", table, n)
+			}
+		}
+	})
+}
+
+// TestAppendTasks_Range: revisions of two lists appended in one call take
+// consecutive seqs in order and one time; an empty call takes no seq.
+func TestAppendTasks_Range(t *testing.T) {
+	storetest.EachEngine(t, func(t *testing.T, env *storetest.Env) {
+		a := fixture.NewAgent(t, env)
+		first, second := fixture.NewCleanedTaskList(t, env, a), fixture.NewCleanedTaskList(t, env, a)
+		var revs []messages.TaskRevision
+		for _, ch := range []int64{second, first, second} {
+			revs = append(revs, messages.TaskRevision{TaskID: head(t, env, ch, nil), ChannelID: ch, Revision: 1, Status: "pending", Rank: "a", Subject: "s"})
+		}
+		sender := view(t, env, a)
+		got, err := writeTasks(t.Context(), env, sender, nil, revs...)
+		check(t, err)
+		p := env.DB.Dialect().Placeholder
+		for i, r := range got {
+			if r.TaskID != revs[i].TaskID || r.Seq != got[0].Seq+int64(i) || r.UpdatedBy != a.ID || !r.UpdatedAt.Equal(got[0].UpdatedAt) {
+				t.Fatalf("revision %d: %+v", i, r)
+			}
+			n := ownerInt(t, env, "SELECT COUNT(*) FROM messages WHERE seq = "+p(1)+" AND thread_root = seq AND channel_id = "+p(2)+" AND task_id = "+p(3), //nolint:gosec // dialect placeholders only
+				r.Seq, revs[i].ChannelID, r.TaskID)
+			if n != 1 {
+				t.Fatalf("revision %d: no message of seq %d in list %d", i, r.Seq, revs[i].ChannelID)
+			}
+		}
+
+		counter := func() int64 {
+			c, _, err := counters.Read(t.Context(), env.DB.SQL(), env.DB.Dialect())
+			check(t, err)
+			return c
+		}
+		before := counter()
+		if _, err := writeTasks(t.Context(), env, sender, nil); err == nil {
+			t.Fatal("empty call: no error")
+		}
+		if after := counter(); after != before {
+			t.Fatalf("commit_order moved from %d to %d on an empty call", before, after)
 		}
 	})
 }
