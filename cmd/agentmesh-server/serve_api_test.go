@@ -11,6 +11,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"database/sql"
 	"encoding/json"
 	"encoding/pem"
 	"fmt"
@@ -35,8 +36,11 @@ import (
 	"github.com/ericfitz/agentmesh/internal/apitest"
 	"github.com/ericfitz/agentmesh/internal/store"
 	"github.com/ericfitz/agentmesh/internal/store/dialect"
+	"github.com/ericfitz/agentmesh/internal/store/fixture"
+	"github.com/ericfitz/agentmesh/internal/store/idrow"
 	"github.com/ericfitz/agentmesh/internal/store/schema"
 	"github.com/ericfitz/agentmesh/internal/store/storetest"
+	storetasks "github.com/ericfitz/agentmesh/internal/store/tasks"
 	"github.com/ericfitz/agentmesh/internal/store/wake"
 )
 
@@ -172,13 +176,24 @@ func TestServe_Starts(t *testing.T) {
 	}
 }
 
-// The lease row names a holder while the server serves and none once it has
-// stopped.
+// The loop makes a pass: a task whose deferral has passed gets its next
+// revision from server. The lease row names a holder while the server serves
+// and none once it has stopped.
 func TestServe_Maintenance(t *testing.T) {
 	x := env(t)
 	d := x.DB.Dialect()
 	if _, err := x.Owner.ExecContext(t.Context(), "UPDATE maintenance_lease SET holder = NULL, expires_at = "+d.Now()+" - INTERVAL '1' SECOND"); err != nil { //nolint:gosec // dialect text only
 		t.Fatal(x.DB.Describe("test setup", err))
+	}
+	task := dueTask(t, x)
+	swept := func() bool {
+		var n int
+		q := "SELECT COUNT(*) FROM tasks t JOIN messages m ON m.task_id = t.id AND m.task_revision = t.revision" +
+			" WHERE t.revision = 2 AND m.sender_kind = 'server' AND t.id = " + d.Placeholder(1)
+		if err := x.Owner.QueryRowContext(t.Context(), q, task).Scan(&n); err != nil {
+			t.Fatal(x.DB.Describe("test read", err))
+		}
+		return n == 1
 	}
 	held := func() bool {
 		var n int
@@ -189,16 +204,47 @@ func TestServe_Maintenance(t *testing.T) {
 	}
 	path := writeStoreConfig(t, x.Config, map[string]any{"maintenance_interval_seconds": 1})
 	_, out, cancel, done := startServe(t, path, 60*time.Second)
-	for deadline := time.Now().Add(30 * time.Second); !held(); {
+	for deadline := time.Now().Add(30 * time.Second); !swept(); {
 		if time.Now().After(deadline) {
-			t.Fatalf("the lease was not taken: %s", out.String())
+			t.Fatalf("no pass reclaimed the task: %s", out.String())
 		}
 		<-time.After(50 * time.Millisecond)
+	}
+	if !held() {
+		t.Error("the serving replica holds no lease")
 	}
 	cancel()
 	if code := <-done; code != exitOK || held() {
 		t.Errorf("exit %d, lease held %v: %s", code, held(), out.String())
 	}
+}
+
+// dueTask makes a task whose deferral has passed, in a list of its own.
+func dueTask(t *testing.T, x *storetest.Env) int64 {
+	t.Helper()
+	agent := fixture.NewAgent(t, x)
+	list := fixture.NewCleanedTaskList(t, x, agent)
+	d := x.DB.Dialect()
+	sender, err := idrow.View(t.Context(), x.DB.SQL(), d, agent.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	later := time.Now().UTC().Add(time.Hour)
+	var made storetasks.Item
+	err = x.DB.InTx(t.Context(), func(tx *sql.Tx) error {
+		made, err = storetasks.NewStore(x.DB, time.Hour).Create(t.Context(), tx, list,
+			storetasks.Actor{Sender: sender, Charge: func(int64) error { return nil }},
+			storetasks.NewTask{Subject: "due", Deferral: storetasks.Deferral{Until: &later}})
+		return err
+	})
+	if err != nil {
+		t.Fatal(x.DB.Describe("test setup", err))
+	}
+	past := "UPDATE tasks SET deferred_until = " + d.Now() + " - INTERVAL '1' SECOND WHERE id = " + d.Placeholder(1) //nolint:gosec // dialect text only
+	if _, err := x.Owner.ExecContext(t.Context(), past, made.TaskID); err != nil {
+		t.Fatal(x.DB.Describe("test setup", err))
+	}
+	return made.TaskID
 }
 
 // adminConfig is extra owner i's own login, applying for the run's role.
