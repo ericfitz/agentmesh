@@ -122,6 +122,8 @@ all:
 # answers 501 until step 3 (api-13).
 "GET /v1/channels/{channel_id}/tasks":
   channel_id: "@TASK_LIST@"
+  # CATS draws ready at random, and owner is refused without ready: true (task-35).
+  ready: true
   include_deferred: cats_remove_field
 
 "GET /v1/channels/{channel_id}/tasks/{task_id}":
