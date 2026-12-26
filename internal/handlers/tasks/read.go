@@ -58,7 +58,8 @@ func (h Handlers) GetTask(ctx context.Context, req api.GetTaskRequestObject) (ap
 	return api.GetTask200JSONResponse{Body: toTask(it)}, nil
 }
 
-// ListTasks pages the list's tasks in tree order, comments left out (task-32).
+// ListTasks pages the list's tasks in tree order, or with ready its ready ones
+// by priority, comments left out (task-32, task-35).
 func (h Handlers) ListTasks(ctx context.Context, req api.ListTasksRequestObject) (api.ListTasksResponseObject, error) {
 	p, err := kit.Principal(ctx)
 	if err != nil {
@@ -86,10 +87,17 @@ func (h Handlers) ListTasks(ctx context.Context, req api.ListTasksRequestObject)
 	if err != nil {
 		return nil, err
 	}
+	f := storetasks.Filter{Ready: req.Params.Ready != nil && *req.Params.Ready}
+	if req.Params.Owner != nil {
+		if !f.Ready {
+			return nil, invalid("owner", "is only allowed with ready")
+		}
+		f.Owner = *req.Params.Owner // not looked up: an unknown identity owns nothing
+	}
 	if err := h.current(ctx, req.ChannelId); err != nil {
 		return nil, err
 	}
-	items, next, err := h.s.Tasks.List(ctx, h.d.DB.SQL(), req.ChannelId, pg.after, pg.limit)
+	items, next, err := h.s.Tasks.List(ctx, h.d.DB.SQL(), req.ChannelId, f, pg.after, pg.limit)
 	if err != nil {
 		return nil, h.readProblem(err)
 	}

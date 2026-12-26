@@ -24,8 +24,7 @@ func toTask(it storetasks.Item) api.Task {
 		UpdatedAt: m.UpdatedAt, UpdatedBy: m.UpdatedBy,
 	}
 	if it.Derived {
-		blocked := false // nothing can be blocked before references exist
-		out.Blocked, out.Ready, out.CommentCount = &blocked, &it.Ready, &it.CommentCount
+		out.Blocked, out.Ready, out.CommentCount = &it.Blocked, &it.Ready, &it.CommentCount
 		if !it.Comment {
 			out.Depth = &it.Depth
 		}

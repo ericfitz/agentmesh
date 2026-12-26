@@ -68,15 +68,11 @@ func (s *Store) dueLists(ctx context.Context, lists []int64) (due []int64, err e
 		return nil, nil
 	}
 	q := &dialect.Binder{D: s.db.Dialect()}
-	var in []string
+	var named []string
 	for _, group := range groups(lists) {
-		ph := make([]string, len(group))
-		for i, list := range group {
-			ph[i] = q.Bind(list)
-		}
-		in = append(in, "t.channel_id IN ("+strings.Join(ph, ", ")+")")
+		named = append(named, "t.channel_id IN "+in(q, group))
 	}
-	stmt := "SELECT DISTINCT t.channel_id FROM tasks t JOIN channels c ON c.id = t.channel_id AND c.live_name IS NOT NULL WHERE (" + strings.Join(in, " OR ") + ")"
+	stmt := "SELECT DISTINCT t.channel_id FROM tasks t JOIN channels c ON c.id = t.channel_id AND c.live_name IS NOT NULL WHERE (" + strings.Join(named, " OR ") + ")"
 	stmt += " AND " + s.due(q, "t")
 	stmt += " ORDER BY t.channel_id"
 	rows, err := s.db.SQL().QueryContext(ctx, stmt, q.Args...)

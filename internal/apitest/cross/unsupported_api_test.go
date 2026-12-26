@@ -50,8 +50,6 @@ var unsupportedInputs = []unsupportedInput{
 	{"createTask", "body", "deferred_until", ""},
 	{"updateTask", "body", "references", ""},
 	{"updateTask", "body", "blocks", ""},
-	{"listTasks", "query", "ready", ""},
-	{"listTasks", "query", "owner", ""},
 	{"listTasks", "query", "include_deferred", ""},
 }
 
@@ -67,8 +65,8 @@ func TestRule_api_13_LedgerMatches(t *testing.T) {
 		}
 		want[row] = 1
 	}
-	if len(unsupportedInputs) != 27 || len(forms) != 3 || len(want) != 24 {
-		t.Fatal("expected 24 distinct list inputs and three token exchange inputs")
+	if len(unsupportedInputs) != 25 || len(forms) != 3 || len(want) != 22 {
+		t.Fatal("expected 22 distinct list inputs and three token exchange inputs")
 	}
 	got := make(map[unsupportedInput]int)
 	for _, item := range handlers.Unsupported() {
@@ -228,9 +226,8 @@ func TestRule_api_13_Inputs(t *testing.T) {
 					}
 				}
 			case "listTasks":
-				value := map[string]string{"ready": "true", "owner": "1", "include_deferred": "true"}[row.member]
 				for _, ch := range []string{channel, missing, hidden} {
-					check("GET", "/v1/channels/"+ch+"/tasks?"+row.member+"="+value, &caller, nil)
+					check("GET", "/v1/channels/"+ch+"/tasks?"+row.member+"=true", &caller, nil)
 				}
 			case "openSession":
 				check("POST", "/v1/sessions", &caller, map[string]any{"context": map[string]string{"harness": "probe"}})

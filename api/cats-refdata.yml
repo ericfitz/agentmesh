@@ -113,12 +113,10 @@ all:
   channel_id: "@TASK_LIST@"
   task_id: "@RELEASE_TASK@"
 
-# The task reads use the same list and the updated task. ready, owner and
-# include_deferred answer 501 until steps 2 and 3 (api-13).
+# The task reads use the same list and the updated task. include_deferred
+# answers 501 until step 3 (api-13).
 "GET /v1/channels/{channel_id}/tasks":
   channel_id: "@TASK_LIST@"
-  ready: cats_remove_field
-  owner: cats_remove_field
   include_deferred: cats_remove_field
 
 "GET /v1/channels/{channel_id}/tasks/{task_id}":

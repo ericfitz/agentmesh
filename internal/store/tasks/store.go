@@ -38,6 +38,21 @@ type Item struct {
 	Derived             bool
 	Depth, CommentCount int
 	Ready               bool
+	Blocked             bool   // with Derived: an open blocked_by target, readable or not (task-33)
+	Refs                []Ref  // set by Show
+	OpenBlockers        []Link // set by Show on a Derived item (task-23)
+	Blocks              []Link // set by Show on a Derived item (task-23)
+}
+
+// Link is a task and its list.
+type Link struct{ Task, List int64 }
+
+// Ref is a reference as its reader sees it (task-23).
+type Ref struct {
+	Type            string
+	Task, List      int64  // List is 0 unless the reader may read the target
+	Subject, Status string // of a readable target; Status is "" on a comment
+	Missing         bool   // the target has no row
 }
 
 // Refusal is a rule refusal: validation on Member with Word as the reason, or,
@@ -65,13 +80,27 @@ func (s *Store) Owner(ctx context.Context, q dialect.Queryer, p access.Principal
 	return !v.Retired() && (v.Kind() == access.Agent || v.Kind() == access.Human) && channels.GranteeVisible(p, v), nil
 }
 
+// blockedSQL is the SQL condition that the task of head alias h is blocked: its
+// current revision has a blocked_by reference to a task that exists, is not a
+// comment and is open, in whatever list (task-33, task-41). No access is
+// involved, and no target's status leaves the database. It binds its argument,
+// so its text goes where q is.
+func blockedSQL(q *dialect.Binder, h string) string {
+	return "EXISTS (SELECT 1 FROM task_revision_refs f JOIN tasks b ON b.id = f.target_id" +
+		" WHERE f.task_id = " + h + ".id AND f.revision = " + h + ".revision AND f.ref_type = 'blocked_by'" +
+		" AND b.is_comment = " + q.Bind(q.D.Bool(false)) + " AND b.status NOT IN ('completed', 'rejected'))"
+}
+
 // skeleton reads every non-comment task of the list, without its text.
 func (s *Store) skeleton(ctx context.Context, q dialect.Queryer, list int64) ([]Node, error) {
-	d := s.db.Dialect()
-	p := d.Placeholder
-	rows, err := q.QueryContext(ctx, "SELECT h.id, h.parent_id, h.rank_key, h.status, h.owner_id, h.revision, m.size_bytes"+ //nolint:gosec // dialect text only; values are bound
-		" FROM tasks h JOIN messages m ON m.task_id = h.id AND m.task_revision = h.revision"+
-		" WHERE h.channel_id = "+p(1)+" AND h.is_comment = "+p(2), list, d.Bool(false))
+	b := &dialect.Binder{D: s.db.Dialect()}
+	// The values are bound in the order of the text. A task with no priority
+	// sorts after priority 4 (task-35).
+	stmt := "SELECT h.id, h.parent_id, h.rank_key, h.status, h.owner_id, h.revision, m.size_bytes, COALESCE(h.priority, 5)," +
+		" CASE WHEN " + blockedSQL(b, "h") + " THEN 1 ELSE 0 END" +
+		" FROM tasks h JOIN messages m ON m.task_id = h.id AND m.task_revision = h.revision"
+	stmt += " WHERE h.channel_id = " + b.Bind(list) + " AND h.is_comment = " + b.Bind(b.D.Bool(false))
+	rows, err := q.QueryContext(ctx, stmt, b.Args...)
 	if err != nil {
 		return nil, s.db.Describe("tasks: skeleton", err)
 	}
@@ -80,10 +109,11 @@ func (s *Store) skeleton(ctx context.Context, q dialect.Queryer, list int64) ([]
 	for rows.Next() {
 		var n Node
 		var parent, owner sql.NullInt64
-		if err := rows.Scan(&n.ID, &parent, &n.Rank, &n.Status, &owner, &n.Revision, &n.Size); err != nil {
+		var blocked int
+		if err := rows.Scan(&n.ID, &parent, &n.Rank, &n.Status, &owner, &n.Revision, &n.Size, &n.Priority, &blocked); err != nil {
 			return nil, s.db.Describe("tasks: skeleton scan", err)
 		}
-		n.Parent, n.Owner = parent.Int64, owner.Int64
+		n.Parent, n.Owner, n.Blocked = parent.Int64, owner.Int64, blocked == 1
 		out = append(out, n)
 	}
 	if err := rows.Err(); err != nil {
@@ -97,7 +127,8 @@ func (s *Store) skeleton(ctx context.Context, q dialect.Queryer, list int64) ([]
 func derive(t *Tree, r messages.TaskRevision, comments int) Item {
 	it := Item{TaskRevision: r, Derived: true, CommentCount: comments}
 	if !r.Comment {
-		it.Depth, it.Ready = t.Depth(r.TaskID), t.Ready(r.TaskID, 0)
+		n, _ := t.Node(r.TaskID)
+		it.Depth, it.Ready, it.Blocked = t.Depth(r.TaskID), t.Ready(r.TaskID, 0), n.Blocked
 	}
 	return it
 }

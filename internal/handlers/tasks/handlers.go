@@ -46,8 +46,6 @@ var Unsupported = []opmeta.Input{
 	{Operation: "createTask", In: "body", Name: "deferred_until"},
 	{Operation: "updateTask", In: "body", Name: "references"},
 	{Operation: "updateTask", In: "body", Name: "blocks"},
-	{Operation: "listTasks", In: "query", Name: "ready"},
-	{Operation: "listTasks", In: "query", Name: "owner"},
 	{Operation: "listTasks", In: "query", Name: "include_deferred"},
 }
 
