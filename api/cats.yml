@@ -58,6 +58,9 @@ options:
 # GET: CATS NewFields adds an undeclared query parameter; the server refuses an
 # unknown parameter with 400 (api-05, as the contract says), the fuzzer expects 2xx.
 # GET /v1/info is open (security: [], api-71): BypassAuthentication expects 401.
+# GET list_tasks NullValuesInFields: a null ready is left out of the query and
+# owner stays, and owner without ready is rightly 400 (task-35). CATS cannot
+# skip a fuzzer for one field only.
 # POST /oauth/token is form-encoded and its client_assertion is a signed JWT:
 # a null, a shortest or a longest random value is no assertion, 400 invalid_request is right.
 # POST /v1/enrollment-tokens StringFieldsLeftBoundary sends "" for label or
@@ -138,6 +141,7 @@ options:
     - "GET /v1/sessions/{session_id}/watch=InvalidReferencesFields"
     - "POST /v1/identities/{identity_id}/reset-credential=HappyPath;OnlyRequiredFields;DummyContentTypeHeaders;NewFields"
     - "GET=DummyContentTypeHeaders;NewFields"
+    - "GET /v1/channels/{channel_id}/tasks=NullValuesInFields"
 
 # Expected response codes of CATS fuzzers (CATS 16 reads them from this file).
 # A request whose Content-Type the operation does not accept is refused with
