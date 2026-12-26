@@ -101,7 +101,7 @@ func (h Handlers) ListTasks(ctx context.Context, req api.ListTasksRequestObject)
 	if err := h.current(ctx, req.ChannelId); err != nil {
 		return nil, err
 	}
-	items, next, err := h.s.Tasks.List(ctx, h.d.DB.SQL(), req.ChannelId, f, pg.after, pg.limit)
+	items, next, _, err := h.s.Tasks.List(ctx, h.d.DB.SQL(), req.ChannelId, f, pg.after, pg.limit)
 	if err != nil {
 		return nil, h.readProblem(err)
 	}

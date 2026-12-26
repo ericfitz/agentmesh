@@ -301,20 +301,28 @@ func TestSchema_TaskChecks(t *testing.T) {
 		})
 
 		// tasks: one row per task or comment.
-		ins := "INSERT INTO tasks (channel_id, revision, is_comment, parent_id, rank_key, status, owner_id, priority, leased_until) VALUES (" + //nolint:gosec // dialect text only; values are bound
-			p(1) + ", 1, " + p(2) + ", " + p(3) + ", " + p(4) + ", " + p(5) + ", " + p(6) + ", " + p(7) + ", "
+		ins := "INSERT INTO tasks (channel_id, revision, is_comment, parent_id, rank_key, status, owner_id, priority, deferred, deferred_until, leased_until) VALUES (" + //nolint:gosec // dialect text only; values are bound
+			p(1) + ", 1, " + p(2) + ", " + p(3) + ", " + p(4) + ", " + p(5) + ", " + p(6) + ", " + p(7) + ", " + p(8) + ", "
 		var parent int64
-		parent, err = d.InsertReturningID(t.Context(), env.DB.SQL(), ins+"NULL)", channel, d.Bool(false), nil, "a", "pending", nil, 0)
+		parent, err = d.InsertReturningID(t.Context(), env.DB.SQL(), ins+"NULL, NULL)", channel, d.Bool(false), nil, "a", "pending", nil, 0, d.Bool(false))
 		if err != nil {
 			t.Fatal(safe(env.DB, err))
 		}
 		task := func(what string, want dialect.Class, comment bool, parent, rank, status, owner, priority any, leased bool) {
 			t.Helper()
-			lease := "NULL)"
+			lease := "NULL, NULL)"
 			if leased {
-				lease = d.Now() + ")"
+				lease = "NULL, " + d.Now() + ")"
 			}
-			wantErrClass(t, env, what, runtimeExec(t, env, ins+lease, channel, d.Bool(comment), parent, rank, status, owner, priority), want)
+			wantErrClass(t, env, what, runtimeExec(t, env, ins+lease, channel, d.Bool(comment), parent, rank, status, owner, priority, d.Bool(false)), want)
+		}
+		deferral := func(what string, want dialect.Class, comment bool, parent, rank, status, owner any, indefinite, byTime bool) {
+			t.Helper()
+			until := "NULL, NULL)"
+			if byTime {
+				until = d.Now() + ", NULL)"
+			}
+			wantErrClass(t, env, what, runtimeExec(t, env, ins+until, channel, d.Bool(comment), parent, rank, status, owner, nil, d.Bool(indefinite)), want)
 		}
 		task("in_progress without an owner", dialect.Constraint, false, nil, "a", "in_progress", nil, nil, false)
 		task("in_progress with an owner and a lease", ok, false, nil, "a", "in_progress", id, 4, true)
@@ -324,10 +332,17 @@ func TestSchema_TaskChecks(t *testing.T) {
 		task("comment with a status", dialect.Constraint, true, parent, nil, "pending", nil, nil, false)
 		task("comment", ok, true, parent, nil, nil, nil, nil, false)
 		task("task without a rank", dialect.Constraint, false, nil, nil, "pending", nil, nil, false)
+		deferral("indefinite deferral of a pending task", ok, false, nil, "a", "pending", nil, true, false)
+		deferral("timed deferral of a pending task", ok, false, nil, "a", "pending", id, false, true)
+		deferral("both forms", dialect.Constraint, false, nil, "a", "pending", nil, true, true)
+		deferral("indefinite deferral in progress", dialect.Constraint, false, nil, "a", "in_progress", id, true, false)
+		deferral("timed deferral in progress", dialect.Constraint, false, nil, "a", "in_progress", id, false, true)
+		deferral("indefinitely deferred comment", dialect.Constraint, true, parent, nil, nil, nil, true, false)
+		deferral("comment deferred by time", dialect.Constraint, true, parent, nil, nil, nil, false, true)
 
 		// task_revisions and task_revision_maps.
-		rev := "INSERT INTO task_revisions (task_id, revision, subject, size_bytes) VALUES (" + p(1) + ", 1, 's', 1)" //nolint:gosec // dialect text only; values are bound
-		wantErrClass(t, env, "revision", runtimeExec(t, env, rev, parent), ok)
+		rev := "INSERT INTO task_revisions (task_id, revision, subject, size_bytes, deferred) VALUES (" + p(1) + ", 1, 's', 1, " + p(2) + ")" //nolint:gosec // dialect text only; values are bound
+		wantErrClass(t, env, "revision", runtimeExec(t, env, rev, parent, d.Bool(false)), ok)
 		kv := "INSERT INTO task_revision_maps (task_id, revision, map_kind, map_key, map_value) VALUES (" + p(1) + ", 1, " + p(2) + ", 'k', 'v')" //nolint:gosec // dialect text only; values are bound
 		wantErrClass(t, env, "metadata entry", runtimeExec(t, env, kv, parent, "metadata"), ok)
 		wantErrClass(t, env, "context entry", runtimeExec(t, env, kv, parent, "context"), ok)
@@ -424,8 +439,8 @@ func TestSchema_EveryTableGranted(t *testing.T) {
 				t.Errorf("runtime SELECT on %s: %s", tb.Name, safe(env.DB, err))
 			}
 		}
-		if n != 29 {
-			t.Errorf("%d product tables, want 29", n)
+		if n != 30 {
+			t.Errorf("%d product tables, want 30", n)
 		}
 	})
 }

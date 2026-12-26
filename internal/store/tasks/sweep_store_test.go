@@ -395,3 +395,69 @@ func TestCurrent_Lists(t *testing.T) {
 		}
 	})
 }
+
+// passDeferral moves a task's deferral into the past.
+func passDeferral(t *testing.T, env *storetest.Env, task int64) {
+	t.Helper()
+	d := env.DB.Dialect()
+	ownerExec(t, env, "UPDATE tasks SET deferred_until = "+d.NowPlusMillis(d.Placeholder(1))+" WHERE id = "+d.Placeholder(2), int64(-1000), task) //nolint:gosec // dialect text only
+}
+
+func TestRule_task_51_Expiry(t *testing.T) {
+	storetest.EachEngine(t, func(t *testing.T, env *storetest.Env) {
+		x, gone := fixture.NewAgent(t, env), fixture.NewAgent(t, env)
+		list := fixture.NewCleanedTaskList(t, env, x)
+		a, s := actor(t, env, x), newStore(env)
+		later := time.Now().UTC().Add(time.Hour).Truncate(time.Millisecond)
+		target := add(t, env, list, a, NewTask{Subject: "target"})
+		made := func(owner int64, d Deferral) int64 {
+			t.Helper()
+			return add(t, env, list, a, NewTask{Subject: "s", Owner: &owner, Metadata: map[string]string{"k": "v"},
+				References: []messages.TaskRef{{Type: "relates_to", Target: target}}, Deferral: d})
+		}
+		passed := made(x.ID, Deferral{Until: &later})
+		made(x.ID, Deferral{Indefinite: true})
+		made(x.ID, Deferral{Until: &later})
+		orphanForever := made(gone.ID, Deferral{Indefinite: true})
+		orphanTimed := made(gone.ID, Deferral{Until: &later})
+		orphanPassed := made(gone.ID, Deferral{Until: &later})
+
+		// current runs Current twice: the first writes one revision for each of
+		// tasks, the second nothing.
+		current := func(tasks ...int64) {
+			t.Helper()
+			before := rows(t, env, list)
+			check(t, s.Current(t.Context(), list))
+			want := [3]int64{before[0], before[1] + int64(len(tasks)), before[2] + int64(len(tasks))}
+			check(t, s.Current(t.Context(), list))
+			if got := rows(t, env, list); got != want {
+				t.Fatalf("rows %v, want %v", got, want)
+			}
+		}
+		current()
+
+		server := ownerInt(t, env, "SELECT id FROM identities WHERE name = 'server'")
+		swept := func(task int64, owner *int64, indefinite bool, until *time.Time) {
+			t.Helper()
+			got := head(t, env, task)
+			if got.Revision != 2 || got.Status != "pending" || got.Deferred != indefinite ||
+				(got.DeferredUntil == nil) != (until == nil) || (until != nil && !got.DeferredUntil.Equal(*until)) ||
+				!reflect.DeepEqual(got.OwnerID, owner) || got.ReclaimedFrom != nil || got.ReclaimedAt != nil ||
+				got.UpdatedBy != server || got.SessionID != nil ||
+				!reflect.DeepEqual(got.Metadata, map[string]string{"k": "v"}) ||
+				!slices.Equal(got.References, []messages.TaskRef{{Type: "relates_to", Target: target}}) {
+				t.Errorf("task %d: %+v", task, got)
+			}
+		}
+		passDeferral(t, env, passed)
+		current(passed)
+		swept(passed, &x.ID, false, nil)
+
+		passDeferral(t, env, orphanPassed)
+		retire(t, env, gone.ID)
+		current(orphanForever, orphanTimed, orphanPassed)
+		swept(orphanForever, nil, true, nil)
+		swept(orphanTimed, nil, false, &later)
+		swept(orphanPassed, nil, false, nil)
+	})
+}

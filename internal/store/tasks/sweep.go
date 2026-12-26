@@ -14,8 +14,8 @@ import (
 	"github.com/ericfitz/agentmesh/internal/store/ports"
 )
 
-// An abandoned task, or a pending one whose owner is retired, is due (task-15,
-// task-16). Every request brings its list up to date before it reads or writes
+// An abandoned task, a pending one whose owner is retired and one whose
+// deferral has passed are due (task-15, task-16, task-51). Every request brings its list up to date before it reads or writes
 // it (Current); a reclaim is a revision by the server identity (task-64) and is
 // charged to nobody.
 
@@ -23,19 +23,24 @@ import (
 // batch, so a list may still have due tasks.
 var ErrUnfinished = errors.New("tasks: list not up to date")
 
+// retired is the SQL condition that the owner of the task of alias t is retired.
+func retired(t string) string {
+	return "EXISTS (SELECT 1 FROM identities i WHERE i.id = " + t + ".owner_id AND i.retired_at IS NOT NULL)"
+}
+
 // due is the SQL condition that the task of alias t is due, by the database
 // clock. It binds its arguments in text order, so its text goes where q is.
 func (s *Store) due(q *dialect.Binder, t string) string {
 	d := q.D
 	cut := func() string { return d.NowPlusMillis(q.Bind(-s.grace.Milliseconds())) }
-	retired := "EXISTS (SELECT 1 FROM identities i WHERE i.id = " + t + ".owner_id AND i.retired_at IS NOT NULL)"
 	abandoned := t + ".leased_until IS NULL" +
 		" AND EXISTS (SELECT 1 FROM identities i WHERE i.id = " + t + ".owner_id AND i.kind = 'agent')" +
 		" AND NOT EXISTS (SELECT 1 FROM sessions s WHERE s.identity_id = " + t + ".owner_id AND s.lease_expires_at > " + cut()
 	abandoned += " AND (s.closed_at IS NULL OR s.closed_at > " + cut() + "))"
 	abandoned += " AND NOT EXISTS (SELECT 1 FROM messages m WHERE m.task_id = " + t + ".id AND m.sender_id = " + t + ".owner_id AND m.created_at > " + cut() + ")"
-	return "((" + t + ".status = 'in_progress' AND (" + retired + " OR " + t + ".leased_until <= " + d.Now() + " OR (" + abandoned + ")))" +
-		" OR (" + t + ".status = 'pending' AND " + retired + "))"
+	return "((" + t + ".status = 'in_progress' AND (" + retired(t) + " OR " + t + ".leased_until <= " + d.Now() + " OR (" + abandoned + ")))" +
+		" OR (" + t + ".status = 'pending' AND " + retired(t) + ")" +
+		" OR " + t + ".deferred_until <= " + d.Now() + ")"
 }
 
 // Current brings the lists up to date: one probe of all of them, then, for
@@ -124,9 +129,14 @@ func (s *Store) reclaim(ctx context.Context, tx *sql.Tx, list int64) (int, error
 	}
 
 	q := &dialect.Binder{D: d}
-	stmt := "INSERT INTO task_revisions (task_id, revision, subject, description, size_bytes, status, owner_id, priority, rank_key, parent_id, leased_until, reclaimed_from, reclaimed_at)" +
-		" SELECT t.id, t.revision + 1, r.subject, r.description, r.size_bytes, 'pending', NULL, r.priority, r.rank_key, r.parent_id, NULL," +
-		" CASE WHEN t.status = 'in_progress' THEN t.owner_id END, CASE WHEN t.status = 'in_progress' THEN " + d.Now() + " END" +
+	stmt := "INSERT INTO task_revisions (task_id, revision, subject, description, size_bytes, status, owner_id, priority, rank_key, parent_id, leased_until, reclaimed_from, reclaimed_at, deferred, deferred_until)" +
+		" SELECT t.id, t.revision + 1, r.subject, r.description, r.size_bytes, 'pending'," +
+		// The owner of a task that was not in progress stays unless it is retired.
+		" CASE WHEN t.status <> 'in_progress' AND NOT " + retired("t") + " THEN t.owner_id END," +
+		" r.priority, r.rank_key, r.parent_id, NULL," +
+		" CASE WHEN t.status = 'in_progress' THEN t.owner_id END, CASE WHEN t.status = 'in_progress' THEN " + d.Now() + " END," +
+		// Carried only while it is ahead: the exact complement of the due arm.
+		" t.deferred, CASE WHEN t.deferred_until > " + d.Now() + " THEN t.deferred_until END" +
 		" FROM tasks t JOIN task_revisions r ON r.task_id = t.id AND r.revision = t.revision" +
 		" WHERE t.id IN (SELECT h.id FROM tasks h WHERE h.channel_id = " + q.Bind(list)
 	stmt += " AND " + s.due(q, "h")
@@ -154,7 +164,10 @@ func (s *Store) reclaim(ctx context.Context, tx *sql.Tx, list int64) (int, error
 	}
 
 	q = &dialect.Binder{D: d}
-	stmt = "UPDATE tasks SET revision = revision + 1, status = 'pending', owner_id = NULL, leased_until = NULL" +
+	// The head takes what the new revision says, so the rules are stated once.
+	stmt = "UPDATE tasks SET (status, owner_id, leased_until, deferred, deferred_until) =" +
+		" (SELECT n.status, n.owner_id, n.leased_until, n.deferred, n.deferred_until FROM task_revisions n" +
+		" WHERE n.task_id = tasks.id AND n.revision = tasks.revision + 1), revision = revision + 1" +
 		" WHERE channel_id = " + q.Bind(list) + " AND " + next("tasks")
 	n, err := exec("tasks: reclaim heads", stmt, q.Args)
 	if err != nil || n == 0 {

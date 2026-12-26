@@ -42,6 +42,15 @@ func (s *Store) Create(ctx context.Context, tx *sql.Tx, list int64, a Actor, n N
 	if err != nil {
 		return Item{}, err
 	}
+	var now time.Time
+	if n.Deferral.Until != nil {
+		if now, err = s.db.NowOn(ctx, tx); err != nil {
+			return Item{}, err
+		}
+	}
+	if next.Deferred, next.DeferredUntil, err = deferral(n.Deferral, now); err != nil {
+		return Item{}, err
+	}
 	next.ChannelID = list
 	return s.write(ctx, tx, a, nodes, messages.TaskRevision{}, next, 0, n.Blocks)
 }
@@ -68,6 +77,21 @@ func (s *Store) Release(ctx context.Context, tx *sql.Tx, list, task int64, a Act
 	return s.change(ctx, tx, list, task, a, nil, func(_ *Tree, cur messages.TaskRevision, _ time.Time) (messages.TaskRevision, bool, error) {
 		next, err := release(cur)
 		return next, true, err
+	})
+}
+
+// Defer defers a pending task (task-50).
+func (s *Store) Defer(ctx context.Context, tx *sql.Tx, list, task int64, a Actor, d Deferral) (Item, error) {
+	return s.change(ctx, tx, list, task, a, nil, func(_ *Tree, cur messages.TaskRevision, now time.Time) (messages.TaskRevision, bool, error) {
+		return deferTask(cur, d, now)
+	})
+}
+
+// Undefer clears both forms of a task's deferral (task-51).
+func (s *Store) Undefer(ctx context.Context, tx *sql.Tx, list, task int64, a Actor) (Item, error) {
+	return s.change(ctx, tx, list, task, a, nil, func(_ *Tree, cur messages.TaskRevision, _ time.Time) (messages.TaskRevision, bool, error) {
+		next, changed := undefer(cur)
+		return next, changed, nil
 	})
 }
 
@@ -235,7 +259,7 @@ func (s *Store) write(ctx context.Context, tx *sql.Tx, a Actor, nodes []Node, cu
 			if err != nil {
 				return Item{}, err
 			}
-			node := Node{ID: task, Parent: id(shown.ParentID), Rank: shown.Rank, Status: shown.Status, Owner: id(shown.OwnerID), Blocked: blocked}
+			node := Node{ID: task, Parent: id(shown.ParentID), Rank: shown.Rank, Status: shown.Status, Owner: id(shown.OwnerID), Blocked: blocked, Deferred: isDeferred(shown)}
 			nodes = append(slices.DeleteFunc(nodes, func(n Node) bool { return n.ID == node.ID }), node)
 		}
 	}
@@ -299,15 +323,19 @@ func (s *Store) writeHead(ctx context.Context, tx *sql.Tx, next *messages.TaskRe
 		priority = &v
 	}
 	// The values are bound in the order of the text.
-	v := [7]string{b.Bind(next.Revision), number(next.ParentID), text(next.Rank), text(next.Status), number(next.OwnerID), number(priority),
-		"NULL"} // an absent time is not passed through TimeParam
-	if next.LeasedUntil != nil {
-		v[6] = d.TimeParam(b.Bind(*next.LeasedUntil))
+	// An absent time is not passed through TimeParam.
+	optionalTime := func(v *time.Time) string {
+		if v == nil {
+			return "NULL"
+		}
+		return d.TimeParam(b.Bind(*v))
 	}
+	v := [9]string{b.Bind(next.Revision), number(next.ParentID), text(next.Rank), text(next.Status), number(next.OwnerID), number(priority),
+		optionalTime(next.LeasedUntil), b.Bind(d.Bool(next.Deferred)), optionalTime(next.DeferredUntil)}
 	if next.TaskID == 0 {
 		//nolint:gosec // only dialect text and placeholders are interpolated
-		stmt := "INSERT INTO tasks (revision, parent_id, rank_key, status, owner_id, priority, leased_until, channel_id, is_comment) VALUES (" +
-			v[0] + ", " + v[1] + ", " + v[2] + ", " + v[3] + ", " + v[4] + ", " + v[5] + ", " + v[6] + ", " +
+		stmt := "INSERT INTO tasks (revision, parent_id, rank_key, status, owner_id, priority, leased_until, deferred, deferred_until, channel_id, is_comment) VALUES (" +
+			v[0] + ", " + v[1] + ", " + v[2] + ", " + v[3] + ", " + v[4] + ", " + v[5] + ", " + v[6] + ", " + v[7] + ", " + v[8] + ", " +
 			b.Bind(next.ChannelID) + ", " + b.Bind(d.Bool(next.Comment)) + ")"
 		var err error
 		next.TaskID, err = d.InsertReturningID(ctx, tx, stmt, b.Args...)
@@ -315,7 +343,8 @@ func (s *Store) writeHead(ctx context.Context, tx *sql.Tx, next *messages.TaskRe
 	}
 	//nolint:gosec // only dialect text and placeholders are interpolated
 	stmt := "UPDATE tasks SET revision = " + v[0] + ", parent_id = " + v[1] + ", rank_key = " + v[2] + ", status = " + v[3] +
-		", owner_id = " + v[4] + ", priority = " + v[5] + ", leased_until = " + v[6] + " WHERE id = " + b.Bind(next.TaskID)
+		", owner_id = " + v[4] + ", priority = " + v[5] + ", leased_until = " + v[6] +
+		", deferred = " + v[7] + ", deferred_until = " + v[8] + " WHERE id = " + b.Bind(next.TaskID)
 	if _, err := tx.ExecContext(ctx, stmt, b.Args...); err != nil {
 		return s.db.Describe("tasks: head update", err)
 	}

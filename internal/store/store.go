@@ -176,13 +176,16 @@ const SessionGrace = 5 * time.Second
 
 // Now is the database clock in UTC, truncated to milliseconds so it can be
 // bound as it is.
-func (d *DB) Now(ctx context.Context) (time.Time, error) {
+func (d *DB) Now(ctx context.Context) (time.Time, error) { return d.NowOn(ctx, d.db) }
+
+// NowOn is Now read on q, so that a transaction need no second connection.
+func (d *DB) NowOn(ctx context.Context, on dialect.Queryer) (time.Time, error) {
 	q := "SELECT " + d.d.Now()
 	if d.d.Engine() == dialect.Oracle {
 		q += " FROM dual"
 	}
 	var t time.Time
-	if err := d.db.QueryRowContext(ctx, q).Scan(&t); err != nil {
+	if err := on.QueryRowContext(ctx, q).Scan(&t); err != nil {
 		return time.Time{}, d.Describe("store: now", err)
 	}
 	return t.UTC().Truncate(time.Millisecond), nil

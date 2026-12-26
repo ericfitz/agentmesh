@@ -86,6 +86,20 @@ func claimIt(ctx context.Context, env *storetest.Env, list, id int64, a Actor, u
 	})
 }
 
+func deferIt(t *testing.T, env *storetest.Env, list, id int64, a Actor, d Deferral) (Item, error) {
+	t.Helper()
+	return inTx(t.Context(), env, a.Sender, func(tx *sql.Tx) (Item, error) {
+		return newStore(env).Defer(t.Context(), tx, list, id, a, d)
+	})
+}
+
+func undeferIt(t *testing.T, env *storetest.Env, list, id int64, a Actor) (Item, error) {
+	t.Helper()
+	return inTx(t.Context(), env, a.Sender, func(tx *sql.Tx) (Item, error) {
+		return newStore(env).Undefer(t.Context(), tx, list, id, a)
+	})
+}
+
 func releaseIt(t *testing.T, env *storetest.Env, list, id int64, a Actor) (Item, error) {
 	t.Helper()
 	return inTx(t.Context(), env, a.Sender, func(tx *sql.Tx) (Item, error) {

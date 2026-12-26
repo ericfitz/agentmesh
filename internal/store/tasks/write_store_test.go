@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/ericfitz/agentmesh/internal/credential"
+	"github.com/ericfitz/agentmesh/internal/store/delivery"
 	"github.com/ericfitz/agentmesh/internal/store/fixture"
 	"github.com/ericfitz/agentmesh/internal/store/hook"
 	"github.com/ericfitz/agentmesh/internal/store/ports"
@@ -373,6 +374,73 @@ func TestWrite_OverlappingCreates(t *testing.T) {
 		check(t, errSecond)
 		if first.Rank >= second.Rank || rows(t, env, list) != [3]int64{2, 2, 2} {
 			t.Fatalf("ranks %q then %q, rows %v", first.Rank, second.Rank, rows(t, env, list))
+		}
+	})
+}
+
+func TestRule_task_50_Stored(t *testing.T) {
+	storetest.EachEngine(t, func(t *testing.T, env *storetest.Env) {
+		x, y := fixture.NewAgent(t, env), fixture.NewAgent(t, env)
+		list := fixture.NewCleanedTaskList(t, env, x)
+		a, by := actor(t, env, x), actor(t, env, y)
+		d := env.DB.Dialect()
+		p := d.Placeholder
+		made := add(t, env, list, a, NewTask{Subject: "s"})
+		session(t, env, y.ID, time.Hour, nil)
+		sid := ownerInt(t, env, "SELECT id FROM sessions WHERE identity_id = "+p(1), y.ID) //nolint:gosec // dialect placeholder only
+		view, err := delivery.NewStore(env.DB, nil, delivery.Options{}).SessionView(t.Context(), env.DB.SQL(), y.ID, delivery.FormatSessionID(sid))
+		check(t, err)
+		by.Session = &view
+
+		// stored is the head row and the current revision row of task in the form.
+		stored := func(task int64, indefinite bool, until *time.Time) {
+			t.Helper()
+			n := ownerInt(t, env, "SELECT COUNT(*) FROM tasks h JOIN task_revisions r ON r.task_id = h.id AND r.revision = h.revision"+ //nolint:gosec // dialect placeholders only
+				" WHERE h.id = "+p(1)+" AND h.deferred = "+p(2)+" AND r.deferred = "+p(3), task, d.Bool(indefinite), d.Bool(indefinite))
+			got := head(t, env, task)
+			if n != 1 || got.Deferred != indefinite || (got.DeferredUntil == nil) != (until == nil) || (until != nil && !got.DeferredUntil.Equal(*until)) {
+				t.Fatalf("stored %+v, rows %d; want %v %v", got, n, indefinite, until)
+			}
+		}
+		before := rows(t, env, list)
+		got, err := deferIt(t, env, list, made, by, Deferral{Indefinite: true})
+		check(t, err)
+		stored(made, true, nil)
+		if got.Revision != 2 || got.Ready || got.UpdatedBy != y.ID || got.SessionID == nil || *got.SessionID != by.Session.ID() ||
+			rows(t, env, list) != [3]int64{before[0], before[1] + 1, before[2] + 1} {
+			t.Fatalf("defer = %+v, rows %v", got, rows(t, env, list))
+		}
+		// The largest time both engines store (#191), to the millisecond.
+		last := time.Date(9999, 12, 31, 23, 59, 59, 999e6, time.UTC)
+		got, err = deferIt(t, env, list, made, by, Deferral{Until: ptr(last.Add(456 * time.Microsecond))})
+		check(t, err)
+		stored(made, false, &last)
+		if !got.DeferredUntil.Equal(last) {
+			t.Fatalf("defer until %v", got.DeferredUntil)
+		}
+		got, err = deferIt(t, env, list, made, by, Deferral{Until: &last})
+		if check(t, err); got.Revision != 3 {
+			t.Fatalf("the same deferral wrote revision %d", got.Revision)
+		}
+		got, err = undeferIt(t, env, list, made, by)
+		check(t, err)
+		stored(made, false, nil)
+		if got.Revision != 4 || !got.Ready {
+			t.Fatalf("undefer = %+v", got)
+		}
+
+		for _, want := range []Deferral{{Indefinite: true}, {Until: &last}} {
+			it, err := create(t, env, list, a, NewTask{Subject: "s", Deferral: want})
+			check(t, err)
+			stored(it.TaskID, want.Indefinite, want.Until)
+			if it.Ready {
+				t.Errorf("a task created deferred is ready: %+v", it)
+			}
+		}
+		var r *Refusal
+		past := time.Now().Add(-time.Minute)
+		if _, err := create(t, env, list, a, NewTask{Subject: "s", Deferral: Deferral{Until: &past}}); !errors.As(err, &r) || r.Member != "deferred_until" {
+			t.Fatalf("create with a passed deferral: %v", err)
 		}
 	})
 }

@@ -10,9 +10,11 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ericfitz/agentmesh/internal/cursor"
 	"github.com/ericfitz/agentmesh/internal/store/fixture"
+	"github.com/ericfitz/agentmesh/internal/store/hook"
 	"github.com/ericfitz/agentmesh/internal/store/messages"
 	"github.com/ericfitz/agentmesh/internal/store/ports"
 	"github.com/ericfitz/agentmesh/internal/store/storetest"
@@ -24,6 +26,11 @@ func add(t *testing.T, env *storetest.Env, list int64, a Actor, n NewTask) int64
 	it, err := create(t, env, list, a, n)
 	check(t, err)
 	return it.TaskID
+}
+
+// listed drops the count of the tasks a listing left out.
+func listed(items []Item, next int64, _ int, err error) ([]Item, int64, error) {
+	return items, next, err
 }
 
 // pages reads a listing to its end.
@@ -64,7 +71,7 @@ func TestRule_task_32(t *testing.T) {
 		var got []int64
 		var depths []int
 		for _, page := range pages(t, func(ctx context.Context, after int64) ([]Item, int64, error) {
-			return s.List(ctx, env.DB.SQL(), list, Filter{}, after, 2)
+			return listed(s.List(ctx, env.DB.SQL(), list, Filter{}, after, 2))
 		}) {
 			if len(page) > 2 {
 				t.Fatalf("page of %d items, limit 2", len(page))
@@ -101,10 +108,10 @@ func TestRule_task_42(t *testing.T) {
 
 		got, err := s.Get(t.Context(), q, list, task)
 		check(t, err)
-		listed, next, err := s.List(t.Context(), q, list, Filter{}, 0, 10)
+		all10, next, _, err := s.List(t.Context(), q, list, Filter{}, 0, 10)
 		check(t, err)
-		if got.CommentCount != 5 || next != 0 || len(listed) != 1 || listed[0].TaskID != task || listed[0].CommentCount != 5 {
-			t.Fatalf("Get = %+v, List = %+v, next %d", got, listed, next)
+		if got.CommentCount != 5 || next != 0 || len(all10) != 1 || all10[0].TaskID != task || all10[0].CommentCount != 5 {
+			t.Fatalf("Get = %+v, List = %+v, next %d", got, all10, next)
 		}
 		one, err := s.Get(t.Context(), q, list, made[0])
 		check(t, err)
@@ -214,7 +221,7 @@ func TestRule_task_65(t *testing.T) {
 
 		for what, page := range map[string]func(context.Context, int64) ([]Item, int64, error){
 			"List": func(ctx context.Context, at int64) ([]Item, int64, error) {
-				return s.List(ctx, q, list, Filter{}, at, 200)
+				return listed(s.List(ctx, q, list, Filter{}, at, 200))
 			},
 			"Comments": func(ctx context.Context, at int64) ([]Item, int64, error) {
 				return s.Comments(ctx, q, list, task, at, 200)
@@ -240,7 +247,7 @@ func TestRule_task_65(t *testing.T) {
 
 		elsewhere := add(t, env, other, a, NewTask{Subject: "o"})
 		for what, after := range map[string]int64{"another list's task": elsewhere, "no task": 1<<53 - 1} {
-			if _, _, err := s.List(t.Context(), q, list, Filter{}, after, 2); !errors.Is(err, cursor.ErrInvalid) {
+			if _, _, _, err := s.List(t.Context(), q, list, Filter{}, after, 2); !errors.Is(err, cursor.ErrInvalid) {
 				t.Errorf("List after %s: %v, want ErrInvalid", what, err)
 			}
 		}
@@ -258,14 +265,14 @@ func TestList_CursorTaskMoved(t *testing.T) {
 		for i := range 4 {
 			made = append(made, add(t, env, list, a, NewTask{Subject: strconv.Itoa(i)}))
 		}
-		page, next, err := s.List(t.Context(), q, list, Filter{}, 0, 2)
+		page, next, _, err := s.List(t.Context(), q, list, Filter{}, 0, 2)
 		check(t, err)
 		if !slices.Equal(ids(page), made[:2]) || next != made[1] {
 			t.Fatalf("first page %v, next %d", ids(page), next)
 		}
 		_, err = patch(t, env, list, made[1], a, Patch{Parent: &made[2]})
 		check(t, err)
-		page, next, err = s.List(t.Context(), q, list, Filter{}, next, 2)
+		page, next, _, err = s.List(t.Context(), q, list, Filter{}, next, 2)
 		check(t, err)
 		if !slices.Equal(ids(page), made[3:]) || next != 0 {
 			t.Fatalf("next page %v, next %d; want %v", ids(page), next, made[3:])
@@ -418,7 +425,7 @@ func TestShow_ManyTargets(t *testing.T) {
 			refer(t, env, id, "relates_to", refs...)
 			targets = append(targets, refs...)
 		}
-		items, _, err := s.List(t.Context(), q, list, Filter{}, 0, 200)
+		items, _, _, err := s.List(t.Context(), q, list, Filter{}, 0, 200)
 		check(t, err)
 		check(t, s.Show(t.Context(), q, items, map[int64]bool{list: true}))
 		if len(items) != 40 || len(items[39].Refs) != 32 {
@@ -460,7 +467,7 @@ func TestRule_task_35(t *testing.T) {
 		read := func(owner int64) (out [][]int64) {
 			t.Helper()
 			for _, page := range pages(t, func(ctx context.Context, after int64) ([]Item, int64, error) {
-				return s.List(ctx, q, list, Filter{Ready: true, Owner: owner}, after, 2)
+				return listed(s.List(ctx, q, list, Filter{Ready: true, Owner: owner}, after, 2))
 			}) {
 				out = append(out, ids(page))
 			}
@@ -487,17 +494,155 @@ func TestList_ReadyCursorClaimed(t *testing.T) {
 		list := fixture.NewCleanedTaskList(t, env, x)
 		a, s, q := actor(t, env, x), newStore(env), env.DB.SQL()
 		first, second := add(t, env, list, a, NewTask{Subject: "1"}), add(t, env, list, a, NewTask{Subject: "2"})
-		page, next, err := s.List(t.Context(), q, list, Filter{Ready: true}, 0, 1)
+		page, next, _, err := s.List(t.Context(), q, list, Filter{Ready: true}, 0, 1)
 		check(t, err)
 		if !slices.Equal(ids(page), []int64{first}) || next != first {
 			t.Fatalf("first page %v, next %d", ids(page), next)
 		}
 		_, err = claimIt(t.Context(), env, list, first, a, nil)
 		check(t, err)
-		page, next, err = s.List(t.Context(), q, list, Filter{Ready: true}, next, 1)
+		page, next, _, err = s.List(t.Context(), q, list, Filter{Ready: true}, next, 1)
 		check(t, err)
 		if !slices.Equal(ids(page), []int64{second}) || next != 0 {
 			t.Fatalf("next page %v, next %d; want %d", ids(page), next, second)
 		}
+	})
+}
+
+func TestRule_task_52_List(t *testing.T) {
+	storetest.EachEngine(t, func(t *testing.T, env *storetest.Env) {
+		x := fixture.NewAgent(t, env)
+		list := fixture.NewCleanedTaskList(t, env, x)
+		a, s, q := actor(t, env, x), newStore(env), env.DB.SQL()
+		made := func(n NewTask) int64 {
+			t.Helper()
+			n.Subject = "s"
+			return add(t, env, list, a, n)
+		}
+		top := made(NewTask{})
+		child := made(NewTask{Parent: &top})
+		leaf := made(NewTask{Parent: &child})
+		mine := made(NewTask{Parent: &top, Owner: &x.ID})
+		open := made(NewTask{})
+		held := made(NewTask{Owner: &x.ID})
+		last := made(NewTask{})
+		_, err := deferIt(t, env, list, top, a, Deferral{Indefinite: true})
+		check(t, err)
+
+		// read pages the listing and checks that every page counts the same.
+		read := func(f Filter, leftOut int) (got []int64) {
+			t.Helper()
+			for _, page := range pages(t, func(ctx context.Context, after int64) ([]Item, int64, error) {
+				items, next, n, err := s.List(ctx, q, list, f, after, 1)
+				if n != leftOut {
+					t.Errorf("%+v after %d: %d left out, want %d", f, after, n, leftOut)
+				}
+				return items, next, err
+			}) {
+				got = append(got, ids(page)...)
+			}
+			return got
+		}
+		for _, c := range []struct {
+			f       Filter
+			leftOut int
+			want    []int64
+		}{
+			{Filter{}, 4, []int64{open, held, last}},
+			{Filter{Deferred: true}, 0, []int64{top, child, leaf, mine, open, held, last}},
+			// top and child have open subtasks: they are not counted.
+			{Filter{Ready: true}, 1, []int64{open, last}},
+			{Filter{Ready: true, Deferred: true}, 0, []int64{leaf, open, last}},
+			{Filter{Ready: true, Owner: x.ID}, 1, []int64{held}},
+			{Filter{Ready: true, Owner: x.ID, Deferred: true}, 0, []int64{mine, held}},
+		} {
+			if got := read(c.f, c.leftOut); !slices.Equal(got, c.want) {
+				t.Errorf("%+v: %v, want %v", c.f, got, c.want)
+			}
+		}
+
+		for _, f := range []Filter{{}, {Ready: true}} {
+			page, next, _, err := s.List(t.Context(), q, list, f, 0, 1)
+			check(t, err)
+			if !slices.Equal(ids(page), []int64{open}) || next != open {
+				t.Fatalf("%+v: first page %v, next %d", f, ids(page), next)
+			}
+			_, err = deferIt(t, env, list, open, a, Deferral{Indefinite: true})
+			check(t, err)
+			page, _, _, err = s.List(t.Context(), q, list, f, next, 1)
+			check(t, err)
+			want := held
+			if f.Ready {
+				want = last
+			}
+			if !slices.Equal(ids(page), []int64{want}) {
+				t.Errorf("%+v: after a deferred cursor %v, want %d", f, ids(page), want)
+			}
+			_, err = undeferIt(t, env, list, open, a)
+			check(t, err)
+		}
+	})
+}
+
+// remove deletes every row of a task, as a delete of it would.
+func remove(t *testing.T, env *storetest.Env, task int64) {
+	t.Helper()
+	p := env.DB.Dialect().Placeholder(1)
+	for _, stmt := range []string{
+		"DELETE FROM messages WHERE task_id = " + p,
+		"DELETE FROM task_revision_refs WHERE task_id = " + p,
+		"DELETE FROM task_revision_maps WHERE task_id = " + p,
+		"DELETE FROM task_revisions WHERE task_id = " + p,
+		"DELETE FROM tasks WHERE id = " + p,
+	} {
+		ownerExec(t, env, stmt, task)
+	}
+}
+
+// removedWhile runs read up to its revisions, removes task and lets it finish.
+func removedWhile(t *testing.T, env *storetest.Env, task int64, read func(context.Context)) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	reached, release := hook.Pause(t, "tasks.read.revisions")
+	done := make(chan struct{})
+	go func() { defer close(done); read(ctx) }()
+	select {
+	case <-reached:
+	case <-done:
+		t.Fatal("the read ended before its revisions")
+	}
+	remove(t, env, task)
+	release()
+	<-done
+}
+
+func TestRead_RevisionGone(t *testing.T) {
+	storetest.EachEngine(t, func(t *testing.T, env *storetest.Env) {
+		x := fixture.NewAgent(t, env)
+		list := fixture.NewCleanedTaskList(t, env, x)
+		a, s, q := actor(t, env, x), newStore(env), env.DB.SQL()
+		var made []int64
+		for i := range 3 {
+			made = append(made, add(t, env, list, a, NewTask{Subject: strconv.Itoa(i)}))
+		}
+		// A subtest each: a hook point is paused once per test.
+		t.Run("list", func(t *testing.T) {
+			var page []Item
+			var next int64
+			var err error
+			removedWhile(t, env, made[1], func(ctx context.Context) { page, next, _, err = s.List(ctx, q, list, Filter{}, 0, 2) })
+			check(t, err)
+			if !slices.Equal(ids(page), made[:1]) || next != made[0] {
+				t.Errorf("List = %v, next %d; want %d", ids(page), next, made[0])
+			}
+		})
+		t.Run("get", func(t *testing.T) {
+			var err error
+			removedWhile(t, env, made[2], func(ctx context.Context) { _, err = s.Get(ctx, q, list, made[2]) })
+			if !errors.Is(err, ports.ErrNotFound) {
+				t.Errorf("Get = %v, want ErrNotFound", err)
+			}
+		})
 	})
 }

@@ -61,9 +61,10 @@ func TestLoad_Product(t *testing.T) {
 			t.Fatalf("statement %d: %q", s.Index, s.SQL)
 		}
 	}
-	// Every table is created in its final form and granted; three seeds (the
-	// lock rows, the counters rows and the server identity).
-	want := map[dialect.Kind]int{dialect.KindTable: 29, dialect.KindGrant: 29, dialect.KindSeed: 3, dialect.KindIndex: kinds[dialect.KindIndex]}
+	// Every table is created in its final form and granted; four seeds (the
+	// lock rows, the counters rows, the server identity and the maintenance
+	// lease).
+	want := map[dialect.Kind]int{dialect.KindTable: 30, dialect.KindGrant: 30, dialect.KindSeed: 4, dialect.KindIndex: kinds[dialect.KindIndex]}
 	if kinds[dialect.KindIndex] < 1 || !reflect.DeepEqual(kinds, want) {
 		t.Fatalf("kinds %v, want %v", kinds, want)
 	}

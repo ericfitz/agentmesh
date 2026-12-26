@@ -85,3 +85,21 @@ func TestTree_Flat(t *testing.T) {
 		t.Errorf("Flat() = %v, want %v", got, want)
 	}
 }
+
+func TestRule_task_52_Hidden(t *testing.T) {
+	tr := NewTree([]Node{
+		{ID: 1, Rank: "a", Status: "pending", Deferred: true},
+		{ID: 2, Parent: 1, Rank: "a", Status: "pending"},
+		{ID: 3, Parent: 2, Rank: "a", Status: "pending"},
+		{ID: 4, Rank: "b", Status: "pending"},
+	})
+	for id, want := range map[int64]bool{1: true, 2: true, 3: true, 4: false} {
+		if got := tr.Hidden(id); got != want {
+			t.Errorf("Hidden(%d) = %v", id, got)
+		}
+	}
+	// 3 and 4 have no subtask: only deferral keeps 3 from being ready.
+	if tr.Ready(3, 0) || !tr.Startable(3, 0) || !tr.Ready(4, 0) {
+		t.Errorf("Ready(3) = %v, Startable(3) = %v, Ready(4) = %v", tr.Ready(3, 0), tr.Startable(3, 0), tr.Ready(4, 0))
+	}
+}
