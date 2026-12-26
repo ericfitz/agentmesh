@@ -6,6 +6,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"reflect"
 	"slices"
 	"testing"
@@ -336,6 +337,85 @@ func TestSweep_SecondRun(t *testing.T) {
 		n, err = s.Sweep(t.Context(), gone)
 		if check(t, err); n != 0 || rows(t, env, gone) != want || reclaimed(t, env, gone) != 0 {
 			t.Fatalf("a deleted list: took %d, rows %v, want %v", n, rows(t, env, gone), want)
+		}
+	})
+}
+
+// refRows reads the references of one revision, each as ordinal type target.
+func refRows(t *testing.T, env *storetest.Env, task, revision int64) []string {
+	t.Helper()
+	p := env.DB.Dialect().Placeholder
+	q, err := env.DB.SQL().QueryContext(t.Context(), "SELECT ordinal, ref_type, target_id FROM task_revision_refs WHERE task_id = "+p(1)+" AND revision = "+p(2)+" ORDER BY ordinal", task, revision) //nolint:gosec // dialect placeholders only
+	check(t, err)
+	defer func() { check(t, q.Close()) }()
+	var got []string
+	for q.Next() {
+		var ordinal, target int64
+		var typ string
+		check(t, q.Scan(&ordinal, &typ, &target))
+		got = append(got, fmt.Sprintf("%d %s %d", ordinal, typ, target))
+	}
+	check(t, q.Err())
+	return got
+}
+
+func TestSweep_KeepsReferences(t *testing.T) {
+	storetest.EachEngine(t, func(t *testing.T, env *storetest.Env) {
+		x, gone := fixture.NewAgent(t, env), fixture.NewAgent(t, env)
+		list := fixture.NewCleanedTaskList(t, env, x)
+		a := actor(t, env, x)
+		first, err := create(t, env, list, a, NewTask{Subject: "s"})
+		check(t, err)
+		second, err := create(t, env, list, a, NewTask{Subject: "s"})
+		check(t, err)
+		later := time.Now().UTC().Add(time.Hour)
+		task := running(t, env, list, a, gone.ID, &later)
+		before := head(t, env, task).Revision
+		p := env.DB.Dialect().Placeholder
+		ins := "INSERT INTO task_revision_refs (task_id, revision, ordinal, ref_type, target_id) VALUES (" + p(1) + ", " + p(2) + ", " + p(3) + ", " + p(4) + ", " + p(5) + ")" //nolint:gosec // dialect placeholders only
+		ownerExec(t, env, ins, task, before, 1, "blocked_by", first.TaskID)
+		ownerExec(t, env, ins, task, before, 2, "relates_to", second.TaskID)
+		want := []string{fmt.Sprintf("1 blocked_by %d", first.TaskID), fmt.Sprintf("2 relates_to %d", second.TaskID)}
+		retire(t, env, gone.ID)
+
+		check(t, newStore(env).Current(t.Context(), list))
+		got := head(t, env, task)
+		if got.Status != "pending" || got.Revision != before+1 {
+			t.Fatalf("reclaim = %+v", got)
+		}
+		for _, revision := range []int64{before, before + 1} {
+			if refs := refRows(t, env, task, revision); !slices.Equal(refs, want) {
+				t.Errorf("revision %d: references %v, want %v", revision, refs, want)
+			}
+		}
+	})
+}
+
+func TestCurrent_Lists(t *testing.T) {
+	storetest.EachEngine(t, func(t *testing.T, env *storetest.Env) {
+		one, _ := dueTasks(t, env, 1)
+		x := fixture.NewAgent(t, env)
+		quiet := fixture.NewCleanedTaskList(t, env, x)
+		later := time.Now().UTC().Add(time.Hour)
+		running(t, env, quiet, actor(t, env, x), x.ID, &later)
+		two, _ := dueTasks(t, env, 1)
+		s := newStore(env)
+		check(t, s.Current(t.Context()))
+		if reclaimed(t, env, one) != 0 || reclaimed(t, env, two) != 0 {
+			t.Fatal("a Current of no list reclaimed")
+		}
+		want := rows(t, env, quiet)
+		check(t, s.Current(t.Context(), one, quiet, two))
+		if reclaimed(t, env, one) != 1 || reclaimed(t, env, two) != 1 || rows(t, env, quiet) != want {
+			t.Fatalf("reclaimed %d and %d, the third list %v, want %v", reclaimed(t, env, one), reclaimed(t, env, two), rows(t, env, quiet), want)
+		}
+
+		// The unfinished list has the lower id, so it is swept first.
+		long, _ := dueTasks(t, env, 2)
+		other, _ := dueTasks(t, env, 1)
+		s.batch, s.sweeps = 1, 1
+		if err := s.Current(t.Context(), other, long); !errors.Is(err, ErrUnfinished) || reclaimed(t, env, long) != 1 || reclaimed(t, env, other) != 1 {
+			t.Fatalf("Current = %v, reclaimed %d and %d", err, reclaimed(t, env, long), reclaimed(t, env, other))
 		}
 	})
 }

@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/ericfitz/agentmesh/internal/store"
 	"github.com/ericfitz/agentmesh/internal/store/counters"
@@ -19,7 +20,7 @@ import (
 // charged to nobody.
 
 // ErrUnfinished is Current's answer when every sweep it may make took a full
-// batch, so the list may still have due tasks.
+// batch, so a list may still have due tasks.
 var ErrUnfinished = errors.New("tasks: list not up to date")
 
 // due is the SQL condition that the task of alias t is due, by the database
@@ -37,29 +38,67 @@ func (s *Store) due(q *dialect.Binder, t string) string {
 		" OR (" + t + ".status = 'pending' AND " + retired + "))"
 }
 
-// Current brings the list up to date: one probe, then sweeps until a sweep
-// takes less than a batch. After s.sweeps full batches it returns
-// ErrUnfinished. A list that is gone is up to date.
-func (s *Store) Current(ctx context.Context, list int64) error {
-	q := &dialect.Binder{D: s.db.Dialect()}
-	stmt := "SELECT 1 FROM tasks t JOIN channels c ON c.id = t.channel_id AND c.live_name IS NOT NULL WHERE t.channel_id = " + q.Bind(list)
-	stmt += " AND " + s.due(q, "t")
-	stmt += q.D.Limit(q.Bind(1))
-	var found int
-	err := s.db.SQL().QueryRowContext(ctx, stmt, q.Args...).Scan(&found)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil
-	}
+// Current brings the lists up to date: one probe of all of them, then, for
+// each list with a due task, sweeps until one takes less than a batch. When a
+// list is still due after s.sweeps batches it returns ErrUnfinished, having
+// swept the others. A list that is gone is up to date.
+func (s *Store) Current(ctx context.Context, lists ...int64) error {
+	due, err := s.dueLists(ctx, lists)
 	if err != nil {
-		return s.db.Describe("tasks: probe", err)
+		return err
 	}
-	for range s.sweeps {
-		taken, err := s.Sweep(ctx, list)
-		if err != nil || taken < s.batch {
-			return err
+	var unfinished error
+	for _, list := range due {
+		taken := s.batch
+		for i := 0; i < s.sweeps && taken >= s.batch; i++ {
+			if taken, err = s.Sweep(ctx, list); err != nil {
+				return err
+			}
+		}
+		if taken >= s.batch {
+			unfinished = ErrUnfinished
 		}
 	}
-	return ErrUnfinished
+	return unfinished
+}
+
+// dueLists is the probe: those of the lists that have a due task, ascending.
+func (s *Store) dueLists(ctx context.Context, lists []int64) (due []int64, err error) {
+	if len(lists) == 0 {
+		return nil, nil
+	}
+	q := &dialect.Binder{D: s.db.Dialect()}
+	var in []string
+	for _, group := range groups(lists) {
+		ph := make([]string, len(group))
+		for i, list := range group {
+			ph[i] = q.Bind(list)
+		}
+		in = append(in, "t.channel_id IN ("+strings.Join(ph, ", ")+")")
+	}
+	stmt := "SELECT DISTINCT t.channel_id FROM tasks t JOIN channels c ON c.id = t.channel_id AND c.live_name IS NOT NULL WHERE (" + strings.Join(in, " OR ") + ")"
+	stmt += " AND " + s.due(q, "t")
+	stmt += " ORDER BY t.channel_id"
+	rows, err := s.db.SQL().QueryContext(ctx, stmt, q.Args...)
+	if err != nil {
+		return nil, s.db.Describe("tasks: probe", err)
+	}
+	defer func() {
+		if cerr := rows.Close(); err == nil && cerr != nil {
+			err = s.db.Describe("tasks: probe", cerr)
+		}
+	}()
+	for rows.Next() {
+		var list int64
+		if err := rows.Scan(&list); err != nil {
+			return nil, s.db.Describe("tasks: probe", err)
+		}
+		due = append(due, list)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, s.db.Describe("tasks: probe", err)
+	}
+	return due, nil
 }
 
 // Sweep reclaims at most one batch of the list's due tasks in one transaction
@@ -85,7 +124,7 @@ func (s *Store) Sweep(ctx context.Context, list int64) (taken int, err error) {
 
 // reclaim is Sweep under the list's lock: a fixed number of statements
 // whatever the number of due tasks. The first writes the new revision rows;
-// the next two find their tasks as those with a revision one past the head.
+// the next three find their tasks as those with a revision one past the head.
 func (s *Store) reclaim(ctx context.Context, tx *sql.Tx, list int64) (int, error) {
 	d := s.db.Dialect()
 	exec := func(op, stmt string, args []any) (int, error) {
@@ -122,6 +161,15 @@ func (s *Store) reclaim(ctx context.Context, tx *sql.Tx, list int64) (int, error
 		" FROM tasks t JOIN task_revision_maps v ON v.task_id = t.id AND v.revision = t.revision" +
 		" WHERE v.map_kind = 'metadata' AND t.channel_id = " + q.Bind(list) + " AND " + next("t")
 	if _, err := exec("tasks: reclaim metadata", stmt, q.Args); err != nil {
+		return 0, err
+	}
+
+	q = &dialect.Binder{D: d}
+	stmt = "INSERT INTO task_revision_refs (task_id, revision, ordinal, ref_type, target_id)" +
+		" SELECT f.task_id, f.revision + 1, f.ordinal, f.ref_type, f.target_id" +
+		" FROM tasks t JOIN task_revision_refs f ON f.task_id = t.id AND f.revision = t.revision" +
+		" WHERE t.channel_id = " + q.Bind(list) + " AND " + next("t")
+	if _, err := exec("tasks: reclaim references", stmt, q.Args); err != nil {
 		return 0, err
 	}
 
