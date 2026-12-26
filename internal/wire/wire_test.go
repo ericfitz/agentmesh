@@ -11,8 +11,8 @@ import (
 )
 
 // Nothing is left unwired: Build's app has the start steps in their order and
-// implements exactly the slice's 26 operations and getLiveness. That
-// handlers.Unsupported() covers the ledger's seventeen list inputs is
+// implements exactly the slice's operations and getLiveness. That
+// handlers.Unsupported() covers the ledger's fifteen list inputs is
 // TestRule_api_13_LedgerMatches.
 func TestWire_NothingUnwired(t *testing.T) {
 	app, err := wire.Build(config.Config{Listen: "127.0.0.1:8420", InboxesEnabled: true, ChannelCreationOpen: true, BootstrapFile: "bootstrap.yaml"}, nil, slog.New(slog.DiscardHandler), nil)
@@ -37,6 +37,7 @@ func TestWire_NothingUnwired(t *testing.T) {
 		"receive", "watch", "getLiveness", "createScope",
 		"createTask", "updateTask", "claimTask", "releaseTask",
 		"getTask", "listTasks", "listTaskComments", "getTaskHistory",
+		"deferTask", "undeferTask", "deleteTask",
 	}
 	got := slices.Sorted(maps.Keys(app.Implemented))
 	if slices.Sort(want); !slices.Equal(got, want) {

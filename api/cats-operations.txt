@@ -34,3 +34,6 @@ getTask
 listTasks
 listTaskComments
 getTaskHistory
+deferTask
+undeferTask
+deleteTask

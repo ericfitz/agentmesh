@@ -18,6 +18,7 @@ func TestRule_task_35_Api(t *testing.T) {
 	parent := id(create(t, in, a, list, obj{"subject": "parent"}))
 	sub := id(create(t, in, a, list, obj{"subject": "sub", "parent": parent}))
 	owned := id(create(t, in, a, list, obj{"subject": "owned", "owner": a.ID}))
+	create(t, in, a, list, obj{"subject": "of the owned", "parent": owned, "priority": 3, "deferred": true})
 
 	ready := items(get(t, in, a, tasksURL(list)+"?ready=true"))
 	if !slices.Equal(ids(ready), []int64{blocker, sub}) {
@@ -41,9 +42,8 @@ func TestRule_task_35_Api(t *testing.T) {
 		if first == nil {
 			first = raw
 		}
-		if status != 200 || !bytes.Equal(raw, first) || string(bytes.TrimSpace(raw)) != `{"items":[]}` {
+		if status != 200 || !bytes.Equal(raw, first) || string(bytes.TrimSpace(raw)) != `{"deferred_left_out":0,"items":[]}` {
 			t.Errorf("owner %d: HTTP %d %s", owner, status, raw)
 		}
 	}
-	refused(t, in, a, 501, "not_implemented", "", "GET", tasksURL(list)+"?include_deferred=true", nil)
 }

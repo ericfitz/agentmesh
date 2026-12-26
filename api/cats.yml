@@ -71,6 +71,14 @@ options:
 # POST .../reset-credential and .../retire take no body (the contract declares
 # none), but CATS posts "{}"; the server rightly answers 400 "takes no request
 # body" (api-05), so HappyPath and OnlyRequiredFields cannot pass.
+# POST .../defer: the schema cannot require one of deferred and deferred_until,
+# so a request without deferred (the reference data sends no deferred_until) is
+# rightly 400 where EmptyJsonBody, OnlyRequiredFields, RemoveFields and
+# NullValuesInFields expect 2xx (task-50; covered by TestRule_task_50_Defer in
+# internal/store/tasks/rules_test.go).
+# DELETE .../tasks/{task_id}: the first valid request deletes the run's task and
+# every later one is rightly 404, so the fuzzers that expect 2xx again cannot
+# pass, as on DELETE subscription.
 # GET sends no body, so a wrong Content-Type changes nothing and the 200 is right.
 # PUT subscription: the body and from are optional (api-04, delivery-11).
 # Fixture limitation: CATS chose an unreadable channel for these three cases.
@@ -142,6 +150,8 @@ options:
     - "POST /v1/identities/{identity_id}/reset-credential=HappyPath;OnlyRequiredFields;DummyContentTypeHeaders;NewFields"
     - "GET=DummyContentTypeHeaders;NewFields"
     - "GET /v1/channels/{channel_id}/tasks=NullValuesInFields"
+    - "POST /v1/channels/{channel_id}/tasks/{task_id}/defer=EmptyJsonBody;OnlyRequiredFields;RemoveFields;NullValuesInFields"
+    - "DELETE /v1/channels/{channel_id}/tasks/{task_id}=DummyContentTypeHeaders;NewFields;InvalidReferencesFields;EmptyStringsInHeaders;OnlySpacesInHeaders;RemoveHeaders"
 
 # Expected response codes of CATS fuzzers (CATS 16 reads them from this file).
 # A request whose Content-Type the operation does not accept is refused with

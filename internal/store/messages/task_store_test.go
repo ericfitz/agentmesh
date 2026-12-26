@@ -33,8 +33,8 @@ func head(t *testing.T, env *storetest.Env, ch int64, parent *int64) int64 {
 		rank, status, above = sql.NullString{}, sql.NullString{}, sql.NullInt64{Int64: *parent, Valid: true}
 	}
 	id, err := d.InsertReturningID(t.Context(), env.Owner,
-		"INSERT INTO tasks (channel_id, revision, is_comment, parent_id, rank_key, status) VALUES ("+p(1)+", 1, "+p(2)+", "+p(3)+", "+p(4)+", "+p(5)+")", //nolint:gosec // dialect text only; values are bound
-		ch, d.Bool(parent != nil), above, rank, status)
+		"INSERT INTO tasks (channel_id, revision, is_comment, parent_id, rank_key, status, deferred) VALUES ("+p(1)+", 1, "+p(2)+", "+p(3)+", "+p(4)+", "+p(5)+", "+p(6)+")", //nolint:gosec // dialect text only; values are bound
+		ch, d.Bool(parent != nil), above, rank, status, d.Bool(false))
 	if err != nil {
 		t.Fatal(env.DB.Describe("head", err))
 	}

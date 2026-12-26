@@ -77,5 +77,5 @@ func Build(cfg config.Config, db *store.DB, log *slog.Logger, poller *wake.Polle
 	for _, group := range [][]StartStep{sharedSettingsSteps(b), bootstrapSteps(b), generalSteps(b), backfillSteps(b), adminWarningSteps(b)} {
 		steps = append(steps, group...)
 	}
-	return App{Server: srv, Implemented: impl, Unsupported: handlers.Unsupported(), Auth: b.Tokens, Steps: steps, Stop: ds.Watches.Stop, Settings: settings}, nil
+	return App{Server: srv, Implemented: impl, Unsupported: handlers.Unsupported(), Auth: b.Tokens, Steps: steps, Stop: ds.Watches.Stop, Settings: settings, Maintain: maintain(b, ts)}, nil
 }

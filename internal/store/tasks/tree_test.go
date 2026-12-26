@@ -42,7 +42,7 @@ func TestTree_Order(t *testing.T) {
 	}
 }
 
-func TestTree_Ready(t *testing.T) {
+func TestTree_Startable(t *testing.T) {
 	for _, c := range []struct {
 		name  string
 		node  Node
@@ -59,6 +59,8 @@ func TestTree_Ready(t *testing.T) {
 		{"completed child", Node{Status: "pending"}, "completed", 0, true},
 		{"rejected child", Node{Status: "pending"}, "rejected", 0, true},
 		{"the owner's", Node{Status: "pending", Owner: 9}, "", 9, true},
+		{"the owner's with a pending child", Node{Status: "pending", Owner: 9}, "pending", 9, true},
+		{"the owner's, blocked", Node{Status: "pending", Owner: 9, Blocked: true}, "", 9, false},
 		{"unowned, owner form", Node{Status: "pending"}, "", 9, false},
 		{"another owner's", Node{Status: "pending", Owner: 8}, "", 9, false},
 	} {
@@ -67,8 +69,8 @@ func TestTree_Ready(t *testing.T) {
 		if c.child != "" {
 			nodes = append(nodes, Node{ID: 2, Parent: 1, Status: c.child})
 		}
-		if got := NewTree(nodes).Ready(1, c.owner); got != c.want {
-			t.Errorf("%s: Ready = %v, want %v", c.name, got, c.want)
+		if got := NewTree(nodes).Startable(1, c.owner); got != c.want {
+			t.Errorf("%s: Startable = %v, want %v", c.name, got, c.want)
 		}
 	}
 }
@@ -83,5 +85,23 @@ func TestTree_Flat(t *testing.T) {
 	})
 	if got, want := tr.Flat(), []int64{4, 3, 2, 5, 1}; !slices.Equal(got, want) {
 		t.Errorf("Flat() = %v, want %v", got, want)
+	}
+}
+
+func TestRule_task_52_Hidden(t *testing.T) {
+	tr := NewTree([]Node{
+		{ID: 1, Rank: "a", Status: "pending", Deferred: true},
+		{ID: 2, Parent: 1, Rank: "a", Status: "pending"},
+		{ID: 3, Parent: 2, Rank: "a", Status: "pending"},
+		{ID: 4, Rank: "b", Status: "pending"},
+	})
+	for id, want := range map[int64]bool{1: true, 2: true, 3: true, 4: false} {
+		if got := tr.Hidden(id); got != want {
+			t.Errorf("Hidden(%d) = %v", id, got)
+		}
+	}
+	// 3 and 4 have no subtask: only deferral keeps 3 from being ready.
+	if tr.Ready(3) || !tr.Startable(3, 0) || !tr.Ready(4) {
+		t.Errorf("Ready(3) = %v, Startable(3) = %v, Ready(4) = %v", tr.Ready(3), tr.Startable(3, 0), tr.Ready(4))
 	}
 }

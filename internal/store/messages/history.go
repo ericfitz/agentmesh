@@ -4,7 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"fmt"
 	"slices"
 	"strconv"
 	"strings"
@@ -75,7 +74,8 @@ type Message struct {
 	ThreadRoot               int64
 	Redacted                 bool
 	SizeBytes                int
-	Task                     *TaskRevision // set exactly when Type is "task"
+	Task                     *TaskRevision // set when Type is "task" and the revision is stored
+	Deleted                  *TaskKey      // set instead of Task on the final message of a deleted task (task-24)
 	taskKey                  TaskKey       // the row's task_id and task_revision
 }
 
@@ -498,10 +498,9 @@ func (s *Store) lowest(ctx context.Context, qr dialect.Queryer, channelID int64)
 	return &low, nil
 }
 
-// addTasks fills Task of the messages of type task. A revision that is missing
-// is an error.
-// shortcut: nothing deletes a revision yet; when something does (task-70), a
-// message may outlive its revision.
+// addTasks fills Task of the messages of type task, or Deleted when there is no
+// revision row: a delete's final message has none, and a read that races a
+// delete may find none for an earlier message (task-24, channel-14).
 func (s *Store) addTasks(ctx context.Context, qr dialect.Queryer, items []Message) error {
 	var keys []TaskKey
 	for _, m := range items {
@@ -517,11 +516,12 @@ func (s *Store) addTasks(ctx context.Context, qr dialect.Queryer, items []Messag
 		if items[i].Type != "task" {
 			continue
 		}
-		r, ok := revs[items[i].taskKey]
-		if !ok {
-			return fmt.Errorf("messages: message %d has no task revision", items[i].Seq)
+		if r, ok := revs[items[i].taskKey]; ok {
+			items[i].Task = &r
+		} else {
+			key := items[i].taskKey // a copy: History reorders items
+			items[i].Deleted = &key
 		}
-		items[i].Task = &r
 	}
 	return nil
 }

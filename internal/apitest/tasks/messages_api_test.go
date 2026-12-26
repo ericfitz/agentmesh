@@ -88,3 +88,17 @@ func TestRule_message_13_TaskReferences(t *testing.T) {
 	task, _ := history[0]["task"].(map[string]any)
 	same(t, "references", task["references"], []obj{{"type": "duplicates", "task": target}})
 }
+
+func TestRule_message_13_Deferral(t *testing.T) {
+	in, a, list := setup(t)
+	task := id(create(t, in, a, list, obj{"subject": "x"}))
+	call(t, in, a, 200, "POST", taskURL(list, task)+"/defer", obj{"deferred_until": later})
+
+	history := items(get(t, in, a, fmt.Sprintf("/v1/channels/%d/messages", list)))
+	if len(history) != 2 {
+		t.Fatalf("history %v", history)
+	}
+	if m, _ := history[0]["task"].(map[string]any); m["deferred_until"] != later || m["deferred"] != false {
+		t.Errorf("task %v", m)
+	}
+}

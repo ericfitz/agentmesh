@@ -356,3 +356,91 @@ func TestRules_Dependencies(t *testing.T) {
 		}
 	}
 }
+
+func TestRule_task_50_Defer(t *testing.T) {
+	later, other := clock.Add(time.Hour), clock.Add(2*time.Hour)
+	forever, timed := task(2, "pending"), task(2, "pending")
+	forever.Deferred = true
+	timed.DeferredUntil = &later
+	indefinite, until := Deferral{Indefinite: true}, Deferral{Until: &later}
+
+	for _, c := range []struct {
+		name    string
+		cur     messages.TaskRevision
+		d       Deferral
+		want    Deferral // the stored pair
+		changed bool
+	}{
+		{"indefinitely", task(2, "pending"), indefinite, indefinite, true},
+		{"by time", task(2, "pending"), until, until, true},
+		{"indefinitely to time", forever, until, until, true},
+		{"time to indefinitely", timed, indefinite, indefinite, true},
+		{"another time", timed, Deferral{Until: &other}, Deferral{Until: &other}, true},
+		{"indefinitely again", forever, indefinite, indefinite, false},
+		{"the same time again", timed, Deferral{Until: ptr(later)}, until, false},
+	} {
+		next, changed, err := deferTask(c.cur, c.d, clock)
+		if err != nil || changed != c.changed || next.Deferred != c.want.Indefinite || !reflect.DeepEqual(next.DeferredUntil, c.want.Until) {
+			t.Errorf("%s: %+v, changed %v, %v", c.name, next, changed, err)
+		}
+	}
+
+	past := clock.Add(-time.Second)
+	for _, c := range []struct {
+		name         string
+		cur          messages.TaskRevision
+		d            Deferral
+		member, word string
+	}{
+		{"both forms", task(2, "pending"), Deferral{Indefinite: true, Until: &later}, "deferred", ""},
+		{"neither form", task(2, "pending"), Deferral{}, "deferred", ""},
+		{"a time equal to the clock", task(2, "pending"), Deferral{Until: ptr(clock)}, "deferred_until", ""},
+		{"a time before the clock", task(2, "pending"), Deferral{Until: &past}, "deferred_until", ""},
+		{"the form comes before comment", comment, Deferral{}, "deferred", ""},
+		{"a comment", comment, indefinite, "", "comment"},
+		{"in progress", task(2, "in_progress"), indefinite, "", "not_pending"},
+		{"completed", task(2, "completed"), until, "", "not_pending"},
+		{"rejected", task(2, "rejected"), indefinite, "", "not_pending"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			_, _, err := deferTask(c.cur, c.d, clock)
+			refused(t, err, c.member, c.word)
+		})
+	}
+
+	for _, c := range []struct {
+		name    string
+		cur     messages.TaskRevision
+		changed bool
+	}{{"indefinite", forever, true}, {"by time", timed, true}, {"not deferred", task(2, "pending"), false}, {"a comment", comment, false}} {
+		if next, changed := undefer(c.cur); changed != c.changed || isDeferred(next) {
+			t.Errorf("undefer %s: %+v, changed %v", c.name, next, changed)
+		}
+	}
+
+	for _, cur := range []messages.TaskRevision{forever, timed} {
+		_, err := claim(cur, false, 7, nil, clock)
+		refused(t, err, "", "deferred")
+		_, err = claim(cur, true, 7, nil, clock)
+		refused(t, err, "", "blocked")
+		for _, status := range []string{"in_progress", "completed", "rejected"} {
+			_, _, err = update(fixtureTree(), cur, Patch{Status: ptr(status), Owner: ptr[int64](7)}, clock)
+			refused(t, err, "", "deferred")
+		}
+		if _, changed, err := update(fixtureTree(), cur, Patch{Status: ptr("pending")}, clock); err != nil || changed {
+			t.Errorf("the same status: changed %v, %v", changed, err)
+		}
+		next, changed, err := update(fixtureTree(), cur, Patch{Subject: ptr("t")}, clock)
+		if err != nil || !changed || !isDeferred(next) {
+			t.Errorf("another field: %+v, changed %v, %v", next, changed, err)
+		}
+	}
+
+	for member, d := range map[string]Deferral{"deferred": indefinite, "deferred_until": until} {
+		_, err := newTask(fixtureTree(), NewTask{Comment: true, Subject: "c", Parent: ptr[int64](1), Deferral: d})
+		var r *Refusal
+		if !errors.As(err, &r) || r.Member != member || r.Word != commentReason {
+			t.Errorf("a comment created with %s: %v", member, err)
+		}
+	}
+}

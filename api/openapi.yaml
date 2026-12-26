@@ -2114,7 +2114,7 @@ paths:
         example: true
       - name: owner
         in: query
-        description: 'With ready: tasks owned by this identity instead of unowned ones. Without ready: true it is a validation error.'
+        description: 'With ready: tasks owned by this identity instead of unowned ones, also those with an open subtask. Without ready: true it is a validation error.'
         required: false
         schema:
           $ref: '#/components/schemas/IdentityId'
@@ -5511,7 +5511,7 @@ components:
           example: 3f2a9c1e-7b4d-4e8a-9c2f-5d6e7f8a9b0c
         errors:
           type: array
-          description: 'Present on a validation problem: each bad member (api-10).'
+          description: 'Present on a validation problem: each bad member (api-10). On a task write''s conflict: one entry, member `task`, whose reason is the fixed word of `detail` (task-12).'
           items:
             type: object
             properties:
@@ -8960,7 +8960,7 @@ components:
           type:
           - array
           - 'null'
-          description: 'Replaces the references whole, in request order (task-61); a changed order is a change. null or an empty array removes them. At most 32. Two entries with the same type and target are `validation` on `references`. A self-reference, a cycle, a chain over the bound and an exhausted budget, from `references` or `blocks`, are one `validation` on `references` (task-21).'
+          description: 'Replaces the references whole, in request order (task-61); a changed order is a change. null or an empty array removes them. At most 32. For a caller who may read this list, an entry the task already holds (same type and task) is accepted whether or not its target still exists or the caller may read its list, so what a read returns can be written back; its `channel` may be left out. Two entries with the same type and target are `validation` on `references`. A self-reference, a cycle, a chain over the bound and an exhausted budget, from `references` or `blocks`, are one `validation` on `references` (task-21).'
           items:
             $ref: '#/components/schemas/TaskReferenceInput'
           maxItems: 32

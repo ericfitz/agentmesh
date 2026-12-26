@@ -310,8 +310,9 @@ token=""
 
 # The task operations need a task list, and CATS' own channel is a chat one:
 # one list, a task each for updateTask, claimTask and releaseTask (claimed
-# here, so that a release has something to release), and one each for the
-# writes' references and blocks to name. Their ids replace the
+# here, so that a release has something to release), one each for the writes'
+# references and blocks to name, one for deferTask and undeferTask, and one
+# for deleteTask. Their ids replace the
 # @...@ words of api/cats-refdata.yml. The quotes go with the word: CATS sends a
 # quoted value of a nested field (references[0].task) as a string.
 printf 'header = "Authorization: Bearer %s"\n' "$(cat "$tmp/token")" >"$tmp/auth.curl"
@@ -322,13 +323,14 @@ post() {
 }
 list=$(post /v1/channels '{"name":"general/cats-tasks","kind":"tasks"}') || die "could not create the task list"
 tasks=()
-for _ in update claim release target blocked; do
+for _ in update claim release target blocked defer delete; do
 	tasks+=("$(post "/v1/channels/$list/tasks" '{"subject":"cats"}')") || die "could not create a task"
 done
 post "/v1/channels/$list/tasks/${tasks[2]}/claim" '{}' >/dev/null || die "could not claim a task"
 rm -f "$tmp/auth.curl"
 sed -e "s/\"@TASK_LIST@\"/$list/" -e "s/\"@UPDATE_TASK@\"/${tasks[0]}/" -e "s/\"@CLAIM_TASK@\"/${tasks[1]}/" \
 	-e "s/\"@RELEASE_TASK@\"/${tasks[2]}/" -e "s/\"@TARGET_TASK@\"/${tasks[3]}/" -e "s/\"@BLOCKED_TASK@\"/${tasks[4]}/" \
+	-e "s/\"@DEFER_TASK@\"/${tasks[5]}/" -e "s/\"@DELETE_TASK@\"/${tasks[6]}/" \
 	"$repo/api/cats-refdata.yml" >"$tmp/refdata.yml"
 
 # 6. Fuzz. Each phase's output is kept and printed; its counts are summed.

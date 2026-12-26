@@ -19,7 +19,7 @@ import (
 	storetasks "github.com/ericfitz/agentmesh/internal/store/tasks"
 )
 
-// write is what differs between the four writes. session and lock are written
+// write is what differs between the writes. session and lock are written
 // in each operation method, where the handlers' guard tests require them.
 type write struct {
 	op      string
@@ -114,8 +114,11 @@ func (h Handlers) run(ctx context.Context, p *access.Principal, w write) (api.Cr
 	if err != nil {
 		return out, kit.Problem(h.d, err)
 	}
-	if res.Problem != nil {
-		return out, res.Problem
+	if p := res.Problem; p != nil {
+		if p.Code == problem.Conflict && len(p.Errors) == 1 {
+			p.Detail = p.Errors[0].Reason // as refusal made it, also on a replay
+		}
+		return out, p
 	}
 	if replayed {
 		if out, err = h.replay(ctx, *p, w.list, res); err != nil {
@@ -204,8 +207,9 @@ func (h Handlers) CreateTask(ctx context.Context, req api.CreateTaskRequestObjec
 	if in.Metadata != nil {
 		n.Metadata = *in.Metadata
 	}
+	n.Deferral = deferral(in.Deferred, in.DeferredUntil)
 	refs, named, blocks := dependencies(req.ChannelId, in.References, in.Blocks)
-	blockLists, err := h.targets(ctx, p, req.ChannelId, named, blocks)
+	blockLists, _, err := h.targets(ctx, p, req.ChannelId, 0, refs, named, blocks)
 	if err != nil {
 		return nil, err
 	}
@@ -288,7 +292,13 @@ func (h Handlers) UpdateTask(ctx context.Context, req api.UpdateTaskRequestObjec
 		patch.Metadata = *in.Metadata
 	}
 	refs, named, blocks := dependencies(req.ChannelId, in.References, in.Blocks)
-	blockLists, err := h.targets(ctx, p, req.ChannelId, named, blocks)
+	// Only a caller who may read the list may write back what the task holds: to
+	// any other, keeping a held entry would tell that the task holds it.
+	var holder int64
+	if access.MayRead(p, ch.View, acl, h.d.Settings.Access) {
+		holder = req.TaskId
+	}
+	blockLists, kept, err := h.targets(ctx, p, req.ChannelId, holder, refs, named, blocks)
 	if err != nil {
 		return nil, err
 	}
@@ -296,7 +306,7 @@ func (h Handlers) UpdateTask(ctx context.Context, req api.UpdateTaskRequestObjec
 	if in.References != nil || slices.Contains(patch.Remove, "references") {
 		patch.References = &refs
 	}
-	patch.Blocks = blocks
+	patch.Blocks, patch.Held = blocks, kept
 	out, err := h.run(ctx, &p, write{
 		task: req.TaskId, references: patch.References, named: named, blocks: blocks, blockLists: blockLists,
 		op: "update_task", list: req.ChannelId, status: http.StatusOK, owner: in.Owner, context: in.Context,
@@ -454,4 +464,194 @@ func (h Handlers) ReleaseTask(ctx context.Context, req api.ReleaseTaskRequestObj
 		return nil, err
 	}
 	return api.ReleaseTask200JSONResponse{Body: api.ReleaseTask200JSONResponseBody(out)}, nil
+}
+
+// DeferTask defers a pending task, until a time or indefinitely (task-50). The
+// store judges the deferral, so that its refusal is a stored result.
+func (h Handlers) DeferTask(ctx context.Context, req api.DeferTaskRequestObject) (api.DeferTaskResponseObject, error) {
+	p, err := kit.Principal(ctx)
+	if err != nil {
+		return nil, err
+	}
+	ch, acl, sub, err := h.s.Channels.Load(ctx, h.d.DB.SQL(), p.IdentityID(), req.ChannelId)
+	if err != nil {
+		return nil, kit.Problem(h.d, err)
+	}
+	dec, err := access.DecideChannel(&p, "defer_task", ch.View, acl, sub, h.d.Settings.Access)
+	if err != nil {
+		return nil, kit.Problem(h.d, err)
+	}
+	if !dec.Allowed() {
+		if dec.Code() == problem.Forbidden {
+			return nil, problem.New(dec.Code(), "The channel requires the "+dec.Missing()+" permission.")
+		}
+		return nil, problem.New(dec.Code(), "The object was not found.")
+	}
+	kit.NoteChannel(ctx, ch.View)
+	if ch.View.Kind() != access.ChannelTasks {
+		return nil, kit.SessionBeforeError(ctx, h.d, p, req.Params.AgentmeshSession, notTaskList())
+	}
+	var d storetasks.Deferral
+	var note *api.Context
+	if req.Body != nil {
+		d, note = deferral(req.Body.Deferred, req.Body.DeferredUntil), req.Body.Context
+	}
+	out, err := h.run(ctx, &p, write{
+		task: req.TaskId,
+		op:   "defer_task", list: req.ChannelId, status: http.StatusOK, context: note,
+		session: func(ctx context.Context) (*access.SessionView, error) {
+			return kit.Session(ctx, h.d, p, req.Params.AgentmeshSession)
+		},
+		lock: func(ctx context.Context, tx *sql.Tx) (locked, error) {
+			lp, rows, err := kit.LockCaller(ctx, h.d, tx, p, p.IdentityID()) // rows holds the sender
+			if err != nil {
+				return locked{}, err
+			}
+			view, entries, err := h.lockLists(ctx, tx, lp, req.ChannelId, nil)
+			if err != nil {
+				return locked{}, err
+			}
+			current, err := access.DecideChannel(&lp, "defer_task", view, entries, sub, h.d.Settings.Access)
+			if err != nil {
+				return locked{}, err
+			}
+			if !current.Allowed() {
+				return locked{}, denied(current)
+			}
+			return locked{principal: lp, sender: rows[lp.IdentityID()], channel: view, acl: entries}, nil
+		},
+		change: func(ctx context.Context, tx *sql.Tx, a storetasks.Actor) (storetasks.Item, error) {
+			return h.s.Tasks.Defer(ctx, tx, req.ChannelId, req.TaskId, a, d)
+		},
+	})
+	if err != nil {
+		return nil, err
+	}
+	return api.DeferTask200JSONResponse{Body: api.DeferTask200JSONResponseBody(out)}, nil
+}
+
+// UndeferTask clears a task's deferral (task-51).
+func (h Handlers) UndeferTask(ctx context.Context, req api.UndeferTaskRequestObject) (api.UndeferTaskResponseObject, error) {
+	p, err := kit.Principal(ctx)
+	if err != nil {
+		return nil, err
+	}
+	ch, acl, sub, err := h.s.Channels.Load(ctx, h.d.DB.SQL(), p.IdentityID(), req.ChannelId)
+	if err != nil {
+		return nil, kit.Problem(h.d, err)
+	}
+	dec, err := access.DecideChannel(&p, "undefer_task", ch.View, acl, sub, h.d.Settings.Access)
+	if err != nil {
+		return nil, kit.Problem(h.d, err)
+	}
+	if !dec.Allowed() {
+		if dec.Code() == problem.Forbidden {
+			return nil, problem.New(dec.Code(), "The channel requires the "+dec.Missing()+" permission.")
+		}
+		return nil, problem.New(dec.Code(), "The object was not found.")
+	}
+	kit.NoteChannel(ctx, ch.View)
+	if ch.View.Kind() != access.ChannelTasks {
+		return nil, kit.SessionBeforeError(ctx, h.d, p, req.Params.AgentmeshSession, notTaskList())
+	}
+	var note *api.Context
+	if req.Body != nil {
+		note = req.Body.Context
+	}
+	out, err := h.run(ctx, &p, write{
+		task: req.TaskId,
+		op:   "undefer_task", list: req.ChannelId, status: http.StatusOK, context: note,
+		session: func(ctx context.Context) (*access.SessionView, error) {
+			return kit.Session(ctx, h.d, p, req.Params.AgentmeshSession)
+		},
+		lock: func(ctx context.Context, tx *sql.Tx) (locked, error) {
+			lp, rows, err := kit.LockCaller(ctx, h.d, tx, p, p.IdentityID()) // rows holds the sender
+			if err != nil {
+				return locked{}, err
+			}
+			view, entries, err := h.lockLists(ctx, tx, lp, req.ChannelId, nil)
+			if err != nil {
+				return locked{}, err
+			}
+			current, err := access.DecideChannel(&lp, "undefer_task", view, entries, sub, h.d.Settings.Access)
+			if err != nil {
+				return locked{}, err
+			}
+			if !current.Allowed() {
+				return locked{}, denied(current)
+			}
+			return locked{principal: lp, sender: rows[lp.IdentityID()], channel: view, acl: entries}, nil
+		},
+		change: func(ctx context.Context, tx *sql.Tx, a storetasks.Actor) (storetasks.Item, error) {
+			return h.s.Tasks.Undefer(ctx, tx, req.ChannelId, req.TaskId, a)
+		},
+	})
+	if err != nil {
+		return nil, err
+	}
+	return api.UndeferTask200JSONResponse{Body: api.UndeferTask200JSONResponseBody(out)}, nil
+}
+
+// DeleteTask removes a task or comment with its comments (task-24). The body
+// run builds, the receipt, is dropped: the answer is 204.
+func (h Handlers) DeleteTask(ctx context.Context, req api.DeleteTaskRequestObject) (api.DeleteTaskResponseObject, error) {
+	p, err := kit.Principal(ctx)
+	if err != nil {
+		return nil, err
+	}
+	ch, acl, sub, err := h.s.Channels.Load(ctx, h.d.DB.SQL(), p.IdentityID(), req.ChannelId)
+	if err != nil {
+		return nil, kit.Problem(h.d, err)
+	}
+	dec, err := access.DecideChannel(&p, "delete_task", ch.View, acl, sub, h.d.Settings.Access)
+	if err != nil {
+		return nil, kit.Problem(h.d, err)
+	}
+	if !dec.Allowed() {
+		if dec.Code() == problem.Forbidden {
+			return nil, problem.New(dec.Code(), "The channel requires the "+dec.Missing()+" permission.")
+		}
+		return nil, problem.New(dec.Code(), "The object was not found.")
+	}
+	kit.NoteChannel(ctx, ch.View)
+	if ch.View.Kind() != access.ChannelTasks {
+		return nil, kit.SessionBeforeError(ctx, h.d, p, req.Params.AgentmeshSession, notTaskList())
+	}
+	_, err = h.run(ctx, &p, write{
+		task: req.TaskId,
+		op:   "delete_task", list: req.ChannelId, status: http.StatusNoContent,
+		session: func(ctx context.Context) (*access.SessionView, error) {
+			return kit.Session(ctx, h.d, p, req.Params.AgentmeshSession)
+		},
+		lock: func(ctx context.Context, tx *sql.Tx) (locked, error) {
+			lp, rows, err := kit.LockCaller(ctx, h.d, tx, p, p.IdentityID()) // rows holds the sender
+			if err != nil {
+				return locked{}, err
+			}
+			view, entries, err := h.lockLists(ctx, tx, lp, req.ChannelId, nil)
+			if err != nil {
+				return locked{}, err
+			}
+			current, err := access.DecideChannel(&lp, "delete_task", view, entries, sub, h.d.Settings.Access)
+			if err != nil {
+				return locked{}, err
+			}
+			if !current.Allowed() {
+				return locked{}, denied(current)
+			}
+			return locked{principal: lp, sender: rows[lp.IdentityID()], channel: view, acl: entries}, nil
+		},
+		change: func(ctx context.Context, tx *sql.Tx, a storetasks.Actor) (storetasks.Item, error) {
+			return h.s.Tasks.Delete(ctx, tx, req.ChannelId, req.TaskId, a)
+		},
+	})
+	if err != nil {
+		return nil, err
+	}
+	return api.DeleteTask204Response{}, nil
+}
+
+// deferral is a request's deferral members: deferred false is as absent.
+func deferral(indefinite *bool, until *api.Time) storetasks.Deferral {
+	return storetasks.Deferral{Indefinite: indefinite != nil && *indefinite, Until: (*time.Time)(until)}
 }

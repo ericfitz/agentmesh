@@ -32,6 +32,22 @@ func NewStore(db *store.DB, grace time.Duration) *Store {
 	return &Store{db: db, channels: channels.NewStore(db), messages: messages.NewStore(db), grace: grace, batch: 100, sweeps: 10}
 }
 
+// exec runs one statement on e and returns the number of rows it affected.
+func (s *Store) exec(ctx context.Context, e interface {
+	ExecContext(context.Context, string, ...any) (sql.Result, error)
+}, op, stmt string, args []any,
+) (int, error) {
+	res, err := e.ExecContext(ctx, stmt, args...)
+	if err != nil {
+		return 0, s.db.Describe(op, err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return 0, s.db.Describe(op, err)
+	}
+	return int(n), nil
+}
+
 // Item is a revision and, when Derived, the fields derived from the list's present state.
 type Item struct {
 	messages.TaskRevision
@@ -97,7 +113,8 @@ func (s *Store) skeleton(ctx context.Context, q dialect.Queryer, list int64) ([]
 	// The values are bound in the order of the text. A task with no priority
 	// sorts after priority 4 (task-35).
 	stmt := "SELECT h.id, h.parent_id, h.rank_key, h.status, h.owner_id, h.revision, m.size_bytes, COALESCE(h.priority, 5)," +
-		" CASE WHEN " + blockedSQL(b, "h") + " THEN 1 ELSE 0 END" +
+		" CASE WHEN " + blockedSQL(b, "h") + " THEN 1 ELSE 0 END,"
+	stmt += " CASE WHEN h.deferred = " + b.Bind(b.D.Bool(true)) + " OR h.deferred_until IS NOT NULL THEN 1 ELSE 0 END" +
 		" FROM tasks h JOIN messages m ON m.task_id = h.id AND m.task_revision = h.revision"
 	stmt += " WHERE h.channel_id = " + b.Bind(list) + " AND h.is_comment = " + b.Bind(b.D.Bool(false))
 	rows, err := q.QueryContext(ctx, stmt, b.Args...)
@@ -109,11 +126,12 @@ func (s *Store) skeleton(ctx context.Context, q dialect.Queryer, list int64) ([]
 	for rows.Next() {
 		var n Node
 		var parent, owner sql.NullInt64
-		var blocked int
-		if err := rows.Scan(&n.ID, &parent, &n.Rank, &n.Status, &owner, &n.Revision, &n.Size, &n.Priority, &blocked); err != nil {
+		var blocked, deferred int
+		if err := rows.Scan(&n.ID, &parent, &n.Rank, &n.Status, &owner, &n.Revision, &n.Size, &n.Priority, &blocked, &deferred); err != nil {
 			return nil, s.db.Describe("tasks: skeleton scan", err)
 		}
 		n.Parent, n.Owner, n.Blocked = parent.Int64, owner.Int64, blocked == 1
+		n.Deferred = deferred == 1
 		out = append(out, n)
 	}
 	if err := rows.Err(); err != nil {
@@ -128,7 +146,7 @@ func derive(t *Tree, r messages.TaskRevision, comments int) Item {
 	it := Item{TaskRevision: r, Derived: true, CommentCount: comments}
 	if !r.Comment {
 		n, _ := t.Node(r.TaskID)
-		it.Depth, it.Ready, it.Blocked = t.Depth(r.TaskID), t.Ready(r.TaskID, 0), n.Blocked
+		it.Depth, it.Ready, it.Blocked = t.Depth(r.TaskID), t.Ready(r.TaskID), n.Blocked
 	}
 	return it
 }

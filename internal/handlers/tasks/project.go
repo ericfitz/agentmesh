@@ -21,6 +21,7 @@ func toTask(it storetasks.Item) api.Task {
 		Description: m.Description, Status: (*api.TaskStatus)(m.Status), Rank: m.Rank,
 		Owner: m.Owner, Parent: m.Parent, Priority: m.Priority, Metadata: m.Metadata, Context: m.Context,
 		LeasedUntil: m.LeasedUntil, ReclaimedFrom: m.ReclaimedFrom, ReclaimedAt: m.ReclaimedAt,
+		Deferred: m.Deferred, DeferredUntil: m.DeferredUntil,
 		UpdatedAt: m.UpdatedAt, UpdatedBy: m.UpdatedBy,
 	}
 	if len(it.Refs) > 0 {
@@ -88,10 +89,13 @@ func storeResult(err error) (ports.IdemResult, error) {
 }
 
 // refusal is the problem of a rule refusal. A conflict's detail is the rule's
-// fixed word and nothing else (task-12).
+// fixed word and nothing else (task-12). errors carries the word too: a stored
+// refusal keeps only its code and errors (api-52).
 func refusal(r *storetasks.Refusal) *problem.Error {
 	if r.Member == "" {
-		return problem.New(problem.Conflict, r.Word)
+		e := problem.New(problem.Conflict, r.Word)
+		e.Errors = []problem.MemberError{{Member: "task", Reason: r.Word}}
+		return e
 	}
 	return invalid(r.Member, r.Word)
 }

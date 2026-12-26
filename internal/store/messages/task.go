@@ -38,6 +38,8 @@ type TaskRevision struct {
 	LeasedUntil                 *time.Time
 	ReclaimedFrom               *int64
 	ReclaimedAt                 *time.Time
+	Deferred                    bool       // deferred indefinitely (task-50)
+	DeferredUntil               *time.Time // deferred until this time (task-50)
 	Metadata, Context           map[string]string
 	References                  []TaskRef // in stored order; nil when none
 	Seq, UpdatedBy              int64     // the message's seq and sender
@@ -143,9 +145,10 @@ func (s *Store) WriteTaskRevision(ctx context.Context, tx *sql.Tx, rev TaskRevis
 		q.Bind(rev.TaskID), q.Bind(rev.Revision), q.Bind(rev.Subject), q.Bind(description), q.Bind(size),
 		q.Bind(text(rev.Status)), q.Bind(null(rev.OwnerID)), q.Bind(priority), q.Bind(text(rev.Rank)), q.Bind(null(rev.ParentID)),
 		bindTime(rev.LeasedUntil), q.Bind(null(rev.ReclaimedFrom)), bindTime(rev.ReclaimedAt),
+		q.Bind(d.Bool(rev.Deferred)), bindTime(rev.DeferredUntil),
 	}
 	//nolint:gosec // only dialect text and placeholders are interpolated
-	stmt := "INSERT INTO task_revisions (task_id, revision, subject, description, size_bytes, status, owner_id, priority, rank_key, parent_id, leased_until, reclaimed_from, reclaimed_at)" +
+	stmt := "INSERT INTO task_revisions (task_id, revision, subject, description, size_bytes, status, owner_id, priority, rank_key, parent_id, leased_until, reclaimed_from, reclaimed_at, deferred, deferred_until)" +
 		" VALUES (" + strings.Join(values, ", ") + ")"
 	if _, err := tx.ExecContext(ctx, stmt, q.Args...); err != nil {
 		return s.db.Describe("messages: task revision", err)
@@ -179,7 +182,7 @@ func (s *Store) WriteTaskRevision(ctx context.Context, tx *sql.Tx, rev TaskRevis
 // locked until tx ends, and no statement follows the insert. An empty revs is
 // an error and takes no seq.
 func (s *Store) AppendTasks(ctx context.Context, tx *sql.Tx, sender access.IdentityView, session *access.SessionView, revs []TaskRevision) ([]TaskRevision, error) {
-	if err := checkSender(sender, session); err != nil {
+	if err := CheckSender(sender, session); err != nil {
 		return nil, err
 	}
 	d := s.db.Dialect()
@@ -236,7 +239,8 @@ func (s *Store) TaskRevisions(ctx context.Context, q dialect.Queryer, keys []Tas
 	b := &query{dialect.Binder{D: s.db.Dialect()}}
 	rows, err := q.QueryContext(ctx, "SELECT r.task_id, h.channel_id, r.revision, CASE WHEN h.is_comment = "+b.Bind(b.D.Bool(true))+" THEN 1 ELSE 0 END,"+
 		" r.subject, r.description, r.status, r.rank_key, r.owner_id, r.parent_id, r.priority, r.leased_until, r.reclaimed_from, r.reclaimed_at,"+
-		" m.seq, m.sender_id, m.created_at, m.session_id, m.display_name"+
+		" m.seq, m.sender_id, m.created_at, m.session_id, m.display_name,"+
+		" CASE WHEN r.deferred = "+b.Bind(b.D.Bool(true))+" THEN 1 ELSE 0 END, r.deferred_until"+
 		" FROM task_revisions r JOIN tasks h ON h.id = r.task_id JOIN messages m ON m.task_id = r.task_id AND m.task_revision = r.revision"+
 		" WHERE (r.task_id, r.revision)"+in(b), b.Args...) //nolint:gosec // only dialect placeholders are interpolated
 	if err != nil {
@@ -258,16 +262,16 @@ func (s *Store) TaskRevisions(ctx context.Context, q dialect.Queryer, keys []Tas
 	}
 	for rows.Next() {
 		var r TaskRevision
-		var comment int64
+		var comment, deferred int64
 		var description, status, rank, display sql.NullString
 		var owner, parent, priority, reclaimedFrom, session sql.NullInt64
-		var leased, reclaimedAt sql.NullTime
+		var leased, reclaimedAt, deferredUntil sql.NullTime
 		if err := rows.Scan(&r.TaskID, &r.ChannelID, &r.Revision, &comment, &r.Subject, &description, &status, &rank,
 			&owner, &parent, &priority, &leased, &reclaimedFrom, &reclaimedAt,
-			&r.Seq, &r.UpdatedBy, &r.UpdatedAt, &session, &display); err != nil {
+			&r.Seq, &r.UpdatedBy, &r.UpdatedAt, &session, &display, &deferred, &deferredUntil); err != nil {
 			return nil, s.db.Describe("messages: task revision scan", err)
 		}
-		r.Comment = comment == 1
+		r.Comment, r.Deferred = comment == 1, deferred == 1
 		r.Description, r.Status, r.Rank, r.DisplayName = description.String, status.String, rank.String, display.String
 		r.OwnerID, r.ParentID, r.ReclaimedFrom, r.SessionID = optional(owner), optional(parent), optional(reclaimedFrom), optional(session)
 		if priority.Valid {
@@ -275,6 +279,7 @@ func (s *Store) TaskRevisions(ctx context.Context, q dialect.Queryer, keys []Tas
 			r.Priority = &v
 		}
 		r.LeasedUntil, r.ReclaimedAt = optionalTime(leased), optionalTime(reclaimedAt)
+		r.DeferredUntil = optionalTime(deferredUntil)
 		r.UpdatedAt = r.UpdatedAt.UTC()
 		out[TaskKey{r.TaskID, r.Revision}] = r
 	}

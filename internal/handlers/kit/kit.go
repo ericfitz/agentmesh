@@ -376,12 +376,26 @@ func RefreshCaller(p access.Principal, me access.IdentityView) (access.Principal
 	return access.NewPrincipal(me.ID(), me.Name(), me.Kind(), me.Admin(), scopePtr, p.TokenExpiresAt()), nil
 }
 
+// SetTask fills the task member of a message of type task: the revision, or
+// {id, revision, deleted: true} for a deleted task's final message (task-24).
+// m has Task or Deleted; dst is *api.Message_Task or *api.DeliveredMessage_Task.
+func SetTask(dst interface {
+	FromTaskRevision(api.TaskRevision) error
+	FromDeletedRevision(api.DeletedRevision) error
+}, m messages.Message) error {
+	if d := m.Deleted; d != nil {
+		return dst.FromDeletedRevision(api.DeletedRevision{Id: d.TaskID, Revision: d.Revision, Deleted: true})
+	}
+	return dst.FromTaskRevision(TaskMember(*m.Task))
+}
+
 // TaskMember renders a task message's typed member from stored fields only
 // (message-13). Optional members that are empty are absent (glossary-06).
 func TaskMember(r messages.TaskRevision) api.TaskRevision {
 	out := api.TaskRevision{
 		Id: r.TaskID, Channel: r.ChannelID, Revision: r.Revision, Comment: r.Comment, Subject: r.Subject,
 		Owner: r.OwnerID, Parent: r.ParentID, Priority: r.Priority, ReclaimedFrom: r.ReclaimedFrom,
+		Deferred: r.Deferred, DeferredUntil: (*api.Time)(r.DeferredUntil),
 		LeasedUntil: (*api.Time)(r.LeasedUntil), ReclaimedAt: (*api.Time)(r.ReclaimedAt),
 		UpdatedAt: api.Time(r.UpdatedAt), UpdatedBy: r.UpdatedBy,
 	}

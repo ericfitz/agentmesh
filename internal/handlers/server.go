@@ -87,5 +87,5 @@ func union(lists ...[]string) (map[string]bool, error) {
 // Unsupported lists the inputs of implemented operations that the server does
 // not implement (api-13): the handler packages' lists in order.
 func Unsupported() []opmeta.Input {
-	return slices.Concat(identity.Unsupported, chat.Unsupported, delivery.Unsupported, tasks.Unsupported)
+	return slices.Concat(identity.Unsupported, chat.Unsupported, delivery.Unsupported)
 }

@@ -283,9 +283,9 @@ CREATE TABLE message_metadata (
     CONSTRAINT mmeta_pk PRIMARY KEY (seq, meta_key)
 )
 
--- +stmt table tasks(id,channel_id,revision,is_comment,parent_id,rank_key,status,owner_id,priority,leased_until)
+-- +stmt table tasks(id,channel_id,revision,is_comment,parent_id,rank_key,status,owner_id,priority,leased_until,deferred,deferred_until)
 CREATE TABLE tasks (
-    id NUMBER(16) GENERATED ALWAYS AS IDENTITY (MAXVALUE 9007199254740991),
+    id NUMBER(16) GENERATED ALWAYS AS IDENTITY (MAXVALUE 9007199254740991 ORDER),
     channel_id NUMBER(16) NOT NULL CONSTRAINT task_channel_id_fk REFERENCES channels (id),
     revision NUMBER(16) NOT NULL CONSTRAINT task_revision_ck CHECK (revision >= 1),
     is_comment NUMBER(1) NOT NULL CONSTRAINT task_is_comment_ck CHECK (is_comment IN (0, 1)),
@@ -295,11 +295,14 @@ CREATE TABLE tasks (
     owner_id NUMBER(16) CONSTRAINT task_owner_id_fk REFERENCES identities (id),
     priority NUMBER(16) CONSTRAINT task_priority_ck CHECK (priority BETWEEN 0 AND 4),
     leased_until TIMESTAMP(3),
+    deferred NUMBER(1) NOT NULL CONSTRAINT task_deferred_ck CHECK (deferred IN (0, 1)),
+    deferred_until TIMESTAMP(3),
     CONSTRAINT task_pk PRIMARY KEY (id),
     CONSTRAINT task_parent_id_fk FOREIGN KEY (parent_id) REFERENCES tasks (id),
     CONSTRAINT task_comment_ck CHECK ((is_comment = 0 AND status IS NOT NULL AND rank_key IS NOT NULL) OR (is_comment = 1 AND parent_id IS NOT NULL AND status IS NULL AND rank_key IS NULL AND owner_id IS NULL AND priority IS NULL AND leased_until IS NULL)),
     CONSTRAINT task_owner_ck CHECK (status <> 'in_progress' OR owner_id IS NOT NULL),
-    CONSTRAINT task_lease_ck CHECK (leased_until IS NULL OR status = 'in_progress')
+    CONSTRAINT task_lease_ck CHECK (leased_until IS NULL OR status = 'in_progress'),
+    CONSTRAINT task_deferral_ck CHECK ((deferred = 0 AND deferred_until IS NULL) OR (status IS NOT NULL AND status = 'pending' AND (deferred = 0 OR deferred_until IS NULL)))
 )
 
 -- +stmt index task_channel_status_ix tasks(channel_id,status)
@@ -311,7 +314,7 @@ CREATE INDEX task_parent_id_ix ON tasks (parent_id)
 -- +stmt index task_owner_id_ix tasks(owner_id)
 CREATE INDEX task_owner_id_ix ON tasks (owner_id)
 
--- +stmt table task_revisions(task_id,revision,subject,description,size_bytes,status,owner_id,priority,rank_key,parent_id,leased_until,reclaimed_from,reclaimed_at)
+-- +stmt table task_revisions(task_id,revision,subject,description,size_bytes,status,owner_id,priority,rank_key,parent_id,leased_until,reclaimed_from,reclaimed_at,deferred,deferred_until)
 CREATE TABLE task_revisions (
     task_id NUMBER(16) NOT NULL CONSTRAINT trev_task_id_fk REFERENCES tasks (id),
     revision NUMBER(16) NOT NULL CONSTRAINT trev_revision_ck CHECK (revision >= 1),
@@ -326,6 +329,8 @@ CREATE TABLE task_revisions (
     leased_until TIMESTAMP(3),
     reclaimed_from NUMBER(16),
     reclaimed_at TIMESTAMP(3),
+    deferred NUMBER(1) NOT NULL CONSTRAINT trev_deferred_ck CHECK (deferred IN (0, 1)),
+    deferred_until TIMESTAMP(3),
     CONSTRAINT trev_pk PRIMARY KEY (task_id, revision)
 )
 
@@ -447,6 +452,17 @@ CREATE TABLE idem_receipts (
 -- +stmt index idem_completed_at_ix idem_receipts(completed_at)
 CREATE INDEX idem_completed_at_ix ON idem_receipts (completed_at)
 
+-- +stmt table maintenance_lease(id,holder,expires_at)
+CREATE TABLE maintenance_lease (
+    id NUMBER(16) NOT NULL CONSTRAINT mlease_id_ck CHECK (id = 1),
+    holder VARCHAR2(64 BYTE),
+    expires_at TIMESTAMP(3) NOT NULL,
+    CONSTRAINT mlease_pk PRIMARY KEY (id)
+)
+
+-- +stmt seed
+INSERT INTO maintenance_lease (id, expires_at) VALUES (1, SYS_EXTRACT_UTC(SYSTIMESTAMP))
+
 -- +stmt grant
 GRANT SELECT, INSERT, UPDATE, DELETE ON lock_rows TO ${RUNTIME_ROLE}
 
@@ -533,3 +549,6 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON batch_channels TO ${RUNTIME_ROLE}
 
 -- +stmt grant
 GRANT SELECT, INSERT, UPDATE, DELETE ON idem_receipts TO ${RUNTIME_ROLE}
+
+-- +stmt grant
+GRANT SELECT, INSERT, UPDATE, DELETE ON maintenance_lease TO ${RUNTIME_ROLE}

@@ -404,7 +404,7 @@ func TestSchema_IDMax(t *testing.T) {
 			q = `SELECT table_name, column_name, identity_maximum FROM information_schema.columns
 				WHERE table_schema = $1 AND is_identity = 'YES' ORDER BY table_name`
 		case dialect.Oracle:
-			q = `SELECT LOWER(c.table_name), LOWER(c.column_name), TO_CHAR(s.max_value) FROM user_tab_identity_cols c
+			q = `SELECT LOWER(c.table_name), LOWER(c.column_name), TO_CHAR(s.max_value) || CASE s.order_flag WHEN 'Y' THEN ' ordered' END FROM user_tab_identity_cols c
 				JOIN user_sequences s ON s.sequence_name = c.sequence_name
 				ORDER BY c.table_name`
 		}
@@ -432,6 +432,9 @@ func TestSchema_IDMax(t *testing.T) {
 		for _, tb := range []string{"admin_refs", "bootstrap_bindings", "channels", "credential_keys", "credentials", "enroll_tokens",
 			"identities", "idem_receipts", "probe", "probe_parent", "reg_tokens", "scopes", "server_tokens", "sessions", "subscriptions", "tasks"} {
 			want = append(want, tb+".id=9007199254740991")
+			if env.Engine == dialect.Oracle && tb == "tasks" {
+				want[len(want)-1] += " ordered" // RAC: comments are listed, and a delete's messages numbered, by id
+			}
 		}
 		slices.Sort(want) // the query's ORDER BY follows each engine's collation
 		slices.Sort(got)

@@ -27,6 +27,9 @@ const (
 	twiceRefReason = "names one reference twice"
 	twiceReason    = "names one task twice"
 	fullReason     = "a named task would hold more than 32 references"
+	deferredReason = "give deferred true or deferred_until"
+	bothReason     = "give deferred or deferred_until, not both"
+	untilReason    = "must be a future time"
 )
 
 const maxDepth = 8 // task-20
@@ -49,6 +52,13 @@ type NewTask struct {
 	Parent, Before, After *int64
 	References            []messages.TaskRef
 	Blocks                []Link // tasks that get a blocked_by reference to this one (task-22)
+	Deferral              Deferral
+}
+
+// Deferral is a request's deferral: at most one form (task-50).
+type Deferral struct {
+	Indefinite bool
+	Until      *time.Time
 }
 
 // Patch is an update: a set pointer is a value, and Remove names the members
@@ -62,6 +72,7 @@ type Patch struct {
 	Metadata                     map[string]*string  // a nil value removes the key
 	References                   *[]messages.TaskRef // replaces the list whole; nil: not named
 	Blocks                       []Link              // tasks that get a blocked_by reference to this one (task-22)
+	Held                         []messages.TaskRef  // named references accepted only because the task holds them
 	Remove                       []string
 }
 
@@ -99,6 +110,10 @@ func newTask(t *Tree, n NewTask) (messages.TaskRevision, error) {
 			return r, invalid("references", commentReason)
 		case len(n.Blocks) > 0:
 			return r, invalid("blocks", commentReason)
+		case n.Deferral.Indefinite:
+			return r, invalid("deferred", commentReason)
+		case n.Deferral.Until != nil:
+			return r, invalid("deferred_until", commentReason)
 		}
 	}
 	if err := checkDependencies(n.References, n.Blocks); err != nil {
@@ -241,6 +256,54 @@ func lease(until *time.Time, status string, now time.Time) (*time.Time, error) {
 	return &t, nil
 }
 
+// deferral is d as it is stored, refused when it gives both forms or a time
+// that is not in the future of the database clock (task-50). now is used only
+// with d.Until.
+func deferral(d Deferral, now time.Time) (indefinite bool, until *time.Time, err error) {
+	switch {
+	case d.Until == nil:
+		return d.Indefinite, nil, nil
+	case d.Indefinite:
+		return false, nil, invalid("deferred", bothReason)
+	}
+	t := d.Until.UTC().Truncate(time.Millisecond)
+	if !t.After(now) {
+		return false, nil, invalid("deferred_until", untilReason)
+	}
+	return false, &t, nil
+}
+
+// isDeferred reports whether r's own deferral holds, either form.
+func isDeferred(r messages.TaskRevision) bool { return r.Deferred || r.DeferredUntil != nil }
+
+// deferTask is the revision that defers cur as d says (task-50), and whether it
+// differs: the same form and value changes nothing.
+func deferTask(cur messages.TaskRevision, d Deferral, now time.Time) (messages.TaskRevision, bool, error) {
+	if !d.Indefinite && d.Until == nil {
+		return cur, false, invalid("deferred", deferredReason)
+	}
+	indefinite, until, err := deferral(d, now)
+	switch {
+	case err != nil:
+		return cur, false, err
+	case cur.Comment:
+		return cur, false, conflict("comment")
+	case cur.Status != "pending":
+		return cur, false, conflict("not_pending")
+	}
+	next := cur
+	next.Deferred, next.DeferredUntil = indefinite, until
+	same := indefinite == cur.Deferred && (until == nil) == (cur.DeferredUntil == nil) && (until == nil || until.Equal(*cur.DeferredUntil))
+	return next, !same, nil
+}
+
+// undefer is the revision that clears both forms of cur's deferral (task-51).
+func undefer(cur messages.TaskRevision) (messages.TaskRevision, bool) {
+	next := cur
+	next.Deferred, next.DeferredUntil = false, nil
+	return next, isDeferred(cur)
+}
+
 // claim is the revision that makes caller the owner of cur (task-12), which
 // blocked says is blocked (task-33).
 func claim(cur messages.TaskRevision, blocked bool, caller int64, until *time.Time, now time.Time) (messages.TaskRevision, error) {
@@ -253,6 +316,8 @@ func claim(cur messages.TaskRevision, blocked bool, caller int64, until *time.Ti
 		return cur, conflict("owned")
 	case blocked:
 		return cur, conflict("blocked")
+	case isDeferred(cur):
+		return cur, conflict("deferred")
 	}
 	next := cur
 	next.Status, next.OwnerID = "in_progress", &caller
@@ -361,6 +426,9 @@ func update(t *Tree, cur messages.TaskRevision, p Patch, now time.Time) (message
 func updateTask(t *Tree, cur messages.TaskRevision, next *messages.TaskRevision, p Patch, now time.Time) error {
 	removed := func(member string) bool { return slices.Contains(p.Remove, member) }
 	if p.Status != nil && *p.Status != cur.Status {
+		if isDeferred(cur) {
+			return conflict("deferred")
+		}
 		if !slices.Contains(transitions[cur.Status], *p.Status) {
 			return conflict("transition")
 		}

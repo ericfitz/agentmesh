@@ -167,6 +167,21 @@ func (s *Store) edges(q dialect.Queryer) edges {
 	}
 }
 
+// References returns the references of a task's current revision. A task that is
+// not of list holds none.
+func (s *Store) References(ctx context.Context, q dialect.Queryer, list, task int64) ([]messages.TaskRef, error) {
+	revision, _, err := s.head(ctx, q, list, task)
+	if errors.Is(err, ports.ErrNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	key := messages.TaskKey{TaskID: task, Revision: revision}
+	current, err := s.messages.TaskRevisions(ctx, q, []messages.TaskKey{key})
+	return current[key].References, err
+}
+
 // Holds reports whether every link's task is a task or comment of its list.
 func (s *Store) Holds(ctx context.Context, q dialect.Queryer, links []Link) (bool, error) {
 	for _, l := range links {

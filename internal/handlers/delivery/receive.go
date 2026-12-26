@@ -64,9 +64,9 @@ func batchBody(batch storedelivery.Batch) (api.Batch, error) {
 			if m.Type == "chat" {
 				item.Content = &m.Content
 			}
-			if m.Task != nil {
+			if m.Task != nil || m.Deleted != nil {
 				item.Task = new(api.DeliveredMessage_Task)
-				if err := item.Task.FromTaskRevision(kit.TaskMember(*m.Task)); err != nil {
+				if err := kit.SetTask(item.Task, m); err != nil {
 					return api.Batch{}, err
 				}
 			}

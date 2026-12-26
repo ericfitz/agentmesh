@@ -9,7 +9,7 @@ import (
 	"github.com/ericfitz/agentmesh/internal/store/fixture"
 )
 
-const taskPath = "/v1/channels/1/tasks/1"
+const channelPath = "/v1/channels/1"
 
 func TestStartReal_Liveness(t *testing.T) {
 	in := apitest.StartReal(t)
@@ -17,16 +17,16 @@ func TestStartReal_Liveness(t *testing.T) {
 		t.Errorf("/livez: %d", status)
 	}
 	a := fixture.NewAgent(t, in.Env)
-	// deleteTask stays outside the slice: 501 with the agent's token, 401 without.
-	status, raw := in.Do(t, "DELETE", taskPath, &a, nil)
+	// deleteChannel stays outside the slice: 501 with the agent's token, 401 without.
+	status, raw := in.Do(t, "DELETE", channelPath, &a, nil)
 	if status != 501 {
-		t.Fatalf("deleteTask with a token: %d %s", status, apitest.Redact(raw))
+		t.Fatalf("deleteChannel with a token: %d %s", status, apitest.Redact(raw))
 	}
 	if code, retryable, _ := in.Problem(t, raw); code != "not_implemented" || retryable {
-		t.Errorf("deleteTask: code %q retryable %v", code, retryable)
+		t.Errorf("deleteChannel: code %q retryable %v", code, retryable)
 	}
-	if status, _ := in.Do(t, "DELETE", taskPath, nil, nil); status != 401 {
-		t.Errorf("deleteTask without a token: %d", status)
+	if status, _ := in.Do(t, "DELETE", channelPath, nil, nil); status != 401 {
+		t.Errorf("deleteChannel without a token: %d", status)
 	}
 }
 
@@ -46,7 +46,7 @@ func TestStartRealPair_SessionBudget(t *testing.T) {
 		}
 	}
 	ag := fixture.NewAgent(t, a.Env)
-	if status, _ := b.Do(t, "DELETE", taskPath, &ag, nil); status != 501 {
+	if status, _ := b.Do(t, "DELETE", channelPath, &ag, nil); status != 501 {
 		t.Errorf("the second instance authenticates a token minted through the store: %d", status)
 	}
 }

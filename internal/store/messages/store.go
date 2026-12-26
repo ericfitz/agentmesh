@@ -86,7 +86,7 @@ func stored(m NewMessage) (meta map[string]string, size int, err error) {
 	if m.ChannelID <= 0 {
 		return nil, 0, bad("no channel")
 	}
-	if err := checkSender(m.Sender, m.Session); err != nil {
+	if err := CheckSender(m.Sender, m.Session); err != nil {
 		return nil, 0, err
 	}
 	if err := store.CheckText(m.Content); err != nil {
@@ -108,9 +108,9 @@ func stored(m NewMessage) (meta map[string]string, size int, err error) {
 	return meta, len(m.Content) + len(m.Subject) + size, nil
 }
 
-// checkSender refuses a sender that may not write, and a session that is not
+// CheckSender refuses a sender that may not write, and a session that is not
 // the sender's or has a bad display name.
-func checkSender(sender access.IdentityView, session *access.SessionView) error {
+func CheckSender(sender access.IdentityView, session *access.SessionView) error {
 	if sender.ID() <= 0 || (sender.Kind() != access.Agent && sender.Kind() != access.Human) {
 		return bad("no sender")
 	}
