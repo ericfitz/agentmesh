@@ -269,7 +269,9 @@ func TestSchema_ClosedSets(t *testing.T) {
 
 // TestSchema_TaskChecks: the database refuses a message whose content or task
 // columns disagree with its type, two messages of one revision, a task or
-// comment whose columns disagree with its form, and an unknown map kind.
+// comment whose columns disagree with its form, an unknown map kind, and a
+// reference of an unknown type, ordinal 0 or a taken ordinal. A reference's
+// target need not exist (task-23).
 func TestSchema_TaskChecks(t *testing.T) {
 	storetest.EachEngine(t, func(t *testing.T, env *storetest.Env) {
 		d := env.DB.Dialect()
@@ -285,6 +287,7 @@ func TestSchema_TaskChecks(t *testing.T) {
 			mine := " WHERE task_id IN (SELECT id FROM tasks WHERE channel_id = " + p(1) + ")"
 			for _, q := range []string{
 				"DELETE FROM messages WHERE channel_id = " + p(1),
+				"DELETE FROM task_revision_refs" + mine,
 				"DELETE FROM task_revision_maps" + mine,
 				"DELETE FROM task_revisions" + mine,
 				"DELETE FROM tasks WHERE channel_id = " + p(1) + " AND parent_id IS NOT NULL",
@@ -329,6 +332,14 @@ func TestSchema_TaskChecks(t *testing.T) {
 		wantErrClass(t, env, "metadata entry", runtimeExec(t, env, kv, parent, "metadata"), ok)
 		wantErrClass(t, env, "context entry", runtimeExec(t, env, kv, parent, "context"), ok)
 		wantErrClass(t, env, "unknown map kind", runtimeExec(t, env, kv, parent, "bogus"), dialect.Constraint)
+		ref := "INSERT INTO task_revision_refs (task_id, revision, ordinal, ref_type, target_id) VALUES (" + p(1) + ", 1, " + p(2) + ", " + p(3) + ", " + p(4) + ")" //nolint:gosec // dialect text only; values are bound
+		// No task has this id.
+		const nothing = int64(9007199254740991)
+		wantErrClass(t, env, "reference", runtimeExec(t, env, ref, parent, 1, "blocked_by", parent), ok)
+		wantErrClass(t, env, "reference to no task", runtimeExec(t, env, ref, parent, 2, "relates_to", nothing), ok)
+		wantErrClass(t, env, "unknown reference type", runtimeExec(t, env, ref, parent, 3, "bogus", parent), dialect.Constraint)
+		wantErrClass(t, env, "reference ordinal 0", runtimeExec(t, env, ref, parent, 0, "duplicates", parent), dialect.Constraint)
+		wantErrClass(t, env, "a second reference of one ordinal", runtimeExec(t, env, ref, parent, 1, "supersedes", nothing), dialect.UniqueViolation)
 
 		// messages: content exactly on an unredacted chat message, the task
 		// columns exactly on a task message, one message per revision.
@@ -413,8 +424,8 @@ func TestSchema_EveryTableGranted(t *testing.T) {
 				t.Errorf("runtime SELECT on %s: %s", tb.Name, safe(env.DB, err))
 			}
 		}
-		if n != 28 {
-			t.Errorf("%d product tables, want 28", n)
+		if n != 29 {
+			t.Errorf("%d product tables, want 29", n)
 		}
 	})
 }

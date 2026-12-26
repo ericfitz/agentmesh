@@ -63,7 +63,7 @@ func TestLoad_Product(t *testing.T) {
 	}
 	// Every table is created in its final form and granted; three seeds (the
 	// lock rows, the counters rows and the server identity).
-	want := map[dialect.Kind]int{dialect.KindTable: 28, dialect.KindGrant: 28, dialect.KindSeed: 3, dialect.KindIndex: kinds[dialect.KindIndex]}
+	want := map[dialect.Kind]int{dialect.KindTable: 29, dialect.KindGrant: 29, dialect.KindSeed: 3, dialect.KindIndex: kinds[dialect.KindIndex]}
 	if kinds[dialect.KindIndex] < 1 || !reflect.DeepEqual(kinds, want) {
 		t.Fatalf("kinds %v, want %v", kinds, want)
 	}

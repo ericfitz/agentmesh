@@ -18,10 +18,11 @@ import (
 const (
 	CommitOrder = "commit_order"
 	Watch       = "watch"
+	TaskGraph   = "task_graph" // bumped by a request that adds a blocked_by edge (task-21)
 )
 
-// ErrUnknownCounter is Bump's answer for a name that is not a counter; no
-// statement runs.
+// ErrUnknownCounter is Bump's and Value's answer for a name that is not a
+// counter; no statement runs.
 var ErrUnknownCounter = errors.New("counters: unknown counter")
 
 // Bump adds one to the counter name in tx and returns its new value. It
@@ -32,7 +33,7 @@ var ErrUnknownCounter = errors.New("counters: unknown counter")
 // locked until tx ends. A wait of zero or less, or over dialect.MaxWait, is
 // dialect.ErrBadWait, returned before any statement.
 func Bump(ctx context.Context, tx *sql.Tx, d dialect.Dialect, name string, wait time.Duration) (int64, error) {
-	if name != CommitOrder && name != Watch {
+	if !known(name) {
 		return 0, ErrUnknownCounter
 	}
 	v, err := lock(ctx, tx, d, name, wait)
@@ -52,6 +53,22 @@ func Bump(ctx context.Context, tx *sql.Tx, d dialect.Dialect, name string, wait 
 		return 0, errors.New("counters: the " + name + " update changed no row")
 	}
 	return v + 1, nil
+}
+
+func known(name string) bool {
+	return name == CommitOrder || name == Watch || name == TaskGraph
+}
+
+// Value returns the counter's value as q sees it, without locking the row.
+func Value(ctx context.Context, q dialect.Queryer, d dialect.Dialect, name string) (int64, error) {
+	if !known(name) {
+		return 0, ErrUnknownCounter
+	}
+	var v int64
+	if err := q.QueryRowContext(ctx, "SELECT value FROM counters WHERE name = "+d.Placeholder(1), name).Scan(&v); err != nil {
+		return 0, store.Describe(d, "counters: value", err)
+	}
+	return v, nil
 }
 
 // lock locks the counter's row with ForUpdate(wait) and returns its value.
@@ -102,8 +119,8 @@ func NextSeq(ctx context.Context, tx *sql.Tx, d dialect.Dialect, n int, wait tim
 	return last - int64(n) + 1, createdAt.UTC(), nil
 }
 
-// Read returns both counters' values visible to q, in one query: read
-// through a transaction, that includes its own uncommitted bumps.
+// Read returns commit_order's and watch's values visible to q, in one query:
+// read through a transaction, that includes its own uncommitted bumps.
 func Read(ctx context.Context, q dialect.Queryer, d dialect.Dialect) (commitOrder, watch int64, err error) {
 	var c, w sql.NullInt64
 	err = q.QueryRowContext(ctx,

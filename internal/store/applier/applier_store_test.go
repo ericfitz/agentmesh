@@ -301,7 +301,7 @@ func TestApplier_FreshApply(t *testing.T) {
 		for _, n := range f.strings("SELECT name FROM counters") {
 			got[n]++
 		}
-		if want := map[string]int{"commit_order": 1, "watch": 1}; !reflect.DeepEqual(got, want) {
+		if want := map[string]int{"commit_order": 1, "task_graph": 1, "watch": 1}; !reflect.DeepEqual(got, want) {
 			t.Errorf("seed rows = %v, want %v", got, want)
 		}
 		snap := f.snapshot()
@@ -741,8 +741,8 @@ func TestApplier_SeedAtomic(t *testing.T) {
 			t.Errorf("progress = %d, want %d", f.done(), seed-1)
 		}
 		f.mustApply(f.opts("seed-ok", files))
-		if n := count(); n != 2 {
-			t.Errorf("counters has %d rows, want 2", n)
+		if n := count(); n != 3 {
+			t.Errorf("counters has %d rows, want 3", n)
 		}
 	})
 }

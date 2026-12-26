@@ -71,8 +71,8 @@ func TestSchema_ApplyTwice(t *testing.T) {
 			if got := freshSeeds["identities"]; !slices.Equal(got, []string{"server:server"}) {
 				t.Fatalf("identities %q, want the server identity alone", got)
 			}
-			if len(freshSeeds["counters"]) != 2 {
-				t.Fatalf("counters %q, want two rows", freshSeeds["counters"])
+			if len(freshSeeds["counters"]) != 3 {
+				t.Fatalf("counters %q, want three rows", freshSeeds["counters"])
 			}
 		})
 
