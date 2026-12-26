@@ -1,6 +1,6 @@
 # One dependency counter per scope (#256)
 
-Status: draft. Eric chose the approach on 2026-12-26 (approach A below) and decided on 2026-12-25 that the fix comes before the first release.
+Status: approved by Eric, 2026-12-26. On 2026-12-25 Eric decided that the fix comes before the first release.
 
 ## Why
 
@@ -50,7 +50,7 @@ The refusal is `validation` on `references`, also when a `blocks` entry causes i
 
 On both engines, in the existing files:
 
-- **Two scopes do not wait (the regression test).** A transaction in scope one adds an edge and stays open; an edge-adding write in scope two commits meanwhile. On today's code it times out.
+- **Two scopes do not wait (the regression test).** A transaction holds scope one's counter; an edge-adding write in scope two commits meanwhile. It times out when both scopes map to one counter, as today. (Not a whole write left open: that would also hold `commit_order`, which stays server-wide.)
 - **The forced race** (`TestRule_api_72_GraphRace`) moves into a scope. The unscoped counter stays covered by the existing reference and delete tests.
 - **The refusal**, from `Walk`, with nothing written: `references` from a scoped list to another scope's; `blocks` on a create without `references`, from a scoped list to an unscoped one; and `references` from an unscoped list to a scoped one. `relates_to` across scopes is accepted. A cross-scope edge would break the cycle guarantee, so the refusal is tested.
 - **API**: an unscoped caller gets `validation` on `references`. That a scoped agent still gets `not_found` is already tested.
