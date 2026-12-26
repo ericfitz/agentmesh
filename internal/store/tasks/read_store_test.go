@@ -584,23 +584,8 @@ func TestRule_task_52_List(t *testing.T) {
 	})
 }
 
-// remove deletes every row of a task, as a delete of it would.
-func remove(t *testing.T, env *storetest.Env, task int64) {
-	t.Helper()
-	p := env.DB.Dialect().Placeholder(1)
-	for _, stmt := range []string{
-		"DELETE FROM messages WHERE task_id = " + p,
-		"DELETE FROM task_revision_refs WHERE task_id = " + p,
-		"DELETE FROM task_revision_maps WHERE task_id = " + p,
-		"DELETE FROM task_revisions WHERE task_id = " + p,
-		"DELETE FROM tasks WHERE id = " + p,
-	} {
-		ownerExec(t, env, stmt, task)
-	}
-}
-
-// removedWhile runs read up to its revisions, removes task and lets it finish.
-func removedWhile(t *testing.T, env *storetest.Env, task int64, read func(context.Context)) {
+// removedWhile runs read up to its revisions, deletes task and lets it finish.
+func removedWhile(t *testing.T, env *storetest.Env, list, task int64, a Actor, read func(context.Context)) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
@@ -612,7 +597,8 @@ func removedWhile(t *testing.T, env *storetest.Env, task int64, read func(contex
 	case <-done:
 		t.Fatal("the read ended before its revisions")
 	}
-	remove(t, env, task)
+	_, err := deleteIt(ctx, env, list, task, a)
+	check(t, err)
 	release()
 	<-done
 }
@@ -631,7 +617,7 @@ func TestRead_RevisionGone(t *testing.T) {
 			var page []Item
 			var next int64
 			var err error
-			removedWhile(t, env, made[1], func(ctx context.Context) { page, next, _, err = s.List(ctx, q, list, Filter{}, 0, 2) })
+			removedWhile(t, env, list, made[1], a, func(ctx context.Context) { page, next, _, err = s.List(ctx, q, list, Filter{}, 0, 2) })
 			check(t, err)
 			if !slices.Equal(ids(page), made[:1]) || next != made[0] {
 				t.Errorf("List = %v, next %d; want %d", ids(page), next, made[0])
@@ -639,7 +625,7 @@ func TestRead_RevisionGone(t *testing.T) {
 		})
 		t.Run("get", func(t *testing.T) {
 			var err error
-			removedWhile(t, env, made[2], func(ctx context.Context) { _, err = s.Get(ctx, q, list, made[2]) })
+			removedWhile(t, env, list, made[2], a, func(ctx context.Context) { _, err = s.Get(ctx, q, list, made[2]) })
 			if !errors.Is(err, ports.ErrNotFound) {
 				t.Errorf("Get = %v, want ErrNotFound", err)
 			}

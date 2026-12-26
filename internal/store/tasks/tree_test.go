@@ -42,7 +42,7 @@ func TestTree_Order(t *testing.T) {
 	}
 }
 
-func TestTree_Ready(t *testing.T) {
+func TestTree_Startable(t *testing.T) {
 	for _, c := range []struct {
 		name  string
 		node  Node
@@ -67,8 +67,8 @@ func TestTree_Ready(t *testing.T) {
 		if c.child != "" {
 			nodes = append(nodes, Node{ID: 2, Parent: 1, Status: c.child})
 		}
-		if got := NewTree(nodes).Ready(1, c.owner); got != c.want {
-			t.Errorf("%s: Ready = %v, want %v", c.name, got, c.want)
+		if got := NewTree(nodes).Startable(1, c.owner); got != c.want {
+			t.Errorf("%s: Startable = %v, want %v", c.name, got, c.want)
 		}
 	}
 }
@@ -99,7 +99,7 @@ func TestRule_task_52_Hidden(t *testing.T) {
 		}
 	}
 	// 3 and 4 have no subtask: only deferral keeps 3 from being ready.
-	if tr.Ready(3, 0) || !tr.Startable(3, 0) || !tr.Ready(4, 0) {
-		t.Errorf("Ready(3) = %v, Startable(3) = %v, Ready(4) = %v", tr.Ready(3, 0), tr.Startable(3, 0), tr.Ready(4, 0))
+	if tr.Ready(3) || !tr.Startable(3, 0) || !tr.Ready(4) {
+		t.Errorf("Ready(3) = %v, Startable(3) = %v, Ready(4) = %v", tr.Ready(3), tr.Startable(3, 0), tr.Ready(4))
 	}
 }

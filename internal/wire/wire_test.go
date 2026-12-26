@@ -11,7 +11,7 @@ import (
 )
 
 // Nothing is left unwired: Build's app has the start steps in their order and
-// implements exactly the slice's 26 operations and getLiveness. That
+// implements exactly the slice's operations and getLiveness. That
 // handlers.Unsupported() covers the ledger's fifteen list inputs is
 // TestRule_api_13_LedgerMatches.
 func TestWire_NothingUnwired(t *testing.T) {

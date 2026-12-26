@@ -13,12 +13,12 @@ import (
 )
 
 // An abandoned task, a pending one whose owner is retired and one whose
-// deferral has passed are due (task-15, task-16, task-51). Every request brings its list up to date before it reads or writes
-// it (Current); a reclaim is a revision by the server identity (task-64) and is
-// charged to nobody.
+// deferral has passed are due (task-15, task-16, task-51). Every request brings
+// its list up to date before it reads or writes it (Current); a reclaim is a
+// revision by the server identity (task-64) and is charged to nobody.
 
-// ErrUnfinished is Current's answer when every sweep it may make took a full
-// batch, so a list may still have due tasks.
+// ErrUnfinished is Current's and Pass's answer when every sweep they may make
+// of a list took a full batch, so it may still have due tasks.
 var ErrUnfinished = errors.New("tasks: list not up to date")
 
 // retired is the SQL condition that the owner of the task of alias t is retired.
@@ -126,24 +126,17 @@ func (s *Store) dueLists(ctx context.Context, lists []int64) (due []int64, err e
 }
 
 // allDueLists is the probe of every list, for Pass alone.
-func (s *Store) allDueLists(ctx context.Context) ([]int64, error) {
-	q := &dialect.Binder{D: s.db.Dialect()}
-	stmt := s.probe(q, "")
-	rows, err := s.db.SQL().QueryContext(ctx, stmt, q.Args...)
-	if err != nil {
-		return nil, s.db.Describe("tasks: probe", err)
-	}
-	defer func() { _ = rows.Close() }()
-	var due []int64
-	for rows.Next() {
+func (s *Store) allDueLists(ctx context.Context) (due []int64, err error) {
+	err = s.query(ctx, s.db.SQL(), "tasks: probe", func(b *dialect.Binder) string {
+		return s.probe(b, "")
+	}, func(rows *sql.Rows) error {
 		var list int64
-		if err := rows.Scan(&list); err != nil {
-			return nil, s.db.Describe("tasks: probe scan", err)
-		}
+		err := rows.Scan(&list)
 		due = append(due, list)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, s.db.Describe("tasks: probe", err)
+		return err
+	})
+	if err != nil {
+		return nil, err
 	}
 	slices.Sort(due)
 	return due, nil
@@ -175,17 +168,6 @@ func (s *Store) Sweep(ctx context.Context, list int64) (taken int, err error) {
 // the next three find their tasks as those with a revision one past the head.
 func (s *Store) reclaim(ctx context.Context, tx *sql.Tx, list int64) (int, error) {
 	d := s.db.Dialect()
-	exec := func(op, stmt string, args []any) (int, error) {
-		res, err := tx.ExecContext(ctx, stmt, args...)
-		if err != nil {
-			return 0, s.db.Describe(op, err)
-		}
-		n, err := res.RowsAffected()
-		if err != nil {
-			return 0, s.db.Describe(op, err)
-		}
-		return int(n), nil
-	}
 	// next is true of the task of alias t that has a revision past its head.
 	next := func(t string) string {
 		return "EXISTS (SELECT 1 FROM task_revisions n WHERE n.task_id = " + t + ".id AND n.revision = " + t + ".revision + 1)"
@@ -204,7 +186,7 @@ func (s *Store) reclaim(ctx context.Context, tx *sql.Tx, list int64) (int, error
 		" WHERE t.id IN (SELECT h.id FROM tasks h WHERE h.channel_id = " + q.Bind(list)
 	stmt += " AND " + s.due(q, "h")
 	stmt += " ORDER BY h.id" + d.Limit(q.Bind(s.batch)) + ")"
-	if _, err := exec("tasks: reclaim revisions", stmt, q.Args); err != nil {
+	if _, err := s.exec(ctx, tx, "tasks: reclaim revisions", stmt, q.Args); err != nil {
 		return 0, err
 	}
 
@@ -213,7 +195,7 @@ func (s *Store) reclaim(ctx context.Context, tx *sql.Tx, list int64) (int, error
 		" SELECT v.task_id, v.revision + 1, v.map_kind, v.map_key, v.map_value" +
 		" FROM tasks t JOIN task_revision_maps v ON v.task_id = t.id AND v.revision = t.revision" +
 		" WHERE v.map_kind = 'metadata' AND t.channel_id = " + q.Bind(list) + " AND " + next("t")
-	if _, err := exec("tasks: reclaim metadata", stmt, q.Args); err != nil {
+	if _, err := s.exec(ctx, tx, "tasks: reclaim metadata", stmt, q.Args); err != nil {
 		return 0, err
 	}
 
@@ -222,7 +204,7 @@ func (s *Store) reclaim(ctx context.Context, tx *sql.Tx, list int64) (int, error
 		" SELECT f.task_id, f.revision + 1, f.ordinal, f.ref_type, f.target_id" +
 		" FROM tasks t JOIN task_revision_refs f ON f.task_id = t.id AND f.revision = t.revision" +
 		" WHERE t.channel_id = " + q.Bind(list) + " AND " + next("t")
-	if _, err := exec("tasks: reclaim references", stmt, q.Args); err != nil {
+	if _, err := s.exec(ctx, tx, "tasks: reclaim references", stmt, q.Args); err != nil {
 		return 0, err
 	}
 
@@ -232,7 +214,7 @@ func (s *Store) reclaim(ctx context.Context, tx *sql.Tx, list int64) (int, error
 		" (SELECT n.status, n.owner_id, n.leased_until, n.deferred, n.deferred_until FROM task_revisions n" +
 		" WHERE n.task_id = tasks.id AND n.revision = tasks.revision + 1), revision = revision + 1" +
 		" WHERE channel_id = " + q.Bind(list) + " AND " + next("tasks")
-	n, err := exec("tasks: reclaim heads", stmt, q.Args)
+	n, err := s.exec(ctx, tx, "tasks: reclaim heads", stmt, q.Args)
 	if err != nil || n == 0 {
 		return 0, err
 	}

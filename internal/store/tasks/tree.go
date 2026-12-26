@@ -100,9 +100,8 @@ func (t *Tree) Hidden(id int64) bool {
 	return false
 }
 
-// Ready is task-34 for owner 0 and task-35's owner form otherwise: Startable
-// and not Hidden.
-func (t *Tree) Ready(id, owner int64) bool { return t.Startable(id, owner) && !t.Hidden(id) }
+// Ready is task-34: Startable with no owner, and not Hidden.
+func (t *Tree) Ready(id int64) bool { return t.Startable(id, 0) && !t.Hidden(id) }
 
 // Startable is Ready without the deferral terms: pending, owned by owner (0:
 // unowned), not blocked and without an open subtask. It is what the ready

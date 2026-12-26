@@ -41,15 +41,11 @@ func (s *Store) appendHeads(ctx context.Context, tx *sql.Tx, n int, cols, rest f
 		" SELECT " + seq() + ", t.channel_id, " + cols(q)
 	stmt += ", " + d.TimeParam(q.Bind(at)) + ", 'task', " + seq() + ", " + q.Bind(d.Bool(false))
 	stmt += " FROM tasks t " + rest(q)
-	res, err := tx.ExecContext(ctx, stmt, q.Args...)
+	wrote, err := s.exec(ctx, tx, "tasks: messages of the heads", stmt, q.Args)
 	if err != nil {
-		return 0, at, s.db.Describe("tasks: messages of the heads", err)
+		return 0, at, err
 	}
-	wrote, err := res.RowsAffected()
-	if err != nil {
-		return 0, at, s.db.Describe("tasks: messages of the heads", err)
-	}
-	if wrote != int64(n) {
+	if wrote != n {
 		return 0, at, fmt.Errorf("tasks: %d task heads and %d messages", n, wrote)
 	}
 	return first, at, nil
@@ -89,12 +85,6 @@ func (s *Store) Delete(ctx context.Context, tx *sql.Tx, list, task int64, a Acto
 		return Item{}, err
 	}
 
-	exec := func(q *dialect.Binder, stmt string) error {
-		if _, err := tx.ExecContext(ctx, stmt, q.Args...); err != nil {
-			return s.db.Describe("tasks: delete", err)
-		}
-		return nil
-	}
 	// The rows that name a doomed task go first, each statement choosing them
 	// by the heads, which stay until their messages are written.
 	for _, table := range []string{"task_revision_refs", "task_revision_maps", "messages", "task_revisions"} {
@@ -104,7 +94,7 @@ func (s *Store) Delete(ctx context.Context, tx *sql.Tx, list, task int64, a Acto
 			stmt += "channel_id = " + q.Bind(list) + " AND "
 		}
 		stmt += "task_id IN (SELECT h.id FROM tasks h WHERE " + doomed(q, "h", list, task) + ")"
-		if err := exec(q, stmt); err != nil {
+		if _, err := s.exec(ctx, tx, "tasks: delete", stmt, q.Args); err != nil {
 			return Item{}, err
 		}
 	}
@@ -133,7 +123,7 @@ func (s *Store) Delete(ctx context.Context, tx *sql.Tx, list, task int64, a Acto
 		if commentsOnly {
 			stmt += " AND tasks.id <> " + q.Bind(task)
 		}
-		if err := exec(q, stmt); err != nil {
+		if _, err := s.exec(ctx, tx, "tasks: delete", stmt, q.Args); err != nil {
 			return Item{}, err
 		}
 	}

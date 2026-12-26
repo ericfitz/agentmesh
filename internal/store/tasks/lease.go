@@ -20,15 +20,8 @@ func (s *Store) TakeLease(ctx context.Context, holder string, ttl time.Duration)
 	stmt := "UPDATE maintenance_lease SET holder = " + q.Bind(holder)
 	stmt += ", expires_at = " + q.D.NowPlusMillis(q.Bind(ttl.Milliseconds()))
 	stmt += " WHERE holder = " + q.Bind(holder) + " OR expires_at <= " + q.D.Now()
-	res, err := s.db.SQL().ExecContext(ctx, stmt, q.Args...)
-	if err != nil {
-		return false, s.db.Describe("tasks: take the maintenance lease", err)
-	}
-	n, err := res.RowsAffected()
-	if err != nil {
-		return false, s.db.Describe("tasks: take the maintenance lease", err)
-	}
-	return n == 1, nil
+	n, err := s.exec(ctx, s.db.SQL(), "tasks: take the maintenance lease", stmt, q.Args)
+	return n == 1, err
 }
 
 // ReleaseLease frees the lease when holder has it, so that another can take it

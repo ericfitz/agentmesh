@@ -114,7 +114,7 @@ func TestRule_task_24_Delete(t *testing.T) {
 
 		parent := add(t, env, list, a, NewTask{Subject: "parent"})
 		child := add(t, env, list, a, NewTask{Subject: "child", Parent: &parent})
-		comment(parent)
+		live := comment(parent)
 		charged = nil
 		held := footprints([]int64{parent, child})
 		var refusal *Refusal
@@ -162,16 +162,20 @@ func TestRule_task_24_Delete(t *testing.T) {
 		if n := counter(t, env, counters.TaskGraph); n != graph {
 			t.Errorf("task_graph moved from %d to %d", graph, n)
 		}
-		page, err := messages.NewStore(env.DB).History(t.Context(), env.DB.SQL(),
-			messages.HistoryQuery{ChannelID: list, After: new(got.Seq - 1), Limit: 3})
+		// Newest first, History reorders what it read: the three deleted, then
+		// the live comment before them.
+		page, err := messages.NewStore(env.DB).History(t.Context(), env.DB.SQL(), messages.HistoryQuery{ChannelID: list, Limit: 4})
 		check(t, err)
-		if len(page.Items) != 3 {
-			t.Fatalf("history has %d messages from seq %d", len(page.Items), got.Seq)
+		if len(page.Items) != 4 {
+			t.Fatalf("history has %d messages", len(page.Items))
 		}
-		for i, m := range page.Items {
-			if m.Task != nil || m.Deleted == nil || *m.Deleted != (messages.TaskKey{TaskID: ids[i], Revision: revisions[i]}) {
+		for i, m := range page.Items[:3] {
+			if want := (messages.TaskKey{TaskID: ids[2-i], Revision: revisions[2-i]}); m.Task != nil || m.Deleted == nil || *m.Deleted != want {
 				t.Errorf("message %d = %+v", i, m)
 			}
+		}
+		if m := page.Items[3]; m.Deleted != nil || m.Task == nil || m.Task.TaskID != live {
+			t.Errorf("the live message = %+v", m)
 		}
 		if _, err := deleteIt(t.Context(), env, list, doomed, a); !errors.Is(err, ports.ErrNotFound) {
 			t.Errorf("second delete: %v", err)

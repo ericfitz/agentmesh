@@ -182,7 +182,7 @@ func (s *Store) WriteTaskRevision(ctx context.Context, tx *sql.Tx, rev TaskRevis
 // locked until tx ends, and no statement follows the insert. An empty revs is
 // an error and takes no seq.
 func (s *Store) AppendTasks(ctx context.Context, tx *sql.Tx, sender access.IdentityView, session *access.SessionView, revs []TaskRevision) ([]TaskRevision, error) {
-	if err := checkSender(sender, session); err != nil {
+	if err := CheckSender(sender, session); err != nil {
 		return nil, err
 	}
 	d := s.db.Dialect()

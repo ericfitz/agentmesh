@@ -491,28 +491,32 @@ const maxBlocks = 10000
 func (s *Store) grouped(ctx context.Context, q dialect.Queryer, op string, ids []int64,
 	stmt func(b *dialect.Binder, group []int64) string, scan func(*sql.Rows) error,
 ) error {
-	one := func(group []int64) error {
-		b := &dialect.Binder{D: s.db.Dialect()}
-		text := stmt(b, group)
-		rows, err := q.QueryContext(ctx, text, b.Args...)
-		if err != nil {
-			return s.db.Describe(op, err)
-		}
-		defer func() { _ = rows.Close() }()
-		for rows.Next() {
-			if err := scan(rows); err != nil {
-				return s.db.Describe(op, err)
-			}
-		}
-		if err := rows.Err(); err != nil {
-			return s.db.Describe(op, err)
-		}
-		return nil
-	}
 	for _, group := range groups(ids) {
-		if err := one(group); err != nil {
+		if err := s.query(ctx, q, op, func(b *dialect.Binder) string { return stmt(b, group) }, scan); err != nil {
 			return err
 		}
+	}
+	return nil
+}
+
+// query runs the statement that stmt builds and calls scan for each of its rows.
+func (s *Store) query(ctx context.Context, q dialect.Queryer, op string,
+	stmt func(b *dialect.Binder) string, scan func(*sql.Rows) error,
+) error {
+	b := &dialect.Binder{D: s.db.Dialect()}
+	text := stmt(b)
+	rows, err := q.QueryContext(ctx, text, b.Args...)
+	if err != nil {
+		return s.db.Describe(op, err)
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		if err := scan(rows); err != nil {
+			return s.db.Describe(op, err)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return s.db.Describe(op, err)
 	}
 	return nil
 }

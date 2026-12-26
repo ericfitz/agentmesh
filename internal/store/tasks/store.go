@@ -32,6 +32,22 @@ func NewStore(db *store.DB, grace time.Duration) *Store {
 	return &Store{db: db, channels: channels.NewStore(db), messages: messages.NewStore(db), grace: grace, batch: 100, sweeps: 10}
 }
 
+// exec runs one statement on e and returns the number of rows it affected.
+func (s *Store) exec(ctx context.Context, e interface {
+	ExecContext(context.Context, string, ...any) (sql.Result, error)
+}, op, stmt string, args []any,
+) (int, error) {
+	res, err := e.ExecContext(ctx, stmt, args...)
+	if err != nil {
+		return 0, s.db.Describe(op, err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return 0, s.db.Describe(op, err)
+	}
+	return int(n), nil
+}
+
 // Item is a revision and, when Derived, the fields derived from the list's present state.
 type Item struct {
 	messages.TaskRevision
@@ -130,7 +146,7 @@ func derive(t *Tree, r messages.TaskRevision, comments int) Item {
 	it := Item{TaskRevision: r, Derived: true, CommentCount: comments}
 	if !r.Comment {
 		n, _ := t.Node(r.TaskID)
-		it.Depth, it.Ready, it.Blocked = t.Depth(r.TaskID), t.Ready(r.TaskID, 0), n.Blocked
+		it.Depth, it.Ready, it.Blocked = t.Depth(r.TaskID), t.Ready(r.TaskID), n.Blocked
 	}
 	return it
 }
