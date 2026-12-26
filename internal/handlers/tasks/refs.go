@@ -1,0 +1,166 @@
+package tasks
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"maps"
+	"slices"
+
+	"github.com/ericfitz/agentmesh/internal/access"
+	"github.com/ericfitz/agentmesh/internal/api"
+	"github.com/ericfitz/agentmesh/internal/handlers/kit"
+	"github.com/ericfitz/agentmesh/internal/problem"
+	"github.com/ericfitz/agentmesh/internal/store/messages"
+	"github.com/ericfitz/agentmesh/internal/store/ports"
+	storetasks "github.com/ericfitz/agentmesh/internal/store/tasks"
+)
+
+// Nothing here calls kit.NoteChannel: only the request's own list is logged,
+// by its operation (log-02).
+
+// dependencies turns a request's references and blocks into the store's. An
+// entry without a channel is in the request's list. named is each reference's
+// target and list.
+func dependencies(own int64, references *[]api.TaskReferenceInput, blocks *[]api.TaskLinkInput) (refs []messages.TaskRef, named, blocked []storetasks.Link) {
+	listOf := func(channel *api.ChannelId) int64 {
+		if channel == nil {
+			return own
+		}
+		return *channel
+	}
+	if references != nil {
+		for _, r := range *references {
+			refs = append(refs, messages.TaskRef{Type: string(r.Type), Target: r.Task})
+			named = append(named, storetasks.Link{Task: r.Task, List: listOf(r.Channel)})
+		}
+	}
+	if blocks != nil {
+		for _, l := range *blocks {
+			blocked = append(blocked, storetasks.Link{Task: l.Task, List: listOf(l.Channel)})
+		}
+	}
+	return refs, named, blocked
+}
+
+// targets decides every list other than own that the request names, in request
+// order (a reference: read; a blocks entry: write), then checks that every
+// named task is in its list. It returns the lists of the blocks entries other
+// than own, each with the caller's subscription, which the locked decision
+// needs. An unknown list, a hidden one and a task not in its list are one
+// not_found (task-21, task-22).
+func (h Handlers) targets(ctx context.Context, p access.Principal, own int64, references, blocks []storetasks.Link) (map[int64]bool, error) {
+	blockLists := map[int64]bool{}
+	for i, l := range slices.Concat(references, blocks) {
+		if l.List == own {
+			continue
+		}
+		write := i >= len(references)
+		ch, acl, sub, err := h.s.Channels.Load(ctx, h.d.DB.SQL(), p.IdentityID(), l.List)
+		if err != nil {
+			return nil, kit.Problem(h.d, err)
+		}
+		if dec := access.TaskTarget(p, write, ch.View, acl, sub, h.d.Settings.Access); !dec.Allowed() {
+			return nil, denied(dec)
+		}
+		if write {
+			blockLists[l.List] = sub
+		}
+	}
+	ok, err := h.s.Tasks.Holds(ctx, h.d.DB.SQL(), slices.Concat(references, blocks))
+	if err != nil {
+		return nil, kit.Problem(h.d, err)
+	}
+	if !ok {
+		return nil, problem.New(problem.NotFound, "The object was not found.")
+	}
+	return blockLists, nil
+}
+
+// readers decides, once each, whether p may read the lists. A list that is
+// gone is not readable.
+func (h Handlers) readers(ctx context.Context, p access.Principal, lists []int64) (map[int64]bool, error) {
+	out := map[int64]bool{}
+	for _, list := range lists {
+		if _, done := out[list]; done {
+			continue
+		}
+		ch, acl, _, err := h.s.Channels.Load(ctx, h.d.DB.SQL(), p.IdentityID(), list)
+		if errors.Is(err, ports.ErrNotFound) {
+			out[list] = false
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		out[list] = access.MayRead(p, ch.View, acl, h.d.Settings.Access)
+	}
+	return out, nil
+}
+
+// view decides which lists of a response p may read, those of also (the
+// request's own and blocks lists) included, and brings up to date also and the readable lists whose tasks' status the response shows: those
+// of named and of the references of tasks and targets. A list that only names
+// one of tasks is decided and never brought up to date. targets must come from
+// references stored on tasks of own, never from the request.
+func (h Handlers) view(ctx context.Context, p access.Principal, own int64, tasks, targets []int64, named []storetasks.Link, also []int64) (map[int64]bool, error) {
+	shown, naming, err := h.s.Tasks.Lists(ctx, h.d.DB.SQL(), own, tasks, targets)
+	if err != nil {
+		return nil, err
+	}
+	for _, l := range named {
+		shown = append(shown, l.List)
+	}
+	readable, err := h.readers(ctx, p, slices.Concat([]int64{own}, shown, naming, also))
+	if err != nil {
+		return nil, err
+	}
+	for _, list := range shown {
+		if list != own && readable[list] {
+			also = append(also, list)
+		}
+	}
+	return readable, h.current(ctx, also...)
+}
+
+// show resolves p's view of items read from own (task-23). A list that came to
+// name a task after it was decided is shown as not readable.
+func (h Handlers) show(ctx context.Context, p access.Principal, own int64, items []storetasks.Item) error {
+	var tasks, targets []int64
+	for _, it := range items {
+		if it.Derived {
+			tasks = append(tasks, it.TaskID)
+			continue
+		}
+		for _, r := range it.References {
+			targets = append(targets, r.Target)
+		}
+	}
+	readable, err := h.view(ctx, p, own, tasks, targets, nil, nil)
+	if err != nil {
+		return err
+	}
+	return h.s.Tasks.Show(ctx, h.d.DB.SQL(), items, readable)
+}
+
+// lockLists locks own and the blocks lists, each once, in ascending id, and
+// decides every blocks list again on the ACL it locked. It returns own's view
+// and ACL for the operation's own decision.
+func (h Handlers) lockLists(ctx context.Context, tx *sql.Tx, lp access.Principal, own int64, blockLists map[int64]bool) (view access.ChannelView, entries []access.Entry, err error) {
+	lists := append(slices.Collect(maps.Keys(blockLists)), own)
+	slices.Sort(lists)
+	for _, list := range lists {
+		ch, acl, err := h.lockList(ctx, tx, list)
+		if err != nil {
+			return view, nil, err
+		}
+		if list == own {
+			view, entries = ch, acl
+			continue
+		}
+		if dec := access.TaskTarget(lp, true, ch, acl, blockLists[list], h.d.Settings.Access); !dec.Allowed() {
+			return view, nil, denied(dec)
+		}
+	}
+	return view, entries, nil
+}

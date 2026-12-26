@@ -44,12 +44,8 @@ var unsupportedInputs = []unsupportedInput{
 	{"watch", "query", "exclude_origin_system", ""},
 	{"createChannel", "body", "acl[].permissions", "relay"},
 	{"openSession", "body", "context", ""},
-	{"createTask", "body", "references", ""},
-	{"createTask", "body", "blocks", ""},
 	{"createTask", "body", "deferred", ""},
 	{"createTask", "body", "deferred_until", ""},
-	{"updateTask", "body", "references", ""},
-	{"updateTask", "body", "blocks", ""},
 	{"listTasks", "query", "include_deferred", ""},
 }
 
@@ -65,8 +61,8 @@ func TestRule_api_13_LedgerMatches(t *testing.T) {
 		}
 		want[row] = 1
 	}
-	if len(unsupportedInputs) != 25 || len(forms) != 3 || len(want) != 22 {
-		t.Fatal("expected 22 distinct list inputs and three token exchange inputs")
+	if len(unsupportedInputs) != 21 || len(forms) != 3 || len(want) != 18 {
+		t.Fatal("expected 18 distinct list inputs and three token exchange inputs")
 	}
 	got := make(map[unsupportedInput]int)
 	for _, item := range handlers.Unsupported() {
@@ -215,8 +211,7 @@ func TestRule_api_13_Inputs(t *testing.T) {
 					}
 				}
 			case "createTask", "updateTask":
-				link := []map[string]any{{"task": 1}}
-				value := map[string]any{"blocks": link, "references": []map[string]any{{"task": 1, "type": "relates_to"}}, "deferred": true, "deferred_until": "2030-01-01T00:00:00Z"}[row.member]
+				value := map[string]any{"deferred": true, "deferred_until": "2030-01-01T00:00:00Z"}[row.member]
 				body := map[string]any{"subject": "probe", row.member: value}
 				for _, ch := range []string{channel, missing, hidden} {
 					if row.op == "createTask" {
