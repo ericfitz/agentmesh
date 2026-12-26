@@ -273,8 +273,8 @@ func TestList_CursorTaskMoved(t *testing.T) {
 	})
 }
 
-// refer appends references to task's current revision with owner SQL: no write
-// stores them yet.
+// refer appends references to task's current revision with owner SQL, so that a
+// read or a reclaim is tested without a write.
 func refer(t *testing.T, env *storetest.Env, task int64, typ string, targets ...int64) {
 	t.Helper()
 	revision := head(t, env, task).Revision

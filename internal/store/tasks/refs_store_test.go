@@ -40,7 +40,7 @@ func walked(t *testing.T, env *storetest.Env, list, task int64, a Actor, p Patch
 	t.Helper()
 	w, err := walkIt(t, env, list, task, p.References, p.Blocks...)
 	check(t, err)
-	p.Walked = w
+	a.Walked = w
 	got, err := patch(t, env, list, task, a, p)
 	check(t, err)
 	return got
@@ -117,7 +117,8 @@ func TestRule_task_22_Lists(t *testing.T) {
 		blocks := []Link{{far, other}, {near, own}}
 		w, err := walkIt(t, env, own, 0, waits(blocker), blocks...)
 		check(t, err)
-		made, err := create(t, env, own, ay, NewTask{Subject: "new", References: *waits(blocker), Blocks: blocks, Walked: w})
+		ay.Walked = w
+		made, err := create(t, env, own, ay, NewTask{Subject: "new", References: *waits(blocker), Blocks: blocks})
 		check(t, err)
 
 		written := func(list, task int64) Item {
@@ -189,7 +190,7 @@ func TestRule_task_61_References(t *testing.T) {
 		if got.Revision != 4 || !slices.Equal(got.References, *waits(second)) || graph() != at+2 {
 			t.Errorf("replaced = %+v", got)
 		}
-		got = walked(t, env, list, task, a, Patch{Remove: []string{"references"}})
+		got = walked(t, env, list, task, a, Patch{References: waits()})
 		if got.Revision != 5 || got.References != nil || graph() != at+2 || got.Blocked || !got.Ready {
 			t.Errorf("removed = %+v", got)
 		}
@@ -251,7 +252,9 @@ func TestRule_api_72_GraphRace(t *testing.T) {
 		w, err := walkIt(t, env, own, task[0], waits(task[1]))
 		check(t, err)
 		walked(t, env, own, task[2], ay, Patch{References: waits(task[3])})
-		_, err = patch(t, env, own, task[0], ax, Patch{References: waits(task[1]), Walked: w})
+		late := ax
+		late.Walked = w
+		_, err = patch(t, env, own, task[0], late, Patch{References: waits(task[1])})
 		check(t, err)
 		if graph() != at+2 {
 			t.Fatalf("task_graph moved %d, want 2", graph()-at)
@@ -261,13 +264,13 @@ func TestRule_api_72_GraphRace(t *testing.T) {
 		// second makes x wait for waiter.
 		blocked := add(t, env, own, ax, NewTask{Subject: "x"})
 		n := NewTask{Subject: "new", References: *waits(blocked), Blocks: []Link{{waiter, other}}}
-		n.Walked, err = walkIt(t, env, own, 0, &n.References, n.Blocks...)
+		late.Walked, err = walkIt(t, env, own, 0, &n.References, n.Blocks...)
 		check(t, err)
 		walked(t, env, own, blocked, ay, Patch{References: waits(waiter)})
 		before, beforeOther, refs := rows(t, env, own), rows(t, env, other), refCount(t, env, own, other)
 		at, order := graph(), counter(t, env, counters.CommitOrder)
 
-		_, lost := create(t, env, own, ax, n)
+		_, lost := create(t, env, own, late, n)
 		_, byWalk := walkIt(t, env, own, 0, &n.References, n.Blocks...)
 		var r *Refusal
 		if !errors.As(lost, &r) || !reflect.DeepEqual(lost, byWalk) {

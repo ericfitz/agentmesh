@@ -98,11 +98,17 @@ func (h Handlers) readers(ctx context.Context, p access.Principal, lists []int64
 	return out, nil
 }
 
-// view decides which lists of a response p may read, those of also (the
-// request's own and blocks lists) included, and brings up to date also and the readable lists whose tasks' status the response shows: those
-// of named and of the references of tasks and targets. A list that only names
-// one of tasks is decided and never brought up to date. targets must come from
-// references stored on tasks of own, never from the request.
+// view decides which lists of a response p may read, and returns that
+// decision. It decides own, the lists in also (the request's blocks lists), the
+// lists of named and of the references of tasks and targets, and the lists
+// that name one of tasks.
+//
+// It then brings up to date the lists in also, and each readable list of named
+// or of a reference, because the response shows the status of its tasks. A
+// list that only names one of tasks is never brought up to date.
+//
+// targets must come from references stored on tasks of own, never from the
+// request.
 func (h Handlers) view(ctx context.Context, p access.Principal, own int64, tasks, targets []int64, named []storetasks.Link, also []int64) (map[int64]bool, error) {
 	shown, naming, err := h.s.Tasks.Lists(ctx, h.d.DB.SQL(), own, tasks, targets)
 	if err != nil {

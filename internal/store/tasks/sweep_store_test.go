@@ -6,7 +6,6 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"fmt"
 	"reflect"
 	"slices"
 	"testing"
@@ -341,24 +340,6 @@ func TestSweep_SecondRun(t *testing.T) {
 	})
 }
 
-// refRows reads the references of one revision, each as ordinal type target.
-func refRows(t *testing.T, env *storetest.Env, task, revision int64) []string {
-	t.Helper()
-	p := env.DB.Dialect().Placeholder
-	q, err := env.DB.SQL().QueryContext(t.Context(), "SELECT ordinal, ref_type, target_id FROM task_revision_refs WHERE task_id = "+p(1)+" AND revision = "+p(2)+" ORDER BY ordinal", task, revision) //nolint:gosec // dialect placeholders only
-	check(t, err)
-	defer func() { check(t, q.Close()) }()
-	var got []string
-	for q.Next() {
-		var ordinal, target int64
-		var typ string
-		check(t, q.Scan(&ordinal, &typ, &target))
-		got = append(got, fmt.Sprintf("%d %s %d", ordinal, typ, target))
-	}
-	check(t, q.Err())
-	return got
-}
-
 func TestSweep_KeepsReferences(t *testing.T) {
 	storetest.EachEngine(t, func(t *testing.T, env *storetest.Env) {
 		x, gone := fixture.NewAgent(t, env), fixture.NewAgent(t, env)
@@ -370,23 +351,18 @@ func TestSweep_KeepsReferences(t *testing.T) {
 		check(t, err)
 		later := time.Now().UTC().Add(time.Hour)
 		task := running(t, env, list, a, gone.ID, &later)
-		before := head(t, env, task).Revision
-		p := env.DB.Dialect().Placeholder
-		ins := "INSERT INTO task_revision_refs (task_id, revision, ordinal, ref_type, target_id) VALUES (" + p(1) + ", " + p(2) + ", " + p(3) + ", " + p(4) + ", " + p(5) + ")" //nolint:gosec // dialect placeholders only
-		ownerExec(t, env, ins, task, before, 1, "blocked_by", first.TaskID)
-		ownerExec(t, env, ins, task, before, 2, "relates_to", second.TaskID)
-		want := []string{fmt.Sprintf("1 blocked_by %d", first.TaskID), fmt.Sprintf("2 relates_to %d", second.TaskID)}
+		refer(t, env, task, "blocked_by", first.TaskID)
+		refer(t, env, task, "relates_to", second.TaskID)
+		before := head(t, env, task)
 		retire(t, env, gone.ID)
 
 		check(t, newStore(env).Current(t.Context(), list))
 		got := head(t, env, task)
-		if got.Status != "pending" || got.Revision != before+1 {
+		if got.Status != "pending" || got.Revision != before.Revision+1 {
 			t.Fatalf("reclaim = %+v", got)
 		}
-		for _, revision := range []int64{before, before + 1} {
-			if refs := refRows(t, env, task, revision); !slices.Equal(refs, want) {
-				t.Errorf("revision %d: references %v, want %v", revision, refs, want)
-			}
+		if len(before.References) != 2 || !slices.Equal(got.References, before.References) {
+			t.Errorf("references %v, want the two of %v", got.References, before.References)
 		}
 	})
 }

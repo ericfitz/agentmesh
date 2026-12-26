@@ -46,14 +46,18 @@ func listMessages(t *testing.T, in *apitest.Instance, a fixture.Agent, list int6
 	return items(get(t, in, a, fmt.Sprintf("/v1/channels/%d/messages?limit=200", list)))
 }
 
-// problemBody is the problem without its request id.
-func problemBody(t *testing.T, raw []byte) []byte {
+// problemBody is the problem without its request id and the members of drop. A
+// stored refusal replays with a fixed detail (api-52), so a replay drops detail.
+func problemBody(t *testing.T, raw []byte, drop ...string) []byte {
 	t.Helper()
 	var p obj
 	if err := json.Unmarshal(raw, &p); err != nil {
 		t.Fatal(err)
 	}
 	delete(p, "request_id")
+	for _, member := range drop {
+		delete(p, member)
+	}
 	out, err := json.Marshal(p)
 	if err != nil {
 		t.Fatal(err)
@@ -230,23 +234,6 @@ func TestRule_task_22_Blocks(t *testing.T) {
 	}
 }
 
-// replayed is the problem a stored refusal replays with: api-52 keeps its code
-// and errors, and the detail is the server's fixed replay text.
-func replayed(t *testing.T, raw []byte) []byte {
-	t.Helper()
-	var p obj
-	if err := json.Unmarshal(raw, &p); err != nil {
-		t.Fatal(err)
-	}
-	delete(p, "request_id")
-	delete(p, "detail")
-	out, err := json.Marshal(p)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return out
-}
-
 // cycle holds two lists, a task in each, and the refusal of a self-reference.
 func cycle(t *testing.T) (in *apitest.Instance, a fixture.Agent, l1, l2, t1, t2 int64, want []byte) {
 	t.Helper()
@@ -278,7 +265,7 @@ func TestRule_task_21_Cycle(t *testing.T) {
 			t.Errorf("%v: HTTP %d %s", r.body, status, apitest.Redact(raw))
 		}
 		status, again := in.Do(t, "PATCH", r.path, &a, r.body, "Idempotency-Key", key)
-		if status != 400 || !bytes.Equal(replayed(t, again), replayed(t, raw)) {
+		if status != 400 || !bytes.Equal(problemBody(t, again, "detail"), problemBody(t, raw, "detail")) {
 			t.Errorf("replay of %v: HTTP %d %s", r.body, status, apitest.Redact(again))
 		}
 	}
@@ -295,7 +282,7 @@ func TestRule_api_72_GraphRace(t *testing.T) {
 		t.Errorf("the losing write %s, want %s", got, want)
 	}
 	status, raw := in.Do(t, "PATCH", taskURL(l1, t1), &a, body, "Idempotency-Key", key)
-	if status != 400 || !bytes.Equal(replayed(t, raw), replayed(t, want)) {
+	if status != 400 || !bytes.Equal(problemBody(t, raw, "detail"), problemBody(t, want, "detail")) {
 		t.Errorf("retry: HTTP %d %s", status, apitest.Redact(raw))
 	}
 	if messageCount(t, in, l1) != one || messageCount(t, in, l2) != two {

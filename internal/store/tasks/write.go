@@ -29,6 +29,7 @@ type Actor struct {
 	Context  map[string]string
 	Charge   func(stored int64) error
 	Readable map[int64]bool // the lists the writer may read, for Show; a list with no entry is not readable
+	Walked   Walked         // the walk made before the locks, when the request made one
 }
 
 // Create adds a task or comment to the list.
@@ -42,20 +43,20 @@ func (s *Store) Create(ctx context.Context, tx *sql.Tx, list int64, a Actor, n N
 		return Item{}, err
 	}
 	next.ChannelID = list
-	return s.write(ctx, tx, a, nodes, messages.TaskRevision{}, next, 0, n.Blocks, n.Walked)
+	return s.write(ctx, tx, a, nodes, messages.TaskRevision{}, next, 0, n.Blocks)
 }
 
 // Update changes a task or comment. When p changes nothing of it, it returns
 // the current revision, and writes at most the revisions of p.Blocks.
 func (s *Store) Update(ctx context.Context, tx *sql.Tx, list, task int64, a Actor, p Patch) (Item, error) {
-	return s.change(ctx, tx, list, task, a, p.Blocks, p.Walked, func(t *Tree, cur messages.TaskRevision, now time.Time) (messages.TaskRevision, bool, error) {
+	return s.change(ctx, tx, list, task, a, p.Blocks, func(t *Tree, cur messages.TaskRevision, now time.Time) (messages.TaskRevision, bool, error) {
 		return update(t, cur, p, now)
 	})
 }
 
 // Claim makes the writer the owner of a pending task (task-12).
 func (s *Store) Claim(ctx context.Context, tx *sql.Tx, list, task int64, a Actor, leasedUntil *time.Time) (Item, error) {
-	return s.change(ctx, tx, list, task, a, nil, Walked{}, func(t *Tree, cur messages.TaskRevision, now time.Time) (messages.TaskRevision, bool, error) {
+	return s.change(ctx, tx, list, task, a, nil, func(t *Tree, cur messages.TaskRevision, now time.Time) (messages.TaskRevision, bool, error) {
 		n, _ := t.Node(cur.TaskID)
 		next, err := claim(cur, n.Blocked, a.Sender.ID(), leasedUntil, now)
 		return next, true, err
@@ -64,14 +65,14 @@ func (s *Store) Claim(ctx context.Context, tx *sql.Tx, list, task int64, a Actor
 
 // Release returns an in_progress task to pending (task-13).
 func (s *Store) Release(ctx context.Context, tx *sql.Tx, list, task int64, a Actor) (Item, error) {
-	return s.change(ctx, tx, list, task, a, nil, Walked{}, func(_ *Tree, cur messages.TaskRevision, _ time.Time) (messages.TaskRevision, bool, error) {
+	return s.change(ctx, tx, list, task, a, nil, func(_ *Tree, cur messages.TaskRevision, _ time.Time) (messages.TaskRevision, bool, error) {
 		next, err := release(cur)
 		return next, true, err
 	})
 }
 
 // change writes the revision that decide makes of a task's current one.
-func (s *Store) change(ctx context.Context, tx *sql.Tx, list, task int64, a Actor, blocks []Link, walked Walked,
+func (s *Store) change(ctx context.Context, tx *sql.Tx, list, task int64, a Actor, blocks []Link,
 	decide func(*Tree, messages.TaskRevision, time.Time) (messages.TaskRevision, bool, error),
 ) (Item, error) {
 	nodes, err := s.lock(ctx, tx, list, blocks)
@@ -91,7 +92,7 @@ func (s *Store) change(ctx context.Context, tx *sql.Tx, list, task int64, a Acto
 	} else {
 		next = cur
 	}
-	return s.write(ctx, tx, a, nodes, cur, next, comments, blocks, walked)
+	return s.write(ctx, tx, a, nodes, cur, next, comments, blocks)
 }
 
 // lock locks the request's list and the list of every blocks entry, each once,
@@ -178,7 +179,7 @@ func (s *Store) load(ctx context.Context, tx *sql.Tx, list, task int64) (cur mes
 // all first, and takes its counters last: task_graph when an edge is new, then
 // commit_order with the messages. cur is zero on create.
 func (s *Store) write(ctx context.Context, tx *sql.Tx, a Actor, nodes []Node, cur, next messages.TaskRevision,
-	comments int, blocks []Link, walked Walked,
+	comments int, blocks []Link,
 ) (Item, error) {
 	task := cur.TaskID // 0 until a new task has its head
 	// Before the targets are read: this one would be a second revision of the task.
@@ -195,16 +196,14 @@ func (s *Store) write(ctx context.Context, tx *sql.Tx, a Actor, nodes []Node, cu
 	if own {
 		revs = append([]messages.TaskRevision{next}, targets...)
 	}
-	var total, size int64 // of all the messages, and of the task's own
+	var total int64 // of all the messages
 	for i := range revs {
 		revs[i].Context = a.Context
 		if revs[i], err = messages.StoredTaskRevision(revs[i]); err != nil {
 			return Item{}, err
 		}
 		_, n := messages.TaskSizes(revs[i])
-		if total += n; own && i == 0 {
-			size = n
-		}
+		total += n
 	}
 	if len(revs) > 0 {
 		if err := a.Charge(total); err != nil {
@@ -236,7 +235,7 @@ func (s *Store) write(ctx context.Context, tx *sql.Tx, a Actor, nodes []Node, cu
 			if err != nil {
 				return Item{}, err
 			}
-			node := Node{ID: task, Parent: id(shown.ParentID), Rank: shown.Rank, Status: shown.Status, Owner: id(shown.OwnerID), Revision: shown.Revision, Size: size, Blocked: blocked}
+			node := Node{ID: task, Parent: id(shown.ParentID), Rank: shown.Rank, Status: shown.Status, Owner: id(shown.OwnerID), Blocked: blocked}
 			nodes = append(slices.DeleteFunc(nodes, func(n Node) bool { return n.ID == node.ID }), node)
 		}
 	}
@@ -248,6 +247,9 @@ func (s *Store) write(ctx context.Context, tx *sql.Tx, a Actor, nodes []Node, cu
 		return items[0], nil
 	}
 
+	// shortcut: one server-wide counter orders every new blocked_by edge, and a
+	// repeated walk holds it; move to a counter per connected group of lists
+	// when teams wait on each other.
 	if newEdge {
 		value, err := counters.Bump(ctx, tx, s.db.Dialect(), counters.TaskGraph, store.LockWait)
 		if err != nil {
@@ -255,7 +257,7 @@ func (s *Store) write(ctx context.Context, tx *sql.Tx, a Actor, nodes []Node, cu
 		}
 		// An edge committed since the walk may close a cycle with this
 		// request's: walk again, while no other edge can be added.
-		if value != walked.next {
+		if value != a.Walked.next {
 			if err := s.cycle(ctx, tx, task, blockers(next.References), blocks); err != nil {
 				return Item{}, err
 			}

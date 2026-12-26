@@ -5,7 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"strings"
+	"slices"
 
 	"github.com/ericfitz/agentmesh/internal/store"
 	"github.com/ericfitz/agentmesh/internal/store/counters"
@@ -64,37 +64,21 @@ func (s *Store) Current(ctx context.Context, lists ...int64) error {
 
 // dueLists is the probe: those of the lists that have a due task, ascending.
 func (s *Store) dueLists(ctx context.Context, lists []int64) (due []int64, err error) {
-	if len(lists) == 0 {
-		return nil, nil
-	}
-	q := &dialect.Binder{D: s.db.Dialect()}
-	var named []string
-	for _, group := range groups(lists) {
-		named = append(named, "t.channel_id IN "+in(q, group))
-	}
-	stmt := "SELECT DISTINCT t.channel_id FROM tasks t JOIN channels c ON c.id = t.channel_id AND c.live_name IS NOT NULL WHERE (" + strings.Join(named, " OR ") + ")"
-	stmt += " AND " + s.due(q, "t")
-	stmt += " ORDER BY t.channel_id"
-	rows, err := s.db.SQL().QueryContext(ctx, stmt, q.Args...)
-	if err != nil {
-		return nil, s.db.Describe("tasks: probe", err)
-	}
-	defer func() {
-		if cerr := rows.Close(); err == nil && cerr != nil {
-			err = s.db.Describe("tasks: probe", cerr)
-		}
-	}()
-	for rows.Next() {
+	err = s.grouped(ctx, s.db.SQL(), "tasks: probe", lists, func(b *dialect.Binder, group []int64) string {
+		stmt := "SELECT DISTINCT t.channel_id FROM tasks t JOIN channels c ON c.id = t.channel_id AND c.live_name IS NOT NULL" +
+			" WHERE t.channel_id IN " + in(b, group)
+		return stmt + " AND " + s.due(b, "t")
+	}, func(rows *sql.Rows) error {
 		var list int64
-		if err := rows.Scan(&list); err != nil {
-			return nil, s.db.Describe("tasks: probe", err)
-		}
+		err := rows.Scan(&list)
 		due = append(due, list)
+		return err
+	})
+	if err != nil {
+		return nil, err
 	}
-	if err := rows.Err(); err != nil {
-		return nil, s.db.Describe("tasks: probe", err)
-	}
-	return due, nil
+	slices.Sort(due)
+	return slices.Compact(due), nil
 }
 
 // Sweep reclaims at most one batch of the list's due tasks in one transaction

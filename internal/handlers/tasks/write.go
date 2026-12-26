@@ -38,7 +38,7 @@ type write struct {
 	session    func(context.Context) (*access.SessionView, error)
 	// lock takes the locks and decides again on them.
 	lock   func(context.Context, *sql.Tx) (locked, error)
-	change func(context.Context, *sql.Tx, storetasks.Actor, storetasks.Walked) (storetasks.Item, error)
+	change func(context.Context, *sql.Tx, storetasks.Actor) (storetasks.Item, error)
 }
 
 // locked is what a write decided on under its locks.
@@ -99,7 +99,8 @@ func (h Handlers) run(ctx context.Context, p *access.Principal, w write) (api.Cr
 		if w.context != nil {
 			actor.Context = *w.context
 		}
-		it, err := w.change(ctx, tx, actor, walked)
+		actor.Walked = walked
+		it, err := w.change(ctx, tx, actor)
 		if err != nil {
 			return storeResult(err)
 		}
@@ -237,8 +238,7 @@ func (h Handlers) CreateTask(ctx context.Context, req api.CreateTaskRequestObjec
 			}
 			return locked{principal: lp, sender: rows[lp.IdentityID()], channel: view, acl: entries}, nil
 		},
-		change: func(ctx context.Context, tx *sql.Tx, a storetasks.Actor, walked storetasks.Walked) (storetasks.Item, error) {
-			n.Walked = walked
+		change: func(ctx context.Context, tx *sql.Tx, a storetasks.Actor) (storetasks.Item, error) {
 			return h.s.Tasks.Create(ctx, tx, req.ChannelId, a, n)
 		},
 	})
@@ -321,8 +321,7 @@ func (h Handlers) UpdateTask(ctx context.Context, req api.UpdateTaskRequestObjec
 			}
 			return locked{principal: lp, sender: rows[lp.IdentityID()], channel: view, acl: entries}, nil
 		},
-		change: func(ctx context.Context, tx *sql.Tx, a storetasks.Actor, walked storetasks.Walked) (storetasks.Item, error) {
-			patch.Walked = walked
+		change: func(ctx context.Context, tx *sql.Tx, a storetasks.Actor) (storetasks.Item, error) {
 			return h.s.Tasks.Update(ctx, tx, req.ChannelId, req.TaskId, a, patch)
 		},
 	})
@@ -385,7 +384,7 @@ func (h Handlers) ClaimTask(ctx context.Context, req api.ClaimTaskRequestObject)
 			}
 			return locked{principal: lp, sender: rows[lp.IdentityID()], channel: view, acl: entries}, nil
 		},
-		change: func(ctx context.Context, tx *sql.Tx, a storetasks.Actor, _ storetasks.Walked) (storetasks.Item, error) {
+		change: func(ctx context.Context, tx *sql.Tx, a storetasks.Actor) (storetasks.Item, error) {
 			return h.s.Tasks.Claim(ctx, tx, req.ChannelId, req.TaskId, a, until)
 		},
 	})
@@ -447,7 +446,7 @@ func (h Handlers) ReleaseTask(ctx context.Context, req api.ReleaseTaskRequestObj
 			}
 			return locked{principal: lp, sender: rows[lp.IdentityID()], channel: view, acl: entries}, nil
 		},
-		change: func(ctx context.Context, tx *sql.Tx, a storetasks.Actor, _ storetasks.Walked) (storetasks.Item, error) {
+		change: func(ctx context.Context, tx *sql.Tx, a storetasks.Actor) (storetasks.Item, error) {
 			return h.s.Tasks.Release(ctx, tx, req.ChannelId, req.TaskId, a)
 		},
 	})

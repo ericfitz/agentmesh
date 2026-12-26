@@ -49,11 +49,11 @@ type NewTask struct {
 	Parent, Before, After *int64
 	References            []messages.TaskRef
 	Blocks                []Link // tasks that get a blocked_by reference to this one (task-22)
-	Walked                Walked
 }
 
 // Patch is an update: a set pointer is a value, and Remove names the members
-// the request sent as null (middleware.PatchNulls).
+// the request sent as null (middleware.PatchNulls). References is not one of
+// them: an empty list removes the references.
 type Patch struct {
 	Subject, Description, Status *string
 	Owner, Parent, Before, After *int64
@@ -63,7 +63,6 @@ type Patch struct {
 	References                   *[]messages.TaskRef // replaces the list whole; nil: not named
 	Blocks                       []Link              // tasks that get a blocked_by reference to this one (task-22)
 	Remove                       []string
-	Walked                       Walked
 }
 
 func invalid(member, reason string) error { return &Refusal{Member: member, Word: reason} }
@@ -295,7 +294,7 @@ func update(t *Tree, cur messages.TaskRevision, p Patch, now time.Time) (message
 			{"before", p.Before != nil},
 			{"after", p.After != nil},
 			{"leased_until", p.LeasedUntil != nil || removed("leased_until")},
-			{"references", p.References != nil || removed("references")},
+			{"references", p.References != nil},
 			{"blocks", len(p.Blocks) > 0},
 		} {
 			if m.named {
@@ -313,11 +312,11 @@ func update(t *Tree, cur messages.TaskRevision, p Patch, now time.Time) (message
 	}
 
 	next := cur
-	switch {
-	case removed("references") || (p.References != nil && len(named) == 0):
-		next.References = nil
-	case p.References != nil:
-		next.References = named
+	if p.References != nil {
+		next.References = nil // an empty list is stored as none
+		if len(named) > 0 {
+			next.References = named
+		}
 	}
 	if p.Subject != nil {
 		next.Subject = *p.Subject
