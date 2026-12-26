@@ -58,7 +58,7 @@ nothing else in the server decides access.
 
 **access-31** A scope owns the channel names whose first component is the scope's name: a channel of scope `pai` is named `pai/<rest>`, and no channel outside scope `pai` may have a name whose first component is `pai`. Creating or renaming against this rule is refused with `validation`.
 
-**access-32** A channel created by a scoped agent takes the agent's scope. An unscoped creator may create a channel in a scope by naming it under that scope (access-31); the channel then takes that scope.
+**access-32** A channel created by a scoped agent takes the agent's scope. An unscoped creator may create a channel in a scope by naming it under that scope (access-31); the channel then takes that scope. A channel's scope never changes.
 
 **access-33** Only administrators create scopes, mark them done and retire them. Creating a scope with a reserved name (glossary-11) is refused with `validation`, and one whose name is the first component of an existing channel outside that scope with `conflict`.
 
