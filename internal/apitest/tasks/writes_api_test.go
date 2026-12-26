@@ -182,6 +182,12 @@ func TestRule_task_12_api_72(t *testing.T) {
 	if !bytes.Equal(reader, blind) {
 		t.Error("the conflict differs for a caller without read")
 	}
+	// A write reclaims an abandoned task first: no read comes between.
+	patch(t, in, a, list, task, obj{"leased_until": time.Now().Add(time.Hour).UTC().Format("2006-01-02T15:04:05.000Z")})
+	expireLease(t, in, task)
+	if got := claim(t, in, b, list, task); got["owner"] != float64(b.ID) {
+		t.Errorf("claim of an abandoned task %v", got)
+	}
 }
 
 func TestRule_task_60_access_24(t *testing.T) {

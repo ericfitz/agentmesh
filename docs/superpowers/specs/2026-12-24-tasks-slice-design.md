@@ -1,6 +1,6 @@
 # Tasks slice: design
 
-Status: approved by Eric 2026-12-24 with these changes (the rulings below, the six answered contract points and the fixes from the design's two security reviews), and amended by his two rulings of 2026-12-25. Step 1 is planned in `docs/superpowers/plans/2026-12-25-tasks-step-1.md`; nothing is built. The contract and `api/openapi.yaml` were changed in the same commit as this revision; rule numbers below are the amended rules.
+Status: approved by Eric 2026-12-24 with these changes (the rulings below, the six answered contract points and the fixes from the design's two security reviews), and amended by his two rulings of 2026-12-25. Step 1 is planned in `docs/superpowers/plans/2026-12-25-tasks-step-1.md`; step 1 is built, steps 2 and 3 are not. The contract and `api/openapi.yaml` were changed in the same commit as this revision; rule numbers below are the amended rules.
 
 Settled before this spec: the slice lands in three steps under this one spec, each merged on its own, and anything not built yet answers 501 naming the operation or input (api-13). There are no pull requests before the first release (Eric, 2026-12-24, working agreement). Source references are to `main` at `2865704`.
 
