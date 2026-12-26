@@ -10,6 +10,7 @@ import (
 	"github.com/ericfitz/agentmesh/internal/access"
 	"github.com/ericfitz/agentmesh/internal/name"
 	"github.com/ericfitz/agentmesh/internal/store"
+	"github.com/ericfitz/agentmesh/internal/store/counters"
 	"github.com/ericfitz/agentmesh/internal/store/dialect"
 	"github.com/ericfitz/agentmesh/internal/store/hook"
 	"github.com/ericfitz/agentmesh/internal/store/ports"
@@ -137,7 +138,8 @@ func checkScopeState(state string) error {
 // check under it before claiming a prefix (access-33). It inserts an open
 // scope named scopeName inside tx. It validates
 // the name (glossary-03, glossary-11) before inserting and maps a duplicate
-// name to ErrNameTaken.
+// name to ErrNameTaken. The scope's dependency counter (counters.TaskGraph)
+// comes with it.
 func (s *Store) CreateScope(ctx context.Context, tx *sql.Tx, scopeName string) (id int64, err error) {
 	if !name.Valid(scopeName) {
 		return 0, ErrBadInput
@@ -152,6 +154,9 @@ func (s *Store) CreateScope(ctx context.Context, tx *sql.Tx, scopeName string) (
 			return 0, ErrNameTaken
 		}
 		return 0, err // already described
+	}
+	if err := counters.Create(ctx, tx, d, counters.TaskGraph(id)); err != nil {
+		return 0, err
 	}
 	return id, nil
 }

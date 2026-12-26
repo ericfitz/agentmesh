@@ -1,5 +1,7 @@
-// Package counters is the gapless server-wide counters, one row each in the
-// table counters. A bump locks its row until the transaction ends, so a
+// Package counters is the gapless counters, one row each in the table
+// counters: the server-wide ones, seeded with the schema, and the dependency
+// counter of each scope. Names come from this package; a missing row is an
+// error. A bump locks its row until the transaction ends, so a
 // caller bumps a counter last in its transaction, with as few round trips
 // after it as it can.
 package counters
@@ -8,6 +10,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"strconv"
 	"time"
 
 	"github.com/ericfitz/agentmesh/internal/store"
@@ -18,12 +21,25 @@ import (
 const (
 	CommitOrder = "commit_order"
 	Watch       = "watch"
-	TaskGraph   = "task_graph" // bumped by a request that adds a blocked_by edge (task-21)
 )
 
-// ErrUnknownCounter is Bump's and Value's answer for a name that is not a
-// counter; no statement runs.
-var ErrUnknownCounter = errors.New("counters: unknown counter")
+// TaskGraph names the counter that orders new blocked_by edges among the lists
+// of scope, or among the lists outside every scope when scope is 0 (task-21).
+func TaskGraph(scope int64) string {
+	if scope == 0 {
+		return "task_graph"
+	}
+	return "task_graph/" + strconv.FormatInt(scope, 10)
+}
+
+// Create inserts the counter name at 0, with last_created_at d.Now(). A scope's is inserted with the scope.
+func Create(ctx context.Context, tx *sql.Tx, d dialect.Dialect, name string) error {
+	stmt := "INSERT INTO counters (name, value, last_created_at) VALUES (" + d.Placeholder(1) + ", 0, " + d.Now() + ")" //nolint:gosec // dialect text only; the name is bound
+	if _, err := tx.ExecContext(ctx, stmt, name); err != nil {
+		return store.Describe(d, "counters: create", err)
+	}
+	return nil
+}
 
 // Bump adds one to the counter name in tx and returns its new value. It
 // locks the row first with ForUpdate(wait) (the caller's choice: no default
@@ -33,9 +49,6 @@ var ErrUnknownCounter = errors.New("counters: unknown counter")
 // locked until tx ends. A wait of zero or less, or over dialect.MaxWait, is
 // dialect.ErrBadWait, returned before any statement.
 func Bump(ctx context.Context, tx *sql.Tx, d dialect.Dialect, name string, wait time.Duration) (int64, error) {
-	if !known(name) {
-		return 0, ErrUnknownCounter
-	}
 	v, err := lock(ctx, tx, d, name, wait)
 	if err != nil {
 		return 0, err
@@ -55,15 +68,8 @@ func Bump(ctx context.Context, tx *sql.Tx, d dialect.Dialect, name string, wait 
 	return v + 1, nil
 }
 
-func known(name string) bool {
-	return name == CommitOrder || name == Watch || name == TaskGraph
-}
-
 // Value returns the counter's value as q sees it, without locking the row.
 func Value(ctx context.Context, q dialect.Queryer, d dialect.Dialect, name string) (int64, error) {
-	if !known(name) {
-		return 0, ErrUnknownCounter
-	}
 	var v int64
 	if err := q.QueryRowContext(ctx, "SELECT value FROM counters WHERE name = "+d.Placeholder(1), name).Scan(&v); err != nil {
 		return 0, store.Describe(d, "counters: value", err)

@@ -92,7 +92,7 @@ func TestRule_task_24_Delete(t *testing.T) {
 		if before[0] != [6]int64{1, 3, 6, 3, 3, before[0][5]} { // metadata and context of each revision
 			t.Fatalf("the task before: %v", before[0])
 		}
-		graph := counter(t, env, counters.TaskGraph)
+		graph := counter(t, env, counters.TaskGraph(0))
 
 		refused := errors.New("over the budget")
 		var charged []int64
@@ -159,7 +159,7 @@ func TestRule_task_24_Delete(t *testing.T) {
 		if after := footprints(bystanders); !reflect.DeepEqual(after, others) {
 			t.Errorf("bystanders = %v, want %v", after, others)
 		}
-		if n := counter(t, env, counters.TaskGraph); n != graph {
+		if n := counter(t, env, counters.TaskGraph(0)); n != graph {
 			t.Errorf("task_graph moved from %d to %d", graph, n)
 		}
 		// Newest first, History reorders what it read: the three deleted, then

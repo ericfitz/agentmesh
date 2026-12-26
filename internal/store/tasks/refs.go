@@ -22,6 +22,9 @@ const (
 // CycleReason is the one reason of every refused dependency (task-21).
 const CycleReason = "would make a cycle or too long a chain of blocked_by references"
 
+// ScopeReason is the reason of a blocked_by reference to another scope (task-21).
+const ScopeReason = "a blocked_by reference cannot cross scopes"
+
 // groups cuts ids into runs of at most idGroup, for every statement that
 // binds a list of ids.
 func groups(ids []int64) [][]int64 { return slices.Collect(slices.Chunk(ids, idGroup)) }
@@ -84,21 +87,27 @@ func walk(ctx context.Context, read edges, starts []int64, closes map[int64]bool
 }
 
 // Walked is the proof that a request's dependencies were walked before its
-// locks: the value task_graph had before the walk. A zero Walked matches no
-// value, so a write given one walks under the counter.
+// locks: the value the list's counter (counters.TaskGraph of its scope) had
+// before the walk. A zero Walked matches no value, so a write given one walks
+// under the counter.
 type Walked struct {
-	next int64 // what the write's bump of task_graph returns if no edge was added since
+	next int64 // what the write's bump of the counter returns if no edge was added since
 }
 
 // Walk is the cycle check a create or update makes before it takes any lock
 // (task-21, task-22). task is 0 on create. references is nil when the request
 // does not name the member, and points at an empty list when it removes them.
-// It reads task_graph, then walks from the task's resulting blocked_by targets;
-// the task itself and every blocks entry close a cycle, and a blocks entry that
-// names the task itself is that refusal too. A refusal is the one *Refusal of
-// walk. A task that is not of list is ports.ErrNotFound.
+// It reads the counter of the list's scope, then walks from the task's resulting
+// blocked_by targets; the task itself and every blocks entry close a cycle, and
+// a blocks entry that names the task itself is that refusal too. A refusal is
+// cycle's. A list that does not exist and a task that is not of list are
+// ports.ErrNotFound.
 func (s *Store) Walk(ctx context.Context, q dialect.Queryer, list, task int64, references *[]messages.TaskRef, blocks []Link) (Walked, error) {
-	value, err := counters.Value(ctx, q, s.db.Dialect(), counters.TaskGraph)
+	scope, err := s.scope(ctx, q, list)
+	if err != nil {
+		return Walked{}, err
+	}
+	value, err := counters.Value(ctx, q, s.db.Dialect(), counters.TaskGraph(scope))
 	if err != nil {
 		return Walked{}, err
 	}
@@ -111,16 +120,14 @@ func (s *Store) Walk(ctx context.Context, q dialect.Queryer, list, task int64, r
 	switch {
 	case references != nil:
 		starts = blockers(*references)
-	case len(blocks) > 0 && task != 0:
+	case task != 0:
 		stored, err := s.edges(q)(ctx, []int64{task})
 		if err != nil {
 			return Walked{}, err
 		}
 		starts = stored[task]
-	default:
-		return Walked{}, nil // the request can add no edge
 	}
-	if err := s.cycle(ctx, q, task, starts, blocks); err != nil {
+	if err := s.cycle(ctx, q, scope, task, starts, blocks); err != nil {
 		return Walked{}, err
 	}
 	hook.Reach(ctx, "tasks.walk.done")
@@ -135,15 +142,50 @@ func selfBlock(task int64, blocks []Link) error {
 	return nil
 }
 
+// scope returns the scope of the list, 0 when it is outside every scope. A
+// channel's scope never changes (access-32), so no lock is needed. A list with
+// no row is ports.ErrNotFound.
+func (s *Store) scope(ctx context.Context, q dialect.Queryer, list int64) (int64, error) {
+	var scope sql.NullInt64
+	err := q.QueryRowContext(ctx, "SELECT scope_id FROM channels WHERE id = "+s.db.Dialect().Placeholder(1), list).Scan(&scope)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, ports.ErrNotFound
+	}
+	if err != nil {
+		return 0, s.db.Describe("tasks: list scope", err)
+	}
+	return scope.Int64, nil
+}
+
 // cycle is the whole check of one request: task waits for starts, and every
-// blocks entry waits for task (0 while it is being created).
-func (s *Store) cycle(ctx context.Context, q dialect.Queryer, task int64, starts []int64, blocks []Link) error {
+// blocks entry waits for task (0 while it is being created). scope is that of
+// the request's list; a start or a blocks entry in a list of another is
+// refused (ScopeReason), so a cycle can only lie in one scope. A target with no
+// row passes: it was deleted (task-23).
+func (s *Store) cycle(ctx context.Context, q dialect.Queryer, scope, task int64, starts []int64, blocks []Link) error {
 	if err := selfBlock(task, blocks); err != nil {
 		return err
 	}
 	closes := map[int64]bool{task: task != 0}
+	ends := slices.Clone(starts) // the other end of every edge of the request
 	for _, l := range blocks {
 		closes[l.Task] = true
+		ends = append(ends, l.Task)
+	}
+	crosses := false
+	err := s.grouped(ctx, q, "tasks: scopes", ends, func(b *dialect.Binder, group []int64) string {
+		return "SELECT c.scope_id FROM tasks h JOIN channels c ON c.id = h.channel_id WHERE h.id IN " + in(b, group)
+	}, func(rows *sql.Rows) error {
+		var other sql.NullInt64
+		err := rows.Scan(&other)
+		crosses = crosses || other.Int64 != scope // ids start at 1: 0 is no scope
+		return err
+	})
+	if err != nil {
+		return err
+	}
+	if crosses {
+		return invalid("references", ScopeReason)
 	}
 	return walk(ctx, s.edges(q), starts, closes)
 }
