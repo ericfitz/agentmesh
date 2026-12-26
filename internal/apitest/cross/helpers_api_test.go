@@ -50,6 +50,9 @@ func sweepWrites(t *testing.T, in *apitest.Instance, admin fixture.Agent) map[st
 	reqs["updateTask"] = taskRequests(list, task())["updateTask"]
 	reqs["claimTask"] = taskRequests(list, task())["claimTask"]
 	reqs["releaseTask"] = taskRequests(list, claimed)["releaseTask"]
+	reqs["deferTask"] = taskRequests(list, task())["deferTask"]
+	reqs["undeferTask"] = taskRequests(list, task())["undeferTask"]
+	reqs["deleteTask"] = taskRequests(list, task())["deleteTask"]
 	return reqs
 }
 

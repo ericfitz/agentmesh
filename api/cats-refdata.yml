@@ -77,10 +77,10 @@ all:
   subject_token_type: cats_remove_field
 
 # The task operations (scripts/cats-gate.sh makes the list and the tasks and
-# replaces the @...@ words). The example ids name no task or identity here,
-# and deferral answers 501 until step 3 (api-13). blocks stays out of createTask:
-# every created task would add a reference to the one target, which is full
-# after 32.
+# replaces the @...@ words). The example ids name no task or identity here.
+# blocks stays out of createTask: every created task would add a reference to
+# the one target, which is full after 32. The example deferred_until is in the
+# past, and both forms at once is 400 (task-50).
 "POST /v1/channels/{channel_id}/tasks":
   channel_id: "@TASK_LIST@"
   owner: cats_remove_field
@@ -91,7 +91,7 @@ all:
   references[0].task: "@TARGET_TASK@"
   blocks: cats_remove_field
   deferred: cats_remove_field
-  deferred_until: cats_remove_field
+  deferred_until: "2099-01-01T00:00:00.000Z"
 
 # status and leased_until depend on the task's state (task-10, task-14).
 "PATCH /v1/channels/{channel_id}/tasks/{task_id}":
@@ -118,13 +118,25 @@ all:
   channel_id: "@TASK_LIST@"
   task_id: "@RELEASE_TASK@"
 
-# The task reads use the same list and the updated task. include_deferred
-# answers 501 until step 3 (api-13).
+# One form per request: deferred alone, as the example time is past.
+"POST /v1/channels/{channel_id}/tasks/{task_id}/defer":
+  channel_id: "@TASK_LIST@"
+  task_id: "@DEFER_TASK@"
+  deferred_until: cats_remove_field
+
+"POST /v1/channels/{channel_id}/tasks/{task_id}/undefer":
+  channel_id: "@TASK_LIST@"
+  task_id: "@DEFER_TASK@"
+
+"DELETE /v1/channels/{channel_id}/tasks/{task_id}":
+  channel_id: "@TASK_LIST@"
+  task_id: "@DELETE_TASK@"
+
+# The task reads use the same list and the updated task.
 "GET /v1/channels/{channel_id}/tasks":
   channel_id: "@TASK_LIST@"
   # CATS draws ready at random, and owner is refused without ready: true (task-35).
   ready: true
-  include_deferred: cats_remove_field
 
 "GET /v1/channels/{channel_id}/tasks/{task_id}":
   channel_id: "@TASK_LIST@"

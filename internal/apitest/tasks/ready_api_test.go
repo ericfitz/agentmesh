@@ -41,9 +41,8 @@ func TestRule_task_35_Api(t *testing.T) {
 		if first == nil {
 			first = raw
 		}
-		if status != 200 || !bytes.Equal(raw, first) || string(bytes.TrimSpace(raw)) != `{"items":[]}` {
+		if status != 200 || !bytes.Equal(raw, first) || string(bytes.TrimSpace(raw)) != `{"deferred_left_out":0,"items":[]}` {
 			t.Errorf("owner %d: HTTP %d %s", owner, status, raw)
 		}
 	}
-	refused(t, in, a, 501, "not_implemented", "", "GET", tasksURL(list)+"?include_deferred=true", nil)
 }

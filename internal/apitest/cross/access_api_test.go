@@ -98,6 +98,9 @@ func taskRequests(id, task int64) map[string]accessRequest {
 		"updateTask":  {"PATCH", one, map[string]string{"subject": "changed"}},
 		"claimTask":   {"POST", one + "/claim", "{}"},
 		"releaseTask": {"POST", one + "/release", "{}"},
+		"deferTask":   {"POST", one + "/defer", map[string]bool{"deferred": true}},
+		"undeferTask": {"POST", one + "/undefer", "{}"},
+		"deleteTask":  {"DELETE", one, nil},
 
 		"getTask":          {"GET", one, nil},
 		"listTasks":        {"GET", list, nil},

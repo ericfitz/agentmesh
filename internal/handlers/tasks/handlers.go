@@ -9,7 +9,6 @@ import (
 	"github.com/ericfitz/agentmesh/internal/access"
 	"github.com/ericfitz/agentmesh/internal/handlers/kit"
 	"github.com/ericfitz/agentmesh/internal/middleware"
-	"github.com/ericfitz/agentmesh/internal/opmeta"
 	"github.com/ericfitz/agentmesh/internal/problem"
 	"github.com/ericfitz/agentmesh/internal/store/channels"
 	storetasks "github.com/ericfitz/agentmesh/internal/store/tasks"
@@ -35,14 +34,7 @@ type Stores struct {
 var Implemented = []string{
 	"createTask", "updateTask", "claimTask", "releaseTask",
 	"getTask", "listTasks", "listTaskComments", "getTaskHistory",
-}
-
-// Unsupported lists the inputs of those operations that the server does not
-// implement (api-13).
-var Unsupported = []opmeta.Input{
-	{Operation: "createTask", In: "body", Name: "deferred"},
-	{Operation: "createTask", In: "body", Name: "deferred_until"},
-	{Operation: "listTasks", In: "query", Name: "include_deferred"},
+	"deferTask", "undeferTask", "deleteTask",
 }
 
 // New builds the handlers.

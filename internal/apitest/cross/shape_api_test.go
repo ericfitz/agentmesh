@@ -57,7 +57,7 @@ func shapeStatus(id string) int {
 	switch id {
 	case "registerClient", "createIdentity", "createEnrollmentToken", "createChannel", "createScope", "sendMessage", "openSession", "createTask":
 		return 201
-	case "unsubscribe", "closeSession":
+	case "unsubscribe", "closeSession", "deleteTask":
 		return 204
 	default:
 		return 200

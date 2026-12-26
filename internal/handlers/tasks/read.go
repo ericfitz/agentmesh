@@ -91,7 +91,10 @@ func (h Handlers) ListTasks(ctx context.Context, req api.ListTasksRequestObject)
 	if err != nil {
 		return nil, err
 	}
-	f := storetasks.Filter{Ready: req.Params.Ready != nil && *req.Params.Ready}
+	f := storetasks.Filter{
+		Ready:    req.Params.Ready != nil && *req.Params.Ready,
+		Deferred: req.Params.IncludeDeferred != nil && *req.Params.IncludeDeferred,
+	}
 	if req.Params.Owner != nil {
 		if !f.Ready {
 			return nil, invalid("owner", "is only allowed with ready")
@@ -101,14 +104,14 @@ func (h Handlers) ListTasks(ctx context.Context, req api.ListTasksRequestObject)
 	if err := h.current(ctx, req.ChannelId); err != nil {
 		return nil, err
 	}
-	items, next, _, err := h.s.Tasks.List(ctx, h.d.DB.SQL(), req.ChannelId, f, pg.after, pg.limit)
+	items, next, leftOut, err := h.s.Tasks.List(ctx, h.d.DB.SQL(), req.ChannelId, f, pg.after, pg.limit)
 	if err != nil {
 		return nil, h.readProblem(err)
 	}
 	if err := h.show(ctx, p, req.ChannelId, items); err != nil {
 		return nil, h.readProblem(err)
 	}
-	return api.ListTasks200JSONResponse{Body: api.TaskPage{Items: toTasks(items), NextCursor: pg.next(next)}}, nil
+	return api.ListTasks200JSONResponse{Body: api.TaskPage{Items: toTasks(items), NextCursor: pg.next(next), DeferredLeftOut: &leftOut}}, nil
 }
 
 // ListTaskComments pages one task's comments, oldest first (task-42).

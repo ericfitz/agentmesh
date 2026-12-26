@@ -92,8 +92,8 @@ func TestRule_task_42_65_Reads(t *testing.T) {
 	if !slices.Equal(ids(all), []int64{task, other}) || n != 2 || all[0]["comment_count"] != float64(5) || all[1]["comment_count"] != float64(0) {
 		t.Errorf("listTasks in %d pages %v", n, all)
 	}
-	if page := get(t, in, a, tasksURL(list)); len(page) != 1 {
-		t.Errorf("listTasks page members %v, want items alone", page)
+	if page := get(t, in, a, tasksURL(list)); len(page) != 2 || page["deferred_left_out"] != float64(0) {
+		t.Errorf("listTasks page members %v, want items and deferred_left_out", page)
 	}
 	comments, n := pages(t, in, a, taskURL(list, task)+"/comments", 2)
 	if !slices.Equal(ids(comments), made) || n != 3 {

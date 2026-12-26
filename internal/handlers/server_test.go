@@ -90,7 +90,7 @@ func TestHandlers_DuplicateOperation(t *testing.T) {
 // The unsupported list holds for any stream state: it is the handler packages'
 // lists in order, and every entry names an operation Implemented reports.
 func TestHandlers_Unsupported(t *testing.T) {
-	want := slices.Concat(identity.Unsupported, chat.Unsupported, delivery.Unsupported, tasks.Unsupported)
+	want := slices.Concat(identity.Unsupported, chat.Unsupported, delivery.Unsupported)
 	if got := Unsupported(); len(got)+len(want) != 0 && !reflect.DeepEqual(got, want) {
 		t.Errorf("Unsupported() = %v, want %v", got, want)
 	}

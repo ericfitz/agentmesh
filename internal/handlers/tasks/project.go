@@ -21,6 +21,7 @@ func toTask(it storetasks.Item) api.Task {
 		Description: m.Description, Status: (*api.TaskStatus)(m.Status), Rank: m.Rank,
 		Owner: m.Owner, Parent: m.Parent, Priority: m.Priority, Metadata: m.Metadata, Context: m.Context,
 		LeasedUntil: m.LeasedUntil, ReclaimedFrom: m.ReclaimedFrom, ReclaimedAt: m.ReclaimedAt,
+		Deferred: m.Deferred, DeferredUntil: m.DeferredUntil,
 		UpdatedAt: m.UpdatedAt, UpdatedBy: m.UpdatedBy,
 	}
 	if len(it.Refs) > 0 {
