@@ -369,3 +369,38 @@ func TestRule_api_51_TaskReplay(t *testing.T) {
 		t.Errorf("replay without read %v", blind)
 	}
 }
+
+// A refused claim says the same word when it is replayed (task-12, api-52).
+func TestRule_task_12_api_52_ReplayedWord(t *testing.T) {
+	in, a, list := setup(t)
+	blocker := id(create(t, in, a, list, obj{"subject": "blocker"}))
+	for word, body := range map[string]obj{
+		"not_pending": {"subject": "x"}, // claimed below
+		"owned":       {"subject": "x", "owner": fixture.NewAgent(t, in.Env).ID},
+		"blocked":     {"subject": "x", "references": []obj{waitsFor(blocker, 0)}},
+		"deferred":    {"subject": "x", "deferred": true},
+		"comment":     {"subject": "x", "comment": true, "parent": blocker},
+	} {
+		task := id(create(t, in, a, list, body))
+		if word == "not_pending" {
+			claim(t, in, a, list, task)
+		}
+		path := taskURL(list, task) + "/claim"
+		key := in.Env.Unique(word)
+		var answers [2][]byte
+		for i := range answers {
+			status, raw := in.Do(t, "POST", path, &a, obj{}, "Idempotency-Key", key)
+			if status != 409 {
+				t.Fatalf("%s: HTTP %d %s", word, status, apitest.Redact(raw))
+			}
+			_, _, errs := in.Problem(t, raw)
+			if len(errs) != 1 || errs[0]["reason"] != word {
+				t.Errorf("%s: errors %v", word, errs)
+			}
+			answers[i] = problemBody(t, raw)
+		}
+		if !bytes.Equal(answers[0], answers[1]) {
+			t.Errorf("%s: replayed %s, first %s", word, answers[1], answers[0])
+		}
+	}
+}

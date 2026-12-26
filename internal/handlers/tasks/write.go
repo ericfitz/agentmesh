@@ -114,8 +114,11 @@ func (h Handlers) run(ctx context.Context, p *access.Principal, w write) (api.Cr
 	if err != nil {
 		return out, kit.Problem(h.d, err)
 	}
-	if res.Problem != nil {
-		return out, res.Problem
+	if p := res.Problem; p != nil {
+		if p.Code == problem.Conflict && len(p.Errors) == 1 {
+			p.Detail = p.Errors[0].Reason // as refusal made it, also on a replay
+		}
+		return out, p
 	}
 	if replayed {
 		if out, err = h.replay(ctx, *p, w.list, res); err != nil {

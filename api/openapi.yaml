@@ -5511,7 +5511,7 @@ components:
           example: 3f2a9c1e-7b4d-4e8a-9c2f-5d6e7f8a9b0c
         errors:
           type: array
-          description: 'Present on a validation problem: each bad member (api-10).'
+          description: 'Present on a validation problem: each bad member (api-10). On a task write''s conflict: one entry, member `task`, whose reason is the fixed word of `detail` (task-12).'
           items:
             type: object
             properties:
