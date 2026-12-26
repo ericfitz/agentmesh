@@ -57,7 +57,7 @@ tags:
 - name: Status
   description: Agent statuses.
 - name: Task
-  description: Tasks.
+  description: Tasks. Every operation here names a channel of kind `tasks`; on a channel of another kind it is refused with `validation` (task-18). A task write is charged the stored size of every revision it writes against `rate_write_bytes_per_minute`, and over the limit it is `rate_limited` and writes nothing (api-30).
 - name: Users
   description: 'The users list: who may sign in.'
 paths:
@@ -2095,9 +2095,9 @@ paths:
       - Task
       summary: List tasks
       description: |-
-        Access: task list `read` (access table). Rules: task-32, task-33 to task-35, task-41, task-42, task-52, api-40, api-41.
+        Access: task list `read` (access table). Rules: task-32, task-33 to task-35, task-41, task-42, task-52, task-65, api-40, api-41.
 
-        Lists tasks in depth-first tree order by rank, each with its `depth`; with `ready: true` only ready tasks, flat, by priority then tree order. Comments and deferred tasks are left out unless asked; the page reports how many deferred tasks it left out.
+        Lists tasks in depth-first tree order by rank, each with its `depth`; with `ready: true` only ready tasks, flat, by priority then tree order. Comments are never listed: `list_task_comments` reads them (task-42). Deferred tasks are left out unless asked; the page reports how many it left out. A page holds at most `limit` items and 1 MiB of stored task content (the first item is always included); a short page is not the end, only a missing `next_cursor` is (task-65). Shares the per-identity concurrent request limit (api-30).
       parameters:
       - $ref: '#/components/parameters/RequestId'
       - $ref: '#/components/parameters/PathChannelId'
@@ -2119,15 +2119,6 @@ paths:
         schema:
           $ref: '#/components/schemas/IdentityId'
         example: 7
-      - name: include_comments
-        in: query
-        description: Include comments (task-42).
-        required: false
-        schema:
-          type: boolean
-          default: false
-          example: false
-        example: false
       - name: include_deferred
         in: query
         description: Include deferred tasks (task-52).
@@ -2203,20 +2194,11 @@ paths:
       description: |-
         Access: task list `read` (access table). Rules: task-42, task-33, task-34.
 
-        Returns the current revision with its derived fields; with `include_comments` also its comments.
+        Returns the current revision with its derived fields, `comment_count` among them. Its comments are read with `list_task_comments` (task-42). A task id that names a comment, or no task of this list, is `not_found`. Shares the per-identity concurrent request limit (api-30).
       parameters:
       - $ref: '#/components/parameters/RequestId'
       - $ref: '#/components/parameters/PathChannelId'
       - $ref: '#/components/parameters/PathTaskId'
-      - name: include_comments
-        in: query
-        description: Include comments (task-42).
-        required: false
-        schema:
-          type: boolean
-          default: false
-          example: false
-        example: false
       responses:
         '200':
           description: The task.
@@ -2228,7 +2210,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/TaskDetail'
+                $ref: '#/components/schemas/Task'
               example:
                 id: 301
                 channel: 12
@@ -2502,6 +2484,62 @@ paths:
           $ref: '#/components/responses/NotImplemented'
         '503':
           $ref: '#/components/responses/Unavailable'
+  /v1/channels/{channel_id}/tasks/{task_id}/comments:
+    get:
+      operationId: listTaskComments
+      tags:
+      - Task
+      summary: List a task's comments
+      description: |-
+        Access: task list `read` (access table). Rules: task-41, task-42, task-65, api-40.
+
+        Returns the comments of one task, oldest first. A page holds at most `limit` items and 1 MiB of stored task content (the first item is always included); a short page is not the end, only a missing `next_cursor` is (task-65). A task id that names a comment, or no task of this list, is `not_found`. Shares the per-identity concurrent request limit (api-30).
+      parameters:
+      - $ref: '#/components/parameters/RequestId'
+      - $ref: '#/components/parameters/PathChannelId'
+      - $ref: '#/components/parameters/PathTaskId'
+      - $ref: '#/components/parameters/Limit'
+      - $ref: '#/components/parameters/Cursor'
+      responses:
+        '200':
+          description: A page of comments.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/XRequestId'
+            Cache-Control:
+              $ref: '#/components/headers/CacheControl'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TaskPage'
+              example:
+                items:
+                - id: 302
+                  channel: 12
+                  revision: 1
+                  comment: true
+                  subject: Looks good
+                  parent: 301
+                  deferred: false
+                  updated_at: '2026-12-06T14:03:07.123Z'
+                  updated_by: 7
+                next_cursor: eyJvIjoxMH0
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '501':
+          $ref: '#/components/responses/NotImplemented'
+        '503':
+          $ref: '#/components/responses/Unavailable'
   /v1/channels/{channel_id}/tasks/{task_id}/defer:
     post:
       operationId: deferTask
@@ -2598,9 +2636,9 @@ paths:
       - Task
       summary: List a task's revisions
       description: |-
-        Access: task list `read` (access table). Rules: task-63, task-70, api-40.
+        Access: task list `read` (access table). Rules: task-63, task-65, task-70, api-40.
 
-        Returns the task's revisions, newest first, each with its fields, `updated_by`, `updated_at` and `context`.
+        Returns the task's revisions, newest first, each with its fields, `updated_by`, `updated_at` and `context`. A page holds at most `limit` items and 1 MiB of stored task content (the first item is always included); a short page is not the end, only a missing `next_cursor` is (task-65). Shares the per-identity concurrent request limit (api-30).
       parameters:
       - $ref: '#/components/parameters/RequestId'
       - $ref: '#/components/parameters/PathChannelId'
@@ -3281,7 +3319,7 @@ paths:
       description: |-
         Access: `retire_identity`: administrator. Rules: identity-51, identity-55 to identity-59, identity-69 to identity-71, identity-43, access-42, delivery-08.
 
-        Sets `retired_at`, clears the administrator flag, revokes every credential and token, closes sessions and deletes the identity's subscriptions and inbox. A retired identity belongs to no group, matches no ACL entry or list reference and cannot be `on_behalf_of` (identity-55); its ACL entries and `{identity}` references stay stored as history. Retiring a retired identity succeeds and changes nothing. Retiring the last live administrator is refused with `conflict` (not retryable); only live identities count (identity-43). Pending enrollment tokens bound to the identity are revoked (identity-57). It writes no notice (identity-69). Every `in_progress` task the identity owns returns to `pending` with no owner and no lease, written by the `server` identity as a reclaim, and every `pending` task it owns loses its owner, also written by the `server` identity (identity-71, task-16).
+        Sets `retired_at`, clears the administrator flag, revokes every credential and token, closes sessions and deletes the identity's subscriptions and inbox. A retired identity belongs to no group, matches no ACL entry or list reference and cannot be `on_behalf_of` (identity-55); its ACL entries and `{identity}` references stay stored as history. Retiring a retired identity succeeds and changes nothing. Retiring the last live administrator is refused with `conflict` (not retryable); only live identities count (identity-43). Pending enrollment tokens bound to the identity are revoked (identity-57). It writes no notice (identity-69). Retirement writes nothing to a task list: a task the identity owns is reclaimed, or loses its owner when `pending`, before the next read or write of its list returns and by maintenance (identity-71, task-15, task-16).
       parameters:
       - $ref: '#/components/parameters/RequestId'
       - $ref: '#/components/parameters/IdempotencyKey'
@@ -8648,54 +8686,6 @@ components:
         deferred: false
         updated_at: '2026-12-06T14:03:07.123Z'
         updated_by: 7
-    TaskDetail:
-      description: A task and, when include_comments is true, its comments (task-42).
-      allOf:
-      - $ref: '#/components/schemas/Task'
-      - type: object
-        properties:
-          comments:
-            type: array
-            description: The task's comments, ordered by creation (task-41). Absent when there are none.
-            items:
-              $ref: '#/components/schemas/Task'
-            maxItems: 10000
-            example:
-            - id: 302
-              channel: 12
-              revision: 1
-              comment: true
-              subject: Looks good
-              deferred: false
-              updated_at: '2026-12-06T14:03:07.123Z'
-              updated_by: 7
-        example:
-      example:
-        id: 301
-        channel: 12
-        revision: 3
-        comment: false
-        subject: Write the contract
-        description: Derive the OpenAPI document.
-        status: in_progress
-        owner: 7
-        priority: 1
-        rank: '0|hzzzzz:'
-        references:
-        - type: relates_to
-          task: 300
-        leased_until: '2026-12-07T14:03:07.123Z'
-        metadata:
-          pr: '12'
-        context:
-          harness: claude-code
-        deferred: false
-        updated_at: '2026-12-06T14:03:07.123Z'
-        updated_by: 7
-        blocked: false
-        comment_count: 0
-        ready: false
-        depth: 1
     TaskPage:
       type: object
       description: 'A page (api-40): `items` and, when more remain, `next_cursor`.'
@@ -8921,8 +8911,8 @@ components:
     UpdateTaskRequest:
       type: object
       description: 'Updates a task as a JSON Merge Patch (api-04, task-60, task-61): omitted fields keep their value,
-        named fields replace, null removes a removable field, `metadata` merges key by key. An update that changes
-        nothing returns the current revision.'
+        named fields replace, null removes a removable field, `metadata` merges key by key and `metadata: null`
+        removes every key. An update that changes nothing returns the current revision.'
       properties:
         subject:
           type: string

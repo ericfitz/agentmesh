@@ -80,6 +80,7 @@ func TestSessionLock_ReviewedSites(t *testing.T) {
 		"store/delivery/subscriptions.go:Subscribe.read":    1,
 		"store/identities/list.go:List.read":                1,
 		"store/identities/list.go:Describe.read":            1,
+		"store/tasks/sweep.go:due.read":                     1, // Reclaim reads liveness; no session lock.
 		"store/fixture/session_limit.go:FillLapsed.read":    1,
 		"store/fixture/fixture.go:ReadSessionLease.read":    1,
 

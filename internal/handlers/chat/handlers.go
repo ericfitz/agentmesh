@@ -33,8 +33,8 @@ var Unsupported = []opmeta.Input{
 	{Operation: "sendMessage", In: "body", Name: "origin"},
 	{Operation: "getHistory", In: "query", Name: "tags"},
 	{Operation: "getHistory", In: "query", Name: "exclude_origin_system"},
-	{Operation: "createChannel", In: "body", Name: "kind", Values: []string{"tasks", "memory"}},
-	{Operation: "listChannels", In: "query", Name: "kind", Values: []string{"tasks", "memory"}},
+	{Operation: "createChannel", In: "body", Name: "kind", Values: []string{"memory"}},
+	{Operation: "listChannels", In: "query", Name: "kind", Values: []string{"memory"}},
 	{Operation: "createChannel", In: "body", Name: "acl[].permissions", Values: []string{"relay"}},
 }
 

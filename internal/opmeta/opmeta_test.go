@@ -25,8 +25,8 @@ func TestOpmeta_Load(t *testing.T) {
 		t.Fatal(err)
 	}
 	ops := tab.All()
-	if len(ops) != 70 {
-		t.Fatalf("%d operations, want 70", len(ops))
+	if len(ops) != 71 {
+		t.Fatalf("%d operations, want 71", len(ops))
 	}
 	counts := map[Bearer]int{}
 	for _, op := range ops {
@@ -38,8 +38,8 @@ func TestOpmeta_Load(t *testing.T) {
 			t.Errorf("ByID(%s) does not return the operation", op.ID)
 		}
 	}
-	if counts[BearerRequired] != 62 || counts[BearerOptional] != 1 || counts[BearerNone] != 7 {
-		t.Errorf("bearer counts %v, want 62 required, 1 optional, 7 none", counts)
+	if counts[BearerRequired] != 63 || counts[BearerOptional] != 1 || counts[BearerNone] != 7 {
+		t.Errorf("bearer counts %v, want 63 required, 1 optional, 7 none", counts)
 	}
 	if h, _ := tab.ByID("getHealth"); h.Bearer != BearerOptional {
 		t.Errorf("getHealth bearer %v, want optional", h.Bearer)

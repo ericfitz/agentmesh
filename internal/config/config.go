@@ -52,9 +52,10 @@ type Config struct {
 	RegistrationTokenGrace                                                  time.Duration // 0 turns the overlap off (identity-72)
 	WatchMax, CatchupMaxAge, IdempotencyRetention                           time.Duration
 	CatchupMaxMessages, MaxSubscriptionsPerIdentity, MaxSessionsPerIdentity int
-	InboxesEnabled, ChannelCreationOpen                                     bool   // inboxes enabled; channel_creation open
-	Registration                                                            string // "open" or "enrollment" (identity-10)
-	BootstrapFile, PublicBaseURL                                            string // "" when unset
+	TaskOwnerGrace                                                          time.Duration // task-15
+	InboxesEnabled, ChannelCreationOpen                                     bool          // inboxes enabled; channel_creation open
+	Registration                                                            string        // "open" or "enrollment" (identity-10)
+	BootstrapFile, PublicBaseURL                                            string        // "" when unset
 }
 
 // AuthLookups is the bound on server-token lookups at once (api-34): half
@@ -84,7 +85,7 @@ var keys = map[string]string{
 	"db_conn_max_lifetime_seconds": "1800", "db_conn_max_idle_seconds": "300",
 	"wake_poll_interval_milliseconds": "250",
 	// Part 2. registration, bootstrap_file and public_base_url default to unset.
-	"agent_token_lifetime_minutes": "60", "registration_token_grace_minutes": "10", "inboxes": "enabled", "channel_creation": "open", "registration": "",
+	"agent_token_lifetime_minutes": "60", "registration_token_grace_minutes": "10", "task_owner_grace_minutes": "15", "inboxes": "enabled", "channel_creation": "open", "registration": "",
 	"session_lease_seconds": "60", "session_retention_hours": "24", "watch_max_seconds": "50",
 	"catchup_max_age_hours": "24", "catchup_max_messages": "100", "idempotency_retention_hours": "24",
 	"max_subscriptions_per_identity": "10",
@@ -324,6 +325,7 @@ func build(get func(string) string, list []string) (Config, error) {
 	c.WakePollInterval = time.Duration(num("wake_poll_interval_milliseconds", 1, 500)) * time.Millisecond
 	c.AgentTokenLifetime = time.Duration(num("agent_token_lifetime_minutes", 1, 1440)) * time.Minute
 	c.RegistrationTokenGrace = time.Duration(num("registration_token_grace_minutes", 0, 15)) * time.Minute
+	c.TaskOwnerGrace = time.Duration(num("task_owner_grace_minutes", 1, 1440)) * time.Minute
 	c.SessionLease = time.Duration(num("session_lease_seconds", 5, 3600)) * time.Second
 	c.SessionRetention = time.Duration(num("session_retention_hours", 1, 720)) * time.Hour
 	c.WatchMax = time.Duration(num("watch_max_seconds", 1, 3600)) * time.Second

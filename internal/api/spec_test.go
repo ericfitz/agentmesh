@@ -91,11 +91,11 @@ func TestEveryOperationGenerated(t *testing.T) {
 			t.Errorf("generated route %s (%s) is not in the document", key, name)
 		}
 	}
-	if len(byOperationID) != 70 {
-		t.Errorf("operations = %d, want 70", len(byOperationID))
+	if len(byOperationID) != 71 {
+		t.Errorf("operations = %d, want 71", len(byOperationID))
 	}
-	if iface.NumMethod() != 70 {
-		t.Errorf("StrictServerInterface has %d methods, want 70", iface.NumMethod())
+	if iface.NumMethod() != 71 {
+		t.Errorf("StrictServerInterface has %d methods, want 71", iface.NumMethod())
 	}
 	// The keys are the contract's operationIds as written, not the generated names.
 	if got := byOperationID["createChannel"]; got != "CreateChannel" {

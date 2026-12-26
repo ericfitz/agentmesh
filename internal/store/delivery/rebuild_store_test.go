@@ -70,7 +70,7 @@ func TestRule_delivery_24_RebuildLeavesOut(t *testing.T) {
 		r.deleteMessage(t, gone)
 		d := env.DB.Dialect()
 		//nolint:gosec // Only dialect placeholders are interpolated. Values are bound.
-		if _, err := env.Owner.ExecContext(t.Context(), "UPDATE messages SET redacted="+d.Placeholder(1)+" WHERE seq="+d.Placeholder(2), d.Bool(true), redacted); err != nil {
+		if _, err := env.Owner.ExecContext(t.Context(), "UPDATE messages SET content=NULL, redacted="+d.Placeholder(1)+" WHERE seq="+d.Placeholder(2), d.Bool(true), redacted); err != nil {
 			t.Fatal(env.DB.Describe("test: redact", err))
 		}
 		again := r.receive(t, r.params(20, ""))

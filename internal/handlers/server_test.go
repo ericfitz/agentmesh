@@ -12,6 +12,7 @@ import (
 	"github.com/ericfitz/agentmesh/internal/handlers/chat"
 	"github.com/ericfitz/agentmesh/internal/handlers/delivery"
 	"github.com/ericfitz/agentmesh/internal/handlers/identity"
+	"github.com/ericfitz/agentmesh/internal/handlers/tasks"
 	"github.com/ericfitz/agentmesh/internal/opmeta"
 	"github.com/ericfitz/agentmesh/internal/problem"
 )
@@ -43,7 +44,7 @@ func TestHandlers_ImplementedMatchesMethods(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	srv := New(identity.Handlers{}, chat.Handlers{}, delivery.Handlers{})
+	srv := New(identity.Handlers{}, chat.Handlers{}, delivery.Handlers{}, tasks.Handlers{})
 	st := reflect.TypeFor[api.StrictServerInterface]()
 	got := map[string]bool{}
 	for i := range st.NumMethod() {
@@ -86,10 +87,10 @@ func TestHandlers_DuplicateOperation(t *testing.T) {
 	}
 }
 
-// The unsupported list holds for any stream state: it is the three streams'
+// The unsupported list holds for any stream state: it is the handler packages'
 // lists in order, and every entry names an operation Implemented reports.
 func TestHandlers_Unsupported(t *testing.T) {
-	want := slices.Concat(identity.Unsupported, chat.Unsupported, delivery.Unsupported)
+	want := slices.Concat(identity.Unsupported, chat.Unsupported, delivery.Unsupported, tasks.Unsupported)
 	if got := Unsupported(); len(got)+len(want) != 0 && !reflect.DeepEqual(got, want) {
 		t.Errorf("Unsupported() = %v, want %v", got, want)
 	}

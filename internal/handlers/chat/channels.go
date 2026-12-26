@@ -64,8 +64,8 @@ func (h Handlers) ListChannels(ctx context.Context, req api.ListChannelsRequestO
 	}
 	if q.Kind != nil {
 		kind := access.ChannelKind(*q.Kind)
-		if kind != access.ChannelChat && kind != access.ChannelInbox {
-			return nil, invalid("kind", "must be chat or inbox")
+		if kind != access.ChannelChat && kind != access.ChannelInbox && kind != access.ChannelTasks {
+			return nil, invalid("kind", "must be chat, inbox or tasks")
 		}
 		f.Kind = &kind
 	}
@@ -210,8 +210,8 @@ func (h Handlers) CreateChannel(ctx context.Context, req api.CreateChannelReques
 	attempt := kit.BeginAttempt(ctx, h.d.Log, "create_channel")
 	defer attempt.Finish(&err)
 	header := req.Params.AgentmeshSession
-	if req.Body == nil || req.Body.Kind != "chat" {
-		return nil, kit.SessionBeforeError(ctx, h.d, p, header, invalid("kind", "must be chat"))
+	if req.Body == nil || (req.Body.Kind != "chat" && req.Body.Kind != "tasks") {
+		return nil, kit.SessionBeforeError(ctx, h.d, p, header, invalid("kind", "must be chat or tasks"))
 	}
 	// Reject a bad header before prepareACL can look up individual grantees.
 	// Only the later, locked renewal can authorize a receipt lookup or write.
@@ -229,7 +229,7 @@ func (h Handlers) CreateChannel(ctx context.Context, req api.CreateChannelReques
 		return nil, kit.SessionBeforeError(ctx, h.d, p, header, err)
 	}
 	creator := p.IdentityID()
-	c := ports.NewChannel{Name: req.Body.Name, CreatorID: &creator, DefaultACL: req.Body.Acl == nil, ACL: acl}
+	c := ports.NewChannel{Name: req.Body.Name, Kind: access.ChannelKind(req.Body.Kind), CreatorID: &creator, DefaultACL: req.Body.Acl == nil, ACL: acl}
 	key, fp := kit.Idem(ctx)
 	r := ports.IdemRequest{IdentityID: creator, Operation: "create_channel", Key: key, Fingerprint: fp}
 	var value any

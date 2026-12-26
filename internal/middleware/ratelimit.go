@@ -72,32 +72,41 @@ func AddressLimit(l *ratelimit.Limiter, trusted []netip.Prefix) func(http.Handle
 
 type chargeKey struct{}
 
-// charge is whether WriteBytes's check charged the request's body.
-type charge struct{ done bool }
+// charge is a request's write-bytes charging so far.
+type charge struct {
+	l   *ratelimit.Limiter
+	key string
+	// done is set when no charge for the body is due: it was made, or the
+	// operation is not a content write.
+	done  bool
+	bytes int64 // charged for this request
+}
 
-// WriteBytes is api-30's limit on the body bytes of content writes per
-// identity, charged with the bytes actually read (BodyBytes). It returns
-// two middlewares: around stands outside the body read and charges a read
-// that ended early (an overflow, the read deadline) with a draining charge,
-// after the read's own answer; check stands after the body read and before validation, and
-// charges a read body, answering rate_limited when it is over the limit.
+// WriteBytes is api-30's limit on the bytes written per identity. It returns
+// two middlewares. around puts the request's charge record, which ChargeStored
+// uses, in the context of every request with a principal; it stands outside
+// the body read and charges a content write's read that ended early (an
+// overflow, the read deadline) with a draining charge, after the read's own
+// answer. check stands after the body read and before validation, and charges
+// a content write's body with the bytes actually read (BodyBytes), answering
+// rate_limited when it is over the limit.
 func WriteBytes(l *ratelimit.Limiter) (around, check func(http.Handler) http.Handler) {
 	around = func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			op := OpFrom(r.Context())
 			p, ok := access.PrincipalFrom(r.Context())
-			if !ok || op == nil || !op.ContentWrite {
+			if !ok {
 				next.ServeHTTP(w, r)
 				return
 			}
-			c := &charge{}
+			c := &charge{l: l, key: identityKey(p), done: op == nil || !op.ContentWrite}
 			// Deferred, so that a panic before the check still charges.
 			defer func() {
 				if n := BodyBytes(r.Context()); !c.done && n > 0 {
 					// The read ended early: its bytes are consumed, so the charge
 					// drains whatever is left (never below zero); the read's own
 					// answer stands.
-					l.Charge(identityKey(p), clampCost(n))
+					l.Charge(c.key, clampCost(n))
 				}
 			}()
 			next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), chargeKey{}, c)))
@@ -106,22 +115,44 @@ func WriteBytes(l *ratelimit.Limiter) (around, check func(http.Handler) http.Han
 	check = func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			c, _ := r.Context().Value(chargeKey{}).(*charge)
-			p, ok := access.PrincipalFrom(r.Context())
-			if c == nil || !ok {
+			if c == nil || c.done {
 				next.ServeHTTP(w, r)
 				return
 			}
 			c.done = true
 			if n := BodyBytes(r.Context()); n > 0 {
-				if allowed, ra := l.Allow(identityKey(p), clampCost(n)); !allowed {
+				if allowed, ra := c.l.Allow(c.key, clampCost(n)); !allowed {
 					problem.Write(w, r, rateLimited(ra))
 					return
 				}
+				c.bytes = n
 			}
 			next.ServeHTTP(w, r)
 		})
 	}
 	return around, check
+}
+
+// ChargeStored charges the caller's write-bytes bucket (api-30) for n stored
+// bytes, less the bytes this request has already been charged. n is the total
+// of every revision the request writes, not an increment, so a retried
+// transaction is not charged twice. Call it on the request's goroutine. Over the limit
+// it returns the rate_limited problem with Retry-After and charges nothing.
+// Nothing is refunded.
+func ChargeStored(ctx context.Context, n int64) error {
+	c, _ := ctx.Value(chargeKey{}).(*charge)
+	if c == nil {
+		return problem.New(problem.Internal, problem.DetailInternal)
+	}
+	excess := n - c.bytes
+	if excess <= 0 {
+		return nil
+	}
+	if allowed, ra := c.l.Allow(c.key, clampCost(excess)); !allowed {
+		return rateLimited(ra)
+	}
+	c.bytes = n
+	return nil
 }
 
 // clampCost fits a byte count into Allow's int cost.

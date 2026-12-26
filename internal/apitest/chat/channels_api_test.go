@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/url"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -348,5 +349,26 @@ func TestCreateChannel_ReplayAfterACLLoss(t *testing.T) {
 	var receipt map[string]int64
 	if status := in.JSON(t, "POST", channelPath, &a, body, &receipt, "Idempotency-Key", key); status != 201 || len(receipt) != 1 || receipt["id"] != ch.Id {
 		t.Fatalf("replay: %d %+v", status, receipt)
+	}
+}
+
+func TestRule_channel_10_Tasks(t *testing.T) {
+	in := apitest.StartReal(t)
+	a := fixture.NewAgent(t, in.Env)
+	name := "general/" + in.Env.Unique("backlog")
+	id := createChat(t, in, a, map[string]any{"name": name, "kind": "tasks"})
+	if c := channelGet(t, in, a, id); c.Kind != "tasks" || c.Name != name {
+		t.Fatalf("channel %+v", c)
+	}
+	has := func(kind string) bool {
+		t.Helper()
+		items := page(t, in, a, "limit=200&kind="+kind).Items
+		return slices.ContainsFunc(items, func(c api.ChannelSummary) bool { return c.Id == id && string(c.Kind) == kind })
+	}
+	if !has("tasks") {
+		t.Fatal("task list missing from kind=tasks")
+	}
+	if slices.ContainsFunc(page(t, in, a, "limit=200&kind=chat").Items, func(c api.ChannelSummary) bool { return c.Id == id }) {
+		t.Fatal("task list listed as chat")
 	}
 }

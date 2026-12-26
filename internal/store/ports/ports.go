@@ -66,6 +66,7 @@ type SessionResolver interface {
 // NewChannel is a channel to create.
 type NewChannel struct {
 	Name       string
+	Kind       access.ChannelKind // chat or tasks; the zero value means chat
 	ScopeID    *int64
 	CreatorID  *int64 // nil for general and for a bootstrap channel
 	DefaultACL bool   // true: access-17's default; false: exactly ACL, which may be empty

@@ -33,7 +33,10 @@ func TestReceiveParams(t *testing.T) {
 
 func TestBatchBody_Empty(t *testing.T) {
 	for _, token := range []string{"", "b_2.4"} {
-		b := batchBody(storedelivery.Batch{Token: token})
+		b, err := batchBody(storedelivery.Batch{Token: token})
+		if err != nil {
+			t.Fatal(err)
+		}
 		raw, err := json.Marshal(b)
 		if err != nil || !bytes.Contains(raw, []byte(`"messages":[]`)) || bytes.Contains(raw, []byte(`"gaps"`)) {
 			t.Fatal("empty batch needs an empty messages array and no gaps")
@@ -53,10 +56,13 @@ func TestBatchBody_RedactionAndSession(t *testing.T) {
 	second.Seq = 13
 	second.Content, second.Subject, second.Metadata = "omit body", "omit subject", map[string]string{"omit": "metadata"}
 	third := messages.Message{Seq: 14, ChannelID: 7, SenderID: 6, SenderKind: access.Human, CreatedAt: at, Type: "chat", ThreadRoot: 14, Content: "other", DisplayName: "omit display"}
-	out := batchBody(storedelivery.Batch{Token: "b_2.5", Messages: []messages.Message{first, second, third}, Gaps: []storedelivery.Gap{
+	out, err := batchBody(storedelivery.Batch{Token: "b_2.5", Messages: []messages.Message{first, second, third}, Gaps: []storedelivery.Gap{
 		{ChannelID: 3, FromSeq: 1, ToSeq: 2, Reason: "catch_up"},
 		{ChannelID: 7, FromSeq: 3, ToSeq: 4, Reason: "catch_up"},
 	}})
+	if err != nil {
+		t.Fatal(err)
+	}
 	raw, err := json.Marshal(out)
 	if err != nil || bytes.Contains(raw, []byte("omit")) {
 		t.Fatal("unavailable fields reached the response")

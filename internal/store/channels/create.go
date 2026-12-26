@@ -163,10 +163,18 @@ func (s *Store) scopeFor(ctx context.Context, tx *sql.Tx, c ports.NewChannel) (s
 	return scope, nil
 }
 
-// CreateChannel creates a chat and its ACL atomically. Before calling,
+// CreateChannel creates a chat or task list and its ACL atomically. Before calling,
 // lock the namespace (LockScopes), then the creator and all named identities
 // in ascending order. A nil ScopeID infers the scope from the channel name.
 func (s *Store) CreateChannel(ctx context.Context, tx *sql.Tx, c ports.NewChannel) (int64, error) {
+	kind := c.Kind
+	switch kind {
+	case "":
+		kind = access.ChannelChat
+	case access.ChannelChat, access.ChannelTasks:
+	default:
+		return 0, fmt.Errorf("channels: cannot create a channel of kind %q", kind)
+	}
 	scope, err := s.scopeFor(ctx, tx, c)
 	if err != nil {
 		return 0, err
@@ -189,7 +197,7 @@ func (s *Store) CreateChannel(ctx context.Context, tx *sql.Tx, c ports.NewChanne
 	p := d.Placeholder
 	id, err := d.InsertReturningID(ctx, tx,
 		"INSERT INTO channels (name,live_name,kind,scope_id,creator_id,created_at) VALUES ("+
-			p(1)+", "+p(2)+", 'chat', "+p(3)+", "+p(4)+", "+d.Now()+")", c.Name, c.Name, scope, creator)
+			p(1)+", "+p(2)+", "+p(3)+", "+p(4)+", "+p(5)+", "+d.Now()+")", c.Name, c.Name, string(kind), scope, creator)
 	if err != nil {
 		if s.db.Class(err) == dialect.UniqueViolation {
 			return 0, ErrNameTaken

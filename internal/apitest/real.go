@@ -66,6 +66,7 @@ func realConfig(env *storetest.Env) config.Config {
 
 		AgentTokenLifetime:          60 * time.Minute,
 		RegistrationTokenGrace:      10 * time.Minute,
+		TaskOwnerGrace:              15 * time.Minute,
 		SessionLease:                60 * time.Second,
 		SessionRetention:            24 * time.Hour,
 		WatchMax:                    50 * time.Second,

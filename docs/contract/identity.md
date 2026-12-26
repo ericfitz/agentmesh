@@ -22,7 +22,7 @@ agent credential, enrollment token, server token) are defined in
 
 **identity-08** The `server` identity has no credential and cannot authenticate, holds no ACL entry, belongs to no group and is not listed (identity-53).
 
-**identity-09** The `server` identity is the sender of every message the server writes when no request caused it: reclaims, deferral expiries (task-64), the revisions written by a retirement (identity-71) and notices and `acl_change` messages written by maintenance.
+**identity-09** The `server` identity is the sender of every message the server writes on its own account: reclaims and deferral expiries, also when a request's read or write made the server write them (task-64), and notices and `acl_change` messages written by maintenance.
 
 ## Registration (agents)
 
@@ -102,7 +102,7 @@ agent credential, enrollment token, server token) are defined in
 
 **identity-70** Retiring a retired identity succeeds and changes nothing.
 
-**identity-71** Retiring an identity returns every `in_progress` task it owns to `pending` with no owner and no lease, in the same transaction as the retirement, written by the `server` identity as a reclaim (task-16), because a retired identity can never release it; the same transaction clears it as owner of every `pending` task it owns, as a revision written by the `server` identity that sets no `reclaimed_from`.
+**identity-71** Retiring an identity writes nothing to a task list. A retired identity can never release a task, so the task rules take its tasks back: an `in_progress` task of a retired owner is abandoned whatever its lease (task-15), and the server reclaims it, and clears a retired owner from a `pending` task, before the next read or write of the task's list returns and by maintenance (task-16), as revisions written by the `server` identity (task-64). No reader sees a retired identity holding an open task. `completed` and `rejected` tasks keep it as the record of who closed them (task-11).
 
 **identity-52** `reset_credential` (administrator), for an agent: revokes every credential, registration access token and server token of the agent and returns a new single-use enrollment token (default 5 minutes, bounded 1 second to 7 days, ADR 0005 Decision 31) that carries the agent's name (`identity_name`) and a `replaces` marker; registering with it (identity-11) replaces the agent's credential instead of creating an identity, and identity-12 does not apply to it. Issuing a reset token revokes, in the same transaction, every earlier unspent enrollment token of that agent that carries `replaces`; redeeming a reset token and issuing a new one are serialized, so after two successive resets only the latest token is redeemable. The server does not compare the `jwks` registered with a reset token against the agent's revoked keys: after a key leaks, supplying a fresh key is the operator's job (ADR 0005 Decision 35). For a human: clears the recorded provider subject and revokes the human's server tokens. The reset ends every session of the identity unclosed at the time of the reset in the same transaction: an old session id is no longer resumable, and a watch armed on it ends as on close (delivery-32). Subscriptions and the inbox are unchanged. `reset_credential` on a retired identity is refused with `conflict` (not retryable).
 
@@ -372,3 +372,8 @@ An `{identity}` reference in the file names an identity declared in the file by 
 - Choice: identity-52 (a new reset token revokes every earlier unspent `replaces` token in the same transaction; redeem and issue are serialized, so only the latest is redeemable); identity-71 (retirement returns owned `in_progress` tasks to `pending` as a server reclaim, task-16); identity-68 (after a rename from `a` to `b`, an entry naming `b` matches by id and an entry naming `a` is a conflict); health-02 and health-04 warn on a mismatch (identity-68); identity-67 cites identity-57 for the revoked registration access token.
 - Reason: a superseded reset token must not outlive its replacement; a task cannot stay owned by an identity that can no longer act; the operator should learn of a mismatch before the next start fails.
 - Call: proposal
+
+### Retirement leaves task lists to reclaim
+- Sources: design of the tasks slice (2026-12-24); tasks.md, the decision of the same name.
+- Choice: identity-71 (retirement writes nothing to a task list; reclaim takes the retired identity's tasks back, task-15 and task-16); identity-09 (reclaims and deferral expiries are the server's, whatever triggered them). This replaces the "same transaction" choice recorded above.
+- Call: Eric, 2026-12-24

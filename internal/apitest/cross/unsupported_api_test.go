@@ -26,9 +26,7 @@ type unsupportedInput struct{ op, in, member, value string }
 
 // In the order of the part 2 ledger. An empty value means any occurrence.
 var unsupportedInputs = []unsupportedInput{
-	{"createChannel", "body", "kind", "tasks"},
 	{"createChannel", "body", "kind", "memory"},
-	{"listChannels", "query", "kind", "tasks"},
 	{"listChannels", "query", "kind", "memory"},
 	{"sendMessage", "body", "tags", ""},
 	{"sendMessage", "body", "on_behalf_of", ""},
@@ -46,6 +44,15 @@ var unsupportedInputs = []unsupportedInput{
 	{"watch", "query", "exclude_origin_system", ""},
 	{"createChannel", "body", "acl[].permissions", "relay"},
 	{"openSession", "body", "context", ""},
+	{"createTask", "body", "references", ""},
+	{"createTask", "body", "blocks", ""},
+	{"createTask", "body", "deferred", ""},
+	{"createTask", "body", "deferred_until", ""},
+	{"updateTask", "body", "references", ""},
+	{"updateTask", "body", "blocks", ""},
+	{"listTasks", "query", "ready", ""},
+	{"listTasks", "query", "owner", ""},
+	{"listTasks", "query", "include_deferred", ""},
 }
 
 func TestRule_api_13_LedgerMatches(t *testing.T) {
@@ -60,8 +67,8 @@ func TestRule_api_13_LedgerMatches(t *testing.T) {
 		}
 		want[row] = 1
 	}
-	if len(unsupportedInputs) != 20 || len(forms) != 3 || len(want) != 17 {
-		t.Fatal("expected 17 distinct list inputs and three token exchange inputs")
+	if len(unsupportedInputs) != 27 || len(forms) != 3 || len(want) != 24 {
+		t.Fatal("expected 24 distinct list inputs and three token exchange inputs")
 	}
 	got := make(map[unsupportedInput]int)
 	for _, item := range handlers.Unsupported() {
@@ -209,6 +216,22 @@ func TestRule_api_13_Inputs(t *testing.T) {
 						check("GET", path+"/watch?"+row.member+"=probe", &caller, nil)
 					}
 				}
+			case "createTask", "updateTask":
+				link := []map[string]any{{"task": 1}}
+				value := map[string]any{"blocks": link, "references": []map[string]any{{"task": 1, "type": "relates_to"}}, "deferred": true, "deferred_until": "2030-01-01T00:00:00Z"}[row.member]
+				body := map[string]any{"subject": "probe", row.member: value}
+				for _, ch := range []string{channel, missing, hidden} {
+					if row.op == "createTask" {
+						check("POST", "/v1/channels/"+ch+"/tasks", &caller, body)
+					} else {
+						check("PATCH", "/v1/channels/"+ch+"/tasks/1", &caller, body)
+					}
+				}
+			case "listTasks":
+				value := map[string]string{"ready": "true", "owner": "1", "include_deferred": "true"}[row.member]
+				for _, ch := range []string{channel, missing, hidden} {
+					check("GET", "/v1/channels/"+ch+"/tasks?"+row.member+"="+value, &caller, nil)
+				}
 			case "openSession":
 				check("POST", "/v1/sessions", &caller, map[string]any{"context": map[string]string{"harness": "probe"}})
 			default:
@@ -286,8 +309,8 @@ func TestRule_api_13_Operations(t *testing.T) {
 			checkUnsupported(t, st, raw, "The operation "+op.Name+" is not implemented.")
 		})
 	}
-	if outside != 42 {
-		t.Fatalf("outside slice = %d, want 42", outside)
+	if outside != 35 {
+		t.Fatalf("outside slice = %d, want 35", outside)
 	}
 }
 

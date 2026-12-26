@@ -38,8 +38,8 @@ func TestOperationIDTable(t *testing.T) {
 		}
 	}
 	ids := OperationIDs()
-	if count != 70 || len(ids) != 70 || len(routes) != 70 {
-		t.Errorf("operations %d, table %d, routes %d; want 70 each", count, len(ids), len(routes))
+	if count != 71 || len(ids) != 71 || len(routes) != 71 {
+		t.Errorf("operations %d, table %d, routes %d; want 71 each", count, len(ids), len(routes))
 	}
 	if _, ok := OperationID("POST", "/v1/no-such-path"); ok {
 		t.Error("unknown path accepted")

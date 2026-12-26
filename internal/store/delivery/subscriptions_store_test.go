@@ -69,7 +69,7 @@ func advanceCommitOrder(t *testing.T, db *store.DB) int64 {
 	var seq int64
 	if err := db.InTx(ctx, func(tx *sql.Tx) error {
 		var e error
-		seq, _, e = counters.NextSeq(ctx, tx, db.Dialect(), store.LockWait)
+		seq, _, e = counters.NextSeq(ctx, tx, db.Dialect(), 1, store.LockWait)
 		return e
 	}); err != nil {
 		t.Fatal(err)

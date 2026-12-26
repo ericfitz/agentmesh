@@ -199,6 +199,11 @@ func (Unimplemented) ClaimTask(context.Context, api.ClaimTaskRequestObject) (api
 	return nil, notImplemented("claimTask")
 }
 
+// ListTaskComments answers not_implemented.
+func (Unimplemented) ListTaskComments(context.Context, api.ListTaskCommentsRequestObject) (api.ListTaskCommentsResponseObject, error) {
+	return nil, notImplemented("listTaskComments")
+}
+
 // DeferTask answers not_implemented.
 func (Unimplemented) DeferTask(context.Context, api.DeferTaskRequestObject) (api.DeferTaskResponseObject, error) {
 	return nil, notImplemented("deferTask")

@@ -706,7 +706,7 @@ func TestIdempotency_ReceiptLockedFirst(t *testing.T) {
 				return tx2.QueryRowContext(ctx, "SELECT id FROM idem_receipts WHERE identity_id = "+p(1)+" AND idem_key = "+p(2)+" FOR UPDATE NOWAIT", r.id, "k").Scan(&id)
 			})
 			var err error
-			seq, _, err = counters.NextSeq(ctx, tx, env.DB.Dialect(), store.LockWait)
+			seq, _, err = counters.NextSeq(ctx, tx, env.DB.Dialect(), 1, store.LockWait)
 			if err != nil {
 				return ports.IdemResult{}, err
 			}

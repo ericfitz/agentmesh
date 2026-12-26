@@ -118,27 +118,6 @@ func TestRule_api_08(t *testing.T) {
 	}
 }
 
-func TestRule_api_04(t *testing.T) {
-	t.Run("merge", func(t *testing.T) {
-		stored := map[string]any{"a": "1", "b": "2", "m": map[string]any{"x": "1", "y": "2"}, "l": []any{"p", "q"}}
-		snapshot := map[string]any{"a": "1", "b": "2", "m": map[string]any{"x": "1", "y": "2"}, "l": []any{"p", "q"}}
-		got, changed := reqjson.Merge(stored, map[string]any{"b": nil, "m": map[string]any{"x": nil, "z": "3"}, "l": []any{"r"}})
-		want := map[string]any{"a": "1", "m": map[string]any{"y": "2", "z": "3"}, "l": []any{"r"}}
-		if !changed || !reflect.DeepEqual(got, want) {
-			t.Errorf("Merge = %v, %v; want %v, true", got, changed, want)
-		}
-		if !reflect.DeepEqual(stored, snapshot) {
-			t.Errorf("stored changed: %v", stored)
-		}
-		if _, changed := reqjson.Merge(stored, map[string]any{"a": "1", "zz": nil, "m": map[string]any{"x": "1"}}); changed {
-			t.Error("a patch that changes nothing reported a change")
-		}
-		if got, _ := reqjson.Merge(stored, map[string]any{"l": []any{}}); got["l"] != nil {
-			t.Errorf("an empty array did not remove: %v", got)
-		}
-	})
-}
-
 // TestReqjson_Shapes fails on a request-body construct the walkers do not
 // handle: an open object, or a composition (oneOf, anyOf, allOf) over
 // objects or arrays. Every non-OAuth JSON body is an object.

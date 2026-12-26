@@ -58,6 +58,15 @@ var table = map[string]requirement{
 	"send_message":   reqWrite,
 	"unsubscribe":    reqUnsubscribe,
 
+	"create_task":        reqWrite,
+	"update_task":        reqWrite,
+	"claim_task":         reqWrite,
+	"release_task":       reqWrite,
+	"get_task":           reqRead,
+	"list_tasks":         reqRead,
+	"list_task_comments": reqRead,
+	"get_task_history":   reqRead,
+
 	"receive":       reqOwnSession,
 	"watch":         reqOwnSession,
 	"touch_session": reqOwnSession,

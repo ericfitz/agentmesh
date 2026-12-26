@@ -26,3 +26,11 @@ closeSession
 touchSession
 receive
 watch
+createTask
+updateTask
+claimTask
+releaseTask
+getTask
+listTasks
+listTaskComments
+getTaskHistory

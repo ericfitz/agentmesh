@@ -82,7 +82,9 @@ func (g *guard) checkInFlight(f *ast.File) {
 				client = true
 			case modPath + "/internal/middleware.AcquireClient":
 				acquire = true
-			case "messages.History", modPath + "/internal/store/messages.History":
+			case "messages.History", modPath + "/internal/store/messages.History",
+				modPath + "/internal/store/tasks.Get", modPath + "/internal/store/tasks.List",
+				modPath + "/internal/store/tasks.Comments", modPath + "/internal/store/tasks.History":
 				history = true
 			case modPath + "/internal/store/idrow.LockAll":
 				if fd == nil || fd.Name.Name != "LockCaller" || g.pkg.Name() != "kit" {
@@ -197,7 +199,7 @@ func TestIdentityLockSites(t *testing.T) {
 		"store/channels.SetACLForTest":             true,
 		"store/fixture.GrowBacklog":                true,
 		"store/fixture.NewAgent":                   true,
-		"store/fixture.NewChannel":                 true,
+		"store/fixture.newChannel":                 true,
 		"store/fixture.OpenSession":                true,
 	}
 	helpers := map[string]int{
@@ -209,8 +211,9 @@ func TestIdentityLockSites(t *testing.T) {
 		"cmd/agentmesh-server.adminAdminsSet.AddAdmin":    1,
 		"cmd/agentmesh-server.adminAdminsSet.RemoveAdmin": 1,
 		// Data fields, not calls.
-		"store/messages.stored.Session": 4,
+		"store/messages.stored.Session": 1,
 		"store/messages.Append.Session": 4,
+		"store/tasks.write.Session":     1,
 	}
 	root := filepath.Join("..", "..")
 	fset := token.NewFileSet()
