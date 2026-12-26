@@ -72,6 +72,7 @@ type Patch struct {
 	Metadata                     map[string]*string  // a nil value removes the key
 	References                   *[]messages.TaskRef // replaces the list whole; nil: not named
 	Blocks                       []Link              // tasks that get a blocked_by reference to this one (task-22)
+	Held                         []messages.TaskRef  // named references accepted only because the task holds them
 	Remove                       []string
 }
 

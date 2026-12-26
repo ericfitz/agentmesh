@@ -206,7 +206,7 @@ func (h Handlers) CreateTask(ctx context.Context, req api.CreateTaskRequestObjec
 	}
 	n.Deferral = deferral(in.Deferred, in.DeferredUntil)
 	refs, named, blocks := dependencies(req.ChannelId, in.References, in.Blocks)
-	blockLists, err := h.targets(ctx, p, req.ChannelId, named, blocks)
+	blockLists, _, err := h.targets(ctx, p, req.ChannelId, 0, refs, named, blocks)
 	if err != nil {
 		return nil, err
 	}
@@ -289,7 +289,7 @@ func (h Handlers) UpdateTask(ctx context.Context, req api.UpdateTaskRequestObjec
 		patch.Metadata = *in.Metadata
 	}
 	refs, named, blocks := dependencies(req.ChannelId, in.References, in.Blocks)
-	blockLists, err := h.targets(ctx, p, req.ChannelId, named, blocks)
+	blockLists, kept, err := h.targets(ctx, p, req.ChannelId, req.TaskId, refs, named, blocks)
 	if err != nil {
 		return nil, err
 	}
@@ -297,7 +297,7 @@ func (h Handlers) UpdateTask(ctx context.Context, req api.UpdateTaskRequestObjec
 	if in.References != nil || slices.Contains(patch.Remove, "references") {
 		patch.References = &refs
 	}
-	patch.Blocks = blocks
+	patch.Blocks, patch.Held = blocks, kept
 	out, err := h.run(ctx, &p, write{
 		task: req.TaskId, references: patch.References, named: named, blocks: blocks, blockLists: blockLists,
 		op: "update_task", list: req.ChannelId, status: http.StatusOK, owner: in.Owner, context: in.Context,

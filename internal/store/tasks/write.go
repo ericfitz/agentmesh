@@ -59,6 +59,12 @@ func (s *Store) Create(ctx context.Context, tx *sql.Tx, list int64, a Actor, n N
 // the current revision, and writes at most the revisions of p.Blocks.
 func (s *Store) Update(ctx context.Context, tx *sql.Tx, list, task int64, a Actor, p Patch) (Item, error) {
 	return s.change(ctx, tx, list, task, a, p.Blocks, func(t *Tree, cur messages.TaskRevision, now time.Time) (messages.TaskRevision, bool, error) {
+		// One removed since the caller's check is as unknown as any other.
+		for _, r := range p.Held {
+			if !slices.Contains(cur.References, r) {
+				return cur, false, ports.ErrNotFound
+			}
+		}
 		return update(t, cur, p, now)
 	})
 }

@@ -465,3 +465,53 @@ func TestRule_api_04_References(t *testing.T) {
 		same(t, "removed", view(removed), obj{"blocked": false})
 	}
 }
+
+// An update keeps every reference the task already holds, also one whose target
+// is gone or in a list the caller may no longer read, which a reader sees and
+// writes back without a channel. Only the others are checked.
+func TestRule_task_23_HeldReferences(t *testing.T) {
+	in, a, own := setup(t)
+	b := fixture.NewAgent(t, in.Env)
+	other := fixture.NewTaskList(t, in.Env, a, grant(t, a, "read", "write"))
+	shut := fixture.NewTaskList(t, in.Env, b, grant(t, b, "read", "write"), grant(t, a, "read", "write"))
+	made := func(as fixture.Agent, list int64) int64 {
+		return id(create(t, in, as, list, obj{"subject": "x"}))
+	}
+	dead, unheld, secret, unnamed := made(a, other), made(a, other), made(b, shut), made(b, shut)
+	added := made(a, own)
+	task := id(create(t, in, a, own, obj{"subject": "x", "references": []obj{waitsFor(dead, other), waitsFor(secret, shut)}}))
+	call(t, in, a, 204, "DELETE", taskURL(other, dead), nil)
+	call(t, in, a, 204, "DELETE", taskURL(other, unheld), nil)
+	setACL(t, in, shut, grant(t, b, "read", "write"))
+
+	// What a reader sees, without the members a write does not take.
+	var refs []obj
+	for _, r := range get(t, in, a, taskURL(own, task))["references"].([]any) {
+		m := r.(map[string]any)
+		refs = append(refs, obj{"type": m["type"], "task": m["task"]})
+	}
+	refs = append(refs, waitsFor(added, 0))
+	got := patch(t, in, a, own, task, obj{"references": refs})
+	if n := len(got["references"].([]any)); n != 3 {
+		t.Fatalf("references %v", got["references"])
+	}
+
+	for name, entry := range map[string]obj{
+		"a new dead entry":             waitsFor(unheld, other),
+		"another type of a held one":   {"type": "relates_to", "task": dead},
+		"a new entry of a hidden list": waitsFor(unnamed, shut),
+	} {
+		raw := refused(t, in, a, 404, "not_found", "", "PATCH", taskURL(own, task), obj{"references": append(slices.Clone(refs), entry)})
+		if !bytes.Contains(raw, []byte("The object was not found.")) {
+			t.Errorf("%s: %s", name, apitest.Redact(raw))
+		}
+	}
+
+	// Held is judged again under the lock.
+	answer := held(t, in, a, "tasks.walk.done", "PATCH", taskURL(own, task), obj{"references": refs})
+	patch(t, in, a, own, task, obj{"references": []obj{waitsFor(added, 0)}})
+	before := messageCount(t, in, own)
+	if code, _, _ := in.Problem(t, answer(404)); code != "not_found" || messageCount(t, in, own) != before {
+		t.Errorf("a reference removed meanwhile: %s", code)
+	}
+}

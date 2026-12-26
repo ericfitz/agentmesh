@@ -49,32 +49,86 @@ func dependencies(own int64, references *[]api.TaskReferenceInput, blocks *[]api
 // than own, each with the caller's subscription, which the locked decision
 // needs. An unknown list, a hidden one and a task not in its list are one
 // not_found (task-21, task-22).
-func (h Handlers) targets(ctx context.Context, p access.Principal, own int64, references, blocks []storetasks.Link) (map[int64]bool, error) {
-	blockLists := map[int64]bool{}
-	for i, l := range slices.Concat(references, blocks) {
+//
+// refs and named are the same references. One that fails either check passes
+// anyway when task (0 on create) already holds it, by type and task, and is
+// returned in kept: the store requires the task still to hold it under its
+// lock. The channel given with it is not looked at further, so the answer says
+// nothing about where its target is.
+func (h Handlers) targets(ctx context.Context, p access.Principal, own, task int64, refs []messages.TaskRef, named, blocks []storetasks.Link) (blockLists map[int64]bool, kept []messages.TaskRef, err error) {
+	var stored []messages.TaskRef
+	read := false
+	held := func(i int) (bool, error) {
+		if i >= len(refs) { // a blocks entry
+			return false, nil
+		}
+		if !read {
+			if stored, err = h.s.Tasks.References(ctx, h.d.DB.SQL(), own, task); err != nil {
+				return false, kit.Problem(h.d, err)
+			}
+			read = true
+		}
+		return slices.Contains(stored, refs[i]), nil
+	}
+	// pass keeps the i-th entry, or returns why it is refused.
+	pass := func(i int, refused error) error {
+		ok, err := held(i)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return refused
+		}
+		kept = append(kept, refs[i])
+		return nil
+	}
+	missing := problem.New(problem.NotFound, "The object was not found.")
+	links := slices.Concat(named, blocks)
+	decided := make([]bool, len(links)) // kept without a further check
+	blockLists = map[int64]bool{}
+	for i, l := range links {
 		if l.List == own {
 			continue
 		}
-		write := i >= len(references)
+		write := i >= len(named)
 		ch, acl, sub, err := h.s.Channels.Load(ctx, h.d.DB.SQL(), p.IdentityID(), l.List)
-		if err != nil {
-			return nil, kit.Problem(h.d, err)
+		var refused error
+		switch {
+		case errors.Is(err, ports.ErrNotFound):
+			refused = kit.Problem(h.d, err)
+		case err != nil:
+			return nil, nil, kit.Problem(h.d, err)
+		default:
+			if dec := access.TaskTarget(p, write, ch.View, acl, sub, h.d.Settings.Access); !dec.Allowed() {
+				refused = denied(dec)
+			}
 		}
-		if dec := access.TaskTarget(p, write, ch.View, acl, sub, h.d.Settings.Access); !dec.Allowed() {
-			return nil, denied(dec)
+		if refused != nil {
+			if err := pass(i, refused); err != nil {
+				return nil, nil, err
+			}
+			decided[i] = true
+			continue
 		}
 		if write {
 			blockLists[l.List] = sub
 		}
 	}
-	ok, err := h.s.Tasks.Holds(ctx, h.d.DB.SQL(), slices.Concat(references, blocks))
-	if err != nil {
-		return nil, kit.Problem(h.d, err)
+	for i, l := range links {
+		if decided[i] {
+			continue
+		}
+		ok, err := h.s.Tasks.Holds(ctx, h.d.DB.SQL(), []storetasks.Link{l})
+		if err != nil {
+			return nil, nil, kit.Problem(h.d, err)
+		}
+		if !ok {
+			if err := pass(i, missing); err != nil {
+				return nil, nil, err
+			}
+		}
 	}
-	if !ok {
-		return nil, problem.New(problem.NotFound, "The object was not found.")
-	}
-	return blockLists, nil
+	return blockLists, kept, nil
 }
 
 // readers decides, once each, whether p may read the lists. A list that is
