@@ -18,6 +18,7 @@ func TestRule_task_35_Api(t *testing.T) {
 	parent := id(create(t, in, a, list, obj{"subject": "parent"}))
 	sub := id(create(t, in, a, list, obj{"subject": "sub", "parent": parent}))
 	owned := id(create(t, in, a, list, obj{"subject": "owned", "owner": a.ID}))
+	create(t, in, a, list, obj{"subject": "of the owned", "parent": owned, "priority": 3, "deferred": true})
 
 	ready := items(get(t, in, a, tasksURL(list)+"?ready=true"))
 	if !slices.Equal(ids(ready), []int64{blocker, sub}) {

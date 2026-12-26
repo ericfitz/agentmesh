@@ -59,6 +59,8 @@ func TestTree_Startable(t *testing.T) {
 		{"completed child", Node{Status: "pending"}, "completed", 0, true},
 		{"rejected child", Node{Status: "pending"}, "rejected", 0, true},
 		{"the owner's", Node{Status: "pending", Owner: 9}, "", 9, true},
+		{"the owner's with a pending child", Node{Status: "pending", Owner: 9}, "pending", 9, true},
+		{"the owner's, blocked", Node{Status: "pending", Owner: 9, Blocked: true}, "", 9, false},
 		{"unowned, owner form", Node{Status: "pending"}, "", 9, false},
 		{"another owner's", Node{Status: "pending", Owner: 8}, "", 9, false},
 	} {

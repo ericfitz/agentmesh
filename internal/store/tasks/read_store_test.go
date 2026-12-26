@@ -459,6 +459,8 @@ func TestRule_task_35(t *testing.T) {
 		stuck := task("mine, blocked", 0, nil)
 		refer(t, env, blocked, "blocked_by", last)
 		refer(t, env, stuck, "blocked_by", last)
+		// An open subtask keeps a task out only of the unowned form.
+		refer(t, env, task("under mine", -1, &mine), "blocked_by", last)
 		for _, id := range []int64{mine, stuck} {
 			_, err := patch(t, env, list, id, a, Patch{Owner: &x.ID})
 			check(t, err)
@@ -523,6 +525,7 @@ func TestRule_task_52_List(t *testing.T) {
 		child := made(NewTask{Parent: &top})
 		leaf := made(NewTask{Parent: &child})
 		mine := made(NewTask{Parent: &top, Owner: &x.ID})
+		under := made(NewTask{Parent: &mine})
 		open := made(NewTask{})
 		held := made(NewTask{Owner: &x.ID})
 		last := made(NewTask{})
@@ -548,11 +551,11 @@ func TestRule_task_52_List(t *testing.T) {
 			leftOut int
 			want    []int64
 		}{
-			{Filter{}, 4, []int64{open, held, last}},
-			{Filter{Deferred: true}, 0, []int64{top, child, leaf, mine, open, held, last}},
-			// top and child have open subtasks: they are not counted.
-			{Filter{Ready: true}, 1, []int64{open, last}},
-			{Filter{Ready: true, Deferred: true}, 0, []int64{leaf, open, last}},
+			{Filter{}, 5, []int64{open, held, last}},
+			{Filter{Deferred: true}, 0, []int64{top, child, leaf, mine, under, open, held, last}},
+			// top, child and mine have open subtasks: the unowned form does not count them.
+			{Filter{Ready: true}, 2, []int64{open, last}},
+			{Filter{Ready: true, Deferred: true}, 0, []int64{leaf, under, open, last}},
 			{Filter{Ready: true, Owner: x.ID}, 1, []int64{held}},
 			{Filter{Ready: true, Owner: x.ID, Deferred: true}, 0, []int64{mine, held}},
 		} {

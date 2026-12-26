@@ -2114,7 +2114,7 @@ paths:
         example: true
       - name: owner
         in: query
-        description: 'With ready: tasks owned by this identity instead of unowned ones. Without ready: true it is a validation error.'
+        description: 'With ready: tasks owned by this identity instead of unowned ones, also those with an open subtask. Without ready: true it is a validation error.'
         required: false
         schema:
           $ref: '#/components/schemas/IdentityId'
