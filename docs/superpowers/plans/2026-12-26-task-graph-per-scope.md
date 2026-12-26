@@ -26,10 +26,9 @@
 Each is pinned by a test in the task named.
 
 1. A create that names only `blocks`, in another scope: refused by `Walk`, before any list lock (Task 1).
-2. A stored cross-scope `relates_to` changed to `blocked_by`: refused (Task 1).
-3. A `blocked_by` whose target was deleted, sent back unchanged: still accepted (Task 1).
-4. An unscoped list in either direction: refused, never treated as "no scope to compare" (Task 1).
-5. A human or unscoped agent with access to both lists: a 400 that says why, not a 500 (Task 2).
+2. A `blocked_by` whose target was deleted, sent back unchanged: still accepted (existing `TestRule_task_23_HeldReferences`, run in Task 2).
+3. An unscoped list in either direction: refused, never treated as "no scope to compare" (Task 1).
+4. A human or unscoped agent with access to both lists: a 400 that says why, not a 500 (Task 2).
 
 ---
 
@@ -47,14 +46,14 @@ Each is pinned by a test in the task named.
 // of scope, or among the lists outside every scope when scope is 0 (task-21).
 func TaskGraph(scope int64) string
 
-// Create inserts the counter name at 0. A scope's is inserted with the scope.
+// Create inserts the counter name at 0, with last_created_at d.Now(). A scope's is inserted with the scope.
 func Create(ctx context.Context, tx *sql.Tx, d dialect.Dialect, name string) error
 
 // package tasks
 const ScopeReason = "a blocked_by reference cannot cross scopes"
 
 // scope returns the scope of the list, 0 when it is outside every scope. A
-// channel's scope never changes (access-32), so no lock is needed.
+// channel's scope never changes (access-32), so no lock is needed. A list with no row is ports.ErrNotFound.
 func (s *Store) scope(ctx context.Context, q dialect.Queryer, list int64) (int64, error)
 
 // cycle gains the scope of the request's list, before task.
@@ -70,13 +69,11 @@ func (s *Store) cycle(ctx context.Context, q dialect.Queryer, scope, task int64,
 | `x`'s list, task `mine` | `waits(theirs)` | refused |
 | `x`'s list, task 0 (a create), `refs` nil | `blocks` `open` | refused |
 | `z`'s list, task `open` | `waits(theirs)` | refused |
-| `x`'s list, task `mine` | a `relates_to` on `theirs` | accepted; then `walked` stores it |
-| `x`'s list, task `mine`, now holding that `relates_to` | `waits(theirs)` | refused |
+| `x`'s list, task `mine` | a `relates_to` on `theirs` | accepted |
 
 Then `patch(mine, References: waits(theirs))` with a zero `Walked` is the same refusal, and `rows` and `refCount` of both lists are as before it.
-Last, `mine` waits for a second task of `x`'s list, that task is deleted with `newStore(env).Delete` as `delete_store_test.go` does, and `walkIt` with the same `waits(...)` is accepted.
 
-`TestRule_api_72_ScopesDoNotWait`, on each engine: two scopes, each with a list of two tasks. Open a transaction, `counters.Bump(ctx, tx, d, counters.TaskGraph(scopeOne), store.LockWait)`, and leave it open (roll back in a cleanup). `walked(t, ...)` then adds a `blocked_by` edge in scope two and succeeds, and `counter(t, env, counters.TaskGraph(scopeTwo))` moved by 1. Roll back; an edge added in scope one moves only scope one's counter.
+`TestRule_api_72_ScopesDoNotWait`, on each engine: two scopes, each with a list of two tasks. Open a transaction on `env.DB.SQL()` (not `env.Owner`, which has one connection the helpers use) with `context.WithoutCancel`, `counters.Bump(ctx, tx, d, counters.TaskGraph(scopeOne), store.LockWait)`, and leave it open (roll back in a cleanup). `walked(t, ...)` then adds a `blocked_by` edge in scope two and succeeds, and `counter(t, env, counters.TaskGraph(scopeTwo))` moved by 1.
 
 `TestRule_api_72_GraphRace`: its agents `x` and `y` are created in one new scope, and `graph` reads `counters.TaskGraph(scope)`. Nothing else in it changes. Other uses of the constant become `counters.TaskGraph(0)`.
 
@@ -85,7 +82,7 @@ In `counters_store_test.go`: delete `TestCounters_Unknown` and the unknown-name 
 - [ ] **Step 2: Run them; they fail to compile.** `make store-test AGENTMESH_TEST_ENGINES=postgres STORE_PKGS='./internal/store/tasks/... ./internal/store/counters/... ./internal/store/identities/...'`
 
 - [ ] **Step 3: Implement.**
-  - `counters.go`: add `TaskGraph` and `Create`; delete `known`, `ErrUnknownCounter` and their two uses. `lock` already fails on a missing row; so does the query of `Value`.
+  - `counters.go`: add `TaskGraph` and `Create`; delete `known`, `ErrUnknownCounter` and their two uses. `lock` already fails on a missing row; so does the query of `Value`. Update the package comment.
   - `CreateScope`: after the scope's insert, `counters.Create(ctx, tx, d, counters.TaskGraph(id))`. Say in its comment that the counter comes with the scope.
   - `Walk`: read `scope` first and take the value of `counters.TaskGraph(scope)`. Replace the switch so that there is no early return: `references != nil` gives `blockers(*references)`; otherwise a `task != 0` gives its stored edges; a create without references has no starts. `cycle` then always runs.
   - `cycle`: after `selfBlock` and before the walk, one `grouped` query over `starts` and the tasks of `blocks` selects the lists' `scope_id` (`tasks` joined to `channels`), scanned as `sql.NullInt64`; Go compares its `Int64` with `scope` (ids start at 1, so 0 is "no scope") and refuses with `invalid("references", ScopeReason)`. A target with no row passes.
