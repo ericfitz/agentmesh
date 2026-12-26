@@ -658,6 +658,36 @@ func TestAccess_MayReadIncludesScopeGate(t *testing.T) {
 	}
 }
 
+func TestRule_task_21_TaskTarget(t *testing.T) {
+	list := ChannelView{id: 110, name: "plan", kind: ChannelTasks}
+	hidden := ChannelView{id: 111, name: "s6/plan", kind: ChannelTasks, scopeID: ptr(6)}
+	tests := []struct {
+		name    string
+		p       Principal
+		blocks  bool
+		ch      ChannelView
+		acl     []Entry
+		code    problem.Code // empty: allowed
+		missing string
+	}{
+		{"reference without read", agent, false, list, everyoneWACL, problem.Forbidden, "read"},
+		{"reference with read", agent, false, list, everyoneRACL, "", ""},
+		{"blocks without write", agent, true, list, everyoneRACL, problem.Forbidden, "write"},
+		{"blocks with write", agent, true, list, everyoneWACL, "", ""},
+		{"readable chat channel", agent, false, unscopedChat, everyoneRWACL, problem.NotFound, ""},
+		{"chat channel without read", agent, false, unscopedChat, everyoneWACL, problem.NotFound, ""},
+		{"own inbox", agent, false, inboxOf(112, agentView), nil, problem.NotFound, ""},
+		{"list of another scope", scopedA, false, hidden, everyoneRWACL, problem.NotFound, ""},
+		{"decision error", zeroIDAgent, false, list, everyoneRWACL, problem.NotFound, ""},
+	}
+	for _, tt := range tests {
+		d := TaskTarget(tt.p, tt.blocks, tt.ch, tt.acl, true, defaultSet)
+		if d.Allowed() != (tt.code == "") || d.Code() != tt.code || d.Missing() != tt.missing {
+			t.Errorf("%s: got %+v, want code %q missing %q", tt.name, d, tt.code, tt.missing)
+		}
+	}
+}
+
 func TestAccess_ClientUpdateFacts(t *testing.T) {
 	cases := []struct {
 		name   string

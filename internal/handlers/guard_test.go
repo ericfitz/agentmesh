@@ -101,7 +101,7 @@ var exemptPackages = []string{"handlerstest"}
 // What a handler package may call in internal/access. Anything else exported
 // as a function is unclassified and fails.
 var (
-	allowedAccessFuncs = []string{"Decide", "DecideChannel", "DecideSession", "FilterChannel", "MayRead", "ServerFacts", "CreationFacts", "ClientUpdateFacts", "RevocationFacts", "WithPrincipal", "PrincipalFrom"}
+	allowedAccessFuncs = []string{"Decide", "DecideChannel", "DecideSession", "FilterChannel", "TaskTarget", "MayRead", "ServerFacts", "CreationFacts", "ClientUpdateFacts", "RevocationFacts", "WithPrincipal", "PrincipalFrom"}
 	factsConstructors  = []string{"ChannelFacts", "SessionFacts"}
 	forbiddenFuncs     = []string{"Effective", "OutsideScope"}
 	listOnlyFuncs      = []string{"CanSeeIdentity"}

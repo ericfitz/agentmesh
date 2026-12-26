@@ -211,6 +211,23 @@ func FilterChannel(p Principal, ch ChannelView, acl []Entry, subscribed bool, s 
 	return d
 }
 
+// TaskTarget decides whether p may name a task of ch, a list other than the
+// request's own, in a task write (task-21, task-22): as a reference target,
+// which needs read (the get_task row), or, when blocks is set, as a blocks
+// target, which needs write (the update_task row). A channel that is not a
+// task list is not_found, and so is every error.
+func TaskTarget(p Principal, blocks bool, ch ChannelView, acl []Entry, subscribed bool, s Settings) Decision {
+	op := "get_task"
+	if blocks {
+		op = "update_task"
+	}
+	d, err := DecideChannel(&p, op, ch, acl, subscribed, s)
+	if err != nil || ch.kind != ChannelTasks {
+		return deny(problem.NotFound, "")
+	}
+	return d
+}
+
 // MayRead reports whether p may read ch now (access-01, channel-06,
 // channel-07, delivery-24): the channel exists, passes the scope gate, is
 // visible, and p holds read.
