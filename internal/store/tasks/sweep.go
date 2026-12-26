@@ -7,8 +7,6 @@ import (
 	"fmt"
 	"slices"
 
-	"github.com/ericfitz/agentmesh/internal/store"
-	"github.com/ericfitz/agentmesh/internal/store/counters"
 	"github.com/ericfitz/agentmesh/internal/store/dialect"
 	"github.com/ericfitz/agentmesh/internal/store/hook"
 	"github.com/ericfitz/agentmesh/internal/store/ports"
@@ -46,7 +44,8 @@ func (s *Store) due(q *dialect.Binder, t string) string {
 // Current brings the lists up to date: one probe of all of them, then, for
 // each list with a due task, sweeps until one takes less than a batch. When a
 // list is still due after s.sweeps batches it returns ErrUnfinished, having
-// swept the others. A list that is gone is up to date.
+// swept the others. A list that is gone is up to date. With no list it does
+// nothing.
 func (s *Store) Current(ctx context.Context, lists ...int64) error {
 	due, err := s.dueLists(ctx, lists)
 	if err != nil {
@@ -54,25 +53,65 @@ func (s *Store) Current(ctx context.Context, lists ...int64) error {
 	}
 	var unfinished error
 	for _, list := range due {
-		taken := s.batch
-		for i := 0; i < s.sweeps && taken >= s.batch; i++ {
-			if taken, err = s.Sweep(ctx, list); err != nil {
-				return err
-			}
-		}
-		if taken >= s.batch {
-			unfinished = ErrUnfinished
+		switch err := s.sweepList(ctx, list); {
+		case errors.Is(err, ErrUnfinished):
+			unfinished = err
+		case err != nil:
+			return err
 		}
 	}
 	return unfinished
 }
 
-// dueLists is the probe: those of the lists that have a due task, ascending.
+// Pass is maintenance's Current: every list with a due task, each given what
+// Current gives one list. It goes on after a list that is left unfinished
+// (ErrUnfinished) or whose sweep fails, and returns the probe's error or the
+// lists' errors joined, each wrapped with its list id. Their text is logged:
+// every error in them was described by the store or is this package's own.
+func (s *Store) Pass(ctx context.Context) error {
+	due, err := s.allDueLists(ctx)
+	if err != nil {
+		return err
+	}
+	var failed []error
+	for _, list := range due {
+		if err := s.sweepList(ctx, list); err != nil {
+			failed = append(failed, fmt.Errorf("list %d: %w", list, err))
+		}
+	}
+	return errors.Join(failed...)
+}
+
+// sweepList sweeps the list until a sweep takes less than a batch, at most
+// s.sweeps times; a list that may still be due is ErrUnfinished.
+func (s *Store) sweepList(ctx context.Context, list int64) error {
+	taken := s.batch
+	for i := 0; i < s.sweeps && taken >= s.batch; i++ {
+		var err error
+		if taken, err = s.Sweep(ctx, list); err != nil {
+			return err
+		}
+	}
+	if taken >= s.batch {
+		return ErrUnfinished
+	}
+	return nil
+}
+
+// probe is the statement that selects the live lists with a due task, narrowed
+// by term, which is an IN condition on t.channel_id followed by AND, or "".
+// The term's values are bound before the call.
+func (s *Store) probe(q *dialect.Binder, term string) string {
+	return "SELECT DISTINCT t.channel_id FROM tasks t JOIN channels c ON c.id = t.channel_id AND c.live_name IS NOT NULL" +
+		" WHERE " + term + s.due(q, "t")
+}
+
+// dueLists is the probe of the lists named: those that have a due task,
+// ascending. No list, no statement.
 func (s *Store) dueLists(ctx context.Context, lists []int64) (due []int64, err error) {
 	err = s.grouped(ctx, s.db.SQL(), "tasks: probe", lists, func(b *dialect.Binder, group []int64) string {
-		stmt := "SELECT DISTINCT t.channel_id FROM tasks t JOIN channels c ON c.id = t.channel_id AND c.live_name IS NOT NULL" +
-			" WHERE t.channel_id IN " + in(b, group)
-		return stmt + " AND " + s.due(b, "t")
+		term := "t.channel_id IN " + in(b, group) + " AND "
+		return s.probe(b, term)
 	}, func(rows *sql.Rows) error {
 		var list int64
 		err := rows.Scan(&list)
@@ -84,6 +123,30 @@ func (s *Store) dueLists(ctx context.Context, lists []int64) (due []int64, err e
 	}
 	slices.Sort(due)
 	return slices.Compact(due), nil
+}
+
+// allDueLists is the probe of every list, for Pass alone.
+func (s *Store) allDueLists(ctx context.Context) ([]int64, error) {
+	q := &dialect.Binder{D: s.db.Dialect()}
+	stmt := s.probe(q, "")
+	rows, err := s.db.SQL().QueryContext(ctx, stmt, q.Args...)
+	if err != nil {
+		return nil, s.db.Describe("tasks: probe", err)
+	}
+	defer func() { _ = rows.Close() }()
+	var due []int64
+	for rows.Next() {
+		var list int64
+		if err := rows.Scan(&list); err != nil {
+			return nil, s.db.Describe("tasks: probe scan", err)
+		}
+		due = append(due, list)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, s.db.Describe("tasks: probe", err)
+	}
+	slices.Sort(due)
+	return due, nil
 }
 
 // Sweep reclaims at most one batch of the list's due tasks in one transaction
@@ -174,25 +237,16 @@ func (s *Store) reclaim(ctx context.Context, tx *sql.Tx, list int64) (int, error
 		return 0, err
 	}
 
-	first, createdAt, err := counters.NextSeq(ctx, tx, d, n, store.LockWait)
-	if err != nil {
-		return 0, err // already described
-	}
 	// The new revisions are the current ones with no message.
-	q = &dialect.Binder{D: d}
-	seq := func() string { return q.Bind(first-1) + " + ROW_NUMBER() OVER (ORDER BY t.id)" }
-	stmt = "INSERT INTO messages (seq, channel_id, sender_id, sender_kind, session_id, display_name, created_at, msg_type, thread_root, redacted, size_bytes, task_id, task_revision)" +
-		" SELECT " + seq() + ", t.channel_id, i.id, 'server', NULL, NULL, " + d.TimeParam(q.Bind(createdAt)) + ", 'task', "
-	stmt += seq() + ", " + q.Bind(d.Bool(false)) + ", r.size_bytes, t.id, t.revision" +
-		" FROM tasks t JOIN task_revisions r ON r.task_id = t.id AND r.revision = t.revision CROSS JOIN identities i" +
-		" WHERE i.name = 'server' AND t.channel_id = " + q.Bind(list) +
-		" AND NOT EXISTS (SELECT 1 FROM messages m WHERE m.task_id = t.id AND m.task_revision = t.revision)"
-	wrote, err := exec("tasks: reclaim messages", stmt, q.Args)
+	_, _, err = s.appendHeads(ctx, tx, n, func(*dialect.Binder) string {
+		return "i.id, 'server', NULL, NULL, r.size_bytes, t.id, t.revision"
+	}, func(q *dialect.Binder) string {
+		return "JOIN task_revisions r ON r.task_id = t.id AND r.revision = t.revision CROSS JOIN identities i" +
+			" WHERE i.name = 'server' AND t.channel_id = " + q.Bind(list) +
+			" AND NOT EXISTS (SELECT 1 FROM messages m WHERE m.task_id = t.id AND m.task_revision = t.revision)"
+	})
 	if err != nil {
 		return 0, err
-	}
-	if wrote != n {
-		return 0, fmt.Errorf("tasks: list %d reclaimed %d tasks and wrote %d messages", list, n, wrote)
 	}
 	return n, nil
 }

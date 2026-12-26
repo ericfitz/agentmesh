@@ -267,7 +267,8 @@ func serve(ctx context.Context, cfgPath string, env []string, stdout, stderr io.
 // serveApp runs the app's start steps in order, then opens the listener and
 // serves until ctx ends. A failing step stops the start with its name in the
 // message and the listener never opens. When the drain begins it calls
-// app.Stop (held watches end) and waits for it before returning.
+// app.Stop (held watches end) and waits for it before returning. app.Maintain
+// runs beside the listener and has returned when serveApp does.
 func serveApp(ctx context.Context, cfg config.Config, log *slog.Logger, app wire.App, class func(error) dialect.Class, stderr io.Writer) int {
 	const cmd = "serve"
 	if err := wire.RunSteps(ctx, app.Steps); err != nil {
@@ -292,6 +293,20 @@ func serveApp(ctx context.Context, cfg config.Config, log *slog.Logger, app wire
 			app.Stop(sctx)
 		}
 	}()
+	if app.Maintain != nil {
+		// Stopped and waited for before serve closes the database, also when
+		// the listener fails and ctx has not ended.
+		mctx, cancel := context.WithCancel(ctx)
+		maintained := make(chan struct{})
+		go func() {
+			defer close(maintained)
+			app.Maintain(mctx)
+		}()
+		defer func() {
+			cancel()
+			<-maintained
+		}()
+	}
 	err = s.Run(ctx)
 	<-stopped
 	if err != nil {

@@ -29,6 +29,7 @@ type App struct {
 	Steps       []StartStep               // run in order after store.CheckStartup and before the listener opens
 	Stop        func(ctx context.Context) // ends held watches; called when the drain begins
 	Settings    kit.Settings              // what the handlers read, the issuer included
+	Maintain    func(ctx context.Context) // the maintenance loop; returns after ctx ends
 }
 
 // The start steps' names, in the order Build lists them.

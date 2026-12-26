@@ -172,6 +172,35 @@ func TestServe_Starts(t *testing.T) {
 	}
 }
 
+// The lease row names a holder while the server serves and none once it has
+// stopped.
+func TestServe_Maintenance(t *testing.T) {
+	x := env(t)
+	d := x.DB.Dialect()
+	if _, err := x.Owner.ExecContext(t.Context(), "UPDATE maintenance_lease SET holder = NULL, expires_at = "+d.Now()+" - INTERVAL '1' SECOND"); err != nil { //nolint:gosec // dialect text only
+		t.Fatal(x.DB.Describe("test setup", err))
+	}
+	held := func() bool {
+		var n int
+		if err := x.Owner.QueryRowContext(t.Context(), "SELECT COUNT(holder) FROM maintenance_lease").Scan(&n); err != nil {
+			t.Fatal(x.DB.Describe("test read", err))
+		}
+		return n == 1
+	}
+	path := writeStoreConfig(t, x.Config, map[string]any{"maintenance_interval_seconds": 1})
+	_, out, cancel, done := startServe(t, path, 60*time.Second)
+	for deadline := time.Now().Add(30 * time.Second); !held(); {
+		if time.Now().After(deadline) {
+			t.Fatalf("the lease was not taken: %s", out.String())
+		}
+		<-time.After(50 * time.Millisecond)
+	}
+	cancel()
+	if code := <-done; code != exitOK || held() {
+		t.Errorf("exit %d, lease held %v: %s", code, held(), out.String())
+	}
+}
+
 // adminConfig is extra owner i's own login, applying for the run's role.
 func adminConfig(t *testing.T, x *storetest.Env, i int, extra ...string) string {
 	t.Helper()

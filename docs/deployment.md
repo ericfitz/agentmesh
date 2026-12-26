@@ -175,6 +175,7 @@ the start, naming the item. Units are in the names.
 | `agent_token_lifetime_minutes` | 60 | 1 to 1440. The lifetime of a server token issued to an agent (identity-24). |
 | `registration_token_grace_minutes` | 10 | 0 to 15; 0 turns it off. How long the registration access token that authorized a client update stays valid for repeating that update (identity-72). Set the same value on every replica: a replica at 0 still honors a window another replica wrote, so the overlap is off only when every replica is at 0 and the windows already written have run out, at most 15 minutes later. To end an agent's window at once, reset its credential. |
 | `task_owner_grace_minutes` | 15 | 1 to 1440 (task-15) |
+| `maintenance_interval_seconds` | 60 | 1 to 3600. How often the server reclaims due tasks and lifts passed deferrals (health-05). Use the same value on every replica: a replica holds the lease for three of its own intervals, and the others wait that long after it crashes. |
 | `inboxes` | `enabled` | `enabled` or `disabled` (channel-06). |
 | `channel_creation` | `open` | `open` or `admins` (access-16). |
 | `registration` | by `listen` | `open` or `enrollment` (identity-10). Unset: `enrollment` whenever `trusted_proxies` is set or `public_base_url` names a host other than `localhost` or a loopback address, even on a loopback listener (ADR 0005 Decision 20; a loopback origin does not force it); otherwise `open` for a loopback address or a Unix socket, `enrollment` for any other. |
