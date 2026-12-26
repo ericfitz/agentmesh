@@ -108,6 +108,11 @@ func stored(m NewMessage) (meta map[string]string, size int, err error) {
 	return meta, len(m.Content) + len(m.Subject) + size, nil
 }
 
+// CheckSender is checkSender for a caller that writes its own message rows.
+func CheckSender(sender access.IdentityView, session *access.SessionView) error {
+	return checkSender(sender, session)
+}
+
 // checkSender refuses a sender that may not write, and a session that is not
 // the sender's or has a bad display name.
 func checkSender(sender access.IdentityView, session *access.SessionView) error {
