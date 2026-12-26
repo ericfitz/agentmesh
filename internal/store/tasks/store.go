@@ -97,7 +97,7 @@ func (s *Store) skeleton(ctx context.Context, q dialect.Queryer, list int64) ([]
 func derive(t *Tree, r messages.TaskRevision, comments int) Item {
 	it := Item{TaskRevision: r, Derived: true, CommentCount: comments}
 	if !r.Comment {
-		it.Depth, it.Ready = t.Depth(r.TaskID), t.Ready(r.TaskID)
+		it.Depth, it.Ready = t.Depth(r.TaskID), t.Ready(r.TaskID, 0)
 	}
 	return it
 }

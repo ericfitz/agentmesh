@@ -12,6 +12,8 @@ type Node struct {
 	Rank, Status   string
 	Owner          int64 // 0 when unowned
 	Revision, Size int64 // the head's revision and its message's size_bytes
+	Priority       int   // 0 to 4; 5 when the task has none, so that it sorts last (task-35)
+	Blocked        bool  // an open blocked_by target (task-33)
 }
 
 // Tree is a list's skeleton. It trusts its input: the foreign key and the
@@ -87,12 +89,20 @@ func (t *Tree) IsAncestor(a, of int64) bool {
 // Children are the tasks under parent by rank; parent 0 is the top level.
 func (t *Tree) Children(parent int64) []Node { return t.children[parent] }
 
-// Ready reports whether id is pending, unowned and without an open subtask
-// (task-34; nothing can be blocked or deferred yet).
-func (t *Tree) Ready(id int64) bool {
+// Ready is task-34 for id: pending, unowned, not blocked, without an open
+// subtask (nothing can be deferred yet). With owner != 0 it is task-35's owner
+// form: the same rule for a task owned by owner.
+func (t *Tree) Ready(id, owner int64) bool {
 	n, ok := t.nodes[id]
 	open := slices.ContainsFunc(t.children[id], func(c Node) bool {
 		return c.Status != "completed" && c.Status != "rejected"
 	})
-	return ok && n.Status == "pending" && n.Owner == 0 && !open
+	return ok && n.Status == "pending" && n.Owner == owner && !n.Blocked && !open
+}
+
+// Flat is every task by priority, then tree order (task-35).
+func (t *Tree) Flat() []int64 {
+	ids := t.Order()
+	slices.SortStableFunc(ids, func(a, b int64) int { return cmp.Compare(t.nodes[a].Priority, t.nodes[b].Priority) })
+	return ids
 }
