@@ -78,14 +78,17 @@ all:
 
 # The task operations (scripts/cats-gate.sh makes the list and the tasks and
 # replaces the @...@ words). The example ids name no task or identity here,
-# and references, blocks and deferral answer 501 until steps 2 and 3 (api-13).
+# and deferral answers 501 until step 3 (api-13). blocks stays out of createTask:
+# every created task would add a reference to the one target, which is full
+# after 32.
 "POST /v1/channels/{channel_id}/tasks":
   channel_id: "@TASK_LIST@"
   owner: cats_remove_field
   parent: cats_remove_field
   before: cats_remove_field
   after: cats_remove_field
-  references: cats_remove_field
+  references[0].channel: "@TASK_LIST@"
+  references[0].task: "@TARGET_TASK@"
   blocks: cats_remove_field
   deferred: cats_remove_field
   deferred_until: cats_remove_field
@@ -100,8 +103,10 @@ all:
   after: cats_remove_field
   status: cats_remove_field
   leased_until: cats_remove_field
-  references: cats_remove_field
-  blocks: cats_remove_field
+  references[0].channel: "@TASK_LIST@"
+  references[0].task: "@TARGET_TASK@"
+  blocks[0].channel: "@TASK_LIST@"
+  blocks[0].task: "@BLOCKED_TASK@"
 
 # The example leased_until is in the past (task-14).
 "POST /v1/channels/{channel_id}/tasks/{task_id}/claim":
@@ -113,12 +118,12 @@ all:
   channel_id: "@TASK_LIST@"
   task_id: "@RELEASE_TASK@"
 
-# The task reads use the same list and the updated task. ready, owner and
-# include_deferred answer 501 until steps 2 and 3 (api-13).
+# The task reads use the same list and the updated task. include_deferred
+# answers 501 until step 3 (api-13).
 "GET /v1/channels/{channel_id}/tasks":
   channel_id: "@TASK_LIST@"
-  ready: cats_remove_field
-  owner: cats_remove_field
+  # CATS draws ready at random, and owner is refused without ready: true (task-35).
+  ready: true
   include_deferred: cats_remove_field
 
 "GET /v1/channels/{channel_id}/tasks/{task_id}":

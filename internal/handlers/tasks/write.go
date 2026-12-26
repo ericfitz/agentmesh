@@ -4,7 +4,9 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"maps"
 	"net/http"
+	"slices"
 	"time"
 
 	"github.com/ericfitz/agentmesh/internal/access"
@@ -12,6 +14,7 @@ import (
 	"github.com/ericfitz/agentmesh/internal/handlers/kit"
 	"github.com/ericfitz/agentmesh/internal/middleware"
 	"github.com/ericfitz/agentmesh/internal/problem"
+	"github.com/ericfitz/agentmesh/internal/store/messages"
 	"github.com/ericfitz/agentmesh/internal/store/ports"
 	storetasks "github.com/ericfitz/agentmesh/internal/store/tasks"
 )
@@ -24,7 +27,15 @@ type write struct {
 	status  int
 	owner   *int64 // an owner the request names
 	context *api.Context
-	session func(context.Context) (*access.SessionView, error)
+	task    int64 // 0 on create
+	// The request's dependencies: its references (nil when the member is not
+	// named), their targets, its blocks entries and the lists of those other
+	// than list.
+	references *[]messages.TaskRef
+	named      []storetasks.Link
+	blocks     []storetasks.Link
+	blockLists map[int64]bool
+	session    func(context.Context) (*access.SessionView, error)
 	// lock takes the locks and decides again on them.
 	lock   func(context.Context, *sql.Tx) (locked, error)
 	change func(context.Context, *sql.Tx, storetasks.Actor) (storetasks.Item, error)
@@ -38,12 +49,18 @@ type locked struct {
 	acl       []access.Entry
 }
 
-// run brings the list up to date and runs w once per Idempotency-Key. The body
+// run brings the lists up to date and runs w once per Idempotency-Key. The body
 // is built in the transaction; a replay builds it again for the caller now.
 func (h Handlers) run(ctx context.Context, p *access.Principal, w write) (api.CreateTask201JSONResponseBody, error) {
 	var out api.CreateTask201JSONResponseBody
-	if err := h.current(ctx, w.list); err != nil {
-		return out, err
+	var tasks []int64
+	if w.task != 0 {
+		tasks = []int64{w.task}
+	}
+	also := append(slices.Collect(maps.Keys(w.blockLists)), w.list)
+	readable, err := h.view(ctx, *p, w.list, tasks, nil, w.named, also)
+	if err != nil {
+		return out, kit.Problem(h.d, err)
 	}
 	key, fp := kit.Idem(ctx)
 	idem := ports.IdemRequest{IdentityID: p.IdentityID(), Operation: w.op, Key: key, Fingerprint: fp}
@@ -66,14 +83,23 @@ func (h Handlers) run(ctx context.Context, p *access.Principal, w write) (api.Cr
 				return ports.IdemResult{Problem: refusal(&storetasks.Refusal{Member: "owner", Word: storetasks.OwnerReason})}, nil
 			}
 		}
+		// The cycle walk comes before any row lock (task-21).
+		var walked storetasks.Walked
+		if w.references != nil || len(w.blocks) > 0 {
+			var err error
+			if walked, err = h.s.Tasks.Walk(ctx, tx, w.list, w.task, w.references, w.blocks); err != nil {
+				return storeResult(err)
+			}
+		}
 		l, err := w.lock(ctx, tx)
 		if err != nil {
 			return ports.IdemResult{}, err
 		}
-		actor := storetasks.Actor{Sender: l.sender, Session: session, Charge: func(n int64) error { return middleware.ChargeStored(ctx, n) }}
+		actor := storetasks.Actor{Sender: l.sender, Session: session, Readable: readable, Charge: func(n int64) error { return middleware.ChargeStored(ctx, n) }}
 		if w.context != nil {
 			actor.Context = *w.context
 		}
+		actor.Walked = walked
 		it, err := w.change(ctx, tx, actor)
 		if err != nil {
 			return storeResult(err)
@@ -119,7 +145,11 @@ func (h Handlers) replay(ctx context.Context, p access.Principal, list int64, re
 	if !ok {
 		return receipt(res.ID, res.Ref)
 	}
-	return body(it, true)
+	items := []storetasks.Item{it}
+	if err := h.show(ctx, p, list, items); err != nil {
+		return api.CreateTask201JSONResponseBody{}, err
+	}
+	return body(items[0], true)
 }
 
 // lockList locks the list's row and reads its ACL under it.
@@ -174,7 +204,18 @@ func (h Handlers) CreateTask(ctx context.Context, req api.CreateTaskRequestObjec
 	if in.Metadata != nil {
 		n.Metadata = *in.Metadata
 	}
+	refs, named, blocks := dependencies(req.ChannelId, in.References, in.Blocks)
+	blockLists, err := h.targets(ctx, p, req.ChannelId, named, blocks)
+	if err != nil {
+		return nil, err
+	}
+	n.References, n.Blocks = refs, blocks
+	var references *[]messages.TaskRef
+	if in.References != nil {
+		references = &n.References
+	}
 	out, err := h.run(ctx, &p, write{
+		references: references, named: named, blocks: blocks, blockLists: blockLists,
 		op: "create_task", list: req.ChannelId, status: http.StatusCreated, owner: in.Owner, context: in.Context,
 		session: func(ctx context.Context) (*access.SessionView, error) {
 			return kit.Session(ctx, h.d, p, req.Params.AgentmeshSession)
@@ -184,7 +225,7 @@ func (h Handlers) CreateTask(ctx context.Context, req api.CreateTaskRequestObjec
 			if err != nil {
 				return locked{}, err
 			}
-			view, entries, err := h.lockList(ctx, tx, req.ChannelId)
+			view, entries, err := h.lockLists(ctx, tx, lp, req.ChannelId, blockLists)
 			if err != nil {
 				return locked{}, err
 			}
@@ -246,7 +287,18 @@ func (h Handlers) UpdateTask(ctx context.Context, req api.UpdateTaskRequestObjec
 	if in.Metadata != nil {
 		patch.Metadata = *in.Metadata
 	}
+	refs, named, blocks := dependencies(req.ChannelId, in.References, in.Blocks)
+	blockLists, err := h.targets(ctx, p, req.ChannelId, named, blocks)
+	if err != nil {
+		return nil, err
+	}
+	// null removes the references; null on blocks does nothing (api-04).
+	if in.References != nil || slices.Contains(patch.Remove, "references") {
+		patch.References = &refs
+	}
+	patch.Blocks = blocks
 	out, err := h.run(ctx, &p, write{
+		task: req.TaskId, references: patch.References, named: named, blocks: blocks, blockLists: blockLists,
 		op: "update_task", list: req.ChannelId, status: http.StatusOK, owner: in.Owner, context: in.Context,
 		session: func(ctx context.Context) (*access.SessionView, error) {
 			return kit.Session(ctx, h.d, p, req.Params.AgentmeshSession)
@@ -256,7 +308,7 @@ func (h Handlers) UpdateTask(ctx context.Context, req api.UpdateTaskRequestObjec
 			if err != nil {
 				return locked{}, err
 			}
-			view, entries, err := h.lockList(ctx, tx, req.ChannelId)
+			view, entries, err := h.lockLists(ctx, tx, lp, req.ChannelId, blockLists)
 			if err != nil {
 				return locked{}, err
 			}
@@ -309,7 +361,8 @@ func (h Handlers) ClaimTask(ctx context.Context, req api.ClaimTaskRequestObject)
 		until, note = (*time.Time)(req.Body.LeasedUntil), req.Body.Context
 	}
 	out, err := h.run(ctx, &p, write{
-		op: "claim_task", list: req.ChannelId, status: http.StatusOK, context: note,
+		task: req.TaskId,
+		op:   "claim_task", list: req.ChannelId, status: http.StatusOK, context: note,
 		session: func(ctx context.Context) (*access.SessionView, error) {
 			return kit.Session(ctx, h.d, p, req.Params.AgentmeshSession)
 		},
@@ -318,7 +371,7 @@ func (h Handlers) ClaimTask(ctx context.Context, req api.ClaimTaskRequestObject)
 			if err != nil {
 				return locked{}, err
 			}
-			view, entries, err := h.lockList(ctx, tx, req.ChannelId)
+			view, entries, err := h.lockLists(ctx, tx, lp, req.ChannelId, nil)
 			if err != nil {
 				return locked{}, err
 			}
@@ -370,7 +423,8 @@ func (h Handlers) ReleaseTask(ctx context.Context, req api.ReleaseTaskRequestObj
 		note = req.Body.Context
 	}
 	out, err := h.run(ctx, &p, write{
-		op: "release_task", list: req.ChannelId, status: http.StatusOK, context: note,
+		task: req.TaskId,
+		op:   "release_task", list: req.ChannelId, status: http.StatusOK, context: note,
 		session: func(ctx context.Context) (*access.SessionView, error) {
 			return kit.Session(ctx, h.d, p, req.Params.AgentmeshSession)
 		},
@@ -379,7 +433,7 @@ func (h Handlers) ReleaseTask(ctx context.Context, req api.ReleaseTaskRequestObj
 			if err != nil {
 				return locked{}, err
 			}
-			view, entries, err := h.lockList(ctx, tx, req.ChannelId)
+			view, entries, err := h.lockLists(ctx, tx, lp, req.ChannelId, nil)
 			if err != nil {
 				return locked{}, err
 			}

@@ -479,7 +479,7 @@ func TestSchema_Seed(t *testing.T) {
 		if err := rows.Err(); err != nil {
 			t.Fatal(safe(env.DB, err))
 		}
-		if want := []string{"commit_order=0", "watch=0"}; !slices.Equal(got, want) {
+		if want := []string{"commit_order=0", "task_graph=0", "watch=0"}; !slices.Equal(got, want) {
 			t.Fatalf("counters %q, want %q", got, want)
 		}
 	})

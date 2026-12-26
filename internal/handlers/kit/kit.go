@@ -403,5 +403,13 @@ func TaskMember(r messages.TaskRevision) api.TaskRevision {
 		c := api.Context(r.Context)
 		out.Context = &c
 	}
+	// Only {type, task}: a message never names another list (message-13).
+	if len(r.References) > 0 {
+		refs := make([]api.TaskReferenceStored, len(r.References))
+		for i, ref := range r.References {
+			refs[i] = api.TaskReferenceStored{Type: api.TaskReferenceStoredType(ref.Type), Task: ref.Target}
+		}
+		out.References = &refs
+	}
 	return out
 }

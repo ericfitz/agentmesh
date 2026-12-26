@@ -20,6 +20,7 @@ CREATE TABLE counters (
 INSERT INTO counters (name, value, last_created_at)
     SELECT 'commit_order', 0, SYS_EXTRACT_UTC(SYSTIMESTAMP) FROM dual
     UNION ALL SELECT 'watch', 0, SYS_EXTRACT_UTC(SYSTIMESTAMP) FROM dual
+    UNION ALL SELECT 'task_graph', 0, SYS_EXTRACT_UTC(SYSTIMESTAMP) FROM dual
 
 -- +stmt table scopes(id,name,state,created_at,done_at,retired_at)
 CREATE TABLE scopes (
@@ -339,6 +340,20 @@ CREATE TABLE task_revision_maps (
     CONSTRAINT trmap_revision_fk FOREIGN KEY (task_id, revision) REFERENCES task_revisions (task_id, revision)
 )
 
+-- +stmt table task_revision_refs(task_id,revision,ordinal,ref_type,target_id)
+CREATE TABLE task_revision_refs (
+    task_id NUMBER(16) NOT NULL,
+    revision NUMBER(16) NOT NULL,
+    ordinal NUMBER(16) NOT NULL CONSTRAINT trref_ordinal_ck CHECK (ordinal >= 1),
+    ref_type VARCHAR2(12 BYTE) NOT NULL CONSTRAINT trref_ref_type_ck CHECK (ref_type IN ('blocked_by', 'relates_to', 'duplicates', 'supersedes')),
+    target_id NUMBER(16) NOT NULL,
+    CONSTRAINT trref_pk PRIMARY KEY (task_id, revision, ordinal),
+    CONSTRAINT trref_revision_fk FOREIGN KEY (task_id, revision) REFERENCES task_revisions (task_id, revision)
+)
+
+-- +stmt index trref_target_id_ix task_revision_refs(target_id)
+CREATE INDEX trref_target_id_ix ON task_revision_refs (target_id)
+
 -- +stmt table sessions(id,identity_id,display_name,hint,resume_hash,opened_at,lease_expires_at,closed_at,next_batch_no,last_acked_batch,pending_batch_no,watch_generation)
 CREATE TABLE sessions (
     id NUMBER(16) GENERATED ALWAYS AS IDENTITY (MAXVALUE 9007199254740991),
@@ -497,6 +512,9 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON task_revisions TO ${RUNTIME_ROLE}
 
 -- +stmt grant
 GRANT SELECT, INSERT, UPDATE, DELETE ON task_revision_maps TO ${RUNTIME_ROLE}
+
+-- +stmt grant
+GRANT SELECT, INSERT, UPDATE, DELETE ON task_revision_refs TO ${RUNTIME_ROLE}
 
 -- +stmt grant
 GRANT SELECT, INSERT, UPDATE, DELETE ON sessions TO ${RUNTIME_ROLE}

@@ -47,23 +47,41 @@ func TestTree_Ready(t *testing.T) {
 		name  string
 		node  Node
 		child string // status of a child, "" for none
+		owner int64  // of the owner form, 0 for none
 		want  bool
 	}{
-		{"leaf", Node{Status: "pending"}, "", true},
-		{"not pending", Node{Status: "completed"}, "", false},
-		{"owned", Node{Status: "pending", Owner: 9}, "", false},
-		{"pending child", Node{Status: "pending"}, "pending", false},
-		{"child in progress", Node{Status: "pending"}, "in_progress", false},
-		{"completed child", Node{Status: "pending"}, "completed", true},
-		{"rejected child", Node{Status: "pending"}, "rejected", true},
+		{"leaf", Node{Status: "pending"}, "", 0, true},
+		{"not pending", Node{Status: "completed"}, "", 0, false},
+		{"owned", Node{Status: "pending", Owner: 9}, "", 0, false},
+		{"blocked", Node{Status: "pending", Blocked: true}, "", 0, false},
+		{"pending child", Node{Status: "pending"}, "pending", 0, false},
+		{"child in progress", Node{Status: "pending"}, "in_progress", 0, false},
+		{"completed child", Node{Status: "pending"}, "completed", 0, true},
+		{"rejected child", Node{Status: "pending"}, "rejected", 0, true},
+		{"the owner's", Node{Status: "pending", Owner: 9}, "", 9, true},
+		{"unowned, owner form", Node{Status: "pending"}, "", 9, false},
+		{"another owner's", Node{Status: "pending", Owner: 8}, "", 9, false},
 	} {
 		c.node.ID = 1
 		nodes := []Node{c.node}
 		if c.child != "" {
 			nodes = append(nodes, Node{ID: 2, Parent: 1, Status: c.child})
 		}
-		if got := NewTree(nodes).Ready(1); got != c.want {
+		if got := NewTree(nodes).Ready(1, c.owner); got != c.want {
 			t.Errorf("%s: Ready = %v, want %v", c.name, got, c.want)
 		}
+	}
+}
+
+func TestTree_Flat(t *testing.T) {
+	tr := NewTree([]Node{
+		{ID: 1, Rank: "a", Priority: 5}, // none
+		{ID: 2, Rank: "b", Priority: 4},
+		{ID: 3, Rank: "c", Priority: 0},
+		{ID: 4, Parent: 1, Rank: "a", Priority: 0}, // before 3 in tree order
+		{ID: 5, Rank: "d", Priority: 4},
+	})
+	if got, want := tr.Flat(), []int64{4, 3, 2, 5, 1}; !slices.Equal(got, want) {
+		t.Errorf("Flat() = %v, want %v", got, want)
 	}
 }

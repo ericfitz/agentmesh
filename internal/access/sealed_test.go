@@ -38,6 +38,9 @@ func TestSealed_ZeroValuesDeny(t *testing.T) {
 	if FilterChannel(Principal{}, ChannelView{}, nil, true, Settings{}).Allowed() {
 		t.Error("FilterChannel allows a zero principal")
 	}
+	if TaskTarget(Principal{}, false, ChannelView{}, []Entry{{}}, true, Settings{}).Allowed() {
+		t.Error("TaskTarget allows a zero principal")
+	}
 	if MayRead(Principal{}, ChannelView{}, []Entry{{}}, Settings{}) {
 		t.Error("MayRead allows a zero principal")
 	}

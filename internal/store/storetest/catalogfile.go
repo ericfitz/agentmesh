@@ -12,9 +12,9 @@ import (
 )
 
 // CatalogTables is the number of tables the applied schema holds on each
-// engine: the schema file's 28 and the applier's three. A change that adds
+// engine: the schema file's 29 and the applier's three. A change that adds
 // tables raises it here, the one place both parity checks read.
-const CatalogTables = 31
+const CatalogTables = 32
 
 // OutDir is the directory the make recipe names in AGENTMESH_TEST_OUT: this
 // run's own output directory (.local/test-out/<engine>). It is "" when unset,

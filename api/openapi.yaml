@@ -2114,7 +2114,7 @@ paths:
         example: true
       - name: owner
         in: query
-        description: 'With ready: tasks owned by this identity instead of unowned ones.'
+        description: 'With ready: tasks owned by this identity instead of unowned ones. Without ready: true it is a validation error.'
         required: false
         schema:
           $ref: '#/components/schemas/IdentityId'
@@ -8865,7 +8865,7 @@ components:
           $ref: '#/components/schemas/TaskId'
         references:
           type: array
-          description: At most 32 (task-21).
+          description: 'At most 32 (task-21), stored in request order. Two entries with the same type and target are `validation` on `references`. A self-reference, a cycle, a chain over the bound and an exhausted budget, from `references` or `blocks`, are one `validation` on `references` (task-21).'
           items:
             $ref: '#/components/schemas/TaskReferenceInput'
           maxItems: 32
@@ -8874,7 +8874,7 @@ components:
             task: 300
         blocks:
           type: array
-          description: An input, not the derived list of that name (api-07); tasks this one blocks; writes a blocked_by reference on each (task-22). At most 32 entries (task-22).
+          description: 'An input, not the derived list of that name (api-07); tasks this one blocks; writes a blocked_by reference on each (task-22). At most 32 entries (task-22). Two entries naming one task, and a target that is a comment or already has 32 references, are `validation` on `blocks`; a target that already holds the reference is not changed. A self-reference, a cycle, a chain over the bound and an exhausted budget, from `references` or `blocks`, are one `validation` on `references` (task-21).'
           items:
             $ref: '#/components/schemas/TaskLinkInput'
           maxItems: 32
@@ -8960,7 +8960,7 @@ components:
           type:
           - array
           - 'null'
-          description: Replaces the references (task-61); null removes them. At most 32.
+          description: 'Replaces the references whole, in request order (task-61); a changed order is a change. null or an empty array removes them. At most 32. Two entries with the same type and target are `validation` on `references`. A self-reference, a cycle, a chain over the bound and an exhausted budget, from `references` or `blocks`, are one `validation` on `references` (task-21).'
           items:
             $ref: '#/components/schemas/TaskReferenceInput'
           maxItems: 32
@@ -8971,7 +8971,7 @@ components:
           type:
           - array
           - 'null'
-          description: An input, not the derived list of that name (api-07); adds this task as a blocker of each named task (task-22). Null or an empty array adds none and removes none. At most 32 entries (task-22).
+          description: 'An input, not the derived list of that name (api-07); adds this task as a blocker of each named task (task-22). Null or an empty array adds none and removes none. At most 32 entries (task-22). Two entries naming one task, and a target that is a comment or already has 32 references, are `validation` on `blocks`; a target that already holds the reference is not changed. A self-reference, a cycle, a chain over the bound and an exhausted budget, from `references` or `blocks`, are one `validation` on `references` (task-21).'
           items:
             $ref: '#/components/schemas/TaskLinkInput'
           maxItems: 32

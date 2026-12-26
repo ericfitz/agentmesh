@@ -179,9 +179,10 @@ var ownTables = map[dialect.Engine][]string{
 }
 
 // createdCodes are the answers of a concurrent creator, tolerated when the
-// applier creates its tables and their rows.
+// applier creates its tables and their rows. 42710 is Postgres's "type already
+// exists": the loser of two CREATE TABLEs can collide on the table's row type.
 var createdCodes = map[dialect.Engine][]string{
-	dialect.Postgres: {"42P07", "23505"},
+	dialect.Postgres: {"42P07", "23505", "42710"},
 	dialect.Oracle:   {"ORA-00955", "ORA-00001"},
 }
 

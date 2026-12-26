@@ -339,3 +339,59 @@ func TestSweep_SecondRun(t *testing.T) {
 		}
 	})
 }
+
+func TestSweep_KeepsReferences(t *testing.T) {
+	storetest.EachEngine(t, func(t *testing.T, env *storetest.Env) {
+		x, gone := fixture.NewAgent(t, env), fixture.NewAgent(t, env)
+		list := fixture.NewCleanedTaskList(t, env, x)
+		a := actor(t, env, x)
+		first, err := create(t, env, list, a, NewTask{Subject: "s"})
+		check(t, err)
+		second, err := create(t, env, list, a, NewTask{Subject: "s"})
+		check(t, err)
+		later := time.Now().UTC().Add(time.Hour)
+		task := running(t, env, list, a, gone.ID, &later)
+		refer(t, env, task, "blocked_by", first.TaskID)
+		refer(t, env, task, "relates_to", second.TaskID)
+		before := head(t, env, task)
+		retire(t, env, gone.ID)
+
+		check(t, newStore(env).Current(t.Context(), list))
+		got := head(t, env, task)
+		if got.Status != "pending" || got.Revision != before.Revision+1 {
+			t.Fatalf("reclaim = %+v", got)
+		}
+		if len(before.References) != 2 || !slices.Equal(got.References, before.References) {
+			t.Errorf("references %v, want the two of %v", got.References, before.References)
+		}
+	})
+}
+
+func TestCurrent_Lists(t *testing.T) {
+	storetest.EachEngine(t, func(t *testing.T, env *storetest.Env) {
+		one, _ := dueTasks(t, env, 1)
+		x := fixture.NewAgent(t, env)
+		quiet := fixture.NewCleanedTaskList(t, env, x)
+		later := time.Now().UTC().Add(time.Hour)
+		running(t, env, quiet, actor(t, env, x), x.ID, &later)
+		two, _ := dueTasks(t, env, 1)
+		s := newStore(env)
+		check(t, s.Current(t.Context()))
+		if reclaimed(t, env, one) != 0 || reclaimed(t, env, two) != 0 {
+			t.Fatal("a Current of no list reclaimed")
+		}
+		want := rows(t, env, quiet)
+		check(t, s.Current(t.Context(), one, quiet, two))
+		if reclaimed(t, env, one) != 1 || reclaimed(t, env, two) != 1 || rows(t, env, quiet) != want {
+			t.Fatalf("reclaimed %d and %d, the third list %v, want %v", reclaimed(t, env, one), reclaimed(t, env, two), rows(t, env, quiet), want)
+		}
+
+		// The unfinished list has the lower id, so it is swept first.
+		long, _ := dueTasks(t, env, 2)
+		other, _ := dueTasks(t, env, 1)
+		s.batch, s.sweeps = 1, 1
+		if err := s.Current(t.Context(), other, long); !errors.Is(err, ErrUnfinished) || reclaimed(t, env, long) != 1 || reclaimed(t, env, other) != 1 {
+			t.Fatalf("Current = %v, reclaimed %d and %d", err, reclaimed(t, env, long), reclaimed(t, env, other))
+		}
+	})
+}

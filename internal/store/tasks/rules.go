@@ -24,6 +24,9 @@ const (
 	metadataReason = "more than 32 entries"
 	commentReason  = "not allowed on a comment"
 	removeReason   = "cannot be removed"
+	twiceRefReason = "names one reference twice"
+	twiceReason    = "names one task twice"
+	fullReason     = "a named task would hold more than 32 references"
 )
 
 const maxDepth = 8 // task-20
@@ -44,16 +47,21 @@ type NewTask struct {
 	Owner                 *int64
 	Priority              *int
 	Parent, Before, After *int64
+	References            []messages.TaskRef
+	Blocks                []Link // tasks that get a blocked_by reference to this one (task-22)
 }
 
 // Patch is an update: a set pointer is a value, and Remove names the members
-// the request sent as null (middleware.PatchNulls).
+// the request sent as null (middleware.PatchNulls). References is not one of
+// them: an empty list removes the references.
 type Patch struct {
 	Subject, Description, Status *string
 	Owner, Parent, Before, After *int64
 	Priority                     *int
 	LeasedUntil                  *time.Time
-	Metadata                     map[string]*string // a nil value removes the key
+	Metadata                     map[string]*string  // a nil value removes the key
+	References                   *[]messages.TaskRef // replaces the list whole; nil: not named
+	Blocks                       []Link              // tasks that get a blocked_by reference to this one (task-22)
 	Remove                       []string
 }
 
@@ -73,7 +81,7 @@ func id(p *int64) int64 {
 func newTask(t *Tree, n NewTask) (messages.TaskRevision, error) {
 	r := messages.TaskRevision{
 		Revision: 1, Comment: n.Comment, Subject: n.Subject, Description: n.Description, Metadata: n.Metadata,
-		OwnerID: n.Owner, Priority: n.Priority, ParentID: n.Parent,
+		OwnerID: n.Owner, Priority: n.Priority, ParentID: n.Parent, References: n.References,
 	}
 	if n.Comment {
 		switch {
@@ -87,7 +95,14 @@ func newTask(t *Tree, n NewTask) (messages.TaskRevision, error) {
 			return r, invalid("before", commentReason)
 		case n.After != nil:
 			return r, invalid("after", commentReason)
+		case len(n.References) > 0:
+			return r, invalid("references", commentReason)
+		case len(n.Blocks) > 0:
+			return r, invalid("blocks", commentReason)
 		}
+	}
+	if err := checkDependencies(n.References, n.Blocks); err != nil {
+		return r, err
 	}
 	if n.Parent != nil {
 		if _, ok := t.Node(*n.Parent); !ok || (!n.Comment && t.Depth(*n.Parent) >= maxDepth) {
@@ -120,6 +135,57 @@ func checkPriority(p *int) error {
 		return invalid("priority", priorityReason)
 	}
 	return nil
+}
+
+// checkDependencies refuses a reference given twice and a task named twice in
+// blocks.
+func checkDependencies(refs []messages.TaskRef, blocks []Link) error {
+	seen := map[messages.TaskRef]bool{}
+	for _, r := range refs {
+		if seen[r] {
+			return invalid("references", twiceRefReason)
+		}
+		seen[r] = true
+	}
+	named := map[int64]bool{}
+	for _, l := range blocks {
+		if named[l.Task] {
+			return invalid("blocks", twiceReason)
+		}
+		named[l.Task] = true
+	}
+	return nil
+}
+
+// blockers is the targets that refs holds as blocked_by.
+func blockers(refs []messages.TaskRef) (targets []int64) {
+	for _, r := range refs {
+		if r.Type == "blocked_by" {
+			targets = append(targets, r.Target)
+		}
+	}
+	return targets
+}
+
+// addsBlocker reports whether next holds a blocked_by edge that cur does not.
+func addsBlocker(cur, next []messages.TaskRef) bool {
+	old := blockers(cur)
+	return slices.ContainsFunc(blockers(next), func(target int64) bool { return !slices.Contains(old, target) })
+}
+
+// gains reports whether a blocks entry of task (0 while it is being created)
+// writes a revision of its target cur: one more blocked_by reference, unless
+// cur already holds it.
+func gains(cur messages.TaskRevision, task int64) (bool, error) {
+	switch {
+	case cur.Comment:
+		return false, invalid("blocks", commentReason)
+	case slices.Contains(cur.References, messages.TaskRef{Type: "blocked_by", Target: task}):
+		return false, nil
+	case len(cur.References) >= messages.MaxTaskReferences:
+		return false, invalid("blocks", fullReason)
+	}
+	return true, nil
 }
 
 // place is the rank that puts self (0 for a new task) under parent: before or
@@ -175,8 +241,9 @@ func lease(until *time.Time, status string, now time.Time) (*time.Time, error) {
 	return &t, nil
 }
 
-// claim is the revision that makes caller the owner of cur (task-12).
-func claim(cur messages.TaskRevision, caller int64, until *time.Time, now time.Time) (messages.TaskRevision, error) {
+// claim is the revision that makes caller the owner of cur (task-12), which
+// blocked says is blocked (task-33).
+func claim(cur messages.TaskRevision, blocked bool, caller int64, until *time.Time, now time.Time) (messages.TaskRevision, error) {
 	switch {
 	case cur.Comment:
 		return cur, conflict("comment")
@@ -184,6 +251,8 @@ func claim(cur messages.TaskRevision, caller int64, until *time.Time, now time.T
 		return cur, conflict("not_pending")
 	case cur.OwnerID != nil && *cur.OwnerID != caller:
 		return cur, conflict("owned")
+	case blocked:
+		return cur, conflict("blocked")
 	}
 	next := cur
 	next.Status, next.OwnerID = "in_progress", &caller
@@ -225,6 +294,8 @@ func update(t *Tree, cur messages.TaskRevision, p Patch, now time.Time) (message
 			{"before", p.Before != nil},
 			{"after", p.After != nil},
 			{"leased_until", p.LeasedUntil != nil || removed("leased_until")},
+			{"references", p.References != nil},
+			{"blocks", len(p.Blocks) > 0},
 		} {
 			if m.named {
 				return cur, false, invalid(m.name, commentReason)
@@ -232,7 +303,21 @@ func update(t *Tree, cur messages.TaskRevision, p Patch, now time.Time) (message
 		}
 	}
 
+	var named []messages.TaskRef
+	if p.References != nil {
+		named = *p.References
+	}
+	if err := checkDependencies(named, p.Blocks); err != nil {
+		return cur, false, err
+	}
+
 	next := cur
+	if p.References != nil {
+		next.References = nil // an empty list is stored as none
+		if len(named) > 0 {
+			next.References = named
+		}
+	}
 	if p.Subject != nil {
 		next.Subject = *p.Subject
 	}

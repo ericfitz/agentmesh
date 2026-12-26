@@ -55,10 +55,15 @@ func (h Handlers) GetTask(ctx context.Context, req api.GetTaskRequestObject) (ap
 	if err != nil {
 		return nil, h.readProblem(err)
 	}
-	return api.GetTask200JSONResponse{Body: toTask(it)}, nil
+	items := []storetasks.Item{it}
+	if err := h.show(ctx, p, req.ChannelId, items); err != nil {
+		return nil, h.readProblem(err)
+	}
+	return api.GetTask200JSONResponse{Body: toTask(items[0])}, nil
 }
 
-// ListTasks pages the list's tasks in tree order, comments left out (task-32).
+// ListTasks pages the list's tasks in tree order, or with ready its ready ones
+// by priority, comments left out (task-32, task-35).
 func (h Handlers) ListTasks(ctx context.Context, req api.ListTasksRequestObject) (api.ListTasksResponseObject, error) {
 	p, err := kit.Principal(ctx)
 	if err != nil {
@@ -86,11 +91,21 @@ func (h Handlers) ListTasks(ctx context.Context, req api.ListTasksRequestObject)
 	if err != nil {
 		return nil, err
 	}
+	f := storetasks.Filter{Ready: req.Params.Ready != nil && *req.Params.Ready}
+	if req.Params.Owner != nil {
+		if !f.Ready {
+			return nil, invalid("owner", "is only allowed with ready")
+		}
+		f.Owner = *req.Params.Owner // not looked up: an unknown identity owns nothing
+	}
 	if err := h.current(ctx, req.ChannelId); err != nil {
 		return nil, err
 	}
-	items, next, err := h.s.Tasks.List(ctx, h.d.DB.SQL(), req.ChannelId, pg.after, pg.limit)
+	items, next, err := h.s.Tasks.List(ctx, h.d.DB.SQL(), req.ChannelId, f, pg.after, pg.limit)
 	if err != nil {
+		return nil, h.readProblem(err)
+	}
+	if err := h.show(ctx, p, req.ChannelId, items); err != nil {
 		return nil, h.readProblem(err)
 	}
 	return api.ListTasks200JSONResponse{Body: api.TaskPage{Items: toTasks(items), NextCursor: pg.next(next)}}, nil
@@ -131,6 +146,9 @@ func (h Handlers) ListTaskComments(ctx context.Context, req api.ListTaskComments
 	if err != nil {
 		return nil, h.readProblem(err)
 	}
+	if err := h.show(ctx, p, req.ChannelId, items); err != nil {
+		return nil, h.readProblem(err)
+	}
 	return api.ListTaskComments200JSONResponse{Body: api.TaskPage{Items: toTasks(items), NextCursor: pg.next(next)}}, nil
 }
 
@@ -167,6 +185,9 @@ func (h Handlers) GetTaskHistory(ctx context.Context, req api.GetTaskHistoryRequ
 	}
 	items, next, err := h.s.Tasks.History(ctx, h.d.DB.SQL(), req.ChannelId, req.TaskId, pg.after, pg.limit)
 	if err != nil {
+		return nil, h.readProblem(err)
+	}
+	if err := h.show(ctx, p, req.ChannelId, items); err != nil {
 		return nil, h.readProblem(err)
 	}
 	return api.GetTaskHistory200JSONResponse{Body: api.TaskHistoryPage{Items: toTasks(items), NextCursor: pg.next(next)}}, nil

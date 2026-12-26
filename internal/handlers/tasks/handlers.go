@@ -40,26 +40,20 @@ var Implemented = []string{
 // Unsupported lists the inputs of those operations that the server does not
 // implement (api-13).
 var Unsupported = []opmeta.Input{
-	{Operation: "createTask", In: "body", Name: "references"},
-	{Operation: "createTask", In: "body", Name: "blocks"},
 	{Operation: "createTask", In: "body", Name: "deferred"},
 	{Operation: "createTask", In: "body", Name: "deferred_until"},
-	{Operation: "updateTask", In: "body", Name: "references"},
-	{Operation: "updateTask", In: "body", Name: "blocks"},
-	{Operation: "listTasks", In: "query", Name: "ready"},
-	{Operation: "listTasks", In: "query", Name: "owner"},
 	{Operation: "listTasks", In: "query", Name: "include_deferred"},
 }
 
 // New builds the handlers.
 func New(d kit.Deps, s Stores) Handlers { return Handlers{d: d, s: s} }
 
-// current reclaims the list's due tasks before it is read or written. A list
+// current reclaims the lists' due tasks before they are read or written. A list
 // that cannot be brought up to date is a retryable unavailable (task-16).
-func (h Handlers) current(ctx context.Context, list int64) error {
+func (h Handlers) current(ctx context.Context, lists ...int64) error {
 	ctx, cancel := context.WithTimeout(ctx, currentTimeout)
 	defer cancel()
-	err := h.s.Tasks.Current(ctx, list)
+	err := h.s.Tasks.Current(ctx, lists...)
 	if err == nil {
 		return nil
 	}

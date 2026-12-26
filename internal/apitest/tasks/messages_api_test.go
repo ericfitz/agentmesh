@@ -77,3 +77,14 @@ func TestRule_message_13_Task(t *testing.T) {
 	check("getHistory", history[0], revisions[0])
 	check("getHistory", history[1], revisions[1])
 }
+
+// A message names no other list: its references are {type, task} only.
+func TestRule_message_13_TaskReferences(t *testing.T) {
+	in, a, list := setup(t)
+	other := fixture.NewTaskList(t, in.Env, a)
+	target := id(create(t, in, a, other, obj{"subject": "target"}))
+	create(t, in, a, list, obj{"subject": "x", "references": []obj{{"type": "duplicates", "task": target, "channel": other}}})
+	history := items(get(t, in, a, fmt.Sprintf("/v1/channels/%d/messages", list)))
+	task, _ := history[0]["task"].(map[string]any)
+	same(t, "references", task["references"], []obj{{"type": "duplicates", "task": target}})
+}

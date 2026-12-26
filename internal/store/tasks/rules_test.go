@@ -85,7 +85,7 @@ func TestRules_Refusals(t *testing.T) {
 		return func() error { _, _, err := update(tree, cur, p, clock); return err }
 	}
 	claimed := func(cur messages.TaskRevision, until *time.Time) func() error {
-		return func() error { _, err := claim(cur, 7, until, clock); return err }
+		return func() error { _, err := claim(cur, false, 7, until, clock); return err }
 	}
 	released := func(cur messages.TaskRevision) func() error {
 		return func() error { _, err := release(cur); return err }
@@ -178,7 +178,7 @@ func TestRules_Next(t *testing.T) {
 		t.Errorf("comment at the deepest task = %+v, %v", next, err)
 	}
 
-	next, err = claim(mark(task(2, "pending")), 7, &later, clock)
+	next, err = claim(mark(task(2, "pending")), false, 7, &later, clock)
 	if err != nil || next.Status != "in_progress" || *next.OwnerID != 7 || !next.LeasedUntil.Equal(later) || next.ReclaimedFrom != nil || next.ReclaimedAt != nil {
 		t.Errorf("claim = %+v, %v", next, err)
 	}
@@ -248,5 +248,111 @@ func TestRules_Next(t *testing.T) {
 	}
 	if _, changed, err := update(tree, comment, Patch{Remove: []string{"before", "after", "description"}}, clock); err != nil || changed {
 		t.Errorf("comment: changed %v, %v", changed, err)
+	}
+}
+
+func TestRules_Dependencies(t *testing.T) {
+	tree := fixtureTree()
+	blockedBy := func(id int64) messages.TaskRef { return messages.TaskRef{Type: "blocked_by", Target: id} }
+	relates := func(id int64) messages.TaskRef { return messages.TaskRef{Type: "relates_to", Target: id} }
+	refs := func(r ...messages.TaskRef) *[]messages.TaskRef { return &r }
+	link := Link{Task: 3, List: 1}
+
+	held := task(2, "pending")
+	held.References = []messages.TaskRef{blockedBy(3), relates(4)}
+	full := task(2, "pending")
+	for id := range int64(messages.MaxTaskReferences) {
+		full.References = append(full.References, relates(100+id))
+	}
+	owned := task(2, "pending")
+	owned.OwnerID = ptr[int64](8)
+
+	create := func(n NewTask) error { _, err := newTask(tree, n); return err }
+	change := func(cur messages.TaskRevision, p Patch) error {
+		_, _, err := update(tree, cur, p, clock)
+		return err
+	}
+	claimed := func(cur messages.TaskRevision) error {
+		_, err := claim(cur, true, 7, nil, clock)
+		return err
+	}
+	target := func(cur messages.TaskRevision, id int64) error { _, err := gains(cur, id); return err }
+	note := NewTask{Comment: true, Subject: "c", Parent: ptr[int64](1)}
+	withRefs, withBlocks := note, note
+	withRefs.References, withBlocks.Blocks = []messages.TaskRef{relates(3)}, []Link{link}
+
+	for _, c := range []struct {
+		name         string
+		err          error
+		member, word string
+	}{
+		{"claim blocked", claimed(task(2, "pending")), "", "blocked"},
+		{"claim owned and blocked", claimed(owned), "", "owned"},
+		{"comment with references", create(withRefs), "references", commentReason},
+		{"comment with blocks", create(withBlocks), "blocks", commentReason},
+		{"comment update with references", change(comment, Patch{References: refs(relates(3))}), "references", commentReason},
+		{"comment update with no references", change(comment, Patch{References: refs()}), "references", commentReason},
+		{"comment update with blocks", change(comment, Patch{Blocks: []Link{link}}), "blocks", commentReason},
+		{"one reference twice", create(NewTask{References: []messages.TaskRef{relates(3), relates(3)}}), "references", twiceRefReason},
+		{"one reference twice by update", change(held, Patch{References: refs(blockedBy(3), blockedBy(3))}), "references", twiceRefReason},
+		{"one task twice in blocks", create(NewTask{Blocks: []Link{link, {Task: 3, List: 2}}}), "blocks", twiceReason},
+		{"one task twice in blocks by update", change(held, Patch{Blocks: []Link{link, link}}), "blocks", twiceReason},
+		{"blocks a comment", target(comment, 1), "blocks", commentReason},
+		{"blocks a full task", target(full, 1), "blocks", fullReason},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			var r *Refusal
+			if !errors.As(c.err, &r) || r.Member != c.member || r.Word != c.word {
+				t.Errorf("err = %v, want a refusal of %q %q", c.err, c.member, c.word)
+			}
+		})
+	}
+
+	for _, c := range []struct {
+		name    string
+		p       Patch
+		want    []messages.TaskRef
+		changed bool
+	}{
+		{"replaced", Patch{References: refs(relates(9))}, []messages.TaskRef{relates(9)}, true},
+		{"reordered", Patch{References: refs(relates(4), blockedBy(3))}, []messages.TaskRef{relates(4), blockedBy(3)}, true},
+		{"equal", Patch{References: refs(blockedBy(3), relates(4))}, held.References, false},
+		{"emptied", Patch{References: refs()}, nil, true},
+		{"blocks removed", Patch{Remove: []string{"blocks"}}, held.References, false},
+		{"blocks named", Patch{Blocks: []Link{link}}, held.References, false},
+	} {
+		next, changed, err := update(tree, held, c.p, clock)
+		if err != nil || changed != c.changed || !reflect.DeepEqual(next.References, c.want) {
+			t.Errorf("%s: %+v, changed %v, %v", c.name, next.References, changed, err)
+		}
+	}
+
+	holds := full
+	holds.References = append([]messages.TaskRef{blockedBy(1)}, full.References[1:]...)
+	almost := full
+	almost.References = full.References[1:]
+	for name, c := range map[string]struct {
+		cur  messages.TaskRevision
+		want bool
+	}{"held": {holds, false}, "31 references": {almost, true}, "relates_to the task": {held, true}} {
+		if got, err := gains(c.cur, 1); err != nil || got != c.want {
+			t.Errorf("gains(%s) = %v, %v; want %v", name, got, err, c.want)
+		}
+	}
+
+	cur := []messages.TaskRef{blockedBy(3), relates(4), relates(5)}
+	for name, c := range map[string]struct {
+		next []messages.TaskRef
+		want bool
+	}{
+		"added":                 {[]messages.TaskRef{blockedBy(3), relates(4), relates(5), blockedBy(6)}, true},
+		"relates_to to blocked": {[]messages.TaskRef{blockedBy(3), blockedBy(4), relates(5)}, true},
+		"removed":               {[]messages.TaskRef{relates(4), relates(5)}, false},
+		"reordered":             {[]messages.TaskRef{relates(5), relates(4), blockedBy(3)}, false},
+		"changed relates_to":    {[]messages.TaskRef{blockedBy(3), relates(9)}, false},
+	} {
+		if got := addsBlocker(cur, c.next); got != c.want {
+			t.Errorf("addsBlocker(%s) = %v", name, got)
+		}
 	}
 }

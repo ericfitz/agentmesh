@@ -23,14 +23,42 @@ func toTask(it storetasks.Item) api.Task {
 		LeasedUntil: m.LeasedUntil, ReclaimedFrom: m.ReclaimedFrom, ReclaimedAt: m.ReclaimedAt,
 		UpdatedAt: m.UpdatedAt, UpdatedBy: m.UpdatedBy,
 	}
+	if len(it.Refs) > 0 {
+		refs := make([]api.TaskReference, len(it.Refs))
+		for i, r := range it.Refs {
+			refs[i] = api.TaskReference{Type: api.TaskReferenceType(r.Type), Task: r.Task}
+			if r.List != 0 { // readable
+				refs[i].Channel, refs[i].Subject = &r.List, &r.Subject
+				if r.Status != "" {
+					refs[i].Status = (*api.TaskReferenceStatus)(&r.Status)
+				}
+			}
+			if r.Missing {
+				refs[i].Missing = &r.Missing
+			}
+		}
+		out.References = &refs
+	}
+	out.OpenBlockers, out.Blocks = toLinks(it.OpenBlockers), toLinks(it.Blocks)
 	if it.Derived {
-		blocked := false // nothing can be blocked before references exist
-		out.Blocked, out.Ready, out.CommentCount = &blocked, &it.Ready, &it.CommentCount
+		out.Blocked, out.Ready, out.CommentCount = &it.Blocked, &it.Ready, &it.CommentCount
 		if !it.Comment {
 			out.Depth = &it.Depth
 		}
 	}
 	return out
+}
+
+// toLinks is nil for no link: an empty member is absent (glossary-06).
+func toLinks(links []storetasks.Link) *[]api.TaskLink {
+	if len(links) == 0 {
+		return nil
+	}
+	out := make([]api.TaskLink, len(links))
+	for i, l := range links {
+		out[i] = api.TaskLink{Task: l.Task, Channel: l.List}
+	}
+	return &out
 }
 
 // body is a write's response: the task for a reader, else the receipt

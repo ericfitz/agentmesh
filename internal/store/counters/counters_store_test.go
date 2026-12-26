@@ -110,6 +110,31 @@ func TestCounters_BumpGapless(t *testing.T) {
 	})
 }
 
+// TestCounters_TaskGraph: task_graph starts at 0; Value reads it, including
+// the transaction's own uncommitted bump.
+func TestCounters_TaskGraph(t *testing.T) {
+	storetest.EachEngine(t, func(t *testing.T, env *storetest.Env) {
+		d := env.DB.Dialect()
+		value := func(q dialect.Queryer, want int64) {
+			t.Helper()
+			v, err := counters.Value(t.Context(), q, d, counters.TaskGraph)
+			if err != nil || v != want {
+				t.Errorf("Value = %d, %s, want %d", v, safe(env.DB, err), want)
+			}
+		}
+		value(env.DB.SQL(), 0)
+		tx := begin(t, env.DB) // rolled back by the cleanup
+		v, err := counters.Bump(t.Context(), tx, d, counters.TaskGraph, time.Second)
+		if err != nil || v != 1 {
+			t.Fatalf("Bump = %d, %s, want 1", v, safe(env.DB, err))
+		}
+		value(tx, 1)
+		if _, err := counters.Value(t.Context(), tx, d, "other"); !errors.Is(err, counters.ErrUnknownCounter) {
+			t.Errorf("Value of an unknown name = %s, want ErrUnknownCounter", safe(env.DB, err))
+		}
+	})
+}
+
 func TestCounters_HeldRowTimesOut(t *testing.T) {
 	storetest.EachEngine(t, func(t *testing.T, env *storetest.Env) {
 		d := env.DB.Dialect()

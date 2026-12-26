@@ -3,6 +3,7 @@ package messages
 import (
 	"context"
 	"database/sql"
+	"slices"
 	"strings"
 	"time"
 
@@ -15,6 +16,15 @@ import (
 
 // TaskKey names one stored revision.
 type TaskKey struct{ TaskID, Revision int64 }
+
+// TaskRef is one reference of a revision (task-21), as it is stored.
+type TaskRef struct {
+	Type   string // blocked_by, relates_to, duplicates or supersedes
+	Target int64
+}
+
+// MaxTaskReferences bounds the references of one revision (task-21).
+const MaxTaskReferences = 32
 
 // TaskRevision is one revision of a task or comment, with what its message
 // records about the write.
@@ -29,6 +39,7 @@ type TaskRevision struct {
 	ReclaimedFrom               *int64
 	ReclaimedAt                 *time.Time
 	Metadata, Context           map[string]string
+	References                  []TaskRef // in stored order; nil when none
 	Seq, UpdatedBy              int64     // the message's seq and sender
 	UpdatedAt                   time.Time // the message's created_at
 	SessionID                   *int64
@@ -57,9 +68,9 @@ func TaskSizes(r TaskRevision) (revision, message int64) {
 	return revision, revision + mapSize(r.Context)
 }
 
-// StoredTaskRevision validates rev's caller text and returns it with only the
-// metadata and context entries that are stored: an entry with an empty value is
-// not, and a map left empty is nil. A bad field is ErrBadMessage.
+// StoredTaskRevision validates rev's caller text and references and returns it
+// as it is stored: a metadata or context entry with an empty value is not, and
+// a map or reference list left empty is nil. A bad field is ErrBadMessage.
 func StoredTaskRevision(rev TaskRevision) (TaskRevision, error) {
 	if rev.Subject == "" || len(rev.Subject) > MaxSubjectBytes || !name.ValidLine(rev.Subject) {
 		return TaskRevision{}, bad("subject")
@@ -74,11 +85,27 @@ func StoredTaskRevision(rev TaskRevision) (TaskRevision, error) {
 	if rev.Context, _, err = storedMap(rev.Context, contextKind); err != nil {
 		return TaskRevision{}, err
 	}
+	if len(rev.References) > MaxTaskReferences {
+		return TaskRevision{}, bad("more than 32 references")
+	}
+	for _, r := range rev.References {
+		switch r.Type {
+		case "blocked_by", "relates_to", "duplicates", "supersedes":
+		default:
+			return TaskRevision{}, bad("reference type")
+		}
+		if r.Target < 1 {
+			return TaskRevision{}, bad("reference target")
+		}
+	}
+	if len(rev.References) == 0 {
+		rev.References = nil
+	}
 	return rev, nil
 }
 
 // WriteTaskRevision inserts the task_revisions row and its task_revision_maps
-// rows. It validates every field (StoredTaskRevision) and returns
+// and task_revision_refs rows. It validates every field (StoredTaskRevision) and returns
 // ErrBadMessage for a bad one, before any statement.
 func (s *Store) WriteTaskRevision(ctx context.Context, tx *sql.Tx, rev TaskRevision) error {
 	rev, err := StoredTaskRevision(rev)
@@ -130,44 +157,62 @@ func (s *Store) WriteTaskRevision(ctx context.Context, tx *sql.Tx, rev TaskRevis
 			rows = append(rows, []any{rev.TaskID, rev.Revision, kind, k, v})
 		}
 	}
+	if len(rows) > 0 {
+		if err := s.insertRows(ctx, tx, "messages: task maps", "task_revision_maps (task_id, revision, map_kind, map_key, map_value)", rows); err != nil {
+			return err
+		}
+	}
+	rows = nil
+	for i, r := range rev.References {
+		rows = append(rows, []any{rev.TaskID, rev.Revision, i + 1, r.Type, r.Target})
+	}
 	if len(rows) == 0 {
 		return nil
 	}
-	return s.insertRows(ctx, tx, "messages: task maps", "task_revision_maps (task_id, revision, map_kind, map_key, map_value)", rows)
+	return s.insertRows(ctx, tx, "messages: task references", "task_revision_refs (task_id, revision, ordinal, ref_type, target_id)", rows)
 }
 
-// AppendTask takes one seq and inserts the revision's message row. The caller
-// holds the list's channel row lock. It returns rev with Seq, UpdatedBy,
-// UpdatedAt, SessionID and DisplayName set. As in Append, the counter row
-// stays locked until tx ends, and no statement follows the insert.
-func (s *Store) AppendTask(ctx context.Context, tx *sql.Tx, sender access.IdentityView, session *access.SessionView, rev TaskRevision) (TaskRevision, error) {
+// AppendTasks takes len(revs) consecutive seqs and inserts the revisions'
+// message rows in one statement, each in its own channel. The caller holds
+// every channel's row lock. It returns revs, in order, with Seq, UpdatedBy,
+// UpdatedAt, SessionID and DisplayName set. As in Append, the counter row stays
+// locked until tx ends, and no statement follows the insert. An empty revs is
+// an error and takes no seq.
+func (s *Store) AppendTasks(ctx context.Context, tx *sql.Tx, sender access.IdentityView, session *access.SessionView, revs []TaskRevision) ([]TaskRevision, error) {
 	if err := checkSender(sender, session); err != nil {
-		return TaskRevision{}, err
+		return nil, err
 	}
 	d := s.db.Dialect()
-	seq, createdAt, err := counters.NextSeq(ctx, tx, d, 1, store.LockWait)
+	first, createdAt, err := counters.NextSeq(ctx, tx, d, len(revs), store.LockWait)
 	if err != nil {
-		return TaskRevision{}, err // already described
+		return nil, err // already described
 	}
-	rev.Seq, rev.UpdatedBy, rev.UpdatedAt = seq, sender.ID(), createdAt.UTC()
-	rev.SessionID, rev.DisplayName = nil, ""
-	var sessionID sql.NullInt64
+	var sessionID *int64
+	var displayName string
 	if session != nil {
 		id := session.ID()
-		rev.SessionID, rev.DisplayName = &id, session.DisplayName()
-		sessionID = sql.NullInt64{Int64: id, Valid: true}
+		sessionID, displayName = &id, session.DisplayName()
 	}
-	_, size := TaskSizes(rev)
-	p := d.Placeholder
-	//nolint:gosec // only dialect placeholders are interpolated
-	stmt := "INSERT INTO messages (seq, channel_id, sender_id, sender_kind, session_id, display_name, created_at, msg_type, thread_root, redacted, size_bytes, task_id, task_revision)" +
-		" VALUES (" + p(1) + ", " + p(2) + ", " + p(3) + ", " + p(4) + ", " + p(5) + ", " + p(6) + ", " + d.TimeParam(p(7)) + ", 'task', " + p(8) + ", " + p(9) + ", " + p(10) + ", " + p(11) + ", " + p(12) + ")"
-	if _, err := tx.ExecContext(ctx, stmt, seq, rev.ChannelID, sender.ID(), string(sender.Kind()), sessionID,
-		sql.NullString{String: rev.DisplayName, Valid: rev.DisplayName != ""}, ms(createdAt),
-		seq, d.Bool(false), size, rev.TaskID, rev.Revision); err != nil {
-		return TaskRevision{}, s.db.Describe("messages: insert task", err)
+	out := slices.Clone(revs)
+	rows := make([][]any, len(out))
+	for i := range out {
+		rev := &out[i]
+		rev.Seq, rev.UpdatedBy, rev.UpdatedAt = first+int64(i), sender.ID(), createdAt.UTC()
+		rev.SessionID, rev.DisplayName = sessionID, displayName
+		var sid sql.NullInt64
+		if sessionID != nil {
+			sid = sql.NullInt64{Int64: *sessionID, Valid: true}
+		}
+		_, size := TaskSizes(*rev)
+		rows[i] = []any{rev.Seq, rev.ChannelID, sender.ID(), string(sender.Kind()), sid,
+			sql.NullString{String: displayName, Valid: displayName != ""}, timeArg(ms(createdAt)),
+			"task", rev.Seq, d.Bool(false), size, rev.TaskID, rev.Revision}
 	}
-	return rev, nil
+	if err := s.insertRows(ctx, tx, "messages: insert task",
+		"messages (seq, channel_id, sender_id, sender_kind, session_id, display_name, created_at, msg_type, thread_root, redacted, size_bytes, task_id, task_revision)", rows); err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 // TaskRevisions returns the stored revisions named by keys. A key with no
@@ -268,6 +313,32 @@ func (s *Store) TaskRevisions(ctx context.Context, q dialect.Queryer, keys []Tas
 	}
 	if err := maps.Err(); err != nil {
 		return nil, s.db.Describe("messages: task maps", err)
+	}
+	if err := maps.Close(); err != nil {
+		return nil, s.db.Describe("messages: task maps", err)
+	}
+
+	b = &query{dialect.Binder{D: s.db.Dialect()}}
+	refs, err := q.QueryContext(ctx, "SELECT task_id, revision, ref_type, target_id FROM task_revision_refs WHERE (task_id, revision)"+in(b)+" ORDER BY ordinal", b.Args...) //nolint:gosec // only dialect placeholders are interpolated
+	if err != nil {
+		return nil, s.db.Describe("messages: task references", err)
+	}
+	defer func() { _ = refs.Close() }()
+	for refs.Next() {
+		var key TaskKey
+		var ref TaskRef
+		if err := refs.Scan(&key.TaskID, &key.Revision, &ref.Type, &ref.Target); err != nil {
+			return nil, s.db.Describe("messages: task reference scan", err)
+		}
+		r, ok := out[key]
+		if !ok {
+			continue
+		}
+		r.References = append(r.References, ref)
+		out[key] = r
+	}
+	if err := refs.Err(); err != nil {
+		return nil, s.db.Describe("messages: task references", err)
 	}
 	return out, nil
 }

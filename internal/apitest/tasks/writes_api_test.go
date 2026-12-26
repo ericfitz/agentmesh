@@ -283,8 +283,6 @@ func TestRule_glossary_06_Tasks(t *testing.T) {
 }
 
 func TestRule_api_30_StoredBytes(t *testing.T) {
-	// The bucket refills at its size per minute: each step below leaves a margin
-	// far over what a few seconds add.
 	in, a, list := setup(t, func(c *config.Config) { c.MaxRequestBytes, c.RateWriteBytesPerMinute = 16384, 16384 })
 	task := id(create(t, in, a, list, obj{"subject": "x", "description": strings.Repeat("d", 6000)}))
 	key := []string{"Idempotency-Key", in.Env.Unique("claim")}
@@ -297,6 +295,13 @@ func TestRule_api_30_StoredBytes(t *testing.T) {
 	}
 	// Fits only if neither was charged the task's stored size.
 	create(t, in, a, list, obj{"subject": "y", "description": strings.Repeat("d", 3000)})
+	// The bucket refills by the clock, 6000 bytes in 22 s, and the steps above can
+	// take that long: spend it until under 3000 bytes are left.
+	for range 10 {
+		if in.JSON(t, "POST", tasksURL(list), &a, obj{"subject": "z", "description": strings.Repeat("d", 3000)}, nil) != 201 {
+			break
+		}
+	}
 	messages := messageCount(t, in, list)
 	refusedKey := in.Env.Unique("release")
 	req, err := http.NewRequestWithContext(t.Context(), "POST", in.URL+taskURL(list, task)+"/release", strings.NewReader("{}"))

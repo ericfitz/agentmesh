@@ -179,6 +179,7 @@ func NewCleanedTaskList(t *testing.T, env *storetest.Env, creator Agent) int64 {
 		mine := " WHERE task_id IN (SELECT id FROM tasks WHERE channel_id = " + p + ")"
 		for _, q := range []string{
 			"DELETE FROM messages WHERE channel_id = " + p,
+			"DELETE FROM task_revision_refs" + mine,
 			"DELETE FROM task_revision_maps" + mine,
 			"DELETE FROM task_revisions" + mine,
 			"DELETE FROM tasks WHERE channel_id = " + p + " AND parent_id IS NOT NULL",
