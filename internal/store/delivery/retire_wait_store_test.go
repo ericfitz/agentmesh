@@ -110,7 +110,8 @@ func blockedRetire(t *testing.T, env *storetest.Env, other, probe *store.DB, nam
 	if native && (deadline || other.Class(err) != dialect.LockTimeout) || !native && !deadline {
 		t.Fatalf("retirement after %v: %v, want a retryable timeout", elapsed, err)
 	}
-	if elapsed < limit-100*time.Millisecond || elapsed > limit+store.AbortGrace+2*time.Second {
+	// Oracle can end a WAIT of whole seconds a fraction of a second early.
+	if elapsed < limit-time.Second || elapsed > limit+store.AbortGrace+2*time.Second {
 		t.Fatalf("blocked retirement took %v for limit %v", elapsed, limit)
 	}
 	t.Logf("blocked retirement limit=%v elapsed=%v class=%v deadline=%t", limit, elapsed, other.Class(err), deadline)
