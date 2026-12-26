@@ -8960,7 +8960,7 @@ components:
           type:
           - array
           - 'null'
-          description: 'Replaces the references whole, in request order (task-61); a changed order is a change. null or an empty array removes them. At most 32. An entry the task already holds (same type and task) is accepted whether or not its target still exists or the caller may read its list, so what a read returns can be written back; its `channel` may be left out. Two entries with the same type and target are `validation` on `references`. A self-reference, a cycle, a chain over the bound and an exhausted budget, from `references` or `blocks`, are one `validation` on `references` (task-21).'
+          description: 'Replaces the references whole, in request order (task-61); a changed order is a change. null or an empty array removes them. At most 32. For a caller who may read this list, an entry the task already holds (same type and task) is accepted whether or not its target still exists or the caller may read its list, so what a read returns can be written back; its `channel` may be left out. Two entries with the same type and target are `validation` on `references`. A self-reference, a cycle, a chain over the bound and an exhausted budget, from `references` or `blocks`, are one `validation` on `references` (task-21).'
           items:
             $ref: '#/components/schemas/TaskReferenceInput'
           maxItems: 32

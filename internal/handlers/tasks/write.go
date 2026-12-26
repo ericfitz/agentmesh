@@ -292,7 +292,13 @@ func (h Handlers) UpdateTask(ctx context.Context, req api.UpdateTaskRequestObjec
 		patch.Metadata = *in.Metadata
 	}
 	refs, named, blocks := dependencies(req.ChannelId, in.References, in.Blocks)
-	blockLists, kept, err := h.targets(ctx, p, req.ChannelId, req.TaskId, refs, named, blocks)
+	// Only a caller who may read the list may write back what the task holds: to
+	// any other, keeping a held entry would tell that the task holds it.
+	var holder int64
+	if access.MayRead(p, ch.View, acl, h.d.Settings.Access) {
+		holder = req.TaskId
+	}
+	blockLists, kept, err := h.targets(ctx, p, req.ChannelId, holder, refs, named, blocks)
 	if err != nil {
 		return nil, err
 	}

@@ -507,6 +507,16 @@ func TestRule_task_23_HeldReferences(t *testing.T) {
 		}
 	}
 
+	// A writer who may not read learns nothing of what the task holds.
+	w := fixture.NewAgent(t, in.Env)
+	setACL(t, in, own, grant(t, a, "read", "write"), grant(t, w, "write"))
+	probe := func(target int64) []byte {
+		return refused(t, in, w, 404, "not_found", "", "PATCH", taskURL(own, task), obj{"references": []obj{waitsFor(target, 0)}})
+	}
+	if one, two := probe(dead), probe(unheld); !bytes.Equal(one, two) {
+		t.Errorf("a held entry %s, one not held %s", one, two)
+	}
+
 	// Held is judged again under the lock.
 	answer := held(t, in, a, "tasks.walk.done", "PATCH", taskURL(own, task), obj{"references": refs})
 	patch(t, in, a, own, task, obj{"references": []obj{waitsFor(added, 0)}})

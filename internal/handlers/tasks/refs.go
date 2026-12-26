@@ -51,10 +51,11 @@ func dependencies(own int64, references *[]api.TaskReferenceInput, blocks *[]api
 // not_found (task-21, task-22).
 //
 // refs and named are the same references. One that fails either check passes
-// anyway when task (0 on create) already holds it, by type and task, and is
-// returned in kept: the store requires the task still to hold it under its
-// lock. The channel given with it is not looked at further, so the answer says
-// nothing about where its target is.
+// anyway when task already holds it, by type and task, and is returned in kept:
+// the store requires the task still to hold it under its lock. task is 0, which
+// holds nothing, on create and for a caller who may not read own. The channel
+// given with a kept one is not looked at further, so the answer says nothing
+// about where its target is.
 func (h Handlers) targets(ctx context.Context, p access.Principal, own, task int64, refs []messages.TaskRef, named, blocks []storetasks.Link) (blockLists map[int64]bool, kept []messages.TaskRef, err error) {
 	var stored []messages.TaskRef
 	read := false
