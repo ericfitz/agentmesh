@@ -1,6 +1,6 @@
 # Tasks slice: design
 
-Status: approved by Eric 2026-12-24 with these changes (the rulings below, the six answered contract points and the fixes from the design's two security reviews), and amended by his two rulings of 2026-12-25. Step 1 is planned in `docs/superpowers/plans/2026-12-25-tasks-step-1.md`; step 1 is built, steps 2 and 3 are not. The contract and `api/openapi.yaml` were changed in the same commit as this revision; rule numbers below are the amended rules.
+Status: approved by Eric 2026-12-24 with these changes (the rulings below, the six answered contract points and the fixes from the design's two security reviews), and amended by his two rulings of 2026-12-25. Step 1 is planned in `docs/superpowers/plans/2026-12-25-tasks-step-1.md`; step 2 is planned in `docs/superpowers/plans/2026-12-25-tasks-step-2.md`; steps 1 and 2 are built, step 3 is not. The contract and `api/openapi.yaml` were changed in the same commit as this revision; rule numbers below are the amended rules.
 
 Settled before this spec: the slice lands in three steps under this one spec, each merged on its own, and anything not built yet answers 501 naming the operation or input (api-13). There are no pull requests before the first release (Eric, 2026-12-24, working agreement). Source references are to `main` at `2865704`.
 
@@ -116,10 +116,10 @@ Rank is a fractional index over the ASCII letters and digits, compared by bytes 
 
 Every revision a request writes is charged to the caller's `rate_write_bytes_per_minute` bucket by its stored size, which is the `size_bytes` of its message. The limiter is the existing in-memory one (`internal/ratelimit`, used by `middleware.WriteBytes`).
 
-- **Where and how.** `middleware.WriteBytes` puts a charge record in the request context, today for content writes only; it will do so for every authenticated request. A new `middleware.ChargeStored(ctx, n)` charges through it with `Limiter.Allow`. The handler hands it to the store as a function, and the store's one `write` function calls it once, under the locks, after every check has passed and before its first INSERT, with the total size of all the revisions it is about to write (in step 2 the revisions a `blocks` write adds to other tasks included). Each size is known then: it is computed in Go from the loaded revision and the request.
+- **Where and how.** `middleware.WriteBytes` puts a charge record in the request context, today for content writes only; it will do so for every authenticated request. A new `middleware.ChargeStored(ctx, n)` charges through it with `Limiter.Allow`. The handler hands it to the store as a function, and the store's one `write` function calls it once, under the locks, after every check that comes before the writes and before its first INSERT, with the total size of all the revisions it is about to write (in step 2 the revisions a `blocks` write adds to other tasks included). A request that then loses to a cycle found under `task_graph` has been charged, as for any later failure of its transaction. Each size is known then: it is computed in Go from the loaded revision and the request.
 - **No double count.** The body of `createTask` and `updateTask` is already charged before validation. `ChargeStored` charges only the excess of the stored total over the body bytes charged for this request. A claim or a release has no charged body and pays its full stored size.
 - **Refusal.** Over the limit `ChargeStored` returns the limiter's `rate_limited` problem with its `Retry-After` (api-31). The transaction rolls back, nothing is written, and nothing is stored in the receipt.
-- **Not charged.** A replay never reaches the callback and an update that changes nothing never reaches `write`, so neither pays for revisions it does not write. `Sweep` charges nobody.
+- **Not charged.** A replay never reaches the callback and an update that changes nothing makes `write` store no revision, so neither pays for revisions it does not write. `Sweep` charges nobody.
 - A charge is not refunded when the transaction fails after it. A request whose stored total exceeds the whole per-minute budget is always refused (`Limiter.Allow` refuses a cost over the capacity): the largest step 1 request stores about 132 KiB and the largest step 2 request, 33 revisions, about 4.3 MiB, against a default budget of 8 MiB.
 
 ### `update_task`: null against absent
@@ -153,7 +153,7 @@ All writes to one list hold that list's channel row lock, so no task row is lock
 **`Sweep(list)`** is one transaction with a fixed number of statements whatever the number of due tasks. Under the list's channel row lock (a hidden list is skipped):
 
 1. One INSERT ... SELECT writes the next revision row of at most 100 due tasks, by task id: `pending`, no owner, no lease; `reclaimed_from` and `reclaimed_at` for a task that was `in_progress`; subject, description and `size_bytes` carried over; no context.
-2. One INSERT ... SELECT copies those tasks' metadata rows to the new revisions, then one UPDATE moves each head to the revision row one past its own.
+2. One INSERT ... SELECT copies those tasks' metadata rows to the new revisions, another their references, then one UPDATE moves each head to the revision row one past its own.
 3. `NextSeq(n)` once, then one INSERT ... SELECT gives the n revisions a seq each from the range (ROW_NUMBER) and writes their `messages` rows: sender `server`, no session (task-64). If it does not insert n rows the transaction fails.
 
 Only step 3 runs under `commit_order`: one statement of at most 100 rows, then the commit. The batch size 100 is a constant: it bounds what one sweep copies (at most about 10 MiB of descriptions and metadata, before the counter) and how long it holds the server-wide counter, not how many tasks a list may hold.
