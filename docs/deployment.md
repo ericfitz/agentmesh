@@ -66,6 +66,17 @@ superuser, owner-role membership or other privilege.)
 agentmesh-server admin schema apply --config <file> [--take-over <holder>] [--lease <duration>]
 ```
 
+On Oracle the schema owner needs the role `CTXAPP`, for the text index's
+wordlist preference. A database administrator grants it once, before the first
+apply (`<owner>` is the value of `db_owner`):
+
+```sql
+GRANT CTXAPP TO <owner>
+```
+
+Without it the apply fails, naming the role, and creates nothing. The runtime
+user needs no such grant. Postgres needs nothing more.
+
 Stop every replica first: do not run the apply while replicas are serving.
 No DDL runs against live replicas' tables from a replica.
 
@@ -121,14 +132,26 @@ A run that died holds its lease that long before `--take-over` is possible.
   on a difference. The applier never takes a lease over by itself.
 - **A repeat apply after success** runs zero schema-file statements: it takes
   and releases the lease and reissues the metadata grants (`SELECT` on the
-  version table, and on Postgres `USAGE` on the owner's schema), and changes
-  nothing else. A file that changed after it was applied is refused.
+  version table, and on Postgres `USAGE` on the owner's schema). On Oracle it
+  also sets the text index's wordlist preference again, creating it if it is
+  missing. It changes nothing else. A file that changed after it was applied is
+  refused.
 - **A resumed check constraint** that answers "already exists" cannot have its
   predicate verified. The run stops naming the constraint and, as for any
   error it handles, releases its lease on the way out. Compare the constraint
   with the file, drop it, then run the plain apply again. `--take-over` is only
   for the lease of a run that died: an expired lease whose holder's process
   has stopped.
+- **A failed or cut-off build of the text index** (Oracle only) leaves the
+  index `sitem_words_ix` behind, unusable. The apply that hit it fails with the
+  server's error code; a later apply fails with `0001_foundation.sql statement
+  <n>: the object is in the catalog but differs from the statement's header;
+  compare it with the file and fix it by hand, then run again`, where `<n>` is
+  the statement that creates `sitem_words_ix` in the Oracle file, even though
+  the definition matches. As the schema owner, run
+  `DROP INDEX sitem_words_ix` (add `FORCE` if Oracle refuses because the index
+  is still marked in progress), then run the apply again (with `--take-over`
+  if the lease of a run that died is still held).
 - **A statement that outlasts the lease** (a large index build, say) is not
   stopped. On Oracle its DDL stays applied and only its progress record is
   refused; on Postgres, and for a seed on both engines, the statement rolls

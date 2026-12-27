@@ -188,6 +188,13 @@ scripts/test-preflight.sh
 
 `make store-test` runs it first (`make preflight` runs it alone). With `oracle` among `AGENTMESH_TEST_ENGINES` it checks the binding, the wallet directory and `AGENTMESH_TEST_ADB_PW` by name, mode and owner, reads the bound database by `adb_ocid` and makes the checks above on the reply, starts a `STOPPED` database and waits for it (at most 10 minutes), and waits for a `STARTING` one. A bound database that is gone or terminated fails the gate, printing `bash scripts/provision-test-adb.sh`. It creates nothing and writes no file in `~/.keys/`. With `postgres` among the engines it then runs `scripts/dev-db.sh up`; with postgres alone it makes no Oracle check and no OCI call.
 
+## Privileges of a run's owners
+
+On Oracle, each owner a test run creates is granted `CREATE SESSION`,
+`CREATE TABLE`, `CREATE SEQUENCE`, `CREATE PROCEDURE` and the role `CTXAPP`
+(the text index's wordlist preference needs it). `am_test_admin` can grant them
+because the account phase gives it each with the admin option.
+
 ## Store suite on the ADB
 
 Measured on 2026-12-09, from one machine, on the first conformance run (plan Task 7).

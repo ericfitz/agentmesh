@@ -243,6 +243,16 @@ CREATE TABLE acl_groups (
     CONSTRAINT aclg_pk PRIMARY KEY (channel_id, group_name)
 )
 
+-- +stmt table search_items(id,words)
+CREATE TABLE search_items (
+    id bigint GENERATED ALWAYS AS IDENTITY (MAXVALUE 9007199254740991),
+    words tsvector NOT NULL,
+    CONSTRAINT sitem_pk PRIMARY KEY (id)
+)
+
+-- +stmt index sitem_words_ix search_items(words) text
+CREATE INDEX sitem_words_ix ON search_items USING gin (words)
+
 -- +stmt table messages(seq,channel_id,sender_id,sender_kind,session_id,display_name,created_at,msg_type,subject,content,reply_to,thread_root,redacted,size_bytes,task_id,task_revision,memory_id,memory_revision)
 CREATE TABLE messages (
     seq bigint NOT NULL,
@@ -571,6 +581,9 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON acl_identities TO ${RUNTIME_ROLE}
 
 -- +stmt grant
 GRANT SELECT, INSERT, UPDATE, DELETE ON acl_groups TO ${RUNTIME_ROLE}
+
+-- +stmt grant
+GRANT SELECT, INSERT, UPDATE, DELETE ON search_items TO ${RUNTIME_ROLE}
 
 -- +stmt grant
 GRANT SELECT, INSERT, UPDATE, DELETE ON messages TO ${RUNTIME_ROLE}

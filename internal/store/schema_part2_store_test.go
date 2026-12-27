@@ -492,8 +492,8 @@ func TestSchema_EveryTableGranted(t *testing.T) {
 				t.Errorf("runtime SELECT on %s: %s", tb.Name, safe(env.DB, err))
 			}
 		}
-		if n != 34 {
-			t.Errorf("%d product tables, want 34", n)
+		if n != 35 {
+			t.Errorf("%d product tables, want 35", n)
 		}
 	})
 }

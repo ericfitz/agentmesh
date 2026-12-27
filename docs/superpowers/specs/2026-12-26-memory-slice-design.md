@@ -65,7 +65,7 @@ Not measured: background updates under load, and how the index fragments over mo
 
 **`search_items` (step 2).** `id`; `words`. `messages.search_id`, `tasks.search_id` and `memories.search_id` point to it (a unique foreign key, checked at commit so that a delete can remove the search row first). It is set on every chat message that is not redacted, and on every task, comment and memory head.
 
-- `words` is `tsvector` on Postgres and a CLOB on Oracle: a new logical type `words` in the schema headers and both catalog readers.
+- `words` is `tsvector` on Postgres and a CLOB on Oracle: a new logical type `words` in both catalog readers; no schema header names it.
 - Its index is GIN on Postgres, and on Oracle `CTXSYS.CONTEXT` with `STOPLIST CTXSYS.EMPTY_STOPLIST MAINTENANCE AUTO` and a wordlist preference that sets `WILDCARD_MAXTERMS` to 0. The schema applier creates the preference before the first file, so the Oracle owner needs `CTXAPP` (see "Deployment"). The catalog readers learn this index form. (Corrected 2026-12-27: this said that an index rebuilt without the limit fails the startup check. That check reads only the schema version, so the applier's test asserts the limit instead.) The Oracle reader leaves out the index's own `DR$` tables and indexes, which the catalog marks as secondary.
 - **`words` is written when the item is created, and again only when its subject, description or content changes.** A claim, a release or a reclaim does not touch it; otherwise a task would vanish from search on Oracle for some seconds each time.
 
