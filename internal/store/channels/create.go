@@ -163,7 +163,8 @@ func (s *Store) scopeFor(ctx context.Context, tx *sql.Tx, c ports.NewChannel) (s
 	return scope, nil
 }
 
-// CreateChannel creates a chat or task list and its ACL atomically. Before calling,
+// CreateChannel creates a chat, task list or memory channel and its ACL
+// atomically. Before calling,
 // lock the namespace (LockScopes), then the creator and all named identities
 // in ascending order. A nil ScopeID infers the scope from the channel name.
 func (s *Store) CreateChannel(ctx context.Context, tx *sql.Tx, c ports.NewChannel) (int64, error) {

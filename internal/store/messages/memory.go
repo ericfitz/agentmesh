@@ -44,19 +44,11 @@ type MemoryRevision struct {
 // StoredMemoryRevision returns them; an entry with an empty value is not stored
 // and does not count.
 func MemorySizes(r MemoryRevision) (revision, message int64) {
-	mapSize := func(m map[string]string) (n int64) {
-		for k, v := range m {
-			if v != "" {
-				n += int64(len(k) + len(v))
-			}
-		}
-		return n
-	}
-	revision = int64(len(r.Subject)+len(r.Content)) + mapSize(r.Metadata)
+	revision = int64(len(r.Subject)+len(r.Content)) + mapBytes(r.Metadata)
 	for _, t := range r.Tags {
 		revision += int64(len(t))
 	}
-	return revision, revision + mapSize(r.Context)
+	return revision, revision + mapBytes(r.Context)
 }
 
 // StoredMemoryRevision validates r's caller text and tags and returns it as it
@@ -164,7 +156,35 @@ func (s *Store) MemoryRevisions(ctx context.Context, q dialect.Queryer, keys []R
 	if len(keys) == 0 {
 		return out, nil
 	}
+	// The revision rows are read last: one deleted meanwhile is then absent,
+	// never returned without its tags, metadata or context.
+	metadata, contexts, err := s.revisionMaps(ctx, q, "memory", keys)
+	if err != nil {
+		return nil, err
+	}
 	b := &query{dialect.Binder{D: s.db.Dialect()}}
+	tags, err := q.QueryContext(ctx, "SELECT memory_id, revision, tag FROM memory_revision_tags WHERE (memory_id, revision)"+inKeys(b, keys), b.Args...) //nolint:gosec // only dialect placeholders are interpolated
+	if err != nil {
+		return nil, s.db.Describe("messages: memory tags", err)
+	}
+	defer func() { _ = tags.Close() }()
+	tagged := map[RevisionKey][]string{}
+	for tags.Next() {
+		var key RevisionKey
+		var tag string
+		if err := tags.Scan(&key.ID, &key.Revision, &tag); err != nil {
+			return nil, s.db.Describe("messages: memory tag scan", err)
+		}
+		tagged[key] = append(tagged[key], tag)
+	}
+	if err := tags.Err(); err != nil {
+		return nil, s.db.Describe("messages: memory tags", err)
+	}
+	if err := tags.Close(); err != nil {
+		return nil, s.db.Describe("messages: memory tags", err)
+	}
+
+	b = &query{dialect.Binder{D: s.db.Dialect()}}
 	// c is revision 1's message: who created the memory, and when.
 	rows, err := q.QueryContext(ctx, "SELECT r.memory_id, h.channel_id, r.revision, r.subject, r.content,"+
 		" m.seq, m.sender_id, m.created_at, m.session_id, m.display_name, c.sender_id, c.created_at"+
@@ -198,33 +218,9 @@ func (s *Store) MemoryRevisions(ctx context.Context, q dialect.Queryer, keys []R
 		return nil, s.db.Describe("messages: memory revisions", err)
 	}
 
-	metadata, contexts, err := s.revisionMaps(ctx, q, "memory", keys)
-	if err != nil {
-		return nil, err
-	}
-	b = &query{dialect.Binder{D: s.db.Dialect()}}
-	tags, err := q.QueryContext(ctx, "SELECT memory_id, revision, tag FROM memory_revision_tags WHERE (memory_id, revision)"+inKeys(b, keys), b.Args...) //nolint:gosec // only dialect placeholders are interpolated
-	if err != nil {
-		return nil, s.db.Describe("messages: memory tags", err)
-	}
-	defer func() { _ = tags.Close() }()
-	for tags.Next() {
-		var key RevisionKey
-		var tag string
-		if err := tags.Scan(&key.ID, &key.Revision, &tag); err != nil {
-			return nil, s.db.Describe("messages: memory tag scan", err)
-		}
-		if r, ok := out[key]; ok {
-			r.Tags = append(r.Tags, tag)
-			out[key] = r
-		}
-	}
-	if err := tags.Err(); err != nil {
-		return nil, s.db.Describe("messages: memory tags", err)
-	}
 	for key, r := range out {
-		slices.Sort(r.Tags) // byte order, whatever the database's collation
-		r.Metadata, r.Context = metadata[key], contexts[key]
+		slices.Sort(tagged[key]) // byte order, whatever the database's collation
+		r.Tags, r.Metadata, r.Context = tagged[key], metadata[key], contexts[key]
 		out[key] = r
 	}
 	return out, nil

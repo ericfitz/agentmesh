@@ -54,20 +54,23 @@ const (
 	contextKind  = "context"
 )
 
+// mapBytes is the stored size of a metadata or context map. An entry with an
+// empty value is not stored and does not count.
+func mapBytes(m map[string]string) (n int64) {
+	for k, v := range m {
+		if v != "" {
+			n += int64(len(k) + len(v))
+		}
+	}
+	return n
+}
+
 // TaskSizes returns the revision's size_bytes (subject, description, metadata)
 // and its message's size_bytes (that plus the context). An entry with an empty
 // value is not stored and does not count.
 func TaskSizes(r TaskRevision) (revision, message int64) {
-	mapSize := func(m map[string]string) (n int64) {
-		for k, v := range m {
-			if v != "" {
-				n += int64(len(k) + len(v))
-			}
-		}
-		return n
-	}
-	revision = int64(len(r.Subject)+len(r.Description)) + mapSize(r.Metadata)
-	return revision, revision + mapSize(r.Context)
+	revision = int64(len(r.Subject)+len(r.Description)) + mapBytes(r.Metadata)
+	return revision, revision + mapBytes(r.Context)
 }
 
 // StoredTaskRevision validates rev's caller text and references and returns it
