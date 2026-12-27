@@ -189,6 +189,16 @@ func TestRule_task_21_Targets(t *testing.T) {
 	if messageCount(t, in, foreign) != messages || count(t, in, "SELECT revision FROM tasks WHERE id = %d", theirs) != 1 {
 		t.Error("the refused blocks entry changed the other scope's list")
 	}
+
+	// An unscoped caller with access to both lists is told why.
+	raw := refused(t, in, a, 400, "validation", "references", "PATCH", taskURL(own, mine),
+		obj{"references": []obj{waitsFor(theirs, foreign)}})
+	if _, _, errs := in.Problem(t, raw); errs[0]["reason"] != storetasks.ScopeReason {
+		t.Errorf("reason %v", errs[0]["reason"])
+	}
+	if messageCount(t, in, foreign) != messages {
+		t.Error("the refused reference wrote to the other scope's list")
+	}
 }
 
 func TestRule_task_22_Blocks(t *testing.T) {

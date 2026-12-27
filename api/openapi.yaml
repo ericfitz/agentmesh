@@ -2006,7 +2006,7 @@ paths:
       description: |-
         Access: task list `write`; a cross-list reference also `read` on its target's list (task-21); `blocks` also `write` on each target's list (access table; task-60). Rules: task-10, task-20 to task-22, task-30, task-31, task-40, task-50, task-60, task-62, delivery-08.
 
-        Creates a `pending` task (or a comment with `comment: true` and a parent). An owner that is not a live identity the caller may see is `validation` (task-11). A parent in another list, a missing parent, a cycle or depth above 8 is `validation`; so is a `blocked_by` reference to the task itself or one that would make a cycle or a chain of more than 1000 `blocked_by` edges or cycle checks visiting more than 10000 edges in the whole request (one budget shared by every `blocked_by` and `blocks` entry) (task-21); a reference to a list the caller cannot see is `not_found`, to a visible list without `read` is `forbidden`. Write-inspected: a refusal is 422 `inspection_rejected`, an inspector failure 503 `unavailable` (inspect-01).
+        Creates a `pending` task (or a comment with `comment: true` and a parent). An owner that is not a live identity the caller may see is `validation` (task-11). A parent in another list, a missing parent, a cycle or depth above 8 is `validation`; so is a `blocked_by` reference to the task itself or one that would make a cycle or a chain of more than 1000 `blocked_by` edges or cycle checks visiting more than 10000 edges in the whole request (one budget shared by every `blocked_by` and `blocks` entry) (task-21); a `blocked_by` reference (or `blocks` entry) across scopes is `validation` on `references` (task-21); a reference to a list the caller cannot see is `not_found`, to a visible list without `read` is `forbidden`. Write-inspected: a refusal is 422 `inspection_rejected`, an inspector failure 503 `unavailable` (inspect-01).
 
         Without `read` on the channel the caller receives only the receipt `{id, revision}` instead of the revision (access-24).
       parameters:
@@ -2261,7 +2261,7 @@ paths:
       description: |-
         Access: task list `write`; a cross-list reference also `read` on its target's list (task-21); `blocks` also `write` on each target's list (access table; task-60). Rules: task-10, task-11, task-14, task-17, task-20 to task-22, task-60 to task-62, delivery-08.
 
-        Writes one revision per changed task, as a JSON Merge Patch (api-04): omitted fields keep their value, named fields replace, null removes a removable field, `metadata` merges key by key. Every transition task-10 does not allow is `conflict` (not retryable); a depth above 8, a `blocked_by` reference to the task itself and one that would make a cycle or a chain of more than 1000 `blocked_by` edges or cycle checks visiting more than 10000 edges in the whole request (one budget shared by every `blocked_by` and `blocks` entry) are `validation` (task-20, task-21); leaving an `in_progress` task with no owner is `validation`, and so is an owner that is not a live identity the caller may see (task-11); an update that changes nothing returns the current revision. Write-inspected (also when it carries only `context`): a refusal is 422 `inspection_rejected`, an inspector failure 503 `unavailable` (inspect-01).
+        Writes one revision per changed task, as a JSON Merge Patch (api-04): omitted fields keep their value, named fields replace, null removes a removable field, `metadata` merges key by key. Every transition task-10 does not allow is `conflict` (not retryable); a depth above 8, a `blocked_by` reference to the task itself and one that would make a cycle or a chain of more than 1000 `blocked_by` edges or cycle checks visiting more than 10000 edges in the whole request (one budget shared by every `blocked_by` and `blocks` entry) are `validation` (task-20, task-21); a `blocked_by` reference (or `blocks` entry) across scopes is `validation` on `references` (task-21); leaving an `in_progress` task with no owner is `validation`, and so is an owner that is not a live identity the caller may see (task-11); an update that changes nothing returns the current revision. Write-inspected (also when it carries only `context`): a refusal is 422 `inspection_rejected`, an inspector failure 503 `unavailable` (inspect-01).
 
         Without `read` on the channel the caller receives only the receipt `{id, revision}` instead of the revision (access-24).
       parameters:
@@ -8865,7 +8865,7 @@ components:
           $ref: '#/components/schemas/TaskId'
         references:
           type: array
-          description: 'At most 32 (task-21), stored in request order. Two entries with the same type and target are `validation` on `references`. A self-reference, a cycle, a chain over the bound and an exhausted budget, from `references` or `blocks`, are one `validation` on `references` (task-21).'
+          description: 'At most 32 (task-21), stored in request order. Two entries with the same type and target are `validation` on `references`. A self-reference, a cycle, a chain over the bound and an exhausted budget, from `references` or `blocks`, are one `validation` on `references` (task-21). A `blocked_by` reference (or `blocks` entry) across scopes is `validation` on `references` (task-21).'
           items:
             $ref: '#/components/schemas/TaskReferenceInput'
           maxItems: 32
@@ -8874,7 +8874,7 @@ components:
             task: 300
         blocks:
           type: array
-          description: 'An input, not the derived list of that name (api-07); tasks this one blocks; writes a blocked_by reference on each (task-22). At most 32 entries (task-22). Two entries naming one task, and a target that is a comment or already has 32 references, are `validation` on `blocks`; a target that already holds the reference is not changed. A self-reference, a cycle, a chain over the bound and an exhausted budget, from `references` or `blocks`, are one `validation` on `references` (task-21).'
+          description: 'An input, not the derived list of that name (api-07); tasks this one blocks; writes a blocked_by reference on each (task-22). At most 32 entries (task-22). Two entries naming one task, and a target that is a comment or already has 32 references, are `validation` on `blocks`; a target that already holds the reference is not changed. A self-reference, a cycle, a chain over the bound and an exhausted budget, from `references` or `blocks`, are one `validation` on `references` (task-21). A `blocked_by` reference (or `blocks` entry) across scopes is `validation` on `references` (task-21).'
           items:
             $ref: '#/components/schemas/TaskLinkInput'
           maxItems: 32
@@ -8960,7 +8960,7 @@ components:
           type:
           - array
           - 'null'
-          description: 'Replaces the references whole, in request order (task-61); a changed order is a change. null or an empty array removes them. At most 32. For a caller who may read this list, an entry the task already holds (same type and task) is accepted whether or not its target still exists or the caller may read its list, so what a read returns can be written back; its `channel` may be left out. Two entries with the same type and target are `validation` on `references`. A self-reference, a cycle, a chain over the bound and an exhausted budget, from `references` or `blocks`, are one `validation` on `references` (task-21).'
+          description: 'Replaces the references whole, in request order (task-61); a changed order is a change. null or an empty array removes them. At most 32. For a caller who may read this list, an entry the task already holds (same type and task) is accepted whether or not its target still exists or the caller may read its list, so what a read returns can be written back; its `channel` may be left out. Two entries with the same type and target are `validation` on `references`. A self-reference, a cycle, a chain over the bound and an exhausted budget, from `references` or `blocks`, are one `validation` on `references` (task-21). A `blocked_by` reference (or `blocks` entry) across scopes is `validation` on `references` (task-21).'
           items:
             $ref: '#/components/schemas/TaskReferenceInput'
           maxItems: 32
@@ -8971,7 +8971,7 @@ components:
           type:
           - array
           - 'null'
-          description: 'An input, not the derived list of that name (api-07); adds this task as a blocker of each named task (task-22). Null or an empty array adds none and removes none. At most 32 entries (task-22). Two entries naming one task, and a target that is a comment or already has 32 references, are `validation` on `blocks`; a target that already holds the reference is not changed. A self-reference, a cycle, a chain over the bound and an exhausted budget, from `references` or `blocks`, are one `validation` on `references` (task-21).'
+          description: 'An input, not the derived list of that name (api-07); adds this task as a blocker of each named task (task-22). Null or an empty array adds none and removes none. At most 32 entries (task-22). Two entries naming one task, and a target that is a comment or already has 32 references, are `validation` on `blocks`; a target that already holds the reference is not changed. A self-reference, a cycle, a chain over the bound and an exhausted budget, from `references` or `blocks`, are one `validation` on `references` (task-21). A `blocked_by` reference (or `blocks` entry) across scopes is `validation` on `references` (task-21).'
           items:
             $ref: '#/components/schemas/TaskLinkInput'
           maxItems: 32

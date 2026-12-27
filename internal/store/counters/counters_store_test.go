@@ -117,21 +117,18 @@ func TestCounters_TaskGraph(t *testing.T) {
 		d := env.DB.Dialect()
 		value := func(q dialect.Queryer, want int64) {
 			t.Helper()
-			v, err := counters.Value(t.Context(), q, d, counters.TaskGraph)
+			v, err := counters.Value(t.Context(), q, d, counters.TaskGraph(0))
 			if err != nil || v != want {
 				t.Errorf("Value = %d, %s, want %d", v, safe(env.DB, err), want)
 			}
 		}
 		value(env.DB.SQL(), 0)
 		tx := begin(t, env.DB) // rolled back by the cleanup
-		v, err := counters.Bump(t.Context(), tx, d, counters.TaskGraph, time.Second)
+		v, err := counters.Bump(t.Context(), tx, d, counters.TaskGraph(0), time.Second)
 		if err != nil || v != 1 {
 			t.Fatalf("Bump = %d, %s, want 1", v, safe(env.DB, err))
 		}
 		value(tx, 1)
-		if _, err := counters.Value(t.Context(), tx, d, "other"); !errors.Is(err, counters.ErrUnknownCounter) {
-			t.Errorf("Value of an unknown name = %s, want ErrUnknownCounter", safe(env.DB, err))
-		}
 	})
 }
 
@@ -152,24 +149,6 @@ func TestCounters_HeldRowTimesOut(t *testing.T) {
 		}
 		if got := env.DB.Class(err); got != dialect.LockTimeout {
 			t.Fatalf("class %v, want LockTimeout (%s)", got, safe(env.DB, err))
-		}
-	})
-}
-
-func TestCounters_Unknown(t *testing.T) {
-	storetest.EachEngine(t, func(t *testing.T, env *storetest.Env) {
-		c0, w0 := read(t, env)
-		for _, name := range []string{"other", "", "WATCH", "watch "} {
-			tx := begin(t, env.DB)
-			if _, err := counters.Bump(t.Context(), tx, env.DB.Dialect(), name, time.Second); !errors.Is(err, counters.ErrUnknownCounter) {
-				t.Errorf("Bump(%q) = %s, want ErrUnknownCounter", name, safe(env.DB, err))
-			}
-			if err := tx.Commit(); err != nil {
-				t.Fatal(safe(env.DB, err))
-			}
-		}
-		if c, w := read(t, env); c != c0 || w != w0 {
-			t.Errorf("counters moved from %d, %d to %d, %d", c0, w0, c, w)
 		}
 	})
 }

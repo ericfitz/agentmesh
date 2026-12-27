@@ -18,8 +18,8 @@ import (
 
 // The four writes are one path: lock the lists, read, decide in rules.go, then
 // write. The caller holds the writer's identity row lock. Every refusal comes
-// before the first row is written, except the cycle found under the counter
-// task_graph: the caller rolls its transaction back on any error.
+// before the first row is written, except the one cycle finds under the counter
+// counters.TaskGraph: the caller rolls its transaction back on any error.
 
 // Actor is who writes. Charge is called once, before the first row is written,
 // with the stored bytes of every revision about to be written.
@@ -206,8 +206,9 @@ func (s *Store) load(ctx context.Context, tx *sql.Tx, list, task int64) (cur mes
 
 // write stores next, the request's task, when its revision is not cur's, and
 // the revision of every blocks target that gains a reference. It charges them
-// all first, and takes its counters last: task_graph when an edge is new, then
-// commit_order with the messages. cur is zero on create.
+// all first, and takes its counters last: that of the list's scope
+// (counters.TaskGraph) when an edge is new, then commit_order with the
+// messages. cur is zero on create.
 func (s *Store) write(ctx context.Context, tx *sql.Tx, a Actor, nodes []Node, cur, next messages.TaskRevision,
 	comments int, blocks []Link,
 ) (Item, error) {
@@ -277,18 +278,22 @@ func (s *Store) write(ctx context.Context, tx *sql.Tx, a Actor, nodes []Node, cu
 		return items[0], nil
 	}
 
-	// shortcut: one server-wide counter orders every new blocked_by edge, and a
-	// repeated walk holds it; move to a counter per connected group of lists
-	// when teams wait on each other.
+	// shortcut: lists outside every scope share one counter; give such teams
+	// scopes, or count per connected group of lists, when their dependency
+	// writes queue.
 	if newEdge {
-		value, err := counters.Bump(ctx, tx, s.db.Dialect(), counters.TaskGraph, store.LockWait)
+		scope, err := s.scope(ctx, tx, next.ChannelID) // before the counter
+		if err != nil {
+			return Item{}, err
+		}
+		value, err := counters.Bump(ctx, tx, s.db.Dialect(), counters.TaskGraph(scope), store.LockWait)
 		if err != nil {
 			return Item{}, err
 		}
 		// An edge committed since the walk may close a cycle with this
 		// request's: walk again, while no other edge can be added.
 		if value != a.Walked.next {
-			if err := s.cycle(ctx, tx, task, blockers(next.References), blocks); err != nil {
+			if err := s.cycle(ctx, tx, scope, task, blockers(next.References), blocks); err != nil {
 				return Item{}, err
 			}
 		}

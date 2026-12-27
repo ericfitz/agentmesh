@@ -3,11 +3,13 @@
 package tasks
 
 import (
+	"context"
 	"errors"
 	"reflect"
 	"slices"
 	"testing"
 
+	"github.com/ericfitz/agentmesh/internal/store"
 	"github.com/ericfitz/agentmesh/internal/store/counters"
 	"github.com/ericfitz/agentmesh/internal/store/fixture"
 	"github.com/ericfitz/agentmesh/internal/store/messages"
@@ -166,7 +168,7 @@ func TestRule_task_61_References(t *testing.T) {
 		first := add(t, env, list, a, NewTask{Subject: "1"})
 		second := add(t, env, list, a, NewTask{Subject: "2"})
 		task := add(t, env, list, a, NewTask{Subject: "t"})
-		graph := func() int64 { return counter(t, env, counters.TaskGraph) }
+		graph := func() int64 { return counter(t, env, counters.TaskGraph(0)) }
 		relates := []messages.TaskRef{{Type: "relates_to", Target: first}}
 
 		at := graph()
@@ -238,7 +240,8 @@ func TestRule_api_30_BlocksCharge(t *testing.T) {
 // then the first writes.
 func TestRule_api_72_GraphRace(t *testing.T) {
 	storetest.EachEngine(t, func(t *testing.T, env *storetest.Env) {
-		x, y := fixture.NewAgent(t, env), fixture.NewAgent(t, env)
+		scope := fixture.NewScope(t, env, env.Unique("sc"))
+		x, y := fixture.NewAgent(t, env, fixture.WithScope(scope)), fixture.NewAgent(t, env, fixture.WithScope(scope))
 		own, other := fixture.NewCleanedTaskList(t, env, x), fixture.NewCleanedTaskList(t, env, x)
 		ax, ay := actor(t, env, x), actor(t, env, y)
 		var task [4]int64
@@ -246,7 +249,7 @@ func TestRule_api_72_GraphRace(t *testing.T) {
 			task[i] = add(t, env, own, ax, NewTask{Subject: "s"})
 		}
 		waiter := add(t, env, other, ax, NewTask{Subject: "w"})
-		graph := func() int64 { return counter(t, env, counters.TaskGraph) }
+		graph := func() int64 { return counter(t, env, counters.TaskGraph(scope)) }
 
 		at := graph()
 		w, err := walkIt(t, env, own, task[0], waits(task[1]))
@@ -280,6 +283,72 @@ func TestRule_api_72_GraphRace(t *testing.T) {
 			graph() != at || counter(t, env, counters.CommitOrder) != order {
 			t.Errorf("the losing write left rows %v and %v, task_graph %d, commit_order %d",
 				rows(t, env, own), rows(t, env, other), graph()-at, counter(t, env, counters.CommitOrder)-order)
+		}
+	})
+}
+
+// TestRule_task_21_Scopes: no blocked_by edge joins two scopes, or a scope and
+// a list outside every scope.
+func TestRule_task_21_Scopes(t *testing.T) {
+	storetest.EachEngine(t, func(t *testing.T, env *storetest.Env) {
+		x := fixture.NewAgent(t, env, fixture.WithScope(fixture.NewScope(t, env, env.Unique("sc"))))
+		y := fixture.NewAgent(t, env, fixture.WithScope(fixture.NewScope(t, env, env.Unique("sc"))))
+		z := fixture.NewAgent(t, env)
+		own, other := fixture.NewCleanedTaskList(t, env, x), fixture.NewCleanedTaskList(t, env, y)
+		unscoped := fixture.NewCleanedTaskList(t, env, z)
+		ax := actor(t, env, x)
+		mine := add(t, env, own, ax, NewTask{Subject: "mine"})
+		theirs := add(t, env, other, actor(t, env, y), NewTask{Subject: "theirs"})
+		open := add(t, env, unscoped, actor(t, env, z), NewTask{Subject: "open"})
+
+		want := &Refusal{Member: "references", Word: ScopeReason}
+		_, byReference := walkIt(t, env, own, mine, waits(theirs))
+		_, byBlocks := walkIt(t, env, own, 0, nil, Link{open, unscoped})
+		_, fromUnscoped := walkIt(t, env, unscoped, open, waits(theirs))
+		for what, err := range map[string]error{"references": byReference, "blocks": byBlocks, "from unscoped": fromUnscoped} {
+			if !reflect.DeepEqual(err, error(want)) {
+				t.Errorf("Walk, %s = %v", what, err)
+			}
+		}
+		relates := []messages.TaskRef{{Type: "relates_to", Target: theirs}}
+		if _, err := walkIt(t, env, own, mine, &relates); err != nil {
+			t.Errorf("relates_to across scopes: %v", err)
+		}
+
+		before, beforeOther, refs := rows(t, env, own), rows(t, env, other), refCount(t, env, own, other)
+		if _, err := patch(t, env, own, mine, ax, Patch{References: waits(theirs)}); !reflect.DeepEqual(err, error(want)) {
+			t.Errorf("write with a zero Walked = %v", err)
+		}
+		if rows(t, env, own) != before || rows(t, env, other) != beforeOther || refCount(t, env, own, other) != refs {
+			t.Error("a refused write left rows")
+		}
+	})
+}
+
+// TestRule_api_72_ScopesDoNotWait: while one scope's counter is held, a
+// blocked_by edge is added in another.
+func TestRule_api_72_ScopesDoNotWait(t *testing.T) {
+	storetest.EachEngine(t, func(t *testing.T, env *storetest.Env) {
+		var scope, list, first, second [2]int64
+		var a [2]Actor
+		for i := range scope {
+			scope[i] = fixture.NewScope(t, env, env.Unique("sc"))
+			x := fixture.NewAgent(t, env, fixture.WithScope(scope[i]))
+			list[i], a[i] = fixture.NewCleanedTaskList(t, env, x), actor(t, env, x)
+			first[i] = add(t, env, list[i], a[i], NewTask{Subject: "1"})
+			second[i] = add(t, env, list[i], a[i], NewTask{Subject: "2"})
+		}
+
+		tx, err := env.DB.SQL().BeginTx(context.WithoutCancel(t.Context()), nil)
+		check(t, err)
+		t.Cleanup(func() { _ = tx.Rollback() })
+		_, err = counters.Bump(t.Context(), tx, env.DB.Dialect(), counters.TaskGraph(scope[0]), store.LockWait)
+		check(t, err)
+
+		at := counter(t, env, counters.TaskGraph(scope[1]))
+		walked(t, env, list[1], first[1], a[1], Patch{References: waits(second[1])})
+		if n := counter(t, env, counters.TaskGraph(scope[1])) - at; n != 1 {
+			t.Errorf("the second scope's counter moved %d, want 1", n)
 		}
 	})
 }
