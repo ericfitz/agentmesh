@@ -48,7 +48,7 @@ func (s *Store) Get(ctx context.Context, q dialect.Queryer, list, task int64) (I
 	if err != nil {
 		return Item{}, err
 	}
-	revisions, err := s.revisions(ctx, q, []messages.TaskKey{{TaskID: task, Revision: revision}})
+	revisions, err := s.revisions(ctx, q, []messages.RevisionKey{{ID: task, Revision: revision}})
 	if err != nil {
 		return Item{}, err
 	}
@@ -68,8 +68,8 @@ func (s *Store) Revision(ctx context.Context, q dialect.Queryer, list, task, rev
 	if cur.Revision == revision {
 		return cur, true, nil
 	}
-	key := messages.TaskKey{TaskID: task, Revision: revision}
-	old, err := s.messages.TaskRevisions(ctx, q, []messages.TaskKey{key})
+	key := messages.RevisionKey{ID: task, Revision: revision}
+	old, err := s.messages.TaskRevisions(ctx, q, []messages.RevisionKey{key})
 	if err != nil {
 		return Item{}, false, err
 	}
@@ -119,10 +119,10 @@ func (s *Store) List(ctx context.Context, q dialect.Queryer, list int64, f Filte
 	}
 	// Filtered after the cursor: a task that is no longer listed keeps its position.
 	order = slices.DeleteFunc(order, func(id int64) bool { return !candidate(id) || hidden(id) })
-	rest := make([]sized, len(order))
+	rest := make([]messages.Sized, len(order))
 	for i, id := range order {
 		n, _ := tree.Node(id)
-		rest[i] = sized{messages.TaskKey{TaskID: id, Revision: n.Revision}, n.Size}
+		rest[i] = messages.Sized{Key: messages.RevisionKey{ID: id, Revision: n.Revision}, Size: n.Size}
 	}
 	counts, err := s.commentCounts(ctx, q, list)
 	if err != nil {
@@ -136,7 +136,7 @@ func (s *Store) List(ctx context.Context, q dialect.Queryer, list int64, f Filte
 		items = append(items, derive(tree, r, counts[r.TaskID]))
 	}
 	if more {
-		next = cmp.Or(last.TaskID, after)
+		next = cmp.Or(last.ID, after)
 	}
 	return items, next, leftOut, nil
 }
@@ -176,7 +176,7 @@ func (s *Store) Comments(ctx context.Context, q dialect.Queryer, list, task, aft
 		items = append(items, derive(nil, r, 0)) // a comment needs no tree
 	}
 	if more {
-		next = cmp.Or(last.TaskID, after)
+		next = cmp.Or(last.ID, after)
 	}
 	return items, next, nil
 }
@@ -219,32 +219,11 @@ func (s *Store) History(ctx context.Context, q dialect.Queryer, list, task, befo
 	return items, next, nil
 }
 
-// sized is a revision a page may hold, with its message's size_bytes.
-type sized struct {
-	key  messages.TaskKey
-	size int64
-}
-
-// cut takes the page from the front of rest: at most limit revisions and
-// messages.MaxPageBytes, the first whatever its size (task-65). more reports
-// that some are left.
-func cut(rest []sized, limit int) (keys []messages.TaskKey, more bool) {
-	used := 0
-	for _, r := range rest {
-		if len(keys) == limit || !messages.PageFits(used, int(r.size), len(keys)) {
-			return keys, true
-		}
-		used += messages.EffectiveSizeBytes(int(r.size))
-		keys = append(keys, r.key)
-	}
-	return keys, false
-}
-
-// page reads the revisions of the page that cut takes from rest. A revision
-// deleted since its key was read is left out; last is the key of the last one
-// found, zero when none was.
-func (s *Store) page(ctx context.Context, q dialect.Queryer, rest []sized, limit int) (revisions []messages.TaskRevision, last messages.TaskKey, more bool, err error) {
-	keys, more := cut(rest, limit)
+// page reads the revisions of the page that messages.Cut takes from rest. A
+// revision deleted since its key was read is left out; last is the key of the
+// last one found, zero when none was.
+func (s *Store) page(ctx context.Context, q dialect.Queryer, rest []messages.Sized, limit int) (revisions []messages.TaskRevision, last messages.RevisionKey, more bool, err error) {
+	keys, more := messages.Cut(rest, limit)
 	hook.Reach(ctx, "tasks.read.revisions")
 	found, err := s.messages.TaskRevisions(ctx, q, keys)
 	if err != nil {
@@ -259,16 +238,16 @@ func (s *Store) page(ctx context.Context, q dialect.Queryer, rest []sized, limit
 }
 
 // sizes runs a statement that selects task id, revision and size_bytes.
-func (s *Store) sizes(ctx context.Context, q dialect.Queryer, stmt string, args ...any) ([]sized, error) {
+func (s *Store) sizes(ctx context.Context, q dialect.Queryer, stmt string, args ...any) ([]messages.Sized, error) {
 	rows, err := q.QueryContext(ctx, stmt, args...)
 	if err != nil {
 		return nil, s.db.Describe("tasks: page sizes", err)
 	}
 	defer func() { _ = rows.Close() }()
-	var out []sized
+	var out []messages.Sized
 	for rows.Next() {
-		var r sized
-		if err := rows.Scan(&r.key.TaskID, &r.key.Revision, &r.size); err != nil {
+		var r messages.Sized
+		if err := rows.Scan(&r.Key.ID, &r.Key.Revision, &r.Size); err != nil {
 			return nil, s.db.Describe("tasks: page sizes scan", err)
 		}
 		out = append(out, r)
@@ -281,7 +260,7 @@ func (s *Store) sizes(ctx context.Context, q dialect.Queryer, stmt string, args 
 
 // revisions reads the revisions named by keys, in their order. Each is one the
 // caller just saw, so a missing one was deleted since: ports.ErrNotFound.
-func (s *Store) revisions(ctx context.Context, q dialect.Queryer, keys []messages.TaskKey) ([]messages.TaskRevision, error) {
+func (s *Store) revisions(ctx context.Context, q dialect.Queryer, keys []messages.RevisionKey) ([]messages.TaskRevision, error) {
 	hook.Reach(ctx, "tasks.read.revisions")
 	found, err := s.messages.TaskRevisions(ctx, q, keys)
 	if err != nil {

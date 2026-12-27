@@ -171,7 +171,7 @@ func (s *Store) CreateChannel(ctx context.Context, tx *sql.Tx, c ports.NewChanne
 	switch kind {
 	case "":
 		kind = access.ChannelChat
-	case access.ChannelChat, access.ChannelTasks:
+	case access.ChannelChat, access.ChannelTasks, access.ChannelMemory:
 	default:
 		return 0, fmt.Errorf("channels: cannot create a channel of kind %q", kind)
 	}

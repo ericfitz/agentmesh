@@ -178,7 +178,7 @@ func toMessage(m messages.Message) (api.Message, error) {
 		if m.Type == "chat" {
 			out.Content = &m.Content
 		}
-		if m.Task != nil || m.Deleted != nil {
+		if m.Type == "task" {
 			out.Task = new(api.Message_Task)
 			if err := kit.SetTask(out.Task, m); err != nil {
 				return api.Message{}, err

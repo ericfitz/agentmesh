@@ -51,13 +51,34 @@ func EffectiveSizeBytes(sizeBytes int) int {
 // MaxPageBytes alongside count already-selected messages consuming used bytes.
 // The first matching message (count == 0) is always included (message-50,
 // delivery-22); this is bounded because every valid message is: a chat message
-// by MaxMessageSizeBytes (~98 KiB), a task message by its field bounds
-// (~132 KiB: description, subject, metadata and context).
+// by MaxMessageSizeBytes (~98 KiB), a task or memory message by its field
+// bounds (~132 KiB: description or content, subject, tags, metadata and context).
 func PageFits(used, itemSize, count int) bool {
 	if count == 0 {
 		return true
 	}
 	return EffectiveSizeBytes(itemSize) <= MaxPageBytes-used
+}
+
+// Sized is a revision a page may hold, with its message's size_bytes.
+type Sized struct {
+	Key  RevisionKey
+	Size int64
+}
+
+// Cut takes a page from the front of rest: at most limit revisions and
+// MaxPageBytes, the first whatever its size (task-65, memory-07). more reports
+// that some are left.
+func Cut(rest []Sized, limit int) (keys []RevisionKey, more bool) {
+	used := 0
+	for _, r := range rest {
+		if len(keys) == limit || !PageFits(used, int(r.Size), len(keys)) {
+			return keys, true
+		}
+		used += EffectiveSizeBytes(int(r.Size))
+		keys = append(keys, r.Key)
+	}
+	return keys, false
 }
 
 // Message is a stored message with its sender's name.
@@ -74,9 +95,10 @@ type Message struct {
 	ThreadRoot               int64
 	Redacted                 bool
 	SizeBytes                int
-	Task                     *TaskRevision // set when Type is "task" and the revision is stored
-	Deleted                  *TaskKey      // set instead of Task on the final message of a deleted task (task-24)
-	taskKey                  TaskKey       // the row's task_id and task_revision
+	Task                     *TaskRevision   // set when Type is "task" and the revision is stored
+	Memory                   *MemoryRevision // set when Type is "memory" and the revision is stored
+	Deleted                  *RevisionKey    // set instead of Task or Memory on the final message of a deleted one (task-24, memory-05)
+	revision                 RevisionKey     // the row's task or memory id and revision
 }
 
 // HistoryQuery selects a page of a channel's messages (message-50).
@@ -118,22 +140,24 @@ func (q *query) selectMessages() string {
 	return "SELECT m.seq, m.channel_id, m.sender_id, i.name, m.sender_kind, m.session_id, m.display_name, m.created_at," +
 		" m.msg_type, CASE WHEN m.redacted = " + q.Bind(q.D.Bool(true)) + " THEN NULL ELSE m.subject END," +
 		" CASE WHEN m.redacted = " + q.Bind(q.D.Bool(true)) + " THEN NULL ELSE m.content END," +
-		" m.reply_to, m.thread_root, CASE WHEN m.redacted = " + q.Bind(q.D.Bool(true)) + " THEN 1 ELSE 0 END, m.size_bytes, m.task_id, m.task_revision" +
+		" m.reply_to, m.thread_root, CASE WHEN m.redacted = " + q.Bind(q.D.Bool(true)) + " THEN 1 ELSE 0 END, m.size_bytes," +
+		// At most one pair is set (msg_task_ck, msg_memory_ck).
+		" COALESCE(m.task_id, m.memory_id), COALESCE(m.task_revision, m.memory_revision)" +
 		" FROM messages m"
 }
 
 func scanMessage(rows *sql.Rows) (Message, error) {
 	var m Message
-	var session, reply, taskID, revision sql.NullInt64
+	var session, reply, itemID, revision sql.NullInt64
 	var display, subject, content sql.NullString
 	var kind string
 	var redacted int64
 	if err := rows.Scan(&m.Seq, &m.ChannelID, &m.SenderID, &m.SenderName, &kind, &session, &display, &m.CreatedAt,
-		&m.Type, &subject, &content, &reply, &m.ThreadRoot, &redacted, &m.SizeBytes, &taskID, &revision); err != nil {
+		&m.Type, &subject, &content, &reply, &m.ThreadRoot, &redacted, &m.SizeBytes, &itemID, &revision); err != nil {
 		return Message{}, err
 	}
 	m.SenderKind = access.Kind(kind)
-	m.taskKey = TaskKey{TaskID: taskID.Int64, Revision: revision.Int64}
+	m.revision = RevisionKey{ID: itemID.Int64, Revision: revision.Int64}
 	m.CreatedAt = m.CreatedAt.UTC()
 	if session.Valid {
 		m.SessionID = &session.Int64
@@ -498,29 +522,44 @@ func (s *Store) lowest(ctx context.Context, qr dialect.Queryer, channelID int64)
 	return &low, nil
 }
 
-// addTasks fills Task of the messages of type task, or Deleted when there is no
-// revision row: a delete's final message has none, and a read that races a
-// delete may find none for an earlier message (task-24, channel-14).
-func (s *Store) addTasks(ctx context.Context, qr dialect.Queryer, items []Message) error {
-	var keys []TaskKey
+// addRevisions fills Task of the messages of type task and Memory of those of
+// type memory, or Deleted when there is no revision row: a delete's final
+// message has none, and a read that races a delete may find none for an earlier
+// message (task-24, memory-05, channel-14).
+func (s *Store) addRevisions(ctx context.Context, qr dialect.Queryer, items []Message) error {
+	var taskKeys, memoryKeys []RevisionKey
 	for _, m := range items {
-		if m.Type == "task" {
-			keys = append(keys, m.taskKey)
+		switch m.Type {
+		case "task":
+			taskKeys = append(taskKeys, m.revision)
+		case "memory":
+			memoryKeys = append(memoryKeys, m.revision)
 		}
 	}
-	revs, err := s.TaskRevisions(ctx, qr, keys)
+	tasks, err := s.TaskRevisions(ctx, qr, taskKeys)
+	if err != nil {
+		return err
+	}
+	memories, err := s.MemoryRevisions(ctx, qr, memoryKeys)
 	if err != nil {
 		return err
 	}
 	for i := range items {
-		if items[i].Type != "task" {
-			continue
-		}
-		if r, ok := revs[items[i].taskKey]; ok {
-			items[i].Task = &r
-		} else {
-			key := items[i].taskKey // a copy: History reorders items
-			items[i].Deleted = &key
+		m := &items[i]
+		key := m.revision // a copy: History reorders items
+		switch m.Type {
+		case "task":
+			if r, ok := tasks[key]; ok {
+				m.Task = &r
+			} else {
+				m.Deleted = &key
+			}
+		case "memory":
+			if r, ok := memories[key]; ok {
+				m.Memory = &r
+			} else {
+				m.Deleted = &key
+			}
 		}
 	}
 	return nil
@@ -575,7 +614,7 @@ func (s *Store) BySeqs(ctx context.Context, qr dialect.Queryer, seqs []int64, ke
 	if err := s.addMetadata(ctx, qr, items); err != nil {
 		return nil, err
 	}
-	if err := s.addTasks(ctx, qr, items); err != nil {
+	if err := s.addRevisions(ctx, qr, items); err != nil {
 		return nil, err
 	}
 	return items, nil

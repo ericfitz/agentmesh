@@ -384,7 +384,7 @@ func SetTask(dst interface {
 	FromDeletedRevision(api.DeletedRevision) error
 }, m messages.Message) error {
 	if d := m.Deleted; d != nil {
-		return dst.FromDeletedRevision(api.DeletedRevision{Id: d.TaskID, Revision: d.Revision, Deleted: true})
+		return dst.FromDeletedRevision(api.DeletedRevision{Id: d.ID, Revision: d.Revision, Deleted: true})
 	}
 	return dst.FromTaskRevision(TaskMember(*m.Task))
 }

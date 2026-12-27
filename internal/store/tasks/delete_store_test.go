@@ -170,7 +170,7 @@ func TestRule_task_24_Delete(t *testing.T) {
 			t.Fatalf("history has %d messages", len(page.Items))
 		}
 		for i, m := range page.Items[:3] {
-			if want := (messages.TaskKey{TaskID: ids[2-i], Revision: revisions[2-i]}); m.Task != nil || m.Deleted == nil || *m.Deleted != want {
+			if want := (messages.RevisionKey{ID: ids[2-i], Revision: revisions[2-i]}); m.Task != nil || m.Deleted == nil || *m.Deleted != want {
 				t.Errorf("message %d = %+v", i, m)
 			}
 		}

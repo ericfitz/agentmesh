@@ -21,8 +21,8 @@ import (
 func head(t *testing.T, env *storetest.Env, task int64) messages.TaskRevision {
 	t.Helper()
 	revision := ownerInt(t, env, "SELECT revision FROM tasks WHERE id = "+env.DB.Dialect().Placeholder(1), task) //nolint:gosec // dialect placeholder only
-	key := messages.TaskKey{TaskID: task, Revision: revision}
-	got, err := messages.NewStore(env.DB).TaskRevisions(t.Context(), env.DB.SQL(), []messages.TaskKey{key})
+	key := messages.RevisionKey{ID: task, Revision: revision}
+	got, err := messages.NewStore(env.DB).TaskRevisions(t.Context(), env.DB.SQL(), []messages.RevisionKey{key})
 	check(t, err)
 	r, ok := got[key]
 	if !ok {
