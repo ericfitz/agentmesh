@@ -11,8 +11,9 @@
 # pg_up_lock and pg_image_tag (the tag of agentmesh-server this checkout
 # builds: dev, or the project name in a worktree). Prints a reason and returns 1 when REPO has no .git entry.
 #
-# pg_port_free PORT: returns 0 when 127.0.0.1:PORT accepts a TCP listen socket
-# (without SO_REUSEADDR), 1 otherwise.
+# pg_port_free PORT: returns 0 when a connection to 127.0.0.1:PORT is refused,
+# nonzero otherwise (no answer within 2 s included). It connects instead of
+# binding, because a connection closed a moment ago makes a bind fail too.
 #
 # pg_running_port PROJECT COMPOSE_FILE: prints the published loopback port of
 # PROJECT's running postgres service, or empty if not running.
@@ -52,13 +53,10 @@ resolve_pg_target() {
 }
 
 pg_port_free() {
-	perl -MIO::Socket::INET -e '
-		my $s = IO::Socket::INET->new(
-			Listen    => 1,
-			LocalAddr => "127.0.0.1",
-			LocalPort => $ARGV[0],
-			Proto     => "tcp",
-		) or exit 1;
+	perl -MIO::Socket::INET -MErrno=ECONNREFUSED -e '
+		alarm 2;
+		exit 1 if IO::Socket::INET->new(PeerAddr => "127.0.0.1", PeerPort => $ARGV[0], Proto => "tcp");
+		exit($! == ECONNREFUSED ? 0 : 1);
 	' "$1" 2>/dev/null
 }
 
