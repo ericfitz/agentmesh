@@ -1,12 +1,12 @@
 # Memory slice: memories and text search
 
-Status: draft for Eric's approval (#260). Rules are cited by number from `docs/contract/`; source references are to `main` at `e819ede`.
+Status: draft for Eric's approval (#260), after one complexity review and one security review. Rules are cited by number from `docs/contract/`; source references are to `main` at `e819ede`.
 
 ## Decisions made by Eric (2026-12-26)
 
 1. **Text search covers all three kinds.** The slice builds `search` in `text` mode over chat messages, memories and tasks, not over memories alone.
 2. **Each database's own text index.** `tsvector` with GIN on Postgres, an Oracle Text `CONTEXT` index on Oracle. A word table of our own was considered and declined.
-3. **Oracle updates its index in the background** (`MAINTENANCE AUTO`), not during the commit. A new item is normally findable within 5 seconds there.
+3. **Oracle updates its index in the background** (`MAINTENANCE AUTO`), not during the commit. A new or edited item is normally findable within 5 seconds there.
 
 ## Goal and non-goals
 
@@ -21,7 +21,7 @@ Not in this slice; each keeps answering 501 or does not exist yet:
 
 ## Approaches considered
 
-**Where the words live.** (1) A words column on `messages`, `tasks` and `memories`, with an index each: rejected, because Oracle weighs a word by how rare it is in one index, so scores from three indexes cannot be put in one order. (2) **Chosen: one table, `search_items`**, one row per searchable item, which the item's own row points to. (3) A row keyed by the message's `seq`: rejected, because `seq` is known only under the server-wide counter, and the insert would lengthen the time every other writer waits.
+**Where the words live.** (1) A words column on `messages`, `tasks` and `memories`, with an index each: rejected, because it means three indexes to keep and to search on each engine. (2) **Chosen: one table, `search_items`**, one row per searchable item, which the item's own row points to. (3) A row keyed by the message's `seq`: rejected, because `seq` is known only under the server-wide counter, and the insert would lengthen the time every other writer waits.
 
 **When the words are written.** After the commit, by a queue: rejected, because it needs its own recovery after a crash. **Chosen: in the item's own transaction, before the counter is taken.** Postgres then finds the item at once; Oracle indexes the committed row in the background.
 
@@ -29,7 +29,7 @@ Not in this slice; each keeps answering 501 or does not exist yet:
 
 ## What was measured
 
-Two throwaway store tests on the test ADB and local Postgres (2026-12-26, idle database, about 40 ms per round trip to the ADB):
+Three throwaway store tests on the test ADB and local Postgres (2026-12-26, idle database, about 40 ms per round trip to the ADB):
 
 | Oracle index update | Commit, 1 KB | Commit, 64 KB | Findable after |
 |---|---|---|---|
@@ -39,7 +39,13 @@ Two throwaway store tests on the test ADB and local Postgres (2026-12-26, idle d
 
 A second writer waiting for a row locked by the committing transaction waits for the whole index update. Every write holds the `commit_order` row until it commits, so `SYNC (ON COMMIT)` would slow every writer on the server.
 
-Also seen: a run owner without `CTXAPP` can create the index and use `CTXSYS.EMPTY_STOPLIST`, but cannot call `CTX_DDL`. The runtime user can search with a grant on the table alone. Encoded words of up to 225 bytes match as words, phrases and prefixes. A prefix that expands too far fails with ORA-29902.
+Also seen on Oracle:
+
+- **An edited row matches neither its old nor its new words** until the index catches up (2.5 s in the test).
+- **The default score depends on other rows.** A word's score fell from 38 to 33 when another row used the same word. With the `COUNT` algorithm it stayed 5: it counts matches in the row alone.
+- **The default limit on prefixes depends on other rows too:** a prefix of 60,000 distinct words was refused. With `WILDCARD_MAXTERMS` 0 the same search succeeded, in 1.3 to 3 s.
+- Setting that limit calls `CTX_DDL`, which the schema owner may do only with the role `CTXAPP`. The runtime user needs nothing but its grant on the table.
+- Encoded words of up to 225 bytes match as words, phrases and prefixes.
 
 Not measured: background updates under load, and how the index fragments over months.
 
@@ -47,7 +53,7 @@ Not measured: background updates under load, and how the index fragments over mo
 
 `0001_foundation.sql` is edited in place on both engines with matching statement sequences. Every new table gets the runtime grant.
 
-**`memories` (step 1), the head.** `id`; `channel_id` (FK); `revision`; `created_by` (FK `identities`) and `created_at`; `accessed_at`. Step 2 adds `search_id`. Step 3 adds `incorrect` and `pruned` (boolean NOT NULL), `served_count` and `used_count`, `grace_start`, `grace_served` and `grace_used`, `flagged_at`, `flagged_served` and `flagged_used`. The `grace_` and `flagged_` counts are the totals at that moment, so "since then" is a subtraction and the totals carry over an edit (memory-04).
+**`memories` (step 1), the head.** `id`; `channel_id` (FK); `revision`; `created_by` (FK `identities`) and `created_at`; `accessed_at`. Step 2 adds `search_id`. Step 3 adds `pruned` (boolean NOT NULL), `served_count`, `used_count`, `used_at` (the last `used` feedback), `grace_start`, `grace_served`, `flagged_at` and `flagged_served`. `incorrect` is "`flagged_at` is set". The `grace_served` and `flagged_served` counts are the totals at that moment, so "served since then" is a subtraction and the totals carry over an edit (memory-04).
 
 **`memory_revisions` (step 1).** Primary key (`memory_id`, `revision`), FK to `memories`; `subject` string(200); `content` text NOT NULL; `size_bytes`: the bytes of subject, content, tags and metadata.
 
@@ -60,7 +66,8 @@ Not measured: background updates under load, and how the index fragments over mo
 **`search_items` (step 2).** `id`; `words`. `messages.search_id`, `tasks.search_id` and `memories.search_id` point to it (FK, unique). It is set exactly on chat messages that are not redacted, and on every task, comment and memory head.
 
 - `words` is `tsvector` on Postgres and a CLOB on Oracle: a new logical type `words` in the schema headers and both catalog readers.
-- Its index is GIN on Postgres, and on Oracle `CTXSYS.CONTEXT` with `STOPLIST CTXSYS.EMPTY_STOPLIST MAINTENANCE AUTO`. The catalog readers learn this index form. The Oracle reader leaves out the index's own `DR$` tables and indexes, which the catalog marks as secondary.
+- Its index is GIN on Postgres, and on Oracle `CTXSYS.CONTEXT` with `STOPLIST CTXSYS.EMPTY_STOPLIST MAINTENANCE AUTO` and a wordlist preference that sets `WILDCARD_MAXTERMS` to 0. The preference is created by the schema file, so the Oracle owner needs `CTXAPP` (see "Deployment"). The catalog readers learn this index form. The Oracle reader leaves out the index's own `DR$` tables and indexes, which the catalog marks as secondary.
+- **`words` is written when the item is created, and again only when its subject, description or content changes.** A claim, a release or a reclaim does not touch it; otherwise a task would vanish from search on Oracle for some seconds each time.
 
 ## Preparing words (search-14, search-16)
 
@@ -73,11 +80,11 @@ A pure package, `internal/words`, is used for stored text and for queries on bot
 
 On Postgres the package writes a `tsvector` literal with positions, so the server's parser is not used. On Oracle it writes the `x` words in order, a separator, then the `s` words.
 
-The query is parsed once into words, phrases and prefixes, and one function per engine renders it as a bound `tsquery` or `CONTAINS` string made only of encoded words, so no operator of either engine can come from the caller. A query that holds no word at all (only punctuation, say) is `validation`.
+The query is parsed once into words, phrases and prefixes, and one function per engine renders it as a bound `tsquery` or `CONTAINS` string made only of encoded words, so no operator of either engine can come from the caller. On Oracle every word and phrase is in braces, because a marked word can spell an operator (`s` and `yn` make `syn`), and a prefix, which cannot be in braces, always starts with `x`. A query that holds no word at all (only punctuation, say) is `validation`.
 
-The stemmer is a pinned Snowball English library (new dependency); `golang.org/x/text` becomes a direct one.
+The stemmer is a Snowball English library, a new dependency pinned by version and hash; the plan names it. `golang.org/x/text` becomes a direct one. A fuzz test covers the package, the stemmer included.
 
-- `shortcut:` Postgres keeps word positions only up to 16383, so a phrase later in a very long item is not found reliably. Upgrade when items that long matter.
+- `shortcut:` Postgres keeps word positions only up to 16383, and at most 256 per word, so a phrase late in a very long item, or one with a very common word, is not found reliably. Upgrade when items that long matter.
 - `shortcut:` changing the stemmer or these rules needs every row prepared again. Until the first release the database is recreated; after it, add a rebuild.
 
 ## Memory operations
@@ -93,18 +100,18 @@ The stemmer is a pinned Snowball English library (new dependency); `golang.org/x
 
 ## Search
 
-**The statement.** One SELECT per requested kind over `search_items`, its owner row and the message of the current revision, joined with UNION ALL, ordered and limited once. Because it starts from live rows, a deleted item cannot appear (search-21). The filters are conditions on it:
+**The statement.** One SELECT per requested kind over `search_items`, its owner row and the message of the current revision, joined with UNION ALL. Access, the plain filters, the order and the limit are applied once, outside. Because it starts from live rows, a deleted item cannot appear (search-21). The filters are conditions on it:
 
 - `kinds`, `channels`, `sender`, `since` and `until` are plain conditions; sender and time are those of the current revision.
 - `tags` is one EXISTS per pattern on the memory's current tags.
 - Comments are left out unless `include_comments`.
-- A task is left out when it, or a task above it, is deferred (task-52). The tree is at most 8 deep, so this is a fixed chain of primary key joins. `deferred_left_out` counts the readable matches left out.
+- A task or comment is left out when it, or a task above it, is deferred (task-52): marked `deferred`, or with a `deferred_until` still in the future, so a passed deferral hides nothing. A comment can have 8 tasks above it, so this is a fixed chain of 8 primary key joins.
 
-**Access (search-20).** `internal/store/channels` gains one SQL condition, "the caller may read this channel now", next to the visibility condition of `list_channels`: the scope gate, the ACL's `read` bit, and for an inbox its owner and the `inboxes` setting. It selects rows before the order, the limit and the count. Each channel on the page is then decided again with `access.MayRead`, the one decision point, and a hit it refuses is dropped. So the SQL can only narrow, and an error in it cannot show an unreadable item. A `channels` filter naming a channel the caller cannot read finds nothing and says nothing.
+**Access (search-20).** The visibility condition of `list_channels` becomes one function in `internal/store/channels` that can also ask for `read`: the scope gate, the ACL's `read` bit, and for an inbox its owner and the `inboxes` setting. In that form an administrator gets no shortcut (access-11) and the `admins` group counts. It selects rows before the order and the limit. Each channel on the page is then decided again with `access.MayRead`, the one decision point, and a hit it refuses is dropped. So the SQL can only narrow, and an error in it cannot show an unreadable item. A `channels` filter naming a channel the caller cannot read finds nothing and says nothing.
 
-**Order (search-17, search-18).** Flagged memories come last, then by score or by time, then by `seq`. The score is the engine's own (`ts_rank`, `SCORE`), comparable only within one answer.
+**Order (search-17, search-18).** Flagged memories come last, then by score or by time, then by `seq`. The score comes from the hit alone, never from other items: `ts_rank` on Postgres, `SCORE` with the `COUNT` algorithm on Oracle. It is comparable only within one answer.
 
-- `newest` pages with the existing cursor form: the flag and the `seq` of the last hit.
+- `newest` is `seq`, highest first: the server never lets `created_at` go back, so the two orders are the same. It pages with the existing cursor form: the flag and the `seq` of the last hit.
 - `relevance` returns one page of at most 50 hits and no cursor. See "Contract changes", item 2.
 
 **Snippets** are cut in Go from the text of the hits on the page, around the first match.
@@ -113,12 +120,12 @@ The stemmer is a pinned Snowball English library (new dependency); `golang.org/x
 
 ## Serving, feedback and pruning (step 3)
 
-- **Serves (memory-30, memory-32).** After an agent's `get_memory` or `search` has its answer, one UPDATE raises `served_count` and sets `accessed_at` for those memories. If it fails, the failure is logged and the answer is still returned.
-- **`memory_feedback`** resolves all its ids in one read and decides each channel, then applies every pair in one transaction. Every id that is not a live memory the caller may read is the same `not_found`. It writes no message.
+- **Serves (memory-30, memory-32).** After an agent's `get_memory` or `search` has its answer, one UPDATE raises `served_count` and sets `accessed_at` for those memories, once for each. It runs before the request gives up its place in the concurrency limit, with a short lock wait. If it fails, the failure is logged and the answer is still returned.
+- **`memory_feedback`** resolves all its ids in one read and decides each channel, then applies every pair in one transaction. Every id that is not a live memory the caller may read is the same `not_found`. It writes no message. Feedback, a restore and a cleared flag are logged with the caller's and the memories' ids.
 - **`restore_memory` and `clear_memory_flag`** are for humans with `write`. They change the head only: no revision and no message.
 - **Pruning (memory-40)** is a second duty of the maintenance loop, after the task sweep and under the same lease: one UPDATE per rule, in batches of 100, that sets `pruned`. The settings are those of the contract.
 - **A pruned memory does not exist for an agent (memory-41).** One condition, used by every memory read and write, by search, and by `get_history` on a memory channel.
-- **Locks.** These updates lock memory heads only, in ascending id, and take no counter. An edit or a delete holds the channel row and one head, so no cycle of waits is possible.
+- **Locks.** These updates lock memory heads only and take no counter. Two that name several of the same memories can deadlock; the store already retries that, and they run through its retrying transaction. An edit or a delete holds the channel row and one head.
 
 | Again, overlapping, or after a failure | Result |
 |---|---|
@@ -129,9 +136,12 @@ The stemmer is a pinned Snowball English library (new dependency); `golang.org/x
 ## Security notes
 
 - Search is the first read that crosses channels. Its guard is the SQL condition and then `access.MayRead` for each channel. Tests cover a scoped agent, a revoked entry, another identity's inbox, `inboxes` disabled, and a deleted channel.
-- Counts and page lengths come only from readable items. `deferred_left_out` is counted under the same access condition.
-- Oracle's score of a readable hit depends on how rare a word is in the whole index, unreadable items included. This is a weak signal about other teams' words. Accepted: the contract already calls scores comparable only within one answer.
-- A prefix that Oracle cannot expand is refused for the whole index, as the contract already says.
+- The SQL condition alone decides the length of a page and whether there is another. The test that compares it with `access.MayRead` is therefore required, and includes an administrator without `read`.
+- **One team's words never change another team's answer.** On Oracle the default score and the default prefix limit both would: by writing words of its own and searching, an agent could learn whether any other team, or a human's inbox, holds a given word. The `COUNT` score and the removed limit close this. A test writes the same words in a second team's channel and expects the same hits, scores and order.
+- Remaining: how long a search takes still depends on the whole index, so timing gives a faint hint of how common a prefix is. One identity can also make the database work with broad prefixes; the concurrency limit holds it to two searches at a time. No further cap is added (moratorium).
+- An agent with only `read` can flag a memory or serve it often enough to have it pruned (memory-31, memory-40). Pruning deletes nothing, a human can restore the memory, and the log says who gave the feedback.
+- The query is never logged, nor any engine error text that could repeat it.
+- When `redact_message` is built, it must delete the message's search row in the same transaction.
 - The prepared words hold the text of items. They are deleted with the item in the same transaction, and never returned or logged. Oracle's own index tables may keep a deleted item's words until it cleans them up; only the database owner can read those.
 - A secret written into a memory is removed with `delete_memory`, which exists from step 1.
 
@@ -141,9 +151,14 @@ Made in one commit with `api/openapi.yaml` after approval.
 
 1. **search-37:** a committed item is normally found within 5 seconds, not 2 (Eric, decision 3). Still not gated.
 2. **search-18:** `relevance` returns one page of at most 50 hits. Today the contract promises up to 1000 hits over a set fixed at the first page. Scores move as the index changes and the set does not fit in a cursor, so the server would have to store each search's result. An agent that needs more narrows its query or uses `newest`, which pages without limit.
-3. **search-14:** `prefix_too_broad` is the answer when the engine cannot expand a prefix. The fixed limit of 5000 words on both engines goes: Postgres has no such limit and never cuts a result short, and Oracle's cannot be set without a further database privilege.
+3. **search-14:** `prefix_too_broad` goes. A prefix is never refused for matching too many words, because such a refusal tells one team about another team's words.
 4. **api-30:** the stored-size charge and the limit on concurrent requests also cover the memory operations, and the latter covers `search`.
 5. **memories.md:** an operation on a channel of another kind is `validation`; an edit that changes nothing writes nothing; a history page holds at most 1 MiB.
+6. **task-52:** search no longer reports how many deferred tasks it left out; `list_tasks` still does. The count needs a second pass over every match, and `include_deferred` shows them.
+
+## Deployment
+
+On Oracle the schema owner needs the role `CTXAPP`, granted once by the database administrator before the schema is applied. `docs/deployment.md` says so, and `admin schema apply` fails with a message naming the role when it is missing. The test runs' owners get it from `am_test_admin`, which can already grant it. Postgres needs nothing new.
 
 ## The three steps
 
@@ -162,9 +177,9 @@ Until step 3 `incorrect` is always false, and a human's answer leaves out `prune
 One `TestRule_<area>_<NN>` per rule: store tests on both engines, API tests in `internal/apitest/memories` and `internal/apitest/search`. Races are held with `hook.Pause`. Those that need more than the obvious case:
 
 - **memory-03:** two edits with the same `if_revision`, one held inside its transaction: one 200, one `conflict`.
-- **`internal/words`:** a table of texts and queries (accents, decomposed input, Chinese, Japanese and Hindi text, `z`, words of 64 and 65 bytes, operator characters of both engines), and the same table run through both engines, which must agree on what matches.
+- **`internal/words`:** a table of texts and queries (accents, decomposed input, Chinese, Japanese and Hindi text, `z`, words of 64 and 65 bytes, operator characters and reserved words of both engines), and the same table run through both engines, which must agree on what matches.
 - **search-20, search-21:** the cases under "Security notes", and the SQL condition compared with `access.MayRead` over every combination of caller, ACL and channel kind in the fixture.
-- **task-52:** a match under a deferred parent is left out and counted.
+- **task-52:** a match under a deferred parent is left out, and so is a comment on a task 8 deep whose top task is deferred. A claim leaves the task's `words` row as it was.
 - **memory-40, memory-41:** each rule on both sides of its limits, a setting of 0, and every agent operation on a pruned memory.
 - Tests that search on Oracle poll until the item is found, for at most 30 seconds.
 
@@ -175,3 +190,4 @@ One `TestRule_<area>_<NN>` per rule: store tests on both engines, API tests in `
 3. Restoring a memory and clearing its flag write no revision.
 4. Feedback decides access inside its transaction without locking the channels: feedback racing with a lost permission counts as given just before.
 5. The bootstrap file keeps refusing kind `memory`.
+6. Prefix search (`word*`) stays. The complexity review proposed dropping it, which would store each word once instead of twice. It is how an agent finds a commit from its short hash.
