@@ -67,16 +67,9 @@ func (h Handlers) authorize(ctx context.Context, p access.Principal, op string, 
 		return err
 	}
 	if !dec.Allowed() {
-		return denied(dec)
+		return kit.Denied(dec)
 	}
 	return nil
-}
-
-func denied(dec access.Decision) error {
-	if dec.Code() == problem.Forbidden {
-		return problem.New(dec.Code(), "The channel requires the "+dec.Missing()+" permission.")
-	}
-	return problem.New(dec.Code(), "The object was not found.")
 }
 
 func invalid(member, reason string) *problem.Error {

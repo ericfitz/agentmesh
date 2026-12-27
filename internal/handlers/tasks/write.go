@@ -238,7 +238,7 @@ func (h Handlers) CreateTask(ctx context.Context, req api.CreateTaskRequestObjec
 				return locked{}, err
 			}
 			if !current.Allowed() {
-				return locked{}, denied(current)
+				return locked{}, kit.Denied(current)
 			}
 			return locked{principal: lp, sender: rows[lp.IdentityID()], channel: view, acl: entries}, nil
 		},
@@ -327,7 +327,7 @@ func (h Handlers) UpdateTask(ctx context.Context, req api.UpdateTaskRequestObjec
 				return locked{}, err
 			}
 			if !current.Allowed() {
-				return locked{}, denied(current)
+				return locked{}, kit.Denied(current)
 			}
 			return locked{principal: lp, sender: rows[lp.IdentityID()], channel: view, acl: entries}, nil
 		},
@@ -390,7 +390,7 @@ func (h Handlers) ClaimTask(ctx context.Context, req api.ClaimTaskRequestObject)
 				return locked{}, err
 			}
 			if !current.Allowed() {
-				return locked{}, denied(current)
+				return locked{}, kit.Denied(current)
 			}
 			return locked{principal: lp, sender: rows[lp.IdentityID()], channel: view, acl: entries}, nil
 		},
@@ -452,7 +452,7 @@ func (h Handlers) ReleaseTask(ctx context.Context, req api.ReleaseTaskRequestObj
 				return locked{}, err
 			}
 			if !current.Allowed() {
-				return locked{}, denied(current)
+				return locked{}, kit.Denied(current)
 			}
 			return locked{principal: lp, sender: rows[lp.IdentityID()], channel: view, acl: entries}, nil
 		},
@@ -516,7 +516,7 @@ func (h Handlers) DeferTask(ctx context.Context, req api.DeferTaskRequestObject)
 				return locked{}, err
 			}
 			if !current.Allowed() {
-				return locked{}, denied(current)
+				return locked{}, kit.Denied(current)
 			}
 			return locked{principal: lp, sender: rows[lp.IdentityID()], channel: view, acl: entries}, nil
 		},
@@ -578,7 +578,7 @@ func (h Handlers) UndeferTask(ctx context.Context, req api.UndeferTaskRequestObj
 				return locked{}, err
 			}
 			if !current.Allowed() {
-				return locked{}, denied(current)
+				return locked{}, kit.Denied(current)
 			}
 			return locked{principal: lp, sender: rows[lp.IdentityID()], channel: view, acl: entries}, nil
 		},
@@ -637,7 +637,7 @@ func (h Handlers) DeleteTask(ctx context.Context, req api.DeleteTaskRequestObjec
 				return locked{}, err
 			}
 			if !current.Allowed() {
-				return locked{}, denied(current)
+				return locked{}, kit.Denied(current)
 			}
 			return locked{principal: lp, sender: rows[lp.IdentityID()], channel: view, acl: entries}, nil
 		},

@@ -2,12 +2,9 @@ package tasks
 
 import (
 	"context"
-	"errors"
-	"time"
 
 	"github.com/ericfitz/agentmesh/internal/access"
 	"github.com/ericfitz/agentmesh/internal/api"
-	"github.com/ericfitz/agentmesh/internal/cursor"
 	"github.com/ericfitz/agentmesh/internal/handlers/kit"
 	"github.com/ericfitz/agentmesh/internal/problem"
 	"github.com/ericfitz/agentmesh/internal/store/hook"
@@ -53,11 +50,11 @@ func (h Handlers) GetTask(ctx context.Context, req api.GetTaskRequestObject) (ap
 		err = ports.ErrNotFound // Store.Get serves a comment's replay too
 	}
 	if err != nil {
-		return nil, h.readProblem(err)
+		return nil, kit.ReadProblem(h.d, err)
 	}
 	items := []storetasks.Item{it}
 	if err := h.show(ctx, p, req.ChannelId, items); err != nil {
-		return nil, h.readProblem(err)
+		return nil, kit.ReadProblem(h.d, err)
 	}
 	return api.GetTask200JSONResponse{Body: toTask(items[0])}, nil
 }
@@ -87,7 +84,7 @@ func (h Handlers) ListTasks(ctx context.Context, req api.ListTasksRequestObject)
 	if ch.View.Kind() != access.ChannelTasks {
 		return nil, notTaskList()
 	}
-	pg, err := h.page(ctx, req.Params.Limit, req.Params.Cursor)
+	pg, err := kit.Page(ctx, h.d, req.Params.Limit, req.Params.Cursor)
 	if err != nil {
 		return nil, err
 	}
@@ -104,14 +101,14 @@ func (h Handlers) ListTasks(ctx context.Context, req api.ListTasksRequestObject)
 	if err := h.current(ctx, req.ChannelId); err != nil {
 		return nil, err
 	}
-	items, next, leftOut, err := h.s.Tasks.List(ctx, h.d.DB.SQL(), req.ChannelId, f, pg.after, pg.limit)
+	items, next, leftOut, err := h.s.Tasks.List(ctx, h.d.DB.SQL(), req.ChannelId, f, pg.After, pg.Limit)
 	if err != nil {
-		return nil, h.readProblem(err)
+		return nil, kit.ReadProblem(h.d, err)
 	}
 	if err := h.show(ctx, p, req.ChannelId, items); err != nil {
-		return nil, h.readProblem(err)
+		return nil, kit.ReadProblem(h.d, err)
 	}
-	return api.ListTasks200JSONResponse{Body: api.TaskPage{Items: toTasks(items), NextCursor: pg.next(next), DeferredLeftOut: &leftOut}}, nil
+	return api.ListTasks200JSONResponse{Body: api.TaskPage{Items: toTasks(items), NextCursor: pg.Next(next), DeferredLeftOut: &leftOut}}, nil
 }
 
 // ListTaskComments pages one task's comments, oldest first (task-42).
@@ -138,21 +135,21 @@ func (h Handlers) ListTaskComments(ctx context.Context, req api.ListTaskComments
 	if ch.View.Kind() != access.ChannelTasks {
 		return nil, notTaskList()
 	}
-	pg, err := h.page(ctx, req.Params.Limit, req.Params.Cursor)
+	pg, err := kit.Page(ctx, h.d, req.Params.Limit, req.Params.Cursor)
 	if err != nil {
 		return nil, err
 	}
 	if err := h.current(ctx, req.ChannelId); err != nil {
 		return nil, err
 	}
-	items, next, err := h.s.Tasks.Comments(ctx, h.d.DB.SQL(), req.ChannelId, req.TaskId, pg.after, pg.limit)
+	items, next, err := h.s.Tasks.Comments(ctx, h.d.DB.SQL(), req.ChannelId, req.TaskId, pg.After, pg.Limit)
 	if err != nil {
-		return nil, h.readProblem(err)
+		return nil, kit.ReadProblem(h.d, err)
 	}
 	if err := h.show(ctx, p, req.ChannelId, items); err != nil {
-		return nil, h.readProblem(err)
+		return nil, kit.ReadProblem(h.d, err)
 	}
-	return api.ListTaskComments200JSONResponse{Body: api.TaskPage{Items: toTasks(items), NextCursor: pg.next(next)}}, nil
+	return api.ListTaskComments200JSONResponse{Body: api.TaskPage{Items: toTasks(items), NextCursor: pg.Next(next)}}, nil
 }
 
 // GetTaskHistory pages a task's revisions, newest first (task-63).
@@ -179,72 +176,21 @@ func (h Handlers) GetTaskHistory(ctx context.Context, req api.GetTaskHistoryRequ
 	if ch.View.Kind() != access.ChannelTasks {
 		return nil, notTaskList()
 	}
-	pg, err := h.page(ctx, req.Params.Limit, req.Params.Cursor)
+	pg, err := kit.Page(ctx, h.d, req.Params.Limit, req.Params.Cursor)
 	if err != nil {
 		return nil, err
 	}
 	if err := h.current(ctx, req.ChannelId); err != nil {
 		return nil, err
 	}
-	items, next, err := h.s.Tasks.History(ctx, h.d.DB.SQL(), req.ChannelId, req.TaskId, pg.after, pg.limit)
+	items, next, err := h.s.Tasks.History(ctx, h.d.DB.SQL(), req.ChannelId, req.TaskId, pg.After, pg.Limit)
 	if err != nil {
-		return nil, h.readProblem(err)
+		return nil, kit.ReadProblem(h.d, err)
 	}
 	if err := h.show(ctx, p, req.ChannelId, items); err != nil {
-		return nil, h.readProblem(err)
+		return nil, kit.ReadProblem(h.d, err)
 	}
-	return api.GetTaskHistory200JSONResponse{Body: api.TaskHistoryPage{Items: toTasks(items), NextCursor: pg.next(next)}}, nil
-}
-
-// paging is a page request: the store's cursor is after (0: from the start).
-type paging struct {
-	limit int
-	after int64
-	now   time.Time // the database clock, which dates the next cursor
-}
-
-func (h Handlers) page(ctx context.Context, limit *api.Limit, c *api.Cursor) (paging, error) {
-	out := paging{limit: 50}
-	if limit != nil {
-		out.limit = *limit
-	}
-	if out.limit < 1 || out.limit > 200 {
-		return paging{}, invalid("limit", "must be between 1 and 200")
-	}
-	var err error
-	if out.now, err = h.d.DB.Now(ctx); err != nil {
-		return paging{}, kit.Problem(h.d, err)
-	}
-	if c != nil && *c != "" {
-		pos, err := cursor.Decode(*c, out.now)
-		if errors.Is(err, cursor.ErrExpired) {
-			return paging{}, invalid("cursor", "cursor_expired")
-		}
-		if err != nil || pos.Name != "" { // a task cursor carries no name
-			return paging{}, invalidCursor()
-		}
-		out.after = pos.ID
-	}
-	return out, nil
-}
-
-func (p paging) next(id int64) *api.OpaqueCursor {
-	if id == 0 {
-		return nil
-	}
-	c := cursor.Encode(cursor.Position{ID: id}, p.now)
-	return &c
-}
-
-func invalidCursor() *problem.Error { return invalid("cursor", "invalid") }
-
-// readProblem maps a store read's error. Every cause of not found is one
-// answer, and no error's text reaches the caller.
-func (h Handlers) readProblem(err error) error {
-	if errors.Is(err, cursor.ErrInvalid) {
-		return invalidCursor()
-	}
-	return kit.Problem(h.d, err)
+	return api.GetTaskHistory200JSONResponse{Body: api.TaskHistoryPage{Items: toTasks(items), NextCursor: pg.Next(next)}}, nil
 }
 
 func toTasks(items []storetasks.Item) []api.Task {

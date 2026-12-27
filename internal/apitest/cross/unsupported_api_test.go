@@ -26,8 +26,6 @@ type unsupportedInput struct{ op, in, member, value string }
 
 // In the order of the part 2 ledger. An empty value means any occurrence.
 var unsupportedInputs = []unsupportedInput{
-	{"createChannel", "body", "kind", "memory"},
-	{"listChannels", "query", "kind", "memory"},
 	{"sendMessage", "body", "tags", ""},
 	{"sendMessage", "body", "on_behalf_of", ""},
 	{"createIdentity", "body", "kind", "human"},
@@ -58,8 +56,8 @@ func TestRule_api_13_LedgerMatches(t *testing.T) {
 		}
 		want[row] = 1
 	}
-	if len(unsupportedInputs) != 18 || len(forms) != 3 || len(want) != 15 {
-		t.Fatal("expected 15 distinct list inputs and three token exchange inputs")
+	if len(unsupportedInputs) != 16 || len(forms) != 3 || len(want) != 13 {
+		t.Fatal("expected 13 distinct list inputs and three token exchange inputs")
 	}
 	got := make(map[unsupportedInput]int)
 	for _, item := range handlers.Unsupported() {
@@ -239,8 +237,6 @@ func TestRule_api_13_Operations(t *testing.T) {
 		"changeAcl":              `{"entries":[{"identity":1,"permissions":["read"]}]}`,
 		"setChannelCatchupBound": `{"catchup_max_messages":100}`,
 		"setChannelRetention":    `{"chat_days":30}`,
-		"createMemory":           `{"content":"sample"}`,
-		"editMemory":             `{"content":"updated"}`,
 		"memoryFeedback":         `{"feedback":[{"memory":1,"verdict":"used"}]}`,
 		"search":                 `{"query":"sample"}`,
 		"setStatus":              `{"tag":"implementing","text":"sample"}`,
@@ -278,8 +274,8 @@ func TestRule_api_13_Operations(t *testing.T) {
 			checkUnsupported(t, st, raw, "The operation "+op.Name+" is not implemented.")
 		})
 	}
-	if outside != 32 {
-		t.Fatalf("outside slice = %d, want 32", outside)
+	if outside != 27 {
+		t.Fatalf("outside slice = %d, want 27", outside)
 	}
 }
 

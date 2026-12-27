@@ -33,6 +33,9 @@ const (
 	MaxMetaValueBytes   = 1024
 )
 
+// MetadataReason is the one reason of a merged metadata map over its bound.
+const MetadataReason = "more than 32 entries"
+
 // The refusals of Append. Neither carries a caller's value.
 var (
 	// ErrReplyTarget: the reply_to target is missing, is on another channel,

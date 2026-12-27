@@ -70,6 +70,12 @@ func batchBody(batch storedelivery.Batch) (api.Batch, error) {
 					return api.Batch{}, err
 				}
 			}
+			if m.Type == "memory" {
+				item.Memory = new(api.DeliveredMessage_Memory)
+				if err := kit.SetMemory(item.Memory, m); err != nil {
+					return api.Batch{}, err
+				}
+			}
 			if m.Subject != "" {
 				item.Subject = &m.Subject
 			}

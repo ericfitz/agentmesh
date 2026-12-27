@@ -11,6 +11,7 @@ import (
 	"github.com/ericfitz/agentmesh/internal/handlers/delivery"
 	"github.com/ericfitz/agentmesh/internal/handlers/handlerstest"
 	"github.com/ericfitz/agentmesh/internal/handlers/identity"
+	"github.com/ericfitz/agentmesh/internal/handlers/memories"
 	"github.com/ericfitz/agentmesh/internal/handlers/tasks"
 	"github.com/ericfitz/agentmesh/internal/opmeta"
 )
@@ -82,7 +83,7 @@ func TestImplementedSet(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	srv := handlers.New(identity.Handlers{}, chat.Handlers{}, delivery.Handlers{}, tasks.Handlers{})
+	srv := handlers.New(identity.Handlers{}, chat.Handlers{}, delivery.Handlers{}, tasks.Handlers{}, memories.Handlers{})
 	ts := newTestServer(t, func(d *Deps) { d.Impl = srv; d.Implemented = impl; d.Unsupported = handlers.Unsupported() })
 	n := 0
 	for _, op := range operations(t) {

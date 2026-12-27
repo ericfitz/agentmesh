@@ -184,6 +184,12 @@ func toMessage(m messages.Message) (api.Message, error) {
 				return api.Message{}, err
 			}
 		}
+		if m.Type == "memory" {
+			out.Memory = new(api.Message_Memory)
+			if err := kit.SetMemory(out.Memory, m); err != nil {
+				return api.Message{}, err
+			}
+		}
 		if m.Subject != "" {
 			out.Subject = &m.Subject
 		}

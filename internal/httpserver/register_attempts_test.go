@@ -16,6 +16,7 @@ import (
 	"github.com/ericfitz/agentmesh/internal/handlers/delivery"
 	"github.com/ericfitz/agentmesh/internal/handlers/identity"
 	"github.com/ericfitz/agentmesh/internal/handlers/kit"
+	"github.com/ericfitz/agentmesh/internal/handlers/memories"
 	"github.com/ericfitz/agentmesh/internal/handlers/tasks"
 	"github.com/ericfitz/agentmesh/internal/oauth"
 )
@@ -42,7 +43,7 @@ func TestRegisterClient_AttemptsIsolated(t *testing.T) {
 			Attempts: oauth.NewAttempts(1, clock),
 		},
 	)
-	srv := handlers.New(idHandlers, chat.Handlers{}, delivery.Handlers{}, tasks.Handlers{})
+	srv := handlers.New(idHandlers, chat.Handlers{}, delivery.Handlers{}, tasks.Handlers{}, memories.Handlers{})
 
 	ts := newTestServer(t, func(d *Deps) {
 		d.Impl = srv

@@ -20,7 +20,6 @@ const (
 	siblingReason  = "not a sibling"
 	priorityReason = "must be 0 to 4"
 	leaseReason    = "must be a future time, on a task that is in_progress"
-	metadataReason = "more than 32 entries"
 	commentReason  = "not allowed on a comment"
 	removeReason   = "cannot be removed"
 	twiceRefReason = "names one reference twice"
@@ -133,7 +132,7 @@ func newTask(t *Tree, n NewTask) (messages.TaskRevision, error) {
 		}
 	}
 	if entries > messages.MaxMetadataEntries {
-		return r, invalid("metadata", metadataReason)
+		return r, invalid("metadata", messages.MetadataReason)
 	}
 	if n.Comment {
 		return r, nil
@@ -396,7 +395,7 @@ func update(t *Tree, cur messages.TaskRevision, p Patch, now time.Time) (message
 	}
 	next.Metadata = messages.MergeMetadata(meta, p.Metadata)
 	if len(next.Metadata) > messages.MaxMetadataEntries {
-		return cur, false, invalid("metadata", metadataReason)
+		return cur, false, invalid("metadata", messages.MetadataReason)
 	}
 
 	if !cur.Comment {

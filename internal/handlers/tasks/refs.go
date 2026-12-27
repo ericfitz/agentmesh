@@ -101,7 +101,7 @@ func (h Handlers) targets(ctx context.Context, p access.Principal, own, task int
 			return nil, nil, kit.Problem(h.d, err)
 		default:
 			if dec := access.TaskTarget(p, write, ch.View, acl, sub, h.d.Settings.Access); !dec.Allowed() {
-				refused = denied(dec)
+				refused = kit.Denied(dec)
 			}
 		}
 		if refused != nil {
@@ -220,7 +220,7 @@ func (h Handlers) lockLists(ctx context.Context, tx *sql.Tx, lp access.Principal
 			continue
 		}
 		if dec := access.TaskTarget(lp, true, ch, acl, blockLists[list], h.d.Settings.Access); !dec.Allowed() {
-			return view, nil, denied(dec)
+			return view, nil, kit.Denied(dec)
 		}
 	}
 	return view, entries, nil

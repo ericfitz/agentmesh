@@ -327,10 +327,18 @@ for _ in update claim release target blocked defer delete; do
 	tasks+=("$(post "/v1/channels/$list/tasks" '{"subject":"cats"}')") || die "could not create a task"
 done
 post "/v1/channels/$list/tasks/${tasks[2]}/claim" '{}' >/dev/null || die "could not claim a task"
+# The memory operations need a memory channel, a memory to edit and read and
+# one to delete.
+notes=$(post /v1/channels '{"name":"general/cats-notes","kind":"memory"}') || die "could not create the memory channel"
+memories=()
+for _ in edit delete; do
+	memories+=("$(post "/v1/channels/$notes/memories" '{"content":"cats"}')") || die "could not create a memory"
+done
 rm -f "$tmp/auth.curl"
 sed -e "s/\"@TASK_LIST@\"/$list/" -e "s/\"@UPDATE_TASK@\"/${tasks[0]}/" -e "s/\"@CLAIM_TASK@\"/${tasks[1]}/" \
 	-e "s/\"@RELEASE_TASK@\"/${tasks[2]}/" -e "s/\"@TARGET_TASK@\"/${tasks[3]}/" -e "s/\"@BLOCKED_TASK@\"/${tasks[4]}/" \
 	-e "s/\"@DEFER_TASK@\"/${tasks[5]}/" -e "s/\"@DELETE_TASK@\"/${tasks[6]}/" \
+	-e "s/\"@MEMORY_CHANNEL@\"/$notes/" -e "s/\"@EDIT_MEMORY@\"/${memories[0]}/" -e "s/\"@DELETE_MEMORY@\"/${memories[1]}/" \
 	"$repo/api/cats-refdata.yml" >"$tmp/refdata.yml"
 
 # 6. Fuzz. Each phase's output is kept and printed; its counts are summed.

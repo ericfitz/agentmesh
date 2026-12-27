@@ -427,3 +427,38 @@ func TaskMember(r messages.TaskRevision) api.TaskRevision {
 	}
 	return out
 }
+
+// SetMemory is SetTask for a message of type memory (memory-05); dst is
+// *api.Message_Memory or *api.DeliveredMessage_Memory.
+func SetMemory(dst interface {
+	FromMemoryRevision(api.MemoryRevision) error
+	FromDeletedRevision(api.DeletedRevision) error
+}, m messages.Message) error {
+	if d := m.Deleted; d != nil {
+		return dst.FromDeletedRevision(api.DeletedRevision{Id: d.ID, Revision: d.Revision, Deleted: true})
+	}
+	return dst.FromMemoryRevision(MemoryMember(*m.Memory))
+}
+
+// MemoryMember is TaskMember for a memory.
+func MemoryMember(r messages.MemoryRevision) api.MemoryRevision {
+	out := api.MemoryRevision{
+		Id: r.MemoryID, Channel: r.ChannelID, Revision: r.Revision, Content: r.Content,
+		CreatedAt: api.Time(r.CreatedAt), CreatedBy: r.CreatedBy, UpdatedAt: api.Time(r.UpdatedAt), UpdatedBy: r.UpdatedBy,
+	}
+	if r.Subject != "" {
+		out.Subject = &r.Subject
+	}
+	if len(r.Tags) > 0 {
+		out.Tags = &r.Tags
+	}
+	if len(r.Metadata) > 0 {
+		m := api.Metadata(r.Metadata)
+		out.Metadata = &m
+	}
+	if len(r.Context) > 0 {
+		c := api.Context(r.Context)
+		out.Context = &c
+	}
+	return out
+}

@@ -416,6 +416,33 @@ func TestMemory_GetRacesDelete(t *testing.T) {
 	})
 }
 
+func TestMemory_HistoryRacesDelete(t *testing.T) {
+	storetest.EachEngine(t, func(t *testing.T, env *storetest.Env) {
+		x := fixture.NewAgent(t, env)
+		ch := fixture.NewMemoryChannel(t, env, x)
+		a := actor(t, env, x)
+		made, err := create(t.Context(), env, ch, a, full())
+		check(t, err)
+		reached, release := hook.Pause(t, "memories.history.after_head")
+		done := make(chan error, 1)
+		go func() {
+			_, _, err := NewStore(env.DB).History(t.Context(), env.DB.SQL(), ch, made.MemoryID, 0, 10)
+			done <- err
+		}()
+		select {
+		case <-reached:
+		case err := <-done:
+			t.Fatalf("history ended before the hook: %v", err)
+		}
+		_, err = remove(t.Context(), env, ch, made.MemoryID, a)
+		check(t, err)
+		release()
+		if err := <-done; !errors.Is(err, ports.ErrNotFound) {
+			t.Fatalf("history = %v, want ErrNotFound", err)
+		}
+	})
+}
+
 func TestMemory_WrongChannel(t *testing.T) {
 	storetest.EachEngine(t, func(t *testing.T, env *storetest.Env) {
 		x := fixture.NewAgent(t, env)

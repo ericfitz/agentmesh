@@ -37,3 +37,8 @@ getTaskHistory
 deferTask
 undeferTask
 deleteTask
+createMemory
+editMemory
+deleteMemory
+getMemory
+getMemoryHistory

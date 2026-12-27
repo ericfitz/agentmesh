@@ -74,6 +74,7 @@ func (s *Store) History(ctx context.Context, q dialect.Queryer, channel, memory,
 	if err != nil {
 		return nil, 0, err
 	}
+	hook.Reach(ctx, "memories.history.after_head")
 	// The page is chosen from the sizes, before any content is read.
 	rest, err := s.messages.RevisionSizes(ctx, q, "memory", memory, before, limit)
 	if err != nil {
