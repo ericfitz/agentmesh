@@ -53,7 +53,7 @@ Not measured: background updates under load, and how the index fragments over mo
 
 `0001_foundation.sql` is edited in place on both engines with matching statement sequences. Every new table gets the runtime grant.
 
-**`memories` (step 1), the head.** `id`; `channel_id` (FK); `revision`; `created_by` (FK `identities`) and `created_at`; `accessed_at`. Step 2 adds `search_id`. Step 3 adds `pruned` (boolean NOT NULL), `served_count`, `used_count`, `used_at` (the last `used` feedback), `grace_start`, `grace_served`, `flagged_at` and `flagged_served`. `incorrect` is "`flagged_at` is set". The `grace_served` and `flagged_served` counts are the totals at that moment, so "served since then" is a subtraction and the totals carry over an edit (memory-04).
+**`memories` (step 1), the head.** `id`; `channel_id` (FK); `revision`; `accessed_at`. `created_by` and `created_at` are those of revision 1's message, whose time is known only when it is numbered, after every other row is written. Step 2 adds `search_id`. Step 3 adds `pruned` (boolean NOT NULL), `served_count`, `used_count`, `used_at` (the last `used` feedback), `grace_start`, `grace_served`, `flagged_at` and `flagged_served`. `incorrect` is "`flagged_at` is set". The `grace_served` and `flagged_served` counts are the totals at that moment, so "served since then" is a subtraction and the totals carry over an edit (memory-04).
 
 **`memory_revisions` (step 1).** Primary key (`memory_id`, `revision`), FK to `memories`; `subject` string(200); `content` text NOT NULL; `size_bytes`: the bytes of subject, content, tags and metadata.
 
