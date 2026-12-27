@@ -66,7 +66,7 @@ Not measured: background updates under load, and how the index fragments over mo
 **`search_items` (step 2).** `id`; `words`. `messages.search_id`, `tasks.search_id` and `memories.search_id` point to it (FK, unique). It is set exactly on chat messages that are not redacted, and on every task, comment and memory head.
 
 - `words` is `tsvector` on Postgres and a CLOB on Oracle: a new logical type `words` in the schema headers and both catalog readers.
-- Its index is GIN on Postgres, and on Oracle `CTXSYS.CONTEXT` with `STOPLIST CTXSYS.EMPTY_STOPLIST MAINTENANCE AUTO` and a wordlist preference that sets `WILDCARD_MAXTERMS` to 0. The preference is created by the schema file, so the Oracle owner needs `CTXAPP` (see "Deployment"). The catalog readers learn this index form. The Oracle reader leaves out the index's own `DR$` tables and indexes, which the catalog marks as secondary.
+- Its index is GIN on Postgres, and on Oracle `CTXSYS.CONTEXT` with `STOPLIST CTXSYS.EMPTY_STOPLIST MAINTENANCE AUTO` and a wordlist preference that sets `WILDCARD_MAXTERMS` to 0. The preference is created by the schema file, so the Oracle owner needs `CTXAPP` (see "Deployment"). The catalog readers learn this index form, and the Oracle reader compares the limit's value too, so an index rebuilt without it fails the startup check. The Oracle reader leaves out the index's own `DR$` tables and indexes, which the catalog marks as secondary.
 - **`words` is written when the item is created, and again only when its subject, description or content changes.** A claim, a release or a reclaim does not touch it; otherwise a task would vanish from search on Oracle for some seconds each time.
 
 ## Preparing words (search-14, search-16)
@@ -80,7 +80,7 @@ A pure package, `internal/words`, is used for stored text and for queries on bot
 
 On Postgres the package writes a `tsvector` literal with positions, so the server's parser is not used. On Oracle it writes the `x` words in order, a separator, then the `s` words.
 
-The query is parsed once into words, phrases and prefixes, and one function per engine renders it as a bound `tsquery` or `CONTAINS` string made only of encoded words, so no operator of either engine can come from the caller. On Oracle every word and phrase is in braces, because a marked word can spell an operator (`s` and `yn` make `syn`), and a prefix, which cannot be in braces, always starts with `x`. A query that holds no word at all (only punctuation, say) is `validation`.
+The query is parsed once into words, phrases and prefixes, and one function per engine renders it as a bound `tsquery` or `CONTAINS` string made only of encoded words, so no operator of either engine can come from the caller. On Oracle every word and phrase is in braces, because a marked word can spell an operator (`s` and `yn` make `syn`), and a prefix, which cannot be in braces, always starts with `x`. A query that holds no word at all (only punctuation, say), or whose rendered form is too long for Oracle, is `validation`.
 
 The stemmer is a Snowball English library, a new dependency pinned by version and hash; the plan names it. `golang.org/x/text` becomes a direct one. A fuzz test covers the package, the stemmer included.
 
@@ -107,7 +107,7 @@ The stemmer is a Snowball English library, a new dependency pinned by version an
 - Comments are left out unless `include_comments`.
 - A task or comment is left out when it, or a task above it, is deferred (task-52): marked `deferred`, or with a `deferred_until` still in the future, so a passed deferral hides nothing. A comment can have 8 tasks above it, so this is a fixed chain of 8 primary key joins.
 
-**Access (search-20).** The visibility condition of `list_channels` becomes one function in `internal/store/channels` that can also ask for `read`: the scope gate, the ACL's `read` bit, and for an inbox its owner and the `inboxes` setting. In that form an administrator gets no shortcut (access-11) and the `admins` group counts. It selects rows before the order and the limit. Each channel on the page is then decided again with `access.MayRead`, the one decision point, and a hit it refuses is dropped. So the SQL can only narrow, and an error in it cannot show an unreadable item. A `channels` filter naming a channel the caller cannot read finds nothing and says nothing.
+**Access (search-20).** The visibility condition of `list_channels` becomes one function in `internal/store/channels` that takes, as a required argument, whether to ask for visibility or for `read`: the scope gate, the ACL's `read` bit, and for an inbox its owner and the `inboxes` setting. In that form an administrator gets no shortcut (access-11) and the `admins` group counts. It selects rows before the order and the limit. Each channel on the page is then decided again with `access.MayRead`, the one decision point, and a hit it refuses is dropped. So the SQL can only narrow, and an error in it cannot show an unreadable item. A `channels` filter naming a channel the caller cannot read finds nothing and says nothing.
 
 **Order (search-17, search-18).** Flagged memories come last, then by score or by time, then by `seq`. The score comes from the hit alone, never from other items: `ts_rank` on Postgres, `SCORE` with the `COUNT` algorithm on Oracle. It is comparable only within one answer.
 
@@ -138,8 +138,9 @@ The stemmer is a Snowball English library, a new dependency pinned by version an
 - Search is the first read that crosses channels. Its guard is the SQL condition and then `access.MayRead` for each channel. Tests cover a scoped agent, a revoked entry, another identity's inbox, `inboxes` disabled, and a deleted channel.
 - The SQL condition alone decides the length of a page and whether there is another. The test that compares it with `access.MayRead` is therefore required, and includes an administrator without `read`.
 - **One team's words never change another team's answer.** On Oracle the default score and the default prefix limit both would: by writing words of its own and searching, an agent could learn whether any other team, or a human's inbox, holds a given word. The `COUNT` score and the removed limit close this. A test writes the same words in a second team's channel and expects the same hits, scores and order.
-- Remaining: how long a search takes still depends on the whole index, so timing gives a faint hint of how common a prefix is. One identity can also make the database work with broad prefixes; the concurrency limit holds it to two searches at a time. No further cap is added (moratorium).
-- An agent with only `read` can flag a memory or serve it often enough to have it pruned (memory-31, memory-40). Pruning deletes nothing, a human can restore the memory, and the log says who gave the feedback.
+- **Remaining risk, for Eric to accept: timing.** On both engines a search takes slightly longer when unreadable items match, because each is found and then dropped. By repeating one search a few thousand times, at minutes per guess under the rate limit, an agent could in principle tell whether any other item on the server holds a given word. It learns nothing else: not where, whose or how often. Closing it needs an index per team.
+- One identity can make the database work with broad prefixes. The concurrency limit holds it to two searches at a time, and a search is cancelled when its client leaves. No further cap is added (moratorium).
+- An agent with only `read` can flag a memory or serve it often enough to have it pruned (memory-31, memory-40). Pruning deletes nothing, a human can restore the memory, and the log says who gave the feedback. Serves are not logged.
 - The query is never logged, nor any engine error text that could repeat it.
 - When `redact_message` is built, it must delete the message's search row in the same transaction.
 - The prepared words hold the text of items. They are deleted with the item in the same transaction, and never returned or logged. Oracle's own index tables may keep a deleted item's words until it cleans them up; only the database owner can read those.
@@ -151,10 +152,10 @@ Made in one commit with `api/openapi.yaml` after approval.
 
 1. **search-37:** a committed item is normally found within 5 seconds, not 2 (Eric, decision 3). Still not gated.
 2. **search-18:** `relevance` returns one page of at most 50 hits. Today the contract promises up to 1000 hits over a set fixed at the first page. Scores move as the index changes and the set does not fit in a cursor, so the server would have to store each search's result. An agent that needs more narrows its query or uses `newest`, which pages without limit.
-3. **search-14:** `prefix_too_broad` goes. A prefix is never refused for matching too many words, because such a refusal tells one team about another team's words.
+3. **search-14:** `prefix_too_broad` goes. A prefix is never refused for matching too many words, because such a refusal tells one team about another team's words. If Oracle fails to expand one all the same, the answer is the ordinary server error. The decision "Search counts and prefixes are global" and the text in `api/openapi.yaml` change with it.
 4. **api-30:** the stored-size charge and the limit on concurrent requests also cover the memory operations, and the latter covers `search`.
 5. **memories.md:** an operation on a channel of another kind is `validation`; an edit that changes nothing writes nothing; a history page holds at most 1 MiB.
-6. **task-52:** search no longer reports how many deferred tasks it left out; `list_tasks` still does. The count needs a second pass over every match, and `include_deferred` shows them.
+6. **task-52:** search no longer reports how many deferred tasks it left out; `list_tasks` still does, and `deferred_left_out` leaves the search response. The count needs a second pass over every match, and `include_deferred` shows them.
 
 ## Deployment
 
