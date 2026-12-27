@@ -28,7 +28,7 @@
 2. Tags are stored lowercase without duplicates and returned in ascending order.
 3. A failed `if_revision` is a `conflict` whose `detail` is the word `if_revision`; it is checked before "nothing changed", and stored for a replay as every rule refusal is (api-52).
 4. A delete charges 1 stored byte, as a task delete does.
-5. A field the request schema should have caught (`messages.ErrBadMessage`) is `validation` on `content`, reason `invalid content, subject, tags, metadata or context`.
+5. A field the request schema should have caught (`messages.ErrBadMessage`) is `validation` on `content`, reason `invalid content, subject, tags, metadata or context`. An edit whose merged metadata passes 32 entries is `validation` on `metadata`, with the reason tasks use (`metadataReason` in `internal/store/tasks/rules.go`).
 
 ## Review Focus
 
@@ -47,8 +47,8 @@ Tasks run in order: each needs the one before.
 **Files:**
 - Modify: `internal/store/schema/postgres/0001_foundation.sql`, `internal/store/schema/oracle/0001_foundation.sql` (in place, matching statement sequences)
 - Create: `internal/store/messages/memory.go`
-- Modify: `internal/store/messages/task.go`, `internal/store/messages/history.go`, and the users of `messages.TaskKey` (`rg -n 'TaskKey' internal`)
-- Modify: `internal/store/fixture/fixture.go`; `internal/store/schema_part2_store_test.go` and `internal/store/schema/schema_test.go` (table and grant counts rise by 4)
+- Modify: `internal/store/messages/task.go`, `internal/store/messages/history.go`, `internal/store/tasks/read.go`, `internal/handlers/chat/messages.go`, `internal/handlers/delivery/receive.go`, and the other users of `messages.TaskKey` (`rg -n 'TaskKey' internal`)
+- Modify: `internal/store/fixture/fixture.go`; `internal/store/schema_part2_store_test.go` and `internal/store/schema/schema_test.go` (30 tables and grants become 34); `internal/store/schema_store_test.go` (`memories` joins the list of tables with an identity column)
 - Test: `internal/store/schema_part2_store_test.go`, `internal/store/messages/memory_store_test.go`
 
 **Interfaces:**
@@ -82,21 +82,22 @@ func MemorySizes(r MemoryRevision) (revision, message int64) // subject+content+
 func StoredMemoryRevision(r MemoryRevision) (MemoryRevision, error) // checks and normalizes; ErrBadMessage
 func (s *Store) WriteMemoryRevision(ctx context.Context, tx *sql.Tx, r MemoryRevision) error
 func (s *Store) AppendMemory(ctx context.Context, tx *sql.Tx, sender access.IdentityView, session *access.SessionView, r MemoryRevision) (MemoryRevision, error)
-func (s *Store) AppendMemoryDeletion(ctx context.Context, tx *sql.Tx, sender access.IdentityView, session *access.SessionView, channel int64, key RevisionKey) (seq int64, at time.Time, err error) // size_bytes 1
+func (s *Store) AppendMemoryDeletion(ctx context.Context, tx *sql.Tx, sender access.IdentityView, session *access.SessionView, channel int64, key RevisionKey) error // size_bytes 1
 func (s *Store) MemoryRevisions(ctx context.Context, q dialect.Queryer, keys []RevisionKey) (map[RevisionKey]MemoryRevision, error)
 ```
 
-  - `Message.Memory *MemoryRevision`; `Message.Deleted *RevisionKey` is set for both types.
+  - `Message.Memory *MemoryRevision`; `Message.Deleted *RevisionKey` is set for both types: its two users outside the package, `internal/handlers/chat/messages.go` and `internal/handlers/delivery/receive.go`, must now choose the member by `m.Type`, or a deleted memory would show as a task.
   - `fixture.NewMemoryChannel(t, env, creator, acl ...access.Entry) int64`, which removes its memory rows and messages when the test ends, as `NewCleanedTaskList` does.
 
 - [ ] **Step 1: Write the failing tests.**
   - `TestSchema_MemoryChecks`: inserts refused: a `memory` message without `memory_id`; a `chat` message with one; two messages for one (`memory_id`, `memory_revision`); a revision whose memory does not exist.
   - `TestMemoryRevision_RoundTrip`: write and append a revision with 65536 bytes of `é`, tags `B:x`, `a`, `b:x`, a metadata entry with value `""`, and context; `MemoryRevisions` returns the content unchanged, tags `["a","b:x"]`, no empty entry, and `CreatedBy`, `CreatedAt` equal to `UpdatedBy`, `UpdatedAt`. After a second revision by another sender, `CreatedBy` and `CreatedAt` are still the first's.
-  - `TestRule_message_13_Memory`: `History` and `BySeqs` on the channel return type `memory` with `Memory` set and no content; after the revision rows are deleted, `Deleted` is set.
+  - `TestRule_message_13_Memory`: `History` and `BySeqs` on the channel return type `memory` with `Memory` set and no content.
 - [ ] **Step 2: Run them.** `make store-test STORE_PKGS="./internal/store ./internal/store/messages"`. Expected: compile failure on the new names.
 - [ ] **Step 3: Rename `TaskKey` to `RevisionKey`** (field `TaskID` becomes `ID`), with no other change. `go build ./... && go vet -tags store,apitest ./...` passes.
 - [ ] **Step 4: Edit both schema files** as above.
 - [ ] **Step 5: Share the common code in `task.go`,** used by both kinds, with no copy left: one function that takes the seqs and inserts the message rows (`AppendTasks`, `AppendMemory`, `AppendMemoryDeletion`), one that inserts a revision's map rows, and one that reads the maps of a set of keys. Table and column names are constant text.
+  Also move `sized` and `cut` from `internal/store/tasks/read.go` to this package as `messages.Sized` (fields `Key RevisionKey`, `Size int64`) and `messages.Cut(rest []Sized, limit int) (keys []RevisionKey, more bool)`, and use them from the task store.
 - [ ] **Step 6: Implement `memory.go`** and extend `selectMessages`, `scanMessage` and the attaching of members in `history.go`. `MemoryRevisions` joins `messages` twice: the revision's own row, and the row of revision 1.
 - [ ] **Step 7: Run the tests of step 2, and `./internal/store/tasks`.** Expected: PASS on both engines.
 - [ ] **Step 8: Done gate, then commit** `feat: memory revisions as messages (#260)`.
@@ -111,7 +112,7 @@ func (s *Store) MemoryRevisions(ctx context.Context, q dialect.Queryer, keys []R
 - Test: `internal/store/memories/memories_store_test.go`
 
 **Interfaces:**
-- Consumes: Task 1's functions; `channels.Store.LockLive`; `ports.ErrNotFound`; `messages.PageFits`.
+- Consumes: Task 1's functions; `channels.Store.LockLive`; `ports.ErrNotFound`; `messages.Cut`.
 - Produces:
 
 ```go
@@ -143,11 +144,14 @@ type Patch struct {
 	IfRevision       *int64
 }
 
-var ErrRevision error // if_revision is not the current revision
+var (
+	ErrRevision error // if_revision is not the current revision
+	ErrMetadata error // the merged metadata has more than 32 entries
+)
 
 func (s *Store) Create(ctx context.Context, tx *sql.Tx, channel int64, a Actor, n New) (Item, error)
 func (s *Store) Edit(ctx context.Context, tx *sql.Tx, channel, memory int64, a Actor, p Patch) (Item, error)
-func (s *Store) Delete(ctx context.Context, tx *sql.Tx, channel, memory int64, a Actor) (messages.RevisionKey, error) // the final message's
+func (s *Store) Delete(ctx context.Context, tx *sql.Tx, channel, memory int64, a Actor) (messages.RevisionKey, error) // the final message's key
 func (s *Store) Get(ctx context.Context, q dialect.Queryer, channel, memory int64) (Item, error)
 func (s *Store) Revision(ctx context.Context, q dialect.Queryer, channel, memory, revision int64) (Item, bool, error) // for a replay
 func (s *Store) History(ctx context.Context, q dialect.Queryer, channel, memory, before int64, limit int) (items []Item, next int64, err error)
@@ -155,13 +159,13 @@ func (s *Store) History(ctx context.Context, q dialect.Queryer, channel, memory,
 
   - Every write locks the channel with `LockLive` and answers `ports.ErrNotFound` for one that is not of kind `memory`. An unknown memory, a deleted one and one of another channel are the same `ports.ErrNotFound`.
   - `Create` and `Edit` set `accessed_at` to `d.Now()`. An edit that changes nothing writes nothing and leaves it.
-  - `History`: `before` 0 starts at the newest revision; `next` is the last returned revision when older ones remain, else 0. It chooses the page from `messages.size_bytes` before it reads any content.
+  - `History`: `before` 0 starts at the newest revision; `next` is the last returned revision when older ones remain, else 0. It chooses the page from `messages.size_bytes` before it reads any content, with `messages.Cut`.
   - Hook points: `memories.write.locked`, after the channel lock; `memories.get.after_head`, between `Get`'s two reads.
 
 - [ ] **Step 1: Write the failing tests.**
   - `TestRule_memory_01`: revision 1 with every field, `AccessedAt` set.
   - `TestRule_memory_02`: named fields replace, omitted ones keep, metadata merges by key; revision 2; revision 1 is unchanged in `History`.
-  - `TestRule_memory_02_Remove`: `Remove` of `subject`, `tags`, `metadata`, and a metadata key set to `""`, leave none of them.
+  - `TestRule_memory_02_Remove`: `Remove` of `subject`, `tags`, `metadata`, and a metadata key set to `""`, leave none of them; a merge to 33 entries is `ErrMetadata`.
   - `TestRule_memory_02_NoChange`: the same content, and tags `["B","a"]` over stored `["a","b"]`, with a new context: revision stays 1, no message is added, `Charge` is not called.
   - `TestRule_memory_03`: two edits with `IfRevision` 1, the first held at `memories.write.locked`: one is revision 2, the other `ErrRevision`. Without `IfRevision` two such edits give revisions 2 and 3. A stale `IfRevision` on an edit that changes nothing is `ErrRevision`.
   - `TestRule_memory_05`: after `Delete` no row of the four memory tables and no earlier message names the memory; one message remains with revision + 1; `Get`, `Edit` and a second `Delete` are `ErrNotFound`.
@@ -170,7 +174,7 @@ func (s *Store) History(ctx context.Context, q dialect.Queryer, channel, memory,
   - `TestMemory_WrongChannel`: every operation on a memory through another memory channel, and `Create` in a task list, is `ErrNotFound`.
   - `TestMemory_ChargeRefused`: `Charge` returns an error: no row is written.
 - [ ] **Step 2: Run them.** `make store-test STORE_PKGS=./internal/store/memories`. Expected: compile failure.
-- [ ] **Step 3: Implement the store.** `Edit` merges in Go under the lock, normalizes with `StoredMemoryRevision`, and compares the stored fields without `Context`. The metadata merge is the one in `tasks/rules.go` `update`: move it to `messages.MergeMetadata(cur map[string]string, patch map[string]*string, remove bool) map[string]string` and use it from both. The bound of 32 entries stays with each caller.
+- [ ] **Step 3: Implement the store.** `Edit` merges in Go under the lock, normalizes with `StoredMemoryRevision`, and compares the stored fields without `Context`. The metadata merge is the one in `tasks/rules.go` `update`: move it to `messages.MergeMetadata(cur map[string]string, patch map[string]*string) map[string]string` (nil when nothing is left; a caller that removes the whole map passes a nil `cur`) and use it from both. The bound of 32 entries stays with each caller.
 - [ ] **Step 4: Run the tests of step 2, and `./internal/store/tasks`.** Expected: PASS on both engines.
 - [ ] **Step 5: Done gate, then commit** `feat: memory store (#260)`.
 
@@ -185,7 +189,9 @@ func (s *Store) History(ctx context.Context, q dialect.Queryer, channel, memory,
 - Modify: `internal/store/channels/create.go`, `internal/handlers/chat/channels.go` (accept kind `memory`), `internal/handlers/chat/handlers.go` (drop the two `kind` rows of `Unsupported`)
 - Modify: `internal/handlers/kit/kit.go`, `internal/handlers/chat/messages.go`, `internal/handlers/delivery/receive.go` (the `memory` member)
 - Modify: `internal/access/table.go`, `internal/opmeta/opmeta.go`, `internal/handlers/server.go`, `internal/wire/wire.go`, `internal/apitest/real.go`, and the other callers of `handlers.New`
-- Modify (tests): the api-13 ledger in `internal/apitest/cross/unsupported_api_test.go` (18 rows become 16, 15 distinct become 13) and that package's count of unbuilt operations; the tests in `internal/httpserver` and `internal/apitest/cross` that use `createMemory` as an operation that is not built: use `memoryFeedback` there, or, where the test needs a content write, a stub server
+- Modify (shared from the task handlers): `paging`, `page`, `next` and `invalidCursor` in `internal/handlers/tasks/read.go` and `denied` in `internal/handlers/tasks/handlers.go` move to `internal/handlers/kit` and both packages use them. The decision and lock blocks inside each operation method stay written out: the guard tests require them there.
+- Modify (CATS): `api/cats-operations.txt` (the five operations), `api/cats-refdata.yml`, `scripts/cats-gate.sh` (a memory channel, a memory to edit and read and one to delete; `if_revision` left out of the edit), as the task operations are set up
+- Modify (tests whose lists or counts grow): `internal/handlers/inflight_test.go`, `internal/access/decide_test.go` (39 rows become 44), `internal/wire/wire_test.go`, and in `internal/apitest/cross` `helpers_api_test.go`, `shape_api_test.go`, `access_api_test.go` and `unsupported_api_test.go` (18 ledger rows become 16, 15 distinct become 13; unbuilt operations 32 become 27). The tests in `internal/httpserver` that use `createMemory` keep it: they run on a fixed list of built operations
 - Test: `internal/apitest/memories/main_test.go`, `writes_api_test.go`, `reads_api_test.go` in the same directory
 
 **Interfaces:**
@@ -200,14 +206,14 @@ Behavior the tests fix, beyond the contract rules: each operation decides access
 
 - [ ] **Step 1: Write the failing API tests.**
   - `TestRule_channel_04`: `create_channel` and `list_channels` with kind `memory` work; `send_message` to the channel is `validation`; an agent's `subscribe` is `validation`.
-  - `TestRule_memory_01`, `_02`, `_03`, `_05`, `_07`, `_10`: the operations end to end, one happy path each. Also: `content: ""` and `content: null` on edit are `validation`; a stale `if_revision` is 409 with `detail` `if_revision`; an uppercase tag comes back in lowercase.
+  - `TestRule_memory_01`, `_02`, `_03`, `_05`, `_07`, `_10`: the operations end to end, one happy path each. Also: `content: ""` and `content: null` on edit are `validation`; a stale `if_revision` is 409 with `detail` `if_revision`; a merge to 33 metadata entries is `validation` on `metadata`; an uppercase tag comes back in lowercase.
   - `TestRule_memory_08`: each of the five operations on a chat channel is `validation` on `channel_id`; for a caller who cannot see that channel, `not_found`; an unknown memory, a deleted one and one of another channel give the same body but for the request id.
   - `TestRule_access_24_Memory`: a caller with `write` and no `read` gets exactly `{id, revision}` from create, edit and an edit that changes nothing, and `forbidden` from both reads. A caller with `read` only is `forbidden` on the three writes. An agent of another scope gets `not_found` from all five.
   - `TestRule_api_51_Memory`: a repeated `Idempotency-Key` on create returns revision 1 after an edit; the receipt after a delete; the receipt once the caller has lost `read`; a repeated delete answers 204.
   - `TestRule_api_30_Memory`: with a write limit just above one stored memory, a small `metadata` edit of a 60000-byte memory is `rate_limited` and writes nothing.
   - `TestRule_message_13_Memory`: `history`, and `receive` for a subscribed human, show the `memory` member with stored fields only, and `{id, revision, deleted: true}` after a delete.
 - [ ] **Step 2: Run them.** `make api-test API_PKGS=./internal/apitest/memories`. Expected: FAIL with 501.
-- [ ] **Step 3: Implement**, in this order: channel kind; `kit` member and its two users; handlers; wiring, access rows and `opmeta`; the listed test updates.
+- [ ] **Step 3: Implement**, in this order: channel kind; `kit` member and its two users; handlers; wiring, access rows and `opmeta`; the listed test and CATS updates.
 - [ ] **Step 4: Run** the tests of step 2, `make unit`, and `make api-test API_PKGS="./internal/apitest/cross ./internal/apitest/chat ./internal/apitest/tasks ./internal/apitest/delivery"`. Expected: PASS.
 - [ ] **Step 5: Done gate, then commit** `feat: memory channels and the memory operations (#260)`.
 
