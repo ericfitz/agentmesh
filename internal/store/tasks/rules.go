@@ -1,7 +1,6 @@
 package tasks
 
 import (
-	"maps"
 	"reflect"
 	"slices"
 	"time"
@@ -391,27 +390,14 @@ func update(t *Tree, cur messages.TaskRevision, p Patch, now time.Time) (message
 	} else if p.Description != nil {
 		next.Description = *p.Description
 	}
-	meta := maps.Clone(cur.Metadata)
+	meta := cur.Metadata
 	if removed("metadata") {
 		meta = nil
 	}
-	for k, v := range p.Metadata {
-		switch {
-		case v == nil || *v == "":
-			delete(meta, k)
-		case meta == nil:
-			meta = map[string]string{k: *v}
-		default:
-			meta[k] = *v
-		}
-	}
-	if len(meta) > messages.MaxMetadataEntries {
+	next.Metadata = messages.MergeMetadata(meta, p.Metadata)
+	if len(next.Metadata) > messages.MaxMetadataEntries {
 		return cur, false, invalid("metadata", metadataReason)
 	}
-	if len(meta) == 0 {
-		meta = nil
-	}
-	next.Metadata = meta
 
 	if !cur.Comment {
 		if err := updateTask(t, cur, &next, p, now); err != nil {

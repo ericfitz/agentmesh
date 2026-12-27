@@ -215,6 +215,8 @@ func TestIdentityLockSites(t *testing.T) {
 		"store/messages.Append.Session": 4,
 		"store/tasks.write.Session":     1,
 		"store/tasks.Delete.Session":    1,
+		"store/memories.write.Session":  1,
+		"store/memories.Delete.Session": 1,
 	}
 	root := filepath.Join("..", "..")
 	fset := token.NewFileSet()
