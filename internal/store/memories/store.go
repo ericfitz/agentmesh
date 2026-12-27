@@ -6,10 +6,8 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"math"
 	"time"
 
-	"github.com/ericfitz/agentmesh/internal/cursor"
 	"github.com/ericfitz/agentmesh/internal/store"
 	"github.com/ericfitz/agentmesh/internal/store/channels"
 	"github.com/ericfitz/agentmesh/internal/store/dialect"
@@ -76,41 +74,10 @@ func (s *Store) History(ctx context.Context, q dialect.Queryer, channel, memory,
 	if err != nil {
 		return nil, 0, err
 	}
-	d := s.db.Dialect()
-	p := d.Placeholder
-	below := before
-	if before == 0 {
-		below = math.MaxInt64
-	} else {
-		var n int
-		err := q.QueryRowContext(ctx, "SELECT COUNT(*) FROM messages WHERE memory_id = "+p(1)+" AND memory_revision = "+p(2), memory, before).Scan(&n) //nolint:gosec // dialect text only; values are bound
-		if err != nil {
-			return nil, 0, s.db.Describe("memories: history cursor", err)
-		}
-		if n == 0 {
-			return nil, 0, cursor.ErrInvalid
-		}
-	}
 	// The page is chosen from the sizes, before any content is read.
-	rows, err := q.QueryContext(ctx, "SELECT memory_id, memory_revision, size_bytes FROM messages"+ //nolint:gosec // dialect text only; values are bound
-		" WHERE memory_id = "+p(1)+" AND memory_revision < "+p(2)+" ORDER BY memory_revision DESC"+d.Limit(p(3)), memory, below, limit+1)
+	rest, err := s.messages.RevisionSizes(ctx, q, "memory", memory, before, limit)
 	if err != nil {
-		return nil, 0, s.db.Describe("memories: page sizes", err)
-	}
-	defer func() { _ = rows.Close() }()
-	var rest []messages.Sized
-	for rows.Next() {
-		var r messages.Sized
-		if err := rows.Scan(&r.Key.ID, &r.Key.Revision, &r.Size); err != nil {
-			return nil, 0, s.db.Describe("memories: page sizes scan", err)
-		}
-		rest = append(rest, r)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, 0, s.db.Describe("memories: page sizes", err)
-	}
-	if err := rows.Close(); err != nil {
-		return nil, 0, s.db.Describe("memories: page sizes", err)
+		return nil, 0, err
 	}
 
 	keys, more := messages.Cut(rest, limit)
@@ -123,7 +90,8 @@ func (s *Store) History(ctx context.Context, q dialect.Queryer, channel, memory,
 			items = append(items, Item{r, accessed})
 		}
 	}
-	if len(items) < len(keys) { // deleted since its size was read
+	// Deleted since its head was read, before or after its sizes were.
+	if len(items) == 0 || len(items) < len(keys) {
 		if _, _, err := s.head(ctx, q, channel, memory); err != nil {
 			return nil, 0, err
 		}

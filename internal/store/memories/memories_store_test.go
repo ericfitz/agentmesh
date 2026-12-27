@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/ericfitz/agentmesh/internal/access"
+	"github.com/ericfitz/agentmesh/internal/cursor"
 	"github.com/ericfitz/agentmesh/internal/store/fixture"
 	"github.com/ericfitz/agentmesh/internal/store/hook"
 	"github.com/ericfitz/agentmesh/internal/store/idrow"
@@ -364,6 +365,10 @@ func TestRule_memory_07(t *testing.T) {
 				t.Fatalf("page %v, next %d; want %v", revisions(items), next, want)
 			}
 			before = next
+		}
+		_, _, err = NewStore(env.DB).History(t.Context(), env.DB.SQL(), ch, made.MemoryID, 6, 2)
+		if !errors.Is(err, cursor.ErrInvalid) {
+			t.Fatalf("before a revision that does not exist: %v", err)
 		}
 
 		// 17 revisions of 60000 bytes fit in 1 MiB; 18 do not.

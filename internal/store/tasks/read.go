@@ -5,7 +5,6 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"math"
 	"slices"
 	"strings"
 
@@ -161,7 +160,7 @@ func (s *Store) Comments(ctx context.Context, q dialect.Queryer, list, task, aft
 	}
 	d := s.db.Dialect()
 	p := d.Placeholder
-	rest, err := s.sizes(ctx, q, "SELECT h.id, h.revision, m.size_bytes FROM tasks h"+ //nolint:gosec // dialect text only; values are bound
+	rest, err := s.messages.Sizes(ctx, q, "SELECT h.id, h.revision, m.size_bytes FROM tasks h"+ //nolint:gosec // dialect text only; values are bound
 		" JOIN messages m ON m.task_id = h.id AND m.task_revision = h.revision"+
 		" WHERE h.parent_id = "+p(1)+" AND h.channel_id = "+p(2)+" AND h.is_comment = "+p(3)+" AND h.id > "+p(4)+
 		" ORDER BY h.id"+d.Limit(p(5)), task, list, d.Bool(true), after, limit+1)
@@ -186,23 +185,7 @@ func (s *Store) History(ctx context.Context, q dialect.Queryer, list, task, befo
 	if _, _, err := s.head(ctx, q, list, task); err != nil {
 		return nil, 0, err
 	}
-	d := s.db.Dialect()
-	p := d.Placeholder
-	below := before
-	if before == 0 {
-		below = math.MaxInt64
-	} else {
-		var n int
-		err := q.QueryRowContext(ctx, "SELECT COUNT(*) FROM messages WHERE task_id = "+p(1)+" AND task_revision = "+p(2), task, before).Scan(&n) //nolint:gosec // dialect text only; values are bound
-		if err != nil {
-			return nil, 0, s.db.Describe("tasks: history cursor", err)
-		}
-		if n == 0 {
-			return nil, 0, cursor.ErrInvalid
-		}
-	}
-	rest, err := s.sizes(ctx, q, "SELECT task_id, task_revision, size_bytes FROM messages"+ //nolint:gosec // dialect text only; values are bound
-		" WHERE task_id = "+p(1)+" AND task_revision < "+p(2)+" ORDER BY task_revision DESC"+d.Limit(p(3)), task, below, limit+1)
+	rest, err := s.messages.RevisionSizes(ctx, q, "task", task, before, limit)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -235,27 +218,6 @@ func (s *Store) page(ctx context.Context, q dialect.Queryer, rest []messages.Siz
 		}
 	}
 	return revisions, last, more, nil
-}
-
-// sizes runs a statement that selects task id, revision and size_bytes.
-func (s *Store) sizes(ctx context.Context, q dialect.Queryer, stmt string, args ...any) ([]messages.Sized, error) {
-	rows, err := q.QueryContext(ctx, stmt, args...)
-	if err != nil {
-		return nil, s.db.Describe("tasks: page sizes", err)
-	}
-	defer func() { _ = rows.Close() }()
-	var out []messages.Sized
-	for rows.Next() {
-		var r messages.Sized
-		if err := rows.Scan(&r.Key.ID, &r.Key.Revision, &r.Size); err != nil {
-			return nil, s.db.Describe("tasks: page sizes scan", err)
-		}
-		out = append(out, r)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, s.db.Describe("tasks: page sizes", err)
-	}
-	return out, nil
 }
 
 // revisions reads the revisions named by keys, in their order. Each is one the

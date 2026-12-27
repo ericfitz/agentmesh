@@ -4,12 +4,14 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"math"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/ericfitz/agentmesh/internal/access"
+	"github.com/ericfitz/agentmesh/internal/cursor"
 	"github.com/ericfitz/agentmesh/internal/store"
 	"github.com/ericfitz/agentmesh/internal/store/dialect"
 )
@@ -79,6 +81,50 @@ func Cut(rest []Sized, limit int) (keys []RevisionKey, more bool) {
 		keys = append(keys, r.Key)
 	}
 	return keys, false
+}
+
+// Sizes runs a statement that selects a revision's id, number and size_bytes.
+func (s *Store) Sizes(ctx context.Context, q dialect.Queryer, stmt string, args ...any) ([]Sized, error) {
+	rows, err := q.QueryContext(ctx, stmt, args...)
+	if err != nil {
+		return nil, s.db.Describe("messages: page sizes", err)
+	}
+	defer func() { _ = rows.Close() }()
+	var out []Sized
+	for rows.Next() {
+		var r Sized
+		if err := rows.Scan(&r.Key.ID, &r.Key.Revision, &r.Size); err != nil {
+			return nil, s.db.Describe("messages: page sizes scan", err)
+		}
+		out = append(out, r)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, s.db.Describe("messages: page sizes", err)
+	}
+	return out, nil
+}
+
+// RevisionSizes is Sizes for a history page of the task or memory id, as kind
+// says: at most limit+1 revisions below `before` (0: from the newest), newest
+// first. A before that is no revision of id is cursor.ErrInvalid.
+func (s *Store) RevisionSizes(ctx context.Context, q dialect.Queryer, kind string, id, before int64, limit int) ([]Sized, error) {
+	d := s.db.Dialect()
+	p := d.Placeholder
+	below := before
+	if before == 0 {
+		below = math.MaxInt64
+	} else {
+		var n int
+		err := q.QueryRowContext(ctx, "SELECT COUNT(*) FROM messages WHERE "+kind+"_id = "+p(1)+" AND "+kind+"_revision = "+p(2), id, before).Scan(&n) //nolint:gosec // only constant text and dialect placeholders are interpolated
+		if err != nil {
+			return nil, s.db.Describe("messages: "+kind+" history cursor", err)
+		}
+		if n == 0 {
+			return nil, cursor.ErrInvalid
+		}
+	}
+	return s.Sizes(ctx, q, "SELECT "+kind+"_id, "+kind+"_revision, size_bytes FROM messages"+ //nolint:gosec // only constant text and dialect placeholders are interpolated
+		" WHERE "+kind+"_id = "+p(1)+" AND "+kind+"_revision < "+p(2)+" ORDER BY "+kind+"_revision DESC"+d.Limit(p(3)), id, below, limit+1)
 }
 
 // Message is a stored message with its sender's name.
