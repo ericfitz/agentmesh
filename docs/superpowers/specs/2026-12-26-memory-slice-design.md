@@ -1,6 +1,6 @@
 # Memory slice: memories and text search
 
-Status: draft for Eric's approval (#260), after one complexity review and one security review. Rules are cited by number from `docs/contract/`; source references are to `main` at `e819ede`.
+Status: approved by Eric 2026-12-26 (#260), after one complexity review and one security review. The contract and `api/openapi.yaml` changed in the same commit. Rules are cited by number from `docs/contract/`; source references are to `main` at `e819ede`.
 
 ## Decisions made by Eric (2026-12-26)
 
@@ -138,7 +138,7 @@ The stemmer is a Snowball English library, a new dependency pinned by version an
 - Search is the first read that crosses channels. Its guard is the SQL condition and then `access.MayRead` for each channel. Tests cover a scoped agent, a revoked entry, another identity's inbox, `inboxes` disabled, and a deleted channel.
 - The SQL condition alone decides the length of a page and whether there is another. The test that compares it with `access.MayRead` is therefore required, and includes an administrator without `read`.
 - **One team's words never change another team's answer.** On Oracle the default score and the default prefix limit both would: by writing words of its own and searching, an agent could learn whether any other team, or a human's inbox, holds a given word. The `COUNT` score and the removed limit close this. A test writes the same words in a second team's channel and expects the same hits, scores and order.
-- **Remaining risk, for Eric to accept: timing.** On both engines a search takes slightly longer when unreadable items match, because each is found and then dropped. By repeating one search a few thousand times, at minutes per guess under the rate limit, an agent could in principle tell whether any other item on the server holds a given word. It learns nothing else: not where, whose or how often. Closing it needs an index per team.
+- **Remaining risk, accepted by Eric (2026-12-26): timing.** On both engines a search takes slightly longer when unreadable items match, because each is found and then dropped. By repeating one search a few thousand times, at minutes per guess under the rate limit, an agent could in principle tell whether any other item on the server holds a given word. It learns nothing else: not where, whose or how often. Closing it needs an index per team.
 - One identity can make the database work with broad prefixes. The concurrency limit holds it to two searches at a time, and a search is cancelled when its client leaves. No further cap is added (moratorium).
 - An agent with only `read` can flag a memory or serve it often enough to have it pruned (memory-31, memory-40). Pruning deletes nothing, a human can restore the memory, and the log says who gave the feedback. Serves are not logged.
 - The query is never logged, nor any engine error text that could repeat it.
@@ -148,7 +148,7 @@ The stemmer is a Snowball English library, a new dependency pinned by version an
 
 ## Contract changes
 
-Made in one commit with `api/openapi.yaml` after approval.
+Made in one commit with `api/openapi.yaml`.
 
 1. **search-37:** a committed item is normally found within 5 seconds, not 2 (Eric, decision 3). Still not gated.
 2. **search-18:** `relevance` returns one page of at most 50 hits. Today the contract promises up to 1000 hits over a set fixed at the first page. Scores move as the index changes and the set does not fit in a cursor, so the server would have to store each search's result. An agent that needs more narrows its query or uses `newest`, which pages without limit.
