@@ -29,6 +29,9 @@ func (q Query) Snippet(subject, content string) string {
 
 // find returns where in text the first match of any term starts, or -1.
 func (q Query) find(text string) int {
+	if len(q.terms) == 0 {
+		return -1
+	}
 	words := analyze(text)
 	for i := range words {
 		for _, t := range q.terms {

@@ -60,7 +60,7 @@ func (s *Store) Create(ctx context.Context, tx *sql.Tx, channel int64, a Actor, 
 	if err != nil {
 		return Item{}, err
 	}
-	return s.write(ctx, tx, a, r)
+	return s.write(ctx, tx, a, r, false)
 }
 
 // Edit writes the memory's next revision. When p changes no stored field, it
@@ -114,7 +114,7 @@ func (s *Store) Edit(ctx context.Context, tx *sql.Tx, channel, memory int64, a A
 		slices.Equal(next.Tags, cur.Tags) && maps.Equal(next.Metadata, cur.Metadata) {
 		return Item{cur, accessed}, nil
 	}
-	return s.write(ctx, tx, a, next)
+	return s.write(ctx, tx, a, next, next.Subject != cur.Subject || next.Content != cur.Content)
 }
 
 // Delete removes the memory with every revision and message of it, and writes
@@ -133,7 +133,11 @@ func (s *Store) Delete(ctx context.Context, tx *sql.Tx, channel, memory int64, a
 		return none, err
 	}
 	p := s.db.Dialect().Placeholder
-	// The rows that name a row go before it.
+	// The rows that name a row go before it, but for the search row, which the
+	// head names: that foreign key is checked at the commit.
+	if _, err := tx.ExecContext(ctx, "DELETE FROM search_items WHERE id IN (SELECT search_id FROM memories WHERE id = "+p(1)+")", memory); err != nil { //nolint:gosec // dialect placeholder only
+		return none, s.db.Describe("memories: delete", err)
+	}
 	for _, stmt := range []string{
 		"DELETE FROM memory_revision_tags WHERE memory_id = ",
 		"DELETE FROM memory_revision_maps WHERE memory_id = ",
@@ -166,8 +170,9 @@ func (s *Store) lock(ctx context.Context, tx *sql.Tx, channel int64) error {
 }
 
 // write charges for r, a stored revision, inserts or moves its head, and writes
-// it with its message.
-func (s *Store) write(ctx context.Context, tx *sql.Tx, a Actor, r messages.MemoryRevision) (Item, error) {
+// it with its message. A new memory gets its search row; reword says that an
+// edit changed the text, so its words are written again.
+func (s *Store) write(ctx context.Context, tx *sql.Tx, a Actor, r messages.MemoryRevision, reword bool) (Item, error) {
 	_, size := messages.MemorySizes(r)
 	if err := a.Charge(size); err != nil {
 		return Item{}, err
@@ -176,9 +181,13 @@ func (s *Store) write(ctx context.Context, tx *sql.Tx, a Actor, r messages.Memor
 	b := &dialect.Binder{D: d}
 	// The values are bound in the order of the text.
 	if r.MemoryID == 0 {
-		stmt := "INSERT INTO memories (revision, channel_id, accessed_at) VALUES (" + b.Bind(r.Revision) + ", "
-		stmt += b.Bind(r.ChannelID) + ", " + d.Now() + ")"
-		var err error
+		search, err := s.messages.InsertWords(ctx, tx, r.Subject, r.Content)
+		if err != nil {
+			return Item{}, err
+		}
+		stmt := "INSERT INTO memories (revision, channel_id, accessed_at, search_id) VALUES (" + b.Bind(r.Revision) + ", "
+		stmt += b.Bind(r.ChannelID) + ", " + d.Now() + ", "
+		stmt += b.Bind(search) + ")"
 		if r.MemoryID, err = d.InsertReturningID(ctx, tx, stmt, b.Args...); err != nil {
 			return Item{}, err // already described
 		}
@@ -188,6 +197,15 @@ func (s *Store) write(ctx context.Context, tx *sql.Tx, a Actor, r messages.Memor
 		stmt += " WHERE id = " + b.Bind(r.MemoryID)
 		if _, err := tx.ExecContext(ctx, stmt, b.Args...); err != nil {
 			return Item{}, s.db.Describe("memories: head update", err)
+		}
+	}
+	if reword {
+		var search int64
+		if err := tx.QueryRowContext(ctx, "SELECT search_id FROM memories WHERE id = "+d.Placeholder(1), r.MemoryID).Scan(&search); err != nil {
+			return Item{}, s.db.Describe("memories: search row", err)
+		}
+		if err := s.messages.UpdateWords(ctx, tx, search, r.Subject, r.Content); err != nil {
+			return Item{}, err
 		}
 	}
 	// Read before the message: nothing follows that insert.

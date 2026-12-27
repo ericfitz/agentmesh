@@ -14,6 +14,7 @@ import (
 	"github.com/sijms/go-ora/v3/types"
 
 	"github.com/ericfitz/agentmesh/internal/store/dialect"
+	"github.com/ericfitz/agentmesh/internal/words"
 )
 
 var placeholderPattern = regexp.MustCompile(`^:[1-9][0-9]{0,4}$`)
@@ -64,6 +65,20 @@ func (Dialect) Text(s string) any {
 	}
 	return s
 }
+
+// WordsParam binds the words as a CLOB; they are never empty.
+func (d Dialect) WordsParam(t words.Text, b *dialect.Binder) string {
+	return b.Bind(d.Text(t.Oracle()))
+}
+
+// WordsMatch is CONTAINS with label 1, which WordsScore names.
+func (d Dialect) WordsMatch(b *dialect.Binder, column string, q words.Query) string {
+	return "CONTAINS(" + column + ", " + b.Bind(d.Text(q.Oracle())) + ", 1) > 0"
+}
+
+// WordsScore is the SCORE of WordsMatch; the query template sets the COUNT
+// algorithm, so it binds nothing.
+func (Dialect) WordsScore(*dialect.Binder, string, words.Query) string { return "SCORE(1)" }
 
 // BindTime turns a time argument into a TIMESTAMP WITH TIME ZONE, reporting
 // whether nv held one. go-ora v3 binds a bare time.Time as a DATE, which

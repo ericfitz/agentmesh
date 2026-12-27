@@ -177,6 +177,7 @@ func NewCleanedTaskList(t *testing.T, env *storetest.Env, creator Agent) int64 {
 	p := env.DB.Dialect().Placeholder(1)
 	mine := " WHERE task_id IN (SELECT id FROM tasks WHERE channel_id = " + p + ")"
 	cleanup(t, env, ch,
+		"DELETE FROM search_items WHERE id IN (SELECT search_id FROM tasks WHERE channel_id = "+p+")",
 		"DELETE FROM messages WHERE channel_id = "+p,
 		"DELETE FROM task_revision_refs"+mine,
 		"DELETE FROM task_revision_maps"+mine,
@@ -194,6 +195,7 @@ func NewMemoryChannel(t *testing.T, env *storetest.Env, creator Agent, acl ...ac
 	p := env.DB.Dialect().Placeholder(1)
 	mine := " WHERE memory_id IN (SELECT id FROM memories WHERE channel_id = " + p + ")"
 	cleanup(t, env, ch,
+		"DELETE FROM search_items WHERE id IN (SELECT search_id FROM memories WHERE channel_id = "+p+")",
 		"DELETE FROM messages WHERE channel_id = "+p,
 		"DELETE FROM memory_revision_tags"+mine,
 		"DELETE FROM memory_revision_maps"+mine,
@@ -202,14 +204,24 @@ func NewMemoryChannel(t *testing.T, env *storetest.Env, creator Agent, acl ...ac
 	return ch
 }
 
-// cleanup runs stmts, each bound to the channel, when the test ends.
+// cleanup runs stmts, each bound to the channel, in one transaction when the
+// test ends: the foreign key to a search row is checked at the commit.
 func cleanup(t *testing.T, env *storetest.Env, ch int64, stmts ...string) {
 	t.Helper()
 	t.Cleanup(func() {
+		ctx := context.WithoutCancel(t.Context())
+		tx, err := env.Owner.BeginTx(ctx, nil)
+		if err != nil {
+			t.Fatal(env.DB.Describe("fixture: channel cleanup", err))
+		}
+		defer func() { _ = tx.Rollback() }()
 		for _, q := range stmts {
-			if _, err := env.Owner.ExecContext(context.WithoutCancel(t.Context()), q, ch); err != nil {
+			if _, err := tx.ExecContext(ctx, q, ch); err != nil {
 				t.Fatal(env.DB.Describe("fixture: channel cleanup", err))
 			}
+		}
+		if err := tx.Commit(); err != nil {
+			t.Fatal(env.DB.Describe("fixture: channel cleanup", err))
 		}
 	})
 }

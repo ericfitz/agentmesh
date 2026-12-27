@@ -253,7 +253,7 @@ CREATE TABLE search_items (
 -- +stmt index sitem_words_ix search_items(words) text
 CREATE INDEX sitem_words_ix ON search_items USING gin (words)
 
--- +stmt table messages(seq,channel_id,sender_id,sender_kind,session_id,display_name,created_at,msg_type,subject,content,reply_to,thread_root,redacted,size_bytes,task_id,task_revision,memory_id,memory_revision)
+-- +stmt table messages(seq,channel_id,sender_id,sender_kind,session_id,display_name,created_at,msg_type,subject,content,reply_to,thread_root,redacted,size_bytes,task_id,task_revision,memory_id,memory_revision,search_id)
 CREATE TABLE messages (
     seq bigint NOT NULL,
     channel_id bigint NOT NULL CONSTRAINT msg_channel_id_fk REFERENCES channels (id),
@@ -275,10 +275,13 @@ CREATE TABLE messages (
     task_revision bigint,
     memory_id bigint,
     memory_revision bigint,
+    search_id bigint CONSTRAINT msg_search_fk REFERENCES search_items (id) DEFERRABLE INITIALLY DEFERRED,
     CONSTRAINT msg_pk PRIMARY KEY (seq),
     CONSTRAINT msg_content_ck CHECK ((content IS NOT NULL AND msg_type = 'chat' AND redacted = false) OR (content IS NULL AND (msg_type <> 'chat' OR redacted = true))),
     CONSTRAINT msg_task_ck CHECK ((msg_type = 'task' AND task_id IS NOT NULL AND task_revision IS NOT NULL) OR (msg_type <> 'task' AND task_id IS NULL AND task_revision IS NULL)),
-    CONSTRAINT msg_memory_ck CHECK ((msg_type = 'memory' AND memory_id IS NOT NULL AND memory_revision IS NOT NULL) OR (msg_type <> 'memory' AND memory_id IS NULL AND memory_revision IS NULL))
+    CONSTRAINT msg_memory_ck CHECK ((msg_type = 'memory' AND memory_id IS NOT NULL AND memory_revision IS NOT NULL) OR (msg_type <> 'memory' AND memory_id IS NULL AND memory_revision IS NULL)),
+    CONSTRAINT msg_search_uq UNIQUE (search_id),
+    CONSTRAINT msg_search_ck CHECK (search_id IS NULL OR (msg_type = 'chat' AND redacted = false))
 )
 
 -- +stmt index msg_channel_seq_ix messages(channel_id,seq)
@@ -304,7 +307,7 @@ CREATE TABLE message_metadata (
     CONSTRAINT mmeta_pk PRIMARY KEY (seq, meta_key)
 )
 
--- +stmt table tasks(id,channel_id,revision,is_comment,parent_id,rank_key,status,owner_id,priority,leased_until,deferred,deferred_until)
+-- +stmt table tasks(id,channel_id,revision,is_comment,parent_id,rank_key,status,owner_id,priority,leased_until,deferred,deferred_until,search_id)
 CREATE TABLE tasks (
     id bigint GENERATED ALWAYS AS IDENTITY (MAXVALUE 9007199254740991),
     channel_id bigint NOT NULL CONSTRAINT task_channel_id_fk REFERENCES channels (id),
@@ -319,12 +322,14 @@ CREATE TABLE tasks (
     leased_until timestamptz(3),
     deferred boolean NOT NULL,
     deferred_until timestamptz(3),
+    search_id bigint NOT NULL CONSTRAINT task_search_fk REFERENCES search_items (id) DEFERRABLE INITIALLY DEFERRED,
     CONSTRAINT task_pk PRIMARY KEY (id),
     CONSTRAINT task_parent_id_fk FOREIGN KEY (parent_id) REFERENCES tasks (id),
     CONSTRAINT task_comment_ck CHECK ((is_comment = false AND status IS NOT NULL AND rank_key IS NOT NULL) OR (is_comment = true AND parent_id IS NOT NULL AND status IS NULL AND rank_key IS NULL AND owner_id IS NULL AND priority IS NULL AND leased_until IS NULL)),
     CONSTRAINT task_owner_ck CHECK (status <> 'in_progress' OR owner_id IS NOT NULL),
     CONSTRAINT task_lease_ck CHECK (leased_until IS NULL OR status = 'in_progress'),
-    CONSTRAINT task_deferral_ck CHECK ((deferred = false AND deferred_until IS NULL) OR (status IS NOT NULL AND status = 'pending' AND (deferred = false OR deferred_until IS NULL)))
+    CONSTRAINT task_deferral_ck CHECK ((deferred = false AND deferred_until IS NULL) OR (status IS NOT NULL AND status = 'pending' AND (deferred = false OR deferred_until IS NULL))),
+    CONSTRAINT task_search_uq UNIQUE (search_id)
 )
 
 -- +stmt index task_channel_status_ix tasks(channel_id,status)
@@ -383,13 +388,15 @@ CREATE TABLE task_revision_refs (
 -- +stmt index trref_target_id_ix task_revision_refs(target_id)
 CREATE INDEX trref_target_id_ix ON task_revision_refs (target_id)
 
--- +stmt table memories(id,channel_id,revision,accessed_at)
+-- +stmt table memories(id,channel_id,revision,accessed_at,search_id)
 CREATE TABLE memories (
     id bigint GENERATED ALWAYS AS IDENTITY (MAXVALUE 9007199254740991),
     channel_id bigint NOT NULL CONSTRAINT mem_channel_id_fk REFERENCES channels (id),
     revision bigint NOT NULL CONSTRAINT mem_revision_ck CHECK (revision >= 1),
     accessed_at timestamptz(3) NOT NULL,
-    CONSTRAINT mem_pk PRIMARY KEY (id)
+    search_id bigint NOT NULL CONSTRAINT mem_search_fk REFERENCES search_items (id) DEFERRABLE INITIALLY DEFERRED,
+    CONSTRAINT mem_pk PRIMARY KEY (id),
+    CONSTRAINT mem_search_uq UNIQUE (search_id)
 )
 
 -- +stmt index mem_channel_id_ix memories(channel_id)

@@ -13,6 +13,7 @@ import (
 	"github.com/ericfitz/agentmesh/internal/access"
 	"github.com/ericfitz/agentmesh/internal/credential"
 	"github.com/ericfitz/agentmesh/internal/store/dialect"
+	"github.com/ericfitz/agentmesh/internal/store/fixture"
 	"github.com/ericfitz/agentmesh/internal/store/storetest"
 	"github.com/ericfitz/agentmesh/internal/store/tokens"
 )
@@ -301,10 +302,10 @@ func TestSchema_TaskChecks(t *testing.T) {
 		})
 
 		// tasks: one row per task or comment.
-		ins := "INSERT INTO tasks (channel_id, revision, is_comment, parent_id, rank_key, status, owner_id, priority, deferred, deferred_until, leased_until) VALUES (" + //nolint:gosec // dialect text only; values are bound
-			p(1) + ", 1, " + p(2) + ", " + p(3) + ", " + p(4) + ", " + p(5) + ", " + p(6) + ", " + p(7) + ", " + p(8) + ", "
+		ins := "INSERT INTO tasks (channel_id, revision, is_comment, parent_id, rank_key, status, owner_id, priority, deferred, search_id, deferred_until, leased_until) VALUES (" + //nolint:gosec // dialect text only; values are bound
+			p(1) + ", 1, " + p(2) + ", " + p(3) + ", " + p(4) + ", " + p(5) + ", " + p(6) + ", " + p(7) + ", " + p(8) + ", " + p(9) + ", "
 		var parent int64
-		parent, err = d.InsertReturningID(t.Context(), env.DB.SQL(), ins+"NULL, NULL)", channel, d.Bool(false), nil, "a", "pending", nil, 0, d.Bool(false))
+		parent, err = d.InsertReturningID(t.Context(), env.DB.SQL(), ins+"NULL, NULL)", channel, d.Bool(false), nil, "a", "pending", nil, 0, d.Bool(false), fixture.NewSearchRow(t, env))
 		if err != nil {
 			t.Fatal(safe(env.DB, err))
 		}
@@ -314,7 +315,7 @@ func TestSchema_TaskChecks(t *testing.T) {
 			if leased {
 				lease = "NULL, " + d.Now() + ")"
 			}
-			wantErrClass(t, env, what, runtimeExec(t, env, ins+lease, channel, d.Bool(comment), parent, rank, status, owner, priority, d.Bool(false)), want)
+			wantErrClass(t, env, what, runtimeExec(t, env, ins+lease, channel, d.Bool(comment), parent, rank, status, owner, priority, d.Bool(false), fixture.NewSearchRow(t, env)), want)
 		}
 		deferral := func(what string, want dialect.Class, comment bool, parent, rank, status, owner any, indefinite, byTime bool) {
 			t.Helper()
@@ -322,7 +323,7 @@ func TestSchema_TaskChecks(t *testing.T) {
 			if byTime {
 				until = d.Now() + ", NULL)"
 			}
-			wantErrClass(t, env, what, runtimeExec(t, env, ins+until, channel, d.Bool(comment), parent, rank, status, owner, nil, d.Bool(indefinite)), want)
+			wantErrClass(t, env, what, runtimeExec(t, env, ins+until, channel, d.Bool(comment), parent, rank, status, owner, nil, d.Bool(indefinite), fixture.NewSearchRow(t, env)), want)
 		}
 		task("in_progress without an owner", dialect.Constraint, false, nil, "a", "in_progress", nil, nil, false)
 		task("in_progress with an owner and a lease", ok, false, nil, "a", "in_progress", id, 4, true)
@@ -375,6 +376,18 @@ func TestSchema_TaskChecks(t *testing.T) {
 		message("task message without task_revision", dialect.Constraint, "task", nil, parent, nil, false)
 		message("task message", ok, "task", nil, parent, 1, false)
 		message("chat with task_id", dialect.Constraint, "chat", "c", parent, nil, false)
+		named := "INSERT INTO messages (seq, channel_id, sender_id, sender_kind, created_at, msg_type, content, task_id, task_revision, thread_root, redacted, size_bytes, search_id) VALUES (" + //nolint:gosec // dialect text only; values are bound
+			p(1) + ", " + p(2) + ", " + p(3) + ", 'agent', " + d.Now() + ", " + p(4) + ", " + p(5) + ", " + p(6) + ", " + p(7) + ", " + p(8) + ", " + p(9) + ", 1, " + p(10) + ")"
+		row := fixture.NewSearchRow(t, env)
+		search := func(what string, want dialect.Class, typ string, content, taskID, revision any, redacted bool) {
+			t.Helper()
+			seq++
+			wantErrClass(t, env, what, runtimeExec(t, env, named, seq, channel, id, typ, content, taskID, revision, seq, d.Bool(redacted), row), want)
+		}
+		search("task message with a search row", dialect.Constraint, "task", nil, parent, 3, false)
+		search("redacted chat with a search row", dialect.Constraint, "chat", nil, nil, nil, true)
+		search("chat with a search row", ok, "chat", "c", nil, nil, false)
+		search("a second item of one search row", dialect.UniqueViolation, "chat", "c", nil, nil, false)
 		message("second message of one revision", dialect.UniqueViolation, "task", nil, parent, 1, false)
 		message("message of the next revision", ok, "task", nil, parent, 2, false)
 	})
@@ -407,7 +420,7 @@ func TestSchema_MemoryChecks(t *testing.T) {
 			}
 		})
 		memory, err := d.InsertReturningID(t.Context(), env.DB.SQL(),
-			"INSERT INTO memories (channel_id, revision, accessed_at) VALUES ("+p(1)+", 1, "+d.Now()+")", channel) //nolint:gosec // dialect text only; values are bound
+			"INSERT INTO memories (channel_id, revision, accessed_at, search_id) VALUES ("+p(1)+", 1, "+d.Now()+", "+p(2)+")", channel, fixture.NewSearchRow(t, env)) //nolint:gosec // dialect text only; values are bound
 		if err != nil {
 			t.Fatal(safe(env.DB, err))
 		}

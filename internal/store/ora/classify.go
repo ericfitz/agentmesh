@@ -98,7 +98,9 @@ func codeClass(code int) dialect.Class {
 		12500, 12505, 12506, 12514, 12521, 12523, 12525, 12526, 12527, 12528, 12529, 12537, 12541, 12547, 12564, 12570, 12571,
 		16456, 25408:
 		return dialect.LostConnection
-	case 1400, 1407, 1438, 2291, 2292, 12899, 2290:
+	// 2091: the commit rolled the transaction back; here that is a deferred
+	// foreign key (2291 or 2292).
+	case 1400, 1407, 1438, 2091, 2291, 2292, 12899, 2290:
 		return dialect.Constraint
 	case 18, 20, 2391, 12516, 12518, 12519, 12520, 12531, 12540, 12549:
 		return dialect.SessionLimit

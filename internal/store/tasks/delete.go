@@ -85,6 +85,14 @@ func (s *Store) Delete(ctx context.Context, tx *sql.Tx, list, task int64, a Acto
 		return Item{}, err
 	}
 
+	// The search rows go while the heads still name them: the heads' foreign
+	// key to them is checked at the commit.
+	q = &dialect.Binder{D: d}
+	if _, err := s.exec(ctx, tx, "tasks: delete",
+		"DELETE FROM search_items WHERE id IN (SELECT h.search_id FROM tasks h WHERE "+doomed(q, "h", list, task)+")", q.Args); err != nil {
+		return Item{}, err
+	}
+
 	// The rows that name a doomed task go first, each statement choosing them
 	// by the heads, which stay until their messages are written.
 	for _, table := range []string{"task_revision_refs", "task_revision_maps", "messages", "task_revisions"} {

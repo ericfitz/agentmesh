@@ -229,6 +229,10 @@ func (s *Store) Append(ctx context.Context, tx *sql.Tx, m NewMessage) (Appended,
 		}
 	}
 	d := s.db.Dialect()
+	search, err := s.InsertWords(ctx, tx, m.Subject, m.Content)
+	if err != nil {
+		return Appended{}, err
+	}
 	hook.Reach(ctx, "messages.append.before_counter")
 	seq, createdAt, err := counters.NextSeq(ctx, tx, d, 1, store.LockWait)
 	if err != nil {
@@ -250,10 +254,10 @@ func (s *Store) Append(ctx context.Context, tx *sql.Tx, m NewMessage) (Appended,
 	}
 	p := d.Placeholder
 	//nolint:gosec // only dialect placeholders are interpolated
-	stmt := "INSERT INTO messages (seq, channel_id, sender_id, sender_kind, session_id, display_name, created_at, msg_type, subject, content, reply_to, thread_root, redacted, size_bytes)" +
-		" VALUES (" + p(1) + ", " + p(2) + ", " + p(3) + ", " + p(4) + ", " + p(5) + ", " + p(6) + ", " + d.TimeParam(p(7)) + ", 'chat', " + p(8) + ", " + p(9) + ", " + p(10) + ", " + p(11) + ", " + p(12) + ", " + p(13) + ")"
+	stmt := "INSERT INTO messages (seq, channel_id, sender_id, sender_kind, session_id, display_name, created_at, msg_type, subject, content, reply_to, thread_root, redacted, size_bytes, search_id)" +
+		" VALUES (" + p(1) + ", " + p(2) + ", " + p(3) + ", " + p(4) + ", " + p(5) + ", " + p(6) + ", " + d.TimeParam(p(7)) + ", 'chat', " + p(8) + ", " + p(9) + ", " + p(10) + ", " + p(11) + ", " + p(12) + ", " + p(13) + ", " + p(14) + ")"
 	if _, err := tx.ExecContext(ctx, stmt, seq, m.ChannelID, m.Sender.ID(), string(m.Sender.Kind()), session, display,
-		createdAt.UTC().Truncate(time.Millisecond), subject, d.Text(m.Content), reply, root, d.Bool(false), size); err != nil {
+		createdAt.UTC().Truncate(time.Millisecond), subject, d.Text(m.Content), reply, root, d.Bool(false), size, search); err != nil {
 		return Appended{}, s.db.Describe("messages: insert", err)
 	}
 	if len(meta) > 0 {

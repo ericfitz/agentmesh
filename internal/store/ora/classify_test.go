@@ -89,6 +89,7 @@ func TestClassify_Codes(t *testing.T) {
 		{"ORA-02292", oraErr(2292), dialect.Constraint},
 		{"ORA-12899", oraErr(12899), dialect.Constraint},
 		{"ORA-02290", oraErr(2290), dialect.Constraint},
+		{"ORA-02091 a deferred constraint at commit", oraErr(2091), dialect.Constraint},
 		{"ORA-01407 cannot update to NULL", oraErr(1407), dialect.Constraint},
 		{"ORA-01438 value larger than precision", oraErr(1438), dialect.Constraint},
 		{"ORA-01013 a cancel the caller asked for", oraErr(1013), dialect.Other},

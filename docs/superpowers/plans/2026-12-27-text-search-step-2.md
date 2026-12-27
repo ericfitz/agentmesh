@@ -6,7 +6,7 @@
 
 **Architecture:** A pure package, `internal/words`, turns text and queries into ASCII words once for both engines. Each searchable item owns one row of `search_items`, written in the item's own transaction before the counter. Search is one SQL statement that starts from live items and filters by what the caller may read; every channel on the page is then decided again in Go.
 
-**Tech Stack:** Go; Postgres `tsvector` with GIN; Oracle Text `CONTEXT`; `github.com/kljensen/snowball` v0.10.0 (new); `golang.org/x/text` (becomes direct).
+**Tech Stack:** Go; Postgres `tsvector` with GIN; Oracle Text `CONTEXT`; `github.com/blevesearch/snowballstem` v0.9.0 (new; `kljensen/snowball` links the testing package into the server); `golang.org/x/text` (becomes direct).
 
 **Spec:** `docs/superpowers/specs/2026-12-26-memory-slice-design.md`, sections "Schema" (`search_items`), "Preparing words", "Search", "Security notes", "Deployment". Contract: `docs/contract/search.md`, `tasks.md` (task-42, task-52), `access.md` (access-01, access-11), `channels-messages.md` (channel-06, channel-07, channel-12), `api-conventions.md` (api-30). The contract and `api/openapi.yaml` already hold every change.
 
@@ -86,7 +86,7 @@ func (q Query) Snippet(subject, content string) string
   - `TestSnippet`: match in the middle of 64 KB, at either end, in the subject only, multi-byte text cut at whole runes, empty content.
   - `FuzzWords`: for any two strings, `Prepare` and `Parse` do not panic; the stored and query forms are ASCII; no encoded word is over 225 bytes; a prefix of a word's runes encodes to a prefix of its encoding; `Snippet` is valid UTF-8 of at most 300 bytes.
 - [ ] **Step 2: Run them.** `go test ./internal/words`. Expected: compile failure.
-- [ ] **Step 3: Implement.** Add the stemmer with `go get github.com/kljensen/snowball@v0.10.0`.
+- [ ] **Step 3: Implement.** Add the stemmer with `go get github.com/blevesearch/snowballstem@v0.9.0` (not `kljensen/snowball`, which links the testing package into the server).
 - [ ] **Step 4: Run** the tests, and `go test -fuzz FuzzWords -fuzztime 60s ./internal/words`. Expected: PASS.
 - [ ] **Step 5: Done gate (`make lint`, `make unit`, `make vuln`), then commit** `feat: prepare words for text search (#260)`.
 

@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/ericfitz/agentmesh/internal/store/dialect"
+	"github.com/ericfitz/agentmesh/internal/words"
 )
 
 var placeholderPattern = regexp.MustCompile(`^\$[1-9][0-9]{0,4}$`)
@@ -49,6 +50,22 @@ func (Dialect) Text(s string) any {
 		return nil
 	}
 	return s
+}
+
+// WordsParam binds the tsvector literal. One without a word is bound as NULL
+// and stored as the empty tsvector.
+func (d Dialect) WordsParam(t words.Text, b *dialect.Binder) string {
+	return "coalesce(" + b.Bind(d.Text(t.Postgres())) + "::text::tsvector, ''::tsvector)"
+}
+
+// WordsMatch is column @@ the tsquery.
+func (d Dialect) WordsMatch(b *dialect.Binder, column string, q words.Query) string {
+	return column + " @@ " + b.Bind(d.Text(q.Postgres())) + "::text::tsquery"
+}
+
+// WordsScore is ts_rank.
+func (d Dialect) WordsScore(b *dialect.Binder, column string, q words.Query) string {
+	return "ts_rank(" + column + ", " + b.Bind(d.Text(q.Postgres())) + "::text::tsquery)"
 }
 
 // TimeParam is the placeholder itself: pgx binds a time.Time as timestamptz.

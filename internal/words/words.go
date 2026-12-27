@@ -11,15 +11,17 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/kljensen/snowball/english"
+	"github.com/blevesearch/snowballstem"
+	"github.com/blevesearch/snowballstem/english"
 	"golang.org/x/text/unicode/norm"
 )
 
 const (
 	// A longer word takes its place but is not indexed.
 	maxWordBytes = 64
-	// shortcut: Postgres keeps positions only up to this, so a phrase late in a
-	// very long item is not found; upgrade when items that long matter.
+	// shortcut: Postgres keeps positions only up to this, and at most 256 for a
+	// word, so a phrase late in a very long item, or one with a very common
+	// word, is not found reliably; upgrade when items that long matter.
 	maxPosition = 16383
 	// gap stands on Oracle for a place without a word, and between the x and
 	// the s words. No prepared word starts with g.
@@ -57,13 +59,20 @@ func encode(w string) string {
 	return b.String()
 }
 
+// stem returns the English stem of a lowercased word.
+func stem(w string) string {
+	env := snowballstem.NewEnv(w)
+	english.Stem(env)
+	return env.Current()
+}
+
 // mark returns the two forms of a word of NFC text.
 func mark(raw string) (x, s string) {
 	w := strings.ToLower(raw)
 	if len(w) > maxWordBytes {
 		return "", ""
 	}
-	return "x" + encode(w), "s" + encode(english.Stem(w, true))
+	return "x" + encode(w), "s" + encode(stem(w))
 }
 
 func analyze(text string) []word {
