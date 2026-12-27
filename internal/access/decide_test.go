@@ -319,6 +319,7 @@ var sliceOps = []string{
 	"openSession", "closeSession", "touchSession", "receive", "watch", "getLiveness", "createScope",
 	"createTask", "updateTask", "claimTask", "releaseTask", "getTask", "listTasks", "listTaskComments", "getTaskHistory",
 	"deferTask", "undeferTask", "deleteTask",
+	"createMemory", "editMemory", "deleteMemory", "getMemory", "getMemoryHistory",
 }
 
 func TestTable_CoversSlice(t *testing.T) {
@@ -330,8 +331,8 @@ func TestTable_CoversSlice(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(sliceOps) != 39 || len(table) != 39 {
-		t.Fatalf("%d slice operations and %d rows, want 39 each", len(sliceOps), len(table))
+	if len(sliceOps) != 44 || len(table) != 44 {
+		t.Fatalf("%d slice operations and %d rows, want 44 each", len(sliceOps), len(table))
 	}
 	for _, id := range sliceOps {
 		if _, ok := tab.ByID(id); !ok {

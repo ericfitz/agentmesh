@@ -6,7 +6,6 @@ import (
 	"context"
 	"time"
 
-	"github.com/ericfitz/agentmesh/internal/access"
 	"github.com/ericfitz/agentmesh/internal/handlers/kit"
 	"github.com/ericfitz/agentmesh/internal/middleware"
 	"github.com/ericfitz/agentmesh/internal/problem"
@@ -53,30 +52,6 @@ func (h Handlers) current(ctx context.Context, lists ...int64) error {
 	p.Retryable = true
 	// StoreFailure logs the error's class, never its text.
 	return middleware.StoreFailure{Problem: p, Class: h.d.DB.Class(err)}
-}
-
-// authorize repeats the channel decision for op, before a write runs or is
-// replayed (kit.Authorizer).
-func (h Handlers) authorize(ctx context.Context, p access.Principal, op string, list int64) error {
-	ch, acl, sub, err := h.s.Channels.Load(ctx, h.d.DB.SQL(), p.IdentityID(), list)
-	if err != nil {
-		return err
-	}
-	dec, err := access.DecideChannel(&p, op, ch.View, acl, sub, h.d.Settings.Access)
-	if err != nil {
-		return err
-	}
-	if !dec.Allowed() {
-		return denied(dec)
-	}
-	return nil
-}
-
-func denied(dec access.Decision) error {
-	if dec.Code() == problem.Forbidden {
-		return problem.New(dec.Code(), "The channel requires the "+dec.Missing()+" permission.")
-	}
-	return problem.New(dec.Code(), "The object was not found.")
 }
 
 func invalid(member, reason string) *problem.Error {

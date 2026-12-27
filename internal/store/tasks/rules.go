@@ -1,7 +1,6 @@
 package tasks
 
 import (
-	"maps"
 	"reflect"
 	"slices"
 	"time"
@@ -21,7 +20,6 @@ const (
 	siblingReason  = "not a sibling"
 	priorityReason = "must be 0 to 4"
 	leaseReason    = "must be a future time, on a task that is in_progress"
-	metadataReason = "more than 32 entries"
 	commentReason  = "not allowed on a comment"
 	removeReason   = "cannot be removed"
 	twiceRefReason = "names one reference twice"
@@ -134,7 +132,7 @@ func newTask(t *Tree, n NewTask) (messages.TaskRevision, error) {
 		}
 	}
 	if entries > messages.MaxMetadataEntries {
-		return r, invalid("metadata", metadataReason)
+		return r, invalid("metadata", messages.MetadataReason)
 	}
 	if n.Comment {
 		return r, nil
@@ -391,27 +389,14 @@ func update(t *Tree, cur messages.TaskRevision, p Patch, now time.Time) (message
 	} else if p.Description != nil {
 		next.Description = *p.Description
 	}
-	meta := maps.Clone(cur.Metadata)
+	meta := cur.Metadata
 	if removed("metadata") {
 		meta = nil
 	}
-	for k, v := range p.Metadata {
-		switch {
-		case v == nil || *v == "":
-			delete(meta, k)
-		case meta == nil:
-			meta = map[string]string{k: *v}
-		default:
-			meta[k] = *v
-		}
+	next.Metadata = messages.MergeMetadata(meta, p.Metadata)
+	if len(next.Metadata) > messages.MaxMetadataEntries {
+		return cur, false, invalid("metadata", messages.MetadataReason)
 	}
-	if len(meta) > messages.MaxMetadataEntries {
-		return cur, false, invalid("metadata", metadataReason)
-	}
-	if len(meta) == 0 {
-		meta = nil
-	}
-	next.Metadata = meta
 
 	if !cur.Comment {
 		if err := updateTask(t, cur, &next, p, now); err != nil {

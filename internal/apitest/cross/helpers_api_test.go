@@ -53,7 +53,21 @@ func sweepWrites(t *testing.T, in *apitest.Instance, admin fixture.Agent) map[st
 	reqs["deferTask"] = taskRequests(list, task())["deferTask"]
 	reqs["undeferTask"] = taskRequests(list, task())["undeferTask"]
 	reqs["deleteTask"] = taskRequests(list, task())["deleteTask"]
+	notes := fixture.NewMemoryChannel(t, in.Env, admin)
+	memory := func() int64 { return newMemory(t, in, admin, notes) }
+	reqs["createMemory"] = memoryRequests(notes, 0)["createMemory"]
+	reqs["editMemory"] = memoryRequests(notes, memory())["editMemory"]
+	reqs["deleteMemory"] = memoryRequests(notes, memory())["deleteMemory"]
 	return reqs
+}
+
+func newMemory(t *testing.T, in *apitest.Instance, a fixture.Agent, channel int64) int64 {
+	t.Helper()
+	var made api.RevisionReceipt
+	if st := in.JSON(t, "POST", memoryRequests(channel, 0)["createMemory"].path, &a, map[string]string{"content": "sweep"}, &made); st != 201 {
+		t.Fatalf("memory setup HTTP %d", st)
+	}
+	return made.Id
 }
 
 func rowHashes(t *testing.T, in *apitest.Instance, table string) map[[32]byte]int {

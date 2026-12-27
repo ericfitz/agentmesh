@@ -82,7 +82,7 @@ func writeTasks(ctx context.Context, env *storetest.Env, sender access.IdentityV
 	return out, err
 }
 
-func readTasks(t *testing.T, env *storetest.Env, keys ...messages.TaskKey) map[messages.TaskKey]messages.TaskRevision {
+func readTasks(t *testing.T, env *storetest.Env, keys ...messages.RevisionKey) map[messages.RevisionKey]messages.TaskRevision {
 	t.Helper()
 	got, err := messages.NewStore(env.DB).TaskRevisions(t.Context(), env.DB.SQL(), keys)
 	check(t, err)
@@ -140,8 +140,8 @@ func TestRule_message_13_TaskRows(t *testing.T) {
 			t.Fatalf("revision size_bytes %d, want 7", n)
 		}
 
-		keys := []messages.TaskKey{{TaskID: task, Revision: 1}, {TaskID: comment, Revision: 1}, {TaskID: task, Revision: 2}}
-		want := map[messages.TaskKey]messages.TaskRevision{keys[0]: full, keys[1]: bare}
+		keys := []messages.RevisionKey{{ID: task, Revision: 1}, {ID: comment, Revision: 1}, {ID: task, Revision: 2}}
+		want := map[messages.RevisionKey]messages.TaskRevision{keys[0]: full, keys[1]: bare}
 		if read := readTasks(t, env, keys...); !reflect.DeepEqual(read, want) {
 			t.Fatalf("TaskRevisions = %+v, want %+v", read, want)
 		}
@@ -177,7 +177,7 @@ func TestTaskRevision_ByteBounds(t *testing.T) {
 		}
 		_, err := writeTask(t.Context(), env, view(t, env, a), nil, rev)
 		check(t, err)
-		got := readTasks(t, env, messages.TaskKey{TaskID: task, Revision: 1})[messages.TaskKey{TaskID: task, Revision: 1}]
+		got := readTasks(t, env, messages.RevisionKey{ID: task, Revision: 1})[messages.RevisionKey{ID: task, Revision: 1}]
 		if got.Subject != rev.Subject || got.Description != rev.Description {
 			t.Fatalf("read back %d subject and %d description bytes, or other text", len(got.Subject), len(got.Description))
 		}
@@ -257,7 +257,7 @@ func TestRule_message_13_References(t *testing.T) {
 			t.Fatalf("revision size_bytes %d, want 1", n)
 		}
 
-		key := messages.TaskKey{TaskID: task, Revision: 1}
+		key := messages.RevisionKey{ID: task, Revision: 1}
 		if read := readTasks(t, env, key)[key]; !reflect.DeepEqual(read, want) {
 			t.Fatalf("TaskRevisions = %+v, want %+v", read, want)
 		}

@@ -15,16 +15,20 @@ options:
   # Disabling them keeps property-level examples while restoring field fuzzing.
   useSchemaExamples: false
   useRequestBodyExamples: false
-  # Three answers that are correct whatever fuzzer expected otherwise, each
-  # matched on its exact body (every other 400, 409 and 501 stays a finding):
+  # Four answers that are correct whatever fuzzer expected otherwise, each
+  # matched on its exact body (every other 400, 409 and 501 stays a finding).
+  # The patterns are not tied to a path or method; the last one, on the 409
+  # detail, applies to every operation.
   # - 501 naming rename_channel: InvalidReferencesFields puts a literal ? after
   #   the channel ID of PATCH task, so the request is PATCH /v1/channels/{id}.
   #   Remove when rename_channel is implemented.
   # - 400 subject wrong_type alone: NullValuesInFields sends subject: null on
   #   PATCH task and expects 2xx; subject cannot be removed (task-61).
+  # - 400 content wrong_type alone: the same on PATCH memory with content: null;
+  #   content cannot be removed (memory-02).
   # - 409 not_pending or not_in_progress: claim and release change the run's
   #   task, so later valid requests are rightly refused (task-12, task-13).
-  ignoreResponseRegex: '"detail":"The operation rename_channel is not implemented\."|"errors":\[\{"member":"subject","reason":"wrong_type"\}\]|"detail":"not_(pending|in_progress)"'
+  ignoreResponseRegex: '"detail":"The operation rename_channel is not implemented\."|"errors":\[\{"member":"subject","reason":"wrong_type"\}\]|"errors":\[\{"member":"content","reason":"wrong_type"\}\]|"detail":"not_(pending|in_progress)"'
 
 # Ignored findings. Each line carries its reason; a fuzzer's expected code is
 # in the fuzzersConfig block below, the request data in api/cats-refdata.yml.
@@ -78,7 +82,7 @@ options:
 # internal/store/tasks/rules_test.go).
 # DELETE .../tasks/{task_id}: the first valid request deletes the run's task and
 # every later one is rightly 404, so the fuzzers that expect 2xx again cannot
-# pass, as on DELETE subscription.
+# pass, as on DELETE subscription. DELETE .../memories/{memory_id} is the same.
 # GET sends no body, so a wrong Content-Type changes nothing and the 200 is right.
 # PUT subscription: the body and from are optional (api-04, delivery-11).
 # Fixture limitation: CATS chose an unreadable channel for these three cases.
@@ -152,6 +156,7 @@ options:
     - "GET /v1/channels/{channel_id}/tasks=NullValuesInFields"
     - "POST /v1/channels/{channel_id}/tasks/{task_id}/defer=EmptyJsonBody;OnlyRequiredFields;RemoveFields;NullValuesInFields"
     - "DELETE /v1/channels/{channel_id}/tasks/{task_id}=DummyContentTypeHeaders;NewFields;InvalidReferencesFields;EmptyStringsInHeaders;OnlySpacesInHeaders;RemoveHeaders"
+    - "DELETE /v1/channels/{channel_id}/memories/{memory_id}=DummyContentTypeHeaders;NewFields;InvalidReferencesFields;EmptyStringsInHeaders;OnlySpacesInHeaders;RemoveHeaders"
 
 # Expected response codes of CATS fuzzers (CATS 16 reads them from this file).
 # A request whose Content-Type the operation does not accept is refused with

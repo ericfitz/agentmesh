@@ -9,6 +9,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"maps"
 	"strings"
 	"time"
 
@@ -31,6 +32,9 @@ const (
 	MaxMetaKeyBytes     = 64
 	MaxMetaValueBytes   = 1024
 )
+
+// MetadataReason is the one reason of a merged metadata map over its bound.
+const MetadataReason = "more than 32 entries"
 
 // The refusals of Append. Neither carries a caller's value.
 var (
@@ -126,6 +130,27 @@ func CheckSender(sender access.IdentityView, session *access.SessionView) error 
 		}
 	}
 	return nil
+}
+
+// MergeMetadata is cur with patch applied key by key: nil or "" removes the
+// key. It is nil when nothing is left, and cur is not changed. A caller that
+// removes the whole map passes a nil cur.
+func MergeMetadata(cur map[string]string, patch map[string]*string) map[string]string {
+	out := maps.Clone(cur)
+	for k, v := range patch {
+		switch {
+		case v == nil || *v == "":
+			delete(out, k)
+		case out == nil:
+			out = map[string]string{k: *v}
+		default:
+			out[k] = *v
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
 }
 
 // storedMap checks a metadata or context map and returns the entries that are

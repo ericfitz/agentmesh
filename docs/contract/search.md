@@ -19,9 +19,9 @@ each engine computes it (Postgres `tsvector` and pgvector, Oracle Text and
 
 **search-12** A `tags` filter matches only items whose tags include a match for every pattern (a tag, or a prefix ending in `*`). Any-of is done with separate searches.
 
-**search-13** Each hit carries the item's kind, channel, `seq`, task or memory id where it applies, sender and time, a `score`, a `snippet` (at most 300 bytes of the item's text, around the match in `text` mode, from the start otherwise), and `incorrect: true` for a flagged memory. Scores are comparable only within one response.
+**search-13** Each hit carries the item's kind, channel, `seq`, task or memory id where it applies, sender and time, a `score`, a `snippet` (at most 300 bytes of the item's text, around the match in `text` mode, from the start otherwise), and `incorrect: true` for a flagged memory. Scores are comparable only within one response, and a hit's score depends on that hit alone, never on other items.
 
-**search-14** Text queries: the words of `query` must all appear; a phrase in double quotes must appear as a phrase; a word ending in `*` matches as a prefix (at least 3 characters before the `*`). No other operator exists; other punctuation is treated as a word separator. Words are prepared as search-16 says, and stemming applies to bare words only. A prefix that expands too broadly (more than 5000 distinct words) is refused with `validation` and reason `prefix_too_broad`, on both engines, never silently truncated.
+**search-14** Text queries: the words of `query` must all appear; a phrase in double quotes must appear as a phrase; a word ending in `*` matches as a prefix (at least 3 characters before the `*`). No other operator exists; other punctuation is treated as a word separator. Words are prepared as search-16 says, and stemming applies to bare words only. A prefix is never refused for the number of words it matches, and its matches are never silently cut.
 
 **search-15** `semantic` mode ranks items by the cosine similarity of their embedding to the query's embedding; the ranking may be approximate. `hybrid` combines the `text` and `semantic` rankings by reciprocal rank fusion (k = 60). Within each mode, flagged memories come after unflagged ones before the page is cut (memory-33).
 
@@ -33,7 +33,7 @@ each engine computes it (Postgres `tsvector` and pgvector, Oracle Text and
 
 Within either, flagged memories come after unflagged ones (search-15), and ties are broken by time, newest first, then by `seq`, highest first, so no two hits are ever tied. `order` without a query other than `newest` is refused with `validation`.
 
-**search-18** A cursor continues the order of the page that returned it. In `newest` order a later page never repeats a hit and never returns one that ranks above the previous page's last hit. In `relevance` order, in every mode, a later page never repeats a hit, over a result set of at most 1000 hits that is fixed when the first page is computed; hits beyond the 1000th are not reachable. Items written or changed after the first page may or may not appear on later pages; items deleted or made unreadable since never do (search-20).
+**search-18** A cursor continues the order of the page that returned it. In `newest` order a later page never repeats a hit and never returns one that ranks above the previous page's last hit. In `relevance` order, in every mode, a search returns one page of at most 50 hits and no cursor, and a request that carries one is refused with `validation`. Items written or changed after the first page may or may not appear on later pages; items deleted or made unreadable since never do (search-20).
 
 ## What search may never reveal
 
@@ -59,7 +59,7 @@ Within either, flagged memories come after unflagged ones (search-15), and ties 
 
 **search-36** Embeddings and the full-text index are derived data (glossary "Derived data"): rebuildable from the items, never returned as such, and deleted with their item.
 
-**search-37** A committed item is found by `text` search within 2 seconds of the write returning to its caller. Embedding stays asynchronous (search-32). (Target parked by ADR 0007: not gated.)
+**search-37** A committed item, new or edited, is normally found by `text` search within 5 seconds of the write returning to its caller; until then an edited item may match neither its old nor its new words. Embedding stays asynchronous (search-32). (Target parked by ADR 0007: not gated.)
 
 ## Decisions
 
@@ -71,7 +71,7 @@ Within either, flagged memories come after unflagged ones (search-15), and ties 
 ### A query language both engines support
 - Sources: agentbus uses SQLite FTS5 syntax; archive Postgres uses `tsvector` with phrase support (`internal/store/postgres/text.go`); Oracle Text has its own `CONTAINS` grammar.
 - Options: pass each engine's syntax through; define a small common language.
-- Choice: search-14: all words, quoted phrases, `*` prefixes, nothing else; the query is at most 1024 bytes and 32 words, and a prefix that expands past 5000 words is refused with `prefix_too_broad`.
+- Choice: search-14: all words, quoted phrases, `*` prefixes, nothing else; the query is at most 1024 bytes and 32 words. (The 5000-word limit on a prefix was dropped on 2026-12-26, below.)
 - Reason: the same query must return comparable results on Postgres and ADB; the server translates the common language into each engine's.
 - Call: proposal
 
@@ -115,6 +115,12 @@ Within either, flagged memories come after unflagged ones (search-15), and ties 
 ### Search counts and prefixes are global
 - Sources: security review of the contract (2026-12-06): `semantic_pending` and `prefix_too_broad` are computed over items the caller may not read.
 - Options: filter both by the caller's access; compute both globally and say so.
-- Choice: search-33: `semantic_pending` is the global number of items not yet embedded, the same figure health-02 gives every identity, with no per-caller filtering. search-14: `prefix_too_broad` is decided over the whole index by design; it reveals only that more than 5000 indexed words share a prefix. Search filters are channel and sender ids, not names (search-10, search-16).
+- Choice: search-33: `semantic_pending` is the global number of items not yet embedded, the same figure health-02 gives every identity, with no per-caller filtering. Search filters are channel and sender ids, not names (search-10, search-16). (`prefix_too_broad` was dropped on 2026-12-26, below.)
 - Reason: filtering would need the caller's reads at index level, and the figures reveal a count or a prefix property, not an item.
 - Call: proposal
+
+### Text search on native indexes
+- Sources: measurements on the test ADB and the reviews of the memory slice design (2026-12-26, `docs/superpowers/specs/2026-12-26-memory-slice-design.md`).
+- Choice: search-37: 5 seconds instead of 2, because Oracle updates its index in the background; doing it during the commit would delay every other write. search-18: `relevance` returns one page of at most 50 hits, because scores move as the index changes and a fixed result set would have to be stored for each search. search-14: no refusal of broad prefixes, and search-13: a score never depends on items other than the hit, because either would tell one team which words another team's items hold.
+- Accepted risk: how long a search takes still depends on unreadable matches.
+- Call: Eric (2026-12-26)

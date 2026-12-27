@@ -187,7 +187,8 @@ func LocksIdentity(id string) bool {
 		"createEnrollmentToken", "revokeEnrollmentToken", "createIdentity", "createScope", "resetCredential", "retireIdentity",
 		"issueToken", "updateClient", "revokeToken", "registerClient", "touchSession", "receive", "watch",
 		"createTask", "updateTask", "claimTask", "releaseTask",
-		"deferTask", "undeferTask", "deleteTask":
+		"deferTask", "undeferTask", "deleteTask",
+		"createMemory", "editMemory", "deleteMemory":
 		return true
 	}
 	return false
@@ -195,10 +196,10 @@ func LocksIdentity(id string) bool {
 
 // InFlightLimited identifies requests counted by the per-identity concurrent
 // request limiter (ADR 0005 Decisions 55 and 59): every operation that locks
-// the caller's identity row, plus getHistory and the four task reads (api-30).
+// the caller's identity row, plus getHistory, the four task reads and the two memory reads (api-30).
 func InFlightLimited(id string) bool {
 	switch id {
-	case "getHistory", "getTask", "listTasks", "listTaskComments", "getTaskHistory":
+	case "getHistory", "getTask", "listTasks", "listTaskComments", "getTaskHistory", "getMemory", "getMemoryHistory":
 		return true
 	}
 	return LocksIdentity(id)

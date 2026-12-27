@@ -55,9 +55,9 @@ func TestRule_api_03_Times(t *testing.T) {
 
 func shapeStatus(id string) int {
 	switch id {
-	case "registerClient", "createIdentity", "createEnrollmentToken", "createChannel", "createScope", "sendMessage", "openSession", "createTask":
+	case "registerClient", "createIdentity", "createEnrollmentToken", "createChannel", "createScope", "sendMessage", "openSession", "createTask", "createMemory":
 		return 201
-	case "unsubscribe", "closeSession", "deleteTask":
+	case "unsubscribe", "closeSession", "deleteTask", "deleteMemory":
 		return 204
 	default:
 		return 200
@@ -132,6 +132,11 @@ func TestRule_api_04_Responses(t *testing.T) {
 	}
 	for _, id := range []string{"getTask", "listTasks", "listTaskComments", "getTaskHistory"} {
 		check(id, taskRequests(reads, made.Id)[id], &admin)
+	}
+	notes := fixture.NewMemoryChannel(t, in.Env, admin)
+	memory := newMemory(t, in, admin, notes)
+	for _, id := range []string{"getMemory", "getMemoryHistory"} {
+		check(id, memoryRequests(notes, memory)[id], &admin)
 	}
 	empty := channelRequests(fixture.NewChannel(t, in.Env, admin))
 	check("getChannel", empty["getChannel"], &admin)

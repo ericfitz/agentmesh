@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http/httptrace"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -141,8 +142,13 @@ func TestRule_delivery_35_CrossReplicaWake(t *testing.T) {
 			seq, sent := a.triggerWatch(t)
 			select {
 			case <-closing:
-			case <-done:
-				t.Fatal("watch ended before its closing read")
+			case early := <-done:
+				for line := range strings.Lines(b.in.LogText()) {
+					if strings.Contains(line, "wake:") {
+						t.Log(line)
+					}
+				}
+				t.Fatalf("watch ended before its closing read: HTTP %d, %v after the send", early.status, early.at.Sub(sent))
 			case <-time.After(10 * time.Second):
 				t.Fatal("no closing read")
 			}

@@ -219,8 +219,8 @@ func (s *Store) References(ctx context.Context, q dialect.Queryer, list, task in
 	if err != nil {
 		return nil, err
 	}
-	key := messages.TaskKey{TaskID: task, Revision: revision}
-	current, err := s.messages.TaskRevisions(ctx, q, []messages.TaskKey{key})
+	key := messages.RevisionKey{ID: task, Revision: revision}
+	current, err := s.messages.TaskRevisions(ctx, q, []messages.RevisionKey{key})
 	return current[key].References, err
 }
 

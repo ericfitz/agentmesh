@@ -175,22 +175,43 @@ func NewCleanedTaskList(t *testing.T, env *storetest.Env, creator Agent) int64 {
 	t.Helper()
 	ch := NewTaskList(t, env, creator)
 	p := env.DB.Dialect().Placeholder(1)
+	mine := " WHERE task_id IN (SELECT id FROM tasks WHERE channel_id = " + p + ")"
+	cleanup(t, env, ch,
+		"DELETE FROM messages WHERE channel_id = "+p,
+		"DELETE FROM task_revision_refs"+mine,
+		"DELETE FROM task_revision_maps"+mine,
+		"DELETE FROM task_revisions"+mine,
+		"DELETE FROM tasks WHERE channel_id = "+p+" AND parent_id IS NOT NULL",
+		"DELETE FROM tasks WHERE channel_id = "+p)
+	return ch
+}
+
+// NewMemoryChannel is NewChannel for a channel of kind memory. Its memory rows
+// and messages are removed when the test ends.
+func NewMemoryChannel(t *testing.T, env *storetest.Env, creator Agent, acl ...access.Entry) int64 {
+	t.Helper()
+	ch := newChannel(t, env, creator, access.ChannelMemory, acl)
+	p := env.DB.Dialect().Placeholder(1)
+	mine := " WHERE memory_id IN (SELECT id FROM memories WHERE channel_id = " + p + ")"
+	cleanup(t, env, ch,
+		"DELETE FROM messages WHERE channel_id = "+p,
+		"DELETE FROM memory_revision_tags"+mine,
+		"DELETE FROM memory_revision_maps"+mine,
+		"DELETE FROM memory_revisions"+mine,
+		"DELETE FROM memories WHERE channel_id = "+p)
+	return ch
+}
+
+// cleanup runs stmts, each bound to the channel, when the test ends.
+func cleanup(t *testing.T, env *storetest.Env, ch int64, stmts ...string) {
+	t.Helper()
 	t.Cleanup(func() {
-		mine := " WHERE task_id IN (SELECT id FROM tasks WHERE channel_id = " + p + ")"
-		for _, q := range []string{
-			"DELETE FROM messages WHERE channel_id = " + p,
-			"DELETE FROM task_revision_refs" + mine,
-			"DELETE FROM task_revision_maps" + mine,
-			"DELETE FROM task_revisions" + mine,
-			"DELETE FROM tasks WHERE channel_id = " + p + " AND parent_id IS NOT NULL",
-			"DELETE FROM tasks WHERE channel_id = " + p,
-		} {
+		for _, q := range stmts {
 			if _, err := env.Owner.ExecContext(context.WithoutCancel(t.Context()), q, ch); err != nil {
-				t.Fatal(env.DB.Describe("fixture: task list cleanup", err))
+				t.Fatal(env.DB.Describe("fixture: channel cleanup", err))
 			}
 		}
 	})
-	return ch
 }
 
 func newChannel(t *testing.T, env *storetest.Env, creator Agent, kind access.ChannelKind, acl []access.Entry) int64 {

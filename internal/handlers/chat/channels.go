@@ -64,8 +64,8 @@ func (h Handlers) ListChannels(ctx context.Context, req api.ListChannelsRequestO
 	}
 	if q.Kind != nil {
 		kind := access.ChannelKind(*q.Kind)
-		if kind != access.ChannelChat && kind != access.ChannelInbox && kind != access.ChannelTasks {
-			return nil, invalid("kind", "must be chat, inbox or tasks")
+		if kind != access.ChannelChat && kind != access.ChannelInbox && kind != access.ChannelTasks && kind != access.ChannelMemory {
+			return nil, invalid("kind", "must be chat, inbox, tasks or memory")
 		}
 		f.Kind = &kind
 	}
@@ -210,8 +210,8 @@ func (h Handlers) CreateChannel(ctx context.Context, req api.CreateChannelReques
 	attempt := kit.BeginAttempt(ctx, h.d.Log, "create_channel")
 	defer attempt.Finish(&err)
 	header := req.Params.AgentmeshSession
-	if req.Body == nil || (req.Body.Kind != "chat" && req.Body.Kind != "tasks") {
-		return nil, kit.SessionBeforeError(ctx, h.d, p, header, invalid("kind", "must be chat or tasks"))
+	if req.Body == nil || (req.Body.Kind != "chat" && req.Body.Kind != "tasks" && req.Body.Kind != "memory") {
+		return nil, kit.SessionBeforeError(ctx, h.d, p, header, invalid("kind", "must be chat, tasks or memory"))
 	}
 	// Reject a bad header before prepareACL can look up individual grantees.
 	// Only the later, locked renewal can authorize a receipt lookup or write.

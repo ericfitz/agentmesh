@@ -149,3 +149,26 @@ all:
 "GET /v1/channels/{channel_id}/tasks/{task_id}/history":
   channel_id: "@TASK_LIST@"
   task_id: "@UPDATE_TASK@"
+
+# The memory operations (scripts/cats-gate.sh makes the channel and the memories
+# and replaces the @...@ words).
+"POST /v1/channels/{channel_id}/memories":
+  channel_id: "@MEMORY_CHANNEL@"
+
+# if_revision depends on the memory's state (memory-03).
+"PATCH /v1/channels/{channel_id}/memories/{memory_id}":
+  channel_id: "@MEMORY_CHANNEL@"
+  memory_id: "@EDIT_MEMORY@"
+  if_revision: cats_remove_field
+
+"GET /v1/channels/{channel_id}/memories/{memory_id}":
+  channel_id: "@MEMORY_CHANNEL@"
+  memory_id: "@EDIT_MEMORY@"
+
+"GET /v1/channels/{channel_id}/memories/{memory_id}/history":
+  channel_id: "@MEMORY_CHANNEL@"
+  memory_id: "@EDIT_MEMORY@"
+
+"DELETE /v1/channels/{channel_id}/memories/{memory_id}":
+  channel_id: "@MEMORY_CHANNEL@"
+  memory_id: "@DELETE_MEMORY@"

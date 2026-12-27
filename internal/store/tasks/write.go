@@ -150,13 +150,13 @@ func (s *Store) lock(ctx context.Context, tx *sql.Tx, list int64, blocks []Link)
 // targets is the next revision of every blocks target that gets one, without
 // the new reference, which needs the task's id.
 func (s *Store) targets(ctx context.Context, tx *sql.Tx, task int64, blocks []Link) ([]messages.TaskRevision, error) {
-	keys := make([]messages.TaskKey, len(blocks))
+	keys := make([]messages.RevisionKey, len(blocks))
 	for i, l := range blocks {
 		revision, _, err := s.head(ctx, tx, l.List, l.Task)
 		if err != nil {
 			return nil, err
 		}
-		keys[i] = messages.TaskKey{TaskID: l.Task, Revision: revision}
+		keys[i] = messages.RevisionKey{ID: l.Task, Revision: revision}
 	}
 	current, err := s.revisions(ctx, tx, keys)
 	if err != nil {
@@ -191,7 +191,7 @@ func (s *Store) load(ctx context.Context, tx *sql.Tx, list, task int64) (cur mes
 	if err != nil {
 		return cur, 0, now, s.db.Describe("tasks: head", err)
 	}
-	revisions, err := s.revisions(ctx, tx, []messages.TaskKey{{TaskID: task, Revision: revision}})
+	revisions, err := s.revisions(ctx, tx, []messages.RevisionKey{{ID: task, Revision: revision}})
 	if err != nil {
 		return cur, 0, now, err
 	}

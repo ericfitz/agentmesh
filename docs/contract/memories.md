@@ -36,7 +36,7 @@ Agents see `incorrect` but never `pruned`, `served_count` or `used_count` (a pru
 
 **memory-01** `create_memory` takes a memory channel, `content`, and optionally `subject`, `tags`, `metadata` and `context`; it needs `write` on the channel and returns the memory (revision 1), or only the receipt `{id, revision}` when the caller lacks `read` on the channel (access-24).
 
-**memory-02** `edit_memory` writes a new revision, following api-04 (JSON Merge Patch): each field it names replaces the old value, `metadata` merges key by key, a field set to `null` is removed (`subject`, `tags`, `metadata`), and fields it omits keep theirs. `content` cannot be emptied (delete the memory instead): an empty `content` is refused with `validation`. Its response follows access-24 like `create_memory`.
+**memory-02** `edit_memory` writes a new revision, following api-04 (JSON Merge Patch): each field it names replaces the old value, `metadata` merges key by key, a field set to `null` is removed (`subject`, `tags`, `metadata`), and fields it omits keep theirs. An edit that changes nothing writes nothing and returns the current revision; an edit that carries only `context` changes nothing. `content` cannot be emptied (delete the memory instead): an empty `content` is refused with `validation`. Its response follows access-24 like `create_memory`.
 
 **memory-03** `edit_memory` takes an optional `if_revision`. When given, the edit succeeds only if the current revision equals it, else `conflict`. Of two edits racing with the same `if_revision`, exactly one succeeds. Without `if_revision`, concurrent edits are applied one after another and each becomes a revision.
 
@@ -46,7 +46,9 @@ Agents see `incorrect` but never `pruned`, `served_count` or `used_count` (a pru
 
 **memory-06** Memories have no `reply_to` and no threads: a memory is a note, not a conversation.
 
-**memory-07** `memory_history` returns a memory's revisions, newest first, each with its fields, sender, time and context. Revisions are kept for as long as the memory exists.
+**memory-07** `memory_history` returns a memory's revisions, newest first, each with its fields, sender, time and context. A page holds at most `limit` items and at most 1 MiB of the items' stored size (the bytes of each item's subject, content, tags, metadata and context); the first item is always included, and only a missing `next_cursor` ends the listing (api-40). Revisions are kept for as long as the memory exists.
+
+**memory-08** An operation that names a memory in a channel of another kind is refused with `validation` on `channel_id`, after the access decision; a memory id that names no live memory of the named channel is `not_found`.
 
 ## Reading, serving and feedback
 

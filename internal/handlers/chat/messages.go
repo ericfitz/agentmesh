@@ -178,9 +178,15 @@ func toMessage(m messages.Message) (api.Message, error) {
 		if m.Type == "chat" {
 			out.Content = &m.Content
 		}
-		if m.Task != nil || m.Deleted != nil {
+		if m.Type == "task" {
 			out.Task = new(api.Message_Task)
 			if err := kit.SetTask(out.Task, m); err != nil {
+				return api.Message{}, err
+			}
+		}
+		if m.Type == "memory" {
+			out.Memory = new(api.Message_Memory)
+			if err := kit.SetMemory(out.Memory, m); err != nil {
 				return api.Message{}, err
 			}
 		}

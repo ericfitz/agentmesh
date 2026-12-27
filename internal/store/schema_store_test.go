@@ -430,7 +430,7 @@ func TestSchema_IDMax(t *testing.T) {
 		}
 		var want []string
 		for _, tb := range []string{"admin_refs", "bootstrap_bindings", "channels", "credential_keys", "credentials", "enroll_tokens",
-			"identities", "idem_receipts", "probe", "probe_parent", "reg_tokens", "scopes", "server_tokens", "sessions", "subscriptions", "tasks"} {
+			"identities", "idem_receipts", "memories", "probe", "probe_parent", "reg_tokens", "scopes", "server_tokens", "sessions", "subscriptions", "tasks"} {
 			want = append(want, tb+".id=9007199254740991")
 			if env.Engine == dialect.Oracle && tb == "tasks" {
 				want[len(want)-1] += " ordered" // RAC: comments are listed, and a delete's messages numbered, by id

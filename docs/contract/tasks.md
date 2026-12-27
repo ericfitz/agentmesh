@@ -93,7 +93,7 @@ Derived on read, never stored: `blocked` (boolean), `open_blockers` ({`task`, `c
 
 **task-51** Anyone with `write` may defer (`defer`) or undefer (`undefer`, which clears `deferred_until` and `deferred`). When `deferred_until` passes, the server writes a revision clearing it (by maintenance, within one `maintenance_interval_seconds`, health-05, or earlier, before a read or write of the list returns), which wakes the list's watchers like any revision.
 
-**task-52** A task is deferred while its own deferral holds; a task with a deferred ancestor is hidden with it. `list_tasks`, the ready filter and search leave deferred tasks out unless `include_deferred` is true, and report how many they left out.
+**task-52** A task is deferred while its own deferral holds; a task with a deferred ancestor is hidden with it. `list_tasks`, the ready filter and search leave deferred tasks out unless `include_deferred` is true; `list_tasks` and the ready filter report how many they left out.
 
 ## Writes, context and history
 

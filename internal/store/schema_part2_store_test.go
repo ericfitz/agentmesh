@@ -380,6 +380,59 @@ func TestSchema_TaskChecks(t *testing.T) {
 	})
 }
 
+// TestSchema_MemoryChecks: the database refuses a message whose memory columns
+// disagree with its type, two messages of one revision, and a revision of no
+// memory.
+func TestSchema_MemoryChecks(t *testing.T) {
+	storetest.EachEngine(t, func(t *testing.T, env *storetest.Env) {
+		d := env.DB.Dialect()
+		p := d.Placeholder
+		id := storetest.SeedIdentity(t, env, env.Unique("memck"), access.Agent, false)
+		name := env.Unique("memckch")
+		channel, err := d.InsertReturningID(t.Context(), env.DB.SQL(),
+			"INSERT INTO channels (name, live_name, kind, created_at) VALUES ("+p(1)+", "+p(2)+", 'memory', "+d.Now()+")", name, name) //nolint:gosec // dialect text only; values are bound
+		if err != nil {
+			t.Fatal(safe(env.DB, err))
+		}
+		t.Cleanup(func() {
+			for _, q := range []string{
+				"DELETE FROM messages WHERE channel_id = " + p(1),
+				"DELETE FROM memory_revisions WHERE memory_id IN (SELECT id FROM memories WHERE channel_id = " + p(1) + ")",
+				"DELETE FROM memories WHERE channel_id = " + p(1),
+				"DELETE FROM channels WHERE id = " + p(1),
+			} {
+				if err := runtimeExec(t, env, q, channel); err != nil {
+					t.Errorf("cleanup: %s", safe(env.DB, err))
+				}
+			}
+		})
+		memory, err := d.InsertReturningID(t.Context(), env.DB.SQL(),
+			"INSERT INTO memories (channel_id, revision, accessed_at) VALUES ("+p(1)+", 1, "+d.Now()+")", channel) //nolint:gosec // dialect text only; values are bound
+		if err != nil {
+			t.Fatal(safe(env.DB, err))
+		}
+		rev := "INSERT INTO memory_revisions (memory_id, revision, content, size_bytes) VALUES (" + p(1) + ", 1, 'c', 1)" //nolint:gosec // dialect text only; values are bound
+		wantErrClass(t, env, "revision", runtimeExec(t, env, rev, memory), ok)
+		// No memory has this id.
+		wantErrClass(t, env, "revision of no memory", runtimeExec(t, env, rev, int64(9007199254740991)), dialect.Constraint)
+
+		msg := "INSERT INTO messages (seq, channel_id, sender_id, sender_kind, created_at, msg_type, content, memory_id, memory_revision, thread_root, redacted, size_bytes) VALUES (" + //nolint:gosec // dialect text only; values are bound
+			p(1) + ", " + p(2) + ", " + p(3) + ", 'agent', " + d.Now() + ", " + p(4) + ", " + p(5) + ", " + p(6) + ", " + p(7) + ", " + p(8) + ", " + p(9) + ", 1)"
+		seq := time.Now().UnixMicro() // within NUMBER(16); unique enough for one test
+		message := func(what string, want dialect.Class, typ string, content, memoryID, revision any) {
+			t.Helper()
+			seq++
+			wantErrClass(t, env, what, runtimeExec(t, env, msg, seq, channel, id, typ, content, memoryID, revision, seq, d.Bool(false)), want)
+		}
+		message("memory message without memory_id", dialect.Constraint, "memory", nil, nil, 1)
+		message("memory message without memory_revision", dialect.Constraint, "memory", nil, memory, nil)
+		message("chat with memory_id", dialect.Constraint, "chat", "c", memory, nil)
+		message("memory message", ok, "memory", nil, memory, 1)
+		message("second message of one revision", dialect.UniqueViolation, "memory", nil, memory, 1)
+		message("message of the next revision", ok, "memory", nil, memory, 2)
+	})
+}
+
 // TestSchema_NoCascades: no foreign key of the schema deletes or nulls its
 // children (the delete rules are NO ACTION).
 func TestSchema_NoCascades(t *testing.T) {
@@ -439,8 +492,8 @@ func TestSchema_EveryTableGranted(t *testing.T) {
 				t.Errorf("runtime SELECT on %s: %s", tb.Name, safe(env.DB, err))
 			}
 		}
-		if n != 30 {
-			t.Errorf("%d product tables, want 30", n)
+		if n != 34 {
+			t.Errorf("%d product tables, want 34", n)
 		}
 	})
 }

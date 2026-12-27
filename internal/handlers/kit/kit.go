@@ -15,6 +15,7 @@ import (
 	"github.com/ericfitz/agentmesh/internal/middleware"
 	"github.com/ericfitz/agentmesh/internal/problem"
 	"github.com/ericfitz/agentmesh/internal/store"
+	"github.com/ericfitz/agentmesh/internal/store/channels"
 	storedelivery "github.com/ericfitz/agentmesh/internal/store/delivery"
 	"github.com/ericfitz/agentmesh/internal/store/dialect"
 	"github.com/ericfitz/agentmesh/internal/store/idrow"
@@ -293,6 +294,33 @@ func (a *Attempt) write(outcome string, extra ...slog.Attr) {
 	Audit(a.ctx, a.log, a.op, a.target, outcome, attrs...)
 }
 
+// AuthorizeChannel repeats the channel decision for op, before a write runs or
+// is replayed (Authorizer).
+func AuthorizeChannel(ctx context.Context, d Deps, s *channels.Store, p access.Principal, op string, channel int64) error {
+	ch, acl, sub, err := s.Load(ctx, d.DB.SQL(), p.IdentityID(), channel)
+	if err != nil {
+		return err
+	}
+	dec, err := access.DecideChannel(&p, op, ch.View, acl, sub, d.Settings.Access)
+	if err != nil {
+		return err
+	}
+	if !dec.Allowed() {
+		return Denied(dec)
+	}
+	return nil
+}
+
+// LockChannel locks the channel's row and reads its ACL under it.
+func LockChannel(ctx context.Context, tx *sql.Tx, s *channels.Store, channel int64) (access.ChannelView, []access.Entry, error) {
+	ch, err := s.LockLive(ctx, tx, channel)
+	if err != nil {
+		return access.ChannelView{}, nil, err
+	}
+	acl, err := s.ACL(ctx, tx, channel)
+	return ch.View, acl, err
+}
+
 // LockCaller locks the caller's identities row and the others' in ascending id
 // (idrow.LockAll), answers unauthenticated when the caller is retired or is the
 // server identity, and returns the caller rebuilt from the locked row (current
@@ -384,7 +412,7 @@ func SetTask(dst interface {
 	FromDeletedRevision(api.DeletedRevision) error
 }, m messages.Message) error {
 	if d := m.Deleted; d != nil {
-		return dst.FromDeletedRevision(api.DeletedRevision{Id: d.TaskID, Revision: d.Revision, Deleted: true})
+		return dst.FromDeletedRevision(api.DeletedRevision{Id: d.ID, Revision: d.Revision, Deleted: true})
 	}
 	return dst.FromTaskRevision(TaskMember(*m.Task))
 }
@@ -424,6 +452,41 @@ func TaskMember(r messages.TaskRevision) api.TaskRevision {
 			refs[i] = api.TaskReferenceStored{Type: api.TaskReferenceStoredType(ref.Type), Task: ref.Target}
 		}
 		out.References = &refs
+	}
+	return out
+}
+
+// SetMemory is SetTask for a message of type memory (memory-05); dst is
+// *api.Message_Memory or *api.DeliveredMessage_Memory.
+func SetMemory(dst interface {
+	FromMemoryRevision(api.MemoryRevision) error
+	FromDeletedRevision(api.DeletedRevision) error
+}, m messages.Message) error {
+	if d := m.Deleted; d != nil {
+		return dst.FromDeletedRevision(api.DeletedRevision{Id: d.ID, Revision: d.Revision, Deleted: true})
+	}
+	return dst.FromMemoryRevision(MemoryMember(*m.Memory))
+}
+
+// MemoryMember is TaskMember for a memory.
+func MemoryMember(r messages.MemoryRevision) api.MemoryRevision {
+	out := api.MemoryRevision{
+		Id: r.MemoryID, Channel: r.ChannelID, Revision: r.Revision, Content: r.Content,
+		CreatedAt: api.Time(r.CreatedAt), CreatedBy: r.CreatedBy, UpdatedAt: api.Time(r.UpdatedAt), UpdatedBy: r.UpdatedBy,
+	}
+	if r.Subject != "" {
+		out.Subject = &r.Subject
+	}
+	if len(r.Tags) > 0 {
+		out.Tags = &r.Tags
+	}
+	if len(r.Metadata) > 0 {
+		m := api.Metadata(r.Metadata)
+		out.Metadata = &m
+	}
+	if len(r.Context) > 0 {
+		c := api.Context(r.Context)
+		out.Context = &c
 	}
 	return out
 }

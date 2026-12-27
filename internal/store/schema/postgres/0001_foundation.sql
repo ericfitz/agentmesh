@@ -243,7 +243,7 @@ CREATE TABLE acl_groups (
     CONSTRAINT aclg_pk PRIMARY KEY (channel_id, group_name)
 )
 
--- +stmt table messages(seq,channel_id,sender_id,sender_kind,session_id,display_name,created_at,msg_type,subject,content,reply_to,thread_root,redacted,size_bytes,task_id,task_revision)
+-- +stmt table messages(seq,channel_id,sender_id,sender_kind,session_id,display_name,created_at,msg_type,subject,content,reply_to,thread_root,redacted,size_bytes,task_id,task_revision,memory_id,memory_revision)
 CREATE TABLE messages (
     seq bigint NOT NULL,
     channel_id bigint NOT NULL CONSTRAINT msg_channel_id_fk REFERENCES channels (id),
@@ -263,9 +263,12 @@ CREATE TABLE messages (
     size_bytes bigint NOT NULL CONSTRAINT msg_size_bytes_ck CHECK (size_bytes >= 1),
     task_id bigint,
     task_revision bigint,
+    memory_id bigint,
+    memory_revision bigint,
     CONSTRAINT msg_pk PRIMARY KEY (seq),
     CONSTRAINT msg_content_ck CHECK ((content IS NOT NULL AND msg_type = 'chat' AND redacted = false) OR (content IS NULL AND (msg_type <> 'chat' OR redacted = true))),
-    CONSTRAINT msg_task_ck CHECK ((msg_type = 'task' AND task_id IS NOT NULL AND task_revision IS NOT NULL) OR (msg_type <> 'task' AND task_id IS NULL AND task_revision IS NULL))
+    CONSTRAINT msg_task_ck CHECK ((msg_type = 'task' AND task_id IS NOT NULL AND task_revision IS NOT NULL) OR (msg_type <> 'task' AND task_id IS NULL AND task_revision IS NULL)),
+    CONSTRAINT msg_memory_ck CHECK ((msg_type = 'memory' AND memory_id IS NOT NULL AND memory_revision IS NOT NULL) OR (msg_type <> 'memory' AND memory_id IS NULL AND memory_revision IS NULL))
 )
 
 -- +stmt index msg_channel_seq_ix messages(channel_id,seq)
@@ -279,6 +282,9 @@ CREATE INDEX msg_sender_id_ix ON messages (sender_id)
 
 -- +stmt index msg_task_rev_uq messages(task_id,task_revision) unique
 CREATE UNIQUE INDEX msg_task_rev_uq ON messages (task_id, task_revision)
+
+-- +stmt index msg_memory_rev_uq messages(memory_id,memory_revision) unique
+CREATE UNIQUE INDEX msg_memory_rev_uq ON messages (memory_id, memory_revision)
 
 -- +stmt table message_metadata(seq,meta_key,meta_value)
 CREATE TABLE message_metadata (
@@ -366,6 +372,49 @@ CREATE TABLE task_revision_refs (
 
 -- +stmt index trref_target_id_ix task_revision_refs(target_id)
 CREATE INDEX trref_target_id_ix ON task_revision_refs (target_id)
+
+-- +stmt table memories(id,channel_id,revision,accessed_at)
+CREATE TABLE memories (
+    id bigint GENERATED ALWAYS AS IDENTITY (MAXVALUE 9007199254740991),
+    channel_id bigint NOT NULL CONSTRAINT mem_channel_id_fk REFERENCES channels (id),
+    revision bigint NOT NULL CONSTRAINT mem_revision_ck CHECK (revision >= 1),
+    accessed_at timestamptz(3) NOT NULL,
+    CONSTRAINT mem_pk PRIMARY KEY (id)
+)
+
+-- +stmt index mem_channel_id_ix memories(channel_id)
+CREATE INDEX mem_channel_id_ix ON memories (channel_id)
+
+-- +stmt table memory_revisions(memory_id,revision,subject,content,size_bytes)
+CREATE TABLE memory_revisions (
+    memory_id bigint NOT NULL CONSTRAINT mrev_memory_id_fk REFERENCES memories (id),
+    revision bigint NOT NULL CONSTRAINT mrev_revision_ck CHECK (revision >= 1),
+    subject text COLLATE "C" CONSTRAINT mrev_subject_len CHECK (octet_length(subject) <= 200),
+    content text COLLATE "C" NOT NULL CONSTRAINT mrev_content_len CHECK (octet_length(content) <= 65536),
+    size_bytes bigint NOT NULL CONSTRAINT mrev_size_bytes_ck CHECK (size_bytes >= 1),
+    CONSTRAINT mrev_pk PRIMARY KEY (memory_id, revision)
+)
+
+-- +stmt table memory_revision_maps(memory_id,revision,map_kind,map_key,map_value)
+CREATE TABLE memory_revision_maps (
+    memory_id bigint NOT NULL,
+    revision bigint NOT NULL,
+    map_kind text COLLATE "C" NOT NULL CONSTRAINT mrmap_map_kind_len CHECK (octet_length(map_kind) <= 8)
+        CONSTRAINT mrmap_map_kind_ck CHECK (map_kind IN ('metadata', 'context')),
+    map_key text COLLATE "C" NOT NULL CONSTRAINT mrmap_map_key_len CHECK (octet_length(map_key) <= 64),
+    map_value text COLLATE "C" NOT NULL CONSTRAINT mrmap_map_value_len CHECK (octet_length(map_value) <= 1024),
+    CONSTRAINT mrmap_pk PRIMARY KEY (memory_id, revision, map_kind, map_key),
+    CONSTRAINT mrmap_revision_fk FOREIGN KEY (memory_id, revision) REFERENCES memory_revisions (memory_id, revision)
+)
+
+-- +stmt table memory_revision_tags(memory_id,revision,tag)
+CREATE TABLE memory_revision_tags (
+    memory_id bigint NOT NULL,
+    revision bigint NOT NULL,
+    tag text COLLATE "C" NOT NULL CONSTRAINT mrtag_tag_len CHECK (octet_length(tag) <= 32),
+    CONSTRAINT mrtag_pk PRIMARY KEY (memory_id, revision, tag),
+    CONSTRAINT mrtag_revision_fk FOREIGN KEY (memory_id, revision) REFERENCES memory_revisions (memory_id, revision)
+)
 
 -- +stmt table sessions(id,identity_id,display_name,hint,resume_hash,opened_at,lease_expires_at,closed_at,next_batch_no,last_acked_batch,pending_batch_no,watch_generation)
 CREATE TABLE sessions (
@@ -540,6 +589,18 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON task_revision_maps TO ${RUNTIME_ROLE}
 
 -- +stmt grant
 GRANT SELECT, INSERT, UPDATE, DELETE ON task_revision_refs TO ${RUNTIME_ROLE}
+
+-- +stmt grant
+GRANT SELECT, INSERT, UPDATE, DELETE ON memories TO ${RUNTIME_ROLE}
+
+-- +stmt grant
+GRANT SELECT, INSERT, UPDATE, DELETE ON memory_revisions TO ${RUNTIME_ROLE}
+
+-- +stmt grant
+GRANT SELECT, INSERT, UPDATE, DELETE ON memory_revision_maps TO ${RUNTIME_ROLE}
+
+-- +stmt grant
+GRANT SELECT, INSERT, UPDATE, DELETE ON memory_revision_tags TO ${RUNTIME_ROLE}
 
 -- +stmt grant
 GRANT SELECT, INSERT, UPDATE, DELETE ON sessions TO ${RUNTIME_ROLE}
