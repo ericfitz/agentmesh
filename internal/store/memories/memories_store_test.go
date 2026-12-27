@@ -389,56 +389,52 @@ func TestRule_memory_07(t *testing.T) {
 	})
 }
 
-func TestMemory_GetRacesDelete(t *testing.T) {
+// TestMemory_ReadRacesDelete: a read held after its head read, while a delete
+// commits, is ErrNotFound.
+func TestMemory_ReadRacesDelete(t *testing.T) {
+	history := func(before int64) func(context.Context, *Store, *sql.DB, int64, int64) error {
+		return func(ctx context.Context, s *Store, db *sql.DB, ch, memory int64) error {
+			_, _, err := s.History(ctx, db, ch, memory, before, 10)
+			return err
+		}
+	}
+	reads := []struct {
+		name, point string
+		read        func(context.Context, *Store, *sql.DB, int64, int64) error
+	}{
+		{"get", "memories.get.after_head", func(ctx context.Context, s *Store, db *sql.DB, ch, memory int64) error {
+			_, err := s.Get(ctx, db, ch, memory)
+			return err
+		}},
+		{"history from the newest", "memories.history.after_head", history(0)},
+		{"history with before", "memories.history.after_head", history(2)},
+	}
 	storetest.EachEngine(t, func(t *testing.T, env *storetest.Env) {
 		x := fixture.NewAgent(t, env)
 		ch := fixture.NewMemoryChannel(t, env, x)
 		a := actor(t, env, x)
-		made, err := create(t.Context(), env, ch, a, full())
-		check(t, err)
-		reached, release := hook.Pause(t, "memories.get.after_head")
-		done := make(chan error, 1)
-		go func() {
-			_, err := NewStore(env.DB).Get(t.Context(), env.DB.SQL(), ch, made.MemoryID)
-			done <- err
-		}()
-		select {
-		case <-reached:
-		case err := <-done:
-			t.Fatalf("get ended before the hook: %v", err)
-		}
-		_, err = remove(t.Context(), env, ch, made.MemoryID, a)
-		check(t, err)
-		release()
-		if err := <-done; !errors.Is(err, ports.ErrNotFound) {
-			t.Fatalf("get = %v, want ErrNotFound", err)
-		}
-	})
-}
-
-func TestMemory_HistoryRacesDelete(t *testing.T) {
-	storetest.EachEngine(t, func(t *testing.T, env *storetest.Env) {
-		x := fixture.NewAgent(t, env)
-		ch := fixture.NewMemoryChannel(t, env, x)
-		a := actor(t, env, x)
-		made, err := create(t.Context(), env, ch, a, full())
-		check(t, err)
-		reached, release := hook.Pause(t, "memories.history.after_head")
-		done := make(chan error, 1)
-		go func() {
-			_, _, err := NewStore(env.DB).History(t.Context(), env.DB.SQL(), ch, made.MemoryID, 0, 10)
-			done <- err
-		}()
-		select {
-		case <-reached:
-		case err := <-done:
-			t.Fatalf("history ended before the hook: %v", err)
-		}
-		_, err = remove(t.Context(), env, ch, made.MemoryID, a)
-		check(t, err)
-		release()
-		if err := <-done; !errors.Is(err, ports.ErrNotFound) {
-			t.Fatalf("history = %v, want ErrNotFound", err)
+		for _, r := range reads {
+			t.Run(r.name, func(t *testing.T) {
+				made, err := create(t.Context(), env, ch, a, full())
+				check(t, err)
+				content := "new"
+				_, err = edit(t.Context(), env, ch, made.MemoryID, a, Patch{Content: &content})
+				check(t, err)
+				reached, release := hook.Pause(t, r.point)
+				done := make(chan error, 1)
+				go func() { done <- r.read(t.Context(), NewStore(env.DB), env.DB.SQL(), ch, made.MemoryID) }()
+				select {
+				case <-reached:
+				case err := <-done:
+					t.Fatalf("the read ended before the hook: %v", err)
+				}
+				_, err = remove(t.Context(), env, ch, made.MemoryID, a)
+				check(t, err)
+				release()
+				if err := <-done; !errors.Is(err, ports.ErrNotFound) {
+					t.Fatalf("read = %v, want ErrNotFound", err)
+				}
+			})
 		}
 	})
 }

@@ -41,7 +41,7 @@ tags:
 - name: Inspection
   description: The write-inspection webhook the server calls (inspect-01 to inspect-08).
 - name: Memory
-  description: Memories.
+  description: Memories. An operation here on a channel of a kind other than `memory` is refused with `validation` on `channel_id` (memory-08). An edit that changes nothing writes nothing (memory-02). An edit is charged the whole stored size of the revision it writes against `rate_write_bytes_per_minute`, and over the limit it is `rate_limited` and writes nothing (api-30).
 - name: Message
   description: Messages and history.
 - name: Meta

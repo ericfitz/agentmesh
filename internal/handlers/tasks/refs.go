@@ -211,7 +211,7 @@ func (h Handlers) lockLists(ctx context.Context, tx *sql.Tx, lp access.Principal
 	lists := append(slices.Collect(maps.Keys(blockLists)), own)
 	slices.Sort(lists)
 	for _, list := range lists {
-		ch, acl, err := h.lockList(ctx, tx, list)
+		ch, acl, err := kit.LockChannel(ctx, tx, h.s.Channels, list)
 		if err != nil {
 			return view, nil, err
 		}

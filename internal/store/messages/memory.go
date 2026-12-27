@@ -118,14 +118,10 @@ func (s *Store) WriteMemoryRevision(ctx context.Context, tx *sql.Tx, r MemoryRev
 }
 
 // AppendMemory inserts the revision's message. The caller holds the channel's
-// row lock. It returns r as stored, with Seq, UpdatedBy, UpdatedAt, SessionID
+// row lock and passes r as StoredMemoryRevision returns it. It returns r with Seq, UpdatedBy, UpdatedAt, SessionID
 // and DisplayName set, and for revision 1 CreatedBy and CreatedAt. As in
 // AppendTasks, no statement follows the insert.
 func (s *Store) AppendMemory(ctx context.Context, tx *sql.Tx, sender access.IdentityView, session *access.SessionView, r MemoryRevision) (MemoryRevision, error) {
-	r, err := StoredMemoryRevision(r)
-	if err != nil {
-		return MemoryRevision{}, err
-	}
 	_, size := MemorySizes(r)
 	w, err := s.appendRevisions(ctx, tx, "memory", sender, session,
 		[]revisionMessage{{r.ChannelID, size, RevisionKey{r.MemoryID, r.Revision}}})

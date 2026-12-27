@@ -54,7 +54,11 @@ func writeMemory(ctx context.Context, env *storetest.Env, sender access.Identity
 		if err := s.WriteMemoryRevision(ctx, tx, rev); err != nil {
 			return err
 		}
-		out, err = s.AppendMemory(ctx, tx, sender, nil, rev)
+		stored, err := messages.StoredMemoryRevision(rev)
+		if err != nil {
+			return err
+		}
+		out, err = s.AppendMemory(ctx, tx, sender, nil, stored)
 		return err
 	})
 	return out, err

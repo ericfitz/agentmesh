@@ -15,6 +15,7 @@ import (
 	"github.com/ericfitz/agentmesh/internal/middleware"
 	"github.com/ericfitz/agentmesh/internal/problem"
 	"github.com/ericfitz/agentmesh/internal/store"
+	"github.com/ericfitz/agentmesh/internal/store/channels"
 	storedelivery "github.com/ericfitz/agentmesh/internal/store/delivery"
 	"github.com/ericfitz/agentmesh/internal/store/dialect"
 	"github.com/ericfitz/agentmesh/internal/store/idrow"
@@ -291,6 +292,33 @@ func (a *Attempt) write(outcome string, extra ...slog.Attr) {
 		attrs = append(attrs, extra...)
 	}
 	Audit(a.ctx, a.log, a.op, a.target, outcome, attrs...)
+}
+
+// AuthorizeChannel repeats the channel decision for op, before a write runs or
+// is replayed (Authorizer).
+func AuthorizeChannel(ctx context.Context, d Deps, s *channels.Store, p access.Principal, op string, channel int64) error {
+	ch, acl, sub, err := s.Load(ctx, d.DB.SQL(), p.IdentityID(), channel)
+	if err != nil {
+		return err
+	}
+	dec, err := access.DecideChannel(&p, op, ch.View, acl, sub, d.Settings.Access)
+	if err != nil {
+		return err
+	}
+	if !dec.Allowed() {
+		return Denied(dec)
+	}
+	return nil
+}
+
+// LockChannel locks the channel's row and reads its ACL under it.
+func LockChannel(ctx context.Context, tx *sql.Tx, s *channels.Store, channel int64) (access.ChannelView, []access.Entry, error) {
+	ch, err := s.LockLive(ctx, tx, channel)
+	if err != nil {
+		return access.ChannelView{}, nil, err
+	}
+	acl, err := s.ACL(ctx, tx, channel)
+	return ch.View, acl, err
 }
 
 // LockCaller locks the caller's identities row and the others' in ascending id

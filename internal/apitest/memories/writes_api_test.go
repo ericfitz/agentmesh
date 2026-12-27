@@ -132,8 +132,8 @@ func TestRule_channel_04(t *testing.T) {
 		t.Error("the memory channel is not listed")
 	}
 	ch := id(made)
-	refused(t, in, admin, 400, "validation", "", "POST", fmt.Sprintf("/v1/channels/%d/messages", ch), obj{"content": "x"})
-	refused(t, in, admin, 400, "validation", "", "PUT", fmt.Sprintf("/v1/channels/%d/subscription", ch), obj{})
+	refused(t, in, admin, 400, "validation", "channel_id", "POST", fmt.Sprintf("/v1/channels/%d/messages", ch), obj{"content": "x"})
+	refused(t, in, admin, 400, "validation", "channel_id", "PUT", fmt.Sprintf("/v1/channels/%d/subscription", ch), obj{})
 }
 
 func TestRule_memory_01(t *testing.T) {

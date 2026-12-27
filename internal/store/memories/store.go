@@ -8,6 +8,7 @@ import (
 	"errors"
 	"time"
 
+	"github.com/ericfitz/agentmesh/internal/cursor"
 	"github.com/ericfitz/agentmesh/internal/store"
 	"github.com/ericfitz/agentmesh/internal/store/channels"
 	"github.com/ericfitz/agentmesh/internal/store/dialect"
@@ -77,6 +78,12 @@ func (s *Store) History(ctx context.Context, q dialect.Queryer, channel, memory,
 	hook.Reach(ctx, "memories.history.after_head")
 	// The page is chosen from the sizes, before any content is read.
 	rest, err := s.messages.RevisionSizes(ctx, q, "memory", memory, before, limit)
+	if errors.Is(err, cursor.ErrInvalid) {
+		// A delete since the head read takes before's message too.
+		if _, _, err := s.head(ctx, q, channel, memory); err != nil {
+			return nil, 0, err
+		}
+	}
 	if err != nil {
 		return nil, 0, err
 	}
@@ -91,8 +98,9 @@ func (s *Store) History(ctx context.Context, q dialect.Queryer, channel, memory,
 			items = append(items, Item{r, accessed})
 		}
 	}
-	// Deleted since its head was read, before or after its sizes were.
-	if len(items) == 0 || len(items) < len(keys) {
+	// Deleted since its head was read, before or after its sizes were: a delete
+	// takes every revision at once, so a page is never partly gone.
+	if len(items) == 0 {
 		if _, _, err := s.head(ctx, q, channel, memory); err != nil {
 			return nil, 0, err
 		}

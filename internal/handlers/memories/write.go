@@ -48,7 +48,7 @@ func (h Handlers) run(ctx context.Context, p *access.Principal, w write) (api.Cr
 		if session, err = w.session(ctx); err != nil {
 			return err
 		}
-		return h.authorize(ctx, *p, w.op, w.channel)
+		return kit.AuthorizeChannel(ctx, h.d, h.s.Channels, *p, w.op, w.channel)
 	}), func(ctx context.Context, tx *sql.Tx) (ports.IdemResult, error) {
 		l, err := w.lock(ctx, tx)
 		if err != nil {
@@ -159,7 +159,7 @@ func (h Handlers) CreateMemory(ctx context.Context, req api.CreateMemoryRequestO
 			if err != nil {
 				return locked{}, err
 			}
-			view, entries, err := h.lockChannel(ctx, tx, req.ChannelId)
+			view, entries, err := kit.LockChannel(ctx, tx, h.s.Channels, req.ChannelId)
 			if err != nil {
 				return locked{}, err
 			}
@@ -230,7 +230,7 @@ func (h Handlers) EditMemory(ctx context.Context, req api.EditMemoryRequestObjec
 			if err != nil {
 				return locked{}, err
 			}
-			view, entries, err := h.lockChannel(ctx, tx, req.ChannelId)
+			view, entries, err := kit.LockChannel(ctx, tx, h.s.Channels, req.ChannelId)
 			if err != nil {
 				return locked{}, err
 			}
@@ -287,7 +287,7 @@ func (h Handlers) DeleteMemory(ctx context.Context, req api.DeleteMemoryRequestO
 			if err != nil {
 				return locked{}, err
 			}
-			view, entries, err := h.lockChannel(ctx, tx, req.ChannelId)
+			view, entries, err := kit.LockChannel(ctx, tx, h.s.Channels, req.ChannelId)
 			if err != nil {
 				return locked{}, err
 			}

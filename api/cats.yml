@@ -15,8 +15,10 @@ options:
   # Disabling them keeps property-level examples while restoring field fuzzing.
   useSchemaExamples: false
   useRequestBodyExamples: false
-  # Three answers that are correct whatever fuzzer expected otherwise, each
-  # matched on its exact body (every other 400, 409 and 501 stays a finding):
+  # Four answers that are correct whatever fuzzer expected otherwise, each
+  # matched on its exact body (every other 400, 409 and 501 stays a finding).
+  # The patterns are not tied to a path or method; the last one, on the 409
+  # detail, applies to every operation.
   # - 501 naming rename_channel: InvalidReferencesFields puts a literal ? after
   #   the channel ID of PATCH task, so the request is PATCH /v1/channels/{id}.
   #   Remove when rename_channel is implemented.

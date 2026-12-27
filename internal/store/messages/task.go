@@ -314,7 +314,35 @@ func (s *Store) TaskRevisions(ctx context.Context, q dialect.Queryer, keys []Rev
 	if len(keys) == 0 {
 		return out, nil
 	}
+	// The revision rows are read last, as in MemoryRevisions: one deleted
+	// meanwhile is then absent, never returned without its maps or references.
+	metadata, contexts, err := s.revisionMaps(ctx, q, "task", keys)
+	if err != nil {
+		return nil, err
+	}
 	b := &query{dialect.Binder{D: s.db.Dialect()}}
+	refs, err := q.QueryContext(ctx, "SELECT task_id, revision, ref_type, target_id FROM task_revision_refs WHERE (task_id, revision)"+inKeys(b, keys)+" ORDER BY ordinal", b.Args...) //nolint:gosec // only dialect placeholders are interpolated
+	if err != nil {
+		return nil, s.db.Describe("messages: task references", err)
+	}
+	defer func() { _ = refs.Close() }()
+	references := map[RevisionKey][]TaskRef{}
+	for refs.Next() {
+		var key RevisionKey
+		var ref TaskRef
+		if err := refs.Scan(&key.ID, &key.Revision, &ref.Type, &ref.Target); err != nil {
+			return nil, s.db.Describe("messages: task reference scan", err)
+		}
+		references[key] = append(references[key], ref)
+	}
+	if err := refs.Err(); err != nil {
+		return nil, s.db.Describe("messages: task references", err)
+	}
+	if err := refs.Close(); err != nil {
+		return nil, s.db.Describe("messages: task references", err)
+	}
+
+	b = &query{dialect.Binder{D: s.db.Dialect()}}
 	rows, err := q.QueryContext(ctx, "SELECT r.task_id, h.channel_id, r.revision, CASE WHEN h.is_comment = "+b.Bind(b.D.Bool(true))+" THEN 1 ELSE 0 END,"+
 		" r.subject, r.description, r.status, r.rank_key, r.owner_id, r.parent_id, r.priority, r.leased_until, r.reclaimed_from, r.reclaimed_at,"+
 		" m.seq, m.sender_id, m.created_at, m.session_id, m.display_name,"+
@@ -368,36 +396,9 @@ func (s *Store) TaskRevisions(ctx context.Context, q dialect.Queryer, keys []Rev
 		return nil, s.db.Describe("messages: task revisions", err)
 	}
 
-	metadata, contexts, err := s.revisionMaps(ctx, q, "task", keys)
-	if err != nil {
-		return nil, err
-	}
 	for key, r := range out {
-		r.Metadata, r.Context = metadata[key], contexts[key]
+		r.Metadata, r.Context, r.References = metadata[key], contexts[key], references[key]
 		out[key] = r
-	}
-
-	b = &query{dialect.Binder{D: s.db.Dialect()}}
-	refs, err := q.QueryContext(ctx, "SELECT task_id, revision, ref_type, target_id FROM task_revision_refs WHERE (task_id, revision)"+inKeys(b, keys)+" ORDER BY ordinal", b.Args...) //nolint:gosec // only dialect placeholders are interpolated
-	if err != nil {
-		return nil, s.db.Describe("messages: task references", err)
-	}
-	defer func() { _ = refs.Close() }()
-	for refs.Next() {
-		var key RevisionKey
-		var ref TaskRef
-		if err := refs.Scan(&key.ID, &key.Revision, &ref.Type, &ref.Target); err != nil {
-			return nil, s.db.Describe("messages: task reference scan", err)
-		}
-		r, ok := out[key]
-		if !ok {
-			continue
-		}
-		r.References = append(r.References, ref)
-		out[key] = r
-	}
-	if err := refs.Err(); err != nil {
-		return nil, s.db.Describe("messages: task references", err)
 	}
 	return out, nil
 }

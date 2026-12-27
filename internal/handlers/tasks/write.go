@@ -70,7 +70,7 @@ func (h Handlers) run(ctx context.Context, p *access.Principal, w write) (api.Cr
 		if session, err = w.session(ctx); err != nil {
 			return err
 		}
-		return h.authorize(ctx, *p, w.op, w.list)
+		return kit.AuthorizeChannel(ctx, h.d, h.s.Channels, *p, w.op, w.list)
 	}), func(ctx context.Context, tx *sql.Tx) (ports.IdemResult, error) {
 		// The owner is checked before anything about the task is learned, with
 		// no lock on its row: a retired owner is reclaimed later (task-11).
@@ -153,16 +153,6 @@ func (h Handlers) replay(ctx context.Context, p access.Principal, list int64, re
 		return api.CreateTask201JSONResponseBody{}, err
 	}
 	return body(items[0], true)
-}
-
-// lockList locks the list's row and reads its ACL under it.
-func (h Handlers) lockList(ctx context.Context, tx *sql.Tx, list int64) (access.ChannelView, []access.Entry, error) {
-	ch, err := h.s.Channels.LockLive(ctx, tx, list)
-	if err != nil {
-		return access.ChannelView{}, nil, err
-	}
-	acl, err := h.s.Channels.ACL(ctx, tx, list)
-	return ch.View, acl, err
 }
 
 // notTaskList refuses a channel of another kind (task-18). The kind never

@@ -186,6 +186,12 @@ func (s *Store) History(ctx context.Context, q dialect.Queryer, list, task, befo
 		return nil, 0, err
 	}
 	rest, err := s.messages.RevisionSizes(ctx, q, "task", task, before, limit)
+	if errors.Is(err, cursor.ErrInvalid) {
+		// A delete since the head read takes before's message too.
+		if _, _, err := s.head(ctx, q, list, task); err != nil {
+			return nil, 0, err
+		}
+	}
 	if err != nil {
 		return nil, 0, err
 	}
