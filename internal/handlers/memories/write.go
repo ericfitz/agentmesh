@@ -22,6 +22,7 @@ type write struct {
 	channel int64
 	status  int
 	context *api.Context
+	nothing string // the reason of restore's and clear's refusal
 	session func(context.Context) (*access.SessionView, error)
 	// lock takes the locks and decides again on them.
 	lock   func(context.Context, *sql.Tx) (locked, error)
@@ -60,12 +61,12 @@ func (h Handlers) run(ctx context.Context, p *access.Principal, w write) (api.Cr
 		}
 		it, err := w.change(ctx, tx, actor)
 		if err != nil {
-			return storeResult(err)
+			return storeResult(err, w.nothing)
 		}
 		// Nothing but the receipt's completion may run after the store call:
 		// the commit_order counter is held.
 		if w.status != http.StatusNoContent {
-			if out, err = body(it, access.MayRead(l.principal, l.channel, l.acl, h.d.Settings.Access)); err != nil {
+			if out, err = body(it, access.MayRead(l.principal, l.channel, l.acl, h.d.Settings.Access), l.principal.Kind() == access.Human); err != nil {
 				return ports.IdemResult{}, err
 			}
 		}
@@ -101,14 +102,14 @@ func (h Handlers) replay(ctx context.Context, p access.Principal, channel int64,
 	if !access.MayRead(p, ch.View, acl, h.d.Settings.Access) {
 		return receipt(res.ID, res.Ref)
 	}
-	it, ok, err := h.s.Memories.Revision(ctx, h.d.DB.SQL(), channel, res.ID, res.Ref)
+	it, ok, err := h.s.Memories.Revision(ctx, h.d.DB.SQL(), channel, res.ID, res.Ref, p.Kind() != access.Human)
 	if err != nil {
 		return api.CreateMemory201JSONResponseBody{}, err
 	}
 	if !ok {
 		return receipt(res.ID, res.Ref)
 	}
-	return body(it, true)
+	return body(it, true, p.Kind() == access.Human)
 }
 
 // CreateMemory adds a memory to a memory channel (memory-01).

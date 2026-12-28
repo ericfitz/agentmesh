@@ -2,6 +2,7 @@ package memories
 
 import (
 	"context"
+	"log/slog"
 
 	"github.com/ericfitz/agentmesh/internal/access"
 	"github.com/ericfitz/agentmesh/internal/api"
@@ -33,11 +34,18 @@ func (h Handlers) GetMemory(ctx context.Context, req api.GetMemoryRequestObject)
 	if ch.View.Kind() != access.ChannelMemory {
 		return nil, notMemoryChannel()
 	}
-	it, err := h.s.Memories.Get(ctx, h.d.DB.SQL(), req.ChannelId, req.MemoryId)
+	human := p.Kind() == access.Human
+	it, err := h.s.Memories.Get(ctx, h.d.DB.SQL(), req.ChannelId, req.MemoryId, !human)
 	if err != nil {
 		return nil, kit.ReadProblem(h.d, err)
 	}
-	return api.GetMemory200JSONResponse{Body: toMemory(it)}, nil
+	// An agent's read is a serve (memory-30); the answer does not depend on it.
+	if !human {
+		if err := h.s.Memories.Serve(ctx, []int64{it.MemoryID}); err != nil {
+			h.log(ctx, slog.LevelWarn, "memory serve not counted", slog.Int64("memory_id", it.MemoryID), slog.String("error_class", h.d.DB.Class(err).String()))
+		}
+	}
+	return api.GetMemory200JSONResponse{Body: toMemory(it, human)}, nil
 }
 
 // GetMemoryHistory pages a memory's revisions, newest first (memory-07).
@@ -68,13 +76,14 @@ func (h Handlers) GetMemoryHistory(ctx context.Context, req api.GetMemoryHistory
 	if err != nil {
 		return nil, err
 	}
-	items, next, err := h.s.Memories.History(ctx, h.d.DB.SQL(), req.ChannelId, req.MemoryId, pg.After, pg.Limit)
+	human := p.Kind() == access.Human
+	items, next, err := h.s.Memories.History(ctx, h.d.DB.SQL(), req.ChannelId, req.MemoryId, pg.After, pg.Limit, !human)
 	if err != nil {
 		return nil, kit.ReadProblem(h.d, err)
 	}
 	out := make([]api.Memory, len(items))
 	for i, it := range items {
-		out[i] = toMemory(it)
+		out[i] = toMemory(it, human)
 	}
 	return api.GetMemoryHistory200JSONResponse{Body: api.MemoryHistoryPage{Items: out, NextCursor: pg.Next(next)}}, nil
 }

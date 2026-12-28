@@ -68,7 +68,7 @@ func shapeStatus(id string) int {
 // requests never count toward coverage of an operation.
 func TestRule_api_04_Responses(t *testing.T) {
 	in := apitest.StartReal(t)
-	admin := fixture.NewAgent(t, in.Env, fixture.WithAdmin())
+	admin := sweepAdmin(t, in)
 	implemented, err := handlers.Implemented()
 	if err != nil {
 		t.Fatal(err)

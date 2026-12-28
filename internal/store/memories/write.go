@@ -26,6 +26,10 @@ type Actor struct {
 	Charge  func(stored int64) error // called once, before the first row is written
 }
 
+// hidePruned says that a pruned memory does not exist for a (memory-41): for
+// everyone but a human.
+func (a Actor) hidePruned() bool { return a.Sender.Kind() != access.Human }
+
 // New is a memory to create.
 type New struct {
 	Subject, Content string
@@ -69,7 +73,7 @@ func (s *Store) Edit(ctx context.Context, tx *sql.Tx, channel, memory int64, a A
 	if err := s.lock(ctx, tx, channel); err != nil {
 		return Item{}, err
 	}
-	head, err := s.head(ctx, tx, channel, memory)
+	head, err := s.head(ctx, tx, channel, memory, a.hidePruned())
 	if err != nil {
 		return Item{}, err
 	}
@@ -125,7 +129,7 @@ func (s *Store) Delete(ctx context.Context, tx *sql.Tx, channel, memory int64, a
 	if err := s.lock(ctx, tx, channel); err != nil {
 		return none, err
 	}
-	head, err := s.head(ctx, tx, channel, memory)
+	head, err := s.head(ctx, tx, channel, memory, a.hidePruned())
 	if err != nil {
 		return none, err
 	}
@@ -208,7 +212,7 @@ func (s *Store) write(ctx context.Context, tx *sql.Tx, a Actor, r messages.Memor
 		}
 	}
 	// Read before the message: nothing follows that insert.
-	head, err := s.head(ctx, tx, r.ChannelID, r.MemoryID)
+	head, err := s.head(ctx, tx, r.ChannelID, r.MemoryID, false)
 	if err != nil {
 		return Item{}, err
 	}

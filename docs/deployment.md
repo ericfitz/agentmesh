@@ -19,11 +19,11 @@ and [`internal/handlers/search/handlers.go`](../internal/handlers/search/handler
 liveness (`/livez`), agent identity/OAuth/enrollment/credential operations,
 core chat channels/messages/history, the implemented delivery operations
 (subscriptions, sessions, `receive`, and `watch`), the task operations, the memory
-operations, and `search` in `text` mode. Every other operation in the contract
-(including `peek`, `memory_feedback`, `restore_memory` and `clear_memory_flag`),
-and a `semantic` or `hybrid` search, answers `not_implemented` if it reaches
-dispatch (the `Host` check, bearer authentication, declared size checks, and
-rate limits can answer first).
+operations (`memory_feedback`, `restore_memory` and `clear_memory_flag`
+included), and `search` in `text` mode. Every other operation in the contract
+(including `peek`), and a `semantic` or `hybrid` search, answers
+`not_implemented` if it reaches dispatch (the `Host` check, bearer
+authentication, declared size checks, and rate limits can answer first).
 
 ## Database accounts
 

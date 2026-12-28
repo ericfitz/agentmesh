@@ -41,9 +41,11 @@ type Item struct {
 	Served, Used      int64
 }
 
-// Get returns the current revision of a memory of the channel.
-func (s *Store) Get(ctx context.Context, q dialect.Queryer, channel, memory int64) (Item, error) {
-	it, err := s.head(ctx, q, channel, memory)
+// Get returns the current revision of a memory of the channel. With
+// hidePruned, set for an agent, a pruned memory is ports.ErrNotFound
+// (memory-41); so it is in every read here that takes it.
+func (s *Store) Get(ctx context.Context, q dialect.Queryer, channel, memory int64, hidePruned bool) (Item, error) {
+	it, err := s.head(ctx, q, channel, memory, hidePruned)
 	if err != nil {
 		return Item{}, err
 	}
@@ -56,8 +58,8 @@ func (s *Store) Get(ctx context.Context, q dialect.Queryer, channel, memory int6
 
 // Revision returns one stored revision for a replay. ok is false when the
 // revision or its memory is gone.
-func (s *Store) Revision(ctx context.Context, q dialect.Queryer, channel, memory, revision int64) (it Item, ok bool, err error) {
-	it, err = s.head(ctx, q, channel, memory)
+func (s *Store) Revision(ctx context.Context, q dialect.Queryer, channel, memory, revision int64, hidePruned bool) (it Item, ok bool, err error) {
+	it, err = s.head(ctx, q, channel, memory, hidePruned)
 	if err == nil {
 		it.MemoryRevision, err = s.revision(ctx, q, memory, revision)
 	}
@@ -73,8 +75,8 @@ func (s *Store) Revision(ctx context.Context, q dialect.Queryer, channel, memory
 // History returns the memory's revisions below `before` (0: from the newest),
 // newest first. next is the last returned revision when older ones remain,
 // else 0.
-func (s *Store) History(ctx context.Context, q dialect.Queryer, channel, memory, before int64, limit int) (items []Item, next int64, err error) {
-	head, err := s.head(ctx, q, channel, memory)
+func (s *Store) History(ctx context.Context, q dialect.Queryer, channel, memory, before int64, limit int, hidePruned bool) (items []Item, next int64, err error) {
+	head, err := s.head(ctx, q, channel, memory, hidePruned)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -83,7 +85,7 @@ func (s *Store) History(ctx context.Context, q dialect.Queryer, channel, memory,
 	rest, err := s.messages.RevisionSizes(ctx, q, "memory", memory, before, limit)
 	if errors.Is(err, cursor.ErrInvalid) {
 		// A delete since the head read takes before's message too.
-		if _, err := s.head(ctx, q, channel, memory); err != nil {
+		if _, err := s.head(ctx, q, channel, memory, hidePruned); err != nil {
 			return nil, 0, err
 		}
 	}
@@ -106,7 +108,7 @@ func (s *Store) History(ctx context.Context, q dialect.Queryer, channel, memory,
 	// Deleted since its head was read, before or after its sizes were: a delete
 	// takes every revision at once, so a page is never partly gone.
 	if len(items) == 0 {
-		if _, err := s.head(ctx, q, channel, memory); err != nil {
+		if _, err := s.head(ctx, q, channel, memory, hidePruned); err != nil {
 			return nil, 0, err
 		}
 	}
@@ -118,8 +120,8 @@ func (s *Store) History(ctx context.Context, q dialect.Queryer, channel, memory,
 
 // head reads the head of a memory of the channel: an Item with the current
 // revision's number and the head's fields. A memory of another channel is as
-// unknown as one that does not exist.
-func (s *Store) head(ctx context.Context, q dialect.Queryer, channel, memory int64) (it Item, err error) {
+// unknown as one that does not exist, and so is a pruned one with hidePruned.
+func (s *Store) head(ctx context.Context, q dialect.Queryer, channel, memory int64, hidePruned bool) (it Item, err error) {
 	var flagged sql.NullTime
 	p := s.db.Dialect().Placeholder
 	//nolint:gosec // dialect text only; values are bound
@@ -130,6 +132,9 @@ func (s *Store) head(ctx context.Context, q dialect.Queryer, channel, memory int
 	}
 	if err != nil {
 		return Item{}, s.db.Describe("memories: head", err)
+	}
+	if hidePruned && it.Pruned {
+		return Item{}, ports.ErrNotFound
 	}
 	it.AccessedAt, it.Incorrect = it.AccessedAt.UTC(), flagged.Valid
 	return it, nil

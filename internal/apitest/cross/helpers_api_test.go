@@ -58,7 +58,34 @@ func sweepWrites(t *testing.T, in *apitest.Instance, admin fixture.Agent) map[st
 	reqs["createMemory"] = memoryRequests(notes, 0)["createMemory"]
 	reqs["editMemory"] = memoryRequests(notes, memory())["editMemory"]
 	reqs["deleteMemory"] = memoryRequests(notes, memory())["deleteMemory"]
+	feedback := func(memory int64, verdict string) accessRequest {
+		return accessRequest{"POST", "/v1/memories/feedback", map[string]any{"feedback": []any{map[string]any{"memory": memory, "verdict": verdict}}}}
+	}
+	reqs["memoryFeedback"] = feedback(memory(), "used")
+	wrong := memory()
+	if st, _ := feedback(wrong, "incorrect").do(t, in, &admin); st != 200 {
+		t.Fatalf("flag setup HTTP %d", st)
+	}
+	reqs["clearMemoryFlag"] = memoryRequests(notes, wrong)["clearMemoryFlag"]
+	old := memory()
+	d := in.Env.DB.Dialect()
+	if _, err := in.Env.Owner.ExecContext(t.Context(), "UPDATE memories SET pruned = "+d.Placeholder(1)+" WHERE id = "+d.Placeholder(2), d.Bool(true), old); err != nil { //nolint:gosec // dialect placeholders only
+		t.Fatal(err)
+	}
+	reqs["restoreMemory"] = memoryRequests(notes, old)["restoreMemory"]
 	return reqs
+}
+
+// sweepAdmin is the sweeps' caller: an administrator made a human by hand,
+// which restore and clear need (memory-42).
+func sweepAdmin(t *testing.T, in *apitest.Instance) fixture.Agent {
+	t.Helper()
+	a := fixture.NewAgent(t, in.Env, fixture.WithAdmin())
+	db := in.Env.DB
+	if _, err := db.SQL().ExecContext(t.Context(), "UPDATE identities SET kind='human' WHERE id="+db.Dialect().Placeholder(1), a.ID); err != nil {
+		t.Fatal(err)
+	}
+	return a
 }
 
 func newMemory(t *testing.T, in *apitest.Instance, a fixture.Agent, channel int64) int64 {

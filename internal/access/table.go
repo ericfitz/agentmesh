@@ -18,6 +18,7 @@ const (
 	reqOwnSession                               // access-40
 	reqUnsubscribe                              // access-15
 	reqCreation                                 // access-16
+	reqHumanWrite                               // a human with write on the channel (memory-42)
 )
 
 // table has one row per operation of the slice, keyed by snake_case name.
@@ -42,6 +43,7 @@ var table = map[string]requirement{
 	"list_identities": reqAuthenticated, // filtered by access-30
 	"list_channels":   reqAuthenticated, // filtered by access-13
 	"search":          reqAuthenticated, // filtered by search-20
+	"memory_feedback": reqAuthenticated, // filtered by memory-31
 	"open_session":    reqAuthenticated,
 
 	"create_enrollment_token": reqAdministrator,
@@ -71,6 +73,8 @@ var table = map[string]requirement{
 	"delete_memory":      reqWrite,
 	"get_memory":         reqRead,
 	"get_memory_history": reqRead,
+	"restore_memory":     reqHumanWrite,
+	"clear_memory_flag":  reqHumanWrite,
 	"get_task":           reqRead,
 	"list_tasks":         reqRead,
 	"list_task_comments": reqRead,

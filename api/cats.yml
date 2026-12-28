@@ -85,6 +85,10 @@ options:
 # DELETE .../tasks/{task_id}: the first valid request deletes the run's task and
 # every later one is rightly 404, so the fuzzers that expect 2xx again cannot
 # pass, as on DELETE subscription. DELETE .../memories/{memory_id} is the same.
+# POST .../memories/{memory_id}/restore and /clear-flag need a human (memory-42)
+# and the run's caller is an agent: every fuzzer that expects 2xx is rightly
+# refused with 403, and NewFields' undeclared parameter with 400 (api-05).
+# TestRule_memory_42 covers both.
 # GET sends no body, so a wrong Content-Type changes nothing and the 200 is right.
 # PUT subscription: the body and from are optional (api-04, delivery-11).
 # Fixture limitation: CATS chose an unreadable channel for these three cases.
@@ -160,6 +164,8 @@ options:
     - "POST /v1/channels/{channel_id}/tasks/{task_id}/defer=EmptyJsonBody;OnlyRequiredFields;RemoveFields;NullValuesInFields"
     - "DELETE /v1/channels/{channel_id}/tasks/{task_id}=DummyContentTypeHeaders;NewFields;InvalidReferencesFields;EmptyStringsInHeaders;OnlySpacesInHeaders;RemoveHeaders"
     - "DELETE /v1/channels/{channel_id}/memories/{memory_id}=DummyContentTypeHeaders;NewFields;InvalidReferencesFields;EmptyStringsInHeaders;OnlySpacesInHeaders;RemoveHeaders"
+    - "POST /v1/channels/{channel_id}/memories/{memory_id}/restore=HappyPath;OnlyRequiredFields;DummyContentTypeHeaders;NewFields;EmptyStringsInHeaders;OnlySpacesInHeaders;RemoveHeaders"
+    - "POST /v1/channels/{channel_id}/memories/{memory_id}/clear-flag=HappyPath;OnlyRequiredFields;DummyContentTypeHeaders;NewFields;EmptyStringsInHeaders;OnlySpacesInHeaders;RemoveHeaders"
 
 # Expected response codes of CATS fuzzers (CATS 16 reads them from this file).
 # A request whose Content-Type the operation does not accept is refused with

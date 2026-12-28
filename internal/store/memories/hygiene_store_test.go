@@ -11,6 +11,7 @@ import (
 
 	"github.com/ericfitz/agentmesh/internal/store/dialect"
 	"github.com/ericfitz/agentmesh/internal/store/fixture"
+	"github.com/ericfitz/agentmesh/internal/store/idrow"
 	"github.com/ericfitz/agentmesh/internal/store/ports"
 	"github.com/ericfitz/agentmesh/internal/store/storetest"
 )
@@ -183,6 +184,21 @@ func TestRule_memory_04_Flag(t *testing.T) {
 				r.Pruned = pruned
 				put(t, env, memory, r)
 				was := get(t, env, memory)
+				if pruned {
+					// Only a human may still edit it (memory-41).
+					if _, err := edit(t.Context(), env, ch, memory, a, Patch{}); !errors.Is(err, ports.ErrNotFound) {
+						t.Fatalf("an agent's edit of a pruned memory: %v", err)
+					}
+					if _, err := remove(t.Context(), env, ch, memory, a); !errors.Is(err, ports.ErrNotFound) {
+						t.Fatalf("an agent's delete of a pruned memory: %v", err)
+					}
+					d := env.DB.Dialect()
+					_, err := env.Owner.ExecContext(t.Context(), "UPDATE identities SET kind = 'human' WHERE id = "+d.Placeholder(1), a.Sender.ID()) //nolint:gosec // dialect placeholder only
+					check(t, err)
+					v, err := idrow.View(t.Context(), env.DB.SQL(), d, a.Sender.ID())
+					check(t, err)
+					a.Sender = v
+				}
 
 				same := "c"
 				it, err := edit(t.Context(), env, ch, memory, a, Patch{Content: &same})
@@ -294,7 +310,7 @@ func TestRule_memory_31_Store(t *testing.T) {
 		if got.Flagged != was.Flagged || got.FlaggedServed != was.FlaggedServed || got.Used != 2 {
 			t.Fatalf("second feedback %+v, was %+v", got, was)
 		}
-		it, err := NewStore(env.DB).Get(t.Context(), env.DB.SQL(), ch, memory)
+		it, err := NewStore(env.DB).Get(t.Context(), env.DB.SQL(), ch, memory, false)
 		check(t, err)
 		if !it.Incorrect || it.Used != 2 || it.Served != 9 {
 			t.Fatalf("item %+v", it)

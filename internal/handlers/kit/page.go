@@ -14,6 +14,9 @@ import (
 // Denied is the problem of a refused channel decision.
 func Denied(dec access.Decision) error {
 	if dec.Code() == problem.Forbidden {
+		if dec.Missing() == "human" {
+			return problem.New(dec.Code(), "Only a human may do this.")
+		}
 		return problem.New(dec.Code(), "The channel requires the "+dec.Missing()+" permission.")
 	}
 	return problem.New(dec.Code(), "The object was not found.")

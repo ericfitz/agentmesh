@@ -19,7 +19,7 @@ import (
 
 func TestRule_delivery_08_HeaderOnEveryWrite(t *testing.T) {
 	in := apitest.StartReal(t)
-	admin := fixture.NewAgent(t, in.Env, fixture.WithAdmin())
+	admin := sweepAdmin(t, in)
 	// Separate target sets keep the named and unnamed requests independent.
 	named, unnamed := sweepWrites(t, in, admin), sweepWrites(t, in, admin)
 	// delivery-08: every implemented mutating operation except the OAuth

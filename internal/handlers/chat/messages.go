@@ -226,7 +226,7 @@ func (h Handlers) GetHistory(ctx context.Context, req api.GetHistoryRequestObjec
 	if q.Before != nil && q.After != nil {
 		return nil, invalid("before", "cannot be combined with after")
 	}
-	filter := messages.HistoryQuery{ChannelID: req.ChannelId, Before: q.Before, After: q.After, Limit: 50, SenderID: q.Sender, ThreadRoot: q.ThreadRoot, Since: (*time.Time)(q.Since), Until: (*time.Time)(q.Until)}
+	filter := messages.HistoryQuery{HidePruned: p.Kind() != access.Human, ChannelID: req.ChannelId, Before: q.Before, After: q.After, Limit: 50, SenderID: q.Sender, ThreadRoot: q.ThreadRoot, Since: (*time.Time)(q.Since), Until: (*time.Time)(q.Until)}
 	if q.Limit != nil {
 		filter.Limit = *q.Limit
 	}

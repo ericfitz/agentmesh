@@ -155,6 +155,15 @@ type HistoryQuery struct {
 	ThreadRoot    *int64
 	SenderID      *int64
 	Since, Until  *time.Time // both inclusive
+	// HidePruned, set for an agent, leaves the messages of pruned memories out
+	// of the page and of the lowest retained seq (memory-41).
+	HidePruned bool
+}
+
+// unpruned is the condition HidePruned adds. It binds one value, so it is
+// built where its text goes.
+func (q *query) unpruned() string {
+	return " AND NOT EXISTS (SELECT 1 FROM memories p WHERE p.id = m.memory_id AND p.pruned = " + q.Bind(q.D.Bool(true)) + ")"
 }
 
 // HistoryPage is one page. Without After the items are newest first and
@@ -433,6 +442,9 @@ func historyPhase1Query(d dialect.Dialect, h HistoryQuery) (stmt string, q *quer
 	}
 	asc := h.After != nil
 	where, order := historyBounds(d.Engine(), channel, threadRoot, bound, asc)
+	if h.HidePruned {
+		where += q.unpruned()
+	}
 
 	filtered := h.SenderID != nil || h.Since != nil || h.Until != nil
 	budget = h.Limit
@@ -476,7 +488,7 @@ func (s *Store) History(ctx context.Context, qr dialect.Queryer, h HistoryQuery)
 	}
 	// Read lowest before Phase 1 so lowest_retained_seq cannot appear above
 	// items returned on the page when retention runs concurrently.
-	low, err := s.lowest(ctx, qr, h.ChannelID)
+	low, err := s.lowest(ctx, qr, h.ChannelID, h.HidePruned)
 	if err != nil {
 		return HistoryPage{}, err
 	}
@@ -550,11 +562,14 @@ func (s *Store) scanHistory(ctx context.Context, qr dialect.Queryer, q *query, s
 }
 
 // lowest is the channel's lowest retained seq, nil on an empty channel.
-func (s *Store) lowest(ctx context.Context, qr dialect.Queryer, channelID int64) (*int64, error) {
+func (s *Store) lowest(ctx context.Context, qr dialect.Queryer, channelID int64, hidePruned bool) (*int64, error) {
 	d := s.db.Dialect()
 	q := &query{dialect.Binder{D: d}}
 	channel := q.Bind(channelID)
 	where, order := historyBounds(d.Engine(), channel, "", "", true)
+	if hidePruned {
+		where += q.unpruned()
+	}
 	var low int64
 	err := qr.QueryRowContext(ctx,
 		"SELECT m.seq FROM messages m"+historySource(d.Engine(), channel)+where+

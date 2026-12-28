@@ -188,7 +188,8 @@ func LocksIdentity(id string) bool {
 		"issueToken", "updateClient", "revokeToken", "registerClient", "touchSession", "receive", "watch",
 		"createTask", "updateTask", "claimTask", "releaseTask",
 		"deferTask", "undeferTask", "deleteTask",
-		"createMemory", "editMemory", "deleteMemory":
+		"createMemory", "editMemory", "deleteMemory",
+		"memoryFeedback", "restoreMemory", "clearMemoryFlag":
 		return true
 	}
 	return false

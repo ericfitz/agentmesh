@@ -65,6 +65,42 @@ func (s *Store) Feedback(ctx context.Context, tx *sql.Tx, vs []Verdict) error {
 	return nil
 }
 
+// Places returns the channel of each of the memories that exists. With
+// hidePruned a pruned one is left out.
+func (s *Store) Places(ctx context.Context, q dialect.Queryer, ids []int64, hidePruned bool) (map[int64]int64, error) {
+	out := map[int64]int64{}
+	if len(ids) == 0 {
+		return out, nil
+	}
+	d := s.db.Dialect()
+	b := &dialect.Binder{D: d}
+	// The values are bound in the order of the text.
+	marks := make([]string, len(ids))
+	for i, id := range ids {
+		marks[i] = b.Bind(id)
+	}
+	stmt := "SELECT id, channel_id FROM memories WHERE id IN (" + strings.Join(marks, ", ") + ")"
+	if hidePruned {
+		stmt += " AND pruned = " + b.Bind(d.Bool(false))
+	}
+	rows, err := q.QueryContext(ctx, stmt, b.Args...)
+	if err != nil {
+		return nil, s.db.Describe("memories: places", err)
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var memory, channel int64
+		if err := rows.Scan(&memory, &channel); err != nil {
+			return nil, s.db.Describe("memories: places", err)
+		}
+		out[memory] = channel
+	}
+	if err := rows.Err(); err != nil {
+		return nil, s.db.Describe("memories: places", err)
+	}
+	return out, nil
+}
+
 // Serve counts one serve of each memory. It runs when ctx has ended too, and
 // gives up after serveWait.
 func (s *Store) Serve(ctx context.Context, ids []int64) error {
@@ -120,7 +156,7 @@ func (s *Store) Restore(ctx context.Context, tx *sql.Tx, channel, memory int64, 
 	if err := s.lock(ctx, tx, channel); err != nil {
 		return Item{}, err
 	}
-	if _, err := s.head(ctx, tx, channel, memory); err != nil {
+	if _, err := s.head(ctx, tx, channel, memory, false); err != nil {
 		return Item{}, err
 	}
 	d := s.db.Dialect()
@@ -147,7 +183,7 @@ func (s *Store) Restore(ctx context.Context, tx *sql.Tx, channel, memory int64, 
 	if n == 0 {
 		return Item{}, ErrNothingToClear
 	}
-	return s.Get(ctx, tx, channel, memory)
+	return s.Get(ctx, tx, channel, memory, false)
 }
 
 // Limits are the settings of the two pruning rules (memory-40). Either of a
