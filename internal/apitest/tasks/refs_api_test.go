@@ -9,13 +9,11 @@ import (
 	"reflect"
 	"slices"
 	"testing"
-	"time"
 
 	"github.com/ericfitz/agentmesh/internal/access"
 	"github.com/ericfitz/agentmesh/internal/apitest"
 	"github.com/ericfitz/agentmesh/internal/store/channels"
 	"github.com/ericfitz/agentmesh/internal/store/fixture"
-	"github.com/ericfitz/agentmesh/internal/store/hook"
 	storetasks "github.com/ericfitz/agentmesh/internal/store/tasks"
 )
 
@@ -89,39 +87,6 @@ func same(t *testing.T, what string, got, want any) {
 	}
 	if !bytes.Equal(g, w) {
 		t.Errorf("%s = %s, want %s", what, g, w)
-	}
-}
-
-// held starts a request that stops at point and returns the release, which
-// requires status want and returns the body.
-func held(t *testing.T, in *apitest.Instance, a fixture.Agent, point, method, path string, body any, hdr ...string) func(want int) []byte {
-	t.Helper()
-	reached, release := hook.Pause(t, point)
-	type answer struct {
-		status int
-		raw    []byte
-		err    error
-	}
-	done := make(chan answer, 1)
-	go func() {
-		status, raw, err := in.TryDo(t.Context(), method, path, &a, body, hdr...)
-		done <- answer{status, raw, err}
-	}()
-	select {
-	case <-reached:
-	case got := <-done:
-		t.Fatalf("answered before %s: %d %s %v", point, got.status, apitest.Redact(got.raw), got.err)
-	case <-time.After(30 * time.Second):
-		t.Fatalf("did not reach %s", point)
-	}
-	return func(want int) []byte {
-		t.Helper()
-		release()
-		got := <-done
-		if got.status != want || got.err != nil {
-			t.Fatalf("held %s HTTP %d %s %v, want %d", method, got.status, apitest.Redact(got.raw), got.err, want)
-		}
-		return got.raw
 	}
 }
 
@@ -231,7 +196,7 @@ func TestRule_task_22_Blocks(t *testing.T) {
 
 	// The caller loses write after the request was allowed, before it locks.
 	mine := id(create(t, in, a, own, obj{"subject": "mine"}))
-	answer := held(t, in, a, "tasks.walk.done", "POST", tasksURL(own),
+	answer := in.Held(t, a, "tasks.walk.done", "POST", tasksURL(own),
 		obj{"subject": "y", "references": []obj{{"type": "relates_to", "task": mine}}, "blocks": []obj{link(target, other)}})
 	setACL(t, in, other, grant(t, b, "read", "write"), grant(t, a, "read"))
 	ownBefore, otherBefore := messageCount(t, in, own), messageCount(t, in, other)
@@ -285,7 +250,7 @@ func TestRule_api_72_GraphRace(t *testing.T) {
 	in, a, l1, l2, t1, t2, want := cycle(t)
 	key := in.Env.Unique("race")
 	body := obj{"references": []obj{waitsFor(t2, l2)}}
-	answer := held(t, in, a, "tasks.walk.done", "PATCH", taskURL(l1, t1), body, "Idempotency-Key", key)
+	answer := in.Held(t, a, "tasks.walk.done", "PATCH", taskURL(l1, t1), body, "Idempotency-Key", key)
 	patch(t, in, a, l2, t2, obj{"references": []obj{waitsFor(t1, l1)}})
 	one, two := messageCount(t, in, l1), messageCount(t, in, l2)
 	if got := problemBody(t, answer(400)); !bytes.Equal(got, want) {
@@ -528,10 +493,66 @@ func TestRule_task_23_HeldReferences(t *testing.T) {
 	}
 
 	// Held is judged again under the lock.
-	answer := held(t, in, a, "tasks.walk.done", "PATCH", taskURL(own, task), obj{"references": refs})
+	answer := in.Held(t, a, "tasks.walk.done", "PATCH", taskURL(own, task), obj{"references": refs})
 	patch(t, in, a, own, task, obj{"references": []obj{waitsFor(added, 0)}})
 	before := messageCount(t, in, own)
 	if code, _, _ := in.Problem(t, answer(404)); code != "not_found" || messageCount(t, in, own) != before {
 		t.Errorf("a reference removed meanwhile: %s", code)
 	}
+}
+
+// Item 5 (#257): a write rechecks readability of referenced lists inside the
+// transaction so a caller who lost read before the transaction starts does not
+// receive the target's subject and status in the write's response.
+func TestTasks_WriteRechecksReferencedReadInTx(t *testing.T) {
+	in, a, own := setup(t)
+	other := fixture.NewTaskList(t, in.Env, a)
+	target := id(create(t, in, a, other, obj{"subject": "secret subject"}))
+	mine := id(create(t, in, a, own, obj{
+		"subject":    "mine",
+		"references": []obj{{"type": "relates_to", "task": target, "channel": other}},
+	}))
+
+	key := in.Env.Unique("recheck-read")
+	answer := in.Held(t, a, "idempotency.before_mutation", "POST", taskURL(own, mine)+"/claim", obj{}, "Idempotency-Key", key)
+	setACL(t, in, other)
+	raw := answer(200)
+
+	var got obj
+	if err := json.Unmarshal(raw, &got); err != nil {
+		t.Fatal(err)
+	}
+	refs, _ := got["references"].([]any)
+	if len(refs) != 1 {
+		t.Fatalf("references = %v, want 1", got["references"])
+	}
+	ref := refs[0].(map[string]any)
+	for _, field := range []string{"channel", "subject", "status"} {
+		if _, leaked := ref[field]; leaked {
+			t.Errorf("reference leaked %s after read revoked: %v", field, ref)
+		}
+	}
+}
+
+// Item 6 (#257): a cycle found by Walk is not stored or returned before the
+// locked access decision runs.
+func TestTasks_CycleValidationWaitsForLockedDecision(t *testing.T) {
+	in, a, list := setup(t)
+	t1 := id(create(t, in, a, list, obj{"subject": "one"}))
+	t2 := id(create(t, in, a, list, obj{"subject": "two", "references": []obj{waitsFor(t1, 0)}}))
+
+	key := in.Env.Unique("cycle-before-lock")
+	body := obj{"references": []obj{waitsFor(t2, 0)}}
+	answer := in.Held(t, a, "idempotency.before_mutation", "PATCH", taskURL(list, t1), body, "Idempotency-Key", key)
+	setACL(t, in, list, grant(t, a, "read"))
+	raw := answer(403)
+	if code, _, _ := in.Problem(t, raw); code != "forbidden" {
+		t.Fatalf("code %q, want forbidden: %s", code, apitest.Redact(raw))
+	}
+
+	// Restore write access, remove the cycle on t2, and retry with the same
+	// Idempotency-Key: no 400 validation problem may have been stored.
+	setACL(t, in, list, grant(t, a, "read", "write"))
+	patch(t, in, a, list, t2, obj{"references": []obj{}})
+	call(t, in, a, 200, "PATCH", taskURL(list, t1), body, "Idempotency-Key", key)
 }

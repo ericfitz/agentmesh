@@ -66,16 +66,33 @@ func (h Handlers) run(ctx context.Context, p *access.Principal, w write) (api.Cr
 	idem := ports.IdemRequest{IdentityID: p.IdentityID(), Operation: w.op, Key: key, Fingerprint: fp}
 	var session *access.SessionView
 	res, replayed, err := h.d.Idem.Run(ctx, idem, kit.Authorizer(h.d, p, func(ctx context.Context) error {
-		var err error
-		if session, err = w.session(ctx); err != nil {
+		if err := kit.AuthorizeChannel(ctx, h.d, h.s.Channels, *p, w.op, w.list); err != nil {
 			return err
 		}
-		return kit.AuthorizeChannel(ctx, h.d, h.s.Channels, *p, w.op, w.list)
+		var err error
+		session, err = w.session(ctx)
+		return err
 	}), func(ctx context.Context, tx *sql.Tx) (ports.IdemResult, error) {
+		// The cycle walk comes before any row lock (task-21), but a refusal or
+		// missing task is held until w.lock decides access under the locks.
+		var walked storetasks.Walked
+		var walkErr error
+		if w.references != nil || len(w.blocks) > 0 {
+			walked, walkErr = h.s.Tasks.Walk(ctx, tx, w.list, w.task, w.references, w.blocks)
+			if walkErr != nil {
+				if _, isRefusal := errors.AsType[*storetasks.Refusal](walkErr); !isRefusal && !errors.Is(walkErr, ports.ErrNotFound) {
+					return ports.IdemResult{}, walkErr
+				}
+			}
+		}
+		l, err := w.lock(ctx, tx)
+		if err != nil {
+			return ports.IdemResult{}, err
+		}
 		// The owner is checked before anything about the task is learned, with
 		// no lock on its row: a retired owner is reclaimed later (task-11).
 		if w.owner != nil {
-			ok, err := h.s.Tasks.Owner(ctx, tx, *p, *w.owner)
+			ok, err := h.s.Tasks.Owner(ctx, tx, l.principal, *w.owner)
 			if err != nil {
 				return ports.IdemResult{}, err
 			}
@@ -83,19 +100,25 @@ func (h Handlers) run(ctx context.Context, p *access.Principal, w write) (api.Cr
 				return ports.IdemResult{Problem: refusal(&storetasks.Refusal{Member: "owner", Word: storetasks.OwnerReason})}, nil
 			}
 		}
-		// The cycle walk comes before any row lock (task-21).
-		var walked storetasks.Walked
-		if w.references != nil || len(w.blocks) > 0 {
-			var err error
-			if walked, err = h.s.Tasks.Walk(ctx, tx, w.list, w.task, w.references, w.blocks); err != nil {
-				return storeResult(err)
+		if walkErr != nil {
+			return storeResult(walkErr)
+		}
+		// Recheck readability of referenced lists inside the transaction against
+		// the locked principal (lists not readable before the tx stay false so
+		// unswept lists are never shown).
+		var toCheck []int64
+		for list, may := range readable {
+			if may && list != w.list {
+				toCheck = append(toCheck, list)
 			}
 		}
-		l, err := w.lock(ctx, tx)
+		slices.Sort(toCheck)
+		txReadable, err := h.readers(ctx, tx, l.principal, toCheck)
 		if err != nil {
 			return ports.IdemResult{}, err
 		}
-		actor := storetasks.Actor{Sender: l.sender, Session: session, Readable: readable, Charge: func(n int64) error { return middleware.ChargeStored(ctx, n) }}
+		txReadable[w.list] = access.MayRead(l.principal, l.channel, l.acl, h.d.Settings.Access)
+		actor := storetasks.Actor{Sender: l.sender, Session: session, Readable: txReadable, Charge: func(n int64) error { return middleware.ChargeStored(ctx, n) }}
 		if w.context != nil {
 			actor.Context = *w.context
 		}

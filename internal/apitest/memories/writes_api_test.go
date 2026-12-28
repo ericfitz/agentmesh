@@ -324,3 +324,26 @@ func TestRule_memory_08(t *testing.T) {
 		}
 	}
 }
+
+// Item 1 (#255): memories write authorizer checks channel access before the
+// session header, matching send_message and kit.Session's contract.
+func TestMemories_AuthorizeChannelBeforeSession(t *testing.T) {
+	in, a, ch := setup(t)
+	sid := fixture.OpenSession(t, in.Env, a)
+	key := in.Env.Unique("auth-before-session")
+	body := obj{"content": "once"}
+	hdr := []string{"Idempotency-Key", key, "Agentmesh-Session", sid}
+	create(t, in, a, ch, body, hdr...)
+
+	answer := in.Held(t, a, "idempotency.before_claim", "POST", memoriesURL(ch), body, hdr...)
+	if err := channels.SetACLForTest(t.Context(), in.Env.DB, ch, []access.Entry{grant(t, a, "read")}); err != nil {
+		t.Fatal(err)
+	}
+	if st, raw := in.Do(t, "DELETE", "/v1/sessions/"+sid, &a, nil); st != 204 {
+		t.Fatalf("close session HTTP %d %s", st, apitest.Redact(raw))
+	}
+	raw := answer(403)
+	if code, _, _ := in.Problem(t, raw); code != "forbidden" {
+		t.Fatalf("code %q, want forbidden: %s", code, apitest.Redact(raw))
+	}
+}
