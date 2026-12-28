@@ -26,7 +26,7 @@ func memoryHead(t *testing.T, env *storetest.Env, ch int64) int64 {
 	d := env.DB.Dialect()
 	p := d.Placeholder
 	id, err := d.InsertReturningID(t.Context(), env.Owner,
-		"INSERT INTO memories (channel_id, revision, accessed_at) VALUES ("+p(1)+", 1, "+d.Now()+")", ch) //nolint:gosec // dialect text only; values are bound
+		"INSERT INTO memories (channel_id, revision, accessed_at, search_id, pruned, served_count, used_count, grace_served, grace_start) VALUES ("+p(1)+", 1, "+d.Now()+", "+p(2)+", "+p(3)+", 0, 0, 0, "+d.Now()+")", ch, fixture.NewSearchRow(t, env), d.Bool(false)) //nolint:gosec // dialect text only; values are bound
 	if err != nil {
 		t.Fatal(env.DB.Describe("memory head", err))
 	}
@@ -148,6 +148,46 @@ func TestRule_message_13_Memory(t *testing.T) {
 			}
 			if d.Type != "memory" || d.SizeBytes != 1 || d.Task != nil || d.Memory != nil || d.Deleted == nil || *d.Deleted != gone {
 				t.Fatalf("%s: deletion message %+v", what, d)
+			}
+		}
+	})
+}
+
+// TestRule_memory_41_HistoryStore: with HidePruned a pruned memory's messages
+// are in no page and do not set the lowest retained seq.
+func TestRule_memory_41_HistoryStore(t *testing.T) {
+	storetest.EachEngine(t, func(t *testing.T, env *storetest.Env) {
+		a := fixture.NewAgent(t, env)
+		ch := fixture.NewMemoryChannel(t, env, a)
+		sender := view(t, env, a)
+		var heads, seqs []int64
+		for range 3 {
+			head := memoryHead(t, env, ch)
+			rev, err := writeMemory(t.Context(), env, sender, messages.MemoryRevision{MemoryID: head, ChannelID: ch, Revision: 1, Content: "c"})
+			check(t, err)
+			heads, seqs = append(heads, head), append(seqs, rev.Seq)
+		}
+		d := env.DB.Dialect()
+		_, err := env.Owner.ExecContext(t.Context(), "UPDATE memories SET pruned = "+d.Placeholder(1)+" WHERE id IN ("+d.Placeholder(2)+", "+d.Placeholder(3)+")", d.Bool(true), heads[0], heads[2]) //nolint:gosec // dialect placeholders only
+		check(t, err)
+
+		for name, q := range map[string]messages.HistoryQuery{
+			"newest first": {ChannelID: ch, Limit: 1},
+			"oldest first": {ChannelID: ch, Limit: 1, After: p64(0)},
+			"filtered":     {ChannelID: ch, Limit: 1, SenderID: &a.ID},
+		} {
+			q.HidePruned = true
+			page := history(t, env, q)
+			more := page.HasOlder
+			if q.After != nil {
+				more = page.HasNewer
+			}
+			if len(page.Items) != 1 || page.Items[0].Seq != seqs[1] || *more || page.LowestRetained == nil || *page.LowestRetained != seqs[1] {
+				t.Errorf("%s: %d items, more %v, lowest %v", name, len(page.Items), *more, page.LowestRetained)
+			}
+			q.HidePruned, q.Limit = false, 10
+			if page := history(t, env, q); len(page.Items) != 3 {
+				t.Errorf("%s without HidePruned: %d items", name, len(page.Items))
 			}
 		}
 	})

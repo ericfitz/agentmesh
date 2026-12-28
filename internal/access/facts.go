@@ -173,7 +173,7 @@ func DecideChannel(p *Principal, op string, ch ChannelView, acl []Entry, subscri
 		return Decision{}, ErrNoRow
 	}
 	switch req {
-	case reqSee, reqRead, reqWrite, reqUnsubscribe:
+	case reqSee, reqRead, reqWrite, reqUnsubscribe, reqHumanWrite:
 	default:
 		return Decision{}, ErrFactsOperation
 	}

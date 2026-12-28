@@ -240,7 +240,19 @@ CREATE TABLE acl_groups (
     CONSTRAINT aclg_pk PRIMARY KEY (channel_id, group_name)
 )
 
--- +stmt table messages(seq,channel_id,sender_id,sender_kind,session_id,display_name,created_at,msg_type,subject,content,reply_to,thread_root,redacted,size_bytes,task_id,task_revision,memory_id,memory_revision)
+-- +stmt table search_items(id,words)
+CREATE TABLE search_items (
+    id NUMBER(16) GENERATED ALWAYS AS IDENTITY (MAXVALUE 9007199254740991),
+    words CLOB NOT NULL,
+    CONSTRAINT sitem_pk PRIMARY KEY (id)
+)
+
+-- +stmt index sitem_words_ix search_items(words) text
+CREATE INDEX sitem_words_ix ON search_items (words)
+    INDEXTYPE IS CTXSYS.CONTEXT
+    PARAMETERS ('WORDLIST agentmesh_words STOPLIST CTXSYS.EMPTY_STOPLIST MAINTENANCE AUTO')
+
+-- +stmt table messages(seq,channel_id,sender_id,sender_kind,session_id,display_name,created_at,msg_type,subject,content,reply_to,thread_root,redacted,size_bytes,task_id,task_revision,memory_id,memory_revision,search_id)
 CREATE TABLE messages (
     seq NUMBER(16) NOT NULL,
     channel_id NUMBER(16) NOT NULL CONSTRAINT msg_channel_id_fk REFERENCES channels (id),
@@ -260,10 +272,13 @@ CREATE TABLE messages (
     task_revision NUMBER(16),
     memory_id NUMBER(16),
     memory_revision NUMBER(16),
+    search_id NUMBER(16) CONSTRAINT msg_search_fk REFERENCES search_items (id) DEFERRABLE INITIALLY DEFERRED,
     CONSTRAINT msg_pk PRIMARY KEY (seq),
     CONSTRAINT msg_content_ck CHECK ((content IS NOT NULL AND msg_type = 'chat' AND redacted = 0) OR (content IS NULL AND (msg_type <> 'chat' OR redacted = 1))),
     CONSTRAINT msg_task_ck CHECK ((msg_type = 'task' AND task_id IS NOT NULL AND task_revision IS NOT NULL) OR (msg_type <> 'task' AND task_id IS NULL AND task_revision IS NULL)),
-    CONSTRAINT msg_memory_ck CHECK ((msg_type = 'memory' AND memory_id IS NOT NULL AND memory_revision IS NOT NULL) OR (msg_type <> 'memory' AND memory_id IS NULL AND memory_revision IS NULL))
+    CONSTRAINT msg_memory_ck CHECK ((msg_type = 'memory' AND memory_id IS NOT NULL AND memory_revision IS NOT NULL) OR (msg_type <> 'memory' AND memory_id IS NULL AND memory_revision IS NULL)),
+    CONSTRAINT msg_search_uq UNIQUE (search_id),
+    CONSTRAINT msg_search_ck CHECK (search_id IS NULL OR (msg_type = 'chat' AND redacted = 0))
 )
 
 -- +stmt index msg_channel_seq_ix messages(channel_id,seq)
@@ -289,7 +304,7 @@ CREATE TABLE message_metadata (
     CONSTRAINT mmeta_pk PRIMARY KEY (seq, meta_key)
 )
 
--- +stmt table tasks(id,channel_id,revision,is_comment,parent_id,rank_key,status,owner_id,priority,leased_until,deferred,deferred_until)
+-- +stmt table tasks(id,channel_id,revision,is_comment,parent_id,rank_key,status,owner_id,priority,leased_until,deferred,deferred_until,search_id)
 CREATE TABLE tasks (
     id NUMBER(16) GENERATED ALWAYS AS IDENTITY (MAXVALUE 9007199254740991 ORDER),
     channel_id NUMBER(16) NOT NULL CONSTRAINT task_channel_id_fk REFERENCES channels (id),
@@ -303,12 +318,14 @@ CREATE TABLE tasks (
     leased_until TIMESTAMP(3),
     deferred NUMBER(1) NOT NULL CONSTRAINT task_deferred_ck CHECK (deferred IN (0, 1)),
     deferred_until TIMESTAMP(3),
+    search_id NUMBER(16) NOT NULL CONSTRAINT task_search_fk REFERENCES search_items (id) DEFERRABLE INITIALLY DEFERRED,
     CONSTRAINT task_pk PRIMARY KEY (id),
     CONSTRAINT task_parent_id_fk FOREIGN KEY (parent_id) REFERENCES tasks (id),
     CONSTRAINT task_comment_ck CHECK ((is_comment = 0 AND status IS NOT NULL AND rank_key IS NOT NULL) OR (is_comment = 1 AND parent_id IS NOT NULL AND status IS NULL AND rank_key IS NULL AND owner_id IS NULL AND priority IS NULL AND leased_until IS NULL)),
     CONSTRAINT task_owner_ck CHECK (status <> 'in_progress' OR owner_id IS NOT NULL),
     CONSTRAINT task_lease_ck CHECK (leased_until IS NULL OR status = 'in_progress'),
-    CONSTRAINT task_deferral_ck CHECK ((deferred = 0 AND deferred_until IS NULL) OR (status IS NOT NULL AND status = 'pending' AND (deferred = 0 OR deferred_until IS NULL)))
+    CONSTRAINT task_deferral_ck CHECK ((deferred = 0 AND deferred_until IS NULL) OR (status IS NOT NULL AND status = 'pending' AND (deferred = 0 OR deferred_until IS NULL))),
+    CONSTRAINT task_search_uq UNIQUE (search_id)
 )
 
 -- +stmt index task_channel_status_ix tasks(channel_id,status)
@@ -365,13 +382,24 @@ CREATE TABLE task_revision_refs (
 -- +stmt index trref_target_id_ix task_revision_refs(target_id)
 CREATE INDEX trref_target_id_ix ON task_revision_refs (target_id)
 
--- +stmt table memories(id,channel_id,revision,accessed_at)
+-- +stmt table memories(id,channel_id,revision,accessed_at,search_id,pruned,served_count,used_count,used_at,grace_start,grace_served,flagged_at,flagged_served)
 CREATE TABLE memories (
     id NUMBER(16) GENERATED ALWAYS AS IDENTITY (MAXVALUE 9007199254740991),
     channel_id NUMBER(16) NOT NULL CONSTRAINT mem_channel_id_fk REFERENCES channels (id),
     revision NUMBER(16) NOT NULL CONSTRAINT mem_revision_ck CHECK (revision >= 1),
     accessed_at TIMESTAMP(3) NOT NULL,
-    CONSTRAINT mem_pk PRIMARY KEY (id)
+    search_id NUMBER(16) NOT NULL CONSTRAINT mem_search_fk REFERENCES search_items (id) DEFERRABLE INITIALLY DEFERRED,
+    pruned NUMBER(1) NOT NULL CONSTRAINT mem_pruned_ck CHECK (pruned IN (0, 1)),
+    served_count NUMBER(16) NOT NULL,
+    used_count NUMBER(16) NOT NULL,
+    used_at TIMESTAMP(3),
+    grace_start TIMESTAMP(3) NOT NULL,
+    grace_served NUMBER(16) NOT NULL,
+    flagged_at TIMESTAMP(3),
+    flagged_served NUMBER(16),
+    CONSTRAINT mem_pk PRIMARY KEY (id),
+    CONSTRAINT mem_search_uq UNIQUE (search_id),
+    CONSTRAINT mem_flag_ck CHECK ((flagged_at IS NULL AND flagged_served IS NULL) OR (flagged_at IS NOT NULL AND flagged_served IS NOT NULL))
 )
 
 -- +stmt index mem_channel_id_ix memories(channel_id)
@@ -561,6 +589,9 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON acl_identities TO ${RUNTIME_ROLE}
 
 -- +stmt grant
 GRANT SELECT, INSERT, UPDATE, DELETE ON acl_groups TO ${RUNTIME_ROLE}
+
+-- +stmt grant
+GRANT SELECT, INSERT, UPDATE, DELETE ON search_items TO ${RUNTIME_ROLE}
 
 -- +stmt grant
 GRANT SELECT, INSERT, UPDATE, DELETE ON messages TO ${RUNTIME_ROLE}

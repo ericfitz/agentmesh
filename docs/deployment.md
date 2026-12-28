@@ -13,13 +13,18 @@ listed by [`internal/handlers/server.go`](../internal/handlers/server.go)
 [`internal/handlers/identity/handlers.go`](../internal/handlers/identity/handlers.go),
 [`internal/handlers/chat/handlers.go`](../internal/handlers/chat/handlers.go),
 [`internal/handlers/delivery/handlers.go`](../internal/handlers/delivery/handlers.go),
-and [`internal/handlers/tasks/handlers.go`](../internal/handlers/tasks/handlers.go)):
+[`internal/handlers/tasks/handlers.go`](../internal/handlers/tasks/handlers.go),
+[`internal/handlers/memories/handlers.go`](../internal/handlers/memories/handlers.go),
+and [`internal/handlers/search/handlers.go`](../internal/handlers/search/handlers.go)):
 liveness (`/livez`), agent identity/OAuth/enrollment/credential operations,
 core chat channels/messages/history, the implemented delivery operations
-(subscriptions, sessions, `receive`, and `watch`), and the task operations. Every
-other operation in the contract (including `peek`, and later slices such as
-memories and search) answers `not_implemented` if it reaches dispatch (the `Host` check,
-bearer authentication, declared size checks, and rate limits can answer first).
+(subscriptions, sessions, `receive`, and `watch`), the task operations, the memory
+operations (`memory_feedback`, `restore_memory` and `clear_memory_flag`
+included; the last two need a human, which the server cannot create yet), and
+`search` in `text` mode. Every other operation in the contract
+(including `peek`), and a `semantic` or `hybrid` search, answers
+`not_implemented` if it reaches dispatch (the `Host` check, bearer
+authentication, declared size checks, and rate limits can answer first).
 
 ## Database accounts
 
@@ -66,6 +71,17 @@ superuser, owner-role membership or other privilege.)
 agentmesh-server admin schema apply --config <file> [--take-over <holder>] [--lease <duration>]
 ```
 
+On Oracle the schema owner needs the role `CTXAPP`, for the text index's
+wordlist preference. A database administrator grants it once, before the first
+apply (`<owner>` is the value of `db_owner`):
+
+```sql
+GRANT CTXAPP TO <owner>
+```
+
+Without it the apply fails, naming the role, and creates nothing. The runtime
+user needs no such grant. Postgres needs nothing more.
+
 Stop every replica first: do not run the apply while replicas are serving.
 No DDL runs against live replicas' tables from a replica.
 
@@ -73,7 +89,9 @@ Until the first release there are no upgrades at all: each engine has one
 initial schema file, edited in place
 ([ADR 0003](adr/0003-schema-applier.md), amendment by Eric). A database made
 from an earlier form of it is dropped (the owner's schema on Postgres, the
-owner's objects on Oracle) and recreated before the apply. The apply refuses
+owner's objects on Oracle) and recreated before the apply. That includes a
+database made before memory serving and pruning, which added columns to
+`memories`. The apply refuses
 such a database with `the database is at schema version <n>, ahead of the files
 (1)` or `0001_foundation.sql changed after it was applied`, and `serve` refuses
 a version other than its own. On the local development stack, run
@@ -121,14 +139,37 @@ A run that died holds its lease that long before `--take-over` is possible.
   on a difference. The applier never takes a lease over by itself.
 - **A repeat apply after success** runs zero schema-file statements: it takes
   and releases the lease and reissues the metadata grants (`SELECT` on the
-  version table, and on Postgres `USAGE` on the owner's schema), and changes
-  nothing else. A file that changed after it was applied is refused.
+  version table, and on Postgres `USAGE` on the owner's schema). On Oracle it
+  also sets the text index's wordlist preference again, creating it if it is
+  missing. It changes nothing else. A file that changed after it was applied is
+  refused.
 - **A resumed check constraint** that answers "already exists" cannot have its
   predicate verified. The run stops naming the constraint and, as for any
   error it handles, releases its lease on the way out. Compare the constraint
   with the file, drop it, then run the plain apply again. `--take-over` is only
   for the lease of a run that died: an expired lease whose holder's process
   has stopped.
+- **A failed or cut-off build of the text index** (Oracle only) leaves the
+  index `sitem_words_ix` behind, unusable. A failed build's apply fails with
+  the server's error code; a later apply fails with `0001_foundation.sql statement
+  <n>: the object is in the catalog but differs from the statement's header;
+  compare it with the file and fix it by hand, then run again`, where `<n>` is
+  the statement that creates `sitem_words_ix` in the Oracle file, even though
+  the definition matches. As the schema owner, run
+  `DROP INDEX sitem_words_ix` (add `FORCE` if Oracle refuses because the index
+  is still marked in progress), then run the apply again (with `--take-over`
+  if the lease of a run that died is still held). If the create still fails
+  after `DROP INDEX sitem_words_ix FORCE`, look for leftover tables named
+  `DR$SITEM_WORDS_IX%`. Never recreate the index by hand without the
+  `PARAMETERS` clause of the schema file. The prefix limit would come back, and
+  an error could then depend on another team's words.
+- **An item that is never found** (Oracle only) may have failed to index. As
+  the schema owner, see the view `CTX_USER_INDEX_ERRORS`.
+- **New items are not found for minutes** (Oracle only): Oracle indexes them in
+  the background, normally within 5 seconds. On a test database one item once took
+  over 7 minutes, for a cause not found. To index the waiting items at once,
+  run as the schema owner
+  `BEGIN CTX_DDL.SYNC_INDEX('sitem_words_ix'); END;`.
 - **A statement that outlasts the lease** (a large index build, say) is not
   stopped. On Oracle its DDL stays applied and only its progress record is
   refused; on Postgres, and for a seed on both engines, the statement rolls
@@ -176,7 +217,11 @@ the start, naming the item. Units are in the names.
 | `agent_token_lifetime_minutes` | 60 | 1 to 1440. The lifetime of a server token issued to an agent (identity-24). |
 | `registration_token_grace_minutes` | 10 | 0 to 15; 0 turns it off. How long the registration access token that authorized a client update stays valid for repeating that update (identity-72). Set the same value on every replica: a replica at 0 still honors a window another replica wrote, so the overlap is off only when every replica is at 0 and the windows already written have run out, at most 15 minutes later. To end an agent's window at once, reset its credential. |
 | `task_owner_grace_minutes` | 15 | 1 to 1440 (task-15) |
-| `maintenance_interval_seconds` | 60 | 1 to 3600. How often the server reclaims due tasks and lifts passed deferrals (health-05). Use the same value on every replica: a replica holds the lease for three of its own intervals, and the others wait that long after it crashes. |
+| `maintenance_interval_seconds` | 60 | 1 to 3600. How often the server reclaims due tasks, lifts passed deferrals and prunes memories (health-05). Use the same value on every replica: a replica holds the lease for three of its own intervals, and the others wait that long after it crashes. |
+| `memory_noise_serves` | 20 | 0 to 1000000. Maintenance hides from agents (prunes) a memory served at least this many times since its creation, last edit or restore with no `used` feedback since (memory-40). 0 turns this rule off. |
+| `memory_noise_grace_days` | 30 | 0 to 3650. The rule above also waits this long after that start. 0 turns the rule off. |
+| `memory_incorrect_grace_days` | 14 | 0 to 3650. A memory flagged incorrect is pruned once the flag is at least this old, it was served more than `memory_incorrect_serves` times since, and it had no `used` feedback since (memory-40). 0 turns this rule off. |
+| `memory_incorrect_serves` | 5 | 0 to 1000000. See above. 0 turns the rule off. |
 | `inboxes` | `enabled` | `enabled` or `disabled` (channel-06). |
 | `channel_creation` | `open` | `open` or `admins` (access-16). |
 | `registration` | by `listen` | `open` or `enrollment` (identity-10). Unset: `enrollment` whenever `trusted_proxies` is set or `public_base_url` names a host other than `localhost` or a loopback address, even on a loopback listener (ADR 0005 Decision 20; a loopback origin does not force it); otherwise `open` for a loopback address or a Unix socket, `enrollment` for any other. |
@@ -190,6 +235,11 @@ the start, naming the item. Units are in the names.
 | `idempotency_retention_hours` | 24 | 1 to 720 (api-51). |
 | `bootstrap_file` | none | The path of the bootstrap file (identity-61). |
 | `public_base_url` | none | The server's public origin and its issuer identifier (identity-29): an `https` URL, or an `http` URL with a loopback host, with a host and no credentials, query or fragment, and an empty path or `/` (stored without the trailing slash). Unset, the issuer is the listener's origin only when `listen` is one loopback TCP address and TLS is off; otherwise the server does not start. It is never taken from a request. |
+
+The server cannot create human identities yet, and only a human can call
+`restore_memory` or `clear_memory_flag`. Until it can, a pruned memory stays
+hidden from agents. Pruning deletes nothing. To turn a pruning rule off, set
+either of its two `memory_*` values to 0.
 
 A replica holds up to 16 watches per identity and 4096 in total. At either
 limit it refuses another affected watch with a retryable 503 `unavailable`

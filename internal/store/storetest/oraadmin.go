@@ -242,7 +242,7 @@ func (a *oraAdmin) CreateRun(ctx context.Context, names RunNames) error {
 		if err := a.noteCreated(o.Name); err != nil {
 			return fail(err)
 		}
-		if err := a.p.do(ctx, "grant to "+o.Name, "GRANT CREATE SESSION, CREATE TABLE, CREATE SEQUENCE, CREATE PROCEDURE TO "+oq(o.Name)); err != nil {
+		if err := a.p.do(ctx, "grant to "+o.Name, "GRANT CREATE SESSION, CREATE TABLE, CREATE SEQUENCE, CREATE PROCEDURE, CTXAPP TO "+oq(o.Name)); err != nil {
 			return fail(err)
 		}
 	}

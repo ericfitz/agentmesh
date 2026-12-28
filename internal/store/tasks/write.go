@@ -257,6 +257,14 @@ func (s *Store) write(ctx context.Context, tx *sql.Tx, a Actor, nodes []Node, cu
 		}
 	}
 
+	// An edit of the text writes the words again; a new task's were written
+	// with its head, and a blocks target keeps its own.
+	if own && cur.TaskID != 0 && (revs[0].Subject != cur.Subject || revs[0].Description != cur.Description) {
+		if err := s.messages.UpdateWords(ctx, tx, "tasks", revs[0].TaskID, revs[0].Subject, revs[0].Description); err != nil {
+			return Item{}, err
+		}
+	}
+
 	// Every read comes before the first counter.
 	shown := cur
 	if own {
@@ -321,8 +329,8 @@ func (s *Store) blocked(ctx context.Context, tx *sql.Tx, task int64) (bool, erro
 	return n > 0, nil
 }
 
-// writeHead inserts the task's head row and sets next.TaskID, or moves the
-// head to next.
+// writeHead inserts the task's search row and head row and sets next.TaskID,
+// or moves the head to next.
 func (s *Store) writeHead(ctx context.Context, tx *sql.Tx, next *messages.TaskRevision) error {
 	d := s.db.Dialect()
 	b := dialect.Binder{D: d}
@@ -344,11 +352,14 @@ func (s *Store) writeHead(ctx context.Context, tx *sql.Tx, next *messages.TaskRe
 	v := [9]string{b.Bind(next.Revision), number(next.ParentID), text(next.Rank), text(next.Status), number(next.OwnerID), number(priority),
 		optionalTime(next.LeasedUntil), b.Bind(d.Bool(next.Deferred)), optionalTime(next.DeferredUntil)}
 	if next.TaskID == 0 {
+		search, err := s.messages.InsertWords(ctx, tx, next.Subject, next.Description)
+		if err != nil {
+			return err
+		}
 		//nolint:gosec // only dialect text and placeholders are interpolated
-		stmt := "INSERT INTO tasks (revision, parent_id, rank_key, status, owner_id, priority, leased_until, deferred, deferred_until, channel_id, is_comment) VALUES (" +
+		stmt := "INSERT INTO tasks (revision, parent_id, rank_key, status, owner_id, priority, leased_until, deferred, deferred_until, channel_id, is_comment, search_id) VALUES (" +
 			v[0] + ", " + v[1] + ", " + v[2] + ", " + v[3] + ", " + v[4] + ", " + v[5] + ", " + v[6] + ", " + v[7] + ", " + v[8] + ", " +
-			b.Bind(next.ChannelID) + ", " + b.Bind(d.Bool(next.Comment)) + ")"
-		var err error
+			b.Bind(next.ChannelID) + ", " + b.Bind(d.Bool(next.Comment)) + ", " + b.Bind(search) + ")"
 		next.TaskID, err = d.InsertReturningID(ctx, tx, stmt, b.Args...)
 		return err
 	}

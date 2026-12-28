@@ -27,6 +27,7 @@ func TestLogicalType(t *testing.T) {
 		{"text", false, "C", "none", "other:text"},
 		{"text", false, "C", "bad", "other:text"},
 		{"integer", false, "", "a", "other:integer"},
+		{"tsvector", false, "", "a", "words"},
 	}
 	for _, c := range cases {
 		if got := logicalType(c.typ, c.identity, c.coll, lengths, c.col); got != c.want {

@@ -8,15 +8,17 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ericfitz/agentmesh/internal/access"
 	"github.com/ericfitz/agentmesh/internal/api"
 	"github.com/ericfitz/agentmesh/internal/apitest"
+	"github.com/ericfitz/agentmesh/internal/store/channels"
 	"github.com/ericfitz/agentmesh/internal/store/dialect"
 	"github.com/ericfitz/agentmesh/internal/store/fixture"
 	"github.com/ericfitz/agentmesh/internal/store/schema"
 )
 
 // Independent targets keep each write in the sweep from affecting another.
-func sweepWrites(t *testing.T, in *apitest.Instance, admin fixture.Agent) map[string]accessRequest {
+func sweepWrites(t *testing.T, in *apitest.Instance, admin, person fixture.Agent) map[string]accessRequest {
 	t.Helper()
 	scope := fixture.NewScope(t, in.Env, in.Env.Unique("scope"))
 	reqs := adminRequests(in, fixture.NewAgent(t, in.Env).ID, createToken(t, in, admin), scope)
@@ -58,8 +60,34 @@ func sweepWrites(t *testing.T, in *apitest.Instance, admin fixture.Agent) map[st
 	reqs["createMemory"] = memoryRequests(notes, 0)["createMemory"]
 	reqs["editMemory"] = memoryRequests(notes, memory())["editMemory"]
 	reqs["deleteMemory"] = memoryRequests(notes, memory())["deleteMemory"]
+	feedback := func(memory int64, verdict string) accessRequest {
+		return accessRequest{"POST", "/v1/memories/feedback", map[string]any{"feedback": []any{map[string]any{"memory": memory, "verdict": verdict}}}}
+	}
+	reqs["memoryFeedback"] = feedback(memory(), "used")
+	// restore and clear need a human (memory-42): the person's own channel.
+	grants := func(id int64) access.Entry {
+		e, err := channels.CreationEntry(id, "", []string{"read", "write"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return e
+	}
+	marked := fixture.NewMemoryChannel(t, in.Env, admin, grants(admin.ID), grants(person.ID))
+	wrong, old := newMemory(t, in, admin, marked), newMemory(t, in, admin, marked)
+	if st, _ := feedback(wrong, "incorrect").do(t, in, &admin); st != 200 {
+		t.Fatalf("flag setup HTTP %d", st)
+	}
+	reqs["clearMemoryFlag"] = memoryRequests(marked, wrong)["clearMemoryFlag"]
+	d := in.Env.DB.Dialect()
+	if _, err := in.Env.Owner.ExecContext(t.Context(), "UPDATE memories SET pruned = "+d.Placeholder(1)+" WHERE id = "+d.Placeholder(2), d.Bool(true), old); err != nil { //nolint:gosec // dialect placeholders only
+		t.Fatal(err)
+	}
+	reqs["restoreMemory"] = memoryRequests(marked, old)["restoreMemory"]
 	return reqs
 }
+
+// needsHuman says that only a human may do the operation (memory-42).
+func needsHuman(id string) bool { return id == "restoreMemory" || id == "clearMemoryFlag" }
 
 func newMemory(t *testing.T, in *apitest.Instance, a fixture.Agent, channel int64) int64 {
 	t.Helper()

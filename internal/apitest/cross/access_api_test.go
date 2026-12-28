@@ -119,6 +119,8 @@ func memoryRequests(id, memory int64) map[string]accessRequest {
 		"deleteMemory":     {"DELETE", one, nil},
 		"getMemory":        {"GET", one, nil},
 		"getMemoryHistory": {"GET", one + "/history", nil},
+		"restoreMemory":    {"POST", one + "/restore", nil},
+		"clearMemoryFlag":  {"POST", one + "/clear-flag", nil},
 	}
 }
 
@@ -223,6 +225,8 @@ func TestRule_access_01_EveryOperationRefuses(t *testing.T) {
 		"listChannels":   {"GET", "/v1/channels", nil},
 		"listIdentities": {"GET", "/v1/identities", nil},
 		"openSession":    {"POST", "/v1/sessions", "{}"},
+		"search":         {"POST", "/v1/search", `{"query":"x"}`},
+		"memoryFeedback": {"POST", "/v1/memories/feedback", `{"feedback":[{"memory":1,"verdict":"used"}]}`},
 	} {
 		cases[id] = func(t *testing.T) {
 			st, raw := r.do(t, in, nil)
@@ -243,7 +247,7 @@ func TestRule_access_01_EveryOperationRefuses(t *testing.T) {
 	for id, r := range attached {
 		cases[id] = func(t *testing.T) {
 			var headers []string
-			if id == "sendMessage" || id == "subscribe" || id == "unsubscribe" || strings.HasSuffix(id, "Task") || strings.HasSuffix(id, "Memory") {
+			if id == "sendMessage" || id == "subscribe" || id == "unsubscribe" || strings.HasSuffix(id, "Task") || strings.HasSuffix(id, "Memory") || id == "clearMemoryFlag" {
 				// With these headers a write would leave a receipt or move a lease,
 				// which the sweep's table snapshot catches.
 				headers = []string{"Idempotency-Key", in.Env.Unique("denied"), "Agentmesh-Session", callerSession}

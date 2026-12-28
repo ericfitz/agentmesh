@@ -42,3 +42,7 @@ editMemory
 deleteMemory
 getMemory
 getMemoryHistory
+search
+memoryFeedback
+restoreMemory
+clearMemoryFlag

@@ -38,21 +38,27 @@ func (c catalog) Snapshot(ctx context.Context, q dialect.Queryer) (dialect.Snaps
 
 const oraSessionUser = `SELECT SYS_CONTEXT('USERENV', 'SESSION_USER'), SYS_CONTEXT('USERENV', 'CURRENT_SCHEMA') FROM dual`
 
-// The tables, without the recycle bin's.
-const oraTables = `SELECT table_name FROM user_tables WHERE dropped = 'NO'`
+// The tables, without the recycle bin's and the secondary ones, which a text
+// index makes for itself (DR$...).
+const oraTables = `SELECT table_name FROM user_tables WHERE dropped = 'NO' AND secondary = 'N'`
 
 // USER_TAB_COLUMNS leaves out hidden columns (USER_TAB_COLS lists them).
 const oraColumns = `SELECT c.table_name, c.column_name, c.data_type, NVL(c.data_precision, -1), NVL(c.data_scale, -1),
 	NVL(c.char_used, ' '), c.data_length, c.nullable, c.identity_column
-FROM user_tab_columns c JOIN user_tables t ON t.table_name = c.table_name AND t.dropped = 'NO'
+FROM user_tab_columns c JOIN user_tables t ON t.table_name = c.table_name AND t.dropped = 'NO' AND t.secondary = 'N'
 ORDER BY c.table_name, c.column_id`
 
 // The indexes on the tables, with their key columns in order; LOB indexes
-// are the engine's own.
-const oraIndexes = `SELECT i.table_name, i.index_name, i.uniqueness, ic.column_name, ic.column_position
+// are the engine's own. A text index is a CTXSYS.CONTEXT index whose build
+// succeeded: a failed or cut-off one stays behind under its name, and both
+// statuses must say VALID.
+const oraIndexes = `SELECT i.table_name, i.index_name, i.uniqueness,
+	CASE WHEN i.ityp_owner = 'CTXSYS' AND i.ityp_name = 'CONTEXT'
+		AND i.status = 'VALID' AND i.domidx_opstatus = 'VALID' THEN 1 ELSE 0 END,
+	ic.column_name, ic.column_position
 FROM user_indexes i
 JOIN user_ind_columns ic ON ic.index_name = i.index_name
-JOIN user_tables t ON t.table_name = i.table_name AND t.dropped = 'NO'
+JOIN user_tables t ON t.table_name = i.table_name AND t.dropped = 'NO' AND t.secondary = 'N'
 WHERE i.index_type <> 'LOB'
 ORDER BY i.table_name, i.index_name, ic.column_position`
 
@@ -63,7 +69,7 @@ const oraConstraints = `SELECT c.table_name, c.constraint_name, c.constraint_typ
 	NVL(r.table_name, ' '), NVL(rc.column_name, ' '), NVL(cc.position, 1)
 FROM user_constraints c
 JOIN user_cons_columns cc ON cc.constraint_name = c.constraint_name AND cc.table_name = c.table_name
-JOIN user_tables t ON t.table_name = c.table_name AND t.dropped = 'NO'
+JOIN user_tables t ON t.table_name = c.table_name AND t.dropped = 'NO' AND t.secondary = 'N'
 LEFT JOIN user_constraints r ON r.constraint_name = c.r_constraint_name AND r.owner = c.r_owner
 LEFT JOIN user_cons_columns rc ON rc.constraint_name = c.r_constraint_name AND rc.position = cc.position
 WHERE c.constraint_type IN ('P', 'U', 'R', 'C')
@@ -115,17 +121,25 @@ func (c catalog) read(ctx context.Context, q dialect.Queryer) (dialect.Snapshot,
 	}
 	if err := each(ctx, q, "catalog indexes", oraIndexes, func(r *sql.Rows) error {
 		var table, name, uniqueness, col string
-		var pos int
-		if err := r.Scan(&table, &name, &uniqueness, &col, &pos); err != nil {
+		var text, pos int
+		if err := r.Scan(&table, &name, &uniqueness, &text, &col, &pos); err != nil {
 			return err
 		}
 		t := get(table)
 		name = fold(name)
 		if n := len(t.Indexes); n == 0 || t.Indexes[n-1].Name != name {
-			t.Indexes = append(t.Indexes, dialect.IndexInfo{Name: name, Unique: uniqueness == "UNIQUE"})
+			t.Indexes = append(t.Indexes, dialect.IndexInfo{Name: name, Unique: uniqueness == "UNIQUE", Text: text == 1})
 		}
 		ix := &t.Indexes[len(t.Indexes)-1]
 		ix.Columns = append(ix.Columns, fold(col))
+		if ix.Text {
+			// A CLOB that a text index covers holds prepared words.
+			for i := range t.Columns {
+				if t.Columns[i].Name == fold(col) && t.Columns[i].Type == "text" {
+					t.Columns[i].Type = "words"
+				}
+			}
+		}
 		return nil
 	}); err != nil {
 		return dialect.Snapshot{}, nil, err

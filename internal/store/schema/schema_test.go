@@ -64,7 +64,7 @@ func TestLoad_Product(t *testing.T) {
 	// Every table is created in its final form and granted; four seeds (the
 	// lock rows, the counters rows, the server identity and the maintenance
 	// lease).
-	want := map[dialect.Kind]int{dialect.KindTable: 34, dialect.KindGrant: 34, dialect.KindSeed: 4, dialect.KindIndex: kinds[dialect.KindIndex]}
+	want := map[dialect.Kind]int{dialect.KindTable: 35, dialect.KindGrant: 35, dialect.KindSeed: 4, dialect.KindIndex: kinds[dialect.KindIndex]}
 	if kinds[dialect.KindIndex] < 1 || !reflect.DeepEqual(kinds, want) {
 		t.Fatalf("kinds %v, want %v", kinds, want)
 	}
@@ -118,6 +118,7 @@ func TestLoad_Headers(t *testing.T) {
 		"not-null t.c":                     {Kind: dialect.KindNotNull, Object: dialect.Object{Table: "t", Column: "c"}},
 		"null t.c":                         {Kind: dialect.KindNull, Object: dialect.Object{Table: "t", Column: "c"}},
 		"index t_ix t(a,b) unique":         {Kind: dialect.KindIndex, Object: dialect.Object{Index: "t_ix", Table: "t", Columns: []string{"a", "b"}, Unique: true}},
+		"index t_ix t(a) text":             {Kind: dialect.KindIndex, Object: dialect.Object{Index: "t_ix", Table: "t", Columns: []string{"a"}, Text: true}},
 		"index t_ix t(a)":                  {Kind: dialect.KindIndex, Object: dialect.Object{Index: "t_ix", Table: "t", Columns: []string{"a"}}},
 		"constraint t.t_pk primary-key(a)": {Kind: dialect.KindConstraint, Object: dialect.Object{Table: "t", Constraint: "t_pk", ConstraintKind: "primary-key", Columns: []string{"a"}}},
 		"constraint t.t_ck check(a)":       {Kind: dialect.KindConstraint, Object: dialect.Object{Table: "t", Constraint: "t_ck", ConstraintKind: "check", Columns: []string{"a"}}},
@@ -141,6 +142,7 @@ func TestLoad_Headers(t *testing.T) {
 	}
 	for _, h := range []string{"", "table", "table t", "table t()", "table t(a,)", "table t(a) x", "column t.c", "column t.c text(10)", "column t.c TEXT",
 		"column t.c string(0)", "column t.c string(4001)", "column t c id", "not-null t", "not-null t.c x", "index t_ix t(a) uniq",
+		"index t_ix t(a) unique text", "index t_ix t(a) text unique", "table t(a) text",
 		"index t_ix", "constraint t.k", "constraint t.k foreign-key(a)", "constraint t.k unique(a) u(b)", "seed x", "grant t",
 		"drop-table t.c", "drop-column t", "drop-constraint t", "drop-index t", "drop-index t.i x", "table t(a,a)",
 		"table schema_version(a)", "column schema_lease.c integer", "drop-table schema_progress", "index i schema_lease(a)",

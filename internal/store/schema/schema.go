@@ -274,8 +274,8 @@ func parseHeader(h string) (Statement, error) {
 			o.Table, o.Column, err = parseDotted(args[0])
 		}
 	case dialect.KindIndex:
-		if len(args) == 3 && args[2] == "unique" {
-			o.Unique = true
+		if len(args) == 3 && (args[2] == "unique" || args[2] == "text") {
+			o.Unique, o.Text = args[2] == "unique", args[2] == "text"
 			args = args[:2]
 		}
 		if err = want(2); err == nil {

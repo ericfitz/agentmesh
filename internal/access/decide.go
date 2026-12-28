@@ -101,8 +101,20 @@ func (d Decision) Allowed() bool { return d.allowed }
 // a refusal that must render no problem (identity-26).
 func (d Decision) Code() problem.Code { return d.code }
 
-// Missing names what a refusal lacked ("read", "write", "administrator"), or "".
+// Missing names what a refusal lacked ("read", "write", "administrator",
+// "human"), or "".
 func (d Decision) Missing() string { return d.missing }
+
+// Refusal is the sentence of a refused channel decision's problem.
+func (d Decision) Refusal() string {
+	switch {
+	case d.code != problem.Forbidden:
+		return "The object was not found."
+	case d.missing == "human":
+		return "Only a human may do this."
+	}
+	return "The channel requires the " + d.missing + " permission."
+}
 
 // ErrNoRow is returned for an operation the access table has no row for.
 var ErrNoRow = errors.New("access: no access table row")
@@ -271,6 +283,12 @@ func Decide(p *Principal, op string, f Facts) (Decision, error) {
 	case reqRead:
 		return permission(f, Read, "read")
 	case reqWrite:
+		return permission(f, Write, "write")
+	case reqHumanWrite:
+		// Whatever it holds, an agent that sees the channel is refused.
+		if f.visible && p.kind != Human {
+			return deny(problem.Forbidden, "human"), nil
+		}
 		return permission(f, Write, "write")
 	}
 	return Decision{}, ErrNoRow

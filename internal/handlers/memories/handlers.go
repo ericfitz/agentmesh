@@ -3,7 +3,11 @@
 package memories
 
 import (
+	"context"
+	"log/slog"
+
 	"github.com/ericfitz/agentmesh/internal/handlers/kit"
+	"github.com/ericfitz/agentmesh/internal/middleware"
 	"github.com/ericfitz/agentmesh/internal/problem"
 	"github.com/ericfitz/agentmesh/internal/store/channels"
 	storememories "github.com/ericfitz/agentmesh/internal/store/memories"
@@ -23,10 +27,17 @@ type Stores struct {
 }
 
 // Implemented names, by exact operationId, the operations Handlers implements.
-var Implemented = []string{"createMemory", "editMemory", "deleteMemory", "getMemory", "getMemoryHistory"}
+var Implemented = []string{"createMemory", "editMemory", "deleteMemory", "getMemory", "getMemoryHistory", "memoryFeedback", "restoreMemory", "clearMemoryFlag"}
 
 // New builds the handlers.
 func New(d kit.Deps, s Stores) Handlers { return Handlers{d: d, s: s} }
+
+// log writes one line of the request: ids and verdicts, never content.
+func (h Handlers) log(ctx context.Context, level slog.Level, msg string, attrs ...slog.Attr) {
+	if h.d.Log != nil {
+		h.d.Log.LogAttrs(ctx, level, msg, append(attrs, slog.String("request_id", middleware.RequestIDFrom(ctx)))...)
+	}
+}
 
 func invalid(member, reason string) *problem.Error {
 	return problem.Validation(problem.MemberError{Member: member, Reason: reason})

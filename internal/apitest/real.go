@@ -188,7 +188,9 @@ func tryStartReal(t *testing.T, env *storetest.Env, addrLimitOverride int, mods 
 	}
 
 	proxy := newGate()
-	db, err := store.OpenForTest(t.Context(), sc, proxy.wrap)
+	db, err := storetest.Connect(t.Context(), env.Engine, func() (*store.DB, error) {
+		return store.OpenForTest(t.Context(), sc, proxy.wrap)
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -199,7 +201,9 @@ func tryStartReal(t *testing.T, env *storetest.Env, addrLimitOverride int, mods 
 
 	// The poller lives until cleanup, past the test body's own context use.
 	pctx, cancel := context.WithCancel(context.WithoutCancel(t.Context()))
-	poller, err := wake.Start(pctx, sc, cfg.WakePollInterval, log)
+	poller, err := storetest.Connect(pctx, env.Engine, func() (*wake.Poller, error) {
+		return wake.Start(pctx, sc, cfg.WakePollInterval, log)
+	})
 	if err != nil {
 		cancel()
 		t.Fatal(err)

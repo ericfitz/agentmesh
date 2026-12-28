@@ -95,10 +95,11 @@ func (s *Store) HasFirstComponent(ctx context.Context, q dialect.Queryer, first 
 }
 
 // A single statement reads the owner together with the inbox. The same
-// projection builds views for Get and List.
-func channelColumns(d dialect.Dialect) string {
+// projection builds views for Get, List and LiveView. admin is the placeholder
+// bound to true.
+func channelColumns(admin string) string {
 	return "c.id, c.live_name, c.kind, c.scope_id, c.creator_id, c.created_at, " +
-		"o.id AS inbox_owner, o.name AS owner_name, o.kind AS owner_kind, CASE WHEN o.admin = " + d.Placeholder(1) + " THEN 1 ELSE 0 END AS owner_admin, o.scope_id AS owner_scope, o.retired_at AS owner_retired"
+		"o.id AS inbox_owner, o.name AS owner_name, o.kind AS owner_kind, CASE WHEN o.admin = " + admin + " THEN 1 ELSE 0 END AS owner_admin, o.scope_id AS owner_scope, o.retired_at AS owner_retired"
 }
 
 const channelFrom = " FROM channels c LEFT JOIN identities o ON o.id = c.owner_id"
@@ -134,7 +135,7 @@ func scanChannel(row scanner, extra ...any) (Channel, error) {
 // Get reads a live channel. Hidden and missing channels have the same answer.
 func (s *Store) Get(ctx context.Context, q dialect.Queryer, id int64) (Channel, error) {
 	d := s.db.Dialect()
-	stmt := "SELECT " + channelColumns(d) + channelFrom + " WHERE c.id = " + d.Placeholder(2) + " AND c.live_name IS NOT NULL"
+	stmt := "SELECT " + channelColumns(d.Placeholder(1)) + channelFrom + " WHERE c.id = " + d.Placeholder(2) + " AND c.live_name IS NOT NULL"
 	ch, err := scanChannel(q.QueryRowContext(ctx, stmt, d.Bool(true), id))
 	if errors.Is(err, sql.ErrNoRows) {
 		return Channel{}, ports.ErrNotFound

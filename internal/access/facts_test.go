@@ -807,8 +807,8 @@ func TestAccess_TableRows(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(sliceOps) != 44 || len(table) != 44 {
-		t.Fatalf("%d slice operations and %d table rows, want 44 each", len(sliceOps), len(table))
+	if len(sliceOps) != 48 || len(table) != 48 {
+		t.Fatalf("%d slice operations and %d table rows, want 48 each", len(sliceOps), len(table))
 	}
 	seen := make(map[string]bool, len(sliceOps))
 	for _, id := range sliceOps {
@@ -1021,6 +1021,33 @@ func TestAccess_OneCallHelpers(t *testing.T) {
 	})
 }
 
+// TestRule_memory_42_Rows: restore and clear need a human with write; an agent
+// that sees the channel is refused as no human, whatever it holds.
+func TestRule_memory_42_Rows(t *testing.T) {
+	everyone := func(p Permissions) []Entry { return []Entry{{group: "everyone", permissions: p}} }
+	for _, op := range []string{"restore_memory", "clear_memory_flag"} {
+		for name, c := range map[string]struct {
+			p       Principal
+			held    Permissions
+			code    problem.Code
+			missing string
+		}{
+			"human with write":    {human, Write, "", ""},
+			"human without write": {human, Read, problem.Forbidden, "write"},
+			"human not seeing":    {human, 0, problem.NotFound, ""},
+			"agent with write":    {agent, Read | Write, problem.Forbidden, "human"},
+			"agent with read":     {agent, Read, problem.Forbidden, "human"},
+			"administrator agent": {admin, Write, problem.Forbidden, "human"},
+			"agent not seeing":    {agent, 0, problem.NotFound, ""},
+		} {
+			d, err := DecideChannel(&c.p, op, unscopedChat, everyone(c.held), false, defaultSet)
+			if err != nil || d.allowed != (c.code == "") || d.code != c.code || d.missing != c.missing {
+				t.Errorf("%s, %s: (%+v, %v)", op, name, d, err)
+			}
+		}
+	}
+}
+
 // TestAccess_ConstructorRowMatrix verifies all 6 constructors x 27 table rows
 // x 2 principals (nil and unscoped admin) = 324 cells using each constructor's
 // most permissive output, ensuring no wrong constructor can open any row.
@@ -1116,7 +1143,7 @@ func TestAccess_ConstructorRowMatrix(t *testing.T) {
 			}
 		}
 	}
-	if cells != 6*44*2 {
-		t.Fatalf("tested %d cells, want %d", cells, 6*44*2)
+	if cells != 6*48*2 {
+		t.Fatalf("tested %d cells, want %d", cells, 6*48*2)
 	}
 }

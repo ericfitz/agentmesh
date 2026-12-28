@@ -48,10 +48,13 @@ ORDER BY c.relname, a.attnum`
 const pgTables = `SELECT c.relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
 WHERE n.nspname = $1 AND c.relkind IN ('r', 'p')`
 
-// Each index's key columns in order; an expression key has no attribute.
-const pgIndexes = `SELECT t.relname, i.relname, ix.indisunique, coalesce(a.attname, ''), k.ord
+// Each index's key columns in order; an expression key has no attribute. A
+// text index is a GIN index on a tsvector column.
+const pgIndexes = `SELECT t.relname, i.relname, ix.indisunique,
+	am.amname = 'gin' AND coalesce(a.atttypid = 'pg_catalog.tsvector'::regtype, false), coalesce(a.attname, ''), k.ord
 FROM pg_index ix
 JOIN pg_class i ON i.oid = ix.indexrelid
+JOIN pg_am am ON am.oid = i.relam
 JOIN pg_class t ON t.oid = ix.indrelid
 JOIN pg_namespace n ON n.oid = t.relnamespace
 CROSS JOIN LATERAL unnest(ix.indkey) WITH ORDINALITY AS k(attnum, ord)
@@ -190,14 +193,14 @@ func (c catalog) read(ctx context.Context, q dialect.Queryer) (dialect.Snapshot,
 	}
 	if err := each(ctx, q, "catalog indexes", pgIndexes, c.owner, func(r *sql.Rows) error {
 		var table, name, col string
-		var unique bool
+		var unique, text bool
 		var ord int
-		if err := r.Scan(&table, &name, &unique, &col, &ord); err != nil {
+		if err := r.Scan(&table, &name, &unique, &text, &col, &ord); err != nil {
 			return err
 		}
 		t := get(table)
 		if n := len(t.Indexes); n == 0 || t.Indexes[n-1].Name != name {
-			t.Indexes = append(t.Indexes, dialect.IndexInfo{Name: name, Unique: unique})
+			t.Indexes = append(t.Indexes, dialect.IndexInfo{Name: name, Unique: unique, Text: text})
 		}
 		ix := &t.Indexes[len(t.Indexes)-1]
 		if col == "" {
@@ -242,6 +245,8 @@ func logicalType(typ string, identity bool, coll string, lengths map[string]int,
 		return "boolean"
 	case typ == "timestamp(3) with time zone":
 		return "time"
+	case typ == "tsvector":
+		return "words"
 	case typ == "text" && coll == "C":
 		// The byte bound is what makes a text column a logical type: at most
 		// 4000 is string(n), exactly 65536 is text, any other bound or none

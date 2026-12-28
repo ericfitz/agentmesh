@@ -59,6 +59,8 @@ options:
 # fuzzers still send each operation's documented example.
 # POST /v1/identities EmptyStringsInFields (full run only, #117): an empty string
 # is null (api-04), so the 409 of a taken name or the 201 is right, not a 4xx.
+# POST /v1/search has no required member but needs a query or a tag (search-11):
+# the empty body of OnlyRequiredFields and EmptyJsonBody is rightly 400.
 # GET: CATS NewFields adds an undeclared query parameter; the server refuses an
 # unknown parameter with 400 (api-05, as the contract says), the fuzzer expects 2xx.
 # GET /v1/info is open (security: [], api-71): BypassAuthentication expects 401.
@@ -83,6 +85,12 @@ options:
 # DELETE .../tasks/{task_id}: the first valid request deletes the run's task and
 # every later one is rightly 404, so the fuzzers that expect 2xx again cannot
 # pass, as on DELETE subscription. DELETE .../memories/{memory_id} is the same.
+# POST .../memories/{memory_id}/restore and /clear-flag need a human (memory-42)
+# and the run's caller is an agent: every fuzzer that expects 2xx is rightly
+# refused with 403, and NewFields' undeclared parameter with 400 (api-05).
+# DummyContentTypeHeaders expects 400, but these POSTs take no body, so a wrong
+# Content-Type changes nothing and the agent's answer is the same 403.
+# TestRule_memory_42 covers both.
 # GET sends no body, so a wrong Content-Type changes nothing and the 200 is right.
 # PUT subscription: the body and from are optional (api-04, delivery-11).
 # Fixture limitation: CATS chose an unreadable channel for these three cases.
@@ -153,10 +161,13 @@ options:
     - "GET /v1/sessions/{session_id}/watch=InvalidReferencesFields"
     - "POST /v1/identities/{identity_id}/reset-credential=HappyPath;OnlyRequiredFields;DummyContentTypeHeaders;NewFields"
     - "GET=DummyContentTypeHeaders;NewFields"
+    - "POST /v1/search=OnlyRequiredFields;EmptyJsonBody"
     - "GET /v1/channels/{channel_id}/tasks=NullValuesInFields"
     - "POST /v1/channels/{channel_id}/tasks/{task_id}/defer=EmptyJsonBody;OnlyRequiredFields;RemoveFields;NullValuesInFields"
     - "DELETE /v1/channels/{channel_id}/tasks/{task_id}=DummyContentTypeHeaders;NewFields;InvalidReferencesFields;EmptyStringsInHeaders;OnlySpacesInHeaders;RemoveHeaders"
     - "DELETE /v1/channels/{channel_id}/memories/{memory_id}=DummyContentTypeHeaders;NewFields;InvalidReferencesFields;EmptyStringsInHeaders;OnlySpacesInHeaders;RemoveHeaders"
+    - "POST /v1/channels/{channel_id}/memories/{memory_id}/restore=HappyPath;OnlyRequiredFields;DummyContentTypeHeaders;NewFields;EmptyStringsInHeaders;OnlySpacesInHeaders;RemoveHeaders"
+    - "POST /v1/channels/{channel_id}/memories/{memory_id}/clear-flag=HappyPath;OnlyRequiredFields;DummyContentTypeHeaders;NewFields;EmptyStringsInHeaders;OnlySpacesInHeaders;RemoveHeaders"
 
 # Expected response codes of CATS fuzzers (CATS 16 reads them from this file).
 # A request whose Content-Type the operation does not accept is refused with

@@ -48,7 +48,7 @@ const (
 type Object struct {
 	Table, Column, Index, Constraint, ConstraintKind, RefTable, Type string
 	Columns, RefColumns                                              []string
-	Unique                                                           bool
+	Unique, Text                                                     bool
 }
 
 // Catalog reads one owner's schema from the engine's catalog. Every call
@@ -85,7 +85,9 @@ type TableInfo struct {
 	Constraints []ConstraintInfo
 }
 
-// ColumnInfo is a column with its logical type. A type outside the mapping is
+// ColumnInfo is a column with its logical type; "words" is a column of
+// prepared words (a tsvector on Postgres, on Oracle a CLOB that a text index
+// covers). A type outside the mapping is
 // "other:" and the engine's own description, which matches no header.
 type ColumnInfo struct {
 	Name     string
@@ -93,11 +95,14 @@ type ColumnInfo struct {
 	Nullable bool
 }
 
-// IndexInfo is an index with its key columns in order.
+// IndexInfo is an index with its key columns in order. Text is a usable text
+// index: GIN on a tsvector column (Postgres), a valid CTXSYS.CONTEXT index
+// (Oracle).
 type IndexInfo struct {
 	Name    string
 	Columns []string
 	Unique  bool
+	Text    bool
 }
 
 // ConstraintInfo is a named constraint; RefTable and RefColumns are set for a
@@ -156,7 +161,7 @@ func HasIn(s Snapshot, checks Checks, k Kind, o Object) (bool, error) {
 	case KindIndex:
 		for _, ix := range t.Indexes {
 			if ix.Name == o.Index {
-				return ix.Unique == o.Unique && slices.Equal(ix.Columns, o.Columns), nil
+				return ix.Unique == o.Unique && ix.Text == o.Text && slices.Equal(ix.Columns, o.Columns), nil
 			}
 		}
 		return false, nil

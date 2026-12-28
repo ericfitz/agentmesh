@@ -63,10 +63,10 @@ Not measured: background updates under load, and how the index fragments over mo
 
 **`messages` (step 1).** New nullable `memory_id` and `memory_revision`, present exactly when `msg_type = 'memory'`, with a unique index, as for tasks. The message's `size_bytes` is the revision's plus its context; a deletion message stores 1.
 
-**`search_items` (step 2).** `id`; `words`. `messages.search_id`, `tasks.search_id` and `memories.search_id` point to it (FK, unique). It is set exactly on chat messages that are not redacted, and on every task, comment and memory head.
+**`search_items` (step 2).** `id`; `words`. `messages.search_id`, `tasks.search_id` and `memories.search_id` point to it (a unique foreign key, checked at commit so that a delete can remove the search row first). It is set on every chat message that is not redacted, and on every task, comment and memory head.
 
-- `words` is `tsvector` on Postgres and a CLOB on Oracle: a new logical type `words` in the schema headers and both catalog readers.
-- Its index is GIN on Postgres, and on Oracle `CTXSYS.CONTEXT` with `STOPLIST CTXSYS.EMPTY_STOPLIST MAINTENANCE AUTO` and a wordlist preference that sets `WILDCARD_MAXTERMS` to 0. The preference is created by the schema file, so the Oracle owner needs `CTXAPP` (see "Deployment"). The catalog readers learn this index form, and the Oracle reader compares the limit's value too, so an index rebuilt without it fails the startup check. The Oracle reader leaves out the index's own `DR$` tables and indexes, which the catalog marks as secondary.
+- `words` is `tsvector` on Postgres and a CLOB on Oracle: a new logical type `words` in both catalog readers; no schema header names it.
+- Its index is GIN on Postgres, and on Oracle `CTXSYS.CONTEXT` with `STOPLIST CTXSYS.EMPTY_STOPLIST MAINTENANCE AUTO` and a wordlist preference that sets `WILDCARD_MAXTERMS` to 0. The schema applier creates the preference before the first file, so the Oracle owner needs `CTXAPP` (see "Deployment"). The catalog readers learn this index form. (Corrected 2026-12-27: this said that an index rebuilt without the limit fails the startup check. That check reads only the schema version, so the applier's test asserts the limit instead.) The Oracle reader leaves out the index's own `DR$` tables and indexes, which the catalog marks as secondary.
 - **`words` is written when the item is created, and again only when its subject, description or content changes.** A claim, a release or a reclaim does not touch it; otherwise a task would vanish from search on Oracle for some seconds each time.
 
 ## Preparing words (search-14, search-16)
@@ -142,7 +142,7 @@ The stemmer is a Snowball English library, a new dependency pinned by version an
 - One identity can make the database work with broad prefixes. The concurrency limit holds it to two searches at a time, and a search is cancelled when its client leaves. No further cap is added (moratorium).
 - An agent with only `read` can flag a memory or serve it often enough to have it pruned (memory-31, memory-40). Pruning deletes nothing, a human can restore the memory, and the log says who gave the feedback. Serves are not logged.
 - The query is never logged, nor any engine error text that could repeat it.
-- When `redact_message` is built, it must delete the message's search row in the same transaction.
+- When `redact_message` is built, it must delete the message's search row in the same transaction. Retention and the channel purge must too: the schema cannot catch an orphan search row.
 - The prepared words hold the text of items. They are deleted with the item in the same transaction, and never returned or logged. Oracle's own index tables may keep a deleted item's words until it cleans them up; only the database owner can read those.
 - A secret written into a memory is removed with `delete_memory`, which exists from step 1.
 

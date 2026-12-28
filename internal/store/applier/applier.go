@@ -281,7 +281,8 @@ func (r *run) configure(o Options) error {
 }
 
 // prepare sets the session's lock timeout, checks the runtime role in the
-// catalog and creates the applier's own tables.
+// catalog and, on Oracle, the owner's CTXAPP, and creates the applier's own
+// tables.
 func (r *run) prepare(ctx context.Context) error {
 	var set string
 	switch r.d.Engine() {
@@ -302,6 +303,11 @@ func (r *run) prepare(ctx context.Context) error {
 	}
 	if err := r.checkRole(ctx); err != nil {
 		return err
+	}
+	if r.d.Engine() == dialect.Oracle {
+		if err := r.checkTextRole(ctx); err != nil {
+			return err
+		}
 	}
 	return r.createOwn(ctx)
 }
@@ -393,6 +399,45 @@ func (r *run) checkRole(ctx context.Context) error {
 	return nil
 }
 
+// checkTextRole refuses an Oracle owner whose session holds no CTXAPP,
+// without which the text index's wordlist preference cannot be made.
+func (r *run) checkTextRole(ctx context.Context) error {
+	var n int
+	if err := r.conn.QueryRowContext(ctx, "SELECT count(*) FROM session_roles WHERE role = 'CTXAPP'").Scan(&n); err != nil {
+		return r.describe("look up the owner's roles", err)
+	}
+	if n == 0 {
+		return fmt.Errorf("applier: the schema owner %s does not hold the role CTXAPP; "+
+			"as a database administrator run: GRANT CTXAPP TO %s", r.o.Owner, r.o.Owner)
+	}
+	return nil
+}
+
+// wordlist makes the text index's wordlist preference, if the owner lacks it,
+// and lifts its limit on the words a prefix may expand to, so a prefix is
+// never refused for what other rows hold. An Oracle text index takes the
+// preference when it is built, so this comes before the first file.
+func (r *run) wordlist(ctx context.Context) error {
+	const op = "make the text index's wordlist preference"
+	if err := r.renew(ctx); err != nil {
+		return err
+	}
+	var n int
+	if err := r.conn.QueryRowContext(ctx, "SELECT count(*) FROM ctx_user_preferences WHERE pre_name = 'AGENTMESH_WORDS'").Scan(&n); err != nil {
+		return r.describe(op, err)
+	}
+	stmts := []string{"BEGIN CTX_DDL.SET_ATTRIBUTE('agentmesh_words', 'WILDCARD_MAXTERMS', '0'); END;"}
+	if n == 0 {
+		stmts = append([]string{"BEGIN CTX_DDL.CREATE_PREFERENCE('agentmesh_words', 'BASIC_WORDLIST'); END;"}, stmts...)
+	}
+	for _, s := range stmts {
+		if _, err := r.conn.ExecContext(ctx, s); err != nil {
+			return r.describe(op, err)
+		}
+	}
+	return nil
+}
+
 // apply reads the state under the lease, runs the grant phase and then
 // every statement not yet done.
 func (r *run) apply(ctx context.Context) (Result, error) {
@@ -406,6 +451,11 @@ func (r *run) apply(ctx context.Context) (Result, error) {
 	}
 	if err := r.grants(ctx); err != nil {
 		return res, err
+	}
+	if r.d.Engine() == dialect.Oracle {
+		if err := r.wordlist(ctx); err != nil {
+			return res, err
+		}
 	}
 	first := true // the next statement is the first this run executes
 	for i := range r.o.Files {

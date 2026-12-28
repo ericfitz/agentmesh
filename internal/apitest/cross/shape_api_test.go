@@ -112,8 +112,13 @@ func TestRule_api_04_Responses(t *testing.T) {
 			}
 		})
 	}
-	for id, r := range sweepWrites(t, in, admin) {
-		check(id, r, &admin)
+	person := fixture.NewAgent(t, in.Env, fixture.WithHuman())
+	for id, r := range sweepWrites(t, in, admin, person) {
+		caller := &admin
+		if needsHuman(id) {
+			caller = &person
+		}
+		check(id, r, caller)
 	}
 	for id, path := range map[string]string{
 		"getLiveness": "/livez", "getAuthorizationServerMetadata": "/.well-known/oauth-authorization-server", "getInfo": "/v1/info",
@@ -141,6 +146,7 @@ func TestRule_api_04_Responses(t *testing.T) {
 	empty := channelRequests(fixture.NewChannel(t, in.Env, admin))
 	check("getChannel", empty["getChannel"], &admin)
 	check("getHistory", empty["getHistory"], &admin)
+	check("search", accessRequest{"POST", "/v1/search", map[string]string{"query": "sweep"}}, &admin)
 	idle := fixture.NewAgent(t, in.Env)
 	check("openSession", accessRequest{"POST", "/v1/sessions", "{}"}, &idle)
 	session := sessionRequests(fixture.OpenSession(t, in.Env, idle))

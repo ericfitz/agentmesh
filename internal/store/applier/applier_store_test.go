@@ -59,7 +59,7 @@ func (f *fx) wipe() {
 	case dialect.Postgres:
 		q, args, drop = "SELECT tablename FROM pg_tables WHERE schemaname = $1", []any{f.x.Name}, `DROP TABLE IF EXISTS "%s" CASCADE`
 	case dialect.Oracle:
-		q, drop = "SELECT table_name FROM user_tables WHERE dropped = 'NO'", `DROP TABLE "%s" CASCADE CONSTRAINTS PURGE`
+		q, drop = "SELECT table_name FROM user_tables WHERE dropped = 'NO' AND secondary = 'N'", `DROP TABLE "%s" CASCADE CONSTRAINTS PURGE`
 	}
 	for _, n := range f.strings(q, args...) {
 		if _, err := f.x.Owner.ExecContext(ctx, strings.Replace(drop, "%s", n, 1)); err != nil {

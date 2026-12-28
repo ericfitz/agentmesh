@@ -172,3 +172,21 @@ all:
 "DELETE /v1/channels/{channel_id}/memories/{memory_id}":
   channel_id: "@MEMORY_CHANNEL@"
   memory_id: "@DELETE_MEMORY@"
+
+"POST /v1/memories/feedback":
+  feedback[0].memory: "@EDIT_MEMORY@"
+
+# Both need a human, and the run's caller is an agent: the answers are 403
+# (memory-42).
+"POST /v1/channels/{channel_id}/memories/{memory_id}/restore":
+  channel_id: "@MEMORY_CHANNEL@"
+  memory_id: "@EDIT_MEMORY@"
+
+"POST /v1/channels/{channel_id}/memories/{memory_id}/clear-flag":
+  channel_id: "@MEMORY_CHANNEL@"
+  memory_id: "@EDIT_MEMORY@"
+
+# relevance, the example order, is refused without a query (search-17), which
+# RemoveFields and NullValuesInFields leave out; newest is valid either way.
+"POST /v1/search":
+  order: newest

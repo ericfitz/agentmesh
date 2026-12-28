@@ -13,10 +13,7 @@ import (
 
 // Denied is the problem of a refused channel decision.
 func Denied(dec access.Decision) error {
-	if dec.Code() == problem.Forbidden {
-		return problem.New(dec.Code(), "The channel requires the "+dec.Missing()+" permission.")
-	}
-	return problem.New(dec.Code(), "The object was not found.")
+	return problem.New(dec.Code(), dec.Refusal())
 }
 
 // Paging is a page request: the store's cursor is After (0: from the start).

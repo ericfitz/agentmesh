@@ -1,0 +1,140 @@
+//go:build store
+
+package messages_test
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"os"
+	"strings"
+	"testing"
+
+	"github.com/ericfitz/agentmesh/internal/store"
+	"github.com/ericfitz/agentmesh/internal/store/dialect"
+	"github.com/ericfitz/agentmesh/internal/store/fixture"
+	"github.com/ericfitz/agentmesh/internal/store/messages"
+	"github.com/ericfitz/agentmesh/internal/store/storetest"
+)
+
+// canary is a word of no case: once a row matches it, the index holds the row.
+const canary = "kumquat"
+
+func searchID(t *testing.T, env *storetest.Env, seq int64) int64 {
+	t.Helper()
+	return ownerInt(t, env, "SELECT search_id FROM messages WHERE seq = "+env.DB.Dialect().Placeholder(1), seq)
+}
+
+func searchRows(t *testing.T, env *storetest.Env) int64 {
+	t.Helper()
+	return ownerInt(t, env, "SELECT COUNT(*) FROM search_items")
+}
+
+// insertWords writes one search row for each text, in one transaction.
+func insertWords(t *testing.T, env *storetest.Env, texts ...[2]string) []int64 {
+	t.Helper()
+	var ids []int64
+	check(t, env.DB.InTx(t.Context(), func(tx *sql.Tx) error {
+		ids = ids[:0]
+		for _, text := range texts {
+			id, err := messages.NewStore(env.DB).InsertWords(t.Context(), tx, text[0], text[1])
+			if err != nil {
+				return err
+			}
+			ids = append(ids, id)
+		}
+		return nil
+	}))
+	return ids
+}
+
+func TestRule_search_01_Rows(t *testing.T) {
+	storetest.EachEngine(t, func(t *testing.T, env *storetest.Env) {
+		a := fixture.NewAgent(t, env)
+		ch := fixture.NewChannel(t, env, a)
+		out, err := appendOn(t.Context(), env.DB, messages.NewMessage{ChannelID: ch, Sender: view(t, env, a), Subject: "heron", Content: "otters swimming"}, nil)
+		check(t, err)
+		id := searchID(t, env, out.Seq)
+		fixture.AwaitMatch(t, env, id, `heron otter "otters swimming"`)
+
+	})
+}
+
+// A rolled-back append leaves no search row, and a head cannot be left without
+// its row: the foreign key is checked at the commit.
+func TestRule_search_36(t *testing.T) {
+	storetest.EachEngine(t, func(t *testing.T, env *storetest.Env) {
+		a := fixture.NewAgent(t, env)
+		ch := fixture.NewChannel(t, env, a)
+		sender := view(t, env, a)
+		before := searchRows(t, env)
+		refused := errors.New("refused")
+		err := env.DB.InTx(t.Context(), func(tx *sql.Tx) error {
+			if _, err := messages.NewStore(env.DB).Append(t.Context(), tx, messages.NewMessage{ChannelID: ch, Sender: sender, Content: "c"}); err != nil {
+				return err
+			}
+			return refused
+		})
+		if !errors.Is(err, refused) {
+			t.Fatalf("append: %v", err)
+		}
+		if n := searchRows(t, env); n != before {
+			t.Fatalf("%d search rows after a rollback, %d before", n, before)
+		}
+
+		id := searchID(t, env, send(t, env, ch, a, "c").Seq)
+		err = env.DB.InTx(t.Context(), func(tx *sql.Tx) error {
+			_, err := tx.ExecContext(context.WithoutCancel(t.Context()), "DELETE FROM search_items WHERE id = "+env.DB.Dialect().Placeholder(1), id) //nolint:gosec // dialect placeholder only
+			return err
+		})
+		if errors.Is(err, store.ErrCommitUnknown) || env.DB.Class(err) != dialect.Constraint {
+			t.Fatalf("delete of a named search row: %v, class %v", env.DB.Describe("test", err), env.DB.Class(err))
+		}
+		if n := searchRows(t, env); n != before+1 {
+			t.Fatalf("%d search rows, want %d", n, before+1)
+		}
+	})
+}
+
+// TestRule_search_16_Engines: each engine matches exactly the texts that
+// matches.json says, and stores and finds the longest content.
+func TestRule_search_16_Engines(t *testing.T) {
+	data, err := os.ReadFile("../../words/testdata/matches.json")
+	check(t, err)
+	var cases []struct {
+		Subject, Content, Query string
+		Matches                 bool
+	}
+	check(t, json.Unmarshal(data, &cases))
+	storetest.EachEngine(t, func(t *testing.T, env *storetest.Env) {
+		var texts [][2]string
+		for _, c := range cases {
+			texts = append(texts, [2]string{c.Subject, c.Content + " " + canary})
+		}
+		ids := insertWords(t, env, texts...)
+		for _, id := range ids {
+			fixture.AwaitMatch(t, env, id, canary)
+		}
+		for i, c := range cases {
+			if got := fixture.Matches(t, env, ids[i], c.Query); got != c.Matches {
+				t.Errorf("query %q on %q, %q = %v", c.Query, c.Subject, c.Content, got)
+			}
+		}
+
+		// 65536 bytes: many distinct words of three-byte characters.
+		var b strings.Builder
+		for r := rune(0x4e00); b.Len() < 65536-31; r += 10 {
+			for i := range rune(10) {
+				b.WriteRune(r + i)
+			}
+			b.WriteByte(' ')
+		}
+		content := b.String() + strings.Repeat("a", 65536-b.Len())
+		a := fixture.NewAgent(t, env)
+		ch := fixture.NewChannel(t, env, a)
+		id := searchID(t, env, send(t, env, ch, a, content).Seq)
+		last := strings.Fields(b.String())
+		fixture.AwaitMatch(t, env, id, last[0]+" "+last[len(last)-1])
+	})
+}

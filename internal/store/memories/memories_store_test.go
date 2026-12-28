@@ -76,7 +76,7 @@ func remove(ctx context.Context, env *storetest.Env, ch, memory int64, a Actor) 
 
 func history(t *testing.T, env *storetest.Env, ch, memory, before int64, limit int) ([]Item, int64) {
 	t.Helper()
-	items, next, err := NewStore(env.DB).History(t.Context(), env.DB.SQL(), ch, memory, before, limit)
+	items, next, err := NewStore(env.DB).History(t.Context(), env.DB.SQL(), ch, memory, before, limit, false)
 	check(t, err)
 	return items, next
 }
@@ -141,7 +141,7 @@ func TestRule_memory_01(t *testing.T) {
 		if !slices.Equal(charged, []int64{15}) {
 			t.Fatalf("charged %v, want 15 once", charged)
 		}
-		got, err := NewStore(env.DB).Get(t.Context(), env.DB.SQL(), ch, made.MemoryID)
+		got, err := NewStore(env.DB).Get(t.Context(), env.DB.SQL(), ch, made.MemoryID, false)
 		check(t, err)
 		if !reflect.DeepEqual(got, made) {
 			t.Fatalf("get %+v, want %+v", got, made)
@@ -165,11 +165,12 @@ func TestRule_memory_02(t *testing.T) {
 			t.Fatalf("edited %+v", got)
 		}
 		items, next := history(t, env, ch, made.MemoryID, 0, 10)
-		old := Item{made.MemoryRevision, got.AccessedAt} // the stored fields of then, the head of now
+		old := got                               // the head of now
+		old.MemoryRevision = made.MemoryRevision // the stored fields of then
 		if next != 0 || !reflect.DeepEqual(items, []Item{got, old}) {
 			t.Fatalf("history %d %+v", next, items)
 		}
-		first, ok, err := NewStore(env.DB).Revision(t.Context(), env.DB.SQL(), ch, made.MemoryID, 1)
+		first, ok, err := NewStore(env.DB).Revision(t.Context(), env.DB.SQL(), ch, made.MemoryID, 1, false)
 		check(t, err)
 		if !ok || !reflect.DeepEqual(first, old) {
 			t.Fatalf("revision 1: %v %+v", ok, first)
@@ -192,7 +193,7 @@ func TestRule_memory_02_Remove(t *testing.T) {
 		}
 		got, err = edit(t.Context(), env, ch, made.MemoryID, a, Patch{Remove: []string{"subject", "tags", "metadata"}})
 		check(t, err)
-		read, err := NewStore(env.DB).Get(t.Context(), env.DB.SQL(), ch, made.MemoryID)
+		read, err := NewStore(env.DB).Get(t.Context(), env.DB.SQL(), ch, made.MemoryID, false)
 		check(t, err)
 		for _, it := range []Item{got, read} {
 			if it.Revision != 3 || it.Subject != "" || it.Tags != nil || it.Metadata != nil || it.Content != "c" {
@@ -324,7 +325,7 @@ func TestRule_memory_05(t *testing.T) {
 			t.Fatalf("another memory: %v, was %v", got, others)
 		}
 
-		_, getErr := s.Get(t.Context(), env.DB.SQL(), ch, made.MemoryID)
+		_, getErr := s.Get(t.Context(), env.DB.SQL(), ch, made.MemoryID, false)
 		_, editErr := edit(t.Context(), env, ch, made.MemoryID, a, Patch{Content: &content})
 		_, againErr := remove(t.Context(), env, ch, made.MemoryID, a)
 		for what, err := range map[string]error{"get": getErr, "edit": editErr, "delete": againErr} {
@@ -332,7 +333,7 @@ func TestRule_memory_05(t *testing.T) {
 				t.Errorf("%s after delete: %v", what, err)
 			}
 		}
-		if _, ok, err := s.Revision(t.Context(), env.DB.SQL(), ch, made.MemoryID, 1); ok || err != nil {
+		if _, ok, err := s.Revision(t.Context(), env.DB.SQL(), ch, made.MemoryID, 1, false); ok || err != nil {
 			t.Errorf("revision after delete: %v, %v", ok, err)
 		}
 	})
@@ -366,7 +367,7 @@ func TestRule_memory_07(t *testing.T) {
 			}
 			before = next
 		}
-		_, _, err = NewStore(env.DB).History(t.Context(), env.DB.SQL(), ch, made.MemoryID, 6, 2)
+		_, _, err = NewStore(env.DB).History(t.Context(), env.DB.SQL(), ch, made.MemoryID, 6, 2, false)
 		if !errors.Is(err, cursor.ErrInvalid) {
 			t.Fatalf("before a revision that does not exist: %v", err)
 		}
@@ -394,7 +395,7 @@ func TestRule_memory_07(t *testing.T) {
 func TestMemory_ReadRacesDelete(t *testing.T) {
 	history := func(before int64) func(context.Context, *Store, *sql.DB, int64, int64) error {
 		return func(ctx context.Context, s *Store, db *sql.DB, ch, memory int64) error {
-			_, _, err := s.History(ctx, db, ch, memory, before, 10)
+			_, _, err := s.History(ctx, db, ch, memory, before, 10, false)
 			return err
 		}
 	}
@@ -403,7 +404,7 @@ func TestMemory_ReadRacesDelete(t *testing.T) {
 		read        func(context.Context, *Store, *sql.DB, int64, int64) error
 	}{
 		{"get", "memories.get.after_head", func(ctx context.Context, s *Store, db *sql.DB, ch, memory int64) error {
-			_, err := s.Get(ctx, db, ch, memory)
+			_, err := s.Get(ctx, db, ch, memory, false)
 			return err
 		}},
 		{"history from the newest", "memories.history.after_head", history(0)},
@@ -450,17 +451,17 @@ func TestMemory_WrongChannel(t *testing.T) {
 		before := named(t, env, made.MemoryID)
 
 		content := "new"
-		_, getErr := s.Get(t.Context(), env.DB.SQL(), other, made.MemoryID)
+		_, getErr := s.Get(t.Context(), env.DB.SQL(), other, made.MemoryID, false)
 		_, editErr := edit(t.Context(), env, other, made.MemoryID, a, Patch{Content: &content})
 		_, deleteErr := remove(t.Context(), env, other, made.MemoryID, a)
-		_, _, historyErr := s.History(t.Context(), env.DB.SQL(), other, made.MemoryID, 0, 10)
+		_, _, historyErr := s.History(t.Context(), env.DB.SQL(), other, made.MemoryID, 0, 10, false)
 		_, createErr := create(t.Context(), env, list, a, full())
 		for what, err := range map[string]error{"get": getErr, "edit": editErr, "delete": deleteErr, "history": historyErr, "create in a task list": createErr} {
 			if !errors.Is(err, ports.ErrNotFound) {
 				t.Errorf("%s: %v, want ErrNotFound", what, err)
 			}
 		}
-		if _, ok, err := s.Revision(t.Context(), env.DB.SQL(), other, made.MemoryID, 1); ok || err != nil {
+		if _, ok, err := s.Revision(t.Context(), env.DB.SQL(), other, made.MemoryID, 1, false); ok || err != nil {
 			t.Errorf("revision: %v, %v", ok, err)
 		}
 		if named(t, env, made.MemoryID) != before {

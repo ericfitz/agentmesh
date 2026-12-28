@@ -26,6 +26,11 @@ type Actor struct {
 	Charge  func(stored int64) error // called once, before the first row is written
 }
 
+// hidePruned says that a pruned memory does not exist for a (memory-41): for
+// everyone but a human, a server actor too. memory-43's expiry deletes pruned
+// memories as well, so it cannot use Delete with a server actor as it is.
+func (a Actor) hidePruned() bool { return a.Sender.Kind() != access.Human }
+
 // New is a memory to create.
 type New struct {
 	Subject, Content string
@@ -60,7 +65,7 @@ func (s *Store) Create(ctx context.Context, tx *sql.Tx, channel int64, a Actor, 
 	if err != nil {
 		return Item{}, err
 	}
-	return s.write(ctx, tx, a, r)
+	return s.write(ctx, tx, a, r, false)
 }
 
 // Edit writes the memory's next revision. When p changes no stored field, it
@@ -69,14 +74,14 @@ func (s *Store) Edit(ctx context.Context, tx *sql.Tx, channel, memory int64, a A
 	if err := s.lock(ctx, tx, channel); err != nil {
 		return Item{}, err
 	}
-	revision, accessed, err := s.head(ctx, tx, channel, memory)
+	head, err := s.head(ctx, tx, channel, memory, a.hidePruned())
 	if err != nil {
 		return Item{}, err
 	}
-	if p.IfRevision != nil && *p.IfRevision != revision {
+	if p.IfRevision != nil && *p.IfRevision != head.Revision {
 		return Item{}, ErrRevision
 	}
-	cur, err := s.revision(ctx, tx, memory, revision)
+	cur, err := s.revision(ctx, tx, memory, head.Revision)
 	if err != nil {
 		return Item{}, err
 	}
@@ -112,9 +117,10 @@ func (s *Store) Edit(ctx context.Context, tx *sql.Tx, channel, memory int64, a A
 	}
 	if next.Subject == cur.Subject && next.Content == cur.Content &&
 		slices.Equal(next.Tags, cur.Tags) && maps.Equal(next.Metadata, cur.Metadata) {
-		return Item{cur, accessed}, nil
+		head.MemoryRevision = cur
+		return head, nil
 	}
-	return s.write(ctx, tx, a, next)
+	return s.write(ctx, tx, a, next, next.Subject != cur.Subject || next.Content != cur.Content)
 }
 
 // Delete removes the memory with every revision and message of it, and writes
@@ -124,7 +130,7 @@ func (s *Store) Delete(ctx context.Context, tx *sql.Tx, channel, memory int64, a
 	if err := s.lock(ctx, tx, channel); err != nil {
 		return none, err
 	}
-	revision, _, err := s.head(ctx, tx, channel, memory)
+	head, err := s.head(ctx, tx, channel, memory, a.hidePruned())
 	if err != nil {
 		return none, err
 	}
@@ -133,7 +139,11 @@ func (s *Store) Delete(ctx context.Context, tx *sql.Tx, channel, memory int64, a
 		return none, err
 	}
 	p := s.db.Dialect().Placeholder
-	// The rows that name a row go before it.
+	// The rows that name a row go before it, but for the search row, which the
+	// head names: that foreign key is checked at the commit.
+	if _, err := tx.ExecContext(ctx, "DELETE FROM search_items WHERE id IN (SELECT search_id FROM memories WHERE id = "+p(1)+")", memory); err != nil { //nolint:gosec // dialect placeholder only
+		return none, s.db.Describe("memories: delete", err)
+	}
 	for _, stmt := range []string{
 		"DELETE FROM memory_revision_tags WHERE memory_id = ",
 		"DELETE FROM memory_revision_maps WHERE memory_id = ",
@@ -145,7 +155,7 @@ func (s *Store) Delete(ctx context.Context, tx *sql.Tx, channel, memory int64, a
 			return none, s.db.Describe("memories: delete", err)
 		}
 	}
-	key := messages.RevisionKey{ID: memory, Revision: revision + 1}
+	key := messages.RevisionKey{ID: memory, Revision: head.Revision + 1}
 	if err := s.messages.AppendMemoryDeletion(ctx, tx, a.Sender, a.Session, channel, key); err != nil {
 		return none, err
 	}
@@ -166,8 +176,9 @@ func (s *Store) lock(ctx context.Context, tx *sql.Tx, channel int64) error {
 }
 
 // write charges for r, a stored revision, inserts or moves its head, and writes
-// it with its message.
-func (s *Store) write(ctx context.Context, tx *sql.Tx, a Actor, r messages.MemoryRevision) (Item, error) {
+// it with its message. A new memory gets its search row; reword says that an
+// edit changed the text, so its words are written again.
+func (s *Store) write(ctx context.Context, tx *sql.Tx, a Actor, r messages.MemoryRevision, reword bool) (Item, error) {
 	_, size := messages.MemorySizes(r)
 	if err := a.Charge(size); err != nil {
 		return Item{}, err
@@ -176,22 +187,33 @@ func (s *Store) write(ctx context.Context, tx *sql.Tx, a Actor, r messages.Memor
 	b := &dialect.Binder{D: d}
 	// The values are bound in the order of the text.
 	if r.MemoryID == 0 {
-		stmt := "INSERT INTO memories (revision, channel_id, accessed_at) VALUES (" + b.Bind(r.Revision) + ", "
-		stmt += b.Bind(r.ChannelID) + ", " + d.Now() + ")"
-		var err error
+		search, err := s.messages.InsertWords(ctx, tx, r.Subject, r.Content)
+		if err != nil {
+			return Item{}, err
+		}
+		stmt := "INSERT INTO memories (revision, channel_id, accessed_at, search_id, pruned, served_count, used_count, grace_served, grace_start)" +
+			" VALUES (" + b.Bind(r.Revision) + ", "
+		stmt += b.Bind(r.ChannelID) + ", " + d.Now() + ", "
+		stmt += b.Bind(search) + ", "
+		stmt += b.Bind(d.Bool(false)) + ", 0, 0, 0, " + d.Now() + ")"
 		if r.MemoryID, err = d.InsertReturningID(ctx, tx, stmt, b.Args...); err != nil {
 			return Item{}, err // already described
 		}
 	} else {
 		//nolint:gosec // only dialect text and placeholders are interpolated
-		stmt := "UPDATE memories SET revision = " + b.Bind(r.Revision) + ", accessed_at = " + d.Now()
+		stmt := "UPDATE memories SET revision = " + b.Bind(r.Revision) + ", accessed_at = " + d.Now() + ", " + s.cleared()
 		stmt += " WHERE id = " + b.Bind(r.MemoryID)
 		if _, err := tx.ExecContext(ctx, stmt, b.Args...); err != nil {
 			return Item{}, s.db.Describe("memories: head update", err)
 		}
 	}
+	if reword {
+		if err := s.messages.UpdateWords(ctx, tx, "memories", r.MemoryID, r.Subject, r.Content); err != nil {
+			return Item{}, err
+		}
+	}
 	// Read before the message: nothing follows that insert.
-	_, accessed, err := s.head(ctx, tx, r.ChannelID, r.MemoryID)
+	head, err := s.head(ctx, tx, r.ChannelID, r.MemoryID, false)
 	if err != nil {
 		return Item{}, err
 	}
@@ -201,5 +223,6 @@ func (s *Store) write(ctx context.Context, tx *sql.Tx, a Actor, r messages.Memor
 	if r, err = s.messages.AppendMemory(ctx, tx, a.Sender, a.Session, r); err != nil {
 		return Item{}, err
 	}
-	return Item{r, accessed}, nil
+	head.MemoryRevision = r
+	return head, nil
 }

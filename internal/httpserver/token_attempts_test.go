@@ -17,6 +17,7 @@ import (
 	"github.com/ericfitz/agentmesh/internal/handlers/identity"
 	"github.com/ericfitz/agentmesh/internal/handlers/kit"
 	"github.com/ericfitz/agentmesh/internal/handlers/memories"
+	"github.com/ericfitz/agentmesh/internal/handlers/search"
 	"github.com/ericfitz/agentmesh/internal/handlers/tasks"
 	"github.com/ericfitz/agentmesh/internal/oauth"
 )
@@ -44,7 +45,7 @@ func TestIssueToken_AttemptsIsolated(t *testing.T) {
 			Auth:     oauth.NewAuthenticator(nil, nil, attempts, "http://127.0.0.1:8420"),
 		},
 	)
-	srv := handlers.New(idHandlers, chat.Handlers{}, delivery.Handlers{}, tasks.Handlers{}, memories.Handlers{})
+	srv := handlers.New(idHandlers, chat.Handlers{}, delivery.Handlers{}, tasks.Handlers{}, memories.Handlers{}, search.Handlers{})
 
 	ts := newTestServer(t, func(d *Deps) {
 		d.Impl = srv

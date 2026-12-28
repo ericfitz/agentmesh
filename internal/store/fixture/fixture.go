@@ -33,6 +33,7 @@ type Agent struct {
 
 type agentConfig struct {
 	admin   bool
+	human   bool
 	scopeID *int64
 	name    string
 }
@@ -43,6 +44,11 @@ type AgentOption func(*agentConfig)
 // WithAdmin grants the agent administrator privileges through AddAdmin.
 func WithAdmin() AgentOption {
 	return func(c *agentConfig) { c.admin = true }
+}
+
+// WithHuman makes the identity a human, by hand: creating one is not built yet.
+func WithHuman() AgentOption {
+	return func(c *agentConfig) { c.human = true }
 }
 
 // WithScope places the agent inside scope id.
@@ -121,7 +127,10 @@ func NewAgent(t *testing.T, env *storetest.Env, opts ...AgentOption) Agent {
 				return err
 			}
 		}
-		_, _, err = tokStore.Insert(ctx, tx, v.ID(), hash, time.Hour)
+		if _, _, err = tokStore.Insert(ctx, tx, v.ID(), hash, time.Hour); err != nil || !cfg.human {
+			return err
+		}
+		_, err = tx.ExecContext(ctx, "UPDATE identities SET kind = 'human' WHERE id = "+d.Placeholder(1), v.ID()) //nolint:gosec // dialect placeholder only
 		return err
 	}); err != nil {
 		t.Fatalf("fixture.NewAgent(%q): %v", name, env.DB.Describe("fixture: new agent", err))
@@ -177,6 +186,7 @@ func NewCleanedTaskList(t *testing.T, env *storetest.Env, creator Agent) int64 {
 	p := env.DB.Dialect().Placeholder(1)
 	mine := " WHERE task_id IN (SELECT id FROM tasks WHERE channel_id = " + p + ")"
 	cleanup(t, env, ch,
+		"DELETE FROM search_items WHERE id IN (SELECT search_id FROM tasks WHERE channel_id = "+p+")",
 		"DELETE FROM messages WHERE channel_id = "+p,
 		"DELETE FROM task_revision_refs"+mine,
 		"DELETE FROM task_revision_maps"+mine,
@@ -194,6 +204,7 @@ func NewMemoryChannel(t *testing.T, env *storetest.Env, creator Agent, acl ...ac
 	p := env.DB.Dialect().Placeholder(1)
 	mine := " WHERE memory_id IN (SELECT id FROM memories WHERE channel_id = " + p + ")"
 	cleanup(t, env, ch,
+		"DELETE FROM search_items WHERE id IN (SELECT search_id FROM memories WHERE channel_id = "+p+")",
 		"DELETE FROM messages WHERE channel_id = "+p,
 		"DELETE FROM memory_revision_tags"+mine,
 		"DELETE FROM memory_revision_maps"+mine,
@@ -202,14 +213,24 @@ func NewMemoryChannel(t *testing.T, env *storetest.Env, creator Agent, acl ...ac
 	return ch
 }
 
-// cleanup runs stmts, each bound to the channel, when the test ends.
+// cleanup runs stmts, each bound to the channel, in one transaction when the
+// test ends: the foreign key to a search row is checked at the commit.
 func cleanup(t *testing.T, env *storetest.Env, ch int64, stmts ...string) {
 	t.Helper()
 	t.Cleanup(func() {
+		ctx := context.WithoutCancel(t.Context())
+		tx, err := env.Owner.BeginTx(ctx, nil)
+		if err != nil {
+			t.Fatal(env.DB.Describe("fixture: channel cleanup", err))
+		}
+		defer func() { _ = tx.Rollback() }()
 		for _, q := range stmts {
-			if _, err := env.Owner.ExecContext(context.WithoutCancel(t.Context()), q, ch); err != nil {
+			if _, err := tx.ExecContext(ctx, q, ch); err != nil {
 				t.Fatal(env.DB.Describe("fixture: channel cleanup", err))
 			}
+		}
+		if err := tx.Commit(); err != nil {
+			t.Fatal(env.DB.Describe("fixture: channel cleanup", err))
 		}
 	})
 }
