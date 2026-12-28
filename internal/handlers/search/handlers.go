@@ -120,7 +120,7 @@ func params(r api.SearchRequest) (out storesearch.Params, err error) {
 		out.Newest = true
 	} else {
 		if r.Mode != nil && *r.Mode != api.Text {
-			return out, problem.New(problem.NotImplemented, "Only the text mode is implemented.")
+			return out, problem.NotImplementedInput("search", "mode", string(*r.Mode))
 		}
 		q, err := words.Parse(*r.Query)
 		if err != nil {

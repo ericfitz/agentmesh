@@ -107,7 +107,7 @@ func TestRule_search_10(t *testing.T) {
 	// Comments and deferred tasks are left out unless asked.
 	other := word(in)
 	task := send(t, in, a, channelURL(list, "tasks"), obj{"subject": other})
-	send(t, in, a, channelURL(list, "tasks"), obj{"subject": other, "parent": task, "comment": true})
+	comment := send(t, in, a, channelURL(list, "tasks"), obj{"subject": other, "parent": task, "comment": true})
 	deferred := send(t, in, a, channelURL(list, "tasks"), obj{"subject": other})
 	if status, raw := in.Do(t, "POST", channelURL(list, "tasks/")+strconv.FormatInt(deferred, 10)+"/defer", &a, obj{"deferred": true}); status != 200 {
 		t.Fatalf("defer HTTP %d %s", status, apitest.Redact(raw))
@@ -115,6 +115,17 @@ func TestRule_search_10(t *testing.T) {
 	await(t, in, a, obj{"query": other, "include_comments": true, "include_deferred": true}, 3)
 	if out := search(t, in, a, obj{"query": other}); len(out.Items) != 1 || out.Items[0].Task == nil || *out.Items[0].Task != task {
 		t.Errorf("default task hits %+v", out.Items)
+	}
+	// Each flag alone adds its own item and not the other's.
+	for flag, more := range map[string]int64{"include_comments": comment, "include_deferred": deferred} {
+		var got []int64
+		for _, h := range search(t, in, a, obj{"query": other, flag: true}).Items {
+			got = append(got, *h.Task)
+		}
+		slices.Sort(got)
+		if !slices.Equal(got, []int64{task, more}) {
+			t.Errorf("%s: tasks %v, want %d and %d", flag, got, task, more)
+		}
 	}
 	// Kinds, channels, sender and the times narrow.
 	await(t, in, a, obj{"query": w, "kinds": []string{"chat"}, "channels": []int64{ch}, "sender": a.ID, "limit": 50,
@@ -163,7 +174,10 @@ func TestRule_search_11(t *testing.T) {
 	refused(t, in, a, 400, "validation", "kinds[0]", obj{"query": "release", "kinds": []string{"notice"}})
 	refused(t, in, a, 400, "validation", "mode", obj{"query": "release", "mode": "fuzzy"})
 	for _, mode := range []string{"semantic", "hybrid"} {
-		refused(t, in, a, 501, "not_implemented", "", obj{"query": "release", "mode": mode})
+		status, raw := in.Do(t, "POST", path, &a, obj{"query": "release", "mode": mode})
+		if detail := "The value " + mode + " of mode is not implemented."; status != 501 || !bytes.Contains(raw, []byte(detail)) {
+			t.Errorf("%s: HTTP %d %s, want 501 %q", mode, status, apitest.Redact(raw), detail)
+		}
 	}
 }
 
