@@ -556,3 +556,39 @@ func TestTasks_CycleValidationWaitsForLockedDecision(t *testing.T) {
 	patch(t, in, a, list, t2, obj{"references": []obj{}})
 	call(t, in, a, 200, "PATCH", taskURL(list, t1), body, "Idempotency-Key", key)
 }
+
+// Item 7 (#257): blocked, ready, and open_blockers must not disagree in one
+// response when a readable blocker closes or reopens between Get and Show.
+func TestTasks_BlockedReadyOpenBlockersConsistent(t *testing.T) {
+	in, a, list := setup(t)
+	blocker := id(create(t, in, a, list, obj{"subject": "blocker"}))
+	waiter := id(create(t, in, a, list, obj{"subject": "waiter", "references": []obj{waitsFor(blocker, 0)}}))
+
+	decode := func(raw []byte) obj {
+		t.Helper()
+		var got obj
+		if err := json.Unmarshal(raw, &got); err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+
+	t.Run("blocker closes", func(t *testing.T) {
+		answer := in.Held(t, a, "tasks.get.after_read", "GET", taskURL(list, waiter), nil)
+		patch(t, in, a, list, blocker, obj{"status": "completed"})
+		got := decode(answer(200))
+		if got["blocked"] != false || got["ready"] != true || got["open_blockers"] != nil {
+			t.Errorf("after blocker closed: blocked=%v ready=%v open_blockers=%v", got["blocked"], got["ready"], got["open_blockers"])
+		}
+	})
+
+	t.Run("blocker reopens", func(t *testing.T) {
+		answer := in.Held(t, a, "tasks.get.after_read", "GET", taskURL(list, waiter), nil)
+		patch(t, in, a, list, blocker, obj{"status": "pending"})
+		got := decode(answer(200))
+		blockers, _ := got["open_blockers"].([]any)
+		if got["blocked"] != true || got["ready"] != false || len(blockers) != 1 {
+			t.Errorf("after blocker reopened: blocked=%v ready=%v open_blockers=%v", got["blocked"], got["ready"], got["open_blockers"])
+		}
+	})
+}

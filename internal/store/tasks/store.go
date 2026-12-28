@@ -58,6 +58,7 @@ type Item struct {
 	Depth, CommentCount int
 	Ready               bool
 	Blocked             bool   // with Derived: an open blocked_by target, readable or not (task-33)
+	readyUnblocked      bool   // Ready if Blocked were false; lets Show reconcile Blocked/Ready with OpenBlockers
 	Refs                []Ref  // set by Show
 	OpenBlockers        []Link // set by Show on a Derived item (task-23)
 	Blocks              []Link // set by Show on a Derived item (task-23)
@@ -149,7 +150,9 @@ func derive(t *Tree, r messages.TaskRevision, comments int) Item {
 	it := Item{TaskRevision: r, Derived: true, CommentCount: comments}
 	if !r.Comment {
 		n, _ := t.Node(r.TaskID)
-		it.Depth, it.Ready, it.Blocked = t.Depth(r.TaskID), t.Ready(r.TaskID), n.Blocked
+		it.Depth, it.Blocked = t.Depth(r.TaskID), n.Blocked
+		it.readyUnblocked = t.startableUnblocked(r.TaskID, 0) && !t.Hidden(r.TaskID)
+		it.Ready = !n.Blocked && it.readyUnblocked
 	}
 	return it
 }
