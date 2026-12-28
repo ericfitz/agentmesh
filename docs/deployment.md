@@ -20,7 +20,8 @@ liveness (`/livez`), agent identity/OAuth/enrollment/credential operations,
 core chat channels/messages/history, the implemented delivery operations
 (subscriptions, sessions, `receive`, and `watch`), the task operations, the memory
 operations (`memory_feedback`, `restore_memory` and `clear_memory_flag`
-included), and `search` in `text` mode. Every other operation in the contract
+included; the last two need a human, which the server cannot create yet), and
+`search` in `text` mode. Every other operation in the contract
 (including `peek`), and a `semantic` or `hybrid` search, answers
 `not_implemented` if it reaches dispatch (the `Host` check, bearer
 authentication, declared size checks, and rate limits can answer first).
@@ -88,7 +89,9 @@ Until the first release there are no upgrades at all: each engine has one
 initial schema file, edited in place
 ([ADR 0003](adr/0003-schema-applier.md), amendment by Eric). A database made
 from an earlier form of it is dropped (the owner's schema on Postgres, the
-owner's objects on Oracle) and recreated before the apply. The apply refuses
+owner's objects on Oracle) and recreated before the apply. That includes a
+database made before memory serving and pruning, which added columns to
+`memories`. The apply refuses
 such a database with `the database is at schema version <n>, ahead of the files
 (1)` or `0001_foundation.sql changed after it was applied`, and `serve` refuses
 a version other than its own. On the local development stack, run
@@ -227,6 +230,11 @@ the start, naming the item. Units are in the names.
 | `idempotency_retention_hours` | 24 | 1 to 720 (api-51). |
 | `bootstrap_file` | none | The path of the bootstrap file (identity-61). |
 | `public_base_url` | none | The server's public origin and its issuer identifier (identity-29): an `https` URL, or an `http` URL with a loopback host, with a host and no credentials, query or fragment, and an empty path or `/` (stored without the trailing slash). Unset, the issuer is the listener's origin only when `listen` is one loopback TCP address and TLS is off; otherwise the server does not start. It is never taken from a request. |
+
+The server cannot create human identities yet, and only a human can call
+`restore_memory` or `clear_memory_flag`. Until it can, a pruned memory stays
+hidden from agents. Pruning deletes nothing. To turn a pruning rule off, set
+either of its two `memory_*` values to 0.
 
 A replica holds up to 16 watches per identity and 4096 in total. At either
 limit it refuses another affected watch with a retryable 503 `unavailable`
