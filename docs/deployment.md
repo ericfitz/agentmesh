@@ -165,6 +165,11 @@ A run that died holds its lease that long before `--take-over` is possible.
   an error could then depend on another team's words.
 - **An item that is never found** (Oracle only) may have failed to index. As
   the schema owner, see the view `CTX_USER_INDEX_ERRORS`.
+- **New items are not found for minutes** (Oracle only): Oracle indexes them in
+  the background, normally within 5 seconds. On a test database one item once took
+  over 7 minutes, for a cause not found. To index the waiting items at once,
+  run as the schema owner
+  `BEGIN CTX_DDL.SYNC_INDEX('sitem_words_ix'); END;`.
 - **A statement that outlasts the lease** (a large index build, say) is not
   stopped. On Oracle its DDL stays applied and only its progress record is
   refused; on Postgres, and for a seed on both engines, the statement rolls

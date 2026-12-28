@@ -47,22 +47,18 @@ func search(t *testing.T, in *apitest.Instance, a fixture.Agent, body obj) api.S
 	return out
 }
 
-// await polls until the search finds n items, for up to 2 minutes (see
-// fixture.AwaitMatch).
+// await polls until the search finds n items (fixture.AwaitIndex).
 func await(t *testing.T, in *apitest.Instance, a fixture.Agent, body obj, n int) api.SearchPage {
 	t.Helper()
-	for deadline := time.Now().Add(2 * time.Minute); ; time.Sleep(200 * time.Millisecond) {
-		out := search(t, in, a, body)
-		if len(out.Items) >= n {
-			if len(out.Items) != n {
-				t.Fatalf("search %v: %d hits, want %d", body, len(out.Items), n)
-			}
-			return out
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("search %v: %d hits, want %d", body, len(out.Items), n)
-		}
+	var out api.SearchPage
+	fixture.AwaitIndex(t, in.Env, func() bool {
+		out = search(t, in, a, body)
+		return len(out.Items) >= n
+	})
+	if len(out.Items) != n {
+		t.Fatalf("search %v: %d hits, want %d", body, len(out.Items), n)
 	}
+	return out
 }
 
 func refused(t *testing.T, in *apitest.Instance, a fixture.Agent, status int, code, member string, body obj) {
