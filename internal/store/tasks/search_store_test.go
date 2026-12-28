@@ -8,24 +8,14 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ericfitz/agentmesh/internal/store/dialect"
 	"github.com/ericfitz/agentmesh/internal/store/fixture"
 	"github.com/ericfitz/agentmesh/internal/store/messages"
 	"github.com/ericfitz/agentmesh/internal/store/storetest"
-	"github.com/ericfitz/agentmesh/internal/words"
 )
 
 func searchID(t *testing.T, env *storetest.Env, task int64) int64 {
 	t.Helper()
 	return ownerInt(t, env, "SELECT search_id FROM tasks WHERE id = "+env.DB.Dialect().Placeholder(1), task)
-}
-
-func storedWords(t *testing.T, env *storetest.Env, id int64) (s string) {
-	t.Helper()
-	if err := env.Owner.QueryRowContext(t.Context(), "SELECT words FROM search_items WHERE id = "+env.DB.Dialect().Placeholder(1), id).Scan(&s); err != nil {
-		t.Fatal(env.DB.Describe("test read", err))
-	}
-	return s
 }
 
 func TestRule_search_01_Rows(t *testing.T) {
@@ -58,11 +48,7 @@ func TestRule_search_01_Rows(t *testing.T) {
 		}
 
 		// Nothing else writes the words: an owner's direct change stays.
-		b := &dialect.Binder{D: env.DB.Dialect()}
-		stmt := "UPDATE search_items SET words = " + b.D.WordsParam(words.Prepare("", "untouched"), b) //nolint:gosec // dialect text only; values are bound
-		stmt += " WHERE id = " + b.Bind(id)
-		ownerExec(t, env, stmt, b.Args...)
-		want := storedWords(t, env, id)
+		want := fixture.OverwriteWords(t, env, id)
 
 		_, err := claimIt(t.Context(), env, list, task, a, nil)
 		check(t, err)
@@ -83,7 +69,7 @@ func TestRule_search_01_Rows(t *testing.T) {
 		refs := []messages.TaskRef{{Type: "relates_to", Target: comment}}
 		_, err = patch(t, env, list, task, a, Patch{References: &refs, Metadata: map[string]*string{"k": new("v")}, Priority: new(1)})
 		check(t, err)
-		if got := storedWords(t, env, id); got != want {
+		if got := fixture.StoredWords(t, env, id); got != want {
 			t.Errorf("words were written again: %q", got)
 		}
 	})

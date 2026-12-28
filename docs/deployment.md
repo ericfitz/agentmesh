@@ -13,13 +13,16 @@ listed by [`internal/handlers/server.go`](../internal/handlers/server.go)
 [`internal/handlers/identity/handlers.go`](../internal/handlers/identity/handlers.go),
 [`internal/handlers/chat/handlers.go`](../internal/handlers/chat/handlers.go),
 [`internal/handlers/delivery/handlers.go`](../internal/handlers/delivery/handlers.go),
-and [`internal/handlers/tasks/handlers.go`](../internal/handlers/tasks/handlers.go)):
+[`internal/handlers/tasks/handlers.go`](../internal/handlers/tasks/handlers.go),
+[`internal/handlers/memories/handlers.go`](../internal/handlers/memories/handlers.go),
+and [`internal/handlers/search/handlers.go`](../internal/handlers/search/handlers.go)):
 liveness (`/livez`), agent identity/OAuth/enrollment/credential operations,
 core chat channels/messages/history, the implemented delivery operations
-(subscriptions, sessions, `receive`, and `watch`), and the task operations. Every
-other operation in the contract (including `peek`, and later slices such as
-memories and search) answers `not_implemented` if it reaches dispatch (the `Host` check,
-bearer authentication, declared size checks, and rate limits can answer first).
+(subscriptions, sessions, `receive`, and `watch`), the task operations, the memory
+operations, and `search` in `text` mode. Every other operation in the contract
+(including `peek` and `memory_feedback`), and a `semantic` or `hybrid` search,
+answers `not_implemented` if it reaches dispatch (the `Host` check, bearer
+authentication, declared size checks, and rate limits can answer first).
 
 ## Database accounts
 
@@ -143,8 +146,8 @@ A run that died holds its lease that long before `--take-over` is possible.
   for the lease of a run that died: an expired lease whose holder's process
   has stopped.
 - **A failed or cut-off build of the text index** (Oracle only) leaves the
-  index `sitem_words_ix` behind, unusable. The apply that hit it fails with the
-  server's error code; a later apply fails with `0001_foundation.sql statement
+  index `sitem_words_ix` behind, unusable. A failed build's apply fails with
+  the server's error code; a later apply fails with `0001_foundation.sql statement
   <n>: the object is in the catalog but differs from the statement's header;
   compare it with the file and fix it by hand, then run again`, where `<n>` is
   the statement that creates `sitem_words_ix` in the Oracle file, even though

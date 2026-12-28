@@ -24,6 +24,28 @@ func NewSearchRow(t *testing.T, env *storetest.Env) int64 {
 	return id
 }
 
+// StoredWords is the words column of search row id, as stored.
+func StoredWords(t *testing.T, env *storetest.Env, id int64) (s string) {
+	t.Helper()
+	if err := env.Owner.QueryRowContext(t.Context(), "SELECT words FROM search_items WHERE id = "+env.DB.Dialect().Placeholder(1), id).Scan(&s); err != nil {
+		t.Fatal(env.DB.Describe("fixture: search words", err))
+	}
+	return s
+}
+
+// OverwriteWords replaces the words of search row id behind the product's back,
+// so that a test sees whether it writes them again. It returns what is stored.
+func OverwriteWords(t *testing.T, env *storetest.Env, id int64) string {
+	t.Helper()
+	b := &dialect.Binder{D: env.DB.Dialect()}
+	stmt := "UPDATE search_items SET words = " + b.D.WordsParam(words.Prepare("", "untouched"), b) //nolint:gosec // dialect text only; values are bound
+	stmt += " WHERE id = " + b.Bind(id)
+	if _, err := env.Owner.ExecContext(t.Context(), stmt, b.Args...); err != nil {
+		t.Fatal(env.DB.Describe("fixture: search words", err))
+	}
+	return StoredWords(t, env, id)
+}
+
 // Matches reports whether search row id matches query now. A query that
 // matches nothing runs no statement.
 func Matches(t *testing.T, env *storetest.Env, id int64, query string) bool {

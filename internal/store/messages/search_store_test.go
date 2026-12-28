@@ -58,6 +58,12 @@ func TestRule_search_01_Rows(t *testing.T) {
 		check(t, err)
 		id := searchID(t, env, out.Seq)
 		fixture.AwaitMatch(t, env, id, `heron otter "otters swimming"`)
+
+		// An edit past 32767 bytes, the most Oracle takes in a short bind.
+		check(t, env.DB.InTx(t.Context(), func(tx *sql.Tx) error {
+			return messages.NewStore(env.DB).UpdateWords(t.Context(), tx, id, "heron", strings.Repeat("filler ", 6000)+"walrus")
+		}))
+		fixture.AwaitMatch(t, env, id, "heron walrus")
 	})
 }
 

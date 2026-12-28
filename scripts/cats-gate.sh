@@ -263,6 +263,23 @@ if ! "${server_env[@]}" "$bin/agentmesh-server" admin schema apply --config "$tm
 	die "admin schema apply failed"
 fi
 
+# CATS' RandomResources sometimes draws a small integer, which would hit a real
+# row of a fresh schema: the ids the paths name start far above, before anything
+# is seeded. Scopes keep theirs: api/cats-refdata.yml names scope 1. Only this
+# run's schema changes, and the trap drops it.
+# shellcheck source=scripts/lib/pg-target.sh
+. "$repo/scripts/lib/pg-target.sh"
+# shellcheck disable=SC1091 # scripts/docker-endpoint.sh is checked on its own
+. "$repo/scripts/docker-endpoint.sh"
+resolve_pg_target "$repo" || die "could not resolve Postgres target"
+pin_docker_endpoint || die "refused: see the line above"
+schema=$(sed -n "s/^db_owner: '\(.*\)'\$/\1/p" "$tmp/apply.yaml")
+pg=$(docker ps -q --filter "label=com.docker.compose.project=$pg_project" --filter label=com.docker.compose.service=postgres)
+for table in identities channels tasks memories sessions enroll_tokens; do
+	echo "ALTER TABLE $schema.$table ALTER COLUMN id RESTART WITH 4000000000000000;"
+done | docker exec -i "$pg" psql -X -q -v ON_ERROR_STOP=1 -U postgres -d agentmesh_test >/dev/null ||
+	die "could not raise the ids of the run"
+
 # 4 (second half). The server.
 "${server_env[@]}" "$bin/agentmesh-server" serve --config "$tmp/serve.yaml" >"$tmp/server.log" 2>&1 &
 server_pid=$!

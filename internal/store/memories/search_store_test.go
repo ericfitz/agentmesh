@@ -7,23 +7,13 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/ericfitz/agentmesh/internal/store/dialect"
 	"github.com/ericfitz/agentmesh/internal/store/fixture"
 	"github.com/ericfitz/agentmesh/internal/store/storetest"
-	"github.com/ericfitz/agentmesh/internal/words"
 )
 
 func searchID(t *testing.T, env *storetest.Env, memory int64) int64 {
 	t.Helper()
 	return ownerInt(t, env, "SELECT search_id FROM memories WHERE id = "+env.DB.Dialect().Placeholder(1), memory)
-}
-
-func storedWords(t *testing.T, env *storetest.Env, id int64) (s string) {
-	t.Helper()
-	if err := env.Owner.QueryRowContext(t.Context(), "SELECT words FROM search_items WHERE id = "+env.DB.Dialect().Placeholder(1), id).Scan(&s); err != nil {
-		t.Fatal(env.DB.Describe("test read", err))
-	}
-	return s
 }
 
 func TestRule_search_01_Rows(t *testing.T) {
@@ -51,18 +41,12 @@ func TestRule_search_01_Rows(t *testing.T) {
 			}
 		}
 
-		b := &dialect.Binder{D: env.DB.Dialect()}
-		stmt := "UPDATE search_items SET words = " + b.D.WordsParam(words.Prepare("", "untouched"), b) //nolint:gosec // dialect text only; values are bound
-		stmt += " WHERE id = " + b.Bind(id)
-		if _, err := env.Owner.ExecContext(t.Context(), stmt, b.Args...); err != nil {
-			t.Fatal(env.DB.Describe("test setup", err))
-		}
-		want := storedWords(t, env, id)
+		want := fixture.OverwriteWords(t, env, id)
 		for _, p := range []Patch{{Tags: []string{"t"}}, {Metadata: map[string]*string{"k": new("v")}}, {Remove: []string{"tags"}}} {
 			_, err := edit(t.Context(), env, ch, made.MemoryID, a, p)
 			check(t, err)
 		}
-		if got := storedWords(t, env, id); got != want {
+		if got := fixture.StoredWords(t, env, id); got != want {
 			t.Errorf("words were written again: %q", got)
 		}
 	})
@@ -78,7 +62,7 @@ func TestRule_search_36(t *testing.T) {
 		id := searchID(t, env, made.MemoryID)
 		total := func() int64 { return ownerInt(t, env, "SELECT COUNT(*) FROM search_items") }
 
-		before, was := total(), storedWords(t, env, id)
+		before, was := total(), fixture.StoredWords(t, env, id)
 		refused := errors.New("refused")
 		poor := a
 		poor.Charge = func(int64) error { return refused }
@@ -96,7 +80,7 @@ func TestRule_search_36(t *testing.T) {
 		}); !errors.Is(err, refused) {
 			t.Fatalf("rolled-back create: %v", err)
 		}
-		if n := total(); n != before || storedWords(t, env, id) != was {
+		if n := total(); n != before || fixture.StoredWords(t, env, id) != was {
 			t.Fatalf("%d search rows, want %d unchanged", n, before)
 		}
 

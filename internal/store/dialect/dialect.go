@@ -77,9 +77,10 @@ type Dialect interface {
 	// Bool is the value bound for a boolean column.
 	Bool(b bool) any
 	// Text is the value bound for a text column, a CLOB on Oracle (a stored
-	// field is at most 65536 bytes, and its prepared words are longer): s itself on Postgres, go-ora's Clob on Oracle, where a
-	// plain string over 32767 bytes does not bind. "" is nil (NULL), as
-	// Oracle stores it; the caller refuses it first (store.CheckText).
+	// field is at most 65536 bytes, and its prepared words are longer): s
+	// itself on both engines, since go-ora v3 binds a plain string of any
+	// length to a CLOB. "" is nil (NULL), as Oracle stores it; the caller
+	// refuses it first (store.CheckText).
 	Text(s string) any
 	// WordsParam binds t and returns the value of a words column. An item
 	// without a word is stored too, never as NULL.
