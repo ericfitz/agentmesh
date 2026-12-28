@@ -143,7 +143,8 @@ func TestRule_identity_10_ExplicitOpenWarns(t *testing.T) {
 			in := apitest.StartReal(t, c.mod)
 			var warns []map[string]any
 			for _, r := range logRecords(t, in.LogText()) {
-				if r["level"] == "warn" {
+				// Only settings count: a slow database may warn as well.
+				if r["level"] == "warn" && r["setting"] != nil {
 					warns = append(warns, r)
 				}
 			}
