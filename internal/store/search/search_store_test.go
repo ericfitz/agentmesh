@@ -491,7 +491,7 @@ func TestRule_search_18(t *testing.T) {
 			t.Fatalf("first page of %d hits, next %d, want %d", len(hits), next, written[1])
 		}
 		chat(t, env, a, ch, w)
-		p.Before = next
+		p.Before, p.Limit = next, 1 // the page ends exactly at its limit
 		hits, next = find(t, env, p)
 		if len(hits) != 1 || hits[0].Message.Seq != written[0] || next != 0 {
 			t.Fatalf("second page %v, next %d", hits, next)
@@ -522,6 +522,7 @@ func TestRule_search_10_Filters(t *testing.T) {
 			"sender":      {func(p *search.Params) { p.Sender = &b.ID }, []int64{m}},
 			"since":       {func(p *search.Params) { p.Since = &at }, []int64{k.Seq}},
 			"until":       {func(p *search.Params) { p.Until = &early }, nil},
+			"until, at":   {func(p *search.Params) { p.Until = &at }, []int64{c, m, k.Seq}},
 		} {
 			p := ask(t, env, a, w)
 			f.set(&p)
@@ -580,7 +581,8 @@ func TestRule_task_52_Search(t *testing.T) {
 }
 
 // An item deleted after the statement is left out; one edited then comes back
-// as it was; next holds when every hit of the page is gone.
+// as it was; one whose channel the caller may no longer read is left out, by the
+// second decision alone; next holds when every hit of the page is gone.
 func TestSearch_RacesDelete(t *testing.T) {
 	storetest.EachEngine(t, func(t *testing.T, env *storetest.Env) {
 		a := fixture.NewAgent(t, env)
@@ -644,6 +646,18 @@ func TestSearch_RacesDelete(t *testing.T) {
 		})
 		if len(hits) != 0 || next != last.Seq {
 			t.Fatalf("hits %v, next %d, want none and %d", hits, next, last.Seq)
+		}
+
+		p.Limit = 1
+		first, was := find(t, env, p)
+		if len(first) != 1 || was == 0 {
+			t.Fatalf("before the revocation: %d hits, next %d", len(first), was)
+		}
+		hits, next = during("revoked", 1, func(t *testing.T) {
+			check(t, channels.SetACLForTest(t.Context(), env.DB, first[0].Message.ChannelID, nil))
+		})
+		if len(hits) != 0 || next != was {
+			t.Fatalf("revoked: hits %v, next %d, want none and %d", hits, next, was)
 		}
 	})
 }

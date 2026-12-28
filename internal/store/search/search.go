@@ -149,8 +149,9 @@ func (s *Store) Search(ctx context.Context, q dialect.Queryer, p Params) (hits [
 	}
 	bySeq := make(map[int64]messages.Message, len(found))
 	for _, m := range found {
-		// Deleted is set when the revision went while BySeqs read it.
-		if m.Deleted == nil {
+		// Deleted is set when the revision went while BySeqs read it; a
+		// redacted message has no text to find (search-21).
+		if m.Deleted == nil && !m.Redacted {
 			bySeq[m.Seq] = m
 		}
 	}
