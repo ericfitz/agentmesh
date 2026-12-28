@@ -624,6 +624,10 @@ var part2Keys = map[string]string{
 	"registration_token_grace_minutes": "minutes",
 	"task_owner_grace_minutes":         "minutes",
 	"maintenance_interval_seconds":     "seconds",
+	"memory_noise_serves":              "count",
+	"memory_noise_grace_days":          "days",
+	"memory_incorrect_grace_days":      "days",
+	"memory_incorrect_serves":          "count",
 	"session_lease_seconds":            "seconds",
 	"session_retention_hours":          "hours",
 	"watch_max_seconds":                "seconds",
@@ -653,6 +657,10 @@ func TestConfig_Part2Settings(t *testing.T) {
 			{"registration_token_grace_minutes", c.RegistrationTokenGrace, 10 * time.Minute},
 			{"task_owner_grace_minutes", c.TaskOwnerGrace, 15 * time.Minute},
 			{"maintenance_interval_seconds", c.MaintenanceInterval, 60 * time.Second},
+			{"memory_noise_serves", c.MemoryNoiseServes, 20},
+			{"memory_noise_grace_days", c.MemoryNoiseGraceDays, 30},
+			{"memory_incorrect_grace_days", c.MemoryIncorrectGraceDays, 14},
+			{"memory_incorrect_serves", c.MemoryIncorrectServes, 5},
 			{"session_lease_seconds", c.SessionLease, 60 * time.Second},
 			{"session_retention_hours", c.SessionRetention, 24 * time.Hour},
 			{"watch_max_seconds", c.WatchMax, 50 * time.Second},
@@ -682,6 +690,10 @@ func TestConfig_Part2Settings(t *testing.T) {
 			{"registration_token_grace_minutes", 0, 15},
 			{"task_owner_grace_minutes", 1, 1440},
 			{"maintenance_interval_seconds", 1, 3600},
+			{"memory_noise_serves", 0, 1000000},
+			{"memory_noise_grace_days", 0, 3650},
+			{"memory_incorrect_grace_days", 0, 3650},
+			{"memory_incorrect_serves", 0, 1000000},
 			{"session_lease_seconds", 5, 3600},
 			{"session_retention_hours", 1, 720},
 			{"watch_max_seconds", 1, 3600},
@@ -807,7 +819,7 @@ func TestConfig_Part2Settings(t *testing.T) {
 				t.Errorf("%s is not a known key", k)
 			}
 			switch class {
-			case "minutes", "seconds", "hours":
+			case "minutes", "seconds", "hours", "days":
 				if !strings.HasSuffix(k, "_"+class) {
 					t.Errorf("%s is a duration in %s and must end in _%s", k, class, class)
 				}

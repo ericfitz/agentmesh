@@ -388,15 +388,24 @@ CREATE TABLE task_revision_refs (
 -- +stmt index trref_target_id_ix task_revision_refs(target_id)
 CREATE INDEX trref_target_id_ix ON task_revision_refs (target_id)
 
--- +stmt table memories(id,channel_id,revision,accessed_at,search_id)
+-- +stmt table memories(id,channel_id,revision,accessed_at,search_id,pruned,served_count,used_count,used_at,grace_start,grace_served,flagged_at,flagged_served)
 CREATE TABLE memories (
     id bigint GENERATED ALWAYS AS IDENTITY (MAXVALUE 9007199254740991),
     channel_id bigint NOT NULL CONSTRAINT mem_channel_id_fk REFERENCES channels (id),
     revision bigint NOT NULL CONSTRAINT mem_revision_ck CHECK (revision >= 1),
     accessed_at timestamptz(3) NOT NULL,
     search_id bigint NOT NULL CONSTRAINT mem_search_fk REFERENCES search_items (id) DEFERRABLE INITIALLY DEFERRED,
+    pruned boolean NOT NULL,
+    served_count bigint NOT NULL,
+    used_count bigint NOT NULL,
+    used_at timestamptz(3),
+    grace_start timestamptz(3) NOT NULL,
+    grace_served bigint NOT NULL,
+    flagged_at timestamptz(3),
+    flagged_served bigint,
     CONSTRAINT mem_pk PRIMARY KEY (id),
-    CONSTRAINT mem_search_uq UNIQUE (search_id)
+    CONSTRAINT mem_search_uq UNIQUE (search_id),
+    CONSTRAINT mem_flag_ck CHECK ((flagged_at IS NULL AND flagged_served IS NULL) OR (flagged_at IS NOT NULL AND flagged_served IS NOT NULL))
 )
 
 -- +stmt index mem_channel_id_ix memories(channel_id)

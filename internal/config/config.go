@@ -54,6 +54,8 @@ type Config struct {
 	CatchupMaxMessages, MaxSubscriptionsPerIdentity, MaxSessionsPerIdentity int
 	TaskOwnerGrace                                                          time.Duration // task-15
 	MaintenanceInterval                                                     time.Duration // health-05
+	MemoryNoiseServes, MemoryNoiseGraceDays                                 int           // memory-40; 0 disables the rule
+	MemoryIncorrectServes, MemoryIncorrectGraceDays                         int           // memory-40; 0 disables the rule
 	InboxesEnabled, ChannelCreationOpen                                     bool          // inboxes enabled; channel_creation open
 	Registration                                                            string        // "open" or "enrollment" (identity-10)
 	BootstrapFile, PublicBaseURL                                            string        // "" when unset
@@ -87,6 +89,7 @@ var keys = map[string]string{
 	"wake_poll_interval_milliseconds": "250",
 	// Part 2. registration, bootstrap_file and public_base_url default to unset.
 	"agent_token_lifetime_minutes": "60", "registration_token_grace_minutes": "10", "task_owner_grace_minutes": "15", "maintenance_interval_seconds": "60", "inboxes": "enabled", "channel_creation": "open", "registration": "",
+	"memory_noise_serves": "20", "memory_noise_grace_days": "30", "memory_incorrect_grace_days": "14", "memory_incorrect_serves": "5",
 	"session_lease_seconds": "60", "session_retention_hours": "24", "watch_max_seconds": "50",
 	"catchup_max_age_hours": "24", "catchup_max_messages": "100", "idempotency_retention_hours": "24",
 	"max_subscriptions_per_identity": "10",
@@ -328,6 +331,10 @@ func build(get func(string) string, list []string) (Config, error) {
 	c.RegistrationTokenGrace = time.Duration(num("registration_token_grace_minutes", 0, 15)) * time.Minute
 	c.TaskOwnerGrace = time.Duration(num("task_owner_grace_minutes", 1, 1440)) * time.Minute
 	c.MaintenanceInterval = time.Duration(num("maintenance_interval_seconds", 1, 3600)) * time.Second
+	c.MemoryNoiseServes = int(num("memory_noise_serves", 0, 1000000))
+	c.MemoryNoiseGraceDays = int(num("memory_noise_grace_days", 0, 3650))
+	c.MemoryIncorrectGraceDays = int(num("memory_incorrect_grace_days", 0, 3650))
+	c.MemoryIncorrectServes = int(num("memory_incorrect_serves", 0, 1000000))
 	c.SessionLease = time.Duration(num("session_lease_seconds", 5, 3600)) * time.Second
 	c.SessionRetention = time.Duration(num("session_retention_hours", 1, 720)) * time.Hour
 	c.WatchMax = time.Duration(num("watch_max_seconds", 1, 3600)) * time.Second

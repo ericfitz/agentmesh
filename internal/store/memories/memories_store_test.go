@@ -165,7 +165,8 @@ func TestRule_memory_02(t *testing.T) {
 			t.Fatalf("edited %+v", got)
 		}
 		items, next := history(t, env, ch, made.MemoryID, 0, 10)
-		old := Item{made.MemoryRevision, got.AccessedAt} // the stored fields of then, the head of now
+		old := got                               // the head of now
+		old.MemoryRevision = made.MemoryRevision // the stored fields of then
 		if next != 0 || !reflect.DeepEqual(items, []Item{got, old}) {
 			t.Fatalf("history %d %+v", next, items)
 		}

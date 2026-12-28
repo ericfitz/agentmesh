@@ -26,7 +26,7 @@ func memoryHead(t *testing.T, env *storetest.Env, ch int64) int64 {
 	d := env.DB.Dialect()
 	p := d.Placeholder
 	id, err := d.InsertReturningID(t.Context(), env.Owner,
-		"INSERT INTO memories (channel_id, revision, accessed_at, search_id) VALUES ("+p(1)+", 1, "+d.Now()+", "+p(2)+")", ch, fixture.NewSearchRow(t, env)) //nolint:gosec // dialect text only; values are bound
+		"INSERT INTO memories (channel_id, revision, accessed_at, search_id, pruned, served_count, used_count, grace_served, grace_start) VALUES ("+p(1)+", 1, "+d.Now()+", "+p(2)+", "+p(3)+", 0, 0, 0, "+d.Now()+")", ch, fixture.NewSearchRow(t, env), d.Bool(false)) //nolint:gosec // dialect text only; values are bound
 	if err != nil {
 		t.Fatal(env.DB.Describe("memory head", err))
 	}

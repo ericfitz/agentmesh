@@ -420,7 +420,7 @@ func TestSchema_MemoryChecks(t *testing.T) {
 			}
 		})
 		memory, err := d.InsertReturningID(t.Context(), env.DB.SQL(),
-			"INSERT INTO memories (channel_id, revision, accessed_at, search_id) VALUES ("+p(1)+", 1, "+d.Now()+", "+p(2)+")", channel, fixture.NewSearchRow(t, env)) //nolint:gosec // dialect text only; values are bound
+			"INSERT INTO memories (channel_id, revision, accessed_at, search_id, pruned, served_count, used_count, grace_served, grace_start) VALUES ("+p(1)+", 1, "+d.Now()+", "+p(2)+", "+p(3)+", 0, 0, 0, "+d.Now()+")", channel, fixture.NewSearchRow(t, env), d.Bool(false)) //nolint:gosec // dialect text only; values are bound
 		if err != nil {
 			t.Fatal(safe(env.DB, err))
 		}

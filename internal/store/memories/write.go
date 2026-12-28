@@ -69,14 +69,14 @@ func (s *Store) Edit(ctx context.Context, tx *sql.Tx, channel, memory int64, a A
 	if err := s.lock(ctx, tx, channel); err != nil {
 		return Item{}, err
 	}
-	revision, accessed, err := s.head(ctx, tx, channel, memory)
+	head, err := s.head(ctx, tx, channel, memory)
 	if err != nil {
 		return Item{}, err
 	}
-	if p.IfRevision != nil && *p.IfRevision != revision {
+	if p.IfRevision != nil && *p.IfRevision != head.Revision {
 		return Item{}, ErrRevision
 	}
-	cur, err := s.revision(ctx, tx, memory, revision)
+	cur, err := s.revision(ctx, tx, memory, head.Revision)
 	if err != nil {
 		return Item{}, err
 	}
@@ -112,7 +112,8 @@ func (s *Store) Edit(ctx context.Context, tx *sql.Tx, channel, memory int64, a A
 	}
 	if next.Subject == cur.Subject && next.Content == cur.Content &&
 		slices.Equal(next.Tags, cur.Tags) && maps.Equal(next.Metadata, cur.Metadata) {
-		return Item{cur, accessed}, nil
+		head.MemoryRevision = cur
+		return head, nil
 	}
 	return s.write(ctx, tx, a, next, next.Subject != cur.Subject || next.Content != cur.Content)
 }
@@ -124,7 +125,7 @@ func (s *Store) Delete(ctx context.Context, tx *sql.Tx, channel, memory int64, a
 	if err := s.lock(ctx, tx, channel); err != nil {
 		return none, err
 	}
-	revision, _, err := s.head(ctx, tx, channel, memory)
+	head, err := s.head(ctx, tx, channel, memory)
 	if err != nil {
 		return none, err
 	}
@@ -149,7 +150,7 @@ func (s *Store) Delete(ctx context.Context, tx *sql.Tx, channel, memory int64, a
 			return none, s.db.Describe("memories: delete", err)
 		}
 	}
-	key := messages.RevisionKey{ID: memory, Revision: revision + 1}
+	key := messages.RevisionKey{ID: memory, Revision: head.Revision + 1}
 	if err := s.messages.AppendMemoryDeletion(ctx, tx, a.Sender, a.Session, channel, key); err != nil {
 		return none, err
 	}
@@ -185,15 +186,17 @@ func (s *Store) write(ctx context.Context, tx *sql.Tx, a Actor, r messages.Memor
 		if err != nil {
 			return Item{}, err
 		}
-		stmt := "INSERT INTO memories (revision, channel_id, accessed_at, search_id) VALUES (" + b.Bind(r.Revision) + ", "
+		stmt := "INSERT INTO memories (revision, channel_id, accessed_at, search_id, pruned, served_count, used_count, grace_served, grace_start)" +
+			" VALUES (" + b.Bind(r.Revision) + ", "
 		stmt += b.Bind(r.ChannelID) + ", " + d.Now() + ", "
-		stmt += b.Bind(search) + ")"
+		stmt += b.Bind(search) + ", "
+		stmt += b.Bind(d.Bool(false)) + ", 0, 0, 0, " + d.Now() + ")"
 		if r.MemoryID, err = d.InsertReturningID(ctx, tx, stmt, b.Args...); err != nil {
 			return Item{}, err // already described
 		}
 	} else {
 		//nolint:gosec // only dialect text and placeholders are interpolated
-		stmt := "UPDATE memories SET revision = " + b.Bind(r.Revision) + ", accessed_at = " + d.Now()
+		stmt := "UPDATE memories SET revision = " + b.Bind(r.Revision) + ", accessed_at = " + d.Now() + ", " + s.cleared()
 		stmt += " WHERE id = " + b.Bind(r.MemoryID)
 		if _, err := tx.ExecContext(ctx, stmt, b.Args...); err != nil {
 			return Item{}, s.db.Describe("memories: head update", err)
@@ -205,7 +208,7 @@ func (s *Store) write(ctx context.Context, tx *sql.Tx, a Actor, r messages.Memor
 		}
 	}
 	// Read before the message: nothing follows that insert.
-	_, accessed, err := s.head(ctx, tx, r.ChannelID, r.MemoryID)
+	head, err := s.head(ctx, tx, r.ChannelID, r.MemoryID)
 	if err != nil {
 		return Item{}, err
 	}
@@ -215,5 +218,6 @@ func (s *Store) write(ctx context.Context, tx *sql.Tx, a Actor, r messages.Memor
 	if r, err = s.messages.AppendMemory(ctx, tx, a.Sender, a.Session, r); err != nil {
 		return Item{}, err
 	}
-	return Item{r, accessed}, nil
+	head.MemoryRevision = r
+	return head, nil
 }
