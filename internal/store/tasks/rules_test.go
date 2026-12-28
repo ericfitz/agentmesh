@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ericfitz/agentmesh/internal/store"
 	"github.com/ericfitz/agentmesh/internal/store/messages"
 )
 
@@ -445,16 +446,17 @@ func TestRule_task_50_Defer(t *testing.T) {
 	}
 }
 
-// Item 4 (#255): NewStore rejects a zero or negative grace duration.
+// Item 4 (#255): NewStore rejects a zero, negative, or sub-millisecond grace.
 func TestNewStore_RejectsNonPositiveGrace(t *testing.T) {
-	for _, grace := range []time.Duration{0, -time.Second} {
+	var db store.DB
+	for _, grace := range []time.Duration{0, -time.Second, 500 * time.Microsecond} {
 		func() {
 			defer func() {
 				if recover() == nil {
-					t.Errorf("NewStore(nil, %v) did not panic", grace)
+					t.Errorf("NewStore(&db, %v) did not panic", grace)
 				}
 			}()
-			NewStore(nil, grace)
+			NewStore(&db, grace)
 		}()
 	}
 }

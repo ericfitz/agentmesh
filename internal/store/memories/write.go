@@ -134,7 +134,8 @@ func (s *Store) Delete(ctx context.Context, tx *sql.Tx, channel, memory int64, a
 	if err != nil {
 		return none, err
 	}
-	if err := messages.CheckSender(a.Sender, a.Session); err != nil {
+	session := a.Session
+	if err := messages.CheckSender(a.Sender, session); err != nil {
 		return none, err
 	}
 	// The final message stores 1 byte.
@@ -159,7 +160,7 @@ func (s *Store) Delete(ctx context.Context, tx *sql.Tx, channel, memory int64, a
 		}
 	}
 	key := messages.RevisionKey{ID: memory, Revision: head.Revision + 1}
-	if err := s.messages.AppendMemoryDeletion(ctx, tx, a.Sender, a.Session, channel, key); err != nil {
+	if err := s.messages.AppendMemoryDeletion(ctx, tx, a.Sender, session, channel, key); err != nil {
 		return none, err
 	}
 	return key, nil
@@ -182,7 +183,8 @@ func (s *Store) lock(ctx context.Context, tx *sql.Tx, channel int64) error {
 // it with its message. A new memory gets its search row; reword says that an
 // edit changed the text, so its words are written again.
 func (s *Store) write(ctx context.Context, tx *sql.Tx, a Actor, r messages.MemoryRevision, reword bool) (Item, error) {
-	if err := messages.CheckSender(a.Sender, a.Session); err != nil {
+	session := a.Session
+	if err := messages.CheckSender(a.Sender, session); err != nil {
 		return Item{}, err
 	}
 	_, size := messages.MemorySizes(r)
@@ -226,7 +228,7 @@ func (s *Store) write(ctx context.Context, tx *sql.Tx, a Actor, r messages.Memor
 	if err := s.messages.WriteMemoryRevision(ctx, tx, r); err != nil {
 		return Item{}, err
 	}
-	if r, err = s.messages.AppendMemory(ctx, tx, a.Sender, a.Session, r); err != nil {
+	if r, err = s.messages.AppendMemory(ctx, tx, a.Sender, session, r); err != nil {
 		return Item{}, err
 	}
 	head.MemoryRevision = r

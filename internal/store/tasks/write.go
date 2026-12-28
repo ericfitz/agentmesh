@@ -236,8 +236,9 @@ func (s *Store) write(ctx context.Context, tx *sql.Tx, a Actor, nodes []Node, cu
 		_, n := messages.TaskSizes(revs[i])
 		total += n
 	}
+	session := a.Session
 	if len(revs) > 0 {
-		if err := messages.CheckSender(a.Sender, a.Session); err != nil {
+		if err := messages.CheckSender(a.Sender, session); err != nil {
 			return Item{}, err
 		}
 		if err := a.Charge(total); err != nil {
@@ -309,7 +310,7 @@ func (s *Store) write(ctx context.Context, tx *sql.Tx, a Actor, nodes []Node, cu
 			}
 		}
 	}
-	appended, err := s.messages.AppendTasks(ctx, tx, a.Sender, a.Session, revs)
+	appended, err := s.messages.AppendTasks(ctx, tx, a.Sender, session, revs)
 	if err != nil {
 		return Item{}, err
 	}

@@ -220,7 +220,7 @@ func (s *Store) History(ctx context.Context, q dialect.Queryer, list, task, befo
 	if err != nil {
 		return nil, 0, err
 	}
-	if len(rest) > 0 && len(revisions) == 0 {
+	if len(revisions) == 0 {
 		if _, _, err := s.head(ctx, q, list, task); err != nil {
 			return nil, 0, err
 		}
@@ -435,7 +435,7 @@ func (s *Store) Show(ctx context.Context, q dialect.Queryer, items []Item, reada
 			list, found := lists[r.Target]
 			t, shown := texts[r.Target]
 			switch {
-			case !found:
+			case !found || (readable[list] && !shown):
 				ref.Missing = true
 			case shown:
 				ref.List, ref.Subject, ref.Status = list, t.subject, t.status
