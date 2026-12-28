@@ -67,7 +67,7 @@ func (s *Store) Feedback(ctx context.Context, tx *sql.Tx, vs []Verdict) error {
 }
 
 // Places returns the channel of each of the memories that exists. With
-// hidePruned a pruned one is left out.
+// hidePruned a pruned one is left out. ids is not empty.
 func (s *Store) Places(ctx context.Context, q dialect.Queryer, ids []int64, hidePruned bool) (map[int64]int64, error) {
 	out := map[int64]int64{}
 	d := s.db.Dialect()
