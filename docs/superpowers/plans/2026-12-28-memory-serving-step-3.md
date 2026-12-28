@@ -64,7 +64,7 @@ type Limits struct{ NoiseServes, NoiseDays, IncorrectServes, IncorrectDays int }
 func (s *Store) Prune(ctx context.Context, l Limits) error // both rules, in batches of s.batch (100; unexported, as in tasks)
 ```
 
-  - Create sets `grace_start` to now. An edit that writes a revision clears the flag, sets `grace_start` to now and `grace_served` to `served_count`. Clearing the flag does the same without a revision; restoring a pruned memory also clears `pruned` and sets `accessed_at`.
+  - Create sets `grace_start` to now. An edit that writes a revision clears the flag, sets `grace_start` to now and `grace_served` to `served_count`. Clearing the flag clears `flagged_at` and `flagged_served` alone, without a revision (memory-42). Restoring a pruned memory clears the flag, sets `grace_start` and `grace_served` as an edit does, clears `pruned` and sets `accessed_at`.
   - `Feedback` is one UPDATE for the ids marked `used` and one for those marked `incorrect`, each checked by its row count. `NewStore(db)` does not change; `wire.maintain` builds the limits from the configuration.
   - *noise*: `served_count - grace_served >= n`, `grace_start` at least the days ago, and `used_at` NULL or before `grace_start`. *incorrect*: `flagged_at` at least the days ago, `served_count - flagged_served > n`, and `used_at` NULL or before `flagged_at`.
   - A pruning statement is `UPDATE ... WHERE id IN (SELECT ... limit batch) AND` the rule again, so that a row changed while it waited is judged on its new values. A pass repeats it until it changes fewer than a batch.

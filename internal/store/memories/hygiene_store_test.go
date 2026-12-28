@@ -154,7 +154,9 @@ func TestRule_memory_40(t *testing.T) {
 
 		t.Run("both rules, in batches", func(t *testing.T) {
 			var due []int64
-			for _, r := range []row{quiet, quiet, quiet, wrong, wrong, wrong} {
+			// Due under the incorrect rule alone: no serve since the grace start.
+			flagged := with(wrong, func(r *row) { r.GraceServed = r.Served })
+			for _, r := range []row{quiet, quiet, quiet, flagged, flagged, flagged} {
 				_, memory, _ := made(t, env)
 				put(t, env, memory, r)
 				due = append(due, memory)
@@ -216,14 +218,6 @@ func TestRule_memory_42(t *testing.T) {
 			!recent(got.Grace) || got.UsedAt.Valid || got.Flagged.Valid || got.FlaggedServed.Valid {
 			t.Fatalf("created %+v", got)
 		}
-		// cleared is what a restore and a cleared flag share.
-		cleared := func(t *testing.T, got, was stored) {
-			t.Helper()
-			if got.Flagged.Valid || got.FlaggedServed.Valid || got.GraceServed != 7 || !recent(got.Grace) ||
-				got.Served != 7 || got.Used != 2 || got.UsedAt != was.UsedAt {
-				t.Fatalf("cleared %+v, was %+v", got, was)
-			}
-		}
 		refused := func(t *testing.T, ch int64, pruned bool, want error) {
 			t.Helper()
 			was := get(t, env, memory)
@@ -247,22 +241,23 @@ func TestRule_memory_42(t *testing.T) {
 		it, err := restore(t.Context(), env, ch, memory, a, true)
 		check(t, err)
 		got := get(t, env, memory)
-		cleared(t, got, was)
-		if got.Pruned || !recent(got.Accessed) {
+		if got.Flagged.Valid || got.FlaggedServed.Valid || got.GraceServed != 7 || !recent(got.Grace) ||
+			got.Served != 7 || got.Used != 2 || got.UsedAt != was.UsedAt || got.Pruned || !recent(got.Accessed) {
 			t.Fatalf("restored %+v", got)
 		}
 		if it.Pruned || it.Incorrect || it.Revision != 1 || it.Served != 7 || it.Used != 2 || !it.AccessedAt.Equal(got.Accessed) {
 			t.Fatalf("item %+v", it)
 		}
 
-		// clear the flag: the pruned mark and accessed_at stay
+		// clear the flag alone: the grace period, accessed_at and the pruned mark stay
 		put(t, env, memory, r)
 		was = get(t, env, memory)
 		it, err = restore(t.Context(), env, ch, memory, a, false)
 		check(t, err)
 		got = get(t, env, memory)
-		cleared(t, got, was)
-		if !got.Pruned || !got.Accessed.Equal(was.Accessed) || !it.Pruned || it.Incorrect {
+		want := was
+		want.Flagged, want.FlaggedServed = sql.NullTime{}, sql.NullInt64{}
+		if got != want || !it.Pruned || it.Incorrect {
 			t.Fatalf("flag cleared %+v, item %+v", got, it)
 		}
 		refused(t, ch, false, ErrNothingToClear)
@@ -306,13 +301,14 @@ func TestRule_memory_31_Store(t *testing.T) {
 		}
 
 		// One id is gone: nothing is applied, whatever its verdict.
-		_, gone, _ := made(t, env)
-		_, err = remove(t.Context(), env, ch, memory, a)
+		_, live, _ := made(t, env)
+		gone := memory
+		_, err = remove(t.Context(), env, ch, gone, a)
 		check(t, err)
 		was = get(t, env, second)
 		for _, incorrect := range []bool{false, true} {
-			err := feedback(t.Context(), env, Verdict{Memory: second}, Verdict{Memory: gone, Incorrect: true},
-				Verdict{Memory: memory, Incorrect: incorrect})
+			err := feedback(t.Context(), env, Verdict{Memory: second}, Verdict{Memory: live, Incorrect: true},
+				Verdict{Memory: gone, Incorrect: incorrect})
 			if !errors.Is(err, ports.ErrNotFound) {
 				t.Fatalf("a deleted memory: %v", err)
 			}
@@ -370,7 +366,9 @@ func TestPrune_RacesUsed(t *testing.T) {
 		go func() { pruned <- s.Prune(ctx, Limits{NoiseServes: 3, NoiseDays: 2}) }()
 		select {
 		case err := <-pruned:
-			t.Errorf("the pass did not wait: %v", err)
+			close(release)
+			check(t, <-used)
+			t.Fatalf("the pass did not wait: %v", err)
 		case <-time.After(300 * time.Millisecond):
 		}
 		close(release)

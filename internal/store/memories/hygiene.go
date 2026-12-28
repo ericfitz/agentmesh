@@ -19,6 +19,9 @@ import (
 // mark it would clear.
 var ErrNothingToClear = errors.New("memories: nothing to restore or clear")
 
+// unflag clears the flag alone.
+const unflag = "flagged_at = NULL, flagged_served = NULL"
+
 // serveWait bounds Serve: the answer it follows is already built.
 const serveWait = time.Second
 
@@ -65,6 +68,9 @@ func (s *Store) Feedback(ctx context.Context, tx *sql.Tx, vs []Verdict) error {
 // Serve counts one serve of each memory. It runs when ctx has ended too, and
 // gives up after serveWait.
 func (s *Store) Serve(ctx context.Context, ids []int64) error {
+	if len(ids) == 0 {
+		return nil
+	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), serveWait)
 	defer cancel()
 	return s.db.InTx(ctx, func(tx *sql.Tx) error {
@@ -74,7 +80,7 @@ func (s *Store) Serve(ctx context.Context, ids []int64) error {
 }
 
 // updateEach sets set on the heads named and returns how many there were. With
-// no id it runs nothing.
+// no id it runs nothing: Feedback may have none of one verdict.
 func (s *Store) updateEach(ctx context.Context, tx *sql.Tx, op, set string, ids []int64) (int, error) {
 	if len(ids) == 0 {
 		return 0, nil
@@ -100,15 +106,16 @@ func (s *Store) update(ctx context.Context, tx *sql.Tx, op, stmt string, args []
 	return int(n), nil
 }
 
-// cleared sets what an edit, a restore and a cleared flag share: no flag, and a
-// grace period that starts now (memory-04, memory-42).
+// cleared sets what an edit and a restore share: no flag, and a grace period
+// that starts now (memory-04, memory-42).
 func (s *Store) cleared() string {
-	return "flagged_at = NULL, flagged_served = NULL, grace_served = served_count, grace_start = " + s.db.Dialect().Now()
+	return unflag + ", grace_served = served_count, grace_start = " + s.db.Dialect().Now()
 }
 
-// Restore clears the flag and, with pruned, the pruned mark, and returns the
-// memory. It returns ErrNothingToClear when that mark (without pruned, the
-// flag) is not set.
+// Restore with pruned restores the memory: it clears the pruned mark and the
+// flag, restarts the grace period and sets accessed_at. Without pruned it
+// clears the flag alone (memory-42). It returns the memory, or
+// ErrNothingToClear when the pruned mark (without pruned, the flag) is not set.
 func (s *Store) Restore(ctx context.Context, tx *sql.Tx, channel, memory int64, pruned bool) (Item, error) {
 	if err := s.lock(ctx, tx, channel); err != nil {
 		return Item{}, err
@@ -121,9 +128,11 @@ func (s *Store) Restore(ctx context.Context, tx *sql.Tx, channel, memory int64, 
 	// The values are bound in the order of the text. The condition is in the
 	// update, so feedback and pruning, which take no channel lock, cannot
 	// change the answer.
-	stmt := "UPDATE memories SET " + s.cleared()
+	stmt := "UPDATE memories SET "
 	if pruned {
-		stmt += ", accessed_at = " + d.Now() + ", pruned = " + b.Bind(d.Bool(false))
+		stmt += s.cleared() + ", accessed_at = " + d.Now() + ", pruned = " + b.Bind(d.Bool(false))
+	} else {
+		stmt += unflag
 	}
 	stmt += " WHERE id = " + b.Bind(memory)
 	if pruned {
