@@ -328,6 +328,7 @@ func TestRule_search_10_Filters(t *testing.T) {
 		ch, mem, list := fixture.NewChannel(t, env, a), fixture.NewMemoryChannel(t, env, a), fixture.NewCleanedTaskList(t, env, a)
 		hidden := fixture.NewChannel(t, env, b, access.NewEntry(b.ID, "", access.Read|access.Write))
 		c := chat(t, env, a, ch, w)
+		i := chat(t, env, b, a.InboxID, w)
 		m := memory(t, env, b, mem, w).Seq
 		k := task(t, env, a, list, tasks.NewTask{Subject: w})
 		chat(t, env, b, hidden, w)
@@ -337,18 +338,29 @@ func TestRule_search_10_Filters(t *testing.T) {
 			set  func(*search.Params)
 			want []int64
 		}{
-			"none":        {func(*search.Params) {}, []int64{c, m, k.Seq}},
-			"chat":        {func(p *search.Params) { p.Kinds = []string{"chat"} }, []int64{c}},
+			"none":        {func(*search.Params) {}, []int64{c, i, m, k.Seq}},
+			"inboxes off": {func(p *search.Params) { p.Settings = access.NewSettings(false, false) }, []int64{c, m, k.Seq}},
+			"chat":        {func(p *search.Params) { p.Kinds = []string{"chat"} }, []int64{c, i}},
 			"memory task": {func(p *search.Params) { p.Kinds = []string{"memory", "task"} }, []int64{m, k.Seq}},
 			"channels":    {func(p *search.Params) { p.Channels = []int64{ch, list, hidden} }, []int64{c, k.Seq}},
-			"sender":      {func(p *search.Params) { p.Sender = &b.ID }, []int64{m}},
+			"sender":      {func(p *search.Params) { p.Sender = &b.ID }, []int64{i, m}},
 			"since":       {func(p *search.Params) { p.Since = &at }, []int64{k.Seq}},
 			"until":       {func(p *search.Params) { p.Until = &early }, nil},
-			"until, at":   {func(p *search.Params) { p.Until = &at }, []int64{c, m, k.Seq}},
+			"until, at":   {func(p *search.Params) { p.Until = &at }, []int64{c, i, m, k.Seq}},
 		} {
 			p := ask(t, env, a, w)
 			f.set(&p)
 			wantSet(t, name, seqs(t, env, p), f.want...)
+		}
+
+		// next does not tell a writer without read that items match.
+		unread := fixture.NewChannel(t, env, b, access.NewEntry(a.ID, "", access.Write), access.NewEntry(b.ID, "", access.Read|access.Write))
+		chat(t, env, b, unread, w)
+		chat(t, env, b, unread, w)
+		p := ask(t, env, a, w)
+		p.Channels, p.Newest, p.Limit = []int64{unread}, true, 1
+		if hits, next := find(t, env, p); len(hits) != 0 || next != 0 {
+			t.Errorf("write without read: %d hits, next %d; want none and 0", len(hits), next)
 		}
 	})
 }

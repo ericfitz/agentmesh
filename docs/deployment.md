@@ -160,8 +160,8 @@ A run that died holds its lease that long before `--take-over` is possible.
   `DR$SITEM_WORDS_IX%`. Never recreate the index by hand without the
   `PARAMETERS` clause of the schema file. The prefix limit would come back, and
   an error could then depend on another team's words.
-- **An item that is never found** (Oracle only) may have failed to index. See
-  the view `CTX_USER_INDEX_ERRORS`.
+- **An item that is never found** (Oracle only) may have failed to index. As
+  the schema owner, see the view `CTX_USER_INDEX_ERRORS`.
 - **A statement that outlasts the lease** (a large index build, say) is not
   stopped. On Oracle its DDL stays applied and only its progress record is
   refused; on Postgres, and for a seed on both engines, the statement rolls
