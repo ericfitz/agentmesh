@@ -1,17 +1,21 @@
 // Package search holds the handler of the search operation (search-10). It
-// never imports internal/handlers: the server composes it. It logs nothing of
-// a request, so no query, prepared word or engine text reaches a log.
+// never imports internal/handlers: the server composes it. It logs only the ids
+// of a serve that failed, so no query, prepared word or engine text reaches a
+// log.
 package search
 
 import (
 	"context"
+	"log/slog"
 	"strings"
 	"time"
 
 	"github.com/ericfitz/agentmesh/internal/access"
 	"github.com/ericfitz/agentmesh/internal/api"
 	"github.com/ericfitz/agentmesh/internal/handlers/kit"
+	"github.com/ericfitz/agentmesh/internal/middleware"
 	"github.com/ericfitz/agentmesh/internal/problem"
+	"github.com/ericfitz/agentmesh/internal/store/memories"
 	storesearch "github.com/ericfitz/agentmesh/internal/store/search"
 	"github.com/ericfitz/agentmesh/internal/words"
 )
@@ -32,7 +36,8 @@ type Handlers struct {
 
 // Stores are the store pointers.
 type Stores struct {
-	Search *storesearch.Store
+	Search   *storesearch.Store
+	Memories *memories.Store
 }
 
 // Implemented names, by exact operationId, the operations Handlers implements.
@@ -82,7 +87,25 @@ func (h Handlers) Search(ctx context.Context, req api.SearchRequestObject) (api.
 	for i, hit := range hits {
 		items[i] = toHit(hit, q)
 	}
+	if p.Kind() != access.Human {
+		h.serve(ctx, hits)
+	}
 	return api.Search200JSONResponse{Body: api.SearchPage{Items: items, NextCursor: pg.Next(next)}}, nil
+}
+
+// serve counts an agent's hits as serves of their memories, one for each
+// (search-22). The answer does not depend on it.
+func (h Handlers) serve(ctx context.Context, hits []storesearch.Hit) {
+	var ids []int64
+	for _, hit := range hits {
+		if m := hit.Message.Memory; m != nil {
+			ids = append(ids, m.MemoryID)
+		}
+	}
+	if err := h.s.Memories.Serve(ctx, ids); err != nil && h.d.Log != nil {
+		h.d.Log.LogAttrs(ctx, slog.LevelWarn, "memory serve not counted", slog.Any("memory_ids", ids),
+			slog.String("error_class", h.d.DB.Class(err).String()), slog.String("request_id", middleware.RequestIDFrom(ctx)))
+	}
 }
 
 // params reads the request; Newest is set for the only order without a query.
@@ -132,7 +155,7 @@ func params(r api.SearchRequest) (out storesearch.Params, err error) {
 	return out, nil
 }
 
-// toHit projects a hit (search-13). No memory is flagged yet.
+// toHit projects a hit (search-13).
 func toHit(hit storesearch.Hit, q words.Query) api.SearchHit {
 	m := hit.Message
 	out := api.SearchHit{
@@ -142,7 +165,7 @@ func toHit(hit storesearch.Hit, q words.Query) api.SearchHit {
 	subject, content := m.Subject, m.Content
 	switch {
 	case m.Memory != nil:
-		out.Memory, out.Incorrect = &m.Memory.MemoryID, new(false)
+		out.Memory, out.Incorrect = &m.Memory.MemoryID, &hit.Incorrect
 		subject, content = m.Memory.Subject, m.Memory.Content
 	case m.Task != nil:
 		out.Task = &m.Task.TaskID

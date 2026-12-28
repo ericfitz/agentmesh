@@ -12,11 +12,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ericfitz/agentmesh/internal/access"
 	"github.com/ericfitz/agentmesh/internal/api"
 	"github.com/ericfitz/agentmesh/internal/apitest"
 	"github.com/ericfitz/agentmesh/internal/config"
+	"github.com/ericfitz/agentmesh/internal/store/channels"
 	"github.com/ericfitz/agentmesh/internal/store/fixture"
 	"github.com/ericfitz/agentmesh/internal/store/hook"
+	"github.com/ericfitz/agentmesh/internal/store/memories"
 )
 
 type obj = map[string]any
@@ -210,6 +213,13 @@ func TestRule_search_13(t *testing.T) {
 			}
 		}
 	}
+	if status, raw := in.Do(t, "POST", "/v1/memories/feedback", &a, obj{"feedback": []obj{{"memory": memory, "verdict": "incorrect"}}}); status != 200 {
+		t.Fatalf("feedback HTTP %d %s", status, apitest.Redact(raw))
+	}
+	flagged := search(t, in, a, obj{"query": w, "kinds": []string{"memory"}})
+	if len(flagged.Items) != 1 || flagged.Items[0].Incorrect == nil || !*flagged.Items[0].Incorrect {
+		t.Errorf("flagged hit %+v", flagged.Items)
+	}
 }
 
 func TestRule_search_14(t *testing.T) {
@@ -372,5 +382,95 @@ func TestUseCase_FindMemory(t *testing.T) {
 	var got api.Memory
 	if status := in.JSON(t, "GET", channelURL(notes, "memories/")+strconv.FormatInt(memory, 10), &reader, nil, &got); status != 200 || got.Id != memory {
 		t.Errorf("read HTTP %d", status)
+	}
+}
+
+func grant(t *testing.T, a fixture.Agent, perms ...string) access.Entry {
+	t.Helper()
+	e, err := channels.CreationEntry(a.ID, "", perms)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return e
+}
+
+// human is an identity made a human by hand: creating one is not built yet.
+func human(t *testing.T, in *apitest.Instance) fixture.Agent {
+	t.Helper()
+	h := fixture.NewAgent(t, in.Env)
+	db := in.Env.DB
+	if _, err := db.SQL().ExecContext(t.Context(), "UPDATE identities SET kind='human' WHERE id="+db.Dialect().Placeholder(1), h.ID); err != nil {
+		t.Fatal(err)
+	}
+	return h
+}
+
+func served(t *testing.T, in *apitest.Instance, memory int64) (n int) {
+	t.Helper()
+	p := in.Env.DB.Dialect().Placeholder(1)
+	if err := in.Env.Owner.QueryRowContext(t.Context(), "SELECT served_count FROM memories WHERE id = "+p, memory).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
+
+// TestRule_search_22: an agent's search serves the memories in its hits, once
+// each; one cut or on a later page is not served, and a human serves none.
+func TestRule_search_22(t *testing.T) {
+	in, a := setup(t)
+	person := human(t, in)
+	notes := fixture.NewMemoryChannel(t, in.Env, a, grant(t, a, "read", "write"), grant(t, person, "read"))
+	tag := word(in)
+	var m []int64
+	for range 3 {
+		m = append(m, send(t, in, a, channelURL(notes, "memories"), obj{"content": "one", "tags": []string{tag}}))
+	}
+	counts := func() []int { return []int{served(t, in, m[0]), served(t, in, m[1]), served(t, in, m[2])} }
+	body := obj{"tags": []string{tag}, "limit": 2}
+	first := search(t, in, a, body)
+	if got := counts(); len(first.Items) != 2 || first.NextCursor == nil || !slices.Equal(got, []int{0, 1, 1}) {
+		t.Fatalf("first page: %d hits, served %v", len(first.Items), got)
+	}
+	body["cursor"] = *first.NextCursor
+	search(t, in, a, body)
+	if got := counts(); !slices.Equal(got, []int{1, 1, 1}) {
+		t.Errorf("after the second page: served %v", got)
+	}
+	if out := search(t, in, person, obj{"tags": []string{tag}}); len(out.Items) != 3 || !slices.Equal(counts(), []int{1, 1, 1}) {
+		t.Errorf("a human's search: %d hits, served %v", len(out.Items), counts())
+	}
+}
+
+// A memory that is served and never used leaves agents' searches until a human
+// restores it (memory-40, memory-42).
+func TestUseCase_NoiseLeaves(t *testing.T) {
+	in, a := setup(t)
+	person := human(t, in)
+	notes := fixture.NewMemoryChannel(t, in.Env, a, grant(t, a, "read", "write"), grant(t, person, "read", "write"))
+	tag := word(in)
+	memory := send(t, in, a, channelURL(notes, "memories"), obj{"content": "noise", "tags": []string{tag}})
+	body := obj{"tags": []string{tag}}
+	for range 20 {
+		search(t, in, a, body)
+	}
+	p := in.Env.DB.Dialect().Placeholder
+	if _, err := in.Env.Owner.ExecContext(t.Context(), "UPDATE memories SET grace_start = "+p(1)+" WHERE id = "+p(2), time.Now().UTC().Add(-30*24*time.Hour-time.Minute), memory); err != nil { //nolint:gosec // dialect placeholders only
+		t.Fatal(err)
+	}
+	// The harness runs no maintenance loop.
+	if err := memories.NewStore(in.Env.DB).Prune(t.Context(), memories.Limits{NoiseServes: 20, NoiseDays: 30}); err != nil {
+		t.Fatal(err)
+	}
+	if out := search(t, in, a, body); len(out.Items) != 0 {
+		t.Errorf("pruned, an agent: %d hits", len(out.Items))
+	}
+	if out := search(t, in, person, body); len(out.Items) != 1 {
+		t.Errorf("pruned, a human: %d hits", len(out.Items))
+	}
+	if status, raw := in.Do(t, "POST", channelURL(notes, "memories/")+strconv.FormatInt(memory, 10)+"/restore", &person, nil); status != 200 {
+		t.Fatalf("restore HTTP %d %s", status, apitest.Redact(raw))
+	}
+	if out := search(t, in, a, body); len(out.Items) != 1 {
+		t.Errorf("restored: %d hits", len(out.Items))
 	}
 }

@@ -481,3 +481,92 @@ func TestSearch_RacesDelete(t *testing.T) {
 		}
 	})
 }
+
+func flag(t *testing.T, env *storetest.Env, it memories.Item) {
+	t.Helper()
+	check(t, env.DB.InTx(t.Context(), func(tx *sql.Tx) error {
+		return memories.NewStore(env.DB).Feedback(t.Context(), tx, []memories.Verdict{{Memory: it.MemoryID, Incorrect: true}})
+	}))
+}
+
+// TestRule_memory_33: a flagged memory comes after every other hit in both
+// orders, before the limit, and newest pages cross into the flagged ones.
+func TestRule_memory_33(t *testing.T) {
+	storetest.EachEngine(t, func(t *testing.T, env *storetest.Env) {
+		a := fixture.NewAgent(t, env)
+		w := word(env)
+		ch, mem, list := fixture.NewChannel(t, env, a), fixture.NewMemoryChannel(t, env, a), fixture.NewCleanedTaskList(t, env, a)
+		u1 := chat(t, env, a, ch, w)
+		f1 := memory(t, env, a, mem, strings.Repeat(w+" ", 5))
+		u2 := memory(t, env, a, mem, w).Seq
+		f2 := memory(t, env, a, mem, w)
+		u3 := task(t, env, a, list, tasks.NewTask{Subject: w}).Seq
+		p := ask(t, env, a, w)
+		p.Limit = 1
+		want(t, "the best score", seqs(t, env, p), f1.Seq)
+		flag(t, env, f1)
+		flag(t, env, f2)
+
+		p.Limit = 3
+		wantSet(t, "relevance, cut", seqs(t, env, p), u1, u2, u3)
+		p.Limit = 50
+		hits, _ := find(t, env, p)
+		var got []int64
+		for _, h := range hits {
+			got = append(got, h.Message.Seq)
+			if h.Incorrect != (h.Message.Seq == f1.Seq || h.Message.Seq == f2.Seq) {
+				t.Errorf("hit %d: incorrect %v", h.Message.Seq, h.Incorrect)
+			}
+		}
+		if len(got) != 5 || got[3] != f1.Seq || got[4] != f2.Seq {
+			t.Errorf("relevance: %v", got)
+		}
+
+		p.Newest = true
+		want(t, "newest", seqs(t, env, p), u3, u2, u1, f2.Seq, f1.Seq)
+		for _, limit := range []int{1, 2, 3} {
+			p.Limit, p.Before = limit, 0
+			var paged []int64
+			for pages := 0; pages < 6; pages++ {
+				hits, next := find(t, env, p)
+				for _, h := range hits {
+					paged = append(paged, h.Message.Seq)
+				}
+				if p.Before = next; next == 0 {
+					break
+				}
+			}
+			want(t, "pages of "+strconv.Itoa(limit), paged, u3, u2, u1, f2.Seq, f1.Seq)
+		}
+	})
+}
+
+// TestRule_memory_41_Search: a pruned memory is no hit for an agent, by word
+// and by tag, and takes no place on its page; a human finds it.
+func TestRule_memory_41_Search(t *testing.T) {
+	storetest.EachEngine(t, func(t *testing.T, env *storetest.Env) {
+		a, person := fixture.NewAgent(t, env), fixture.NewAgent(t, env)
+		p := env.DB.Dialect().Placeholder
+		_, err := env.Owner.ExecContext(t.Context(), "UPDATE identities SET kind = 'human' WHERE id = "+p(1), person.ID) //nolint:gosec // dialect placeholders only
+		check(t, err)
+		w, tag := word(env), "t-"+word(env)
+		mem := fixture.NewMemoryChannel(t, env, a, access.NewEntry(a.ID, "", access.Read|access.Write), access.NewEntry(person.ID, "", access.Read))
+		kept := memory(t, env, a, mem, w, tag).Seq
+		gone := memory(t, env, a, mem, w, tag)
+		_, err = env.Owner.ExecContext(t.Context(), "UPDATE memories SET pruned = "+p(1)+" WHERE id = "+p(2), env.DB.Dialect().Bool(true), gone.MemoryID) //nolint:gosec // dialect placeholders only
+		check(t, err)
+		for name, c := range map[string]struct {
+			query string
+			tags  []string
+		}{"word": {query: w}, "tag": {tags: []string{tag}}, "word and tag prefix": {w, []string{tag + "*"}}} {
+			q := ask(t, env, a, c.query)
+			q.Tags, q.Newest, q.Limit = c.tags, true, 1
+			hits, next := find(t, env, q)
+			if len(hits) != 1 || hits[0].Message.Seq != kept || next != 0 {
+				t.Errorf("an agent, by %s: %d hits, next %d; want the live one and 0", name, len(hits), next)
+			}
+			q.Caller, q.Limit = principal(t, env, person), 50
+			want(t, "a human, by "+name, seqs(t, env, q), gone.Seq, kept)
+		}
+	})
+}

@@ -25,7 +25,8 @@ func TestRule_delivery_08_HeaderOnEveryWrite(t *testing.T) {
 	named, unnamed := sweepWrites(t, in, admin, person), sweepWrites(t, in, admin, person)
 	// delivery-08: every implemented mutating operation except the OAuth
 	// endpoints and the five that name their session in the path. search is a POST
-	// that changes nothing, so it is no mutating operation.
+	// whose only write, a serve count, is no mutation by the caller: it declares
+	// no session header.
 	implemented, err := handlers.Implemented()
 	if err != nil {
 		t.Fatal(err)

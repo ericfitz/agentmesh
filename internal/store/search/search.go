@@ -6,7 +6,8 @@
 // before the order and the limit, so an unreadable item changes no hit, score,
 // order or next; every channel on the page is then decided again with
 // access.MayRead. A query, its words and an engine's error text are never
-// logged or returned.
+// logged or returned. Flagged memories come last (memory-33), and an agent's
+// statement leaves pruned ones out (memory-41).
 package search
 
 import (
@@ -48,14 +49,15 @@ type Params struct {
 	Comments     bool
 	Deferred     bool
 	Newest       bool
-	Before       int64 // newest only: the last seq of the page before; 0: the first
+	Before       int64 // newest only: next of the page before; 0: the first
 	Limit        int
 }
 
 // Hit is one item found.
 type Hit struct {
-	Message messages.Message // the current revision's
-	Score   float64
+	Message   messages.Message // the current revision's
+	Score     float64
+	Incorrect bool // a flagged memory
 }
 
 // Store searches.
@@ -98,11 +100,12 @@ func (p Params) check() error {
 type row struct {
 	seq, channel int64
 	score        float64
+	flagged      int64 // 0 or 1
 }
 
 // Search returns one page of hits in order. next is, in the newest order, the
-// last seq of the statement's page when more remain, else 0: it holds even
-// when every hit of the page was dropped.
+// position of the last row of the statement's page when more remain, else 0: it
+// holds even when every hit of the page was dropped.
 func (s *Store) Search(ctx context.Context, q dialect.Queryer, p Params) (hits []Hit, next int64, err error) {
 	if err := p.check(); err != nil {
 		return nil, 0, err
@@ -121,7 +124,8 @@ func (s *Store) Search(ctx context.Context, q dialect.Queryer, p Params) (hits [
 	if len(page) > p.Limit {
 		page = page[:p.Limit]
 		if p.newest() { // relevance order is one page (search-18)
-			next = page[len(page)-1].seq
+			last := page[len(page)-1]
+			next = last.seq + last.flagged*flaggedPosition
 		}
 	}
 	hook.Reach(ctx, "search.before_read")
@@ -159,7 +163,7 @@ func (s *Store) Search(ctx context.Context, q dialect.Queryer, p Params) (hits [
 	}
 	for _, r := range page {
 		if m, ok := bySeq[r.seq]; ok {
-			hits = append(hits, Hit{Message: m, Score: r.score})
+			hits = append(hits, Hit{Message: m, Score: r.score, Incorrect: r.flagged == 1})
 		}
 	}
 	return hits, next, nil
@@ -174,7 +178,7 @@ func (s *Store) page(ctx context.Context, q dialect.Queryer, stmt string, args [
 	var page []row
 	for rows.Next() {
 		var r row
-		if err := rows.Scan(&r.seq, &r.channel, &r.score); err != nil {
+		if err := rows.Scan(&r.seq, &r.channel, &r.score, &r.flagged); err != nil {
 			return nil, s.db.Describe("search: scan", err)
 		}
 		page = append(page, r)
