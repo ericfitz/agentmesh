@@ -70,35 +70,12 @@ func (s *Store) List(ctx context.Context, q dialect.Queryer, f ListFilter) (item
 // order: go-ora takes a separate argument per occurrence.
 func listQuery(d dialect.Dialect, f ListFilter) (string, []any) {
 	p := f.Caller
-	args := dialect.Binder{D: d, Args: []any{d.Bool(true)}}
+	args := &dialect.Binder{D: d}
 	bind := args.Bind
-	stmt := "SELECT v.* FROM (SELECT " + channelColumns(d) +
-		", CASE WHEN EXISTS (SELECT 1 FROM subscriptions s WHERE s.channel_id=c.id AND s.identity_id=" + bind(p.IdentityID()) +
-		") THEN 1 ELSE 0 END AS subscribed" + channelFrom + " WHERE c.live_name IS NOT NULL) v WHERE 1=1"
-	scope, scoped := p.ScopeID()
-	if scoped {
-		stmt += " AND v.scope_id = " + bind(scope)
-	}
-	// access-13: an administrator sees every ordinary channel. A live
-	// inbox follows its owner, never a stored ACL (channel-07, access-30).
-	chat := "v.kind IN ('chat','tasks','memory')"
-	if !p.Admin() {
-		groups := "g.group_name = 'everyone'"
-		if p.Kind() == access.Human {
-			groups = "g.group_name IN ('everyone','humans')"
-		}
-		chat += " AND (EXISTS (SELECT 1 FROM acl_groups g WHERE g.channel_id=v.id AND " + groups + ")" +
-			" OR EXISTS (SELECT 1 FROM acl_identities a WHERE a.channel_id=v.id AND a.identity_id=" + bind(p.IdentityID()) + "))"
-	}
-	visible := "(" + chat + ")"
-	if f.Settings.Inboxes() {
-		// A scoped caller has already passed the channel scope gate. Since
-		// inbox and owner scopes agree this also implies owner visibility.
-		visible += " OR (v.kind='inbox' AND v.owner_retired IS NULL AND v.owner_kind IN ('agent','human')" +
-			" AND ((v.scope_id IS NULL AND v.owner_scope IS NULL) OR " +
-			"(v.scope_id=v.owner_scope AND v.owner_kind='agent' AND v.owner_admin=0)))"
-	}
-	stmt += " AND (" + visible + ")"
+	stmt := "SELECT v.* FROM " + liveSelect(args)
+	stmt += ", CASE WHEN EXISTS (SELECT 1 FROM subscriptions s WHERE s.channel_id=c.id AND s.identity_id=" + bind(p.IdentityID()) +
+		") THEN 1 ELSE 0 END AS subscribed" + liveFrom + " v WHERE 1=1"
+	stmt += " AND " + Condition(args, p, f.Settings, false)
 	if f.Kind != nil {
 		stmt += " AND v.kind = " + bind(string(*f.Kind))
 	}
@@ -117,4 +94,60 @@ func listQuery(d dialect.Dialect, f ListFilter) (string, []any) {
 	}
 	stmt += " ORDER BY live_name, id" + d.Limit(bind(f.Limit+1))
 	return stmt, args.Args
+}
+
+func liveSelect(b *dialect.Binder) string {
+	return "(SELECT " + channelColumns(b.Bind(b.D.Bool(true)))
+}
+
+const liveFrom = channelFrom + " WHERE c.live_name IS NOT NULL)"
+
+// LiveView is the inline view of live channels, to be named v.
+func LiveView(b *dialect.Binder) string { return liveSelect(b) + liveFrom }
+
+// Condition selects from v the channels p sees (access-13) or, with read,
+// those on which p itself holds read: the SQL form of access.MayRead, without
+// an administrator's shortcut (access-11). p must be a principal that
+// access.Decide accepts.
+func Condition(b *dialect.Binder, p access.Principal, s access.Settings, read bool) string {
+	stmt := ""
+	if scope, scoped := p.ScopeID(); scoped {
+		stmt = "v.scope_id = " + b.Bind(scope) + " AND "
+	}
+	// access-13: an administrator sees every ordinary channel. A live
+	// inbox follows its owner, never a stored ACL (channel-07, access-30).
+	chat := "v.kind IN ('chat','tasks','memory')"
+	if read || !p.Admin() {
+		groups := "g.group_name = 'everyone'"
+		switch {
+		case p.Admin() && p.Kind() == access.Human:
+			groups = "g.group_name IN ('everyone','humans','admins')"
+		case p.Admin():
+			groups = "g.group_name IN ('everyone','admins')"
+		case p.Kind() == access.Human:
+			groups = "g.group_name IN ('everyone','humans')"
+		}
+		mine := ""
+		if read {
+			// The read bit (access.Read is 1).
+			groups += " AND MOD(g.permissions, 2) >= 1"
+			mine = " AND MOD(a.permissions, 2) >= 1"
+		}
+		chat += " AND (EXISTS (SELECT 1 FROM acl_groups g WHERE g.channel_id=v.id AND " + groups + ")" +
+			" OR EXISTS (SELECT 1 FROM acl_identities a WHERE a.channel_id=v.id" + mine + " AND a.identity_id=" + b.Bind(p.IdentityID()) + "))"
+	}
+	visible := "(" + chat + ")"
+	if s.Inboxes() {
+		// A scoped caller has already passed the channel scope gate. Since
+		// inbox and owner scopes agree this also implies owner visibility.
+		inbox := "v.kind='inbox' AND v.owner_retired IS NULL AND v.owner_kind IN ('agent','human')" +
+			" AND ((v.scope_id IS NULL AND v.owner_scope IS NULL) OR " +
+			"(v.scope_id=v.owner_scope AND v.owner_kind='agent' AND v.owner_admin=0))"
+		if read {
+			// channel-07: only the owner reads an inbox.
+			inbox += " AND v.inbox_owner = " + b.Bind(p.IdentityID())
+		}
+		visible += " OR (" + inbox + ")"
+	}
+	return stmt + "(" + visible + ")"
 }
