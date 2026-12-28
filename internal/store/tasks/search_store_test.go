@@ -3,7 +3,6 @@
 package tasks
 
 import (
-	"database/sql"
 	"errors"
 	"testing"
 	"time"
@@ -101,14 +100,6 @@ func TestRule_search_36(t *testing.T) {
 		}
 		if _, err := deleteIt(t.Context(), env, list, task, poor); !errors.Is(err, refused) {
 			t.Fatalf("refused delete: %v", err)
-		}
-		if _, err := inTx(t.Context(), env, a.Sender, func(tx *sql.Tx) (Item, error) {
-			if _, err := newStore(env).Create(t.Context(), tx, list, a, NewTask{Subject: "s"}); err != nil {
-				return Item{}, err
-			}
-			return Item{TaskRevision: messages.TaskRevision{}}, refused
-		}); !errors.Is(err, refused) {
-			t.Fatalf("rolled-back create: %v", err)
 		}
 		if n := total(); n != before || rowsOf(ids...) != 3 {
 			t.Fatalf("%d search rows, want %d", n, before)

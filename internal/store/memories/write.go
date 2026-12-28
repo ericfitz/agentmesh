@@ -200,11 +200,7 @@ func (s *Store) write(ctx context.Context, tx *sql.Tx, a Actor, r messages.Memor
 		}
 	}
 	if reword {
-		var search int64
-		if err := tx.QueryRowContext(ctx, "SELECT search_id FROM memories WHERE id = "+d.Placeholder(1), r.MemoryID).Scan(&search); err != nil {
-			return Item{}, s.db.Describe("memories: search row", err)
-		}
-		if err := s.messages.UpdateWords(ctx, tx, search, r.Subject, r.Content); err != nil {
+		if err := s.messages.UpdateWords(ctx, tx, "memories", r.MemoryID, r.Subject, r.Content); err != nil {
 			return Item{}, err
 		}
 	}

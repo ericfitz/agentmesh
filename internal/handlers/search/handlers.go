@@ -74,9 +74,6 @@ func (h Handlers) Search(ctx context.Context, req api.SearchRequestObject) (api.
 	if err != nil {
 		return nil, kit.Problem(h.d, err)
 	}
-	if !params.Newest {
-		next = 0 // relevance order is one page (search-18)
-	}
 	var q words.Query // zero: a snippet from the start
 	if params.Query != nil {
 		q = *params.Query

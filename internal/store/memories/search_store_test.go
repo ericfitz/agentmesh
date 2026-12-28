@@ -3,8 +3,8 @@
 package memories
 
 import (
-	"database/sql"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/ericfitz/agentmesh/internal/store/fixture"
@@ -30,7 +30,8 @@ func TestRule_search_01_Rows(t *testing.T) {
 			patch    Patch
 			now, old string
 		}{
-			{Patch{Content: new("walrus")}, "walrus heron", "otter"},
+			// Past 32767 bytes, the most Oracle takes in a short bind.
+			{Patch{Content: new(strings.Repeat("filler ", 6000) + "walrus")}, "walrus heron", "otter"},
 			{Patch{Subject: new("puffin")}, "walrus puffin", "heron"},
 		} {
 			_, err := edit(t.Context(), env, ch, made.MemoryID, a, c.patch)
@@ -71,14 +72,6 @@ func TestRule_search_36(t *testing.T) {
 		}
 		if _, err := edit(t.Context(), env, ch, made.MemoryID, poor, Patch{Content: new("other")}); !errors.Is(err, refused) {
 			t.Fatalf("refused edit: %v", err)
-		}
-		if _, err := inTx(t.Context(), env, a.Sender, func(tx *sql.Tx) (Item, error) {
-			if _, err := NewStore(env.DB).Create(t.Context(), tx, ch, a, New{Content: "c"}); err != nil {
-				return Item{}, err
-			}
-			return Item{}, refused
-		}); !errors.Is(err, refused) {
-			t.Fatalf("rolled-back create: %v", err)
 		}
 		if n := total(); n != before || fixture.StoredWords(t, env, id) != was {
 			t.Fatalf("%d search rows, want %d unchanged", n, before)

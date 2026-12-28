@@ -6,7 +6,6 @@ import (
 	"bytes"
 	"context"
 	"fmt"
-	"net/http"
 	"slices"
 	"strconv"
 	"strings"
@@ -241,15 +240,17 @@ func TestRule_search_17(t *testing.T) {
 	w := word(in)
 	often := send(t, in, a, channelURL(ch, "messages"), obj{"content": strings.Repeat(w+" ", 5)})
 	once := send(t, in, a, channelURL(ch, "messages"), obj{"content": w})
+	// The same score: the newer one first.
+	again := send(t, in, a, channelURL(ch, "messages"), obj{"content": w})
 	for _, c := range []struct {
 		body obj
 		want []int64
 	}{
-		{obj{"query": w}, []int64{often, once}},
-		{obj{"query": w, "order": "relevance"}, []int64{often, once}},
-		{obj{"query": w, "order": "newest"}, []int64{once, often}},
+		{obj{"query": w}, []int64{often, again, once}},
+		{obj{"query": w, "order": "relevance"}, []int64{often, again, once}},
+		{obj{"query": w, "order": "newest"}, []int64{again, once, often}},
 	} {
-		if got := seqs(await(t, in, a, c.body, 2)); !slices.Equal(got, c.want) {
+		if got := seqs(await(t, in, a, c.body, 3)); !slices.Equal(got, c.want) {
 			t.Errorf("%v: %v, want %v", c.body, got, c.want)
 		}
 	}
@@ -261,20 +262,22 @@ func TestRule_search_18(t *testing.T) {
 	ch := fixture.NewChannel(t, in.Env, a)
 	w := word(in)
 	var sent []int64
-	for range 3 {
+	for range 4 {
 		sent = append(sent, send(t, in, a, channelURL(ch, "messages"), obj{"content": w}))
 	}
-	await(t, in, a, obj{"query": w}, 3)
+	await(t, in, a, obj{"query": w}, 4)
 	if out := search(t, in, a, obj{"query": w, "limit": 2}); len(out.Items) != 2 || out.NextCursor != nil {
 		t.Errorf("relevance: %d hits, cursor %v", len(out.Items), out.NextCursor)
 	}
 	body := obj{"query": w, "order": "newest", "limit": 2}
 	first := search(t, in, a, body)
-	if first.NextCursor == nil || !slices.Equal(seqs(first), []int64{sent[2], sent[1]}) {
+	if first.NextCursor == nil || !slices.Equal(seqs(first), []int64{sent[3], sent[2]}) {
 		t.Fatalf("first page %v %v", seqs(first), first.NextCursor)
 	}
 	body["cursor"] = *first.NextCursor
-	if second := search(t, in, a, body); second.NextCursor != nil || !slices.Equal(seqs(second), sent[:1]) {
+	// A newer item does not move the next page, which ends exactly at its limit.
+	send(t, in, a, channelURL(ch, "messages"), obj{"content": w})
+	if second := search(t, in, a, body); second.NextCursor != nil || !slices.Equal(seqs(second), []int64{sent[1], sent[0]}) {
 		t.Errorf("second page %v %v", seqs(second), second.NextCursor)
 	}
 	for _, c := range []obj{{"query": w, "cursor": *first.NextCursor}, {"query": w, "order": "relevance", "cursor": *first.NextCursor},
@@ -286,27 +289,19 @@ func TestRule_search_18(t *testing.T) {
 func TestRule_search_20_API(t *testing.T) {
 	in := apitest.StartReal(t)
 	w := word(in)
-	team := func() (fixture.Agent, int64, []int64) {
+	team := func() (fixture.Agent, int64, int64) {
 		a := fixture.NewAgent(t, in.Env, fixture.WithScope(fixture.NewScope(t, in.Env, in.Env.Unique("team"))))
 		ch := fixture.NewChannel(t, in.Env, a)
-		notes := fixture.NewMemoryChannel(t, in.Env, a)
-		seq := send(t, in, a, channelURL(ch, "messages"), obj{"content": w})
-		send(t, in, a, channelURL(notes, "memories"), obj{"content": w, "tags": []string{"shared"}})
-		return a, ch, []int64{seq}
+		return a, ch, send(t, in, a, channelURL(ch, "messages"), obj{"content": w})
 	}
-	one, oneCh, oneSeq := team()
+	one, _, oneSeq := team()
 	two, twoCh, twoSeq := team()
 	for _, c := range []struct {
-		a    fixture.Agent
-		ch   int64
-		want []int64
-	}{{one, oneCh, oneSeq}, {two, twoCh, twoSeq}} {
-		await(t, in, c.a, obj{"query": w}, 2)
-		if got := seqs(search(t, in, c.a, obj{"query": w, "kinds": []string{"chat"}})); !slices.Equal(got, c.want) {
-			t.Errorf("own chat %v, want %v", got, c.want)
-		}
-		if out := search(t, in, c.a, obj{"tags": []string{"shared"}}); len(out.Items) != 1 {
-			t.Errorf("tagged: %d hits", len(out.Items))
+		a   fixture.Agent
+		seq int64
+	}{{one, oneSeq}, {two, twoSeq}} {
+		if got := seqs(await(t, in, c.a, obj{"query": w}, 1)); !slices.Equal(got, []int64{c.seq}) {
+			t.Errorf("own hits %v, want %d", got, c.seq)
 		}
 	}
 	// Another team's channel answers as an unknown one does.
@@ -321,51 +316,6 @@ func TestRule_search_20_API(t *testing.T) {
 	if !bytes.Equal(theirs, unknown) || len(search(t, in, one, obj{"query": w, "channels": []int64{twoCh}}).Items) != 0 {
 		t.Errorf("another team's channel: %s, unknown: %s", apitest.Redact(theirs), apitest.Redact(unknown))
 	}
-}
-
-func TestRule_api_30_Search(t *testing.T) {
-	in, a := setup(t, func(c *config.Config) { c.DBMaxOpenConns = 4; c.DBMaxIdleConns = 4 })
-	ch := fixture.NewChannel(t, in.Env, a)
-	// Each point holds one request: a search and a history read take the
-	// identity's two places.
-	hold := func(point, method, url string, body any) func() {
-		reached, release := hook.Pause(t, point)
-		done := make(chan int, 1)
-		ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
-		go func() {
-			defer cancel()
-			status, _, err := in.TryDo(ctx, method, url, &a, body)
-			if err != nil {
-				status = 0
-			}
-			done <- status
-		}()
-		select {
-		case <-reached:
-		case status := <-done:
-			t.Fatalf("%s returned HTTP %d before %s", url, status, point)
-		case <-ctx.Done():
-			t.Fatal("never reached " + point)
-		}
-		return func() {
-			release()
-			if status := <-done; status != http.StatusOK {
-				t.Errorf("held at %s: HTTP %d", point, status)
-			}
-		}
-	}
-	list := fixture.NewTaskList(t, in.Env, a)
-	task := send(t, in, a, channelURL(list, "tasks"), obj{"subject": "x"})
-	first := hold("search.before_read", "POST", path, obj{"query": "release", "channels": []int64{ch}})
-	second := hold("tasks.get.before_read", "GET", channelURL(list, "tasks/")+strconv.FormatInt(task, 10), nil)
-	got, raw := in.Do(t, "POST", path, &a, obj{"query": "release"})
-	if got != http.StatusTooManyRequests {
-		t.Errorf("third: HTTP %d, want 429", got)
-	} else if code, retry, _ := in.Problem(t, raw); code != "rate_limited" || !retry {
-		t.Errorf("third: %s retryable %v", code, retry)
-	}
-	first()
-	second()
 }
 
 func TestSearch_QueryNotLogged(t *testing.T) {

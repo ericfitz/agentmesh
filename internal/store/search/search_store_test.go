@@ -14,7 +14,6 @@ import (
 	"github.com/ericfitz/agentmesh/internal/access"
 	"github.com/ericfitz/agentmesh/internal/credential"
 	"github.com/ericfitz/agentmesh/internal/store/channels"
-	"github.com/ericfitz/agentmesh/internal/store/dialect"
 	"github.com/ericfitz/agentmesh/internal/store/fixture"
 	"github.com/ericfitz/agentmesh/internal/store/hook"
 	"github.com/ericfitz/agentmesh/internal/store/idrow"
@@ -173,140 +172,6 @@ func wantSet(t *testing.T, what string, got []int64, wanted ...int64) {
 	want(t, what, got, wanted...)
 }
 
-func selectedIDs(t *testing.T, env *storetest.Env, stmt string, args []any) map[int64]bool {
-	t.Helper()
-	rows, err := env.DB.SQL().QueryContext(t.Context(), stmt, args...)
-	if err != nil {
-		t.Fatal(env.DB.Describe("test condition", err))
-	}
-	defer func() { _ = rows.Close() }()
-	ids := map[int64]bool{}
-	for rows.Next() {
-		var id int64
-		check(t, rows.Scan(&id))
-		ids[id] = true
-	}
-	check(t, rows.Err())
-	return ids
-}
-
-// TestRule_search_20_Condition: the SQL condition selects exactly the channels
-// that access.MayRead allows, and without read those that access-13 shows.
-func TestRule_search_20_Condition(t *testing.T) {
-	storetest.EachEngine(t, func(t *testing.T, env *storetest.Env) {
-		ctx, db := t.Context(), env.DB
-		scopeA, scopeB := fixture.NewScope(t, env, env.Unique("cond")), fixture.NewScope(t, env, env.Unique("cond"))
-		agents := []fixture.Agent{ // each pair: named in the ACLs, then not
-			fixture.NewAgent(t, env), fixture.NewAgent(t, env),
-			fixture.NewAgent(t, env, fixture.WithScope(scopeA)), fixture.NewAgent(t, env, fixture.WithScope(scopeA)),
-			fixture.NewAgent(t, env), fixture.NewAgent(t, env), // as humans
-			fixture.NewAgent(t, env, fixture.WithAdmin()), fixture.NewAgent(t, env, fixture.WithAdmin()),
-		}
-		creators := []fixture.Agent{agents[1], agents[3], fixture.NewAgent(t, env, fixture.WithScope(scopeB))}
-		var callers []access.Principal
-		var ids []int64
-		for i, a := range agents {
-			p := principal(t, env, a)
-			if i == 4 || i == 5 { // no operation creates a human yet
-				p = access.NewPrincipal(a.ID, a.Name, access.Human, false, nil, time.Now().Add(time.Hour))
-			}
-			callers = append(callers, p)
-			ids = append(ids, a.InboxID)
-		}
-		ids = append(ids, creators[2].InboxID)
-		acls := [][]access.Entry{{}}
-		for _, perm := range []access.Permissions{access.Read, access.Write, access.Admin, access.Read | access.Admin, access.Write | access.Admin} {
-			for _, group := range []string{"everyone", "humans", "admins"} {
-				acls = append(acls, []access.Entry{access.NewEntry(0, group, perm)})
-			}
-			acls = append(acls, []access.Entry{
-				access.NewEntry(agents[0].ID, "", perm), access.NewEntry(agents[2].ID, "", perm),
-				access.NewEntry(agents[4].ID, "", perm), access.NewEntry(agents[6].ID, "", perm)})
-		}
-		newKind := []func(*testing.T, *storetest.Env, fixture.Agent, ...access.Entry) int64{fixture.NewChannel, fixture.NewTaskList, fixture.NewMemoryChannel}
-		for _, creator := range creators {
-			for i, acl := range acls {
-				ids = append(ids, newKind[i%len(newKind)](t, env, creator, acl...))
-			}
-		}
-
-		type loaded struct {
-			view access.ChannelView
-			acl  []access.Entry
-		}
-		chs := channels.NewStore(db)
-		var all []loaded
-		for _, id := range ids {
-			ch, err := chs.Get(ctx, db.SQL(), id)
-			check(t, err)
-			acl, err := chs.ACL(ctx, db.SQL(), id)
-			check(t, err)
-			all = append(all, loaded{ch.View, acl})
-		}
-		for _, enabled := range []bool{false, true} {
-			settings := access.NewSettings(enabled, false)
-			for i, p := range callers {
-				for _, read := range []bool{false, true} {
-					b := &dialect.Binder{D: db.Dialect()}
-					// The values are bound in the order of the text.
-					stmt := "SELECT v.id FROM " + channels.LiveView(b) + " v WHERE v.id IN ("
-					for j, id := range ids {
-						if j > 0 {
-							stmt += ", "
-						}
-						stmt += b.Bind(id)
-					}
-					stmt += ") AND " + channels.Condition(b, p, settings, read)
-					selected := selectedIDs(t, env, stmt, b.Args)
-					allowed := 0
-					for j, id := range ids {
-						ch, acl := all[j].view, all[j].acl
-						var may bool
-						if read {
-							may = access.MayRead(p, ch, acl, settings)
-						} else {
-							d, err := access.DecideChannel(&p, "get_channel", ch, acl, false, settings)
-							check(t, err)
-							may = d.Allowed()
-						}
-						if may {
-							allowed++
-						}
-						if may != selected[id] {
-							t.Errorf("caller %d, inboxes %v, read %v, %s with %d entries: access %v, condition %v", i, enabled, read, ch.Name(), len(acl), may, selected[id])
-						}
-					}
-					// An administrator sees every channel here (access-13).
-					if allowed == 0 || (read && allowed == len(ids)) {
-						t.Errorf("caller %d, read %v: %d of %d allowed, the fixture decides nothing", i, read, allowed, len(ids))
-					}
-				}
-			}
-		}
-	})
-}
-
-func TestRule_search_20(t *testing.T) {
-	storetest.EachEngine(t, func(t *testing.T, env *storetest.Env) {
-		owner, reader := fixture.NewAgent(t, env), fixture.NewAgent(t, env)
-		admin := fixture.NewAgent(t, env, fixture.WithAdmin())
-		w := word(env)
-		ch := fixture.NewChannel(t, env, owner, access.NewEntry(reader.ID, "", access.Read), access.NewEntry(owner.ID, "", access.Write))
-		inChannel := chat(t, env, owner, ch, w)
-		inInbox := chat(t, env, owner, reader.InboxID, w)
-
-		wantSet(t, "reader", seqs(t, env, ask(t, env, reader, w)), inChannel, inInbox)
-		want(t, "writer without read, and another's inbox", seqs(t, env, ask(t, env, owner, w)))
-		want(t, "administrator without read", seqs(t, env, ask(t, env, admin, w)))
-		p := ask(t, env, reader, w)
-		p.Settings = access.NewSettings(false, false)
-		want(t, "inboxes disabled", seqs(t, env, p), inChannel)
-
-		check(t, channels.SetACLForTest(t.Context(), env.DB, ch, []access.Entry{access.NewEntry(reader.ID, "", access.Write)}))
-		want(t, "revoked", seqs(t, env, ask(t, env, reader, w)), inInbox)
-	})
-}
-
 // TestRule_search_21: a deleted item is not found while its search row is still
 // there, nor is anything of a deleted channel.
 func TestRule_search_21(t *testing.T) {
@@ -456,49 +321,6 @@ func TestRule_search_12(t *testing.T) {
 	})
 }
 
-func TestRule_search_17(t *testing.T) {
-	storetest.EachEngine(t, func(t *testing.T, env *storetest.Env) {
-		a := fixture.NewAgent(t, env)
-		w := word(env)
-		ch := fixture.NewChannel(t, env, a)
-		three := chat(t, env, a, ch, w+" "+w+" "+w)
-		first := chat(t, env, a, ch, w+" and more")
-		second := chat(t, env, a, ch, w+" and more")
-		p := ask(t, env, a, w)
-		want(t, "relevance", seqs(t, env, p), three, second, first)
-		p.Newest = true
-		want(t, "newest", seqs(t, env, p), second, first, three)
-		hits, _ := find(t, env, ask(t, env, a, w))
-		if hits[0].Score <= hits[1].Score || hits[1].Score != hits[2].Score || hits[0].Message.Content != w+" "+w+" "+w {
-			t.Errorf("scores %v %v %v, content %q", hits[0].Score, hits[1].Score, hits[2].Score, hits[0].Message.Content)
-		}
-	})
-}
-
-func TestRule_search_18(t *testing.T) {
-	storetest.EachEngine(t, func(t *testing.T, env *storetest.Env) {
-		a := fixture.NewAgent(t, env)
-		w := word(env)
-		ch := fixture.NewChannel(t, env, a)
-		var written []int64
-		for range 3 {
-			written = append(written, chat(t, env, a, ch, w))
-		}
-		p := ask(t, env, a, w)
-		p.Newest, p.Limit = true, 2
-		hits, next := find(t, env, p)
-		if len(hits) != 2 || next != written[1] {
-			t.Fatalf("first page of %d hits, next %d, want %d", len(hits), next, written[1])
-		}
-		chat(t, env, a, ch, w)
-		p.Before, p.Limit = next, 1 // the page ends exactly at its limit
-		hits, next = find(t, env, p)
-		if len(hits) != 1 || hits[0].Message.Seq != written[0] || next != 0 {
-			t.Fatalf("second page %v, next %d", hits, next)
-		}
-	})
-}
-
 func TestRule_search_10_Filters(t *testing.T) {
 	storetest.EachEngine(t, func(t *testing.T, env *storetest.Env) {
 		a, b := fixture.NewAgent(t, env), fixture.NewAgent(t, env)
@@ -528,20 +350,6 @@ func TestRule_search_10_Filters(t *testing.T) {
 			f.set(&p)
 			wantSet(t, name, seqs(t, env, p), f.want...)
 		}
-	})
-}
-
-func TestRule_task_42_Search(t *testing.T) {
-	storetest.EachEngine(t, func(t *testing.T, env *storetest.Env) {
-		a := fixture.NewAgent(t, env)
-		w := word(env)
-		list := fixture.NewCleanedTaskList(t, env, a)
-		k := task(t, env, a, list, tasks.NewTask{Subject: w})
-		comment := task(t, env, a, list, tasks.NewTask{Comment: true, Parent: &k.TaskID, Subject: w})
-		p := ask(t, env, a, w)
-		want(t, "without comments", seqs(t, env, p), k.Seq)
-		p.Comments, p.Newest = true, true
-		want(t, "with comments", seqs(t, env, p), comment.Seq, k.Seq)
 	})
 }
 

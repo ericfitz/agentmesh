@@ -47,9 +47,6 @@ func TestCatalog_TextIndex(t *testing.T) {
 				t.Fatal("the index with a missing wordlist was built")
 			}
 			t.Logf("failed build: %s", f.safe(err))
-			// The failed index stays behind, and its name is taken.
-			_, err = f.x.Owner.ExecContext(t.Context(), usable)
-			t.Logf("create over a failed index: %s", f.safe(err))
 		} else if err != nil {
 			t.Fatalf("plain index: %s", f.safe(err))
 		}
@@ -60,10 +57,6 @@ func TestCatalog_TextIndex(t *testing.T) {
 		f.ddl(usable)
 		if !has() {
 			t.Error("Has is false for the text index")
-		}
-		if env.Engine == dialect.Oracle {
-			_, err = f.x.Owner.ExecContext(t.Context(), usable)
-			t.Logf("create over a valid index: %s", f.safe(err))
 		}
 		want := dialect.Snapshot{Tables: []dialect.TableInfo{{
 			Name:    "ti",

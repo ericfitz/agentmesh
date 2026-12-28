@@ -26,8 +26,7 @@ type term struct {
 
 // Query is a parsed query.
 type Query struct {
-	terms   []term // without those that hold a word too long to index
-	nothing bool
+	terms []term // none when a word is too long to index
 }
 
 // Parse reads a query: words, "phrases" and prefixes*, all of which must
@@ -35,11 +34,11 @@ type Query struct {
 // separates words.
 func Parse(query string) (Query, error) {
 	var q Query
-	count := 0
+	count, nothing := 0, false
 	add := func(prefix bool, tokens ...string) {
 		for _, token := range tokens {
 			if token == "" {
-				q.nothing = true
+				nothing = true
 				return
 			}
 		}
@@ -73,22 +72,23 @@ func Parse(query string) (Query, error) {
 			add(false, phrase...)
 		}
 	}
-	if count == 0 || count > maxQueryWords || len(q.oracle()) > maxOracleBytes {
+	if count == 0 || count > maxQueryWords || len(q.Oracle()) > maxOracleBytes {
 		return Query{}, ErrQuery
+	}
+	// After the refusals: ErrQuery wins.
+	if nothing {
+		q.terms = nil
 	}
 	return q, nil
 }
 
 // MatchesNothing reports a query that holds a word too long to index. Such a
 // query is answered without a statement.
-func (q Query) MatchesNothing() bool { return q.nothing }
+func (q Query) MatchesNothing() bool { return len(q.terms) == 0 }
 
 // Postgres returns the query as a tsquery literal, empty (which matches
 // nothing) when the query matches nothing.
 func (q Query) Postgres() string {
-	if q.nothing {
-		return ""
-	}
 	terms := make([]string, len(q.terms))
 	for i, t := range q.terms {
 		switch {
@@ -104,17 +104,13 @@ func (q Query) Postgres() string {
 }
 
 // Oracle returns the query as a CONTAINS query template, empty when the query
-// matches nothing.
+// matches nothing. Every word and phrase is in braces, because a marked word
+// can spell an operator (syn); a prefix cannot be in braces and always starts
+// with x.
 func (q Query) Oracle() string {
-	if q.nothing || len(q.terms) == 0 {
+	if len(q.terms) == 0 {
 		return ""
 	}
-	return q.oracle()
-}
-
-// oracle puts every word and phrase in braces, because a marked word can spell
-// an operator (syn); a prefix cannot be in braces and always starts with x.
-func (q Query) oracle() string {
 	terms := make([]string, len(q.terms))
 	for i, t := range q.terms {
 		if t.prefix {

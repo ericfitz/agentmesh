@@ -260,7 +260,7 @@ func (s *Store) write(ctx context.Context, tx *sql.Tx, a Actor, nodes []Node, cu
 	// An edit of the text writes the words again; a new task's were written
 	// with its head, and a blocks target keeps its own.
 	if own && cur.TaskID != 0 && (revs[0].Subject != cur.Subject || revs[0].Description != cur.Description) {
-		if err := s.reword(ctx, tx, revs[0]); err != nil {
+		if err := s.messages.UpdateWords(ctx, tx, "tasks", revs[0].TaskID, revs[0].Subject, revs[0].Description); err != nil {
 			return Item{}, err
 		}
 	}
@@ -314,16 +314,6 @@ func (s *Store) write(ctx context.Context, tx *sql.Tx, a Actor, nodes []Node, cu
 		items[0].TaskRevision = appended[0]
 	}
 	return items[0], nil
-}
-
-// reword writes the words of r's search row again.
-func (s *Store) reword(ctx context.Context, tx *sql.Tx, r messages.TaskRevision) error {
-	var search int64
-	err := tx.QueryRowContext(ctx, "SELECT search_id FROM tasks WHERE id = "+s.db.Dialect().Placeholder(1), r.TaskID).Scan(&search)
-	if err != nil {
-		return s.db.Describe("tasks: search row", err)
-	}
-	return s.messages.UpdateWords(ctx, tx, search, r.Subject, r.Description)
 }
 
 // blocked reports whether the task is blocked, as this transaction sees it.

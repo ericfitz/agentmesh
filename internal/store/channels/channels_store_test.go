@@ -18,6 +18,7 @@ import (
 	"github.com/ericfitz/agentmesh/internal/store"
 	"github.com/ericfitz/agentmesh/internal/store/channels"
 	"github.com/ericfitz/agentmesh/internal/store/delivery"
+	"github.com/ericfitz/agentmesh/internal/store/dialect"
 	"github.com/ericfitz/agentmesh/internal/store/fixture"
 	"github.com/ericfitz/agentmesh/internal/store/hook"
 	"github.com/ericfitz/agentmesh/internal/store/identities"
@@ -744,51 +745,113 @@ func TestChannels_GeneralRollback(t *testing.T) {
 	})
 }
 
-func TestRule_access_13_ListMatchesGet(t *testing.T) {
+func selectedIDs(t *testing.T, env *storetest.Env, stmt string, args []any) map[int64]bool {
+	t.Helper()
+	rows, err := env.DB.SQL().QueryContext(t.Context(), stmt, args...)
+	if err != nil {
+		t.Fatal(env.DB.Describe("test condition", err))
+	}
+	defer func() { _ = rows.Close() }()
+	ids := map[int64]bool{}
+	for rows.Next() {
+		var id int64
+		check(t, rows.Scan(&id))
+		ids[id] = true
+	}
+	check(t, rows.Err())
+	return ids
+}
+
+// TestRule_search_20_Condition: the SQL condition selects exactly the channels
+// that access.MayRead allows, and without read those that access-13 shows.
+func TestRule_search_20_Condition(t *testing.T) {
 	storetest.EachEngine(t, func(t *testing.T, env *storetest.Env) {
 		ctx, db := t.Context(), env.DB
-		n := env.Unique("parity")
-		scope := fixture.NewScope(t, env, n)
-		a := fixture.NewAgent(t, env, fixture.WithScope(scope))
-		b := fixture.NewAgent(t, env)
-		admin := fixture.NewAgent(t, env, fixture.WithAdmin())
-		other := fixture.NewAgent(t, env, fixture.WithScope(fixture.NewScope(t, env, env.Unique("other"))))
-		ids := []int64{a.InboxID}
-		for _, entries := range [][]access.Entry{nil, {access.NewEntry(0, "everyone", access.Write)}, {access.NewEntry(0, "humans", access.Read)}, {access.NewEntry(b.ID, "", access.Admin)}, {access.NewEntry(other.ID, "", access.Read)}} {
-			ids = append(ids, add(t, env, ports.NewChannel{Name: n + "/" + env.Unique("x"), ACL: entries}))
+		scopeA, scopeB := fixture.NewScope(t, env, env.Unique("cond")), fixture.NewScope(t, env, env.Unique("cond"))
+		agents := []fixture.Agent{ // each pair: named in the ACLs, then not
+			fixture.NewAgent(t, env), fixture.NewAgent(t, env),
+			fixture.NewAgent(t, env, fixture.WithScope(scopeA)), fixture.NewAgent(t, env, fixture.WithScope(scopeA)),
+			fixture.NewAgent(t, env), fixture.NewAgent(t, env), // as humans
+			fixture.NewAgent(t, env, fixture.WithAdmin()), fixture.NewAgent(t, env, fixture.WithAdmin()),
 		}
-		s := channels.NewStore(db)
-		var views []access.ChannelView
-		grants := map[int64][]access.Entry{}
+		creators := []fixture.Agent{agents[1], agents[3], fixture.NewAgent(t, env, fixture.WithScope(scopeB))}
+		var callers []access.Principal
+		var ids []int64
+		for i, a := range agents {
+			p := caller(t, env, a)
+			if i == 4 || i == 5 { // no operation creates a human yet
+				p = access.NewPrincipal(a.ID, a.Name, access.Human, false, nil, time.Now().Add(time.Hour))
+			}
+			callers = append(callers, p)
+			ids = append(ids, a.InboxID)
+		}
+		ids = append(ids, creators[2].InboxID)
+		acls := [][]access.Entry{{}}
+		for _, perm := range []access.Permissions{access.Read, access.Write, access.Admin, access.Read | access.Admin, access.Write | access.Admin} {
+			for _, group := range []string{"everyone", "humans", "admins"} {
+				acls = append(acls, []access.Entry{access.NewEntry(0, group, perm)})
+			}
+			acls = append(acls, []access.Entry{
+				access.NewEntry(agents[0].ID, "", perm), access.NewEntry(agents[2].ID, "", perm),
+				access.NewEntry(agents[4].ID, "", perm), access.NewEntry(agents[6].ID, "", perm)})
+		}
+		newKind := []func(*testing.T, *storetest.Env, fixture.Agent, ...access.Entry) int64{fixture.NewChannel, fixture.NewTaskList, fixture.NewMemoryChannel}
+		for _, creator := range creators {
+			for i, acl := range acls {
+				ids = append(ids, newKind[i%len(newKind)](t, env, creator, acl...))
+			}
+		}
+
+		type loaded struct {
+			view access.ChannelView
+			acl  []access.Entry
+		}
+		chs := channels.NewStore(db)
+		var all []loaded
 		for _, id := range ids {
-			views = append(views, get(t, env, id).View)
-			entries, err := s.ACL(ctx, db.SQL(), id)
+			ch, err := chs.Get(ctx, db.SQL(), id)
 			check(t, err)
-			grants[id] = entries
+			acl, err := chs.ACL(ctx, db.SQL(), id)
+			check(t, err)
+			all = append(all, loaded{ch.View, acl})
 		}
-		for _, agent := range []fixture.Agent{a, b, admin, other} {
-			p := caller(t, env, agent)
-			for _, enabled := range []bool{false, true} {
-				settings := access.NewSettings(enabled, false)
-				items, more, err := s.List(ctx, db.SQL(), channels.ListFilter{Caller: p, Settings: settings, ScopeID: &scope, Limit: 100})
-				check(t, err)
-				if more {
-					t.Fatal("unexpected second page")
-				}
-				listed := map[int64]bool{}
-				for _, item := range items {
-					listed[item.View.ID()] = true
-				}
-				for _, v := range views {
-					dec, err := access.DecideChannel(&p, "get_channel", v, grants[v.ID()], v.ID() == agent.InboxID, settings)
-					check(t, err)
-					if listed[v.ID()] != dec.Allowed() {
-						t.Fatalf("%s on %s: listed=%t get=%t", agent.Name, v.Name(), listed[v.ID()], dec.Allowed())
+		for _, enabled := range []bool{false, true} {
+			settings := access.NewSettings(enabled, false)
+			for i, p := range callers {
+				for _, read := range []bool{false, true} {
+					b := &dialect.Binder{D: db.Dialect()}
+					// The values are bound in the order of the text.
+					stmt := "SELECT v.id FROM " + channels.LiveView(b) + " v WHERE v.id IN ("
+					for j, id := range ids {
+						if j > 0 {
+							stmt += ", "
+						}
+						stmt += b.Bind(id)
 					}
-					delete(listed, v.ID())
-				}
-				if len(listed) != 0 {
-					t.Fatalf("unexpected channels: %v", listed)
+					stmt += ") AND " + channels.Condition(b, p, settings, read)
+					selected := selectedIDs(t, env, stmt, b.Args)
+					allowed := 0
+					for j, id := range ids {
+						ch, acl := all[j].view, all[j].acl
+						var may bool
+						if read {
+							may = access.MayRead(p, ch, acl, settings)
+						} else {
+							d, err := access.DecideChannel(&p, "get_channel", ch, acl, false, settings)
+							check(t, err)
+							may = d.Allowed()
+						}
+						if may {
+							allowed++
+						}
+						if may != selected[id] {
+							t.Errorf("caller %d, inboxes %v, read %v, %s with %d entries: access %v, condition %v", i, enabled, read, ch.Name(), len(acl), may, selected[id])
+						}
+					}
+					// An administrator sees every channel here (access-13).
+					if allowed == 0 || (read && allowed == len(ids)) {
+						t.Errorf("caller %d, read %v: %d of %d allowed, the fixture decides nothing", i, read, allowed, len(ids))
+					}
 				}
 			}
 		}

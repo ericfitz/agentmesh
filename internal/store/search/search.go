@@ -100,9 +100,9 @@ type row struct {
 	score        float64
 }
 
-// Search returns one page of hits in order. next is the last seq of the
-// statement's page when more remain, else 0: it holds even when every hit of
-// the page was dropped.
+// Search returns one page of hits in order. next is, in the newest order, the
+// last seq of the statement's page when more remain, else 0: it holds even
+// when every hit of the page was dropped.
 func (s *Store) Search(ctx context.Context, q dialect.Queryer, p Params) (hits []Hit, next int64, err error) {
 	if err := p.check(); err != nil {
 		return nil, 0, err
@@ -120,7 +120,9 @@ func (s *Store) Search(ctx context.Context, q dialect.Queryer, p Params) (hits [
 	}
 	if len(page) > p.Limit {
 		page = page[:p.Limit]
-		next = page[len(page)-1].seq
+		if p.newest() { // relevance order is one page (search-18)
+			next = page[len(page)-1].seq
+		}
 	}
 	hook.Reach(ctx, "search.before_read")
 

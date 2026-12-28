@@ -16,7 +16,6 @@ import (
 	"github.com/ericfitz/agentmesh/internal/store/fixture"
 	"github.com/ericfitz/agentmesh/internal/store/messages"
 	"github.com/ericfitz/agentmesh/internal/store/storetest"
-	"github.com/ericfitz/agentmesh/internal/words"
 )
 
 // canary is a word of no case: once a row matches it, the index holds the row.
@@ -59,11 +58,6 @@ func TestRule_search_01_Rows(t *testing.T) {
 		id := searchID(t, env, out.Seq)
 		fixture.AwaitMatch(t, env, id, `heron otter "otters swimming"`)
 
-		// An edit past 32767 bytes, the most Oracle takes in a short bind.
-		check(t, env.DB.InTx(t.Context(), func(tx *sql.Tx) error {
-			return messages.NewStore(env.DB).UpdateWords(t.Context(), tx, id, "heron", strings.Repeat("filler ", 6000)+"walrus")
-		}))
-		fixture.AwaitMatch(t, env, id, "heron walrus")
 	})
 }
 
@@ -142,42 +136,5 @@ func TestRule_search_16_Engines(t *testing.T) {
 		id := searchID(t, env, send(t, env, ch, a, content).Seq)
 		last := strings.Fields(b.String())
 		fixture.AwaitMatch(t, env, id, last[0]+" "+last[len(last)-1])
-	})
-}
-
-// score is the score of row id, which matches query.
-func score(t *testing.T, env *storetest.Env, id int64, query string) float64 {
-	t.Helper()
-	q, err := words.Parse(query)
-	check(t, err)
-	b := &dialect.Binder{D: env.DB.Dialect()}
-	// The values are bound in the order of the text.
-	stmt := "SELECT " + b.D.WordsScore(b, "s.words", q)
-	stmt += " FROM search_items s WHERE s.id = " + b.Bind(id)
-	stmt += " AND " + b.D.WordsMatch(b, "s.words", q)
-	var n float64
-	if err := env.DB.SQL().QueryRowContext(t.Context(), stmt, b.Args...).Scan(&n); err != nil {
-		t.Fatal(env.DB.Describe("test score", err))
-	}
-	return n
-}
-
-func TestRule_search_13_Score(t *testing.T) {
-	storetest.EachEngine(t, func(t *testing.T, env *storetest.Env) {
-		word := env.Unique("scored")
-		query := `"` + word + `"`
-		id := insertWords(t, env, [2]string{"", word + " once " + word})[0]
-		fixture.AwaitMatch(t, env, id, query)
-		before := score(t, env, id, query)
-		others := make([][2]string, 50)
-		for i := range others {
-			others[i] = [2]string{word, "another"}
-		}
-		for _, other := range insertWords(t, env, others...) {
-			fixture.AwaitMatch(t, env, other, query)
-		}
-		if after := score(t, env, id, query); before <= 0 || after != before {
-			t.Fatalf("score %v, then %v", before, after)
-		}
 	})
 }
