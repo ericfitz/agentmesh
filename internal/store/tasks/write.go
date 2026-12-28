@@ -237,6 +237,9 @@ func (s *Store) write(ctx context.Context, tx *sql.Tx, a Actor, nodes []Node, cu
 		total += n
 	}
 	if len(revs) > 0 {
+		if err := messages.CheckSender(a.Sender, a.Session); err != nil {
+			return Item{}, err
+		}
 		if err := a.Charge(total); err != nil {
 			return Item{}, err
 		}

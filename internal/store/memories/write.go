@@ -134,6 +134,9 @@ func (s *Store) Delete(ctx context.Context, tx *sql.Tx, channel, memory int64, a
 	if err != nil {
 		return none, err
 	}
+	if err := messages.CheckSender(a.Sender, a.Session); err != nil {
+		return none, err
+	}
 	// The final message stores 1 byte.
 	if err := a.Charge(1); err != nil {
 		return none, err
@@ -179,6 +182,9 @@ func (s *Store) lock(ctx context.Context, tx *sql.Tx, channel int64) error {
 // it with its message. A new memory gets its search row; reword says that an
 // edit changed the text, so its words are written again.
 func (s *Store) write(ctx context.Context, tx *sql.Tx, a Actor, r messages.MemoryRevision, reword bool) (Item, error) {
+	if err := messages.CheckSender(a.Sender, a.Session); err != nil {
+		return Item{}, err
+	}
 	_, size := messages.MemorySizes(r)
 	if err := a.Charge(size); err != nil {
 		return Item{}, err

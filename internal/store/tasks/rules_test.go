@@ -444,3 +444,17 @@ func TestRule_task_50_Defer(t *testing.T) {
 		}
 	}
 }
+
+// Item 4 (#255): NewStore rejects a zero or negative grace duration.
+func TestNewStore_RejectsNonPositiveGrace(t *testing.T) {
+	for _, grace := range []time.Duration{0, -time.Second} {
+		func() {
+			defer func() {
+				if recover() == nil {
+					t.Errorf("NewStore(nil, %v) did not panic", grace)
+				}
+			}()
+			NewStore(nil, grace)
+		}()
+	}
+}

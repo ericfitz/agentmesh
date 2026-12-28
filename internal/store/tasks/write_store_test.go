@@ -14,6 +14,7 @@ import (
 	"github.com/ericfitz/agentmesh/internal/store/delivery"
 	"github.com/ericfitz/agentmesh/internal/store/fixture"
 	"github.com/ericfitz/agentmesh/internal/store/hook"
+	"github.com/ericfitz/agentmesh/internal/store/messages"
 	"github.com/ericfitz/agentmesh/internal/store/ports"
 	"github.com/ericfitz/agentmesh/internal/store/storetest"
 	"github.com/ericfitz/agentmesh/internal/store/tokens"
@@ -441,6 +442,44 @@ func TestRule_task_50_Stored(t *testing.T) {
 		past := time.Now().Add(-time.Minute)
 		if _, err := create(t, env, list, a, NewTask{Subject: "s", Deferral: Deferral{Until: &past}}); !errors.As(err, &r) || r.Member != "deferred_until" {
 			t.Fatalf("create with a passed deferral: %v", err)
+		}
+	})
+}
+
+// Item 3 (#255): task writes and deletes validate sender and session before
+// charging or modifying any row.
+func TestWrite_ChecksSenderBeforeChargeAndWrites(t *testing.T) {
+	storetest.EachEngine(t, func(t *testing.T, env *storetest.Env) {
+		x := fixture.NewAgent(t, env)
+		list := fixture.NewTaskList(t, env, x)
+		good, s := actor(t, env, x), newStore(env)
+		made, err := create(t, env, list, good, NewTask{Subject: "existing"})
+		check(t, err)
+		before := rows(t, env, list)
+
+		charged := false
+		bad := Actor{Charge: func(int64) error { charged = true; return nil }}
+		subject := "changed"
+		for name, op := range map[string]func(*sql.Tx) error{
+			"create": func(tx *sql.Tx) error {
+				_, err := s.Create(t.Context(), tx, list, bad, NewTask{Subject: "new"})
+				return err
+			},
+			"update": func(tx *sql.Tx) error {
+				_, err := s.Update(t.Context(), tx, list, made.TaskID, bad, Patch{Subject: &subject})
+				return err
+			},
+			"delete": func(tx *sql.Tx) error { _, err := s.Delete(t.Context(), tx, list, made.TaskID, bad); return err },
+		} {
+			charged = false
+			var got error
+			check(t, env.DB.InTx(t.Context(), func(tx *sql.Tx) error {
+				got = op(tx)
+				return nil
+			}))
+			if !errors.Is(got, messages.ErrBadMessage) || charged || rows(t, env, list) != before {
+				t.Errorf("%s: err=%v charged=%v rows=%v (want ErrBadMessage, charged=false, rows=%v)", name, got, charged, rows(t, env, list), before)
+			}
 		}
 	})
 }

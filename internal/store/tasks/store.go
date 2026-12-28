@@ -27,8 +27,11 @@ type Store struct {
 	batch, sweeps int
 }
 
-// NewStore returns the task store over db.
+// NewStore returns the task store over db. grace must be positive.
 func NewStore(db *store.DB, grace time.Duration) *Store {
+	if grace <= 0 {
+		panic("tasks: grace must be positive")
+	}
 	return &Store{db: db, channels: channels.NewStore(db), messages: messages.NewStore(db), grace: grace, batch: 100, sweeps: 10}
 }
 

@@ -471,16 +471,15 @@ func TestMemory_WrongChannel(t *testing.T) {
 }
 
 // TestMemory_ChargeRefused commits after the refusal, so that a row written
-// before the charge would show.
+// before the charge or sender check would show.
 func TestMemory_ChargeRefused(t *testing.T) {
 	storetest.EachEngine(t, func(t *testing.T, env *storetest.Env) {
 		x := fixture.NewAgent(t, env)
 		ch := fixture.NewMemoryChannel(t, env, x)
-		a, s := actor(t, env, x), NewStore(env.DB)
-		made, err := create(t.Context(), env, ch, a, full())
+		good, s := actor(t, env, x), NewStore(env.DB)
+		made, err := create(t.Context(), env, ch, good, full())
 		check(t, err)
 		refused := errors.New("refused")
-		a.Charge = func(int64) error { return refused }
 		counts := func() [2]int64 {
 			p := env.DB.Dialect().Placeholder(1)
 			return [2]int64{
@@ -490,18 +489,32 @@ func TestMemory_ChargeRefused(t *testing.T) {
 		}
 		heads, rows := counts(), named(t, env, made.MemoryID)
 		content := "new"
-		for what, write := range map[string]func(*sql.Tx) error{
-			"create": func(tx *sql.Tx) error { _, err := s.Create(t.Context(), tx, ch, a, full()); return err },
-			"edit": func(tx *sql.Tx) error {
-				_, err := s.Edit(t.Context(), tx, ch, made.MemoryID, a, Patch{Content: &content})
-				return err
-			},
-			"delete": func(tx *sql.Tx) error { _, err := s.Delete(t.Context(), tx, ch, made.MemoryID, a); return err },
+		var charged bool
+		badCharge := good
+		badCharge.Charge = func(int64) error { return refused }
+		badSender := Actor{Charge: func(int64) error { charged = true; return nil }}
+		for label, tc := range map[string]struct {
+			a     Actor
+			want  error
+			noChg bool
+		}{
+			"charge refused": {badCharge, refused, false},
+			"bad sender":     {badSender, messages.ErrBadMessage, true},
 		} {
-			got, err := inTx(t.Context(), env, a.Sender, func(tx *sql.Tx) (error, error) { return write(tx), nil })
-			check(t, err)
-			if !errors.Is(got, refused) || counts() != heads || named(t, env, made.MemoryID) != rows {
-				t.Errorf("%s: %v, rows %v %v", what, got, counts(), named(t, env, made.MemoryID))
+			for what, write := range map[string]func(*sql.Tx) error{
+				"create": func(tx *sql.Tx) error { _, err := s.Create(t.Context(), tx, ch, tc.a, full()); return err },
+				"edit": func(tx *sql.Tx) error {
+					_, err := s.Edit(t.Context(), tx, ch, made.MemoryID, tc.a, Patch{Content: &content})
+					return err
+				},
+				"delete": func(tx *sql.Tx) error { _, err := s.Delete(t.Context(), tx, ch, made.MemoryID, tc.a); return err },
+			} {
+				charged = false
+				got, err := inTx(t.Context(), env, good.Sender, func(tx *sql.Tx) (error, error) { return write(tx), nil })
+				check(t, err)
+				if !errors.Is(got, tc.want) || (tc.noChg && charged) || counts() != heads || named(t, env, made.MemoryID) != rows {
+					t.Errorf("%s/%s: %v, charged=%v, rows %v %v", label, what, got, charged, counts(), named(t, env, made.MemoryID))
+				}
 			}
 		}
 	})
