@@ -141,6 +141,7 @@ func TestRule_api_04_Responses(t *testing.T) {
 	empty := channelRequests(fixture.NewChannel(t, in.Env, admin))
 	check("getChannel", empty["getChannel"], &admin)
 	check("getHistory", empty["getHistory"], &admin)
+	check("search", accessRequest{"POST", "/v1/search", map[string]string{"query": "sweep"}}, &admin)
 	idle := fixture.NewAgent(t, in.Env)
 	check("openSession", accessRequest{"POST", "/v1/sessions", "{}"}, &idle)
 	session := sessionRequests(fixture.OpenSession(t, in.Env, idle))

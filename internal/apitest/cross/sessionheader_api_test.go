@@ -23,7 +23,8 @@ func TestRule_delivery_08_HeaderOnEveryWrite(t *testing.T) {
 	// Separate target sets keep the named and unnamed requests independent.
 	named, unnamed := sweepWrites(t, in, admin), sweepWrites(t, in, admin)
 	// delivery-08: every implemented mutating operation except the OAuth
-	// endpoints and the five that name their session in the path.
+	// endpoints and the five that name their session in the path. search is a POST
+	// that changes nothing, so it is no mutating operation.
 	implemented, err := handlers.Implemented()
 	if err != nil {
 		t.Fatal(err)
@@ -39,7 +40,7 @@ func TestRule_delivery_08_HeaderOnEveryWrite(t *testing.T) {
 	var want []string
 	for _, op := range table.All() {
 		if implemented[op.ID] && op.Method != "GET" && !op.OAuth &&
-			!slices.Contains([]string{"openSession", "closeSession", "touchSession", "receive", "peek", "watch"}, op.ID) {
+			!slices.Contains([]string{"openSession", "closeSession", "touchSession", "receive", "peek", "watch", "search"}, op.ID) {
 			want = append(want, op.ID)
 		}
 	}

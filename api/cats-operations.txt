@@ -42,3 +42,4 @@ editMemory
 deleteMemory
 getMemory
 getMemoryHistory
+search

@@ -59,6 +59,8 @@ options:
 # fuzzers still send each operation's documented example.
 # POST /v1/identities EmptyStringsInFields (full run only, #117): an empty string
 # is null (api-04), so the 409 of a taken name or the 201 is right, not a 4xx.
+# POST /v1/search has no required member but needs a query or a tag (search-11):
+# the empty body of OnlyRequiredFields and EmptyJsonBody is rightly 400.
 # GET: CATS NewFields adds an undeclared query parameter; the server refuses an
 # unknown parameter with 400 (api-05, as the contract says), the fuzzer expects 2xx.
 # GET /v1/info is open (security: [], api-71): BypassAuthentication expects 401.
@@ -153,6 +155,7 @@ options:
     - "GET /v1/sessions/{session_id}/watch=InvalidReferencesFields"
     - "POST /v1/identities/{identity_id}/reset-credential=HappyPath;OnlyRequiredFields;DummyContentTypeHeaders;NewFields"
     - "GET=DummyContentTypeHeaders;NewFields"
+    - "POST /v1/search=OnlyRequiredFields;EmptyJsonBody"
     - "GET /v1/channels/{channel_id}/tasks=NullValuesInFields"
     - "POST /v1/channels/{channel_id}/tasks/{task_id}/defer=EmptyJsonBody;OnlyRequiredFields;RemoveFields;NullValuesInFields"
     - "DELETE /v1/channels/{channel_id}/tasks/{task_id}=DummyContentTypeHeaders;NewFields;InvalidReferencesFields;EmptyStringsInHeaders;OnlySpacesInHeaders;RemoveHeaders"

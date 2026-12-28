@@ -238,7 +238,6 @@ func TestRule_api_13_Operations(t *testing.T) {
 		"setChannelCatchupBound": `{"catchup_max_messages":100}`,
 		"setChannelRetention":    `{"chat_days":30}`,
 		"memoryFeedback":         `{"feedback":[{"memory":1,"verdict":"used"}]}`,
-		"search":                 `{"query":"sample"}`,
 		"setStatus":              `{"tag":"implementing","text":"sample"}`,
 		"subscribeTags":          `{"tags":["release"]}`,
 	}
@@ -274,8 +273,8 @@ func TestRule_api_13_Operations(t *testing.T) {
 			checkUnsupported(t, st, raw, "The operation "+op.Name+" is not implemented.")
 		})
 	}
-	if outside != 27 {
-		t.Fatalf("outside slice = %d, want 27", outside)
+	if outside != 26 {
+		t.Fatalf("outside slice = %d, want 26", outside)
 	}
 }
 

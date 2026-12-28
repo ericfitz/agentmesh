@@ -41,6 +41,7 @@ var table = map[string]requirement{
 	"whoami":          reqAuthenticated,
 	"list_identities": reqAuthenticated, // filtered by access-30
 	"list_channels":   reqAuthenticated, // filtered by access-13
+	"search":          reqAuthenticated, // filtered by search-20
 	"open_session":    reqAuthenticated,
 
 	"create_enrollment_token": reqAdministrator,

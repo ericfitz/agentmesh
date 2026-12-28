@@ -11,6 +11,7 @@ import (
 	"github.com/ericfitz/agentmesh/internal/handlers/delivery"
 	"github.com/ericfitz/agentmesh/internal/handlers/identity"
 	"github.com/ericfitz/agentmesh/internal/handlers/memories"
+	"github.com/ericfitz/agentmesh/internal/handlers/search"
 	"github.com/ericfitz/agentmesh/internal/handlers/tasks"
 	"github.com/ericfitz/agentmesh/internal/opmeta"
 )
@@ -28,6 +29,7 @@ type (
 	deliveryHandlers = delivery.Handlers // Stream B
 	taskHandlers     = tasks.Handlers
 	memoryHandlers   = memories.Handlers
+	searchHandlers   = search.Handlers
 )
 
 // Server is the production implementation: the handler packages' handlers by
@@ -40,13 +42,14 @@ type Server struct {
 	deliveryHandlers
 	taskHandlers
 	memoryHandlers
+	searchHandlers
 }
 
 var _ api.StrictServerInterface = Server{}
 
 // New composes the server from the handler packages.
-func New(i identity.Handlers, c chat.Handlers, d delivery.Handlers, t tasks.Handlers, m memories.Handlers) Server {
-	return Server{identityHandlers: i, chatHandlers: c, deliveryHandlers: d, taskHandlers: t, memoryHandlers: m}
+func New(i identity.Handlers, c chat.Handlers, d delivery.Handlers, t tasks.Handlers, m memories.Handlers, s search.Handlers) Server {
+	return Server{identityHandlers: i, chatHandlers: c, deliveryHandlers: d, taskHandlers: t, memoryHandlers: m, searchHandlers: s}
 }
 
 // GetLiveness answers 200 with no body (health-01): it touches nothing.
@@ -58,7 +61,7 @@ func (Server) GetLiveness(context.Context, api.GetLivenessRequestObject) (api.Ge
 // getLiveness and the handler packages' lists. An operationId listed twice, or
 // one that names no operation, is an error.
 func Implemented() (map[string]bool, error) {
-	return union([]string{"getLiveness"}, identity.Implemented, chat.Implemented, delivery.Implemented, tasks.Implemented, memories.Implemented)
+	return union([]string{"getLiveness"}, identity.Implemented, chat.Implemented, delivery.Implemented, tasks.Implemented, memories.Implemented, search.Implemented)
 }
 
 func union(lists ...[]string) (map[string]bool, error) {

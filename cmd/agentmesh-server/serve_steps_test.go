@@ -18,6 +18,7 @@ import (
 	"github.com/ericfitz/agentmesh/internal/handlers/delivery"
 	"github.com/ericfitz/agentmesh/internal/handlers/identity"
 	"github.com/ericfitz/agentmesh/internal/handlers/memories"
+	"github.com/ericfitz/agentmesh/internal/handlers/search"
 	"github.com/ericfitz/agentmesh/internal/handlers/tasks"
 	"github.com/ericfitz/agentmesh/internal/store/pg"
 	"github.com/ericfitz/agentmesh/internal/wire"
@@ -55,7 +56,7 @@ func testApp(t *testing.T, steps []wire.StartStep, stop func(context.Context)) w
 		t.Fatal(err)
 	}
 	return wire.App{
-		Server:      handlers.New(identity.Handlers{}, chat.Handlers{}, delivery.Handlers{}, tasks.Handlers{}, memories.Handlers{}),
+		Server:      handlers.New(identity.Handlers{}, chat.Handlers{}, delivery.Handlers{}, tasks.Handlers{}, memories.Handlers{}, search.Handlers{}),
 		Implemented: impl,
 		Unsupported: handlers.Unsupported(),
 		Auth:        fakeAuth{},

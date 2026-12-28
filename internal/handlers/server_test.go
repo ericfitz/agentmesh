@@ -13,6 +13,7 @@ import (
 	"github.com/ericfitz/agentmesh/internal/handlers/delivery"
 	"github.com/ericfitz/agentmesh/internal/handlers/identity"
 	"github.com/ericfitz/agentmesh/internal/handlers/memories"
+	"github.com/ericfitz/agentmesh/internal/handlers/search"
 	"github.com/ericfitz/agentmesh/internal/handlers/tasks"
 	"github.com/ericfitz/agentmesh/internal/opmeta"
 	"github.com/ericfitz/agentmesh/internal/problem"
@@ -45,7 +46,7 @@ func TestHandlers_ImplementedMatchesMethods(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	srv := New(identity.Handlers{}, chat.Handlers{}, delivery.Handlers{}, tasks.Handlers{}, memories.Handlers{})
+	srv := New(identity.Handlers{}, chat.Handlers{}, delivery.Handlers{}, tasks.Handlers{}, memories.Handlers{}, search.Handlers{})
 	st := reflect.TypeFor[api.StrictServerInterface]()
 	got := map[string]bool{}
 	for i := range st.NumMethod() {

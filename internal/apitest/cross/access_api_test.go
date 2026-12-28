@@ -223,6 +223,7 @@ func TestRule_access_01_EveryOperationRefuses(t *testing.T) {
 		"listChannels":   {"GET", "/v1/channels", nil},
 		"listIdentities": {"GET", "/v1/identities", nil},
 		"openSession":    {"POST", "/v1/sessions", "{}"},
+		"search":         {"POST", "/v1/search", `{"query":"x"}`},
 	} {
 		cases[id] = func(t *testing.T) {
 			st, raw := r.do(t, in, nil)
