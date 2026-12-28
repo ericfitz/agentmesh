@@ -89,18 +89,6 @@ func sweepWrites(t *testing.T, in *apitest.Instance, admin, person fixture.Agent
 // needsHuman says that only a human may do the operation (memory-42).
 func needsHuman(id string) bool { return id == "restoreMemory" || id == "clearMemoryFlag" }
 
-// sweepPerson is the sweeps' human, made one by hand: creating one is not
-// built yet.
-func sweepPerson(t *testing.T, in *apitest.Instance) fixture.Agent {
-	t.Helper()
-	a := fixture.NewAgent(t, in.Env)
-	db := in.Env.DB
-	if _, err := db.SQL().ExecContext(t.Context(), "UPDATE identities SET kind='human' WHERE id="+db.Dialect().Placeholder(1), a.ID); err != nil {
-		t.Fatal(err)
-	}
-	return a
-}
-
 func newMemory(t *testing.T, in *apitest.Instance, a fixture.Agent, channel int64) int64 {
 	t.Helper()
 	var made api.RevisionReceipt

@@ -22,7 +22,8 @@ var ErrNothingToClear = errors.New("memories: nothing to restore or clear")
 // unflag clears the flag alone.
 const unflag = "flagged_at = NULL, flagged_served = NULL"
 
-// serveWait bounds Serve: the answer it follows is already built.
+// serveWait bounds Serve: the answer it follows is already built. On Oracle a
+// blocked serve can hold that answer about 2.5 s.
 const serveWait = time.Second
 
 // Verdict is one memory of a feedback call: incorrect, else used.
@@ -69,17 +70,10 @@ func (s *Store) Feedback(ctx context.Context, tx *sql.Tx, vs []Verdict) error {
 // hidePruned a pruned one is left out.
 func (s *Store) Places(ctx context.Context, q dialect.Queryer, ids []int64, hidePruned bool) (map[int64]int64, error) {
 	out := map[int64]int64{}
-	if len(ids) == 0 {
-		return out, nil
-	}
 	d := s.db.Dialect()
 	b := &dialect.Binder{D: d}
 	// The values are bound in the order of the text.
-	marks := make([]string, len(ids))
-	for i, id := range ids {
-		marks[i] = b.Bind(id)
-	}
-	stmt := "SELECT id, channel_id FROM memories WHERE id IN (" + strings.Join(marks, ", ") + ")"
+	stmt := "SELECT id, channel_id FROM memories WHERE id IN (" + list(b, ids) + ")"
 	if hidePruned {
 		stmt += " AND pruned = " + b.Bind(d.Bool(false))
 	}
@@ -102,7 +96,8 @@ func (s *Store) Places(ctx context.Context, q dialect.Queryer, ids []int64, hide
 }
 
 // Serve counts one serve of each memory. It runs when ctx has ended too, and
-// gives up after serveWait.
+// gives up after serveWait (on Oracle a blocked one can hold the answer about
+// 2.5 s).
 func (s *Store) Serve(ctx context.Context, ids []int64) error {
 	if len(ids) == 0 {
 		return nil
@@ -122,11 +117,16 @@ func (s *Store) updateEach(ctx context.Context, tx *sql.Tx, op, set string, ids 
 		return 0, nil
 	}
 	b := &dialect.Binder{D: s.db.Dialect()}
+	return s.update(ctx, tx, op, "UPDATE memories SET "+set+" WHERE id IN ("+list(b, ids)+")", b.Args)
+}
+
+// list binds the ids and returns their placeholders.
+func list(b *dialect.Binder, ids []int64) string {
 	marks := make([]string, len(ids))
 	for i, id := range ids {
 		marks[i] = b.Bind(id)
 	}
-	return s.update(ctx, tx, op, "UPDATE memories SET "+set+" WHERE id IN ("+strings.Join(marks, ", ")+")", b.Args)
+	return strings.Join(marks, ", ")
 }
 
 // update runs stmt and returns the number of rows it changed.
@@ -164,18 +164,12 @@ func (s *Store) Restore(ctx context.Context, tx *sql.Tx, channel, memory int64, 
 	// The values are bound in the order of the text. The condition is in the
 	// update, so feedback and pruning, which take no channel lock, cannot
 	// change the answer.
-	stmt := "UPDATE memories SET "
+	set, cond := unflag, "flagged_at IS NOT NULL"
 	if pruned {
-		stmt += s.cleared() + ", accessed_at = " + d.Now() + ", pruned = " + b.Bind(d.Bool(false))
-	} else {
-		stmt += unflag
+		set = s.cleared() + ", accessed_at = " + d.Now() + ", pruned = " + b.Bind(d.Bool(false))
+		cond = "pruned = " + b.Bind(d.Bool(true))
 	}
-	stmt += " WHERE id = " + b.Bind(memory)
-	if pruned {
-		stmt += " AND pruned = " + b.Bind(d.Bool(true))
-	} else {
-		stmt += " AND flagged_at IS NOT NULL"
-	}
+	stmt := "UPDATE memories SET " + set + " WHERE " + cond + " AND id = " + b.Bind(memory)
 	n, err := s.update(ctx, tx, "memories: restore", stmt, b.Args)
 	if err != nil {
 		return Item{}, err

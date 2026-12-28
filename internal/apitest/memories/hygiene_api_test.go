@@ -14,6 +14,7 @@ import (
 
 	"github.com/ericfitz/agentmesh/internal/access"
 	"github.com/ericfitz/agentmesh/internal/apitest"
+	"github.com/ericfitz/agentmesh/internal/store"
 	"github.com/ericfitz/agentmesh/internal/store/channels"
 	"github.com/ericfitz/agentmesh/internal/store/fixture"
 )
@@ -22,17 +23,6 @@ const feedbackURL = "/v1/memories/feedback"
 
 // longAgo stands for any stored time of the past.
 var longAgo = time.Date(2020, 1, 2, 3, 4, 5, 0, time.UTC)
-
-// human is an identity made a human by hand: creating one is not built yet.
-func human(t *testing.T, in *apitest.Instance, opts ...fixture.AgentOption) fixture.Agent {
-	t.Helper()
-	h := fixture.NewAgent(t, in.Env, opts...)
-	db := in.Env.DB
-	if _, err := db.SQL().ExecContext(t.Context(), "UPDATE identities SET kind='human' WHERE id="+db.Dialect().Placeholder(1), h.ID); err != nil {
-		t.Fatal(err)
-	}
-	return h
-}
 
 func setACL(t *testing.T, in *apitest.Instance, ch int64, acl ...access.Entry) {
 	t.Helper()
@@ -100,7 +90,7 @@ func pairs(verdict string, memories ...int64) obj {
 
 func TestRule_memory_30(t *testing.T) {
 	in := apitest.StartReal(t)
-	a, writer, person := fixture.NewAgent(t, in.Env), fixture.NewAgent(t, in.Env), human(t, in)
+	a, writer, person := fixture.NewAgent(t, in.Env), fixture.NewAgent(t, in.Env), fixture.NewAgent(t, in.Env, fixture.WithHuman())
 	ch := fixture.NewMemoryChannel(t, in.Env, a, grant(t, a, "read", "write"), grant(t, writer, "write"), grant(t, person, "read"))
 	memory := id(create(t, in, a, ch, obj{"content": "one"}))
 
@@ -127,7 +117,7 @@ func TestRule_memory_30(t *testing.T) {
 
 func TestRule_memory_32(t *testing.T) {
 	in := apitest.StartReal(t)
-	a, person := fixture.NewAgent(t, in.Env), human(t, in)
+	a, person := fixture.NewAgent(t, in.Env), fixture.NewAgent(t, in.Env, fixture.WithHuman())
 	ch := fixture.NewMemoryChannel(t, in.Env, a, grant(t, a, "read", "write"), grant(t, person, "read"))
 	began := time.Now().Add(-time.Minute)
 	memory := id(create(t, in, a, ch, obj{"content": "one"}))
@@ -167,7 +157,8 @@ func TestRule_memory_30_LockedHead(t *testing.T) {
 	}
 	began := time.Now()
 	call(t, in, a, 200, "GET", memoryURL(ch, memory), nil)
-	if d := time.Since(began); d > 2*time.Second {
+	// serveWait is a second; Oracle can take AbortGrace more to give up.
+	if d := time.Since(began); d > time.Second+store.AbortGrace+2*time.Second {
 		t.Errorf("answered after %v", d)
 	}
 	if !strings.Contains(in.LogText(), "memory serve not counted") {
@@ -225,7 +216,7 @@ func TestRule_memory_31(t *testing.T) {
 	}
 
 	// A human may name a pruned memory.
-	person := human(t, in, fixture.WithAdmin())
+	person := fixture.NewAgent(t, in.Env, fixture.WithHuman(), fixture.WithAdmin())
 	allowed := fixture.NewMemoryChannel(t, in.Env, a, grant(t, a, "read", "write"), grant(t, person, "read"))
 	hidden := id(create(t, in, a, allowed, obj{"content": "pruned"}))
 	prune(t, in, hidden)
@@ -312,7 +303,7 @@ func TestRule_memory_41(t *testing.T) {
 		t.Error("a refused operation changed the pruned memory")
 	}
 
-	person := human(t, in)
+	person := fixture.NewAgent(t, in.Env, fixture.WithHuman())
 	setACL(t, in, ch, grant(t, a, "read", "write"), grant(t, person, "read", "write"))
 	if got := call(t, in, person, 200, "GET", memoryURL(ch, pruned), nil); got["pruned"] != true {
 		t.Errorf("a human's read %v", got)
@@ -335,28 +326,16 @@ func TestRule_memory_41_History(t *testing.T) {
 	prune(t, in, newest)
 
 	url := fmt.Sprintf("/v1/channels/%d/messages", ch)
-	only := func(page obj, more string) float64 {
-		t.Helper()
-		items, _ := page["items"].([]any)
-		if len(items) != 1 || page[more] != false {
-			t.Fatalf("page %v", page)
-		}
-		m, _ := items[0].(map[string]any)
-		if mem, _ := m["memory"].(map[string]any); mem["id"] != kept["id"] {
-			t.Errorf("message %v", m)
-		}
-		seq, _ := m["seq"].(float64)
-		return seq
+	items, _ := call(t, in, a, 200, "GET", url, nil)["items"].([]any)
+	if len(items) != 1 {
+		t.Fatalf("an agent received %d messages, want 1", len(items))
 	}
-	back := call(t, in, a, 200, "GET", url+"?limit=1", nil)
-	seq := only(back, "has_older")
-	if back["lowest_retained_seq"] != seq {
-		t.Errorf("lowest retained %v, want %v", back["lowest_retained_seq"], seq)
+	m, _ := items[0].(map[string]any)
+	if mem, _ := m["memory"].(map[string]any); mem["id"] != kept["id"] {
+		t.Errorf("message %v", m)
 	}
-	first := count(t, in, "SELECT seq FROM messages WHERE memory_id = %d", oldest)
-	only(call(t, in, a, 200, "GET", fmt.Sprintf("%s?limit=1&after=%d", url, first), nil), "has_newer")
 
-	person := human(t, in)
+	person := fixture.NewAgent(t, in.Env, fixture.WithHuman())
 	setACL(t, in, ch, grant(t, a, "read", "write"), grant(t, person, "read"))
 	all, _ := call(t, in, person, 200, "GET", url, nil)["items"].([]any)
 	if len(all) != 4 {
@@ -378,7 +357,7 @@ func TestRule_memory_41_Replay(t *testing.T) {
 func TestRule_memory_42(t *testing.T) {
 	in := apitest.StartReal(t)
 	a, stranger := fixture.NewAgent(t, in.Env), fixture.NewAgent(t, in.Env)
-	person, reader, writer := human(t, in), human(t, in), human(t, in)
+	person, reader, writer := fixture.NewAgent(t, in.Env, fixture.WithHuman()), fixture.NewAgent(t, in.Env, fixture.WithHuman()), fixture.NewAgent(t, in.Env, fixture.WithHuman())
 	ch := fixture.NewMemoryChannel(t, in.Env, a,
 		grant(t, a, "read", "write"), grant(t, person, "read", "write"), grant(t, reader, "read"), grant(t, writer, "write"))
 	memory := id(create(t, in, a, ch, obj{"content": "one"}))

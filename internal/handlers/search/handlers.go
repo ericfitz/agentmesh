@@ -6,14 +6,12 @@ package search
 
 import (
 	"context"
-	"log/slog"
 	"strings"
 	"time"
 
 	"github.com/ericfitz/agentmesh/internal/access"
 	"github.com/ericfitz/agentmesh/internal/api"
 	"github.com/ericfitz/agentmesh/internal/handlers/kit"
-	"github.com/ericfitz/agentmesh/internal/middleware"
 	"github.com/ericfitz/agentmesh/internal/problem"
 	"github.com/ericfitz/agentmesh/internal/store/memories"
 	storesearch "github.com/ericfitz/agentmesh/internal/store/search"
@@ -69,7 +67,7 @@ func (h Handlers) Search(ctx context.Context, req api.SearchRequestObject) (api.
 		return nil, err
 	}
 	params.Caller, params.Settings = p, h.d.Settings.Access
-	// The newest cursor is the list cursor with the last seq as its id.
+	// The newest cursor is the list cursor with the store's position as its id.
 	pg, err := kit.Page(ctx, h.d, &params.Limit, req.Body.Cursor)
 	if err != nil {
 		return nil, err
@@ -102,9 +100,8 @@ func (h Handlers) serve(ctx context.Context, hits []storesearch.Hit) {
 			ids = append(ids, m.MemoryID)
 		}
 	}
-	if err := h.s.Memories.Serve(ctx, ids); err != nil && h.d.Log != nil {
-		h.d.Log.LogAttrs(ctx, slog.LevelWarn, "memory serve not counted", slog.Any("memory_ids", ids),
-			slog.String("error_class", h.d.DB.Class(err).String()), slog.String("request_id", middleware.RequestIDFrom(ctx)))
+	if err := h.s.Memories.Serve(ctx, ids); err != nil {
+		kit.LogServeFailed(ctx, h.d, err, ids...)
 	}
 }
 

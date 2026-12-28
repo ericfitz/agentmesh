@@ -241,7 +241,7 @@ func changeBeforeSubscription(t *testing.T, method, op string, want int, revoke 
 
 func TestRule_delivery_12_MemoryChannel(t *testing.T) {
 	in := apitest.StartReal(t)
-	a, human := fixture.NewAgent(t, in.Env), fixture.NewAgent(t, in.Env)
+	a, human := fixture.NewAgent(t, in.Env), fixture.NewAgent(t, in.Env, fixture.WithHuman())
 	grant, err := channels.CreationEntry(0, "everyone", []string{"read"})
 	if err != nil {
 		t.Fatal(err)
@@ -250,12 +250,9 @@ func TestRule_delivery_12_MemoryChannel(t *testing.T) {
 	ctx, db := t.Context(), in.Env.DB
 	d := db.Dialect()
 	p := d.Placeholder
-	// Creation of memory channels and human identities is outside this slice.
-	// Set their kinds directly and exercise the normal token and ACL lookups.
+	// Creation of memory channels is outside this slice. Set the kind directly
+	// and exercise the normal token and ACL lookups.
 	if _, err := db.SQL().ExecContext(ctx, "UPDATE channels SET kind='memory' WHERE id="+p(1), ch); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := db.SQL().ExecContext(ctx, "UPDATE identities SET kind='human' WHERE id="+p(1), human.ID); err != nil {
 		t.Fatal(err)
 	}
 	stmt := "INSERT INTO sessions (identity_id,display_name,resume_hash,opened_at,lease_expires_at,next_batch_no,last_acked_batch,watch_generation) VALUES (" + p(1) + "," + p(2) + "," + p(3) + "," + d.Now() + "," + d.NowPlusMillis(p(4)) + ",1,0,0)"

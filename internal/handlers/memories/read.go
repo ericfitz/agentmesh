@@ -2,7 +2,6 @@ package memories
 
 import (
 	"context"
-	"log/slog"
 
 	"github.com/ericfitz/agentmesh/internal/access"
 	"github.com/ericfitz/agentmesh/internal/api"
@@ -25,10 +24,7 @@ func (h Handlers) GetMemory(ctx context.Context, req api.GetMemoryRequestObject)
 		return nil, kit.Problem(h.d, err)
 	}
 	if !dec.Allowed() {
-		if dec.Code() == problem.Forbidden {
-			return nil, problem.New(dec.Code(), "The channel requires the "+dec.Missing()+" permission.")
-		}
-		return nil, problem.New(dec.Code(), "The object was not found.")
+		return nil, problem.New(dec.Code(), dec.Refusal())
 	}
 	kit.NoteChannel(ctx, ch.View)
 	if ch.View.Kind() != access.ChannelMemory {
@@ -42,7 +38,7 @@ func (h Handlers) GetMemory(ctx context.Context, req api.GetMemoryRequestObject)
 	// An agent's read is a serve (memory-30); the answer does not depend on it.
 	if !human {
 		if err := h.s.Memories.Serve(ctx, []int64{it.MemoryID}); err != nil {
-			h.log(ctx, slog.LevelWarn, "memory serve not counted", slog.Int64("memory_id", it.MemoryID), slog.String("error_class", h.d.DB.Class(err).String()))
+			kit.LogServeFailed(ctx, h.d, err, it.MemoryID)
 		}
 	}
 	return api.GetMemory200JSONResponse{Body: toMemory(it, human)}, nil
@@ -63,10 +59,7 @@ func (h Handlers) GetMemoryHistory(ctx context.Context, req api.GetMemoryHistory
 		return nil, kit.Problem(h.d, err)
 	}
 	if !dec.Allowed() {
-		if dec.Code() == problem.Forbidden {
-			return nil, problem.New(dec.Code(), "The channel requires the "+dec.Missing()+" permission.")
-		}
-		return nil, problem.New(dec.Code(), "The object was not found.")
+		return nil, problem.New(dec.Code(), dec.Refusal())
 	}
 	kit.NoteChannel(ctx, ch.View)
 	if ch.View.Kind() != access.ChannelMemory {

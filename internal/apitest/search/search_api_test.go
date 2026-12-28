@@ -394,17 +394,6 @@ func grant(t *testing.T, a fixture.Agent, perms ...string) access.Entry {
 	return e
 }
 
-// human is an identity made a human by hand: creating one is not built yet.
-func human(t *testing.T, in *apitest.Instance) fixture.Agent {
-	t.Helper()
-	h := fixture.NewAgent(t, in.Env)
-	db := in.Env.DB
-	if _, err := db.SQL().ExecContext(t.Context(), "UPDATE identities SET kind='human' WHERE id="+db.Dialect().Placeholder(1), h.ID); err != nil {
-		t.Fatal(err)
-	}
-	return h
-}
-
 func served(t *testing.T, in *apitest.Instance, memory int64) (n int) {
 	t.Helper()
 	p := in.Env.DB.Dialect().Placeholder(1)
@@ -418,7 +407,7 @@ func served(t *testing.T, in *apitest.Instance, memory int64) (n int) {
 // each; one cut or on a later page is not served, and a human serves none.
 func TestRule_search_22(t *testing.T) {
 	in, a := setup(t)
-	person := human(t, in)
+	person := fixture.NewAgent(t, in.Env, fixture.WithHuman())
 	notes := fixture.NewMemoryChannel(t, in.Env, a, grant(t, a, "read", "write"), grant(t, person, "read"))
 	tag := word(in)
 	var m []int64
@@ -445,7 +434,7 @@ func TestRule_search_22(t *testing.T) {
 // restores it (memory-40, memory-42).
 func TestUseCase_NoiseLeaves(t *testing.T) {
 	in, a := setup(t)
-	person := human(t, in)
+	person := fixture.NewAgent(t, in.Env, fixture.WithHuman())
 	notes := fixture.NewMemoryChannel(t, in.Env, a, grant(t, a, "read", "write"), grant(t, person, "read", "write"))
 	tag := word(in)
 	memory := send(t, in, a, channelURL(notes, "memories"), obj{"content": "noise", "tags": []string{tag}})
@@ -453,8 +442,9 @@ func TestUseCase_NoiseLeaves(t *testing.T) {
 	for range 20 {
 		search(t, in, a, body)
 	}
-	p := in.Env.DB.Dialect().Placeholder
-	if _, err := in.Env.Owner.ExecContext(t.Context(), "UPDATE memories SET grace_start = "+p(1)+" WHERE id = "+p(2), time.Now().UTC().Add(-30*24*time.Hour-time.Minute), memory); err != nil { //nolint:gosec // dialect placeholders only
+	d := in.Env.DB.Dialect()
+	ago := -(30*24*time.Hour + time.Minute).Milliseconds()
+	if _, err := in.Env.Owner.ExecContext(t.Context(), "UPDATE memories SET grace_start = "+d.NowPlusMillis(d.Placeholder(1))+" WHERE id = "+d.Placeholder(2), ago, memory); err != nil { //nolint:gosec // dialect text only
 		t.Fatal(err)
 	}
 	// The harness runs no maintenance loop.

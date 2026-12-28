@@ -112,7 +112,7 @@ func TestRule_api_04_Responses(t *testing.T) {
 			}
 		})
 	}
-	person := sweepPerson(t, in)
+	person := fixture.NewAgent(t, in.Env, fixture.WithHuman())
 	for id, r := range sweepWrites(t, in, admin, person) {
 		caller := &admin
 		if needsHuman(id) {

@@ -545,15 +545,13 @@ func TestRule_memory_33(t *testing.T) {
 // and by tag, and takes no place on its page; a human finds it.
 func TestRule_memory_41_Search(t *testing.T) {
 	storetest.EachEngine(t, func(t *testing.T, env *storetest.Env) {
-		a, person := fixture.NewAgent(t, env), fixture.NewAgent(t, env)
+		a, person := fixture.NewAgent(t, env), fixture.NewAgent(t, env, fixture.WithHuman())
 		p := env.DB.Dialect().Placeholder
-		_, err := env.Owner.ExecContext(t.Context(), "UPDATE identities SET kind = 'human' WHERE id = "+p(1), person.ID) //nolint:gosec // dialect placeholders only
-		check(t, err)
 		w, tag := word(env), "t-"+word(env)
 		mem := fixture.NewMemoryChannel(t, env, a, access.NewEntry(a.ID, "", access.Read|access.Write), access.NewEntry(person.ID, "", access.Read))
 		kept := memory(t, env, a, mem, w, tag).Seq
 		gone := memory(t, env, a, mem, w, tag)
-		_, err = env.Owner.ExecContext(t.Context(), "UPDATE memories SET pruned = "+p(1)+" WHERE id = "+p(2), env.DB.Dialect().Bool(true), gone.MemoryID) //nolint:gosec // dialect placeholders only
+		_, err := env.Owner.ExecContext(t.Context(), "UPDATE memories SET pruned = "+p(1)+" WHERE id = "+p(2), env.DB.Dialect().Bool(true), gone.MemoryID) //nolint:gosec // dialect placeholders only
 		check(t, err)
 		for name, c := range map[string]struct {
 			query string

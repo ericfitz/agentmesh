@@ -38,6 +38,7 @@ import (
 	"github.com/ericfitz/agentmesh/internal/store/dialect"
 	"github.com/ericfitz/agentmesh/internal/store/fixture"
 	"github.com/ericfitz/agentmesh/internal/store/idrow"
+	storememories "github.com/ericfitz/agentmesh/internal/store/memories"
 	"github.com/ericfitz/agentmesh/internal/store/schema"
 	"github.com/ericfitz/agentmesh/internal/store/storetest"
 	storetasks "github.com/ericfitz/agentmesh/internal/store/tasks"
@@ -177,8 +178,9 @@ func TestServe_Starts(t *testing.T) {
 }
 
 // The loop makes a pass: a task whose deferral has passed gets its next
-// revision from server. The lease row names a holder while the server serves
-// and none once it has stopped.
+// revision from server, and each pruning rule prunes with its own two settings
+// (memory-40). The lease row names a holder while the server serves and none
+// once it has stopped.
 func TestServe_Maintenance(t *testing.T) {
 	x := env(t)
 	d := x.DB.Dialect()
@@ -202,11 +204,24 @@ func TestServe_Maintenance(t *testing.T) {
 		}
 		return n == 1
 	}
-	path := writeStoreConfig(t, x.Config, map[string]any{"maintenance_interval_seconds": 1})
+	// Each is due only when no two of the four settings are swapped.
+	const day = 24 * time.Hour
+	noise := dueMemory(t, x, "served_count = 3", "grace_start", 5*day/2)
+	wrong := dueMemory(t, x, "served_count = 8, flagged_served = 0", "flagged_at", 6*day)
+	pruned := func() bool {
+		var n int
+		q := "SELECT COUNT(*) FROM memories WHERE pruned = " + d.Placeholder(1) + " AND id IN (" + d.Placeholder(2) + ", " + d.Placeholder(3) + ")"
+		if err := x.Owner.QueryRowContext(t.Context(), q, d.Bool(true), noise, wrong).Scan(&n); err != nil {
+			t.Fatal(x.DB.Describe("test read", err))
+		}
+		return n == 2
+	}
+	path := writeStoreConfig(t, x.Config, map[string]any{"maintenance_interval_seconds": 1,
+		"memory_noise_serves": 3, "memory_noise_grace_days": 2, "memory_incorrect_serves": 7, "memory_incorrect_grace_days": 5})
 	_, out, cancel, done := startServe(t, path, 60*time.Second)
-	for deadline := time.Now().Add(30 * time.Second); !swept(); {
+	for deadline := time.Now().Add(30 * time.Second); !swept() || !pruned(); {
 		if time.Now().After(deadline) {
-			t.Fatalf("no pass reclaimed the task: %s", out.String())
+			t.Fatalf("no pass reclaimed the task and pruned both memories: %s", out.String())
 		}
 		<-time.After(50 * time.Millisecond)
 	}
@@ -245,6 +260,33 @@ func dueTask(t *testing.T, x *storetest.Env) int64 {
 		t.Fatal(x.DB.Describe("test setup", err))
 	}
 	return made.TaskID
+}
+
+// dueMemory makes a memory, in a channel of its own, with the counters of set
+// and column that long ago.
+func dueMemory(t *testing.T, x *storetest.Env, set, column string, ago time.Duration) int64 {
+	t.Helper()
+	agent := fixture.NewAgent(t, x)
+	ch := fixture.NewMemoryChannel(t, x, agent)
+	d := x.DB.Dialect()
+	sender, err := idrow.View(t.Context(), x.DB.SQL(), d, agent.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var made storememories.Item
+	err = x.DB.InTx(t.Context(), func(tx *sql.Tx) error {
+		made, err = storememories.NewStore(x.DB).Create(t.Context(), tx, ch,
+			storememories.Actor{Sender: sender, Charge: func(int64) error { return nil }}, storememories.New{Content: "due"})
+		return err
+	})
+	if err != nil {
+		t.Fatal(x.DB.Describe("test setup", err))
+	}
+	stmt := "UPDATE memories SET " + set + ", " + column + " = " + d.NowPlusMillis(d.Placeholder(1)) + " WHERE id = " + d.Placeholder(2) //nolint:gosec // column names of the test
+	if _, err := x.Owner.ExecContext(t.Context(), stmt, -ago.Milliseconds(), made.MemoryID); err != nil {
+		t.Fatal(x.DB.Describe("test setup", err))
+	}
+	return made.MemoryID
 }
 
 // adminConfig is extra owner i's own login, applying for the run's role.

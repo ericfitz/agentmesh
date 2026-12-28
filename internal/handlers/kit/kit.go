@@ -490,3 +490,12 @@ func MemoryMember(r messages.MemoryRevision) api.MemoryRevision {
 	}
 	return out
 }
+
+// LogServeFailed warns that an answer's serves of the memories were not
+// counted.
+func LogServeFailed(ctx context.Context, d Deps, err error, memoryIDs ...int64) {
+	if d.Log != nil {
+		d.Log.LogAttrs(ctx, slog.LevelWarn, "memory serve not counted", slog.Any("memory_ids", memoryIDs),
+			slog.String("error_class", d.DB.Class(err).String()), slog.String("request_id", middleware.RequestIDFrom(ctx)))
+	}
+}

@@ -127,10 +127,7 @@ func (h Handlers) CreateMemory(ctx context.Context, req api.CreateMemoryRequestO
 		return nil, kit.Problem(h.d, err)
 	}
 	if !dec.Allowed() {
-		if dec.Code() == problem.Forbidden {
-			return nil, problem.New(dec.Code(), "The channel requires the "+dec.Missing()+" permission.")
-		}
-		return nil, problem.New(dec.Code(), "The object was not found.")
+		return nil, problem.New(dec.Code(), dec.Refusal())
 	}
 	kit.NoteChannel(ctx, ch.View)
 	if ch.View.Kind() != access.ChannelMemory {
@@ -198,10 +195,7 @@ func (h Handlers) EditMemory(ctx context.Context, req api.EditMemoryRequestObjec
 		return nil, kit.Problem(h.d, err)
 	}
 	if !dec.Allowed() {
-		if dec.Code() == problem.Forbidden {
-			return nil, problem.New(dec.Code(), "The channel requires the "+dec.Missing()+" permission.")
-		}
-		return nil, problem.New(dec.Code(), "The object was not found.")
+		return nil, problem.New(dec.Code(), dec.Refusal())
 	}
 	kit.NoteChannel(ctx, ch.View)
 	if ch.View.Kind() != access.ChannelMemory {
@@ -269,10 +263,7 @@ func (h Handlers) DeleteMemory(ctx context.Context, req api.DeleteMemoryRequestO
 		return nil, kit.Problem(h.d, err)
 	}
 	if !dec.Allowed() {
-		if dec.Code() == problem.Forbidden {
-			return nil, problem.New(dec.Code(), "The channel requires the "+dec.Missing()+" permission.")
-		}
-		return nil, problem.New(dec.Code(), "The object was not found.")
+		return nil, problem.New(dec.Code(), dec.Refusal())
 	}
 	kit.NoteChannel(ctx, ch.View)
 	if ch.View.Kind() != access.ChannelMemory {

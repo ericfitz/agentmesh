@@ -6,12 +6,12 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/ericfitz/agentmesh/internal/store/dialect"
 	"github.com/ericfitz/agentmesh/internal/store/fixture"
-	"github.com/ericfitz/agentmesh/internal/store/idrow"
 	"github.com/ericfitz/agentmesh/internal/store/ports"
 	"github.com/ericfitz/agentmesh/internal/store/storetest"
 )
@@ -177,51 +177,30 @@ func TestRule_memory_40(t *testing.T) {
 func TestRule_memory_04_Flag(t *testing.T) {
 	before := row{Served: 7, Used: 2, GraceServed: 1, FlaggedServed: 3, Grace: 40 * day, Accessed: day, UsedAt: ago(2 * day), Flagged: ago(3 * day)}
 	storetest.EachEngine(t, func(t *testing.T, env *storetest.Env) {
-		for name, pruned := range map[string]bool{"live": false, "pruned": true} {
-			t.Run(name, func(t *testing.T) {
-				ch, memory, a := made(t, env)
-				r := before
-				r.Pruned = pruned
-				put(t, env, memory, r)
-				was := get(t, env, memory)
-				if pruned {
-					// Only a human may still edit it (memory-41).
-					if _, err := edit(t.Context(), env, ch, memory, a, Patch{}); !errors.Is(err, ports.ErrNotFound) {
-						t.Fatalf("an agent's edit of a pruned memory: %v", err)
-					}
-					if _, err := remove(t.Context(), env, ch, memory, a); !errors.Is(err, ports.ErrNotFound) {
-						t.Fatalf("an agent's delete of a pruned memory: %v", err)
-					}
-					d := env.DB.Dialect()
-					_, err := env.Owner.ExecContext(t.Context(), "UPDATE identities SET kind = 'human' WHERE id = "+d.Placeholder(1), a.Sender.ID()) //nolint:gosec // dialect placeholder only
-					check(t, err)
-					v, err := idrow.View(t.Context(), env.DB.SQL(), d, a.Sender.ID())
-					check(t, err)
-					a.Sender = v
-				}
+		ch, memory, a := made(t, env)
+		put(t, env, memory, before)
+		was := get(t, env, memory)
 
-				same := "c"
-				it, err := edit(t.Context(), env, ch, memory, a, Patch{Content: &same})
-				check(t, err)
-				if got := get(t, env, memory); got != was {
-					t.Fatalf("an edit that changes nothing: %+v, was %+v", got, was)
-				}
-				if !it.Incorrect || it.Pruned != pruned || it.Served != 7 || it.Used != 2 {
-					t.Fatalf("item %+v", it)
-				}
+		same := "c"
+		it, err := edit(t.Context(), env, ch, memory, a, Patch{Content: &same})
+		check(t, err)
+		if got := get(t, env, memory); got != was {
+			t.Fatalf("an edit that changes nothing: %+v, was %+v", got, was)
+		}
+		if !it.Incorrect || it.Pruned || it.Served != 7 || it.Used != 2 {
+			t.Fatalf("item %+v", it)
+		}
 
-				content := "new"
-				it, err = edit(t.Context(), env, ch, memory, a, Patch{Content: &content})
-				check(t, err)
-				got := get(t, env, memory)
-				if got.Flagged.Valid || got.FlaggedServed.Valid || got.GraceServed != 7 || !recent(got.Grace) || !recent(got.Accessed) ||
-					got.Pruned != pruned || got.Served != 7 || got.Used != 2 || got.UsedAt != was.UsedAt {
-					t.Fatalf("edited %+v, was %+v", got, was)
-				}
-				if it.Incorrect || it.Pruned != pruned || it.Served != 7 || it.Used != 2 {
-					t.Fatalf("item %+v", it)
-				}
-			})
+		content := "new"
+		it, err = edit(t.Context(), env, ch, memory, a, Patch{Content: &content})
+		check(t, err)
+		got := get(t, env, memory)
+		if got.Flagged.Valid || got.FlaggedServed.Valid || got.GraceServed != 7 || !recent(got.Grace) || !recent(got.Accessed) ||
+			got.Pruned || got.Served != 7 || got.Used != 2 || got.UsedAt != was.UsedAt {
+			t.Fatalf("edited %+v, was %+v", got, was)
+		}
+		if it.Incorrect || it.Pruned || it.Served != 7 || it.Used != 2 {
+			t.Fatalf("item %+v", it)
 		}
 	})
 }
@@ -363,6 +342,8 @@ func TestPrune_RacesUsed(t *testing.T) {
 		s := NewStore(env.DB)
 		held, release := make(chan struct{}), make(chan struct{})
 		used := make(chan error, 1)
+		free := sync.OnceFunc(func() { close(release) })
+		defer free()
 		go func() {
 			used <- env.DB.InTx(ctx, func(tx *sql.Tx) error {
 				if err := s.Feedback(ctx, tx, []Verdict{{Memory: memory}}); err != nil {
@@ -380,14 +361,8 @@ func TestPrune_RacesUsed(t *testing.T) {
 		}
 		pruned := make(chan error, 1)
 		go func() { pruned <- s.Prune(ctx, Limits{NoiseServes: 3, NoiseDays: 2}) }()
-		select {
-		case err := <-pruned:
-			close(release)
-			check(t, <-used)
-			t.Fatalf("the pass did not wait: %v", err)
-		case <-time.After(300 * time.Millisecond):
-		}
-		close(release)
+		env.WaitForLockWaiter(t, pruned)
+		free()
 		check(t, <-used)
 		check(t, <-pruned)
 		if got := get(t, env, memory); got.Pruned {

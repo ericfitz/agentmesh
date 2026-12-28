@@ -45,12 +45,7 @@ func TestRule_memory_10(t *testing.T) {
 
 func TestRule_message_13_Memory(t *testing.T) {
 	in, a, ch := setup(t)
-	// Creating a human is not built yet: make an agent one.
-	human := fixture.NewAgent(t, in.Env, fixture.WithAdmin())
-	db := in.Env.DB
-	if _, err := db.SQL().ExecContext(t.Context(), "UPDATE identities SET kind='human' WHERE id="+db.Dialect().Placeholder(1), human.ID); err != nil {
-		t.Fatal(err)
-	}
+	human := fixture.NewAgent(t, in.Env, fixture.WithAdmin(), fixture.WithHuman())
 	call(t, in, human, 200, "PUT", fmt.Sprintf("/v1/channels/%d/subscription", ch), obj{})
 	session, _ := call(t, in, human, 201, "POST", "/v1/sessions", obj{})["id"].(string)
 

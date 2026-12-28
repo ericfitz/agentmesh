@@ -33,6 +33,7 @@ type Agent struct {
 
 type agentConfig struct {
 	admin   bool
+	human   bool
 	scopeID *int64
 	name    string
 }
@@ -43,6 +44,11 @@ type AgentOption func(*agentConfig)
 // WithAdmin grants the agent administrator privileges through AddAdmin.
 func WithAdmin() AgentOption {
 	return func(c *agentConfig) { c.admin = true }
+}
+
+// WithHuman makes the identity a human, by hand: creating one is not built yet.
+func WithHuman() AgentOption {
+	return func(c *agentConfig) { c.human = true }
 }
 
 // WithScope places the agent inside scope id.
@@ -121,7 +127,10 @@ func NewAgent(t *testing.T, env *storetest.Env, opts ...AgentOption) Agent {
 				return err
 			}
 		}
-		_, _, err = tokStore.Insert(ctx, tx, v.ID(), hash, time.Hour)
+		if _, _, err = tokStore.Insert(ctx, tx, v.ID(), hash, time.Hour); err != nil || !cfg.human {
+			return err
+		}
+		_, err = tx.ExecContext(ctx, "UPDATE identities SET kind = 'human' WHERE id = "+d.Placeholder(1), v.ID()) //nolint:gosec // dialect placeholder only
 		return err
 	}); err != nil {
 		t.Fatalf("fixture.NewAgent(%q): %v", name, env.DB.Describe("fixture: new agent", err))
