@@ -226,7 +226,7 @@ func setupEngine(tg targets, e dialect.Engine, opts Options) (*Env, error) {
 func (env *Env) open(ctx context.Context, tg targets) error {
 	var err error
 	n := env.names
-	env.ownerDB, err = store.Open(ctx, storeConfig(tg, env.ora, env.Engine, n.Owner, n.Owner.Name, ownerPoolCap))
+	env.ownerDB, err = env.connect(ctx, storeConfig(tg, env.ora, env.Engine, n.Owner, n.Owner.Name, ownerPoolCap))
 	if err != nil {
 		return err
 	}
@@ -247,13 +247,13 @@ func (env *Env) open(ctx context.Context, tg targets) error {
 		}
 	}
 	env.Config = storeConfig(tg, env.ora, env.Engine, n.Runtime, n.Owner.Name, runtimePoolCap)
-	if env.DB, err = store.Open(ctx, env.Config); err != nil {
+	if env.DB, err = env.connect(ctx, env.Config); err != nil {
 		return err
 	}
 	for _, x := range n.ExtraOwners {
 		xCfg := storeConfig(tg, env.ora, env.Engine, x, x.Name, 2)
 		xCfg.MaxIdleConns = 1
-		db, err := store.Open(ctx, xCfg)
+		db, err := env.connect(ctx, xCfg)
 		if err != nil {
 			return err
 		}
@@ -396,6 +396,11 @@ func (env *Env) Unique(prefix string) string {
 	return b.String()
 }
 
+// connect is store.Open through Connect.
+func (env *Env) connect(ctx context.Context, c store.Config) (*store.DB, error) {
+	return Connect(ctx, env.Engine, func() (*store.DB, error) { return store.Open(ctx, c) })
+}
+
 // SecondPool opens another runtime pool with the run's configuration, capped at
 // secondPoolCap (ADR 0009) so two concurrent Oracle suites stay under the ADB
 // session limit.
@@ -404,7 +409,7 @@ func (env *Env) SecondPool(t *testing.T) *store.DB {
 	c := env.Config
 	c.MaxOpenConns = secondPoolCap
 	c.MaxIdleConns = 1
-	db, err := store.Open(t.Context(), c)
+	db, err := env.connect(t.Context(), c)
 	if err != nil {
 		t.Fatal(err)
 	}
