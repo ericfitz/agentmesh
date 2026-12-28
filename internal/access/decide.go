@@ -105,6 +105,17 @@ func (d Decision) Code() problem.Code { return d.code }
 // "human"), or "".
 func (d Decision) Missing() string { return d.missing }
 
+// Refusal is the sentence of a refused channel decision's problem.
+func (d Decision) Refusal() string {
+	switch {
+	case d.code != problem.Forbidden:
+		return "The object was not found."
+	case d.missing == "human":
+		return "Only a human may do this."
+	}
+	return "The channel requires the " + d.missing + " permission."
+}
+
 // ErrNoRow is returned for an operation the access table has no row for.
 var ErrNoRow = errors.New("access: no access table row")
 

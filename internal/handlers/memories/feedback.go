@@ -37,21 +37,15 @@ func (h Handlers) MemoryFeedback(ctx context.Context, req api.MemoryFeedbackRequ
 	ids := make([]int64, len(req.Body.Feedback))
 	verdicts := make([]storememories.Verdict, len(ids))
 	logged := make([]string, len(ids))
-	// Request validation leaves the verdict's value to here, so that a bad id
-	// is named first (memory-31).
-	var unknown []problem.MemberError
 	for i, f := range req.Body.Feedback {
 		ids[i] = f.Memory
 		verdicts[i] = storememories.Verdict{Memory: f.Memory, Incorrect: f.Verdict == api.Incorrect}
 		logged[i] = fmt.Sprintf("%d:%s", f.Memory, f.Verdict)
-		if f.Verdict != api.Used && f.Verdict != api.Incorrect {
-			unknown = append(unknown, problem.MemberError{Member: fmt.Sprintf("feedback[%d].verdict", i), Reason: "not_allowed"})
-		}
 	}
 
 	key, fp := kit.Idem(ctx)
 	idem := ports.IdemRequest{IdentityID: p.IdentityID(), Operation: "memory_feedback", Key: key, Fingerprint: fp}
-	res, replayed, err := h.d.Idem.Run(ctx, idem, kit.Authorizer(h.d, &p, func(ctx context.Context) error {
+	_, replayed, err := h.d.Idem.Run(ctx, idem, kit.Authorizer(h.d, &p, func(ctx context.Context) error {
 		_, err := kit.Session(ctx, h.d, p, req.Params.AgentmeshSession)
 		return err
 	}), func(ctx context.Context, tx *sql.Tx) (ports.IdemResult, error) {
@@ -66,11 +60,8 @@ func (h Handlers) MemoryFeedback(ctx context.Context, req api.MemoryFeedbackRequ
 		if !current.Allowed() {
 			return ports.IdemResult{}, kit.Denied(current)
 		}
-		if err := h.judge(ctx, tx, lp, ids, false); err != nil {
+		if err := h.judge(ctx, tx, lp, ids); err != nil {
 			return ports.IdemResult{}, err
-		}
-		if unknown != nil {
-			return ports.IdemResult{Problem: problem.Validation(unknown...)}, nil
 		}
 		if err := h.s.Memories.Feedback(ctx, tx, verdicts); err != nil {
 			return ports.IdemResult{}, err
@@ -80,15 +71,9 @@ func (h Handlers) MemoryFeedback(ctx context.Context, req api.MemoryFeedbackRequ
 	if err != nil {
 		return nil, kit.Problem(h.d, err)
 	}
-	if res.Problem != nil {
-		return nil, res.Problem
-	}
-	if replayed {
-		// A replay never answers a caller who may no longer read (api-51).
-		if err := h.judge(ctx, h.d.DB.SQL(), p, ids, true); err != nil {
-			return nil, kit.Problem(h.d, err)
-		}
-	} else {
+	// A replay only echoes the request, so it judges no id again: that would
+	// tell a memory deleted since from one the caller may no longer read.
+	if !replayed {
 		h.log(ctx, slog.LevelInfo, "memory feedback", slog.Int64("identity_id", p.IdentityID()), slog.Any("verdicts", logged))
 	}
 	return api.MemoryFeedback200JSONResponse{Body: api.MemoryFeedbackResult{Applied: len(ids)}}, nil
@@ -96,9 +81,8 @@ func (h Handlers) MemoryFeedback(ctx context.Context, req api.MemoryFeedbackRequ
 
 // judge refuses, as not_found naming each bad pair, the memories p may not
 // read and those that are not live, which for an agent includes a pruned one.
-// On a replay a memory that is gone or pruned since is no refusal.
-func (h Handlers) judge(ctx context.Context, q dialect.Queryer, p access.Principal, ids []int64, replay bool) error {
-	places, err := h.s.Memories.Places(ctx, q, ids, !replay && p.Kind() != access.Human)
+func (h Handlers) judge(ctx context.Context, q dialect.Queryer, p access.Principal, ids []int64) error {
+	places, err := h.s.Memories.Places(ctx, q, ids, p.Kind() != access.Human)
 	if err != nil {
 		return err
 	}
@@ -115,7 +99,7 @@ func (h Handlers) judge(ctx context.Context, q dialect.Queryer, p access.Princip
 			may = err == nil && access.MayRead(p, ch.View, acl, h.d.Settings.Access)
 			readable[channel] = may
 		}
-		if (found && !may) || (!found && !replay) {
+		if !found || !may {
 			bad = append(bad, problem.MemberError{Member: fmt.Sprintf("feedback[%d].memory", i), Reason: "not_found"})
 		}
 	}
@@ -142,21 +126,14 @@ func (h Handlers) RestoreMemory(ctx context.Context, req api.RestoreMemoryReques
 		return nil, kit.Problem(h.d, err)
 	}
 	if !dec.Allowed() {
-		if dec.Missing() == "human" {
-			return nil, problem.New(dec.Code(), "Only a human may do this.")
-		}
-		if dec.Code() == problem.Forbidden {
-			return nil, problem.New(dec.Code(), "The channel requires the "+dec.Missing()+" permission.")
-		}
-		return nil, problem.New(dec.Code(), "The object was not found.")
+		return nil, problem.New(dec.Code(), dec.Refusal())
 	}
 	kit.NoteChannel(ctx, ch.View)
 	if ch.View.Kind() != access.ChannelMemory {
 		return nil, kit.SessionBeforeError(ctx, h.d, p, req.Params.AgentmeshSession, notMemoryChannel())
 	}
-	var done bool
-	out, err := h.run(ctx, &p, write{
-		op: "restore_memory", channel: req.ChannelId, status: http.StatusOK, nothing: "the memory is not pruned",
+	out, err := h.unmark(ctx, &p, write{
+		op: "restore_memory", channel: req.ChannelId, nothing: "the memory is not pruned",
 		session: func(ctx context.Context) (*access.SessionView, error) {
 			return kit.Session(ctx, h.d, p, req.Params.AgentmeshSession)
 		},
@@ -178,17 +155,9 @@ func (h Handlers) RestoreMemory(ctx context.Context, req api.RestoreMemoryReques
 			}
 			return locked{principal: lp, sender: rows[lp.IdentityID()], channel: view, acl: entries}, nil
 		},
-		change: func(ctx context.Context, tx *sql.Tx, _ storememories.Actor) (storememories.Item, error) {
-			it, err := h.s.Memories.Restore(ctx, tx, req.ChannelId, req.MemoryId, true)
-			done = err == nil
-			return it, err
-		},
-	})
+	}, req.MemoryId, true, "memory restored")
 	if err != nil {
 		return nil, err
-	}
-	if done {
-		h.log(ctx, slog.LevelInfo, "memory restored", slog.Int64("identity_id", p.IdentityID()), slog.Int64("memory_id", req.MemoryId))
 	}
 	return api.RestoreMemory200JSONResponse{Body: api.RestoreMemory200JSONResponseBody(out)}, nil
 }
@@ -208,21 +177,14 @@ func (h Handlers) ClearMemoryFlag(ctx context.Context, req api.ClearMemoryFlagRe
 		return nil, kit.Problem(h.d, err)
 	}
 	if !dec.Allowed() {
-		if dec.Missing() == "human" {
-			return nil, problem.New(dec.Code(), "Only a human may do this.")
-		}
-		if dec.Code() == problem.Forbidden {
-			return nil, problem.New(dec.Code(), "The channel requires the "+dec.Missing()+" permission.")
-		}
-		return nil, problem.New(dec.Code(), "The object was not found.")
+		return nil, problem.New(dec.Code(), dec.Refusal())
 	}
 	kit.NoteChannel(ctx, ch.View)
 	if ch.View.Kind() != access.ChannelMemory {
 		return nil, kit.SessionBeforeError(ctx, h.d, p, req.Params.AgentmeshSession, notMemoryChannel())
 	}
-	var done bool
-	out, err := h.run(ctx, &p, write{
-		op: "clear_memory_flag", channel: req.ChannelId, status: http.StatusOK, nothing: "the memory is not flagged",
+	out, err := h.unmark(ctx, &p, write{
+		op: "clear_memory_flag", channel: req.ChannelId, nothing: "the memory is not flagged",
 		session: func(ctx context.Context) (*access.SessionView, error) {
 			return kit.Session(ctx, h.d, p, req.Params.AgentmeshSession)
 		},
@@ -244,17 +206,26 @@ func (h Handlers) ClearMemoryFlag(ctx context.Context, req api.ClearMemoryFlagRe
 			}
 			return locked{principal: lp, sender: rows[lp.IdentityID()], channel: view, acl: entries}, nil
 		},
-		change: func(ctx context.Context, tx *sql.Tx, _ storememories.Actor) (storememories.Item, error) {
-			it, err := h.s.Memories.Restore(ctx, tx, req.ChannelId, req.MemoryId, false)
-			done = err == nil
-			return it, err
-		},
-	})
+	}, req.MemoryId, false, "memory flag cleared")
 	if err != nil {
 		return nil, err
 	}
-	if done {
-		h.log(ctx, slog.LevelInfo, "memory flag cleared", slog.Int64("identity_id", p.IdentityID()), slog.Int64("memory_id", req.MemoryId))
-	}
 	return api.ClearMemoryFlag200JSONResponse{Body: api.ClearMemoryFlag200JSONResponseBody(out)}, nil
+}
+
+// unmark runs restore's (pruned) or clear's write. w holds what differs between
+// them and what their methods must write themselves: the session and the lock.
+func (h Handlers) unmark(ctx context.Context, p *access.Principal, w write, memory int64, pruned bool, logged string) (api.CreateMemory201JSONResponseBody, error) {
+	var changed bool // not on a replay
+	w.status = http.StatusOK
+	w.change = func(ctx context.Context, tx *sql.Tx, _ storememories.Actor) (storememories.Item, error) {
+		it, err := h.s.Memories.Restore(ctx, tx, w.channel, memory, pruned)
+		changed = err == nil
+		return it, err
+	}
+	out, err := h.run(ctx, p, w)
+	if err == nil && changed {
+		h.log(ctx, slog.LevelInfo, logged, slog.Int64("identity_id", p.IdentityID()), slog.Int64("memory_id", memory))
+	}
+	return out, err
 }

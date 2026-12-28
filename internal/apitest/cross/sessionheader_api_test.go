@@ -19,9 +19,10 @@ import (
 
 func TestRule_delivery_08_HeaderOnEveryWrite(t *testing.T) {
 	in := apitest.StartReal(t)
-	admin := sweepAdmin(t, in)
+	admin := fixture.NewAgent(t, in.Env, fixture.WithAdmin())
+	person := sweepPerson(t, in)
 	// Separate target sets keep the named and unnamed requests independent.
-	named, unnamed := sweepWrites(t, in, admin), sweepWrites(t, in, admin)
+	named, unnamed := sweepWrites(t, in, admin, person), sweepWrites(t, in, admin, person)
 	// delivery-08: every implemented mutating operation except the OAuth
 	// endpoints and the five that name their session in the path. search is a POST
 	// that changes nothing, so it is no mutating operation.
@@ -50,8 +51,13 @@ func TestRule_delivery_08_HeaderOnEveryWrite(t *testing.T) {
 	own := fixture.OpenSession(t, in.Env, admin)
 	foreign := fixture.OpenSession(t, in.Env, fixture.NewAgent(t, in.Env))
 	gone := fixture.OpenSession(t, in.Env, admin)
+	personOwn, personGone := fixture.OpenSession(t, in.Env, person), fixture.OpenSession(t, in.Env, person)
 	for id, r := range named {
 		t.Run(id, func(t *testing.T) {
+			caller, own, gone := admin, own, gone
+			if needsHuman(id) {
+				caller, own, gone = person, personOwn, personGone
+			}
 			// Set the lease against the database clock just before each request.
 			// A refusal must leave the selected lease untouched.
 			write := func(sid string, offset time.Duration, want int) []byte {
@@ -63,7 +69,7 @@ func TestRule_delivery_08_HeaderOnEveryWrite(t *testing.T) {
 				fixture.MoveSessionLease(t, in.Env, row, offset)
 				before := fixture.ReadSessionLease(t, in.Env.DB, row)
 				rows := snapshotTables(t, in)
-				st, raw := r.do(t, in, &admin, "Agentmesh-Session", sid)
+				st, raw := r.do(t, in, &caller, "Agentmesh-Session", sid)
 				after := fixture.ReadSessionLease(t, in.Env.DB, row)
 				if st != want {
 					t.Fatalf("named write HTTP %d, want %d", st, want)
@@ -92,7 +98,7 @@ func TestRule_delivery_08_HeaderOnEveryWrite(t *testing.T) {
 			lapsed := write(foreign, -time.Minute, 404)
 			expired := write(gone, -48*time.Hour, 404)
 			rows := snapshotTables(t, in)
-			st, never := r.do(t, in, &admin, "Agentmesh-Session", delivery.FormatSessionID(absentID))
+			st, never := r.do(t, in, &caller, "Agentmesh-Session", delivery.FormatSessionID(absentID))
 			if st != 404 || !bytes.Equal(live, never) {
 				t.Fatal("a never-existed session differs from a foreign one")
 			}
@@ -103,7 +109,7 @@ func TestRule_delivery_08_HeaderOnEveryWrite(t *testing.T) {
 			write(own, -time.Minute, 409)
 			ok := shapeStatus(id)
 			write(own, 40*time.Second, ok)
-			if st, _ := unnamed[id].do(t, in, &admin); st != ok {
+			if st, _ := unnamed[id].do(t, in, &caller); st != ok {
 				t.Fatalf("without the header HTTP %d, want %d", st, ok)
 			}
 		})

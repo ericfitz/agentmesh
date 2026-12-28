@@ -68,7 +68,7 @@ func shapeStatus(id string) int {
 // requests never count toward coverage of an operation.
 func TestRule_api_04_Responses(t *testing.T) {
 	in := apitest.StartReal(t)
-	admin := sweepAdmin(t, in)
+	admin := fixture.NewAgent(t, in.Env, fixture.WithAdmin())
 	implemented, err := handlers.Implemented()
 	if err != nil {
 		t.Fatal(err)
@@ -112,8 +112,13 @@ func TestRule_api_04_Responses(t *testing.T) {
 			}
 		})
 	}
-	for id, r := range sweepWrites(t, in, admin) {
-		check(id, r, &admin)
+	person := sweepPerson(t, in)
+	for id, r := range sweepWrites(t, in, admin, person) {
+		caller := &admin
+		if needsHuman(id) {
+			caller = &person
+		}
+		check(id, r, caller)
 	}
 	for id, path := range map[string]string{
 		"getLiveness": "/livez", "getAuthorizationServerMetadata": "/.well-known/oauth-authorization-server", "getInfo": "/v1/info",

@@ -27,7 +27,8 @@ type Actor struct {
 }
 
 // hidePruned says that a pruned memory does not exist for a (memory-41): for
-// everyone but a human.
+// everyone but a human, a server actor too. memory-43's expiry deletes pruned
+// memories as well, so it cannot use Delete with a server actor as it is.
 func (a Actor) hidePruned() bool { return a.Sender.Kind() != access.Human }
 
 // New is a memory to create.

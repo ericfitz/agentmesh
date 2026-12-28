@@ -103,17 +103,16 @@ func TestRule_memory_30(t *testing.T) {
 	a, writer, person := fixture.NewAgent(t, in.Env), fixture.NewAgent(t, in.Env), human(t, in)
 	ch := fixture.NewMemoryChannel(t, in.Env, a, grant(t, a, "read", "write"), grant(t, writer, "write"), grant(t, person, "read"))
 	memory := id(create(t, in, a, ch, obj{"content": "one"}))
-	set(t, in, memory, "accessed_at", longAgo)
 
 	call(t, in, person, 200, "GET", memoryURL(ch, memory), nil)
 	call(t, in, a, 200, "GET", memoryURL(ch, memory)+"/history", nil)
 	call(t, in, writer, 403, "GET", memoryURL(ch, memory), nil)
-	if n, at := served(t, in, memory), accessed(t, in, memory); n != 0 || !at.Equal(longAgo) {
-		t.Fatalf("not a serve: served %d, accessed %v", n, at)
+	if n := served(t, in, memory); n != 0 {
+		t.Fatalf("not a serve: served %d", n)
 	}
 	got := call(t, in, a, 200, "GET", memoryURL(ch, memory), nil)
-	if n, at := served(t, in, memory), accessed(t, in, memory); n != 1 || !at.After(longAgo) {
-		t.Errorf("served %d, accessed %v", n, at)
+	if n := served(t, in, memory); n != 1 {
+		t.Errorf("served %d", n)
 	}
 	for _, member := range []string{"pruned", "served_count", "used_count"} {
 		if _, ok := got[member]; ok {
@@ -123,6 +122,35 @@ func TestRule_memory_30(t *testing.T) {
 	seen := call(t, in, person, 200, "GET", memoryURL(ch, memory), nil)
 	if seen["pruned"] != false || seen["served_count"] != float64(1) || seen["used_count"] != float64(0) {
 		t.Errorf("a human received %v", seen)
+	}
+}
+
+func TestRule_memory_32(t *testing.T) {
+	in := apitest.StartReal(t)
+	a, person := fixture.NewAgent(t, in.Env), human(t, in)
+	ch := fixture.NewMemoryChannel(t, in.Env, a, grant(t, a, "read", "write"), grant(t, person, "read"))
+	began := time.Now().Add(-time.Minute)
+	memory := id(create(t, in, a, ch, obj{"content": "one"}))
+	for _, step := range []struct {
+		name      string
+		do        func()
+		refreshes bool
+	}{
+		{"create", func() {}, true},
+		{"edit", func() { edit(t, in, a, ch, memory, obj{"content": "two"}) }, true},
+		{"serve", func() { call(t, in, a, 200, "GET", memoryURL(ch, memory), nil) }, true},
+		{"used", func() { call(t, in, a, 200, "POST", feedbackURL, pairs("used", memory)) }, true},
+		{"incorrect", func() { call(t, in, a, 200, "POST", feedbackURL, pairs("incorrect", memory)) }, false},
+		{"a human's read", func() { call(t, in, person, 200, "GET", memoryURL(ch, memory), nil) }, false},
+		{"history", func() { call(t, in, a, 200, "GET", memoryURL(ch, memory)+"/history", nil) }, false},
+	} {
+		if step.name != "create" {
+			set(t, in, memory, "accessed_at", longAgo)
+		}
+		step.do()
+		if at := accessed(t, in, memory); at.After(began) != step.refreshes {
+			t.Errorf("after %s accessed_at is %v", step.name, at)
+		}
 	}
 }
 
@@ -181,9 +209,8 @@ func TestRule_memory_31(t *testing.T) {
 	if flagged(t, in, mine) != 0 {
 		t.Error("a mixed request flagged a memory")
 	}
-	// An unknown verdict is validation; a bad id beside it comes first.
-	refused(t, in, a, 400, "validation", "feedback[0].verdict", "POST", feedbackURL, pairs("liked", mine))
-	refused(t, in, a, 404, "not_found", "feedback[1].memory", "POST", feedbackURL,
+	// Request validation answers an unknown verdict before any id is judged.
+	refused(t, in, a, 400, "validation", "feedback[0].verdict", "POST", feedbackURL,
 		obj{"feedback": []obj{{"memory": mine, "verdict": "liked"}, {"memory": absent, "verdict": "used"}}})
 
 	// The same key counts once.
@@ -209,17 +236,21 @@ func TestRule_memory_31(t *testing.T) {
 	// An administrator without read is told nothing.
 	refused(t, in, person, 404, "not_found", "feedback[0].memory", "POST", feedbackURL, pairs("used", mine))
 
-	// A replay is authorized again, and a memory gone since is no refusal.
-	noted := id(create(t, in, a, ch, obj{"content": "noted"}))
-	key = []string{"Idempotency-Key", in.Env.Unique("replay")}
-	call(t, in, a, 200, "POST", feedbackURL, pairs("used", noted), key...)
-	remove(t, in, a, ch, noted)
-	call(t, in, a, 200, "POST", feedbackURL, pairs("used", noted), key...)
-	key = []string{"Idempotency-Key", in.Env.Unique("revoked")}
-	call(t, in, a, 200, "POST", feedbackURL, pairs("used", mine), key...)
-	setACL(t, in, ch, grant(t, a, "write"))
-	if got := call(t, in, a, 404, "POST", feedbackURL, pairs("used", mine), key...); got["code"] != "not_found" {
-		t.Errorf("replay without read %v", got)
+	// A replay only echoes the request: it is the same whatever became of the
+	// memory or of the caller's read since, so it tells nothing of either.
+	for name, since := range map[string]func(memory int64){
+		"deleted":    func(memory int64) { remove(t, in, a, ch, memory) },
+		"pruned":     func(memory int64) { prune(t, in, memory) },
+		"unreadable": func(int64) { setACL(t, in, ch, grant(t, a, "write")) },
+	} {
+		setACL(t, in, ch, grant(t, a, "read", "write"))
+		memory := id(create(t, in, a, ch, obj{"content": name}))
+		key := []string{"Idempotency-Key", in.Env.Unique(name)}
+		call(t, in, a, 200, "POST", feedbackURL, pairs("used", memory), key...)
+		since(memory)
+		if status, raw := in.Do(t, "POST", feedbackURL, &a, pairs("used", memory), key...); status != 200 || string(raw) != `{"applied":1}`+"\n" {
+			t.Errorf("replay, %s: %d %s", name, status, apitest.Redact(raw))
+		}
 	}
 }
 

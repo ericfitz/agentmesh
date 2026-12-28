@@ -88,6 +88,8 @@ options:
 # POST .../memories/{memory_id}/restore and /clear-flag need a human (memory-42)
 # and the run's caller is an agent: every fuzzer that expects 2xx is rightly
 # refused with 403, and NewFields' undeclared parameter with 400 (api-05).
+# DummyContentTypeHeaders expects 400, but these POSTs take no body, so a wrong
+# Content-Type changes nothing and the agent's answer is the same 403.
 # TestRule_memory_42 covers both.
 # GET sends no body, so a wrong Content-Type changes nothing and the 200 is right.
 # PUT subscription: the body and from are optional (api-04, delivery-11).

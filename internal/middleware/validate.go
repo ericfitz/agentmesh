@@ -381,13 +381,6 @@ func validateSchema(ctx context.Context, doc *openapi3.T, item *openapi3.PathIte
 			errs = append(errs, bodyErrors(schema, root, err)...)
 		}
 	}
-	// memory-31 names a memory the caller may not read before an unknown
-	// verdict, and only the handler knows the memory: it judges the value.
-	if op.ID == "memoryFeedback" {
-		errs = slices.DeleteFunc(errs, func(e problem.MemberError) bool {
-			return e.Reason == reason("enum") && strings.HasSuffix(e.Member, "].verdict")
-		})
-	}
 	return reqjson.Sorted(errs)
 }
 
