@@ -44,11 +44,11 @@ func search(t *testing.T, in *apitest.Instance, a fixture.Agent, body obj) api.S
 	return out
 }
 
-// await polls until the search finds n items: Oracle keeps its text index up
-// in the background.
+// await polls until the search finds n items, for up to 2 minutes (see
+// fixture.AwaitMatch).
 func await(t *testing.T, in *apitest.Instance, a fixture.Agent, body obj, n int) api.SearchPage {
 	t.Helper()
-	for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(200 * time.Millisecond) {
+	for deadline := time.Now().Add(2 * time.Minute); ; time.Sleep(200 * time.Millisecond) {
 		out := search(t, in, a, body)
 		if len(out.Items) >= n {
 			if len(out.Items) != n {

@@ -67,11 +67,12 @@ func Matches(t *testing.T, env *storetest.Env, id int64, query string) bool {
 	return n == 1
 }
 
-// AwaitMatch waits up to 30 seconds for search row id to match query: Oracle
-// keeps its text index up in the background.
+// AwaitMatch waits up to 2 minutes for search row id to match query: Oracle
+// keeps its text index up in the background, at times more than 30 seconds
+// late on a busy test database.
 func AwaitMatch(t *testing.T, env *storetest.Env, id int64, query string) {
 	t.Helper()
-	for deadline := time.Now().Add(30 * time.Second); !Matches(t, env, id, query); time.Sleep(200 * time.Millisecond) {
+	for deadline := time.Now().Add(2 * time.Minute); !Matches(t, env, id, query); time.Sleep(200 * time.Millisecond) {
 		if time.Now().After(deadline) {
 			t.Fatalf("search row %d does not match %q", id, query)
 		}
