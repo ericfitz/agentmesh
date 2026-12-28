@@ -142,7 +142,7 @@ The stemmer is a Snowball English library, a new dependency pinned by version an
 - One identity can make the database work with broad prefixes. The concurrency limit holds it to two searches at a time, and a search is cancelled when its client leaves. No further cap is added (moratorium).
 - An agent with only `read` can flag a memory or serve it often enough to have it pruned (memory-31, memory-40). Pruning deletes nothing, a human can restore the memory, and the log says who gave the feedback. Serves are not logged.
 - The query is never logged, nor any engine error text that could repeat it.
-- When `redact_message` is built, it must delete the message's search row in the same transaction.
+- When `redact_message` is built, it must delete the message's search row in the same transaction. Retention and the channel purge must too: the schema cannot catch an orphan search row.
 - The prepared words hold the text of items. They are deleted with the item in the same transaction, and never returned or logged. Oracle's own index tables may keep a deleted item's words until it cleans them up; only the database owner can read those.
 - A secret written into a memory is removed with `delete_memory`, which exists from step 1.
 

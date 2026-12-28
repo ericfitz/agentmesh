@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Sourced by scripts/dev-db.sh, scripts/dev-up.sh, scripts/dev-down.sh,
-# scripts/dev-up-smoke.sh and the image
-# target of the Makefile; running it does nothing.
+# scripts/dev-up-smoke.sh, scripts/cats-gate.sh
+# and the image target of the Makefile; running it does nothing.
 #
 # pin_docker_endpoint: resolves the Docker endpoint (DOCKER_HOST, else the
 # active context's endpoint), refuses anything that is not a local unix socket,

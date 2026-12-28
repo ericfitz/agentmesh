@@ -10,8 +10,8 @@ import (
 	"unicode/utf8"
 )
 
-// xWords lists the stored x words in order, decoded back to text; "" is a
-// place without a word.
+// xWords lists the x words in order, in their encoded form; "" is a place
+// without a word.
 func xWords(text string) []string {
 	var out []string
 	for _, w := range analyze(text) {

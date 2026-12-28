@@ -60,6 +60,10 @@ func encode(w string) string {
 }
 
 // stem returns the English stem of a lowercased word.
+//
+// shortcut: a change of the stemmer or of the word rules needs every row
+// prepared again (until the first release the database is recreated); add a
+// rebuild after it.
 func stem(w string) string {
 	env := snowballstem.NewEnv(w)
 	english.Stem(env)
