@@ -25,8 +25,7 @@ func (s *Store) InsertWords(ctx context.Context, tx *sql.Tx, subject, content st
 }
 
 // UpdateWords writes an item's words again, after its subject, description or
-// content changed. Nothing else writes them: on Oracle an updated row is not
-// found until the index catches up. The item is row id of table, which names
+// content changed. The item is row id of table, which names
 // the search row; table is a constant of the caller, never a value from
 // outside.
 func (s *Store) UpdateWords(ctx context.Context, tx *sql.Tx, table string, id int64, subject, content string) error {

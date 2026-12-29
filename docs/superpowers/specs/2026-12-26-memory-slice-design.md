@@ -6,7 +6,7 @@ Status: approved by Eric 2026-12-26 (#260), after one complexity review and one 
 
 1. **Text search covers all three kinds.** The slice builds `search` in `text` mode over chat messages, memories and tasks, not over memories alone.
 2. **Each database's own text index.** `tsvector` with GIN on Postgres, an Oracle Text `CONTEXT` index on Oracle. A word table of our own was considered and declined.
-3. **Oracle updates its index in the background** (`MAINTENANCE AUTO`), not during the commit. A new or edited item is normally findable within 5 seconds there. **Replaced on 2026-12-29 (Eric):** the automatic maintenance stalled for about 20 minutes on the test ADB, so the index is `MAINTENANCE MANUAL TRANSACTIONAL SYNC (EVERY "FREQ=MINUTELY")`: an item is found at the commit, and a sync runs once a minute. The reasons and measurements are in `docs/contract/search.md`, "Oracle finds an item at the commit". The rest of this document describes the design as first approved.
+3. **Oracle updates its index in the background** (`MAINTENANCE AUTO`), not during the commit. A new or edited item is normally findable within 5 seconds there. **Replaced on 2026-12-29 (Eric):** the automatic maintenance stalled for about 20 minutes on the test ADB, so the index is `MAINTENANCE MANUAL TRANSACTIONAL SYNC (EVERY "FREQ=MINUTELY")`: an item is found at the commit, and a sync runs once a minute. The `COUNT` algorithm alone does not hold for a row that waits for the sync, so every term is also in `DEFINESCORE(..., OCCURRENCE)`. The reasons and measurements are in `docs/contract/search.md`, "Oracle finds an item at the commit". The rest of this document describes the design as first approved.
 
 ## Goal and non-goals
 

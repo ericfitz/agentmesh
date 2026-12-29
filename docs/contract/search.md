@@ -19,7 +19,7 @@ each engine computes it (Postgres `tsvector` and pgvector, Oracle Text and
 
 **search-12** A `tags` filter matches only items whose tags include a match for every pattern (a tag, or a prefix ending in `*`). Any-of is done with separate searches.
 
-**search-13** Each hit carries the item's kind, channel, `seq`, task or memory id where it applies, sender and time, a `score`, a `snippet` (at most 300 bytes of the item's text, around the match in `text` mode, from the start otherwise), and `incorrect: true` for a flagged memory. For a human a memory's hit also carries `pruned` (memory-41). Scores are comparable only within one response, and a hit's score depends on that hit alone, never on other items. On Oracle, until the index has taken up a new or edited item (normally within a minute), its score for a prefix is a fixed multiple of the later one, so `relevance` may rank it too high.
+**search-13** Each hit carries the item's kind, channel, `seq`, task or memory id where it applies, sender and time, a `score`, a `snippet` (at most 300 bytes of the item's text, around the match in `text` mode, from the start otherwise), and `incorrect: true` for a flagged memory. For a human a memory's hit also carries `pruned` (memory-41). Scores are comparable only within one response, and a hit's score depends on that hit alone, never on other items.
 
 **search-14** Text queries: the words of `query` must all appear; a phrase in double quotes must appear as a phrase; a word ending in `*` matches as a prefix (at least 3 characters before the `*`). No other operator exists; other punctuation is treated as a word separator. Words are prepared as search-16 says, and stemming applies to bare words only. A prefix is never refused for the number of words it matches, and its matches are never silently cut.
 
@@ -59,7 +59,7 @@ Within either, flagged memories come after unflagged ones (search-15), and ties 
 
 **search-36** Embeddings and the full-text index are derived data (glossary "Derived data"): rebuildable from the items, never returned as such, and deleted with their item.
 
-**search-37** A committed item, new or edited, is found by `text` search from the moment the write returns to its caller, and an edited item no longer by its old words. Embedding stays asynchronous (search-32). (Target parked by ADR 0007: not gated.)
+**search-37** A committed item, new or edited, is found by `text` search from the moment the write returns to its caller, and an edited item no longer by its old words. Embedding stays asynchronous (search-32).
 
 ## Decisions
 
@@ -134,5 +134,6 @@ Within either, flagged memories come after unflagged ones (search-15), and ties 
 - Sources: on 2026-12-28 Oracle's automatic index maintenance took up nothing for about 20 minutes on the test ADB, in two schemas, and a forced sync did not return within a minute. [Oracle's documentation](https://docs.oracle.com/en/database/oracle/oracle-database/26/refrn/background-processes.html) says that maintenance runs in processes shared by every text index of the instance.
 - Options: keep `MAINTENANCE AUTO`; a transactional index, whose queries also read the rows not yet taken up, synced once a minute.
 - Choice: the transactional index, so search-37 holds from the moment the write returns, on both engines. A late sync slows searches and hides nothing. It replaces the 5 seconds of 2026-12-26.
-- Accepted cost: a search reads the waiting text (measured: 0.1 s with none, 0.4 s with 200 items of 1 KB, 2.2 s with 70 items of 60 KB more), and search-13's prefix scores are too high meanwhile.
+- Accepted cost: a search reads the waiting text (measured: 0.1 s with none, 0.4 s with 200 items of 1 KB, 2.2 s with 70 items of 60 KB more). The text is every team's, so one team's writes slow the others' searches for up to a minute, or for as long as the sync job is stopped, and a search's time hints at how much the server wrote lately.
+- Rule for the query: every term is scored by `DEFINESCORE(..., OCCURRENCE)`. Measured: in a query with a prefix, Oracle otherwise scores a waiting row by the share of all rows that hold its words, which would tell an agent whether another team uses a word it guessed (search-20).
 - Call: Eric, 2026-12-29
