@@ -5,6 +5,7 @@ package maintenance
 import (
 	"context"
 	"crypto/rand"
+	"fmt"
 	"log/slog"
 	"time"
 )
@@ -23,20 +24,33 @@ const releaseTimeout = 5 * time.Second
 // for three intervals under this process's holder id and, when it holds it,
 // runs pass and waits for it. A failed take, a pass's error and a failed
 // release are logged by their text, so lease and pass return errors whose text
-// holds no row's content. When ctx ends Run releases the lease and returns.
+// holds no row's content. A panic during a tick or release is recovered and
+// logged by its type only (never its value, which may hold row content), and
+// the loop keeps running. When ctx ends Run releases the lease and returns.
 func Run(ctx context.Context, lease Lease, interval time.Duration, pass func(context.Context) error, log *slog.Logger) {
 	holder := rand.Text()
 	warn := func(err error) { log.Warn("maintenance failed", slog.String("error", err.Error())) }
+	safe := func(fn func() error) (err error) {
+		defer func() {
+			if v := recover(); v != nil {
+				log.Error("maintenance panic", slog.String("panic_type", fmt.Sprintf("%T", v)))
+			}
+		}()
+		return fn()
+	}
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 	for ctx.Err() == nil {
 		select {
 		case <-ctx.Done():
 		case <-ticker.C:
-			held, err := lease.TakeLease(ctx, holder, 3*interval)
-			if err == nil && held {
-				err = pass(ctx)
-			}
+			err := safe(func() error {
+				held, err := lease.TakeLease(ctx, holder, 3*interval)
+				if err == nil && held {
+					return pass(ctx)
+				}
+				return err
+			})
 			if err != nil && ctx.Err() == nil {
 				warn(err)
 			}
@@ -44,7 +58,7 @@ func Run(ctx context.Context, lease Lease, interval time.Duration, pass func(con
 	}
 	release, cancel := context.WithTimeout(context.WithoutCancel(ctx), releaseTimeout)
 	defer cancel()
-	if err := lease.ReleaseLease(release, holder); err != nil {
+	if err := safe(func() error { return lease.ReleaseLease(release, holder) }); err != nil {
 		warn(err)
 	}
 }
