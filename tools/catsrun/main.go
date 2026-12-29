@@ -4,6 +4,7 @@
 //	AGENTMESH_TEST_PG_PW=... go run ./tools/catsrun create --dir DIR --listen ADDR --bootstrap-file FILE
 //	go run ./tools/catsrun cats-spec --in OPENAPI --out FILE
 //	go run ./tools/catsrun jwt-client --client NAME --aud URL --jwk-out FILE --refdata-out FILE
+//	go run ./tools/catsrun task-proxy --upstream URL --list ID --claim-id ID --release-id ID --token-file FILE --port-file FILE
 //
 // create makes a run of the store harness (an owner with its schema, a runtime
 // role and a runtime login, all named amtest_<run id>_*), the two server
@@ -17,6 +18,11 @@
 // to disk or logged), writes its public JWK bootstrap entry to --jwk-out, and
 // writes a CATS --refData file carrying a freshly signed RFC 7523 client
 // assertion to --refdata-out.
+//
+// task-proxy fronts the loopback test server during CATS' claimTask and
+// releaseTask fuzzing, rewriting authorized POSTs for the configured task IDs
+// to freshly created pending (or claimed) tasks so repeated valid requests
+// never hit 409 not_pending / not_in_progress.
 //
 // create logs in as the test admin (the key reaches it only through
 // scripts/with-keys.sh), checks its identity, writes DIR/run-id first, then
@@ -35,9 +41,11 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"crypto/subtle"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -45,12 +53,16 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/http"
+	"net/http/httputil"
 	"net/url"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"go.yaml.in/yaml/v4"
@@ -153,7 +165,7 @@ func parse(args []string) (options, error) {
 
 func run(args []string, getenv func(string) string, stdout, stderr io.Writer) int {
 	if len(args) == 0 {
-		_, _ = fmt.Fprintln(stderr, "catsrun: usage: catsrun (create|cats-spec|jwt-client) ...")
+		_, _ = fmt.Fprintln(stderr, "catsrun: usage: catsrun (create|cats-spec|jwt-client|task-proxy) ...")
 		return exitUsage
 	}
 	switch args[0] {
@@ -172,8 +184,10 @@ func run(args []string, getenv func(string) string, stdout, stderr io.Writer) in
 		return runCatsSpec(args[1:], stderr)
 	case "jwt-client":
 		return runJWTClient(args[1:], stderr)
+	case "task-proxy":
+		return runTaskProxy(args[1:], stderr)
 	default:
-		_, _ = fmt.Fprintf(stderr, "catsrun: unknown subcommand %q (want create, cats-spec or jwt-client)\n", args[0])
+		_, _ = fmt.Fprintf(stderr, "catsrun: unknown subcommand %q (want create, cats-spec, jwt-client or task-proxy)\n", args[0])
 		return exitUsage
 	}
 }
@@ -337,6 +351,62 @@ func writeFile(path, text string) error {
 	return f.Close()
 }
 
+// writeFileAtomic publishes text to path atomically with mode 600; it never
+// replaces an existing file.
+func writeFileAtomic(path, text string) error {
+	tmp := path + ".tmp"
+	if err := writeFile(tmp, text); err != nil {
+		return err
+	}
+	if err := os.Link(tmp, path); err != nil {
+		_ = os.Remove(tmp)
+		return fmt.Errorf("cannot publish %s: %w", filepath.Base(path), err)
+	}
+	_ = os.Remove(tmp)
+	return nil
+}
+
+func parseLoopbackURL(flagName, raw, wantPath string) (*url.URL, error) {
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != "http" || u.User != nil || u.Opaque != "" ||
+		u.Path != wantPath || u.RawPath != "" || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
+		return nil, fmt.Errorf("%s must be a loopback http://<ip>:<port>%s URL", flagName, wantPath)
+	}
+	if err := checkLoopback(flagName, u.Host); err != nil {
+		return nil, err
+	}
+	return u, nil
+}
+
+var tokenRe = regexp.MustCompile(`^[A-Za-z0-9._~+-]+$`)
+
+func readTokenFile(path string) (string, error) {
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0) //nolint:gosec // absolute mode-0600 file checked below
+	if err != nil {
+		return "", fmt.Errorf("open --token-file: %w", err)
+	}
+	defer func() { _ = f.Close() }()
+	st, err := f.Stat()
+	if err != nil || !st.Mode().IsRegular() || st.Mode().Perm()&0o077 != 0 {
+		return "", errors.New("--token-file must be a regular file not accessible to group or others")
+	}
+	if sys, ok := st.Sys().(*syscall.Stat_t); ok && int(sys.Uid) != os.Geteuid() {
+		return "", errors.New("--token-file must be owned by the current user")
+	}
+	raw, err := io.ReadAll(io.LimitReader(f, 4097))
+	if err != nil {
+		return "", fmt.Errorf("read --token-file: %w", err)
+	}
+	if len(raw) > 4096 {
+		return "", errors.New("--token-file exceeds 4096 bytes")
+	}
+	tok := strings.TrimRight(string(raw), "\r\n")
+	if !tokenRe.MatchString(tok) {
+		return "", errors.New("--token-file does not hold a valid bearer token")
+	}
+	return tok, nil
+}
+
 func checkAbsPath(flagName, v string) error {
 	if !filepath.IsAbs(v) || strings.ContainsAny(v, "'\"\n\r\\") {
 		return fmt.Errorf("%s must be an absolute path without quotes, backslashes or line breaks", flagName)
@@ -446,12 +516,7 @@ func runJWTClient(args []string, stderr io.Writer) int {
 		_, _ = fmt.Fprintln(stderr, "catsrun: --client must be a valid non-reserved identity name")
 		return exitUsage
 	}
-	u, err := url.Parse(aud)
-	if err != nil || u.Scheme != "http" || u.User != nil || u.Path != "/oauth/token" || u.RawPath != "" || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
-		_, _ = fmt.Fprintln(stderr, "catsrun: --aud must be a loopback http://<ip>:<port>/oauth/token URL")
-		return exitUsage
-	}
-	if err := checkLoopback("--aud", u.Host); err != nil {
+	if _, err := parseLoopbackURL("--aud", aud, "/oauth/token"); err != nil {
 		_, _ = fmt.Fprintln(stderr, "catsrun:", err)
 		return exitUsage
 	}
@@ -530,4 +595,162 @@ func writeJWTClient(clientID, aud, jwkOut, refDataOut string) error {
 		"",
 	}, "\n")
 	return writeFile(refDataOut, refData)
+}
+
+func runTaskProxy(args []string, stderr io.Writer) int {
+	var upstream, listStr, claimStr, releaseStr, tokenFile, portFile string
+	if err := parseFlags(args, map[string]*string{
+		"--upstream":   &upstream,
+		"--list":       &listStr,
+		"--claim-id":   &claimStr,
+		"--release-id": &releaseStr,
+		"--token-file": &tokenFile,
+		"--port-file":  &portFile,
+	}); err != nil {
+		_, _ = fmt.Fprintln(stderr, "catsrun:", err)
+		return exitUsage
+	}
+	u, err := parseLoopbackURL("--upstream", upstream, "")
+	if err != nil {
+		_, _ = fmt.Fprintln(stderr, "catsrun:", err)
+		return exitUsage
+	}
+	var listID, claimID, releaseID int64
+	for _, id := range []struct {
+		flag, val string
+		dst       *int64
+	}{
+		{"--list", listStr, &listID},
+		{"--claim-id", claimStr, &claimID},
+		{"--release-id", releaseStr, &releaseID},
+	} {
+		n, err := strconv.ParseInt(id.val, 10, 64)
+		if err != nil || n <= 0 {
+			_, _ = fmt.Fprintf(stderr, "catsrun: %s must be a positive integer\n", id.flag)
+			return exitUsage
+		}
+		*id.dst = n
+	}
+	if claimID == releaseID {
+		_, _ = fmt.Fprintln(stderr, "catsrun: --claim-id and --release-id must differ")
+		return exitUsage
+	}
+	for _, p := range []struct{ flag, val string }{{"--token-file", tokenFile}, {"--port-file", portFile}} {
+		if err := checkAbsPath(p.flag, p.val); err != nil {
+			_, _ = fmt.Fprintln(stderr, "catsrun:", err)
+			return exitUsage
+		}
+	}
+	if err := serveTaskProxy(u, listID, claimID, releaseID, tokenFile, portFile, stderr); err != nil {
+		_, _ = fmt.Fprintln(stderr, "catsrun:", err)
+		return exitFail
+	}
+	return exitOK
+}
+
+// serveTaskProxy fronts upstream on a fresh loopback port for CATS' claimTask
+// and releaseTask fuzzing: each authorized POST targeting claimID or releaseID
+// on listID is rewritten to a freshly created pending (or claimed) task so
+// repeated valid fuzz requests never collide with 409 not_pending / not_in_progress.
+func serveTaskProxy(upstream *url.URL, listID, claimID, releaseID int64, tokenFile, portFile string, stderr io.Writer) error {
+	tok, err := readTokenFile(tokenFile)
+	if err != nil {
+		return err
+	}
+	wantAuth := []byte("Bearer " + tok)
+
+	client := &http.Client{
+		Timeout:   15 * time.Second,
+		Transport: &http.Transport{Proxy: nil},
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+	postJSON := func(ctx context.Context, path, body string) (int64, error) {
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, upstream.String()+path, bytes.NewBufferString(body))
+		if err != nil {
+			return 0, err
+		}
+		req.Header.Set("Authorization", "Bearer "+tok)
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := client.Do(req) //nolint:gosec // loopback upstream validated above
+		if err != nil {
+			return 0, err
+		}
+		defer func() { _ = resp.Body.Close() }()
+		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+			return 0, fmt.Errorf("POST %s returned HTTP %d", path, resp.StatusCode)
+		}
+		var out struct {
+			ID int64 `json:"id"`
+		}
+		if err := json.NewDecoder(resp.Body).Decode(&out); err != nil || out.ID <= 0 {
+			return 0, fmt.Errorf("POST %s returned no task id", path)
+		}
+		return out.ID, nil
+	}
+
+	prefix := fmt.Sprintf("/v1/channels/%d/tasks", listID)
+	claimPath := fmt.Sprintf("%s/%d/claim", prefix, claimID)
+	releasePath := fmt.Sprintf("%s/%d/release", prefix, releaseID)
+
+	proxy := &httputil.ReverseProxy{
+		Rewrite: func(pr *httputil.ProxyRequest) {
+			pr.SetURL(upstream)
+			// Keep the incoming Host so upstream hostcheck middleware enforces loopback Host rules.
+			pr.Out.Host = pr.In.Host
+		},
+		Transport: &http.Transport{Proxy: nil},
+	}
+
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		escaped := r.URL.EscapedPath()
+		if r.Method == http.MethodPost &&
+			(escaped == claimPath || escaped == releasePath) &&
+			subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), wantAuth) == 1 {
+			id, err := postJSON(r.Context(), prefix, `{"subject":"cats"}`)
+			if err != nil {
+				_, _ = fmt.Fprintln(stderr, "catsrun task-proxy: create task:", err)
+				http.Error(w, "task-proxy setup failed", http.StatusBadGateway)
+				return
+			}
+			r2 := r.Clone(r.Context())
+			if escaped == releasePath {
+				if _, err := postJSON(r.Context(), fmt.Sprintf("%s/%d/claim", prefix, id), `{}`); err != nil {
+					_, _ = fmt.Fprintln(stderr, "catsrun task-proxy: claim task:", err)
+					http.Error(w, "task-proxy claim setup failed", http.StatusBadGateway)
+					return
+				}
+				r2.URL.Path = fmt.Sprintf("%s/%d/release", prefix, id)
+			} else {
+				r2.URL.Path = fmt.Sprintf("%s/%d/claim", prefix, id)
+			}
+			r2.URL.RawPath = ""
+			r = r2
+		}
+		proxy.ServeHTTP(w, r)
+	})
+
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+	ln, err := (&net.ListenConfig{}).Listen(ctx, "tcp", "127.0.0.1:0")
+	if err != nil {
+		return fmt.Errorf("listen: %w", err)
+	}
+	defer func() { _ = ln.Close() }()
+	if err := writeFileAtomic(portFile, ln.Addr().String()+"\n"); err != nil {
+		return err
+	}
+
+	srv := &http.Server{Handler: handler, ReadHeaderTimeout: 10 * time.Second}
+	go func() {
+		<-ctx.Done()
+		sctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = srv.Shutdown(sctx)
+	}()
+	if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		return err
+	}
+	return nil
 }

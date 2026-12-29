@@ -94,7 +94,7 @@ func TestRule_task_32(t *testing.T) {
 	})
 }
 
-func TestRule_task_42(t *testing.T) {
+func TestRule_task_41_42(t *testing.T) {
 	storetest.EachEngine(t, func(t *testing.T, env *storetest.Env) {
 		x := fixture.NewAgent(t, env)
 		list, other := fixture.NewCleanedTaskList(t, env, x), fixture.NewCleanedTaskList(t, env, x)
@@ -110,7 +110,7 @@ func TestRule_task_42(t *testing.T) {
 		check(t, err)
 		all10, next, _, err := s.List(t.Context(), q, list, Filter{}, 0, 10)
 		check(t, err)
-		if got.CommentCount != 5 || next != 0 || len(all10) != 1 || all10[0].TaskID != task || all10[0].CommentCount != 5 {
+		if !got.Ready || got.CommentCount != 5 || next != 0 || len(all10) != 1 || all10[0].TaskID != task || all10[0].CommentCount != 5 {
 			t.Fatalf("Get = %+v, List = %+v, next %d", got, all10, next)
 		}
 		one, err := s.Get(t.Context(), q, list, made[0])

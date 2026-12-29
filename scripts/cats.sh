@@ -26,6 +26,8 @@
 #                          bearer goes to /v1/* only.
 #   --ref-data PATH        CATS --refData YAML file
 #   --contract PATH        OpenAPI contract YAML file (default: api/openapi.yaml)
+#   --ignore-response-regex REGEX
+#                          CATS --ignoreResponseRegex scoped to this invocation
 #
 # The summary line is "cats: N run, P passed, F failed, W warnings (report: DIR)";
 # a run fails (exit 1) when F > 0, when CATS ran no tests, or when its report
@@ -70,10 +72,11 @@ usage: scripts/cats.sh --server http://127.0.0.1:<port> [options]
   --basic-file PATH     mode 0600 file holding one throwaway client_id:secret line, sent as HTTP Basic on /oauth/token
   --ref-data PATH       CATS --refData YAML file
   --contract PATH       OpenAPI contract YAML file (default: api/openapi.yaml)
+  --ignore-response-regex REGEX  CATS --ignoreResponseRegex scoped to this invocation
 EOF
 }
 
-server="" operations="" skip_operations="" fuzzers="" token_file="" basic_file="" ref_data="" contract_arg=""
+server="" operations="" skip_operations="" fuzzers="" token_file="" basic_file="" ref_data="" contract_arg="" ignore_regex=""
 
 while (($# > 0)); do
 	arg=$1
@@ -94,6 +97,7 @@ while (($# > 0)); do
 	--basic-file) basic_file=$val ;;
 	--ref-data) ref_data=$val ;;
 	--contract) contract_arg=$val ;;
+	--ignore-response-regex) ignore_regex=$val ;;
 	*) usage_err "unknown argument '$arg'" ;;
 	esac
 done
@@ -135,6 +139,9 @@ if [[ -n $skip_operations ]]; then
 fi
 if [[ -n $fuzzers ]]; then
 	check_list --fuzzers "$fuzzers" '[A-Za-z][A-Za-z0-9]{0,63}'
+fi
+if [[ -n $ignore_regex && ($ignore_regex == *$'\n'* || $ignore_regex == *$'\r'*) ]]; then
+	usage_err "--ignore-response-regex must not contain newlines"
 fi
 
 # check_dir PATH: real directory owned by this user, not group- or other-writable.
@@ -366,6 +373,9 @@ if [[ -n $headers_file ]]; then
 fi
 if [[ -n $ref_data ]]; then
 	cmd+=(--refData="$ref_data")
+fi
+if [[ -n $ignore_regex ]]; then
+	cmd+=(--ignoreResponseRegex="$ignore_regex")
 fi
 
 rc=0

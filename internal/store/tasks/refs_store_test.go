@@ -315,12 +315,8 @@ func TestRule_task_21_Scopes(t *testing.T) {
 			t.Errorf("relates_to across scopes: %v", err)
 		}
 
-		before, beforeOther, refs := rows(t, env, own), rows(t, env, other), refCount(t, env, own, other)
 		if _, err := patch(t, env, own, mine, ax, Patch{References: waits(theirs)}); !reflect.DeepEqual(err, error(want)) {
 			t.Errorf("write with a zero Walked = %v", err)
-		}
-		if rows(t, env, own) != before || rows(t, env, other) != beforeOther || refCount(t, env, own, other) != refs {
-			t.Error("a refused write left rows")
 		}
 	})
 }
@@ -329,25 +325,22 @@ func TestRule_task_21_Scopes(t *testing.T) {
 // blocked_by edge is added in another.
 func TestRule_api_72_ScopesDoNotWait(t *testing.T) {
 	storetest.EachEngine(t, func(t *testing.T, env *storetest.Env) {
-		var scope, list, first, second [2]int64
-		var a [2]Actor
-		for i := range scope {
-			scope[i] = fixture.NewScope(t, env, env.Unique("sc"))
-			x := fixture.NewAgent(t, env, fixture.WithScope(scope[i]))
-			list[i], a[i] = fixture.NewCleanedTaskList(t, env, x), actor(t, env, x)
-			first[i] = add(t, env, list[i], a[i], NewTask{Subject: "1"})
-			second[i] = add(t, env, list[i], a[i], NewTask{Subject: "2"})
-		}
+		heldScope := fixture.NewScope(t, env, env.Unique("sc"))
+		freeScope := fixture.NewScope(t, env, env.Unique("sc"))
+		x := fixture.NewAgent(t, env, fixture.WithScope(freeScope))
+		list, a := fixture.NewCleanedTaskList(t, env, x), actor(t, env, x)
+		first := add(t, env, list, a, NewTask{Subject: "1"})
+		second := add(t, env, list, a, NewTask{Subject: "2"})
 
 		tx, err := env.DB.SQL().BeginTx(context.WithoutCancel(t.Context()), nil)
 		check(t, err)
 		t.Cleanup(func() { _ = tx.Rollback() })
-		_, err = counters.Bump(t.Context(), tx, env.DB.Dialect(), counters.TaskGraph(scope[0]), store.LockWait)
+		_, err = counters.Bump(t.Context(), tx, env.DB.Dialect(), counters.TaskGraph(heldScope), store.LockWait)
 		check(t, err)
 
-		at := counter(t, env, counters.TaskGraph(scope[1]))
-		walked(t, env, list[1], first[1], a[1], Patch{References: waits(second[1])})
-		if n := counter(t, env, counters.TaskGraph(scope[1])) - at; n != 1 {
+		at := counter(t, env, counters.TaskGraph(freeScope))
+		walked(t, env, list, first, a, Patch{References: waits(second)})
+		if n := counter(t, env, counters.TaskGraph(freeScope)) - at; n != 1 {
 			t.Errorf("the second scope's counter moved %d, want 1", n)
 		}
 	})

@@ -23,10 +23,14 @@
 #      command line);
 #   6. runs scripts/cats.sh over a derived OpenAPI spec with RequestId inlined
 #      (restoring EmptyStringsInHeaders, OnlySpacesInHeaders and RemoveHeaders
-#      under CATS 16 / OpenAPI 3.1): every operation of api/cats-operations.txt
-#      with api/cats-gate-fuzzers.txt, the private_key_jwt profile on issueToken
-#      (happy path with a fresh signed assertion, then negative fuzzers), and
-#      every other operation of the contract with HappyPath alone (501);
+#      under CATS 16 / OpenAPI 3.1): the private_key_jwt profile on issueToken
+#      (happy path with a fresh signed assertion, then negative fuzzers), every
+#      operation of api/cats-operations.txt with api/cats-gate-fuzzers.txt
+#      (splitting updateTask and editMemory so only their NullValuesInFields and
+#      InvalidReferencesFields sub-phases carry narrowed ignoreResponseRegex,
+#      fronting claimTask/releaseTask with catsrun task-proxy for fresh tasks,
+#      and running a second createTask phase for top-level before), and every
+#      other operation of the contract with HappyPath alone (501);
 #   7. prints "cats-gate: N run, P passed, F failed, W warnings" over all phases,
 #      then the failing test names cats.sh printed. Exit 0 when no phase
 #      failed, 1 otherwise, 2 for a refused command line.
@@ -39,9 +43,10 @@
 # stops the server, drops the run (scripts/db-reset.sh with that run id) and
 # removes the temporary directory, in that order; a second signal during it is
 # ignored. Overlapping runs on one machine are kept apart by the run-scoped schema and a free port each. A
-# run killed outright (SIGKILL) leaves its directory, its server and its run:
+# run killed outright (SIGKILL) leaves its directory, its server (and task-proxy
+# if killed during claim-release) and its run:
 # the next run removes the directory of a dead gate, and make db-reset drops the
-# stale run; stop a leftover server by hand.
+# stale run; stop any leftover server or task-proxy by hand.
 set -euo pipefail
 set +xv
 set +a
@@ -144,10 +149,10 @@ chmod 700 "$tmp"
 printf '%s\n' "$$" >"$tmp/pid"
 
 server_pid=""
+proxy_pid=""
 cats_pid=""
 
 # stop_pid PID: TERM, a bounded wait, then KILL.
-# shellcheck disable=SC2329 # called by cleanup, which the trap runs
 stop_pid() {
 	local pid=$1 i=0
 	kill -TERM "$pid" 2>/dev/null || return 0
@@ -168,6 +173,10 @@ cleanup() {
 	if [[ -n $cats_pid ]]; then
 		stop_pid "$cats_pid"
 		cats_pid=""
+	fi
+	if [[ -n $proxy_pid ]]; then
+		stop_pid "$proxy_pid"
+		proxy_pid=""
 	fi
 	if [[ -n $server_pid ]]; then
 		stop_pid "$server_pid"
@@ -329,24 +338,30 @@ chmod 600 "$tmp/token"
 token=""
 
 # The task operations need a task list, and CATS' own channel is a chat one:
-# one list, a task each for updateTask, claimTask and releaseTask (claimed
-# here, so that a release has something to release), one each for the writes'
-# references and blocks to name, one for deferTask and undeferTask, and one
-# for deleteTask. Their ids replace the
-# @...@ words of api/cats-refdata.yml. The quotes go with the word: CATS sends a
-# quoted value of a nested field (references[0].task) as a string.
+# one list, a task each for updateTask (claimed and with a comment so reads
+# exercise non-empty comments and PATCH fuzzes status/owner/leased_until/after),
+# parent/sibling anchors, claimTask and releaseTask (proxied to fresh tasks per
+# request), references and blocks targets, deferTask/undeferTask, and deleteTask.
 printf 'header = "Authorization: Bearer %s"\n' "$(cat "$tmp/token")" >"$tmp/auth.curl"
-# post PATH BODY: the id of what the request made or changed.
+# post PATH BODY: the positive integer id of what the request made or changed.
 post() {
-	curl -q --noproxy '*' --silent --show-error --fail --max-time 15 -K "$tmp/auth.curl" \
-		-H 'Content-Type: application/json' -d "$2" "$server_url$1" | jq -er '.id'
+	local id
+	id=$(curl -q --noproxy '*' --silent --show-error --fail --max-time 15 -K "$tmp/auth.curl" \
+		-H 'Content-Type: application/json' -d "$2" "$server_url$1" | jq -er '.id') || return 1
+	[[ $id =~ ^[1-9][0-9]*$ ]] || die "unexpected id from $1"
+	printf '%s\n' "$id"
 }
+admin_id=$(curl -q --noproxy '*' --silent --show-error --fail --max-time 15 -K "$tmp/auth.curl" \
+	"$server_url/v1/whoami" | jq -er '.id') || die "could not read admin id from /v1/whoami"
+[[ $admin_id =~ ^[1-9][0-9]*$ ]] || die "unexpected admin id from /v1/whoami"
 list=$(post /v1/channels '{"name":"general/cats-tasks","kind":"tasks"}') || die "could not create the task list"
 tasks=()
-for _ in update claim release target blocked defer delete; do
+for _ in update claim release target blocked defer delete parent sibling; do
 	tasks+=("$(post "/v1/channels/$list/tasks" '{"subject":"cats"}')") || die "could not create a task"
 done
-post "/v1/channels/$list/tasks/${tasks[2]}/claim" '{}' >/dev/null || die "could not claim a task"
+# Claim @UPDATE_TASK@ (with future lease) and add a comment to it.
+post "/v1/channels/$list/tasks/${tasks[0]}/claim" '{"leased_until":"2099-01-01T00:00:00.000Z"}' >/dev/null || die "could not claim update task"
+post "/v1/channels/$list/tasks" "{\"subject\":\"cats-comment\",\"comment\":true,\"parent\":${tasks[0]}}" >/dev/null || die "could not create a comment"
 # The memory operations need a memory channel, a memory to edit and read and
 # one to delete.
 notes=$(post /v1/channels '{"name":"general/cats-notes","kind":"memory"}') || die "could not create the memory channel"
@@ -355,18 +370,24 @@ for _ in edit delete; do
 	memories+=("$(post "/v1/channels/$notes/memories" '{"content":"cats"}')") || die "could not create a memory"
 done
 rm -f "$tmp/auth.curl"
-sed -e "s/\"@TASK_LIST@\"/$list/" -e "s/\"@UPDATE_TASK@\"/${tasks[0]}/" -e "s/\"@CLAIM_TASK@\"/${tasks[1]}/" \
-	-e "s/\"@RELEASE_TASK@\"/${tasks[2]}/" -e "s/\"@TARGET_TASK@\"/${tasks[3]}/" -e "s/\"@BLOCKED_TASK@\"/${tasks[4]}/" \
-	-e "s/\"@DEFER_TASK@\"/${tasks[5]}/" -e "s/\"@DELETE_TASK@\"/${tasks[6]}/" \
-	-e "s/\"@MEMORY_CHANNEL@\"/$notes/" -e "s/\"@EDIT_MEMORY@\"/${memories[0]}/" -e "s/\"@DELETE_MEMORY@\"/${memories[1]}/" \
+sed -e "s/\"@ADMIN_ID@\"/$admin_id/g" \
+	-e "s/\"@TASK_LIST@\"/$list/g" -e "s/\"@UPDATE_TASK@\"/${tasks[0]}/g" -e "s/\"@CLAIM_TASK@\"/${tasks[1]}/g" \
+	-e "s/\"@RELEASE_TASK@\"/${tasks[2]}/g" -e "s/\"@TARGET_TASK@\"/${tasks[3]}/g" -e "s/\"@BLOCKED_TASK@\"/${tasks[4]}/g" \
+	-e "s/\"@DEFER_TASK@\"/${tasks[5]}/g" -e "s/\"@DELETE_TASK@\"/${tasks[6]}/g" \
+	-e "s/\"@PARENT_TASK@\"/${tasks[7]}/g" -e "s/\"@SIBLING_TASK@\"/${tasks[8]}/g" \
+	-e "s/\"@MEMORY_CHANNEL@\"/$notes/g" -e "s/\"@EDIT_MEMORY@\"/${memories[0]}/g" -e "s/\"@DELETE_MEMORY@\"/${memories[1]}/g" \
 	"$repo/api/cats-refdata.yml" >"$tmp/refdata.yml"
+# Second refData for createTask fuzzing `before` at the top level (mutually
+# exclusive with parent's non-top-level children), scoped to the POST block.
+sed -e '/^"POST \/v1\/channels\/{channel_id}\/tasks":$/,/^$/{s/parent: '"${tasks[7]}"'/parent: cats_remove_field/; s/before: cats_remove_field/before: '"${tasks[8]}"'/;}' \
+	"$tmp/refdata.yml" >"$tmp/refdata-before.yml"
 
 # 6. Fuzz. Each phase's output is kept and printed; its counts are summed.
 total=0 passed=0 failed=0 warnings=0 status=0
 run_cats_phase() {
-	local label=$1 rc=0 line
-	shift
-	"$repo/scripts/cats.sh" --server "$server_url" --contract "$tmp/openapi-cats.yaml" "$@" >"$tmp/phase.out" 2>&1 &
+	local label=$1 target_url=$2 rc=0 line
+	shift 2
+	"$repo/scripts/cats.sh" --server "$target_url" --contract "$tmp/openapi-cats.yaml" "$@" >"$tmp/phase.out" 2>&1 &
 	cats_pid=$!
 	wait "$cats_pid" || rc=$?
 	cats_pid=""
@@ -386,9 +407,28 @@ run_cats_phase() {
 phase() {
 	local label=$1
 	shift
-	run_cats_phase "$label" --token-file "$tmp/token" --basic-file "$tmp/basic" \
+	run_cats_phase "$label" "$server_url" --token-file "$tmp/token" --basic-file "$tmp/basic" \
 		--ref-data "$tmp/refdata.yml" "$@"
 }
+# Split out the operations that use narrowed per-fuzzer ignoreResponseRegex or
+# the fresh-task proxy so the main slice and HappyPath run with zero ignores.
+main_ops=()
+for op in "${ops[@]}"; do
+	case $op in
+	updateTask | editMemory | claimTask | releaseTask) ;;
+	*) main_ops+=("$op") ;;
+	esac
+done
+main_ops_csv=$(IFS=,; echo "${main_ops[*]}")
+base_fuzzers=()
+for f in "${fuzzers[@]}"; do
+	case $f in
+	NullValuesInFields | InvalidReferencesFields) ;;
+	*) base_fuzzers+=("$f") ;;
+	esac
+done
+base_fuzzers_csv=$(IFS=,; echo "${base_fuzzers[*]}")
+
 # private_key_jwt profile on POST /oauth/token (no Authorization header):
 # Run immediately after server startup so the freshly signed 5-minute assertion
 # cannot expire during the longer slice phase. HappyPath runs alone first while
@@ -397,10 +437,47 @@ phase() {
 # header fuzzers that fail 401 once the single-use jti is spent or auth params
 # are dropped) exercise malformed/extra/duplicate/bad-content-type requests
 # carrying client_id + client_assertion_type + client_assertion.
-run_cats_phase "jwt happy" --ref-data "$tmp/refdata-jwt.yml" --operations issueToken --fuzzers HappyPath
+run_cats_phase "jwt happy" "$server_url" --ref-data "$tmp/refdata-jwt.yml" --operations issueToken --fuzzers HappyPath
 jwt_neg_fuzzers="DummyContentTypeHeaders,DuplicateKeysFields,EmptyBody,MassAssignment,NewFields,NullBody,ReplacePrimitivesWithObjectsFields,UnsupportedContentTypesHeaders"
-run_cats_phase "jwt negative" --ref-data "$tmp/refdata-jwt.yml" --operations issueToken --fuzzers "$jwt_neg_fuzzers"
-phase "slice" --operations "$ops_csv" --fuzzers "$fuzzers_csv"
+run_cats_phase "jwt negative" "$server_url" --ref-data "$tmp/refdata-jwt.yml" --operations issueToken --fuzzers "$jwt_neg_fuzzers"
+phase "slice" --operations "$main_ops_csv" --fuzzers "$fuzzers_csv"
+phase "patch" --operations updateTask,editMemory --fuzzers "$base_fuzzers_csv"
+phase "patch-refs" --operations updateTask,editMemory --fuzzers InvalidReferencesFields \
+	--ignore-response-regex '"detail":"The operation rename_channel is not implemented\."'
+phase "updateTask-nulls" --operations updateTask --fuzzers NullValuesInFields \
+	--ignore-response-regex '"errors":\[\{"member":"subject","reason":"wrong_type"\}\]|"errors":\[\{"member":"status","reason":"cannot be removed"\}\]|"errors":\[\{"member":"owner","reason":"must be a live agent or human you can see"\}\]'
+phase "editMemory-nulls" --operations editMemory --fuzzers NullValuesInFields \
+	--ignore-response-regex '"errors":\[\{"member":"content","reason":"wrong_type"\}\]'
+
+# Start the loopback task-proxy solely for claimTask and releaseTask so each
+# authorized request hits a freshly created pending or claimed task.
+kill -0 "$server_pid" 2>/dev/null || die "server exited before claim-release phase"
+"$bin/catsrun" task-proxy --upstream "$server_url" --list "$list" \
+	--claim-id "${tasks[1]}" --release-id "${tasks[2]}" \
+	--token-file "$tmp/token" --port-file "$tmp/proxy.addr" >"$tmp/proxy.log" 2>&1 &
+proxy_pid=$!
+proxy_addr=""
+for _ in $(seq 1 100); do
+	if ! kill -0 "$proxy_pid" 2>/dev/null; then
+		tail -n 20 "$tmp/proxy.log" >&2
+		proxy_pid=""
+		die "task-proxy stopped before it answered"
+	fi
+	if [[ -s $tmp/proxy.addr ]]; then
+		IFS= read -r proxy_addr <"$tmp/proxy.addr" || true
+		[[ -n $proxy_addr ]] && break
+	fi
+	sleep 0.1
+done
+[[ -n $proxy_addr ]] || die "task-proxy did not publish its listen address"
+proxy_url="http://$proxy_addr"
+run_cats_phase "claim-release" "$proxy_url" --token-file "$tmp/token" \
+	--ref-data "$tmp/refdata.yml" --operations claimTask,releaseTask --fuzzers "$fuzzers_csv"
+stop_pid "$proxy_pid"
+proxy_pid=""
+
+run_cats_phase "createTask-before" "$server_url" --token-file "$tmp/token" \
+	--ref-data "$tmp/refdata-before.yml" --operations createTask --fuzzers "$fuzzers_csv"
 phase "501 only" --skip-operations "$ops_csv" --fuzzers HappyPath
 
 echo "cats-gate: $total run, $passed passed, $failed failed, $warnings warnings"
