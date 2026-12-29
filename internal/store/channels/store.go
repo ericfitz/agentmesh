@@ -176,7 +176,59 @@ func (s *Store) LockLive(ctx context.Context, tx *sql.Tx, id int64) (Channel, er
 	return s.Get(ctx, tx, locked)
 }
 
-// Hide tombstones a channel and frees its name. The caller holds LockLive.
+// Rename changes a live channel's name and nothing else (channel-11). The caller
+// holds LockScopes for the new name and LockLive. The errors are CreateChannel's.
+func (s *Store) Rename(ctx context.Context, tx *sql.Tx, ch Channel, newName string) error {
+	scope, _, err := s.nameScope(ctx, tx, newName)
+	if err != nil {
+		return err
+	}
+	// The scope never changes (access-32).
+	if own, scoped := ch.View.ScopeID(); scope.Valid != scoped || scope.Int64 != own {
+		return ErrScopeName
+	}
+	p := s.db.Dialect().Placeholder
+	_, err = tx.ExecContext(ctx, "UPDATE channels SET name = "+p(1)+", live_name = "+p(2)+" WHERE id = "+p(3), newName, newName, ch.View.ID()) //nolint:gosec // dialect placeholders only
+	if s.db.Class(err) == dialect.UniqueViolation {
+		return ErrNameTaken
+	}
+	if err != nil {
+		return s.db.Describe("channels: rename", err)
+	}
+	return nil
+}
+
+// SetCatchup stores the channel's catch-up bound; nil clears it (delivery-41).
+// The caller holds LockLive.
+func (s *Store) SetCatchup(ctx context.Context, tx *sql.Tx, id int64, bound *int64) error {
+	p := s.db.Dialect().Placeholder
+	if _, err := tx.ExecContext(ctx, "UPDATE channels SET catchup_max_messages = "+p(1)+" WHERE id = "+p(2), nullable(bound), id); err != nil { //nolint:gosec // dialect placeholders only
+		return s.db.Describe("channels: set catch-up bound", err)
+	}
+	return nil
+}
+
+// SetRetention replaces the channel's retention overrides (channel-16). The
+// caller holds LockLive.
+func (s *Store) SetRetention(ctx context.Context, tx *sql.Tx, id int64, r Retention) error {
+	p := s.db.Dialect().Placeholder
+	if _, err := tx.ExecContext(ctx, "UPDATE channels SET chat_days = "+p(1)+", task_revision_days = "+p(2)+", memory_days = "+p(3)+", idle_days = "+p(4)+" WHERE id = "+p(5), //nolint:gosec // dialect placeholders only
+		nullable(r.ChatDays), nullable(r.TaskRevisionDays), nullable(r.MemoryDays), nullable(r.IdleDays), id); err != nil {
+		return s.db.Describe("channels: set retention", err)
+	}
+	return nil
+}
+
+func nullable(v *int64) sql.NullInt64 {
+	if v == nil {
+		return sql.NullInt64{}
+	}
+	return sql.NullInt64{Int64: *v, Valid: true}
+}
+
+// Hide tombstones a channel, frees its name and removes its bootstrap binding
+// (channel-12, identity-68). The caller holds LockLive, and before it
+// LockPrefixes for a channel that may have a binding (any but an inbox).
 func (s *Store) Hide(ctx context.Context, tx *sql.Tx, id int64) error {
 	d := s.db.Dialect()
 	stmt := "UPDATE channels SET deleted_at = " + d.Now() + ", live_name = NULL WHERE id = " + d.Placeholder(1) + " AND live_name IS NOT NULL" //nolint:gosec // Only dialect SQL is interpolated.
@@ -190,6 +242,9 @@ func (s *Store) Hide(ctx context.Context, tx *sql.Tx, id int64) error {
 	}
 	if n == 0 {
 		return ports.ErrNotFound
+	}
+	if _, err := tx.ExecContext(ctx, "DELETE FROM bootstrap_bindings WHERE entry_kind = 'channel' AND object_id = "+d.Placeholder(1), id); err != nil { //nolint:gosec // dialect placeholder only
+		return s.db.Describe("channels: remove binding", err)
 	}
 	return nil
 }

@@ -474,18 +474,14 @@ func TestRule_identity_68_NeverAdopts(t *testing.T) {
 			t.Fatalf("existing identity %s unexpectedly became admin after rejected apply", liveAg)
 		}
 
-		// 6. Hide bound channel + remove its binding -> next apply recreates it with a new binding.
+		// 6. A deleted channel takes its binding along, so the next apply recreates it with a new binding.
 		var oldChID int64
 		if err := env.DB.SQL().QueryRowContext(t.Context(),
 			"SELECT object_id FROM bootstrap_bindings WHERE entry_kind = 'channel' AND entry_name = "+p(1), boundCh).Scan(&oldChID); err != nil {
 			t.Fatal(err)
 		}
 		if err := env.DB.InTx(t.Context(), func(tx *sql.Tx) error {
-			if _, err := tx.ExecContext(t.Context(), "UPDATE channels SET live_name = NULL, deleted_at = "+d.Now()+" WHERE id = "+p(1), oldChID); err != nil { //nolint:gosec // test SQL with dialect placeholder; id is bound
-				return err
-			}
-			_, err := tx.ExecContext(t.Context(), "DELETE FROM bootstrap_bindings WHERE entry_kind = 'channel' AND object_id = "+p(1), oldChID) //nolint:gosec // test SQL with dialect placeholder; id is bound
-			return err
+			return channels.NewStore(env.DB).Hide(t.Context(), tx, oldChID)
 		}); err != nil {
 			t.Fatal(err)
 		}

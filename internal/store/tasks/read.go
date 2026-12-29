@@ -376,9 +376,9 @@ func (s *Store) Show(ctx context.Context, q dialect.Queryer, items []Item, reada
 	slices.Sort(targets)
 	targets = slices.Compact(targets)
 
-	lists := map[int64]int64{} // a target that has a row, to its list
+	lists := map[int64]int64{} // a target that has a row, to its live list
 	err := s.grouped(ctx, q, "tasks: target lists", targets, func(b *dialect.Binder, group []int64) string {
-		return "SELECT id, channel_id FROM tasks WHERE id IN " + in(b, group)
+		return "SELECT h.id, h.channel_id FROM tasks h JOIN channels c ON c.id = h.channel_id AND c.live_name IS NOT NULL WHERE h.id IN " + in(b, group)
 	}, func(rows *sql.Rows) error {
 		var id, list int64
 		err := rows.Scan(&id, &list)

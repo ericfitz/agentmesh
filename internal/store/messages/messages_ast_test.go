@@ -68,7 +68,7 @@ func violations(t *testing.T, name string, src any) []string {
 }
 
 // TestRule_message_03_NoUpdatePath: no SQL of the package updates messages
-// (message-03; redaction, message-34, lands with its own task and rule).
+// (message-03) but redact.go's (message-34).
 func TestRule_message_03_NoUpdatePath(t *testing.T) {
 	files, err := filepath.Glob("*.go")
 	if err != nil {
@@ -76,7 +76,7 @@ func TestRule_message_03_NoUpdatePath(t *testing.T) {
 	}
 	checked := 0
 	for _, f := range files {
-		if strings.HasSuffix(f, "_test.go") {
+		if strings.HasSuffix(f, "_test.go") || f == "redact.go" {
 			continue
 		}
 		src, err := os.ReadFile(f) //nolint:gosec // f comes from a glob of this directory

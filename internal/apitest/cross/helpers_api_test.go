@@ -5,6 +5,7 @@ package cross
 import (
 	"crypto/sha256"
 	"encoding/json"
+	"fmt"
 	"testing"
 	"time"
 
@@ -29,7 +30,14 @@ func sweepWrites(t *testing.T, in *apitest.Instance, admin, person fixture.Agent
 	}}
 	ch := channelRequests(fixture.NewChannel(t, in.Env, admin))
 	reqs["sendMessage"] = ch["sendMessage"]
-	reqs["changeAcl"] = managementRequests(fixture.NewChannel(t, in.Env, admin))["changeAcl"]
+	for _, id := range []string{"changeAcl", "renameChannel", "deleteChannel", "setChannelCatchupBound", "setChannelRetention"} {
+		reqs[id] = managementRequests(fixture.NewChannel(t, in.Env, admin))[id]
+	}
+	var sent api.SendResult
+	if st := in.JSON(t, "POST", ch["sendMessage"].path, &admin, ch["sendMessage"].body, &sent); st != 201 {
+		t.Fatalf("message setup HTTP %d", st)
+	}
+	reqs["redactMessage"] = accessRequest{"POST", fmt.Sprintf("%s/%d/redact", ch["sendMessage"].path, sent.Seq), nil}
 	reqs["subscribe"] = ch["subscribe"]
 	sub := channelRequests(fixture.NewChannel(t, in.Env, admin))["subscribe"]
 	if st, _ := sub.do(t, in, &admin); st != 200 {

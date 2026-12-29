@@ -236,13 +236,10 @@ func TestRule_api_13_Operations(t *testing.T) {
 	// The server rejects these operations without reading their bodies.
 	// Check the examples separately so a malformed body can't go unnoticed.
 	bodies := map[string]string{
-		"addAdmin":               `{"identity":1}`,
-		"addUser":                `{"identity":1}`,
-		"renameChannel":          `{"name":"general/renamed"}`,
-		"setChannelCatchupBound": `{"catchup_max_messages":100}`,
-		"setChannelRetention":    `{"chat_days":30}`,
-		"setStatus":              `{"tag":"implementing","text":"sample"}`,
-		"subscribeTags":          `{"tags":["release"]}`,
+		"addAdmin":      `{"identity":1}`,
+		"addUser":       `{"identity":1}`,
+		"setStatus":     `{"tag":"implementing","text":"sample"}`,
+		"subscribeTags": `{"tags":["release"]}`,
 	}
 	in := apitest.StartReal(t)
 	admin := fixture.NewAgent(t, in.Env, fixture.WithAdmin())
@@ -276,8 +273,8 @@ func TestRule_api_13_Operations(t *testing.T) {
 			checkUnsupported(t, st, raw, "The operation "+op.Name+" is not implemented.")
 		})
 	}
-	if outside != 21 {
-		t.Fatalf("outside slice = %d, want 21", outside)
+	if outside != 16 {
+		t.Fatalf("outside slice = %d, want 16", outside)
 	}
 }
 

@@ -95,6 +95,12 @@ func managementRequests(id int64) map[string]accessRequest {
 	return map[string]accessRequest{
 		"getAcl":    {"GET", path + "/acl", nil},
 		"changeAcl": {"PATCH", path + "/acl", `{"entries":[{"group":"humans","permissions":["read"]}]}`},
+
+		"renameChannel":          {"PATCH", path, map[string]string{"name": fmt.Sprintf("general/renamed-%d", id)}},
+		"deleteChannel":          {"DELETE", path, nil},
+		"setChannelCatchupBound": {"PUT", path + "/catchup-bound", `{"catchup_max_messages":5}`},
+		"setChannelRetention":    {"PUT", path + "/retention", `{"chat_days":5}`},
+		"redactMessage":          {"POST", path + "/messages/1/redact", nil},
 	}
 }
 

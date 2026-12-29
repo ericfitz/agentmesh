@@ -14,6 +14,7 @@ import (
 	"github.com/ericfitz/agentmesh/internal/middleware"
 	"github.com/ericfitz/agentmesh/internal/problem"
 	"github.com/ericfitz/agentmesh/internal/store/channels"
+	"github.com/ericfitz/agentmesh/internal/store/messages"
 	"github.com/ericfitz/agentmesh/internal/store/ports"
 )
 
@@ -253,4 +254,319 @@ func (h Handlers) ChangeAcl(ctx context.Context, req api.ChangeAclRequestObject)
 		return nil, err
 	}
 	return api.ChangeAcl204Response{}, nil
+}
+
+// RenameChannel changes the name and nothing else (channel-11).
+func (h Handlers) RenameChannel(ctx context.Context, req api.RenameChannelRequestObject) (api.RenameChannelResponseObject, error) {
+	p, err := kit.Principal(ctx)
+	if err != nil {
+		return nil, err
+	}
+	ch, acl, sub, err := h.s.Channels.Load(ctx, h.d.DB.SQL(), p.IdentityID(), req.ChannelId)
+	if err != nil {
+		return nil, kit.Problem(h.d, err)
+	}
+	dec, err := access.DecideChannel(&p, "rename_channel", ch.View, acl, sub, h.d.Settings.Access)
+	if err != nil {
+		return nil, kit.Problem(h.d, err)
+	}
+	if !dec.Allowed() {
+		return nil, problem.New(dec.Code(), dec.Refusal())
+	}
+	kit.NoteChannel(ctx, ch.View)
+	header := req.Params.AgentmeshSession
+	if ch.View.Kind() == access.ChannelInbox {
+		return nil, kit.SessionBeforeError(ctx, h.d, p, header, inboxFixed())
+	}
+	if req.Body == nil {
+		return nil, kit.SessionBeforeError(ctx, h.d, p, header, invalid("name", "required"))
+	}
+	out, _, err := h.manage(ctx, &p, manage{
+		op: "rename_channel", channel: req.ChannelId, status: http.StatusOK,
+		session: func(ctx context.Context) (*access.SessionView, error) { return kit.Session(ctx, h.d, p, header) },
+		lock: func(ctx context.Context, tx *sql.Tx) (managed, error) {
+			if err := channels.LockScopes(ctx, tx, h.d.DB, &p, req.Body.Name); err != nil {
+				return managed{}, err
+			}
+			lp, rows, err := kit.LockCaller(ctx, h.d, tx, p, p.IdentityID())
+			if err != nil {
+				return managed{}, err
+			}
+			ch, acl, err := h.lockChannel(ctx, tx, req.ChannelId)
+			if err != nil {
+				return managed{}, err
+			}
+			current, err := access.DecideChannel(&lp, "rename_channel", ch.View, acl, sub, h.d.Settings.Access)
+			if err != nil {
+				return managed{}, err
+			}
+			if !current.Allowed() {
+				return managed{}, kit.Denied(current)
+			}
+			return managed{principal: lp, rows: rows, channel: ch}, nil
+		},
+		change: func(ctx context.Context, tx *sql.Tx, l managed, session *access.SessionView) (api.Channel, error) {
+			out, old := toChannel(l.channel), l.channel.View.Name()
+			if out.Name = req.Body.Name; out.Name == old {
+				return out, nil
+			}
+			if err := h.s.Channels.Rename(ctx, tx, l.channel, out.Name); err != nil {
+				res, err := createFailure(err)
+				if res.Problem != nil {
+					return out, res.Problem
+				}
+				return out, err
+			}
+			detail, err := json.Marshal(api.Notice{Kind: "renamed", OldName: &old, NewName: &out.Name})
+			if err != nil {
+				return out, err
+			}
+			return out, h.appendEvent(ctx, tx, l, session, "notice", detail)
+		},
+	})
+	if err != nil {
+		return nil, err
+	}
+	return api.RenameChannel200JSONResponse{Body: out}, nil
+}
+
+// DeleteChannel hides the channel and everything in it at once (channel-12);
+// maintenance purges the data. A repeat is not_found, like any request on it.
+func (h Handlers) DeleteChannel(ctx context.Context, req api.DeleteChannelRequestObject) (_ api.DeleteChannelResponseObject, err error) {
+	p, err := kit.Principal(ctx)
+	if err != nil {
+		return nil, err
+	}
+	ch, acl, sub, err := h.s.Channels.Load(ctx, h.d.DB.SQL(), p.IdentityID(), req.ChannelId)
+	if err != nil {
+		return nil, kit.Problem(h.d, err)
+	}
+	dec, err := access.DecideChannel(&p, "delete_channel", ch.View, acl, sub, h.d.Settings.Access)
+	if err != nil {
+		return nil, kit.Problem(h.d, err)
+	}
+	if !dec.Allowed() {
+		return nil, problem.New(dec.Code(), dec.Refusal())
+	}
+	kit.NoteChannel(ctx, ch.View)
+	attempt := kit.BeginAttempt(ctx, h.d.Log, "delete_channel")
+	defer attempt.Finish(&err)
+	attempt.Target(targetID(req.ChannelId))
+	header := req.Params.AgentmeshSession
+	if ch.View.Kind() == access.ChannelInbox {
+		return nil, kit.SessionBeforeError(ctx, h.d, p, header, inboxFixed())
+	}
+	_, replayed, err := h.manage(ctx, &p, manage{
+		op: "delete_channel", channel: req.ChannelId, status: http.StatusNoContent,
+		session: func(ctx context.Context) (*access.SessionView, error) { return kit.Session(ctx, h.d, p, header) },
+		lock: func(ctx context.Context, tx *sql.Tx) (managed, error) {
+			// A starting replica that applies its bootstrap file holds this row.
+			if err := channels.LockPrefixes(ctx, tx, h.d.DB); err != nil {
+				return managed{}, err
+			}
+			lp, rows, err := kit.LockCaller(ctx, h.d, tx, p, p.IdentityID())
+			if err != nil {
+				return managed{}, err
+			}
+			ch, acl, err := h.lockChannel(ctx, tx, req.ChannelId)
+			if err != nil {
+				return managed{}, err
+			}
+			current, err := access.DecideChannel(&lp, "delete_channel", ch.View, acl, sub, h.d.Settings.Access)
+			if err != nil {
+				return managed{}, err
+			}
+			if !current.Allowed() {
+				return managed{}, kit.Denied(current)
+			}
+			return managed{principal: lp, rows: rows, channel: ch}, nil
+		},
+		change: func(ctx context.Context, tx *sql.Tx, _ managed, _ *access.SessionView) (api.Channel, error) {
+			return api.Channel{}, h.s.Channels.Hide(ctx, tx, req.ChannelId)
+		},
+	})
+	if replayed {
+		attempt.Skip() // the first attempt was audited
+	}
+	if err != nil {
+		return nil, err
+	}
+	return api.DeleteChannel204Response{}, nil
+}
+
+// SetChannelCatchupBound stores or clears the catch-up bound (delivery-41).
+func (h Handlers) SetChannelCatchupBound(ctx context.Context, req api.SetChannelCatchupBoundRequestObject) (api.SetChannelCatchupBoundResponseObject, error) {
+	p, err := kit.Principal(ctx)
+	if err != nil {
+		return nil, err
+	}
+	ch, acl, sub, err := h.s.Channels.Load(ctx, h.d.DB.SQL(), p.IdentityID(), req.ChannelId)
+	if err != nil {
+		return nil, kit.Problem(h.d, err)
+	}
+	dec, err := access.DecideChannel(&p, "set_channel_catchup_bound", ch.View, acl, sub, h.d.Settings.Access)
+	if err != nil {
+		return nil, kit.Problem(h.d, err)
+	}
+	if !dec.Allowed() {
+		return nil, problem.New(dec.Code(), dec.Refusal())
+	}
+	kit.NoteChannel(ctx, ch.View)
+	header := req.Params.AgentmeshSession
+	if req.Body == nil {
+		return nil, kit.SessionBeforeError(ctx, h.d, p, header, invalid("(body)", "required"))
+	}
+	out, _, err := h.manage(ctx, &p, manage{
+		op: "set_channel_catchup_bound", channel: req.ChannelId, status: http.StatusOK,
+		session: func(ctx context.Context) (*access.SessionView, error) { return kit.Session(ctx, h.d, p, header) },
+		lock: func(ctx context.Context, tx *sql.Tx) (managed, error) {
+			lp, rows, err := kit.LockCaller(ctx, h.d, tx, p, p.IdentityID())
+			if err != nil {
+				return managed{}, err
+			}
+			ch, acl, err := h.lockChannel(ctx, tx, req.ChannelId)
+			if err != nil {
+				return managed{}, err
+			}
+			current, err := access.DecideChannel(&lp, "set_channel_catchup_bound", ch.View, acl, sub, h.d.Settings.Access)
+			if err != nil {
+				return managed{}, err
+			}
+			if !current.Allowed() {
+				return managed{}, kit.Denied(current)
+			}
+			return managed{principal: lp, rows: rows, channel: ch}, nil
+		},
+		change: func(ctx context.Context, tx *sql.Tx, l managed, _ *access.SessionView) (api.Channel, error) {
+			l.channel.CatchupMax = big(req.Body.CatchupMaxMessages)
+			return toChannel(l.channel), h.s.Channels.SetCatchup(ctx, tx, req.ChannelId, l.channel.CatchupMax)
+		},
+	})
+	if err != nil {
+		return nil, err
+	}
+	return api.SetChannelCatchupBound200JSONResponse{Body: out}, nil
+}
+
+// SetChannelRetention replaces the retention overrides (channel-16). They are
+// stored and returned; nothing is deleted by age yet.
+func (h Handlers) SetChannelRetention(ctx context.Context, req api.SetChannelRetentionRequestObject) (_ api.SetChannelRetentionResponseObject, err error) {
+	p, err := kit.Principal(ctx)
+	if err != nil {
+		return nil, err
+	}
+	ch, acl, sub, err := h.s.Channels.Load(ctx, h.d.DB.SQL(), p.IdentityID(), req.ChannelId)
+	if err != nil {
+		return nil, kit.Problem(h.d, err)
+	}
+	dec, err := access.DecideChannel(&p, "set_channel_retention", ch.View, acl, sub, h.d.Settings.Access)
+	if err != nil {
+		return nil, kit.Problem(h.d, err)
+	}
+	if !dec.Allowed() {
+		return nil, problem.New(dec.Code(), dec.Refusal())
+	}
+	kit.NoteChannel(ctx, ch.View)
+	attempt := kit.BeginAttempt(ctx, h.d.Log, "set_channel_retention")
+	defer attempt.Finish(&err)
+	attempt.Target(targetID(req.ChannelId))
+	header := req.Params.AgentmeshSession
+	if req.Body == nil {
+		return nil, kit.SessionBeforeError(ctx, h.d, p, header, invalid("(body)", "required"))
+	}
+	out, replayed, err := h.manage(ctx, &p, manage{
+		op: "set_channel_retention", channel: req.ChannelId, status: http.StatusOK,
+		session: func(ctx context.Context) (*access.SessionView, error) { return kit.Session(ctx, h.d, p, header) },
+		lock: func(ctx context.Context, tx *sql.Tx) (managed, error) {
+			lp, rows, err := kit.LockCaller(ctx, h.d, tx, p, p.IdentityID())
+			if err != nil {
+				return managed{}, err
+			}
+			ch, acl, err := h.lockChannel(ctx, tx, req.ChannelId)
+			if err != nil {
+				return managed{}, err
+			}
+			current, err := access.DecideChannel(&lp, "set_channel_retention", ch.View, acl, sub, h.d.Settings.Access)
+			if err != nil {
+				return managed{}, err
+			}
+			if !current.Allowed() {
+				return managed{}, kit.Denied(current)
+			}
+			return managed{principal: lp, rows: rows, channel: ch}, nil
+		},
+		change: func(ctx context.Context, tx *sql.Tx, l managed, _ *access.SessionView) (api.Channel, error) {
+			b := req.Body
+			l.channel.Retention = channels.Retention{ChatDays: big(b.ChatDays), TaskRevisionDays: big(b.TaskRevisionDays), MemoryDays: big(b.MemoryDays), IdleDays: big(b.IdleDays)}
+			return toChannel(l.channel), h.s.Channels.SetRetention(ctx, tx, req.ChannelId, l.channel.Retention)
+		},
+	})
+	if replayed {
+		attempt.Skip() // the first attempt was audited
+	}
+	if err != nil {
+		return nil, err
+	}
+	return api.SetChannelRetention200JSONResponse{Body: out}, nil
+}
+
+// RedactMessage removes a chat message's text for good (message-34).
+func (h Handlers) RedactMessage(ctx context.Context, req api.RedactMessageRequestObject) (api.RedactMessageResponseObject, error) {
+	p, err := kit.Principal(ctx)
+	if err != nil {
+		return nil, err
+	}
+	ch, acl, sub, err := h.s.Channels.Load(ctx, h.d.DB.SQL(), p.IdentityID(), req.ChannelId)
+	if err != nil {
+		return nil, kit.Problem(h.d, err)
+	}
+	dec, err := access.DecideChannel(&p, "redact_message", ch.View, acl, sub, h.d.Settings.Access)
+	if err != nil {
+		return nil, kit.Problem(h.d, err)
+	}
+	if !dec.Allowed() {
+		return nil, problem.New(dec.Code(), dec.Refusal())
+	}
+	kit.NoteChannel(ctx, ch.View)
+	header := req.Params.AgentmeshSession
+	_, _, err = h.manage(ctx, &p, manage{
+		op: "redact_message", channel: req.ChannelId, status: http.StatusNoContent,
+		session: func(ctx context.Context) (*access.SessionView, error) { return kit.Session(ctx, h.d, p, header) },
+		lock: func(ctx context.Context, tx *sql.Tx) (managed, error) {
+			lp, rows, err := kit.LockCaller(ctx, h.d, tx, p, p.IdentityID())
+			if err != nil {
+				return managed{}, err
+			}
+			ch, acl, err := h.lockChannel(ctx, tx, req.ChannelId)
+			if err != nil {
+				return managed{}, err
+			}
+			current, err := access.DecideChannel(&lp, "redact_message", ch.View, acl, sub, h.d.Settings.Access)
+			if err != nil {
+				return managed{}, err
+			}
+			if !current.Allowed() {
+				return managed{}, kit.Denied(current)
+			}
+			return managed{principal: lp, rows: rows, channel: ch}, nil
+		},
+		change: func(ctx context.Context, tx *sql.Tx, l managed, session *access.SessionView) (api.Channel, error) {
+			changed, err := h.s.Messages.Redact(ctx, tx, req.ChannelId, req.Seq)
+			if errors.Is(err, messages.ErrNotChat) {
+				return api.Channel{}, problem.New(problem.Conflict, "Only a chat message can be redacted.")
+			}
+			if err != nil || !changed {
+				return api.Channel{}, err
+			}
+			detail, err := json.Marshal(api.Notice{Kind: "redacted", Seq: &req.Seq})
+			if err != nil {
+				return api.Channel{}, err
+			}
+			return api.Channel{}, h.appendEvent(ctx, tx, l, session, "notice", detail)
+		},
+	})
+	if err != nil {
+		return nil, err
+	}
+	return api.RedactMessage204Response{}, nil
 }

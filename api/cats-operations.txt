@@ -48,3 +48,8 @@ restoreMemory
 clearMemoryFlag
 getAcl
 changeAcl
+renameChannel
+deleteChannel
+setChannelCatchupBound
+setChannelRetention
+redactMessage

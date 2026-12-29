@@ -60,14 +60,18 @@ func (s *Store) seedCursors(ctx context.Context, tx *sql.Tx, id int64, params Op
 	// When the age filter removes even the newest one, advance to that seq.
 	// With no skipped message leave the mark itself (seqs need not be dense).
 	args := []any{id}
-	keep := "recent.seq"
+	// The bound of each channel is the lowest of the server's setting, the
+	// request and the channel's own (delivery-41, delivery-43): n limits the
+	// read, and kept drops what is beyond the channel's own.
+	const kept = "recent.rn<=COALESCE(ch.catchup_max_messages,recent.rn)"
+	keep := "CASE WHEN " + kept + " THEN recent.seq END"
 	switch params.Backlog {
 	case "", "recent":
 		if s.opts.CatchupMaxAge < time.Hour || s.opts.CatchupMaxAge > 8760*time.Hour {
 			return errors.New("delivery: invalid catch-up age")
 		}
 		args = append(args, -s.opts.CatchupMaxAge.Milliseconds())
-		keep = "CASE WHEN recent.created_at>" + d.NowPlusMillis(p(len(args))) + " THEN recent.seq END"
+		keep = "CASE WHEN " + kept + " AND recent.created_at>" + d.NowPlusMillis(p(len(args))) + " THEN recent.seq END"
 	case "all":
 	default:
 		return errors.New("delivery: invalid backlog")
@@ -81,12 +85,12 @@ func (s *Store) seedCursors(ctx context.Context, tx *sql.Tx, id int64, params Op
  FROM (
   SELECT s.id AS sub_id,COALESCE(s.acked_seq,s.start_seq) AS mark,
    ` + first + ` AS first_new,tail.oldest_kept,tail.newest
-  FROM subscriptions s
+  FROM subscriptions s JOIN channels ch ON ch.id=s.channel_id
   CROSS JOIN LATERAL (
    SELECT MIN(` + keep + `) AS oldest_kept,MAX(recent.seq) AS newest
-   FROM (
+   FROM (SELECT r.seq,r.created_at,ROW_NUMBER() OVER (ORDER BY r.seq DESC) AS rn FROM (
     ` + tail + d.Limit(p(len(args)-1)) + `
-   ) recent
+   ) r) recent
   ) tail
   WHERE s.identity_id=` + p(len(args)) + ") positions"
 	if _, err := tx.ExecContext(ctx, stmt, args...); err != nil {

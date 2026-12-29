@@ -116,28 +116,32 @@ func LockScopes(ctx context.Context, tx *sql.Tx, db *store.DB, caller *access.Pr
 	return nil
 }
 
+// nameScope is the scope a channel name belongs to and its state (access-31),
+// or none.
+func (s *Store) nameScope(ctx context.Context, tx *sql.Tx, n string) (scope sql.NullInt64, state string, err error) {
+	first, err := component(n)
+	if err != nil || name.Reserved(first) {
+		return scope, "", err
+	}
+	id, state, err := identities.NewStore(s.db, identities.Seams{}).ScopeByName(ctx, tx, first)
+	if errors.Is(err, ports.ErrNotFound) {
+		return scope, "", nil
+	}
+	if err != nil {
+		return scope, "", err
+	}
+	if first == n {
+		return scope, "", ErrScopeName
+	}
+	return sql.NullInt64{Int64: id, Valid: true}, state, nil
+}
+
 // scopeFor resolves the name even when the creator is unscoped. Check
 // membership before revealing whether a matching namespace has closed.
 func (s *Store) scopeFor(ctx context.Context, tx *sql.Tx, c ports.NewChannel) (sql.NullInt64, error) {
-	first, err := component(c.Name)
+	scope, state, err := s.nameScope(ctx, tx, c.Name)
 	if err != nil {
-		return sql.NullInt64{}, err
-	}
-	var scope sql.NullInt64
-	var state string
-	if !name.Reserved(first) {
-		ids := identities.NewStore(s.db, identities.Seams{})
-		id, st, err := ids.ScopeByName(ctx, tx, first)
-		if err != nil && !errors.Is(err, ports.ErrNotFound) {
-			return scope, err
-		}
-		if err == nil {
-			if first == c.Name {
-				return scope, ErrScopeName
-			}
-			scope = sql.NullInt64{Int64: id, Valid: true}
-			state = st
-		}
+		return scope, err
 	}
 	if c.ScopeID != nil && (!scope.Valid || scope.Int64 != *c.ScopeID) {
 		return scope, ErrScopeName

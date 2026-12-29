@@ -31,6 +31,15 @@ func toChannel(c channels.Channel) api.Channel {
 
 func targetID(id int64) string { return strconv.FormatInt(id, 10) }
 
+// big is small's inverse, for the store.
+func big(v *int) *int64 {
+	if v == nil {
+		return nil
+	}
+	n := int64(*v)
+	return &n
+}
+
 // small is a stored override as the API's int; the columns' checks bound it.
 func small(v *int64) *int {
 	if v == nil {

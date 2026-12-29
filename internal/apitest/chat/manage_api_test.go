@@ -9,10 +9,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/ericfitz/agentmesh/internal/access"
 	"github.com/ericfitz/agentmesh/internal/api"
 	"github.com/ericfitz/agentmesh/internal/apitest"
-	"github.com/ericfitz/agentmesh/internal/store/channels"
 	"github.com/ericfitz/agentmesh/internal/store/fixture"
 )
 
@@ -67,32 +65,13 @@ func lines(entries []api.AclEntry) []string {
 	return out
 }
 
-func messagesOf(t *testing.T, in *apitest.Instance, a fixture.Agent, ch int64) []api.Message {
-	t.Helper()
-	var out api.HistoryPage
-	if status := in.JSON(t, "GET", channelURL(ch)+"/messages", &a, nil, &out); status != 200 {
-		t.Fatalf("history: %d", status)
-	}
-	return out.Items
-}
-
-// entry is a stored grant for the fixtures.
-func entry(t *testing.T, id int64, perms ...string) access.Entry {
-	t.Helper()
-	e, err := channels.CreationEntry(id, "", perms)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return e
-}
-
 // TestRule_access_23: a change sets the named principals exactly, leaves the
 // others, and is recorded with the ACL before and after (access-12); a change
 // that changes nothing is not.
 func TestRule_access_23(t *testing.T) {
 	in := apitest.StartReal(t)
 	a, b := fixture.NewAgent(t, in.Env), fixture.NewAgent(t, in.Env)
-	ch := fixture.NewChannel(t, in.Env, a, entry(t, a.ID, "read", "admin"))
+	ch := fixture.NewChannel(t, in.Env, a, messageGrant(t, a, "read", "admin"))
 	mine := fmt.Sprintf("%d: [read admin]", a.ID)
 	if got := aclOf(t, in, a, ch); !reflect.DeepEqual(got, []string{mine}) {
 		t.Fatalf("ACL %v", got)
@@ -106,7 +85,7 @@ func TestRule_access_23(t *testing.T) {
 		t.Fatalf("ACL %v, want %v", got, want)
 	}
 	changeACL(t, in, a, ch, 204, "", grant(b.ID, "write"), grant("humans"))
-	items := messagesOf(t, in, a, ch)
+	items := history(t, in, a, ch, "").Items
 	if len(items) != 1 || items[0].Type != "acl_change" || items[0].Sender != a.ID || items[0].Content != nil || items[0].AclChange == nil {
 		t.Fatalf("messages %+v", items)
 	}
@@ -125,7 +104,7 @@ func TestRule_access_19(t *testing.T) {
 	in := apitest.StartReal(t)
 	a, b := fixture.NewAgent(t, in.Env), fixture.NewAgent(t, in.Env)
 	human, admin := fixture.NewAgent(t, in.Env, fixture.WithHuman()), fixture.NewAgent(t, in.Env, fixture.WithAdmin())
-	ch := fixture.NewChannel(t, in.Env, a, entry(t, a.ID, "read", "admin"), entry(t, b.ID, "read"), entry(t, human.ID, "read", "admin"), entry(t, admin.ID, "read"))
+	ch := fixture.NewChannel(t, in.Env, a, messageGrant(t, a, "read", "admin"), messageGrant(t, b, "read"), messageGrant(t, human, "read", "admin"), messageGrant(t, admin, "read"))
 	changeACL(t, in, a, ch, 204, "", grant("everyone", "read"), grant("admins", "read"), grant("humans", "read"))
 	before := aclOf(t, in, a, ch)
 	for _, who := range []any{human.ID, admin.ID, "everyone", "admins", "humans"} {
@@ -162,7 +141,7 @@ func TestRule_access_20_ChangeACL(t *testing.T) {
 func TestRule_access_21(t *testing.T) {
 	in := apitest.StartReal(t)
 	a, b, admin := fixture.NewAgent(t, in.Env), fixture.NewAgent(t, in.Env), fixture.NewAgent(t, in.Env, fixture.WithAdmin())
-	ch := fixture.NewChannel(t, in.Env, a, entry(t, a.ID, "admin"), entry(t, b.ID, "write"))
+	ch := fixture.NewChannel(t, in.Env, a, messageGrant(t, a, "admin"), messageGrant(t, b, "write"))
 	for _, x := range []fixture.Agent{a, b} {
 		status, raw := in.Do(t, "GET", channelURL(ch)+"/acl", &x, nil)
 		wantProblem(t, in, status, raw, 403, "forbidden")
@@ -185,7 +164,7 @@ func TestRule_access_21(t *testing.T) {
 func TestChangeACL_Replay(t *testing.T) {
 	in := apitest.StartReal(t)
 	a, admin := fixture.NewAgent(t, in.Env), fixture.NewAgent(t, in.Env, fixture.WithAdmin())
-	ch := fixture.NewChannel(t, in.Env, a, entry(t, a.ID, "read", "admin"))
+	ch := fixture.NewChannel(t, in.Env, a, messageGrant(t, a, "read", "admin"))
 	body, key := obj{"entries": []obj{grant("everyone", "read")}}, in.Env.Unique("key")
 	send := func(want int) {
 		t.Helper()
@@ -210,7 +189,7 @@ func TestChangeACL_Replay(t *testing.T) {
 func TestRule_message_13_Receive(t *testing.T) {
 	in := apitest.StartReal(t)
 	a, b := fixture.NewAgent(t, in.Env), fixture.NewAgent(t, in.Env)
-	ch := fixture.NewChannel(t, in.Env, a, entry(t, a.ID, "admin"), entry(t, b.ID, "read"))
+	ch := fixture.NewChannel(t, in.Env, a, messageGrant(t, a, "admin"), messageGrant(t, b, "read"))
 	if status, raw := in.Do(t, "PUT", channelURL(ch)+"/subscription", &b, nil); status != 200 {
 		t.Fatalf("subscribe: %d %s", status, apitest.Redact(raw))
 	}
@@ -220,5 +199,180 @@ func TestRule_message_13_Receive(t *testing.T) {
 	var batch api.Batch
 	if err := json.Unmarshal(raw, &batch); err != nil || status != 200 || len(batch.Messages) != 1 || batch.Messages[0].AclChange == nil {
 		t.Fatalf("receive: %d %s", status, apitest.Redact(raw))
+	}
+}
+
+// TestRule_channel_11: a rename keeps the id, frees the old name, is announced,
+// and obeys the creation rules; the scope never changes (access-32).
+func TestRule_channel_11(t *testing.T) {
+	in := apitest.StartReal(t)
+	area, elsewhere := in.Env.Unique("area"), in.Env.Unique("elsewhere")
+	scope := fixture.NewScope(t, in.Env, area)
+	fixture.NewScope(t, in.Env, elsewhere)
+	a, admin := fixture.NewAgent(t, in.Env, fixture.WithScope(scope)), fixture.NewAgent(t, in.Env, fixture.WithAdmin())
+	ch, taken := createChat(t, in, a, chatBody(area+"/old")), area+"/taken"
+	createChat(t, in, a, chatBody(taken))
+	rename := func(who fixture.Agent, id int64, name string, want int, code string) {
+		t.Helper()
+		status, raw := in.Do(t, "PATCH", channelURL(id), &who, obj{"name": name})
+		if code != "" {
+			wantProblem(t, in, status, raw, want, code)
+			return
+		}
+		var c api.Channel
+		if err := json.Unmarshal(raw, &c); err != nil || status != want || c.Id != id || c.Name != name {
+			t.Fatalf("rename: %d %s", status, apitest.Redact(raw))
+		}
+	}
+	rename(a, ch, taken, 409, "conflict")
+	for _, bad := range []string{elsewhere + "/x", "general/x", area, "dm/x"} {
+		rename(admin, ch, bad, 400, "validation")
+	}
+	rename(admin, createChat(t, in, admin, chatBody("general/"+in.Env.Unique("free"))), area+"/in", 400, "validation")
+	rename(admin, a.InboxID, area+"/inbox", 409, "conflict")
+	rename(a, ch, area+"/new", 200, "")
+	rename(a, ch, area+"/new", 200, "")
+	items := history(t, in, a, ch, "").Items
+	if len(items) != 1 || items[0].Type != "notice" || items[0].Notice == nil || items[0].Notice.Kind != "renamed" ||
+		*items[0].Notice.OldName != area+"/old" || *items[0].Notice.NewName != area+"/new" {
+		t.Fatalf("messages %+v", items)
+	}
+	createChat(t, in, a, chatBody(area+"/old"))
+	b := fixture.NewAgent(t, in.Env, fixture.WithScope(scope))
+	rename(b, ch, area+"/mine", 403, "forbidden")
+}
+
+// TestRule_channel_12: a delete hides everything at once, frees the name, and a
+// repeat is not_found, with or without its key.
+func TestRule_channel_12(t *testing.T) {
+	in := apitest.StartReal(t)
+	a, b := fixture.NewAgent(t, in.Env), fixture.NewAgent(t, in.Env)
+	name := "general/" + in.Env.Unique("gone")
+	ch := createChat(t, in, a, chatBody(name))
+	word := in.Env.Unique("word")
+	send(t, in, a, ch, obj{"content": word})
+	del := func(who fixture.Agent, id int64, headers ...string) (int, []byte) {
+		t.Helper()
+		return in.Do(t, "DELETE", channelURL(id), &who, nil, headers...)
+	}
+	status, raw := del(b, ch)
+	wantProblem(t, in, status, raw, 403, "forbidden")
+	key := in.Env.Unique("key")
+	if status, raw := del(a, ch, "Idempotency-Key", key); status != 204 || len(raw) != 0 {
+		t.Fatalf("delete: %d %s", status, apitest.Redact(raw))
+	}
+	for _, headers := range [][]string{nil, {"Idempotency-Key", key}} {
+		status, raw := del(a, ch, headers...)
+		wantProblem(t, in, status, raw, 404, "not_found")
+	}
+	invisible(t, in, a, ch)
+	status, raw = in.Do(t, "GET", messagesURL(ch), &a, nil)
+	wantProblem(t, in, status, raw, 404, "not_found")
+	if status, raw := in.Do(t, "POST", "/v1/search", &a, obj{"query": word}); status != 200 || strings.Contains(string(raw), `"seq"`) {
+		t.Fatalf("search: %d %s", status, apitest.Redact(raw))
+	}
+	if again := createChat(t, in, a, chatBody(name)); again == ch {
+		t.Fatal("the id was reused")
+	}
+	admin := fixture.NewAgent(t, in.Env, fixture.WithAdmin())
+	status, raw = del(admin, a.InboxID)
+	wantProblem(t, in, status, raw, 409, "conflict")
+}
+
+// TestRule_channel_16: an administrator replaces the overrides as a whole and
+// get_channel returns them (channel-18); a channel admin may not. The catch-up
+// bound (delivery-41) is the channel admin's.
+func TestRule_channel_16(t *testing.T) {
+	in := apitest.StartReal(t)
+	a, admin := fixture.NewAgent(t, in.Env), fixture.NewAgent(t, in.Env, fixture.WithAdmin())
+	ch := createChat(t, in, a, chatBody("general/"+in.Env.Unique("kept")))
+	put := func(who fixture.Agent, what string, body obj) api.Channel {
+		t.Helper()
+		var c api.Channel
+		if status := in.JSON(t, "PUT", channelURL(ch)+"/"+what, &who, body, &c); status != 200 {
+			t.Fatalf("%s: %d", what, status)
+		}
+		if got := channelGet(t, in, a, ch); !reflect.DeepEqual(got, c) {
+			t.Fatalf("answered %+v, stored %+v", c, got)
+		}
+		return c
+	}
+	status, raw := in.Do(t, "PUT", channelURL(ch)+"/retention", &a, obj{"chat_days": 1})
+	wantProblem(t, in, status, raw, 403, "forbidden")
+	if r := put(admin, "retention", obj{"chat_days": 1, "idle_days": 36500}).Retention; r == nil || *r.ChatDays != 1 || *r.IdleDays != 36500 || r.MemoryDays != nil {
+		t.Fatalf("retention %+v", r)
+	}
+	if r := put(admin, "retention", obj{"memory_days": 7}).Retention; r == nil || r.ChatDays != nil || *r.MemoryDays != 7 {
+		t.Fatalf("retention %+v, want it replaced", r)
+	}
+	if c := put(a, "catchup-bound", obj{"catchup_max_messages": 5}); c.CatchupMaxMessages == nil || *c.CatchupMaxMessages != 5 {
+		t.Fatalf("bound %+v", c)
+	}
+	put(admin, "retention", obj{})
+	if c := put(a, "catchup-bound", obj{}); c.CatchupMaxMessages != nil || c.Retention != nil {
+		t.Fatalf("not cleared: %+v", c)
+	}
+}
+
+// TestRule_message_34: a redacted message keeps its place and loses its text
+// everywhere; the redaction is announced once.
+func TestRule_message_34(t *testing.T) {
+	in := apitest.StartReal(t)
+	a, b := fixture.NewAgent(t, in.Env), fixture.NewAgent(t, in.Env)
+	ch := createChat(t, in, a, chatBody("general/"+in.Env.Unique("room")))
+	other := createChat(t, in, a, chatBody("general/"+in.Env.Unique("other")))
+	if status, raw := in.Do(t, "PUT", channelURL(ch)+"/subscription", &b, nil); status != 200 {
+		t.Fatalf("subscribe: %d %s", status, apitest.Redact(raw))
+	}
+	secret := in.Env.Unique("secret")
+	seq := send(t, in, b, ch, obj{"content": secret, "subject": secret, "metadata": obj{"k": secret}}).Seq
+	reply := send(t, in, a, ch, obj{"content": "answer", "reply_to": seq}).Seq
+	redact := func(who fixture.Agent, channel, seq int64) (int, []byte) {
+		t.Helper()
+		return in.Do(t, "POST", fmt.Sprintf("%s/%d/redact", messagesURL(channel), seq), &who, nil)
+	}
+	status, raw := redact(b, ch, seq) // its sender, without admin
+	wantProblem(t, in, status, raw, 403, "forbidden")
+	status, raw = redact(a, other, seq)
+	wantProblem(t, in, status, raw, 404, "not_found")
+	for range 2 {
+		if status, raw := redact(a, ch, seq); status != 204 || len(raw) != 0 {
+			t.Fatalf("redact: %d %s", status, apitest.Redact(raw))
+		}
+	}
+	items := history(t, in, a, ch, "?after=1").Items
+	if len(items) != 3 {
+		t.Fatalf("%d messages, want the two and one notice", len(items))
+	}
+	if m := items[0]; m.Seq != seq || !m.Redacted || m.Content != nil || m.Subject != nil || m.Metadata != nil || m.Sender != b.ID {
+		t.Fatalf("redacted message %+v", m)
+	}
+	if m := items[1]; m.Seq != reply || m.ThreadRoot != seq || m.Redacted {
+		t.Fatalf("reply %+v", m)
+	}
+	n := items[2]
+	if n.Type != "notice" || n.Notice.Kind != "redacted" || *n.Notice.Seq != seq {
+		t.Fatalf("notice %+v", n)
+	}
+	status, raw = redact(a, ch, n.Seq)
+	wantProblem(t, in, status, raw, 409, "conflict")
+	session := fixture.OpenSession(t, in.Env, b)
+	for what, call := range map[string]func() (int, []byte){
+		"receive": func() (int, []byte) { return in.Do(t, "POST", "/v1/sessions/"+session+"/receive", &b, obj{}) },
+		"search":  func() (int, []byte) { return in.Do(t, "POST", "/v1/search", &a, obj{"query": secret}) },
+	} {
+		if status, raw := call(); status != 200 || strings.Contains(string(raw), secret) {
+			t.Errorf("%s after redaction: %d, text present: %v", what, status, strings.Contains(string(raw), secret))
+		}
+	}
+	d := in.Env.DB.Dialect()
+	for table, stmt := range map[string]string{
+		"message_metadata": "SELECT COUNT(*) FROM message_metadata WHERE seq = " + d.Placeholder(1),
+		"search row":       "SELECT COUNT(*) FROM messages WHERE search_id IS NOT NULL AND seq = " + d.Placeholder(1),
+	} {
+		var n int
+		if err := in.Env.DB.SQL().QueryRowContext(t.Context(), stmt, seq).Scan(&n); err != nil || n != 0 {
+			t.Errorf("%s: %d rows left, %v", table, n, err)
+		}
 	}
 }

@@ -103,11 +103,12 @@ func (s *Store) Owner(ctx context.Context, q dialect.Queryer, p access.Principal
 
 // blockedSQL is the SQL condition that the task of head alias h is blocked: its
 // current revision has a blocked_by reference to a task that exists, is not a
-// comment and is open, in whatever list (task-33, task-41). No access is
+// comment and is open, in whatever live list (task-33, task-41, channel-12). No access is
 // involved, and no target's status leaves the database. It binds its argument,
 // so its text goes where q is.
 func blockedSQL(q *dialect.Binder, h string) string {
 	return "EXISTS (SELECT 1 FROM task_revision_refs f JOIN tasks b ON b.id = f.target_id" +
+		" JOIN channels bc ON bc.id = b.channel_id AND bc.live_name IS NOT NULL" +
 		" WHERE f.task_id = " + h + ".id AND f.revision = " + h + ".revision AND f.ref_type = 'blocked_by'" +
 		" AND b.is_comment = " + q.Bind(q.D.Bool(false)) + " AND b.status NOT IN ('completed', 'rejected'))"
 }

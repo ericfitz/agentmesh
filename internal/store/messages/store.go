@@ -1,7 +1,7 @@
 // Package messages stores messages: Append writes a chat message and
 // AppendTasks task revisions, History and BySeqs read them. A message is
 // immutable once written (message-03), so no statement of this package updates
-// the messages table.
+// the messages table but Redact's.
 package messages
 
 import (

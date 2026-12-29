@@ -23,7 +23,8 @@ type Stores struct {
 }
 
 // Implemented names, by exact operationId, the operations Handlers implements.
-var Implemented = []string{"createChannel", "getChannel", "listChannels", "sendMessage", "getHistory", "createScope", "getAcl", "changeAcl"}
+var Implemented = []string{"createChannel", "getChannel", "listChannels", "sendMessage", "getHistory", "createScope", "getAcl", "changeAcl",
+	"renameChannel", "deleteChannel", "setChannelCatchupBound", "setChannelRetention", "redactMessage"}
 
 // Unsupported lists the inputs of those operations that the server does not
 // implement (api-13).
