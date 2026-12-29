@@ -29,7 +29,7 @@ type Actor struct {
 	Context  map[string]string
 	Charge   func(stored int64) error
 	Readable map[int64]bool // the lists the writer may read, for Show; a list with no entry is not readable
-	Walked   Walked         // the walk made before the locks, when the request made one
+	Walked   Walked         // the proof from Walk before the locks; see Walked
 }
 
 // Create adds a task or comment to the list.
@@ -294,7 +294,7 @@ func (s *Store) write(ctx context.Context, tx *sql.Tx, a Actor, nodes []Node, cu
 	// scopes, or count per connected group of lists, when their dependency
 	// writes queue.
 	if newEdge {
-		scope, err := s.scope(ctx, tx, next.ChannelID) // before the counter
+		scope, err := s.scope(ctx, tx, next.ChannelID)
 		if err != nil {
 			return Item{}, err
 		}

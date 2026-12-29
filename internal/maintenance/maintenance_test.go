@@ -23,14 +23,20 @@ type answer struct {
 // fake drives the loop one tick at a time: each take is sent on takes and
 // waits for its answer, and each pass is sent on ran and waits for its result.
 type fake struct {
-	takes    chan take
-	answers  chan answer
-	ran      chan struct{}
-	results  chan error
-	released chan string
+	takes        chan take
+	answers      chan answer
+	ran          chan struct{}
+	results      chan error
+	released     chan string
+	panicTake    bool
+	panicRelease bool
 }
 
 func (f *fake) TakeLease(ctx context.Context, holder string, ttl time.Duration) (bool, error) {
+	if f.panicTake {
+		f.panicTake = false
+		panic("secret take payload")
+	}
 	select {
 	case f.takes <- take{holder, ttl}:
 	case <-ctx.Done():
@@ -41,6 +47,9 @@ func (f *fake) TakeLease(ctx context.Context, holder string, ttl time.Duration) 
 }
 
 func (f *fake) ReleaseLease(ctx context.Context, holder string) error {
+	if f.panicRelease {
+		panic("secret release payload")
+	}
 	f.released <- holder
 	return ctx.Err() // its own context has not ended
 }
@@ -58,7 +67,10 @@ func (f *fake) pass(ctx context.Context) error {
 // start runs the loop until the test calls stop, which waits for it.
 func start(t *testing.T) (f *fake, log *bytes.Buffer, stop func()) {
 	t.Helper()
-	f = &fake{make(chan take), make(chan answer), make(chan struct{}), make(chan error), make(chan string, 1)}
+	f = &fake{
+		takes: make(chan take), answers: make(chan answer),
+		ran: make(chan struct{}), results: make(chan error), released: make(chan string, 1),
+	}
 	log = &bytes.Buffer{}
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan struct{})
@@ -123,5 +135,60 @@ func TestRun_EndsDuringPass(t *testing.T) {
 	}
 	if log.Len() != 0 {
 		t.Errorf("log: %s", log.String())
+	}
+}
+
+func TestRun_RecoversPanic(t *testing.T) {
+	f := &fake{
+		takes: make(chan take), answers: make(chan answer),
+		ran: make(chan struct{}), results: make(chan error), released: make(chan string, 1),
+		panicTake: true,
+	}
+	var log bytes.Buffer
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	panicked := false
+	pass := func(ctx context.Context) error {
+		if !panicked {
+			panicked = true
+			panic("secret pass payload")
+		}
+		return f.pass(ctx)
+	}
+	go func() {
+		defer close(done)
+		Run(ctx, f, time.Millisecond, pass, slog.New(slog.NewTextHandler(&log, nil)))
+	}()
+
+	// First tick panics in TakeLease; second tick runs pass, which panics;
+	// third tick runs pass normally, proving the loop stayed alive.
+	first := f.next(t, answer{held: true})
+	second := f.next(t, answer{held: true})
+	<-f.ran
+	f.results <- nil
+	cancel()
+	<-done
+
+	if first.holder == "" || first != second {
+		t.Errorf("takes %+v and %+v", first, second)
+	}
+	if got := <-f.released; got != first.holder {
+		t.Errorf("released %q, want %q", got, first.holder)
+	}
+	out := log.String()
+	if strings.Count(out, "level=ERROR") != 2 || strings.Count(out, `msg="maintenance panic"`) != 2 || strings.Count(out, "panic_type=string") != 2 {
+		t.Errorf("log: %s", out)
+	}
+	if strings.Contains(out, "secret") {
+		t.Errorf("log leaked panic value: %s", out)
+	}
+
+	// A panic in ReleaseLease is also recovered during shutdown.
+	log.Reset()
+	rctx, rcancel := context.WithCancel(t.Context())
+	rcancel()
+	Run(rctx, &fake{panicRelease: true}, time.Millisecond, func(context.Context) error { return nil }, slog.New(slog.NewTextHandler(&log, nil)))
+	if out := log.String(); strings.Count(out, "level=ERROR") != 1 || strings.Count(out, `msg="maintenance panic"`) != 1 || strings.Count(out, "panic_type=string") != 1 || strings.Contains(out, "secret") {
+		t.Errorf("release panic log: %s", out)
 	}
 }

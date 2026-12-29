@@ -1,9 +1,9 @@
 // Package counters is the gapless counters, one row each in the table
-// counters: the server-wide ones, seeded with the schema, and the dependency
-// counter of each scope. Names come from this package; a missing row is an
-// error. A bump locks its row until the transaction ends, so a
-// caller bumps a counter last in its transaction, with as few round trips
-// after it as it can.
+// counters: the seeded rows (commit_order, watch, and task_graph for lists
+// outside every scope) and the dependency counter of each scope. Names come
+// from this package; a missing row is an error. A bump locks its row until the
+// transaction ends, so a caller bumps a counter last in its transaction, with
+// as few round trips after it as it can.
 package counters
 
 import (
@@ -32,7 +32,7 @@ func TaskGraph(scope int64) string {
 	return "task_graph/" + strconv.FormatInt(scope, 10)
 }
 
-// Create inserts the counter name at 0, with last_created_at d.Now(). A scope's is inserted with the scope.
+// Create inserts counter name at 0 (called when creating a scope).
 func Create(ctx context.Context, tx *sql.Tx, d dialect.Dialect, name string) error {
 	stmt := "INSERT INTO counters (name, value, last_created_at) VALUES (" + d.Placeholder(1) + ", 0, " + d.Now() + ")" //nolint:gosec // dialect text only; the name is bound
 	if _, err := tx.ExecContext(ctx, stmt, name); err != nil {
