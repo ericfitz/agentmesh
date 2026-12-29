@@ -126,7 +126,7 @@ func TestRule_api_04_Responses(t *testing.T) {
 		check(id, accessRequest{"GET", path, nil}, nil)
 	}
 	for id, path := range map[string]string{
-		"whoami": "/v1/whoami", "listIdentities": "/v1/identities", "listEnrollmentTokens": "/v1/enrollment-tokens", "listChannels": "/v1/channels",
+		"whoami": "/v1/whoami", "listIdentities": "/v1/identities", "listEnrollmentTokens": "/v1/enrollment-tokens", "listChannels": "/v1/channels", "listScopes": "/v1/scopes",
 	} {
 		check(id, accessRequest{"GET", path, nil}, &admin)
 	}

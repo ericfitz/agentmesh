@@ -53,3 +53,6 @@ deleteChannel
 setChannelCatchupBound
 setChannelRetention
 redactMessage
+listScopes
+markScopeDone
+retireScope

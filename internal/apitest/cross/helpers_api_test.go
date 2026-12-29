@@ -24,6 +24,14 @@ func sweepWrites(t *testing.T, in *apitest.Instance, admin, person fixture.Agent
 	scope := fixture.NewScope(t, in.Env, in.Env.Unique("scope"))
 	reqs := adminRequests(in, fixture.NewAgent(t, in.Env).ID, createToken(t, in, admin), scope)
 	delete(reqs, "listEnrollmentTokens")
+	delete(reqs, "listScopes")
+	// Each scope write has its own scope; only a done one can be retired.
+	reqs["markScopeDone"] = adminRequests(in, 0, 0, fixture.NewScope(t, in.Env, in.Env.Unique("ending")))["markScopeDone"]
+	ended := adminRequests(in, 0, 0, fixture.NewScope(t, in.Env, in.Env.Unique("ended")))
+	if st, _ := ended["markScopeDone"].do(t, in, &admin); st != 200 {
+		t.Fatalf("scope setup HTTP %d", st)
+	}
+	reqs["retireScope"] = ended["retireScope"]
 	reqs["retireIdentity"] = adminRequests(in, fixture.NewAgent(t, in.Env).ID, 0, scope)["retireIdentity"]
 	reqs["createChannel"] = accessRequest{"POST", "/v1/channels", map[string]any{
 		"name": "general/" + in.Env.Unique("empty"), "kind": "chat", "acl": []any{},

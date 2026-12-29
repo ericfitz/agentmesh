@@ -226,6 +226,37 @@ func nullable(v *int64) sql.NullInt64 {
 	return sql.NullInt64{Int64: *v, Valid: true}
 }
 
+// HideScope hides every live channel of a scope, inboxes included (access-34).
+// The caller holds LockPrefixes and the scope's row, and the scope is not open,
+// so no channel can join it.
+func (s *Store) HideScope(ctx context.Context, tx *sql.Tx, scopeID int64) error {
+	rows, err := tx.QueryContext(ctx, "SELECT id FROM channels WHERE scope_id = "+s.db.Dialect().Placeholder(1)+" AND live_name IS NOT NULL ORDER BY id", scopeID) //nolint:gosec // dialect placeholder only
+	if err != nil {
+		return s.db.Describe("channels: scope channels", err)
+	}
+	defer func() { _ = rows.Close() }()
+	var ids []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return s.db.Describe("channels: scan scope channel", err)
+		}
+		ids = append(ids, id)
+	}
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+		return s.db.Describe("channels: scope channels", err)
+	}
+	for _, id := range ids {
+		if _, err := s.LockLive(ctx, tx, id); err != nil {
+			return err
+		}
+		if err := s.Hide(ctx, tx, id); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // Hide tombstones a channel, frees its name and removes its bootstrap binding
 // (channel-12, identity-68). The caller holds LockLive, and before it
 // LockPrefixes for a channel that may have a binding (any but an inbox).

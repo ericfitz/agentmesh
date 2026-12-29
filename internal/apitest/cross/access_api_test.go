@@ -76,6 +76,9 @@ func adminRequests(in *apitest.Instance, identity, token, scope int64) map[strin
 		"createEnrollmentToken": {"POST", "/v1/enrollment-tokens", map[string]any{"uses": 1, "scope": scope}},
 		"listEnrollmentTokens":  {"GET", "/v1/enrollment-tokens", nil},
 		"revokeEnrollmentToken": {"POST", fmt.Sprintf("/v1/enrollment-tokens/%d/revoke", token), nil},
+		"listScopes":            {"GET", "/v1/scopes", nil},
+		"markScopeDone":         {"POST", fmt.Sprintf("/v1/scopes/%d/done", scope), nil},
+		"retireScope":           {"POST", fmt.Sprintf("/v1/scopes/%d/retire", scope), nil},
 	}
 }
 

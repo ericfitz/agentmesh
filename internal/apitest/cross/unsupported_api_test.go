@@ -273,8 +273,8 @@ func TestRule_api_13_Operations(t *testing.T) {
 			checkUnsupported(t, st, raw, "The operation "+op.Name+" is not implemented.")
 		})
 	}
-	if outside != 16 {
-		t.Fatalf("outside slice = %d, want 16", outside)
+	if outside != 13 {
+		t.Fatalf("outside slice = %d, want 13", outside)
 	}
 }
 

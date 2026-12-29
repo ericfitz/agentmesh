@@ -171,15 +171,24 @@ type Scope struct {
 
 // ScopeByID returns a scope, or ports.ErrNotFound when absent.
 func (s *Store) ScopeByID(ctx context.Context, q dialect.Queryer, id int64) (Scope, error) {
-	out := Scope{ID: id}
-	var done, retired sql.NullTime
-	err := q.QueryRowContext(ctx, "SELECT name, state, created_at, done_at, retired_at FROM scopes WHERE id = "+s.db.Dialect().Placeholder(1), id).
-		Scan(&out.Name, &out.State, &out.CreatedAt, &done, &retired)
+	out, err := scanScope(q.QueryRowContext(ctx, "SELECT "+scopeColumns+" FROM scopes WHERE id = "+s.db.Dialect().Placeholder(1), id).Scan) //nolint:gosec // constant columns and a dialect placeholder
 	if errors.Is(err, sql.ErrNoRows) {
 		return Scope{}, ports.ErrNotFound
 	}
 	if err != nil {
 		return Scope{}, s.db.Describe("identities: scope by id", err)
+	}
+	out.ID = id
+	return out, nil
+}
+
+const scopeColumns = "name, state, created_at, done_at, retired_at"
+
+func scanScope(scan func(dest ...any) error) (Scope, error) {
+	var out Scope
+	var done, retired sql.NullTime
+	if err := scan(&out.Name, &out.State, &out.CreatedAt, &done, &retired); err != nil {
+		return Scope{}, err
 	}
 	if err := checkScopeState(out.State); err != nil {
 		return Scope{}, err
