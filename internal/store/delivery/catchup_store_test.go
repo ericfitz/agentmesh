@@ -204,7 +204,7 @@ func TestRule_delivery_43_LowerOfTheTwo(t *testing.T) {
 func TestRule_delivery_41_ChannelBound(t *testing.T) {
 	storetest.EachEngine(t, func(t *testing.T, env *storetest.Env) {
 		w := newWindow(t, env, 4)
-		bound := func(n *int64) {
+		bound := func(n *int) {
 			t.Helper()
 			if err := env.DB.InTx(t.Context(), func(tx *sql.Tx) error {
 				return channels.NewStore(env.DB).SetCatchup(t.Context(), tx, w.sub.ChannelID, n)
@@ -212,7 +212,7 @@ func TestRule_delivery_41_ChannelBound(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		two, many := int64(2), int64(10000)
+		two, many := 2, 10000
 		bound(&two)
 		w.open(t, "recent", 3, 0, w.seq[2]-1, w.seq[0])
 		w.open(t, "all", 3, 1, w.seq[3]-1, w.seq[0])

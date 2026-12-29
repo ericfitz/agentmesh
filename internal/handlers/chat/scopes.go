@@ -179,7 +179,7 @@ func (h Handlers) MarkScopeDone(ctx context.Context, req api.MarkScopeDoneReques
 		case "retired":
 			return ports.IdemResult{Problem: problem.New(problem.Conflict, "The scope is retired.")}, nil
 		case "open":
-			if err := ids.MarkScopeDone(ctx, tx, scope.ID); err != nil {
+			if err := ids.MarkScope(ctx, tx, scope.ID, "done"); err != nil {
 				return ports.IdemResult{}, err
 			}
 			if scope, err = ids.ScopeByID(ctx, tx, scope.ID); err != nil {

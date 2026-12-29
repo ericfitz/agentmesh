@@ -61,14 +61,14 @@ type Channel struct {
 	View       access.ChannelView
 	CreatorID  *int64
 	CreatedAt  time.Time
-	CatchupMax *int64 // catchup_max_messages (delivery-41); nil: unset
+	CatchupMax *int // catchup_max_messages (delivery-41); nil: unset
 	Retention  Retention
 }
 
 // Retention is a channel's retention overrides in days (channel-16); nil: the
 // server's setting.
 type Retention struct {
-	ChatDays, TaskRevisionDays, MemoryDays, IdleDays *int64
+	ChatDays, TaskRevisionDays, MemoryDays, IdleDays *int
 }
 
 // LiveName returns the active name for the bootstrap binding check.
@@ -125,11 +125,13 @@ type scanner interface{ Scan(...any) error }
 func scanChannel(row scanner, extra ...any) (Channel, error) {
 	var id, admin int64
 	var n, kind string
-	var scope, creator, owner, ownerScope, catchup, chat, task, memory, idle sql.NullInt64
+	var scope, creator, owner, ownerScope sql.NullInt64
+	var out Channel
+	r := &out.Retention
 	var ownerName, ownerKind sql.NullString
 	var retired sql.NullTime
 	var created time.Time
-	dest := []any{&id, &n, &kind, &scope, &creator, &created, &catchup, &chat, &task, &memory, &idle, &owner, &ownerName, &ownerKind, &admin, &ownerScope, &retired}
+	dest := []any{&id, &n, &kind, &scope, &creator, &created, &out.CatchupMax, &r.ChatDays, &r.TaskRevisionDays, &r.MemoryDays, &r.IdleDays, &owner, &ownerName, &ownerKind, &admin, &ownerScope, &retired}
 	if err := row.Scan(append(dest, extra...)...); err != nil {
 		return Channel{}, err
 	}
@@ -138,8 +140,9 @@ func scanChannel(row scanner, extra ...any) (Channel, error) {
 		v := access.NewIdentityView(owner.Int64, ownerName.String, access.Kind(ownerKind.String), admin == 1, optional(ownerScope), retired.Valid)
 		o = &v
 	}
-	return Channel{View: access.NewChannelView(id, n, access.ChannelKind(kind), optional(scope), o, false), CreatorID: optional(creator), CreatedAt: created.UTC(), CatchupMax: optional(catchup),
-		Retention: Retention{ChatDays: optional(chat), TaskRevisionDays: optional(task), MemoryDays: optional(memory), IdleDays: optional(idle)}}, nil
+	out.View = access.NewChannelView(id, n, access.ChannelKind(kind), optional(scope), o, false)
+	out.CreatorID, out.CreatedAt = optional(creator), created.UTC()
+	return out, nil
 }
 
 // Get reads a live channel. Hidden and missing channels have the same answer.
@@ -200,7 +203,7 @@ func (s *Store) Rename(ctx context.Context, tx *sql.Tx, ch Channel, newName stri
 
 // SetCatchup stores the channel's catch-up bound; nil clears it (delivery-41).
 // The caller holds LockLive.
-func (s *Store) SetCatchup(ctx context.Context, tx *sql.Tx, id int64, bound *int64) error {
+func (s *Store) SetCatchup(ctx context.Context, tx *sql.Tx, id int64, bound *int) error {
 	p := s.db.Dialect().Placeholder
 	if _, err := tx.ExecContext(ctx, "UPDATE channels SET catchup_max_messages = "+p(1)+" WHERE id = "+p(2), nullable(bound), id); err != nil { //nolint:gosec // dialect placeholders only
 		return s.db.Describe("channels: set catch-up bound", err)
@@ -219,32 +222,20 @@ func (s *Store) SetRetention(ctx context.Context, tx *sql.Tx, id int64, r Retent
 	return nil
 }
 
-func nullable(v *int64) sql.NullInt64 {
+func nullable(v *int) sql.NullInt64 {
 	if v == nil {
 		return sql.NullInt64{}
 	}
-	return sql.NullInt64{Int64: *v, Valid: true}
+	return sql.NullInt64{Int64: int64(*v), Valid: true}
 }
 
 // HideScope hides every live channel of a scope, inboxes included (access-34).
 // The caller holds LockPrefixes and the scope's row, and the scope is not open,
 // so no channel can join it.
 func (s *Store) HideScope(ctx context.Context, tx *sql.Tx, scopeID int64) error {
-	rows, err := tx.QueryContext(ctx, "SELECT id FROM channels WHERE scope_id = "+s.db.Dialect().Placeholder(1)+" AND live_name IS NOT NULL ORDER BY id", scopeID) //nolint:gosec // dialect placeholder only
+	ids, err := s.scanIDs(ctx, tx, "channels: scope channels", "SELECT id FROM channels WHERE scope_id = "+s.db.Dialect().Placeholder(1)+" AND live_name IS NOT NULL ORDER BY id", scopeID)
 	if err != nil {
-		return s.db.Describe("channels: scope channels", err)
-	}
-	defer func() { _ = rows.Close() }()
-	var ids []int64
-	for rows.Next() {
-		var id int64
-		if err := rows.Scan(&id); err != nil {
-			return s.db.Describe("channels: scan scope channel", err)
-		}
-		ids = append(ids, id)
-	}
-	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
-		return s.db.Describe("channels: scope channels", err)
+		return err
 	}
 	for _, id := range ids {
 		if _, err := s.LockLive(ctx, tx, id); err != nil {

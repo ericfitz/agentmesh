@@ -6,7 +6,6 @@ import (
 	"database/sql"
 	"errors"
 	"slices"
-	"strings"
 
 	"github.com/ericfitz/agentmesh/internal/cursor"
 	"github.com/ericfitz/agentmesh/internal/store/dialect"
@@ -330,7 +329,7 @@ func (s *Store) Lists(ctx context.Context, q dialect.Queryer, list int64, tasks,
 		})
 	}
 	err = lists(&shown, targets, func(b *dialect.Binder, group []int64) string {
-		return "SELECT DISTINCT channel_id FROM tasks WHERE id IN " + in(b, group)
+		return "SELECT DISTINCT channel_id FROM tasks WHERE id IN " + b.In(group)
 	})
 	if err != nil {
 		return nil, nil, err
@@ -339,7 +338,7 @@ func (s *Store) Lists(ctx context.Context, q dialect.Queryer, list int64, tasks,
 		stmt := "SELECT DISTINCT t.channel_id FROM tasks h" +
 			" JOIN task_revision_refs f ON f.task_id = h.id AND f.revision = h.revision JOIN tasks t ON t.id = f.target_id"
 		stmt += " WHERE h.channel_id = " + b.Bind(list)
-		return stmt + " AND h.id IN " + in(b, group)
+		return stmt + " AND h.id IN " + b.In(group)
 	})
 	if err != nil {
 		return nil, nil, err
@@ -349,7 +348,7 @@ func (s *Store) Lists(ctx context.Context, q dialect.Queryer, list int64, tasks,
 			" JOIN task_revision_refs f ON f.target_id = h.id AND f.ref_type = 'blocked_by'" +
 			" JOIN tasks n ON n.id = f.task_id AND n.revision = f.revision"
 		stmt += " WHERE h.channel_id = " + b.Bind(list)
-		return stmt + " AND h.id IN " + in(b, group)
+		return stmt + " AND h.id IN " + b.In(group)
 	})
 	if err != nil {
 		return nil, nil, err
@@ -378,7 +377,7 @@ func (s *Store) Show(ctx context.Context, q dialect.Queryer, items []Item, reada
 
 	lists := map[int64]int64{} // a target that has a row, to its live list
 	err := s.grouped(ctx, q, "tasks: target lists", targets, func(b *dialect.Binder, group []int64) string {
-		return "SELECT h.id, h.channel_id FROM tasks h JOIN channels c ON c.id = h.channel_id AND c.live_name IS NOT NULL WHERE h.id IN " + in(b, group)
+		return "SELECT h.id, h.channel_id FROM tasks h JOIN channels c ON c.id = h.channel_id AND c.live_name IS NOT NULL WHERE h.id IN " + b.In(group)
 	}, func(rows *sql.Rows) error {
 		var id, list int64
 		err := rows.Scan(&id, &list)
@@ -395,7 +394,7 @@ func (s *Store) Show(ctx context.Context, q dialect.Queryer, items []Item, reada
 	texts := map[int64]text{}
 	err = s.grouped(ctx, q, "tasks: targets", open, func(b *dialect.Binder, group []int64) string {
 		return "SELECT h.id, h.status, r.subject FROM tasks h JOIN task_revisions r ON r.task_id = h.id AND r.revision = h.revision" +
-			" WHERE h.id IN " + in(b, group)
+			" WHERE h.id IN " + b.In(group)
 	}, func(rows *sql.Rows) error {
 		var id int64
 		var status sql.NullString // NULL on a comment
@@ -412,7 +411,7 @@ func (s *Store) Show(ctx context.Context, q dialect.Queryer, items []Item, reada
 	err = s.grouped(ctx, q, "tasks: blocks", derived, func(b *dialect.Binder, group []int64) string {
 		return "SELECT f.target_id, n.id, n.channel_id FROM task_revision_refs f" +
 			" JOIN tasks n ON n.id = f.task_id AND n.revision = f.revision" +
-			" WHERE f.ref_type = 'blocked_by' AND f.target_id IN " + in(b, group)
+			" WHERE f.ref_type = 'blocked_by' AND f.target_id IN " + b.In(group)
 	}, func(rows *sql.Rows) error {
 		var target int64
 		var l Link
@@ -507,13 +506,4 @@ func (s *Store) query(ctx context.Context, q dialect.Queryer, op string,
 		return s.db.Describe(op, err)
 	}
 	return nil
-}
-
-// in binds ids, at most idGroup of them, as the list of an IN condition.
-func in(b *dialect.Binder, ids []int64) string {
-	ph := make([]string, len(ids))
-	for i, id := range ids {
-		ph[i] = b.Bind(id)
-	}
-	return "(" + strings.Join(ph, ", ") + ")"
 }

@@ -177,7 +177,7 @@ func (s *Store) cycle(ctx context.Context, q dialect.Queryer, scope, task int64,
 	}
 	crosses := false
 	err := s.grouped(ctx, q, "tasks: scopes", ends, func(b *dialect.Binder, group []int64) string {
-		return "SELECT c.scope_id FROM tasks h JOIN channels c ON c.id = h.channel_id WHERE h.id IN " + in(b, group)
+		return "SELECT c.scope_id FROM tasks h JOIN channels c ON c.id = h.channel_id WHERE h.id IN " + b.In(group)
 	}, func(rows *sql.Rows) error {
 		var other sql.NullInt64
 		err := rows.Scan(&other)
@@ -194,14 +194,15 @@ func (s *Store) cycle(ctx context.Context, q dialect.Queryer, scope, task int64,
 }
 
 // edges reads the blocked_by rows of the current revisions of tasks, whatever
-// their lists.
+// their lists; a task of a deleted list has none (channel-12).
 func (s *Store) edges(q dialect.Queryer) edges {
 	return func(ctx context.Context, ids []int64) (map[int64][]int64, error) {
 		out := map[int64][]int64{}
 		err := s.grouped(ctx, q, "tasks: edges", ids, func(b *dialect.Binder, group []int64) string {
 			return "SELECT h.id, f.target_id FROM tasks h" +
+				" JOIN channels c ON c.id = h.channel_id AND c.live_name IS NOT NULL" +
 				" JOIN task_revision_refs f ON f.task_id = h.id AND f.revision = h.revision AND f.ref_type = 'blocked_by'" +
-				" WHERE h.id IN " + in(b, group)
+				" WHERE h.id IN " + b.In(group)
 		}, func(rows *sql.Rows) error {
 			var from, to int64
 			err := rows.Scan(&from, &to)

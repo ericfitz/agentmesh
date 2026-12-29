@@ -5,6 +5,7 @@ package identity
 import (
 	"fmt"
 	"reflect"
+	"strings"
 	"sync"
 	"testing"
 
@@ -88,6 +89,11 @@ func TestRule_access_34_Lifecycle(t *testing.T) {
 	}
 	if again := scopeOK(t, in, admin, scope, "retire"); !reflect.DeepEqual(again, retired) {
 		t.Fatalf("retired again: %+v, want %+v", again, retired)
+	}
+	for _, op := range []string{"mark_scope_done", "retire_scope"} {
+		if !strings.Contains(in.LogText(), `"operation":"`+op+`"`) {
+			t.Errorf("no audit line for %s", op)
+		}
 	}
 	status, raw = scopeDo(t, in, admin, scope, "done")
 	scopeRefused(t, in, status, raw, 409, "conflict")

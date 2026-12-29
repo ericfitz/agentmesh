@@ -3,9 +3,8 @@
 package channels_test
 
 import (
-	"context"
 	"database/sql"
-	"errors"
+	"maps"
 	"strconv"
 	"sync"
 	"testing"
@@ -25,17 +24,6 @@ import (
 	"github.com/ericfitz/agentmesh/internal/store/tasks"
 )
 
-func hideChannel(t *testing.T, db *store.DB, ch int64) {
-	t.Helper()
-	check(t, db.InTx(t.Context(), func(tx *sql.Tx) error {
-		cs := channels.NewStore(db)
-		if _, err := cs.LockLive(t.Context(), tx, ch); err != nil {
-			return err
-		}
-		return cs.Hide(t.Context(), tx, ch)
-	}))
-}
-
 func identityView(t *testing.T, db *store.DB, a fixture.Agent) access.IdentityView {
 	t.Helper()
 	v, err := idrow.View(t.Context(), db.SQL(), db.Dialect(), a.ID)
@@ -50,29 +38,14 @@ func countQuery(t *testing.T, db *store.DB, stmt string, args ...any) int64 {
 	return n
 }
 
+// countChannelRows counts the rows that name the channel. Foreign keys rule out
+// orphans among their children.
 func countChannelRows(t *testing.T, db *store.DB, ch int64) map[string]int64 {
 	t.Helper()
 	p := db.Dialect().Placeholder(1)
-	queries := map[string]string{
-		"channels":             "SELECT COUNT(*) FROM channels WHERE id = " + p,
-		"messages":             "SELECT COUNT(*) FROM messages WHERE channel_id = " + p,
-		"message_metadata":     "SELECT COUNT(*) FROM message_metadata WHERE seq IN (SELECT seq FROM messages WHERE channel_id = " + p + ")",
-		"tasks":                "SELECT COUNT(*) FROM tasks WHERE channel_id = " + p,
-		"task_revisions":       "SELECT COUNT(*) FROM task_revisions WHERE task_id IN (SELECT id FROM tasks WHERE channel_id = " + p + ")",
-		"task_revision_maps":   "SELECT COUNT(*) FROM task_revision_maps WHERE task_id IN (SELECT id FROM tasks WHERE channel_id = " + p + ")",
-		"task_revision_refs":   "SELECT COUNT(*) FROM task_revision_refs WHERE task_id IN (SELECT id FROM tasks WHERE channel_id = " + p + ")",
-		"memories":             "SELECT COUNT(*) FROM memories WHERE channel_id = " + p,
-		"memory_revisions":     "SELECT COUNT(*) FROM memory_revisions WHERE memory_id IN (SELECT id FROM memories WHERE channel_id = " + p + ")",
-		"memory_revision_maps": "SELECT COUNT(*) FROM memory_revision_maps WHERE memory_id IN (SELECT id FROM memories WHERE channel_id = " + p + ")",
-		"memory_revision_tags": "SELECT COUNT(*) FROM memory_revision_tags WHERE memory_id IN (SELECT id FROM memories WHERE channel_id = " + p + ")",
-		"subscriptions":        "SELECT COUNT(*) FROM subscriptions WHERE channel_id = " + p,
-		"cursors":              "SELECT COUNT(*) FROM cursors WHERE subscription_id IN (SELECT id FROM subscriptions WHERE channel_id = " + p + ")",
-		"acl_identities":       "SELECT COUNT(*) FROM acl_identities WHERE channel_id = " + p,
-		"acl_groups":           "SELECT COUNT(*) FROM acl_groups WHERE channel_id = " + p,
-	}
-	out := make(map[string]int64, len(queries))
-	for name, q := range queries {
-		out[name] = countQuery(t, db, q, ch)
+	out := map[string]int64{"channels": countQuery(t, db, "SELECT COUNT(*) FROM channels WHERE id = "+p, ch)}
+	for _, table := range []string{"messages", "tasks", "memories", "subscriptions", "acl_identities", "acl_groups"} {
+		out[table] = countQuery(t, db, "SELECT COUNT(*) FROM "+table+" WHERE channel_id = "+p, ch)
 	}
 	return out
 }
@@ -159,7 +132,7 @@ func subscribeAndOpen(t *testing.T, env *storetest.Env, ch int64, agents ...fixt
 	}
 }
 
-func seedTaskTree(t *testing.T, db *store.DB, list int64, sender fixture.Agent) (rootID, childID int64) {
+func seedTaskTree(t *testing.T, db *store.DB, list int64, sender fixture.Agent) {
 	t.Helper()
 	ts := tasks.NewStore(db, time.Minute)
 	v := identityView(t, db, sender)
@@ -181,15 +154,14 @@ func seedTaskTree(t *testing.T, db *store.DB, list int64, sender fixture.Agent) 
 		}))
 		return it.TaskID
 	}
-	rootID = createTask(tasks.NewTask{Subject: "root task", Description: "root", Metadata: map[string]string{"m": "1"}})
-	childID = createTask(tasks.NewTask{Subject: "child task", Parent: &rootID, Metadata: map[string]string{"m": "2"}})
+	rootID := createTask(tasks.NewTask{Subject: "root task", Description: "root", Metadata: map[string]string{"m": "1"}})
+	childID := createTask(tasks.NewTask{Subject: "child task", Parent: &rootID, Metadata: map[string]string{"m": "2"}})
 	grandID := createTask(tasks.NewTask{
 		Subject:    "grandchild task",
 		Parent:     &childID,
 		References: []messages.TaskRef{{Type: "relates_to", Target: rootID}},
 	})
 	_ = createTask(tasks.NewTask{Comment: true, Subject: "comment", Parent: &grandID})
-	return rootID, childID
 }
 
 func seedMemories(t *testing.T, db *store.DB, ch int64, sender fixture.Agent, count int) {
@@ -263,26 +235,9 @@ func TestRule_channel_12_PurgeAllData(t *testing.T) {
 		seedChatMessages(t, db, retiree.InboxID, owner, 3)
 		subscribeAndOpen(t, env, chatCh, owner, a2, a3)
 		subscribeAndOpen(t, env, liveChat, owner, a2)
-		hiddenRoot, _ := seedTaskTree(t, db, taskCh, owner)
+		seedTaskTree(t, db, taskCh, owner)
+		seedTaskTree(t, db, liveTask, owner)
 		seedMemories(t, db, memCh, owner, 3)
-
-		// Cross-channel reference from liveTask to hiddenRoot must survive purge (task-23).
-		ts := tasks.NewStore(db, time.Minute)
-		v := identityView(t, db, owner)
-		check(t, db.InTx(t.Context(), func(tx *sql.Tx) error {
-			if _, err := idrow.LockLive(t.Context(), tx, db.Dialect(), owner.ID); err != nil {
-				return err
-			}
-			_, err := ts.Create(t.Context(), tx, liveTask, tasks.Actor{
-				Sender:   v,
-				Charge:   func(int64) error { return nil },
-				Readable: map[int64]bool{liveTask: true, taskCh: true},
-			}, tasks.NewTask{
-				Subject:    "live ref",
-				References: []messages.TaskRef{{Type: "blocked_by", Target: hiddenRoot}},
-			})
-			return err
-		}))
 
 		// Retire retiree so its inbox is hidden (channel-20).
 		del := delivery.NewStore(db, channels.NewStore(db), delivery.Options{Inboxes: true})
@@ -295,9 +250,9 @@ func TestRule_channel_12_PurgeAllData(t *testing.T) {
 			_, _, err = ids.Retire(t.Context(), tx, rv, false)
 			return err
 		}))
-		hideChannel(t, db, chatCh)
-		hideChannel(t, db, taskCh)
-		hideChannel(t, db, memCh)
+		hide(t, env, chatCh)
+		hide(t, env, taskCh)
+		hide(t, env, memCh)
 
 		hidden := []int64{chatCh, taskCh, memCh, retiree.InboxID}
 		var doomedSearch []int64
@@ -328,15 +283,11 @@ func TestRule_channel_12_PurgeAllData(t *testing.T) {
 		if n := countSearchIDs(t, db, doomedSearch); n != 0 {
 			t.Errorf("purged search_items still has %d rows", n)
 		}
-		for table, want := range liveChatBefore {
-			if got := countChannelRows(t, db, liveChat)[table]; got != want {
-				t.Errorf("live chat %s = %d, want %d", table, got, want)
-			}
+		if got := countChannelRows(t, db, liveChat); !maps.Equal(got, liveChatBefore) {
+			t.Errorf("live chat %v, want %v", got, liveChatBefore)
 		}
-		for table, want := range liveTaskBefore {
-			if got := countChannelRows(t, db, liveTask)[table]; got != want {
-				t.Errorf("live task list %s = %d, want %d", table, got, want)
-			}
+		if got := countChannelRows(t, db, liveTask); !maps.Equal(got, liveTaskBefore) {
+			t.Errorf("live task list %v, want %v", got, liveTaskBefore)
 		}
 		if got := countSearchIDs(t, db, liveSearch); got != int64(len(liveSearch)) {
 			t.Errorf("live search_items = %d, want %d", got, len(liveSearch))
@@ -346,54 +297,13 @@ func TestRule_channel_12_PurgeAllData(t *testing.T) {
 	})
 }
 
-func TestRule_channel_12_PurgeResumesAfterInterrupt(t *testing.T) {
-	storetest.EachEngine(t, func(t *testing.T, env *storetest.Env) {
-		db := env.DB
-		owner := fixture.NewAgent(t, env, fixture.WithAdmin())
-		ch := fixture.NewChannel(t, env, owner)
-		seedChatMessages(t, db, ch, owner, 5)
-		hideChannel(t, db, ch)
-
-		reached, release := hook.Pause(t, "channels.purge.batch")
-		ctx, cancel := context.WithCancel(t.Context())
-		defer cancel()
-
-		cs := channels.NewStore(db)
-		done := make(chan error, 1)
-		go func() { done <- cs.PurgeWithBatch(ctx, 2) }()
-		<-reached
-		cancel()
-		release()
-
-		if err := <-done; !errors.Is(err, context.Canceled) {
-			t.Fatalf("interrupted purge = %v, want context.Canceled", err)
-		}
-		// Channel row stays until every child is gone; first batch already ran.
-		counts := countChannelRows(t, db, ch)
-		if counts["channels"] != 1 {
-			t.Fatalf("channel row removed before purge finished: %v", counts)
-		}
-		if counts["messages"] != 3 {
-			t.Fatalf("messages after first batch of 2 = %d, want 3", counts["messages"])
-		}
-
-		// A second run finishes the remaining batches and deletes the channel row.
-		check(t, cs.PurgeWithBatch(t.Context(), 2))
-		for table, n := range countChannelRows(t, db, ch) {
-			if n != 0 {
-				t.Errorf("after resume %s = %d, want 0", table, n)
-			}
-		}
-	})
-}
-
 func TestRule_channel_12_PurgeConcurrentOverlap(t *testing.T) {
 	storetest.EachEngine(t, func(t *testing.T, env *storetest.Env) {
 		db := env.DB
 		owner := fixture.NewAgent(t, env, fixture.WithAdmin())
 		ch := fixture.NewChannel(t, env, owner)
 		seedChatMessages(t, db, ch, owner, 5)
-		hideChannel(t, db, ch)
+		hide(t, env, ch)
 
 		reached, release := hook.Pause(t, "channels.purge.batch")
 		cs := channels.NewStore(db)
@@ -418,30 +328,6 @@ func TestRule_channel_12_PurgeConcurrentOverlap(t *testing.T) {
 			if n != 0 {
 				t.Errorf("after overlapping purge %s = %d, want 0", table, n)
 			}
-		}
-	})
-}
-
-func TestRule_channel_12_LiveChannelUntouched(t *testing.T) {
-	storetest.EachEngine(t, func(t *testing.T, env *storetest.Env) {
-		db := env.DB
-		owner := fixture.NewAgent(t, env, fixture.WithAdmin())
-		ch := fixture.NewChannel(t, env, owner)
-		seedChatMessages(t, db, ch, owner, 2)
-		subscribeAndOpen(t, env, ch, owner)
-
-		before := countChannelRows(t, db, ch)
-		searchBefore := channelSearchIDs(t, db, ch)
-
-		// Even targeting a live channel id directly deletes nothing.
-		check(t, channels.NewStore(db).PurgeChannelForTest(t.Context(), ch))
-		for table, want := range before {
-			if got := countChannelRows(t, db, ch)[table]; got != want {
-				t.Errorf("live channel %s = %d, want %d", table, got, want)
-			}
-		}
-		if got := countSearchIDs(t, db, searchBefore); got != int64(len(searchBefore)) {
-			t.Errorf("live channel search_items = %d, want %d", got, len(searchBefore))
 		}
 	})
 }

@@ -233,7 +233,9 @@ func TestRule_channel_12_Tasks(t *testing.T) {
 		a, s := actor(t, env, x), newStore(env)
 		target := add(t, env, other, a, NewTask{Subject: "target"})
 		waiter := add(t, env, own, a, NewTask{Subject: "waiter"})
+		back := add(t, env, own, a, NewTask{Subject: "back"})
 		refer(t, env, waiter, "blocked_by", target)
+		refer(t, env, target, "blocked_by", back)
 		check(t, env.DB.InTx(t.Context(), func(tx *sql.Tx) error { return s.channels.Hide(t.Context(), tx, other) }))
 		items := []Item{one(t, env, own, waiter)}
 		if items[0].Blocked || !items[0].Ready {
@@ -243,6 +245,10 @@ func TestRule_channel_12_Tasks(t *testing.T) {
 		if !slices.Equal(items[0].Refs, []Ref{{Type: "blocked_by", Task: target, Missing: true}}) || items[0].OpenBlockers != nil {
 			t.Errorf("shown as %+v", items[0])
 		}
+		// Through the hidden task this would be a cycle.
+		refs := []messages.TaskRef{{Type: "blocked_by", Target: waiter}}
+		_, err := patch(t, env, own, back, a, Patch{References: &refs})
+		check(t, err)
 	})
 }
 

@@ -37,22 +37,16 @@ func (s *Store) ListScopes(ctx context.Context, q dialect.Queryer, afterID int64
 	return items, false, nil
 }
 
-// MarkScopeDone moves an open scope to done (access-34). The caller holds
-// LockScope and has read the state under it.
-func (s *Store) MarkScopeDone(ctx context.Context, tx *sql.Tx, id int64) error {
-	d := s.db.Dialect()
-	if _, err := tx.ExecContext(ctx, "UPDATE scopes SET state = 'done', done_at = "+d.Now()+" WHERE id = "+d.Placeholder(1), id); err != nil { //nolint:gosec // dialect text and placeholder only
-		return s.db.Describe("identities: mark scope done", err)
+// MarkScope moves a scope to state, done or retired, and stamps the time
+// (access-34). The caller holds LockScope, has checked the state under it, and
+// before retired has retired the scope's agents and hidden its channels.
+func (s *Store) MarkScope(ctx context.Context, tx *sql.Tx, id int64, state string) error {
+	if state != "done" && state != "retired" {
+		return ErrBadInput
 	}
-	return nil
-}
-
-// MarkScopeRetired moves a done scope to retired (access-34). The caller holds
-// LockScope and has retired the scope's agents and hidden its channels.
-func (s *Store) MarkScopeRetired(ctx context.Context, tx *sql.Tx, id int64) error {
 	d := s.db.Dialect()
-	if _, err := tx.ExecContext(ctx, "UPDATE scopes SET state = 'retired', retired_at = "+d.Now()+" WHERE id = "+d.Placeholder(1), id); err != nil { //nolint:gosec // dialect text and placeholder only
-		return s.db.Describe("identities: mark scope retired", err)
+	if _, err := tx.ExecContext(ctx, "UPDATE scopes SET state = "+d.Placeholder(1)+", "+state+"_at = "+d.Now()+" WHERE id = "+d.Placeholder(2), state, id); err != nil { //nolint:gosec // state is one of two constants; dialect text and placeholders
+		return s.db.Describe("identities: mark scope", err)
 	}
 	return nil
 }

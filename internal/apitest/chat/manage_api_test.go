@@ -11,6 +11,7 @@ import (
 
 	"github.com/ericfitz/agentmesh/internal/api"
 	"github.com/ericfitz/agentmesh/internal/apitest"
+	"github.com/ericfitz/agentmesh/internal/config"
 	"github.com/ericfitz/agentmesh/internal/store/fixture"
 )
 
@@ -267,6 +268,9 @@ func TestRule_channel_12(t *testing.T) {
 		status, raw := del(a, ch, headers...)
 		wantProblem(t, in, status, raw, 404, "not_found")
 	}
+	if !strings.Contains(in.LogText(), `"operation":"delete_channel"`) {
+		t.Error("no audit line for delete_channel")
+	}
 	invisible(t, in, a, ch)
 	status, raw = in.Do(t, "GET", messagesURL(ch), &a, nil)
 	wantProblem(t, in, status, raw, 404, "not_found")
@@ -313,6 +317,11 @@ func TestRule_channel_16(t *testing.T) {
 	put(admin, "retention", obj{})
 	if c := put(a, "catchup-bound", obj{}); c.CatchupMaxMessages != nil || c.Retention != nil {
 		t.Fatalf("not cleared: %+v", c)
+	}
+	for _, op := range []string{"set_channel_retention", "set_channel_catchup_bound"} {
+		if !strings.Contains(in.LogText(), `"operation":"`+op+`"`) {
+			t.Errorf("no audit line for %s", op)
+		}
 	}
 }
 
@@ -377,4 +386,32 @@ func TestRule_message_34(t *testing.T) {
 			t.Errorf("%s: %d rows left, %v", table, n, err)
 		}
 	}
+}
+
+// TestRule_api_30_ACLChangeCharged: the stored size of the acl_change message
+// is charged, and a refused change writes nothing.
+func TestRule_api_30_ACLChangeCharged(t *testing.T) {
+	in := apitest.StartReal(t, func(c *config.Config) { c.MaxRequestBytes, c.RateWriteBytesPerMinute = 8192, 8192 })
+	a, b := fixture.NewAgent(t, in.Env), fixture.NewAgent(t, in.Env)
+	ch := createChat(t, in, a, chatBody("general/"+in.Env.Unique("charged")))
+	var many []obj
+	for range 40 {
+		many = append(many, grant(fixture.NewAgent(t, in.Env).ID, "read", "write"))
+	}
+	changeACL(t, in, a, ch, 204, "", many...)
+	before := aclOf(t, in, a, ch)
+	for i := range 40 {
+		entry := grant(b.ID, []string{"read", "write"}[i%2])
+		if status, raw := in.Do(t, "PATCH", channelURL(ch)+"/acl", &a, obj{"entries": []obj{entry}}); status == 429 {
+			wantProblem(t, in, status, raw, 429, "rate_limited")
+			if got := aclOf(t, in, a, ch); !reflect.DeepEqual(got, before) {
+				t.Fatal("a refused change was written")
+			}
+			return
+		} else if status != 204 {
+			t.Fatalf("change: %d %s", status, apitest.Redact(raw))
+		}
+		before = aclOf(t, in, a, ch)
+	}
+	t.Fatal("40 changes of a 41-entry ACL were never refused")
 }

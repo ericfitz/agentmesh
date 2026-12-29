@@ -22,32 +22,14 @@ func channelScope(v access.ChannelView) *int64 {
 
 func toChannel(c channels.Channel) api.Channel {
 	v := c.View
-	out := api.Channel{Id: v.ID(), Name: v.Name(), Kind: api.ChannelKind(v.Kind()), Scope: channelScope(v), Creator: c.CreatorID, CreatedAt: api.Time(c.CreatedAt), CatchupMaxMessages: small(c.CatchupMax)}
+	out := api.Channel{Id: v.ID(), Name: v.Name(), Kind: api.ChannelKind(v.Kind()), Scope: channelScope(v), Creator: c.CreatorID, CreatedAt: api.Time(c.CreatedAt), CatchupMaxMessages: c.CatchupMax}
 	if r := c.Retention; r != (channels.Retention{}) {
-		out.Retention = &api.Retention{ChatDays: small(r.ChatDays), TaskRevisionDays: small(r.TaskRevisionDays), MemoryDays: small(r.MemoryDays), IdleDays: small(r.IdleDays)}
+		out.Retention = &api.Retention{ChatDays: r.ChatDays, TaskRevisionDays: r.TaskRevisionDays, MemoryDays: r.MemoryDays, IdleDays: r.IdleDays}
 	}
 	return out
 }
 
 func targetID(id int64) string { return strconv.FormatInt(id, 10) }
-
-// big is small's inverse, for the store.
-func big(v *int) *int64 {
-	if v == nil {
-		return nil
-	}
-	n := int64(*v)
-	return &n
-}
-
-// small is a stored override as the API's int; the columns' checks bound it.
-func small(v *int64) *int {
-	if v == nil {
-		return nil
-	}
-	n := int(*v)
-	return &n
-}
 
 // channelBody projects a fresh create in its transaction or a replay
 // with current permissions. Only a replay needs a post-commit read.

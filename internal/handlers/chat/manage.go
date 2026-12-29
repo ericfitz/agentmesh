@@ -441,7 +441,7 @@ func (h Handlers) SetChannelCatchupBound(ctx context.Context, req api.SetChannel
 			return managed{principal: lp, rows: rows, channel: ch}, nil
 		},
 		change: func(ctx context.Context, tx *sql.Tx, l managed, _ *access.SessionView) (api.Channel, error) {
-			l.channel.CatchupMax = big(req.Body.CatchupMaxMessages)
+			l.channel.CatchupMax = req.Body.CatchupMaxMessages
 			return toChannel(l.channel), h.s.Channels.SetCatchup(ctx, tx, req.ChannelId, l.channel.CatchupMax)
 		},
 	})
@@ -503,7 +503,7 @@ func (h Handlers) SetChannelRetention(ctx context.Context, req api.SetChannelRet
 		},
 		change: func(ctx context.Context, tx *sql.Tx, l managed, _ *access.SessionView) (api.Channel, error) {
 			b := req.Body
-			l.channel.Retention = channels.Retention{ChatDays: big(b.ChatDays), TaskRevisionDays: big(b.TaskRevisionDays), MemoryDays: big(b.MemoryDays), IdleDays: big(b.IdleDays)}
+			l.channel.Retention = channels.Retention{ChatDays: b.ChatDays, TaskRevisionDays: b.TaskRevisionDays, MemoryDays: b.MemoryDays, IdleDays: b.IdleDays}
 			return toChannel(l.channel), h.s.Channels.SetRetention(ctx, tx, req.ChannelId, l.channel.Retention)
 		},
 	})

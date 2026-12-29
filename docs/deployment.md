@@ -255,7 +255,16 @@ which cannot be undone: it retires the scope's agents and deletes its channels
 in one step of at most 60 seconds. A request that runs out of time answers
 `unavailable` and changes nothing; retire some of the scope's agents with
 `retire_identity` first, then try again. A reverse proxy needs a response
-timeout above 60 seconds for this call.
+timeout above 60 seconds for this call. While it runs, arming a watch, opening
+or closing a session, and creating channels or scopes may answer `unavailable`;
+clients try again.
+
+Before retiring a scope, remove its entries from the bootstrap file. The server
+refuses to start when the file still names a channel of a retired scope.
+
+An ACL change counts against `rate_write_bytes_per_minute` with the size of the
+ACL before and after it. To cut off an agent at once, whatever the limit, retire
+it with `retire_identity`.
 
 The server cannot create human identities yet, and only a human can call
 `restore_memory` or `clear_memory_flag`. Until it can, a pruned memory stays

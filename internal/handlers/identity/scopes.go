@@ -19,7 +19,9 @@ import (
 )
 
 // shortcut: a scope is retired in one transaction of at most this long, split
-// it into batches when a real scope reaches the limit.
+// it into batches when a real scope reaches the limit. Until it commits,
+// enrollment, scope and channel creation and arming or ending a watch wait for
+// it, and answer unavailable after the lock wait.
 const retireScopeLimit = 60 * time.Second
 
 // RetireScope retires a done scope with its agents and channels (access-34).
@@ -88,10 +90,13 @@ func (h Handlers) RetireScope(ctx context.Context, req api.RetireScopeRequestObj
 		if scope, err = ids.ScopeByID(ctx, tx, req.ScopeId); err != nil {
 			return ports.IdemResult{}, err
 		}
-		if scope.State == "retired" {
+		switch {
+		case scope.State == "retired":
 			return ports.IdemResult{Status: http.StatusOK, ID: scope.ID}, nil
-		}
-		if before.State != "done" {
+		case scope.State == "done" && before.State != "done":
+			// It was marked done since: the agents above were not read.
+			return ports.IdemResult{}, problem.New(problem.Unavailable, "The scope changed during the request; try again.")
+		case scope.State != "done":
 			return ports.IdemResult{Problem: problem.New(problem.Conflict, "The scope is open: mark it done first.")}, nil
 		}
 		// The channels go before Retire's sessions, against the usual order.
@@ -104,7 +109,7 @@ func (h Handlers) RetireScope(ctx context.Context, req api.RetireScopeRequestObj
 				return ports.IdemResult{}, err
 			}
 		}
-		if err := ids.MarkScopeRetired(ctx, tx, scope.ID); err != nil {
+		if err := ids.MarkScope(ctx, tx, scope.ID, "retired"); err != nil {
 			return ports.IdemResult{}, err
 		}
 		if scope, err = ids.ScopeByID(ctx, tx, scope.ID); err != nil {
