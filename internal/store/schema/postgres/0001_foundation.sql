@@ -180,8 +180,8 @@ CREATE TABLE bootstrap_bindings (
     CONSTRAINT bind_entry_kind_object_id_uq UNIQUE (entry_kind, object_id)
 )
 
--- +stmt index bind_entry_kind_name_ix bootstrap_bindings(entry_kind,entry_name)
-CREATE INDEX bind_entry_kind_name_ix ON bootstrap_bindings (entry_kind, entry_name)
+-- +stmt index bind_entry_kind_name_ix bootstrap_bindings(entry_kind,entry_name) unique
+CREATE UNIQUE INDEX bind_entry_kind_name_ix ON bootstrap_bindings (entry_kind, entry_name)
 
 -- +stmt table markers(name,created_at)
 CREATE TABLE markers (

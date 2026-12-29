@@ -44,12 +44,12 @@ func bootstrapSteps(b *Base) []StartStep {
 		}
 		f, err := bootstrapfile.Load(b.Cfg.BootstrapFile)
 		if err != nil {
-			return fmt.Errorf("bootstrap %q: %w", b.Cfg.BootstrapFile, err)
+			return fmt.Errorf("%q: %w", b.Cfg.BootstrapFile, err)
 		}
 		res, err := bootstrap.NewStore(b.DB, b.Identities, b.Channels).Apply(ctx, f)
 		if err != nil {
 			if f.Label != "" {
-				return fmt.Errorf("bootstrap %s: %w", f.Label, err)
+				return fmt.Errorf("%s: %w", f.Label, err)
 			}
 			return err
 		}
@@ -67,7 +67,7 @@ func bootstrapSteps(b *Base) []StartStep {
 				slog.String("entry", entry))
 		}
 		for _, name := range res.Readded {
-			b.Log.LogAttrs(ctx, slog.LevelWarn, "bootstrap re-added administrator reference",
+			b.Log.LogAttrs(ctx, slog.LevelWarn, "bootstrap added administrator reference to existing identity",
 				slog.Bool("audit", true),
 				slog.String("label", f.Label),
 				slog.String("entry", "admins["+name+"]"),

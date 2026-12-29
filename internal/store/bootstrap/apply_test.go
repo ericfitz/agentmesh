@@ -2,6 +2,7 @@ package bootstrap
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"go/ast"
@@ -19,6 +20,16 @@ import (
 	"github.com/ericfitz/agentmesh/internal/store/ports"
 	"github.com/ericfitz/agentmesh/internal/store/ports/portstest"
 )
+
+// ApplyTxForTest runs applyTx directly inside tx without InTx retries so
+// concurrency tests can observe any database deadlock immediately.
+func ApplyTxForTest(ctx context.Context, s *Store, tx *sql.Tx, f bootstrapfile.File) (Result, error) {
+	var res Result
+	if err := s.applyTx(ctx, tx, f, &res); err != nil {
+		return Result{}, err
+	}
+	return res, nil
+}
 
 func TestBootstrap_ChannelReadsThroughPort(t *testing.T) {
 	t.Run("renamed bound channel is a conflict via LiveName", func(t *testing.T) {

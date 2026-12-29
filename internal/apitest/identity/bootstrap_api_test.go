@@ -326,7 +326,7 @@ admins:
 	in := apitest.StartReal(t, func(c *config.Config) {
 		c.BootstrapFile = boot
 	})
-	readdMsg := map[string]any{"msg": "bootstrap re-added administrator reference"}
+	readdMsg := map[string]any{"msg": "bootstrap added administrator reference to existing identity"}
 	if hasLogLine(t, in.LogText(), readdMsg) {
 		t.Fatalf("first apply unexpectedly logged re-add warning: %s", in.LogText())
 	}
@@ -360,7 +360,7 @@ admins:
 		"audit": true,
 		"label": boot,
 		"entry": "admins[" + adminName + "]",
-		"msg":   "bootstrap re-added administrator reference",
+		"msg":   "bootstrap added administrator reference to existing identity",
 	}) {
 		t.Fatalf("re-add start missing expected warn audit line: %s", logsReadd)
 	}
