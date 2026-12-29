@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ericfitz/agentmesh/internal/store"
 	"github.com/ericfitz/agentmesh/internal/store/messages"
 )
 
@@ -442,5 +443,20 @@ func TestRule_task_50_Defer(t *testing.T) {
 		if !errors.As(err, &r) || r.Member != member || r.Word != commentReason {
 			t.Errorf("a comment created with %s: %v", member, err)
 		}
+	}
+}
+
+// Item 4 (#255): NewStore rejects a zero, negative, or sub-millisecond grace.
+func TestNewStore_RejectsNonPositiveGrace(t *testing.T) {
+	var db store.DB
+	for _, grace := range []time.Duration{0, -time.Second, 500 * time.Microsecond} {
+		func() {
+			defer func() {
+				if recover() == nil {
+					t.Errorf("NewStore(&db, %v) did not panic", grace)
+				}
+			}()
+			NewStore(&db, grace)
+		}()
 	}
 }

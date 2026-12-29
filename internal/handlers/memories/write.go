@@ -45,11 +45,12 @@ func (h Handlers) run(ctx context.Context, p *access.Principal, w write) (api.Cr
 	idem := ports.IdemRequest{IdentityID: p.IdentityID(), Operation: w.op, Key: key, Fingerprint: fp}
 	var session *access.SessionView
 	res, replayed, err := h.d.Idem.Run(ctx, idem, kit.Authorizer(h.d, p, func(ctx context.Context) error {
-		var err error
-		if session, err = w.session(ctx); err != nil {
+		if err := kit.AuthorizeChannel(ctx, h.d, h.s.Channels, *p, w.op, w.channel); err != nil {
 			return err
 		}
-		return kit.AuthorizeChannel(ctx, h.d, h.s.Channels, *p, w.op, w.channel)
+		var err error
+		session, err = w.session(ctx)
+		return err
 	}), func(ctx context.Context, tx *sql.Tx) (ports.IdemResult, error) {
 		l, err := w.lock(ctx, tx)
 		if err != nil {

@@ -843,6 +843,7 @@ func TestAppend_Rejects(t *testing.T) {
 	storetest.EachEngine(t, func(t *testing.T, env *storetest.Env) {
 		a := fixture.NewAgent(t, env)
 		ch := fixture.NewChannel(t, env, a)
+		list, mem := fixture.NewTaskList(t, env, a), fixture.NewMemoryChannel(t, env, a)
 		d := env.DB.Dialect()
 		gone, srv := fixture.NewAgent(t, env), fixture.NewAgent(t, env)
 		ownerExec(t, env, "UPDATE identities SET retired_at = "+d.Now()+" WHERE id = "+d.Placeholder(1), gone.ID)
@@ -866,6 +867,8 @@ func TestAppend_Rejects(t *testing.T) {
 			"zero session":          {mod(func(m *messages.NewMessage) { m.Session = &zero }), messages.ErrBadMessage},
 			"no content":            {mod(func(m *messages.NewMessage) { m.Content = "" }), messages.ErrBadMessage},
 			"channel that is gone":  {mod(func(m *messages.NewMessage) { m.ChannelID = 1 << 40 }), messages.ErrChannelGone},
+			"task list":             {mod(func(m *messages.NewMessage) { m.ChannelID = list }), messages.ErrChannelGone},
+			"memory channel":        {mod(func(m *messages.NewMessage) { m.ChannelID = mem }), messages.ErrChannelGone},
 			"reply with no channel": {mod(func(m *messages.NewMessage) { m.ChannelID = 0; m.ReplyTo = p64(1) }), messages.ErrBadMessage},
 		} {
 			_, err := appendOn(t.Context(), env.DB, c.m, nil)

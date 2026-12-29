@@ -127,9 +127,19 @@ func (s *Store) List(ctx context.Context, q dialect.Queryer, list int64, f Filte
 	if err != nil {
 		return nil, 0, 0, err
 	}
-	revisions, last, more, err := s.page(ctx, q, rest, limit)
-	if err != nil {
-		return nil, 0, 0, err
+	var revisions []messages.TaskRevision
+	var last messages.RevisionKey
+	var consumed int
+	var more bool
+	for {
+		revisions, last, consumed, more, err = s.page(ctx, q, rest, limit)
+		if err != nil {
+			return nil, 0, 0, err
+		}
+		if len(revisions) > 0 || !more || consumed == 0 {
+			break
+		}
+		rest = rest[consumed:]
 	}
 	for _, r := range revisions {
 		items = append(items, derive(tree, r, counts[r.TaskID]))
@@ -160,16 +170,27 @@ func (s *Store) Comments(ctx context.Context, q dialect.Queryer, list, task, aft
 	}
 	d := s.db.Dialect()
 	p := d.Placeholder
-	rest, err := s.messages.Sizes(ctx, q, "SELECT h.id, h.revision, m.size_bytes FROM tasks h"+ //nolint:gosec // dialect text only; values are bound
-		" JOIN messages m ON m.task_id = h.id AND m.task_revision = h.revision"+
-		" WHERE h.parent_id = "+p(1)+" AND h.channel_id = "+p(2)+" AND h.is_comment = "+p(3)+" AND h.id > "+p(4)+
-		" ORDER BY h.id"+d.Limit(p(5)), task, list, d.Bool(true), after, limit+1)
-	if err != nil {
-		return nil, 0, err
-	}
-	revisions, last, more, err := s.page(ctx, q, rest, limit)
-	if err != nil {
-		return nil, 0, err
+	cursorID := after
+	var revisions []messages.TaskRevision
+	var last messages.RevisionKey
+	var consumed int
+	var more bool
+	for {
+		rest, err := s.messages.Sizes(ctx, q, "SELECT h.id, h.revision, m.size_bytes FROM tasks h"+ //nolint:gosec // dialect text only; values are bound
+			" JOIN messages m ON m.task_id = h.id AND m.task_revision = h.revision"+
+			" WHERE h.parent_id = "+p(1)+" AND h.channel_id = "+p(2)+" AND h.is_comment = "+p(3)+" AND h.id > "+p(4)+
+			" ORDER BY h.id"+d.Limit(p(5)), task, list, d.Bool(true), cursorID, limit+1)
+		if err != nil {
+			return nil, 0, err
+		}
+		revisions, last, consumed, more, err = s.page(ctx, q, rest, limit)
+		if err != nil {
+			return nil, 0, err
+		}
+		if len(revisions) > 0 || !more || consumed == 0 {
+			break
+		}
+		cursorID = rest[consumed-1].Key.ID
 	}
 	for _, r := range revisions {
 		items = append(items, derive(nil, r, 0)) // a comment needs no tree
@@ -195,9 +216,14 @@ func (s *Store) History(ctx context.Context, q dialect.Queryer, list, task, befo
 	if err != nil {
 		return nil, 0, err
 	}
-	revisions, last, more, err := s.page(ctx, q, rest, limit)
+	revisions, last, _, more, err := s.page(ctx, q, rest, limit)
 	if err != nil {
 		return nil, 0, err
+	}
+	if len(revisions) == 0 {
+		if _, _, err := s.head(ctx, q, list, task); err != nil {
+			return nil, 0, err
+		}
 	}
 	for _, r := range revisions {
 		items = append(items, Item{TaskRevision: r})
@@ -210,20 +236,20 @@ func (s *Store) History(ctx context.Context, q dialect.Queryer, list, task, befo
 
 // page reads the revisions of the page that messages.Cut takes from rest. A
 // revision deleted since its key was read is left out; last is the key of the
-// last one found, zero when none was.
-func (s *Store) page(ctx context.Context, q dialect.Queryer, rest []messages.Sized, limit int) (revisions []messages.TaskRevision, last messages.RevisionKey, more bool, err error) {
+// last one found, zero when none was, and consumed is len(keys).
+func (s *Store) page(ctx context.Context, q dialect.Queryer, rest []messages.Sized, limit int) (revisions []messages.TaskRevision, last messages.RevisionKey, consumed int, more bool, err error) {
 	keys, more := messages.Cut(rest, limit)
 	hook.Reach(ctx, "tasks.read.revisions")
 	found, err := s.messages.TaskRevisions(ctx, q, keys)
 	if err != nil {
-		return nil, last, false, err
+		return nil, last, 0, false, err
 	}
 	for _, k := range keys {
 		if r, ok := found[k]; ok {
 			revisions, last = append(revisions, r), k
 		}
 	}
-	return revisions, last, more, nil
+	return revisions, last, len(keys), more, nil
 }
 
 // revisions reads the revisions named by keys, in their order. Each is one the
@@ -403,12 +429,13 @@ func (s *Store) Show(ctx context.Context, q dialect.Queryer, items []Item, reada
 	for i := range items {
 		it := &items[i]
 		it.Refs, it.OpenBlockers, it.Blocks = nil, nil, nil
+		unreadableBlocker := false
 		for _, r := range it.References {
 			ref := Ref{Type: r.Type, Task: r.Target}
 			list, found := lists[r.Target]
 			t, shown := texts[r.Target]
 			switch {
-			case !found:
+			case !found || (readable[list] && !shown):
 				ref.Missing = true
 			case shown:
 				ref.List, ref.Subject, ref.Status = list, t.subject, t.status
@@ -416,10 +443,24 @@ func (s *Store) Show(ctx context.Context, q dialect.Queryer, items []Item, reada
 				if it.Derived && r.Type == "blocked_by" && t.status != "" && t.status != "completed" && t.status != "rejected" {
 					it.OpenBlockers = append(it.OpenBlockers, Link{r.Target, list})
 				}
+			default:
+				if r.Type == "blocked_by" {
+					unreadableBlocker = true
+				}
 			}
 			it.Refs = append(it.Refs, ref)
 		}
 		if it.Derived {
+			if !it.Comment {
+				// Reconcile Blocked and Ready with the OpenBlockers just read so
+				// a blocker that opened or closed between Get/List and Show
+				// cannot make them disagree in one answer (#257).
+				if len(it.OpenBlockers) > 0 {
+					it.Blocked, it.Ready = true, false
+				} else if !unreadableBlocker {
+					it.Blocked, it.Ready = false, it.readyUnblocked
+				}
+			}
 			links := blocks[it.TaskID]
 			slices.SortFunc(links, func(a, b Link) int { return cmp.Compare(a.Task, b.Task) })
 			// shortcut: blocks is cut at the 10000 entries of its schema, page
