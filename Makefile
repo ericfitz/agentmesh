@@ -1,6 +1,6 @@
 # Done gate: make check = lint, generate-check, unit, vuln, then the change-selected
-# suites (see the selection map) on Postgres only. A change to SQL dialect code
-# (DIALECT_PATHS) also runs the store suite on Oracle. The full Oracle store
+# suites (see the selection map) on Postgres only. A change to SQL dialect
+# code or the word rules (DIALECT_PATHS) also runs the store suite on Oracle. The full Oracle store
 # suite, the catalog parity check and the full CATS run belong to make
 # release-check (run at a part merge or before a release).
 #
@@ -81,7 +81,8 @@ SCRIPTS_PATHS := scripts/%
 IMAGE_PATHS := deploy/Dockerfile .dockerignore
 
 # SQL dialect code: a change here also runs the store suite on Oracle (the
-# shared dialect seam, both engines' modules and the schema files).
+# shared dialect seam, both engines' modules, the schema files and the word
+# rules of search, which both engines store and match).
 DIALECT_PATHS := internal/store/ora/% internal/store/pg/% internal/store/dialect% internal/store/schema/% internal/words/%
 
 # Last row: any other %.go, or any path no row names, selects everything.
@@ -98,14 +99,14 @@ SELECTED := $(if $(filter store-test,$(SELECTED_ALL)),$(filter-out $(addprefix s
 
 .PHONY: check lint generate generate-check unit vuln image dev-up dev-down dev-up-test preflight store-test $(addprefix store-test-,$(STORE_AREAS)) api-test api-test-postgres api-test-oracle cats db-reset selected selected-print selected-print-oracle unit-linux release-check
 
-# The one Oracle run of the gate: the full store suite, when SQL dialect code changed.
+# The one Oracle run of the gate: the full store suite, when a path of DIALECT_PATHS changed.
 ORACLE_SELECTED := $(if $(filter $(DIALECT_PATHS),$(CODE_CHANGED)),store-test)
 
 # make check. Engines are pinned on the selected run, whatever the caller's
 # environment says, so no Oracle key is loaded and the API suite runs on Postgres.
 check: lint generate-check unit vuln
 	@$(MAKE) --no-print-directory selected AGENTMESH_TEST_ENGINES=postgres AGENTMESH_API_ENGINE=postgres
-	@$(if $(ORACLE_SELECTED),$(MAKE) --no-print-directory store-test AGENTMESH_TEST_ENGINES=oracle,echo "check: no SQL dialect change; the Oracle suites run in make release-check")
+	@$(if $(ORACLE_SELECTED),$(MAKE) --no-print-directory store-test AGENTMESH_TEST_ENGINES=oracle,echo "check: no change to SQL dialect code or word rules; the Oracle suites run in make release-check")
 
 lint:
 	scripts/check-tools.sh make golangci-lint vacuum shellcheck

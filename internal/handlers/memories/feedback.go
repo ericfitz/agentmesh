@@ -71,8 +71,7 @@ func (h Handlers) MemoryFeedback(ctx context.Context, req api.MemoryFeedbackRequ
 	if err != nil {
 		return nil, kit.Problem(h.d, err)
 	}
-	// A replay only echoes the request, so it judges no id again: that would
-	// tell a memory deleted since from one the caller may no longer read.
+	// A replay only echoes the request, so it judges no id again (api-51).
 	if !replayed {
 		h.log(ctx, slog.LevelInfo, "memory feedback", slog.Int64("identity_id", p.IdentityID()), slog.Any("verdicts", logged))
 	}
