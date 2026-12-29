@@ -177,7 +177,7 @@ A run that died holds its lease that long before `--take-over` is possible.
   grows. As the schema owner, see the views `CTXSYS.CTX_USER_AUTOSYNC_JOBS` and
   `CTXSYS.CTX_USER_AUTOSYNC_STATUS`, and sync by hand with
   `BEGIN CTX_DDL.SYNC_INDEX('sitem_words_ix'); END;`, which can take long when
-  much is waiting.
+  much is waiting and may not return while Oracle's index maintenance is stuck.
 - **A statement that outlasts the lease** (a large index build, say) is not
   stopped. On Oracle its DDL stays applied and only its progress record is
   refused; on Postgres, and for a seed on both engines, the statement rolls

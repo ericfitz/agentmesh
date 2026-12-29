@@ -13,7 +13,7 @@ each engine computes it (Postgres `tsvector` and pgvector, Oracle Text and
 
 ## The operation
 
-**search-10** `search` takes: `query` (a line, at most 1024 bytes and at most 32 words), `mode` (`text`, `semantic` or `hybrid`; default `text`), and filters: `kinds` (any of `chat`, `memory`, `task`), `channels` (a list of at most 100 channel ids), `tags` (patterns, all of which must match), `sender` (an identity id), `since` and `until` (times), `include_comments` and `include_deferred` (tasks; default false, task-42 and task-52), `order` (search-17), and a page size (1 to 50, default 20) with an opaque cursor.
+**search-10** `search` takes: `query` (a line, at most 1024 bytes and at most 32 words; one of many long words outside ASCII can be refused with `validation` below both limits, because its form for Oracle is limited to 4000 bytes), `mode` (`text`, `semantic` or `hybrid`; default `text`), and filters: `kinds` (any of `chat`, `memory`, `task`), `channels` (a list of at most 100 channel ids), `tags` (patterns, all of which must match), `sender` (an identity id), `since` and `until` (times), `include_comments` and `include_deferred` (tasks; default false, task-42 and task-52), `order` (search-17), and a page size (1 to 50, default 20) with an opaque cursor.
 
 **search-11** A search needs a non-empty `query` or at least one tag. A search with tags and no query returns matches newest first, whatever the mode. A search with neither is refused with `validation`. An unknown kind or mode is refused with `validation` naming it.
 

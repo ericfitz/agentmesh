@@ -221,8 +221,8 @@ func TestRule_search_21(t *testing.T) {
 
 // TestRule_search_20_OtherTeam: what another team writes changes no hit, score,
 // order or next, although it holds the same words and many more under the same
-// prefix. On Oracle the first answers are from rows the index has not taken up
-// and the second from a synced index.
+// prefix. On Oracle the first answers are normally from rows the index has
+// not taken up, and the second from a synced index.
 func TestRule_search_20_OtherTeam(t *testing.T) {
 	storetest.EachEngine(t, func(t *testing.T, env *storetest.Env) {
 		var teams [2]struct {
@@ -246,7 +246,8 @@ func TestRule_search_20_OtherTeam(t *testing.T) {
 
 		tagged := ask(t, env, us.a, "")
 		tagged.Tags = []string{tag}
-		asks := []search.Params{ask(t, env, us.a, w), ask(t, env, us.a, `"`+w+` lantern"`), ask(t, env, us.a, pre+"*"), ask(t, env, us.a, w+" "+pre+"*"), tagged}
+		asks := []search.Params{ask(t, env, us.a, w), ask(t, env, us.a, `"`+w+` lantern"`), ask(t, env, us.a, pre+"*"), ask(t, env, us.a, w+" "+pre+"*"),
+			ask(t, env, us.a, strings.Repeat(w+" ", 31)+pre+"*"), tagged}
 		type answer struct {
 			seqs   []int64
 			scores []float64
@@ -282,7 +283,9 @@ func TestRule_search_20_OtherTeam(t *testing.T) {
 		memory(t, env, them.a, them.mem, many, tag)
 		task(t, env, them.a, them.tasks, tasks.NewTask{Subject: w + " " + pre + "aa", Description: many})
 		if env.Engine == dialect.Oracle {
-			if _, err := env.Owner.ExecContext(t.Context(), "BEGIN CTX_DDL.SYNC_INDEX('sitem_words_ix'); END;"); err != nil {
+			ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+			defer cancel()
+			if _, err := env.Owner.ExecContext(ctx, "BEGIN CTX_DDL.SYNC_INDEX('sitem_words_ix'); END;"); err != nil {
 				t.Fatal(err)
 			}
 		}
