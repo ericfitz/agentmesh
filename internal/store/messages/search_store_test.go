@@ -18,7 +18,7 @@ import (
 	"github.com/ericfitz/agentmesh/internal/store/storetest"
 )
 
-// canary is a word of no case: once a row matches it, the index holds the row.
+// canary is a word of no case: a row that matches it can be found.
 const canary = "kumquat"
 
 func searchID(t *testing.T, env *storetest.Env, seq int64) int64 {
@@ -56,7 +56,7 @@ func TestRule_search_01_Rows(t *testing.T) {
 		out, err := appendOn(t.Context(), env.DB, messages.NewMessage{ChannelID: ch, Sender: view(t, env, a), Subject: "heron", Content: "otters swimming"}, nil)
 		check(t, err)
 		id := searchID(t, env, out.Seq)
-		fixture.AwaitMatch(t, env, id, `heron otter "otters swimming"`)
+		fixture.MustMatch(t, env, id, `heron otter "otters swimming"`)
 
 	})
 }
@@ -114,7 +114,7 @@ func TestRule_search_16_Engines(t *testing.T) {
 		}
 		ids := insertWords(t, env, texts...)
 		for _, id := range ids {
-			fixture.AwaitMatch(t, env, id, canary)
+			fixture.MustMatch(t, env, id, canary)
 		}
 		for i, c := range cases {
 			if got := fixture.Matches(t, env, ids[i], c.Query); got != c.Matches {
@@ -135,6 +135,6 @@ func TestRule_search_16_Engines(t *testing.T) {
 		ch := fixture.NewChannel(t, env, a)
 		id := searchID(t, env, send(t, env, ch, a, content).Seq)
 		last := strings.Fields(b.String())
-		fixture.AwaitMatch(t, env, id, last[0]+" "+last[len(last)-1])
+		fixture.MustMatch(t, env, id, last[0]+" "+last[len(last)-1])
 	})
 }

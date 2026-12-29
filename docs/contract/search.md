@@ -13,13 +13,13 @@ each engine computes it (Postgres `tsvector` and pgvector, Oracle Text and
 
 ## The operation
 
-**search-10** `search` takes: `query` (a line, at most 1024 bytes and at most 32 words), `mode` (`text`, `semantic` or `hybrid`; default `text`), and filters: `kinds` (any of `chat`, `memory`, `task`), `channels` (a list of at most 100 channel ids), `tags` (patterns, all of which must match), `sender` (an identity id), `since` and `until` (times), `include_comments` and `include_deferred` (tasks; default false, task-42 and task-52), `order` (search-17), and a page size (1 to 50, default 20) with an opaque cursor.
+**search-10** `search` takes: `query` (a line, at most 1024 bytes and at most 32 words; one of many long words outside ASCII can be refused with `validation` below both limits, because its form for Oracle is limited to 4000 bytes), `mode` (`text`, `semantic` or `hybrid`; default `text`), and filters: `kinds` (any of `chat`, `memory`, `task`), `channels` (a list of at most 100 channel ids), `tags` (patterns, all of which must match), `sender` (an identity id), `since` and `until` (times), `include_comments` and `include_deferred` (tasks; default false, task-42 and task-52), `order` (search-17), and a page size (1 to 50, default 20) with an opaque cursor.
 
 **search-11** A search needs a non-empty `query` or at least one tag. A search with tags and no query returns matches newest first, whatever the mode. A search with neither is refused with `validation`. An unknown kind or mode is refused with `validation` naming it.
 
 **search-12** A `tags` filter matches only items whose tags include a match for every pattern (a tag, or a prefix ending in `*`). Any-of is done with separate searches.
 
-**search-13** Each hit carries the item's kind, channel, `seq`, task or memory id where it applies, sender and time, a `score`, a `snippet` (at most 300 bytes of the item's text, around the match in `text` mode, from the start otherwise), and `incorrect: true` for a flagged memory. Scores are comparable only within one response, and a hit's score depends on that hit alone, never on other items.
+**search-13** Each hit carries the item's kind, channel, `seq`, task or memory id where it applies, sender and time, a `score`, a `snippet` (at most 300 bytes of the item's text, around the match in `text` mode, from the start otherwise), and `incorrect: true` for a flagged memory. For a human a memory's hit also carries `pruned` (memory-41). Scores are comparable only within one response, and a hit's score depends on that hit alone, never on other items.
 
 **search-14** Text queries: the words of `query` must all appear; a phrase in double quotes must appear as a phrase; a word ending in `*` matches as a prefix (at least 3 characters before the `*`). No other operator exists; other punctuation is treated as a word separator. Words are prepared as search-16 says, and stemming applies to bare words only. A prefix is never refused for the number of words it matches, and its matches are never silently cut.
 
@@ -33,7 +33,7 @@ each engine computes it (Postgres `tsvector` and pgvector, Oracle Text and
 
 Within either, flagged memories come after unflagged ones (search-15), and ties are broken by time, newest first, then by `seq`, highest first, so no two hits are ever tied. `order` without a query other than `newest` is refused with `validation`.
 
-**search-18** A cursor continues the order of the page that returned it. In `newest` order a later page never repeats a hit and never returns one that ranks above the previous page's last hit. In `relevance` order, in every mode, a search returns one page of at most 50 hits and no cursor, and a request that carries one is refused with `validation`. Items written or changed after the first page may or may not appear on later pages; items deleted or made unreadable since never do (search-20).
+**search-18** A cursor continues the order of the page that returned it. In `newest` order a later page never repeats a hit and never returns one that ranks above the previous page's last hit, with one exception: a memory flagged between two pages moves behind the unflagged hits (memory-33) and may appear again. In `relevance` order, in every mode, a search returns one page of at most 50 hits and no cursor, and a request that carries one is refused with `validation`. Items written or changed after the first page may or may not appear on later pages; items deleted or made unreadable since never do (search-20).
 
 ## What search may never reveal
 
@@ -59,7 +59,7 @@ Within either, flagged memories come after unflagged ones (search-15), and ties 
 
 **search-36** Embeddings and the full-text index are derived data (glossary "Derived data"): rebuildable from the items, never returned as such, and deleted with their item.
 
-**search-37** A committed item, new or edited, is normally found by `text` search within 5 seconds of the write returning to its caller; until then an edited item may match neither its old nor its new words. Embedding stays asynchronous (search-32). (Target parked by ADR 0007: not gated.)
+**search-37** A committed item, new or edited, is found by `text` search from the moment the write returns to its caller, and an edited item no longer by its old words. Embedding stays asynchronous (search-32).
 
 ## Decisions
 
@@ -124,3 +124,17 @@ Within either, flagged memories come after unflagged ones (search-15), and ties 
 - Choice: search-37: 5 seconds instead of 2, because Oracle updates its index in the background; doing it during the commit would delay every other write. search-18: `relevance` returns one page of at most 50 hits, because scores move as the index changes and a fixed result set would have to be stored for each search. search-14: no refusal of broad prefixes, and search-13: a score never depends on items other than the hit, because either would tell one team which words another team's items hold.
 - Accepted risk: how long a search takes still depends on unreadable matches.
 - Call: Eric (2026-12-26)
+
+### A flagged memory can repeat between two pages
+- Sources: the reviews of the memory slice (#260): search-18 promised no repeats in `newest` order, but memory-33 ranks a flagged memory last, so a flag set between two pages moves a hit already returned.
+- Choice: search-18 names the exception.
+- Call: Eric, 2026-12-28
+
+### Oracle finds an item at the commit
+- Sources: on 2026-12-28 Oracle's automatic index maintenance took up nothing for about 20 minutes on the test ADB, in two schemas, and a forced sync did not return within a minute. [Oracle's documentation](https://docs.oracle.com/en/database/oracle/oracle-database/26/refrn/background-processes.html) says that maintenance runs in processes shared by every text index of the instance.
+- Options: keep `MAINTENANCE AUTO`; a transactional index, whose queries also read the rows not yet taken up, synced once a minute.
+- Choice: the transactional index, so search-37 holds from the moment the write returns, on both engines. A late sync slows searches and hides nothing. It replaces the 5 seconds of 2026-12-26.
+- Accepted cost: a search reads the waiting text (measured: 0.1 s with none, 0.4 s with 200 items of 1 KB, 2.2 s with 70 items of 60 KB more).
+- Rule for the query: every term is scored by `DEFINESCORE(..., OCCURRENCE)`. Measured: in a query with a prefix, Oracle otherwise scores a waiting row by the share of all rows that hold its words, which would tell an agent whether another team uses a word it guessed (search-20).
+- Call: Eric, 2026-12-29
+- Not ruled on yet: the waiting text is every team's, so one team's writes slow the others' searches for up to a minute, or for as long as the sync job is stopped, and a search's time hints at how much the server wrote lately.

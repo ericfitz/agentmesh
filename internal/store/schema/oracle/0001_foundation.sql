@@ -250,7 +250,7 @@ CREATE TABLE search_items (
 -- +stmt index sitem_words_ix search_items(words) text
 CREATE INDEX sitem_words_ix ON search_items (words)
     INDEXTYPE IS CTXSYS.CONTEXT
-    PARAMETERS ('WORDLIST agentmesh_words STOPLIST CTXSYS.EMPTY_STOPLIST MAINTENANCE AUTO')
+    PARAMETERS ('WORDLIST agentmesh_words STOPLIST CTXSYS.EMPTY_STOPLIST MAINTENANCE MANUAL TRANSACTIONAL SYNC (EVERY "FREQ=MINUTELY")')
 
 -- +stmt table messages(seq,channel_id,sender_id,sender_kind,session_id,display_name,created_at,msg_type,subject,content,reply_to,thread_root,redacted,size_bytes,task_id,task_revision,memory_id,memory_revision,search_id)
 CREATE TABLE messages (

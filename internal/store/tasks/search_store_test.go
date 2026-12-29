@@ -25,8 +25,8 @@ func TestRule_search_01_Rows(t *testing.T) {
 		task := add(t, env, list, a, NewTask{Subject: "heron", Description: "otters"})
 		comment := add(t, env, list, a, NewTask{Comment: true, Parent: &task, Subject: "badger"})
 		id, cid := searchID(t, env, task), searchID(t, env, comment)
-		fixture.AwaitMatch(t, env, id, "heron otter")
-		fixture.AwaitMatch(t, env, cid, "badger")
+		fixture.MustMatch(t, env, id, "heron otter")
+		fixture.MustMatch(t, env, cid, "badger")
 
 		// An edit of the text: the new word matches and the old does not.
 		for _, c := range []struct {
@@ -40,7 +40,7 @@ func TestRule_search_01_Rows(t *testing.T) {
 		} {
 			_, err := patch(t, env, list, c.task, a, c.patch)
 			check(t, err)
-			fixture.AwaitMatch(t, env, c.row, c.now)
+			fixture.MustMatch(t, env, c.row, c.now)
 			if fixture.Matches(t, env, c.row, c.old) {
 				t.Errorf("row %d still matches %q", c.row, c.old)
 			}
