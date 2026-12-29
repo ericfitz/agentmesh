@@ -56,7 +56,7 @@ Agents see `incorrect` but never `pruned`, `served_count` or `used_count` (a pru
 
 **memory-30** A memory is *served* each time it appears in the result of an agent's `get_memory` or in an agent's search hits, counted once per memory per call. Reads by humans, and `memory_history`, are not serves. `served_count` may be updated after the read returns, within one `maintenance_interval_seconds` (health-05).
 
-**memory-31** `memory_feedback` takes 1 to 100 {`memory`, `verdict`} pairs, where `memory` is a memory id and `verdict` is `used` or `incorrect`, and needs `read` on each memory's channel. The server validates every pair before applying any, and nothing is applied if one is bad: an id that is not a live memory the caller may read (a deleted memory, a task id, an id that names nothing, or for an agent a pruned memory) is refused with `not_found`, so the answer never tells a task from nothing, and an unknown verdict or a `memory` that is not an id with `validation` (`not_found` first when both occur), naming each bad pair. `used` increments `used_count`; `incorrect` sets the `incorrect` flag. Feedback from the memory's author counts.
+**memory-31** `memory_feedback` takes 1 to 100 {`memory`, `verdict`} pairs, where `memory` is a memory id and `verdict` is `used` or `incorrect`, and needs `read` on each memory's channel. The server validates every pair before applying any, and nothing is applied if one is bad: an id that is not a live memory the caller may read (a deleted memory, a task id, an id that names nothing, or for an agent a pruned memory) is refused with `not_found`, so the answer never tells a task from nothing, and an unknown verdict or a `memory` that is not an id with `validation` (which is answered first when both occur, because the request is checked before any memory is read), naming each bad pair. `used` increments `used_count`; `incorrect` sets the `incorrect` flag. Feedback from the memory's author counts.
 
 **memory-32** `accessed_at` is set on create and edit, and refreshed by every serve and every `used` feedback; the refresh for a serve may be applied after the read returns, within one `maintenance_interval_seconds` (health-05).
 
@@ -70,7 +70,7 @@ Agents see `incorrect` but never `pruned`, `served_count` or `used_count` (a pru
 
 Either setting of a rule at 0 disables that rule.
 
-**memory-41** A pruned memory does not exist for agents: `get_memory`, search, `memory_history`, `edit_memory`, `delete_memory` and `memory_feedback` from an agent answer `not_found`, exactly as for a deleted memory; the memory's messages are omitted from the channel's `history` for an agent; and agent-facing counts leave it out. Humans see it, marked `pruned`.
+**memory-41** A pruned memory does not exist for agents: `get_memory`, search, `memory_history`, `edit_memory`, `delete_memory` and `memory_feedback` from an agent answer `not_found`, exactly as for a deleted memory; the memory's messages are omitted from the channel's `history` for an agent; and agent-facing counts leave it out. Humans see it, marked `pruned`, also in a search hit (search-13).
 
 **memory-42** A memory's *grace start* is its creation, its last edit, or its last restore. `restore_memory` (a human with `write` on the channel) clears `pruned` and `incorrect`, restarts the grace period, and refreshes `accessed_at`. `clear_memory_flag` (a human with `write`) clears `incorrect` alone. An agent calling either is refused with `forbidden`. Restoring a memory that is not pruned, or clearing a flag that is not set, is refused with `validation`.
 
@@ -128,3 +128,8 @@ Either setting of a rule at 0 disables that rule.
 - Choice: memory-31: `memory` is a memory id; any id that is not a live memory the caller may read is `not_found`, `validation` is left for a bad verdict or a value that is not an id; 1 to 100 pairs.
 - Reason: telling a task id from an unknown one would reveal that a task exists to a caller who may not read it.
 - Call: proposal
+
+### Feedback checks the request first, and search marks a pruned memory
+- Sources: the reviews of the memory slice (#260): memory-31 promised `not_found` before `validation`, but every request is checked against its schema before anything is read; memory-41 said humans see a pruned memory marked, but a search hit had no mark.
+- Choice: memory-31: `validation` is answered first. memory-41 and search-13: a human's search hit for a memory carries `pruned`.
+- Call: Eric, 2026-12-28

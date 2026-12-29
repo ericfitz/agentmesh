@@ -82,7 +82,7 @@ IMAGE_PATHS := deploy/Dockerfile .dockerignore
 
 # SQL dialect code: a change here also runs the store suite on Oracle (the
 # shared dialect seam, both engines' modules and the schema files).
-DIALECT_PATHS := internal/store/ora/% internal/store/pg/% internal/store/dialect% internal/store/schema/%
+DIALECT_PATHS := internal/store/ora/% internal/store/pg/% internal/store/dialect% internal/store/schema/% internal/words/%
 
 # Last row: any other %.go, or any path no row names, selects everything.
 UNNAMED_CHANGED := $(filter-out $(STORE_PATHS) $(API_PATHS) $(SCRIPTS_PATHS) $(IMAGE_PATHS),$(CODE_CHANGED))

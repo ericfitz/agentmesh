@@ -200,7 +200,7 @@ func TestRule_search_13(t *testing.T) {
 				t.Errorf("chat hit %+v", h)
 			}
 		case api.SearchHitKindMemory:
-			if h.Channel != notes || h.Memory == nil || *h.Memory != memory || h.Task != nil || h.Incorrect == nil || *h.Incorrect || h.Snippet != w {
+			if h.Channel != notes || h.Memory == nil || *h.Memory != memory || h.Task != nil || h.Incorrect == nil || *h.Incorrect || h.Pruned != nil || h.Snippet != w {
 				t.Errorf("memory hit %+v", h)
 			}
 		case api.SearchHitKindTask:
@@ -450,8 +450,8 @@ func TestUseCase_NoiseLeaves(t *testing.T) {
 	if out := search(t, in, a, body); len(out.Items) != 0 {
 		t.Errorf("pruned, an agent: %d hits", len(out.Items))
 	}
-	if out := search(t, in, person, body); len(out.Items) != 1 {
-		t.Errorf("pruned, a human: %d hits", len(out.Items))
+	if out := search(t, in, person, body); len(out.Items) != 1 || out.Items[0].Pruned == nil || !*out.Items[0].Pruned {
+		t.Errorf("pruned, a human: %+v", out.Items)
 	}
 	if status, raw := in.Do(t, "POST", channelURL(notes, "memories/")+strconv.FormatInt(memory, 10)+"/restore", &person, nil); status != 200 {
 		t.Fatalf("restore HTTP %d %s", status, apitest.Redact(raw))

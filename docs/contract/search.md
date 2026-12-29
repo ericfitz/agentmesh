@@ -19,7 +19,7 @@ each engine computes it (Postgres `tsvector` and pgvector, Oracle Text and
 
 **search-12** A `tags` filter matches only items whose tags include a match for every pattern (a tag, or a prefix ending in `*`). Any-of is done with separate searches.
 
-**search-13** Each hit carries the item's kind, channel, `seq`, task or memory id where it applies, sender and time, a `score`, a `snippet` (at most 300 bytes of the item's text, around the match in `text` mode, from the start otherwise), and `incorrect: true` for a flagged memory. Scores are comparable only within one response, and a hit's score depends on that hit alone, never on other items.
+**search-13** Each hit carries the item's kind, channel, `seq`, task or memory id where it applies, sender and time, a `score`, a `snippet` (at most 300 bytes of the item's text, around the match in `text` mode, from the start otherwise), and `incorrect: true` for a flagged memory. For a human a memory's hit also carries `pruned` (memory-41). Scores are comparable only within one response, and a hit's score depends on that hit alone, never on other items.
 
 **search-14** Text queries: the words of `query` must all appear; a phrase in double quotes must appear as a phrase; a word ending in `*` matches as a prefix (at least 3 characters before the `*`). No other operator exists; other punctuation is treated as a word separator. Words are prepared as search-16 says, and stemming applies to bare words only. A prefix is never refused for the number of words it matches, and its matches are never silently cut.
 
@@ -33,7 +33,7 @@ each engine computes it (Postgres `tsvector` and pgvector, Oracle Text and
 
 Within either, flagged memories come after unflagged ones (search-15), and ties are broken by time, newest first, then by `seq`, highest first, so no two hits are ever tied. `order` without a query other than `newest` is refused with `validation`.
 
-**search-18** A cursor continues the order of the page that returned it. In `newest` order a later page never repeats a hit and never returns one that ranks above the previous page's last hit. In `relevance` order, in every mode, a search returns one page of at most 50 hits and no cursor, and a request that carries one is refused with `validation`. Items written or changed after the first page may or may not appear on later pages; items deleted or made unreadable since never do (search-20).
+**search-18** A cursor continues the order of the page that returned it. In `newest` order a later page never repeats a hit and never returns one that ranks above the previous page's last hit, with one exception: a memory flagged between two pages moves behind the unflagged hits (memory-33) and may appear again. In `relevance` order, in every mode, a search returns one page of at most 50 hits and no cursor, and a request that carries one is refused with `validation`. Items written or changed after the first page may or may not appear on later pages; items deleted or made unreadable since never do (search-20).
 
 ## What search may never reveal
 
@@ -124,3 +124,8 @@ Within either, flagged memories come after unflagged ones (search-15), and ties 
 - Choice: search-37: 5 seconds instead of 2, because Oracle updates its index in the background; doing it during the commit would delay every other write. search-18: `relevance` returns one page of at most 50 hits, because scores move as the index changes and a fixed result set would have to be stored for each search. search-14: no refusal of broad prefixes, and search-13: a score never depends on items other than the hit, because either would tell one team which words another team's items hold.
 - Accepted risk: how long a search takes still depends on unreadable matches.
 - Call: Eric (2026-12-26)
+
+### A flagged memory can repeat between two pages
+- Sources: the reviews of the memory slice (#260): search-18 promised no repeats in `newest` order, but memory-33 ranks a flagged memory last, so a flag set between two pages moves a hit already returned.
+- Choice: search-18 names the exception.
+- Call: Eric, 2026-12-28

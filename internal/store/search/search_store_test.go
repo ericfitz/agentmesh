@@ -564,7 +564,10 @@ func TestRule_memory_41_Search(t *testing.T) {
 				t.Errorf("an agent, by %s: %d hits, next %d; want the live one and 0", name, len(hits), next)
 			}
 			q.Caller, q.Limit = principal(t, env, person), 50
-			want(t, "a human, by "+name, seqs(t, env, q), gone.Seq, kept)
+			hits, _ = find(t, env, q)
+			if len(hits) != 2 || hits[0].Message.Seq != gone.Seq || !hits[0].Pruned || hits[1].Message.Seq != kept || hits[1].Pruned {
+				t.Errorf("a human, by %s: %+v; want the pruned one, marked, and the live one", name, hits)
+			}
 		}
 	})
 }
