@@ -15,26 +15,19 @@ options:
   # Disabling them keeps property-level examples while restoring field fuzzing.
   useSchemaExamples: false
   useRequestBodyExamples: false
-  # Four answers that are correct whatever fuzzer expected otherwise, each
-  # matched on its exact body (every other 400, 409 and 501 stays a finding).
-  # The patterns are not tied to a path or method; the last one, on the 409
-  # detail, applies to every operation.
-  # - 501 naming rename_channel: InvalidReferencesFields puts a literal ? after
-  #   the channel ID of PATCH task, so the request is PATCH /v1/channels/{id}.
-  #   Remove when rename_channel is implemented.
-  # - 400 subject wrong_type alone: NullValuesInFields sends subject: null on
-  #   PATCH task and expects 2xx; subject cannot be removed (task-61).
-  # - 400 content wrong_type alone: the same on PATCH memory with content: null;
-  #   content cannot be removed (memory-02).
-  # - 409 not_pending or not_in_progress: claim and release change the run's
-  #   task, so later valid requests are rightly refused (task-12, task-13).
-  ignoreResponseRegex: '"detail":"The operation rename_channel is not implemented\."|"errors":\[\{"member":"subject","reason":"wrong_type"\}\]|"errors":\[\{"member":"content","reason":"wrong_type"\}\]|"detail":"not_(pending|in_progress)"'
+  # No global ignoreResponseRegex: the narrow ignores for updateTask (501
+  # rename_channel on InvalidReferencesFields, and subject/status/owner
+  # refusals on NullValuesInFields — owner only because @UPDATE_TASK@ is
+  # in_progress) and editMemory (501 rename_channel on InvalidReferencesFields,
+  # content wrong_type on NullValuesInFields) are scoped to those sub-phases in
+  # scripts/cats-gate.sh so HappyPath and all other fuzzers run with zero
+  # ignores. claimTask and releaseTask use fresh tasks per request via catsrun
+  # task-proxy, so no 409 is ignored.
 
 # Ignored findings. Each line carries its reason; a fuzzer's expected code is
 # in the fuzzersConfig block below, the request data in api/cats-refdata.yml.
 #
-# No global ignore of 409: the only 409 answers ignored whatever the path are the
-# two exact claim and release details of ignoreResponseRegex above. A create whose name is already taken answers 409
+# No global ignore of 409: a create whose name is already taken answers 409
 # (the contract's answer): CATS sends the same example name in every test and
 # cannot make one unique per test, so a fuzzer that sends a still-valid create
 # after the first one gets 409 and cannot pass. The fuzzers below are skipped
