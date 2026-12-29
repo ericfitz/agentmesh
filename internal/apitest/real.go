@@ -27,6 +27,7 @@ import (
 	"github.com/ericfitz/agentmesh/internal/problem"
 	"github.com/ericfitz/agentmesh/internal/store"
 	"github.com/ericfitz/agentmesh/internal/store/fixture"
+	"github.com/ericfitz/agentmesh/internal/store/hook"
 	"github.com/ericfitz/agentmesh/internal/store/storetest"
 	"github.com/ericfitz/agentmesh/internal/store/wake"
 	"github.com/ericfitz/agentmesh/internal/wire"
@@ -399,4 +400,37 @@ func (i *Instance) TryProblem(raw []byte) (code string, retryable bool, errs []m
 		return "", false, nil, fmt.Errorf("apitest: missing problem code (%d bytes)", len(raw))
 	}
 	return p.Code, p.Retryable, p.Errors, nil
+}
+
+// Held starts a request that stops at point and returns the release function,
+// which requires status want and returns the response body.
+func (i *Instance) Held(t *testing.T, a fixture.Agent, point, method, path string, body any, hdr ...string) func(want int) []byte {
+	t.Helper()
+	reached, release := hook.Pause(t, point)
+	type answer struct {
+		status int
+		raw    []byte
+		err    error
+	}
+	done := make(chan answer, 1)
+	go func() {
+		status, raw, err := i.TryDo(t.Context(), method, path, &a, body, hdr...)
+		done <- answer{status, raw, err}
+	}()
+	select {
+	case <-reached:
+	case got := <-done:
+		t.Fatalf("answered before %s: %d %s %v", point, got.status, Redact(got.raw), got.err)
+	case <-time.After(30 * time.Second):
+		t.Fatalf("did not reach %s", point)
+	}
+	return func(want int) []byte {
+		t.Helper()
+		release()
+		got := <-done
+		if got.status != want || got.err != nil {
+			t.Fatalf("held %s HTTP %d %s %v, want %d", method, got.status, Redact(got.raw), got.err, want)
+		}
+		return got.raw
+	}
 }

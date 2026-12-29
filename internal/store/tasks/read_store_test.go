@@ -633,5 +633,47 @@ func TestRead_RevisionGone(t *testing.T) {
 				t.Errorf("Get = %v, want ErrNotFound", err)
 			}
 		})
+		// Item 8 (#258): deleting every task of a first page during the read
+		// advances to the remaining live tasks instead of ending with next=0.
+		t.Run("list first page all deleted", func(t *testing.T) {
+			l := fixture.NewCleanedTaskList(t, env, x)
+			var ts []int64
+			for i := range 3 {
+				ts = append(ts, add(t, env, l, a, NewTask{Subject: strconv.Itoa(i)}))
+			}
+			var page []Item
+			var next int64
+			var err error
+			removedWhile(t, env, l, ts[0], a, func(ctx context.Context) { page, next, _, err = s.List(ctx, q, l, Filter{}, 0, 1) })
+			check(t, err)
+			if !slices.Equal(ids(page), ts[1:2]) || next != ts[1] {
+				t.Errorf("List = %v, next %d; want [%d], next %d", ids(page), next, ts[1], ts[1])
+			}
+		})
+		t.Run("comments first page all deleted", func(t *testing.T) {
+			l := fixture.NewCleanedTaskList(t, env, x)
+			parent := add(t, env, l, a, NewTask{Subject: "parent"})
+			var cs []int64
+			for i := range 3 {
+				cs = append(cs, add(t, env, l, a, NewTask{Subject: strconv.Itoa(i), Comment: true, Parent: &parent}))
+			}
+			var page []Item
+			var next int64
+			var err error
+			removedWhile(t, env, l, cs[0], a, func(ctx context.Context) { page, next, err = s.Comments(ctx, q, l, parent, 0, 1) })
+			check(t, err)
+			if !slices.Equal(ids(page), cs[1:2]) || next != cs[1] {
+				t.Errorf("Comments = %v, next %d; want [%d], next %d", ids(page), next, cs[1], cs[1])
+			}
+		})
+		t.Run("history deleted", func(t *testing.T) {
+			l := fixture.NewCleanedTaskList(t, env, x)
+			doomed := add(t, env, l, a, NewTask{Subject: "doomed"})
+			var err error
+			removedWhile(t, env, l, doomed, a, func(ctx context.Context) { _, _, err = s.History(ctx, q, l, doomed, 0, 5) })
+			if !errors.Is(err, ports.ErrNotFound) {
+				t.Errorf("History = %v, want ErrNotFound", err)
+			}
+		})
 	})
 }

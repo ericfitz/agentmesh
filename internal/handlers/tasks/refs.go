@@ -11,6 +11,7 @@ import (
 	"github.com/ericfitz/agentmesh/internal/api"
 	"github.com/ericfitz/agentmesh/internal/handlers/kit"
 	"github.com/ericfitz/agentmesh/internal/problem"
+	"github.com/ericfitz/agentmesh/internal/store/dialect"
 	"github.com/ericfitz/agentmesh/internal/store/messages"
 	"github.com/ericfitz/agentmesh/internal/store/ports"
 	storetasks "github.com/ericfitz/agentmesh/internal/store/tasks"
@@ -132,15 +133,15 @@ func (h Handlers) targets(ctx context.Context, p access.Principal, own, task int
 	return blockLists, kept, nil
 }
 
-// readers decides, once each, whether p may read the lists. A list that is
-// gone is not readable.
-func (h Handlers) readers(ctx context.Context, p access.Principal, lists []int64) (map[int64]bool, error) {
+// readers decides, once each, whether p may read the lists on q. A list that
+// is gone is not readable.
+func (h Handlers) readers(ctx context.Context, q dialect.Queryer, p access.Principal, lists []int64) (map[int64]bool, error) {
 	out := map[int64]bool{}
 	for _, list := range lists {
 		if _, done := out[list]; done {
 			continue
 		}
-		ch, acl, _, err := h.s.Channels.Load(ctx, h.d.DB.SQL(), p.IdentityID(), list)
+		ch, acl, _, err := h.s.Channels.Load(ctx, q, p.IdentityID(), list)
 		if errors.Is(err, ports.ErrNotFound) {
 			out[list] = false
 			continue
@@ -172,7 +173,7 @@ func (h Handlers) view(ctx context.Context, p access.Principal, own int64, tasks
 	for _, l := range named {
 		shown = append(shown, l.List)
 	}
-	readable, err := h.readers(ctx, p, slices.Concat([]int64{own}, shown, naming, also))
+	readable, err := h.readers(ctx, h.d.DB.SQL(), p, slices.Concat([]int64{own}, shown, naming, also))
 	if err != nil {
 		return nil, err
 	}

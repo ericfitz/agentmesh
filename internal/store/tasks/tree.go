@@ -108,11 +108,15 @@ func (t *Tree) Ready(id int64) bool { return t.Startable(id, 0) && !t.Hidden(id)
 // an owner keeps seeing a task it has split). It is what the ready filter lists
 // with include_deferred.
 func (t *Tree) Startable(id, owner int64) bool {
+	return !t.nodes[id].Blocked && t.startableUnblocked(id, owner)
+}
+
+func (t *Tree) startableUnblocked(id, owner int64) bool {
 	n, ok := t.nodes[id]
 	open := slices.ContainsFunc(t.children[id], func(c Node) bool {
 		return c.Status != "completed" && c.Status != "rejected"
 	})
-	return ok && n.Status == "pending" && n.Owner == owner && !n.Blocked && (owner != 0 || !open)
+	return ok && n.Status == "pending" && n.Owner == owner && (owner != 0 || !open)
 }
 
 // Flat is every task by priority, then tree order (task-35).

@@ -180,6 +180,7 @@ func runStartStepsOnSameDB(t *testing.T, env *storetest.Env, bootPath string) st
 		CatchupMaxAge:        24 * time.Hour,
 		CatchupMaxMessages:   100,
 		IdempotencyRetention: 24 * time.Hour,
+		TaskOwnerGrace:       15 * time.Minute,
 		BootstrapFile:        bootPath,
 	}
 	app, err := wire.Build(cfg, db, log, nil)

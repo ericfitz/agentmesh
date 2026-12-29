@@ -409,3 +409,24 @@ func TestRule_task_12_api_52_ReplayedWord(t *testing.T) {
 		}
 	}
 }
+
+// Item 1 (#255): tasks write authorizer checks channel access before the
+// session header, matching send_message and kit.Session's contract.
+func TestTasks_AuthorizeChannelBeforeSession(t *testing.T) {
+	in, a, list := setup(t)
+	sid := fixture.OpenSession(t, in.Env, a)
+	key := in.Env.Unique("auth-before-session")
+	body := obj{"subject": "once"}
+	hdr := []string{"Idempotency-Key", key, "Agentmesh-Session", sid}
+	create(t, in, a, list, body, hdr...)
+
+	answer := in.Held(t, a, "idempotency.before_claim", "POST", tasksURL(list), body, hdr...)
+	setACL(t, in, list, grant(t, a, "read"))
+	if st, raw := in.Do(t, "DELETE", "/v1/sessions/"+sid, &a, nil); st != 204 {
+		t.Fatalf("close session HTTP %d %s", st, apitest.Redact(raw))
+	}
+	raw := answer(403)
+	if code, _, _ := in.Problem(t, raw); code != "forbidden" {
+		t.Fatalf("code %q, want forbidden: %s", code, apitest.Redact(raw))
+	}
+}

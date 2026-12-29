@@ -77,11 +77,11 @@ func (s *Store) Delete(ctx context.Context, tx *sql.Tx, list, task int64, a Acto
 		return Item{}, s.db.Describe("tasks: delete count", err)
 	}
 	// Each final message stores 1 byte. Every refusal comes before a row goes.
-	if err := a.Charge(int64(n)); err != nil {
-		return Item{}, err
-	}
 	session := a.Session
 	if err := messages.CheckSender(a.Sender, session); err != nil {
+		return Item{}, err
+	}
+	if err := a.Charge(int64(n)); err != nil {
 		return Item{}, err
 	}
 

@@ -45,9 +45,10 @@ var (
 	// ErrBadMessage: a field is out of its bounds, or the call is malformed
 	// (message-20, glossary-01, glossary-05, message-22).
 	ErrBadMessage = errors.New("messages: the message is not valid")
-	// ErrChannelGone: the channel is hidden or does not exist. Append locks
-	// the channel row before it takes the counter, so a channel hidden
-	// meanwhile is refused here and nothing is written.
+	// ErrChannelGone: the channel is hidden, does not exist, or is not a chat
+	// or inbox channel. Append locks the channel row before it takes the
+	// counter, so a channel hidden meanwhile is refused here and nothing is
+	// written.
 	ErrChannelGone = errors.New("messages: the channel is gone")
 )
 
@@ -216,11 +217,15 @@ func (s *Store) Append(ctx context.Context, tx *sql.Tx, m NewMessage) (Appended,
 	if err != nil {
 		return Appended{}, err
 	}
-	if _, err := s.channels.LockLive(ctx, tx, m.ChannelID); err != nil {
+	ch, err := s.channels.LockLive(ctx, tx, m.ChannelID)
+	if err != nil {
 		if errors.Is(err, ports.ErrNotFound) {
 			return Appended{}, ErrChannelGone
 		}
 		return Appended{}, err // already described
+	}
+	if k := ch.View.Kind(); k != access.ChannelChat && k != access.ChannelInbox {
+		return Appended{}, ErrChannelGone
 	}
 	var root int64
 	if m.ReplyTo != nil {
