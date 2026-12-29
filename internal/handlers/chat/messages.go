@@ -17,13 +17,6 @@ import (
 	"github.com/ericfitz/agentmesh/internal/store/ports"
 )
 
-func messageDenied(dec access.Decision) error {
-	if dec.Code() == problem.Forbidden {
-		return problem.New(dec.Code(), "The channel requires the "+dec.Missing()+" permission.")
-	}
-	return problem.New(dec.Code(), "The object was not found.")
-}
-
 // sendBody projects the receipt for the current reader, including on replay.
 // A write-only sender never learns another message's thread root.
 func (h Handlers) sendBody(ctx context.Context, p access.Principal, res ports.IdemResult) (api.SendResult, error) {
@@ -51,7 +44,7 @@ func (h Handlers) authorizeSend(ctx context.Context, p access.Principal, req api
 		return err
 	}
 	if !dec.Allowed() {
-		return messageDenied(dec)
+		return kit.Denied(dec)
 	}
 	return nil
 }
@@ -125,7 +118,7 @@ func (h Handlers) SendMessage(ctx context.Context, req api.SendMessageRequestObj
 			return ports.IdemResult{}, err
 		}
 		if !current.Allowed() {
-			return ports.IdemResult{}, messageDenied(current)
+			return ports.IdemResult{}, kit.Denied(current)
 		}
 		m := messages.NewMessage{ChannelID: req.ChannelId, Sender: rows[lp.IdentityID()], Session: session, Content: body.Content, ReplyTo: body.ReplyTo, SenderMayRead: access.MayRead(lp, locked.View, entries, h.d.Settings.Access)}
 		if body.Metadata != nil {

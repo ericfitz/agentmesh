@@ -22,7 +22,7 @@ import (
 // Errors from CreateChannel. Its caller rolls back on any error.
 var (
 	ErrNameTaken    = errors.New("channels: name already in use")
-	ErrBadName      = errors.New("channels: invalid chat channel name")
+	ErrBadName      = errors.New("channels: invalid channel name")
 	ErrScopeName    = errors.New("channels: channel name and scope disagree")
 	ErrScopeNotOpen = errors.New("channels: scope is not open")
 	ErrACL          = errors.New("channels: invalid ACL")

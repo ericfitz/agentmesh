@@ -16,13 +16,6 @@ import (
 	"github.com/ericfitz/agentmesh/internal/store/ports"
 )
 
-func subscriptionDenied(d access.Decision) error {
-	if d.Code() == problem.Forbidden {
-		return problem.New(d.Code(), "The channel requires the "+d.Missing()+" permission.")
-	}
-	return problem.New(d.Code(), "The object was not found.")
-}
-
 // Lock an inbox owner along with the caller before locking the channel.
 // Even a non-owner relies on the owner's current scope and retirement
 // state for inbox visibility. The owner's ID itself is immutable.
@@ -44,7 +37,7 @@ func (h Handlers) checkChannel(p *access.Principal, op string, id int64) func(co
 			return err
 		}
 		if !dec.Allowed() {
-			return subscriptionDenied(dec)
+			return kit.Denied(dec)
 		}
 		return nil
 	}
@@ -126,7 +119,7 @@ func (h Handlers) Subscribe(ctx context.Context, req api.SubscribeRequestObject)
 			return ports.IdemResult{}, err
 		}
 		if !current.Allowed() {
-			return ports.IdemResult{}, subscriptionDenied(current)
+			return ports.IdemResult{}, kit.Denied(current)
 		}
 		row, _, err := locked.Subscribe(ctx, oldest)
 		if errors.Is(err, storedelivery.ErrAgentMemory) {
@@ -185,7 +178,7 @@ func (h Handlers) Unsubscribe(ctx context.Context, req api.UnsubscribeRequestObj
 			return ports.IdemResult{}, err
 		}
 		if !current.Allowed() {
-			return ports.IdemResult{}, subscriptionDenied(current)
+			return ports.IdemResult{}, kit.Denied(current)
 		}
 		if _, err := locked.Unsubscribe(ctx); err != nil {
 			return ports.IdemResult{}, err

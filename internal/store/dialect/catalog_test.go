@@ -12,7 +12,10 @@ func TestHasIn(t *testing.T) {
 		Indexes:     []IndexInfo{{Name: "t_b_ix", Columns: []string{"b"}}},
 		Constraints: []ConstraintInfo{{Name: "t_fk", Kind: ForeignKey, Columns: []string{"b"}, RefTable: "u", RefColumns: []string{"c"}}},
 	}}}
-	checks := Checks{"t": {{Name: "t_ck", Kind: Check, Columns: []string{"b"}}}}
+	checks := Checks{"t": {
+		{Name: "t_ck", Kind: Check, Columns: []string{"b"}},
+		{Name: "t_ab_ck", Kind: Check, Columns: []string{"a", "b"}},
+	}}
 	cases := []struct {
 		k    Kind
 		o    Object
@@ -33,6 +36,7 @@ func TestHasIn(t *testing.T) {
 		{KindConstraint, Object{Table: "t", Constraint: "t_fk", ConstraintKind: ForeignKey, Columns: []string{"b"}, RefTable: "u", RefColumns: []string{"d"}}, false},
 		{KindConstraint, Object{Table: "t", Constraint: "t_fk", ConstraintKind: UniqueKey, Columns: []string{"b"}}, false},
 		{KindConstraint, Object{Table: "t", Constraint: "t_ck", ConstraintKind: Check, Columns: []string{"b"}}, true},
+		{KindConstraint, Object{Table: "t", Constraint: "t_ab_ck", ConstraintKind: Check, Columns: []string{"b", "a"}}, true},
 		{KindDropTable, Object{Table: "t"}, false},
 		{KindDropTable, Object{Table: "x"}, true},
 		{KindDropColumn, Object{Table: "t", Column: "a"}, false},

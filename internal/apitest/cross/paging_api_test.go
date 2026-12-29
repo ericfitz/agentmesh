@@ -726,8 +726,9 @@ func TestRule_api_40_PositionOnly(t *testing.T) {
 				status, pg, raw := list(t, in, dst.path, worlds[di].caller, "limit=200&"+cursorQ(issued[si]))
 				// The administrator with the same cursor must be shown items the
 				// caller may not see, so an empty or unfiltered page cannot pass.
-				// The token list has none (its caller is the administrator), and
-				// a token cursor has no name, so the name-ordered lists refuse it.
+				// The token list has none (its caller is the administrator);
+				// name-ordered lists refuse id-only token cursors and the
+				// token list refuses name-bearing cursors.
 				var hidden []int64
 				if dst.name != "listEnrollmentTokens" {
 					astatus, apg, araw := list(t, in, dst.path, adm, "limit=200&"+cursorQ(issued[si]))
@@ -745,16 +746,20 @@ func TestRule_api_40_PositionOnly(t *testing.T) {
 						}
 					}
 				}
+				if dst.name == "listEnrollmentTokens" && status != 400 {
+					t.Errorf("%s cursor on %s: status %d %s, want 400 validation", src.name, dst.name, status, apitest.Redact(raw))
+				}
 				switch status {
 				case 400:
 					reasons := validationReasons(t, in, status, raw, "cursor")
-					if slices.Contains(reasons, "cursor_expired") {
+					if dst.name == "listEnrollmentTokens" && !slices.Equal(reasons, []string{"invalid"}) {
+						t.Errorf("%s cursor on %s: reasons %v, want [invalid]", src.name, dst.name, reasons)
+					} else if slices.Contains(reasons, "cursor_expired") {
 						t.Errorf("%s cursor on %s: expired reason for a fresh cursor", src.name, dst.name)
 					}
 				case 200:
-					// An empty page would pass the check below. The token list
-					// hides nothing from its caller, so it may be empty.
-					if len(pg.Items) == 0 && dst.name != "listEnrollmentTokens" {
+					// An empty page would pass the check below.
+					if len(pg.Items) == 0 {
 						t.Errorf("%s cursor on %s: an empty page", src.name, dst.name)
 					}
 					for _, it := range pg.Items {

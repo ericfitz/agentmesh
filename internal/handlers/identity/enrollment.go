@@ -10,7 +10,6 @@ import (
 
 	"github.com/ericfitz/agentmesh/internal/access"
 	"github.com/ericfitz/agentmesh/internal/api"
-	"github.com/ericfitz/agentmesh/internal/cursor"
 	"github.com/ericfitz/agentmesh/internal/handlers/kit"
 	"github.com/ericfitz/agentmesh/internal/name"
 	"github.com/ericfitz/agentmesh/internal/problem"
@@ -22,7 +21,6 @@ import (
 )
 
 const (
-	defaultListLimit = 50
 	// MaxListLimit is the maximum page size for list operations (api-40).
 	MaxListLimit          = 200
 	minEnrollUses         = 1
@@ -205,29 +203,11 @@ func (h Handlers) ListEnrollmentTokens(ctx context.Context, req api.ListEnrollme
 	if !dec.Allowed() {
 		return nil, problem.New(dec.Code(), "Administrator access is required.")
 	}
-	limit := defaultListLimit
-	if req.Params.Limit != nil {
-		limit = *req.Params.Limit
-	}
-	if limit < 1 || limit > MaxListLimit {
-		return nil, problem.Validation(problem.MemberError{Member: "limit", Reason: "must be between 1 and 200"})
-	}
-	now, err := h.d.DB.Now(ctx)
+	pg, err := kit.Page(ctx, h.d, req.Params.Limit, req.Params.Cursor)
 	if err != nil {
-		return nil, kit.Problem(h.d, err)
+		return nil, err
 	}
-	var after *cursor.Position
-	if req.Params.Cursor != nil && *req.Params.Cursor != "" {
-		pos, cerr := cursor.Decode(*req.Params.Cursor, now)
-		switch {
-		case errors.Is(cerr, cursor.ErrExpired):
-			return nil, problem.Validation(problem.MemberError{Member: "cursor", Reason: "cursor_expired"})
-		case cerr != nil:
-			return nil, problem.Validation(problem.MemberError{Member: "cursor", Reason: "invalid"})
-		}
-		after = &pos
-	}
-	items, more, err := h.s.Identities.ListEnrollTokens(ctx, h.d.DB.SQL(), after, limit)
+	items, more, err := h.s.Identities.ListEnrollTokens(ctx, h.d.DB.SQL(), pg.After, pg.Limit)
 	if err != nil {
 		return nil, kit.Problem(h.d, err)
 	}
@@ -237,8 +217,7 @@ func (h Handlers) ListEnrollmentTokens(ctx context.Context, req api.ListEnrollme
 	}
 	page := api.EnrollmentTokenPage{Items: out}
 	if more && len(items) > 0 {
-		next := cursor.Encode(cursor.Position{ID: items[len(items)-1].ID}, now)
-		page.NextCursor = &next
+		page.NextCursor = pg.Next(items[len(items)-1].ID)
 	}
 	return api.ListEnrollmentTokens200JSONResponse{Body: page}, nil
 }

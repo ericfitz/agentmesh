@@ -11,7 +11,6 @@ import (
 
 	"github.com/ericfitz/agentmesh/internal/access"
 	"github.com/ericfitz/agentmesh/internal/api"
-	"github.com/ericfitz/agentmesh/internal/cursor"
 	"github.com/ericfitz/agentmesh/internal/handlers/kit"
 	"github.com/ericfitz/agentmesh/internal/problem"
 	"github.com/ericfitz/agentmesh/internal/store/channels"
@@ -55,13 +54,7 @@ func (h Handlers) ListChannels(ctx context.Context, req api.ListChannelsRequestO
 		return nil, problem.New(dec.Code(), "No valid token was presented.")
 	}
 	q := req.Params
-	f := channels.ListFilter{Caller: p, Settings: h.d.Settings.Access, ScopeID: q.Scope, Subscribed: q.Subscribed, Limit: 50}
-	if q.Limit != nil {
-		f.Limit = *q.Limit
-	}
-	if f.Limit < 1 || f.Limit > 200 {
-		return nil, invalid("limit", "must be between 1 and 200")
-	}
+	f := channels.ListFilter{Caller: p, Settings: h.d.Settings.Access, ScopeID: q.Scope, Subscribed: q.Subscribed}
 	if q.Kind != nil {
 		kind := access.ChannelKind(*q.Kind)
 		if kind != access.ChannelChat && kind != access.ChannelInbox && kind != access.ChannelTasks && kind != access.ChannelMemory {
@@ -69,26 +62,14 @@ func (h Handlers) ListChannels(ctx context.Context, req api.ListChannelsRequestO
 		}
 		f.Kind = &kind
 	}
-	now, err := h.d.DB.Now(ctx)
+	pg, err := kit.NamedPage(ctx, h.d, q.Limit, q.Cursor)
 	if err != nil {
-		return nil, kit.Problem(h.d, err)
+		return nil, err
 	}
-	if q.Cursor != nil && *q.Cursor != "" {
-		pos, err := cursor.Decode(*q.Cursor, now)
-		if errors.Is(err, cursor.ErrExpired) {
-			return nil, invalid("cursor", "cursor_expired")
-		}
-		if err != nil || pos.Name == "" {
-			return nil, invalid("cursor", "invalid")
-		}
-		f.After = &pos
-	}
+	f.Limit, f.After = pg.Limit, pg.After
 	items, more, err := h.s.Channels.List(ctx, h.d.DB.SQL(), f)
-	if errors.Is(err, cursor.ErrInvalid) {
-		return nil, invalid("cursor", "invalid")
-	}
 	if err != nil {
-		return nil, kit.Problem(h.d, err)
+		return nil, kit.ReadProblem(h.d, err)
 	}
 	out := api.ChannelPage{Items: make([]api.ChannelSummary, len(items))}
 	for i, it := range items {
@@ -97,8 +78,7 @@ func (h Handlers) ListChannels(ctx context.Context, req api.ListChannelsRequestO
 	}
 	if more && len(items) > 0 {
 		last := items[len(items)-1].View
-		next := cursor.Encode(cursor.Position{Name: last.Name(), ID: last.ID()}, now)
-		out.NextCursor = &next
+		out.NextCursor = pg.Next(last.Name(), last.ID())
 	}
 	return api.ListChannels200JSONResponse{Body: out}, nil
 }
