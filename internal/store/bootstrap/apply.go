@@ -50,7 +50,7 @@ func NewStore(db *store.DB, ids *identities.Store, ch ports.ChannelCreator) *Sto
 // Result summarizes what one Apply call did.
 type Result struct {
 	Created   []string // e.g. "scope pai", "identity orchestrator", "channel ops"
-	Readded   []string // admins references added again to an identity bound earlier
+	Readded   []string // admins references added to a previously bound identity (restored or newly added in file)
 	Skipped   []string // admins references whose identity is retired
 	Unchanged int
 }

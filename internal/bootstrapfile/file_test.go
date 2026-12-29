@@ -53,6 +53,9 @@ func assertEntryErr(t *testing.T, err error, wantEntrySubstr string) {
 	if wantEntrySubstr != "" && !strings.Contains(ee.Entry, wantEntrySubstr) && !strings.Contains(ee.Error(), wantEntrySubstr) {
 		t.Fatalf("error %q does not name %q", ee.Error(), wantEntrySubstr)
 	}
+	if strings.HasPrefix(ee.Error(), "bootstrap:") {
+		t.Fatalf("EntryError.Error() = %q, must not repeat bootstrap prefix", ee.Error())
+	}
 }
 
 func TestRule_identity_64_SecretsByPath(t *testing.T) {

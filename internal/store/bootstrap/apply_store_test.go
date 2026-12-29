@@ -318,12 +318,13 @@ func TestBootstrap_TwoReplicasStartTogether(t *testing.T) {
 			var wg sync.WaitGroup
 			start := make(chan struct{})
 			errs := make([]error, 2)
+			results := make([]bootstrap.Result, 2)
 			for i, bs := range []*bootstrap.Store{bs1, bs2} {
 				wg.Add(1)
 				go func(idx int, st *bootstrap.Store) {
 					defer wg.Done()
 					<-start
-					_, errs[idx] = st.Apply(t.Context(), f)
+					results[idx], errs[idx] = st.Apply(t.Context(), f)
 				}(i, bs)
 			}
 			close(start)
@@ -333,6 +334,19 @@ func TestBootstrap_TwoReplicasStartTogether(t *testing.T) {
 				if err != nil {
 					t.Fatalf("round %d replica %d failed: %v", round, i, storetest.DescribeError("replica apply", err))
 				}
+			}
+			// Exactly one replica creates all 5 entries; the other serializes behind
+			// the bootstrap lock and sees all 5 already applied (lock-wait blocking
+			// itself is proved directly by TestBootstrap_WaitsPastRequestLockWait).
+			creator := func(r bootstrap.Result) bool {
+				return len(r.Created) == 5 && r.Unchanged == 0 && len(r.Readded) == 0 && len(r.Skipped) == 0
+			}
+			waiter := func(r bootstrap.Result) bool {
+				return len(r.Created) == 0 && r.Unchanged == 5 && len(r.Readded) == 0 && len(r.Skipped) == 0
+			}
+			serialized := (creator(results[0]) && waiter(results[1])) || (creator(results[1]) && waiter(results[0]))
+			if !serialized {
+				t.Fatalf("round %d: expected one creator (5 created) and one waiter (5 unchanged); got %+v and %+v", round, results[0], results[1])
 			}
 			if n := countQuery(t, env.DB, "SELECT count(*) FROM identities WHERE name = "+p(1), idName); n != 1 {
 				t.Fatalf("round %d: identities count = %d, want 1", round, n)
@@ -646,6 +660,22 @@ func TestBootstrap_LockOrder(t *testing.T) {
 			t.Fatal(err)
 		}
 
+		// Both goroutines run raw transactions without InTx retries so any
+		// deadlock on either side surfaces immediately instead of being retried away.
+		runRawTx := func(db *store.DB, label string, fn func(*sql.Tx) error) error {
+			tx, err := db.SQL().BeginTx(t.Context(), nil)
+			if err != nil {
+				return fmt.Errorf("%s begin: %w", label, err)
+			}
+			if err := fn(tx); err != nil {
+				_ = tx.Rollback()
+				return fmt.Errorf("%s: %w", label, err)
+			}
+			if err := tx.Commit(); err != nil {
+				return fmt.Errorf("%s commit: %w", label, err)
+			}
+			return nil
+		}
 		for round := range 50 {
 			var wg sync.WaitGroup
 			start := make(chan struct{})
@@ -655,8 +685,11 @@ func TestBootstrap_LockOrder(t *testing.T) {
 			go func() {
 				defer wg.Done()
 				<-start
-				if _, err := bs1.Apply(t.Context(), f); err != nil {
-					errCh <- fmt.Errorf("apply: %w", err)
+				if err := runRawTx(env.DB, "apply", func(tx *sql.Tx) error {
+					_, err := bootstrap.ApplyTxForTest(t.Context(), bs1, tx, f)
+					return err
+				}); err != nil {
+					errCh <- err
 				}
 			}()
 
@@ -668,13 +701,13 @@ func TestBootstrap_LockOrder(t *testing.T) {
 				if round%2 == 1 {
 					target = id2
 				}
-				if err := pool2.InTx(t.Context(), func(tx *sql.Tx) error {
+				if err := runRawTx(pool2, "admin toggle", func(tx *sql.Tx) error {
 					if err := ids2.RemoveAdmin(t.Context(), tx, target, true); err != nil {
 						return err
 					}
 					return ids2.AddAdmin(t.Context(), tx, target)
 				}); err != nil {
-					errCh <- fmt.Errorf("admin toggle: %w", err)
+					errCh <- err
 				}
 			}()
 
@@ -691,6 +724,30 @@ func TestBootstrap_LockOrder(t *testing.T) {
 					t.Fatalf("round %d: unexpected error: %v", round, storetest.DescribeError("lock order", err))
 				}
 			}
+		}
+	})
+}
+
+func TestBootstrap_DuplicateTokenValue(t *testing.T) {
+	storetest.EachEngine(t, func(t *testing.T, env *storetest.Env) {
+		bs, _, _ := newStores(env.DB)
+		label1 := env.Unique("tok1")
+		label2 := env.Unique("tok2")
+		tokVal := makeSecret(t, "amenr_")
+
+		if _, err := bs.Apply(t.Context(), bootstrapfile.File{
+			Tokens: []bootstrapfile.Token{{Label: label1, Value: tokVal, Uses: 2, Lifetime: time.Minute}},
+		}); err != nil {
+			t.Fatalf("first Apply: %v", storetest.DescribeError("first apply", err))
+		}
+
+		// Renaming the label while reusing the same token value must fail startup.
+		_, err := bs.Apply(t.Context(), bootstrapfile.File{
+			Tokens: []bootstrapfile.Token{{Label: label2, Value: tokVal, Uses: 2, Lifetime: time.Minute}},
+		})
+		var ee *bootstrapfile.EntryError
+		if !errors.As(err, &ee) || ee.Entry != "enrollment_tokens["+label2+"]" || ee.Reason != "token value is already in use" {
+			t.Fatalf("renamed token label err = %v, want EntryError(enrollment_tokens[%s], token value is already in use)", err, label2)
 		}
 	})
 }

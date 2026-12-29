@@ -475,18 +475,29 @@ When `bootstrap_file` is set, the server reads the YAML file and applies it in
 one database transaction under a database-wide lock before opening the
 listener. Multiple replicas starting together serialize on the lock and apply
 the file once; any invalid entry or conflict rolls back the entire transaction
-and stops the start, naming the failing entry.
+and stops the start, naming the failing entry. While a replica is running
+bootstrap apply, its transaction holds locks on `lock_rows` (`bootstrap`, and
+`admins` when `admins` or `enrollment_tokens` is present) as well as referenced
+`scopes` and `identities` rows; peer replicas' `LockCaller` (for identities
+named in `admins` or channel ACLs), enrollment-token, administrator, and
+scope/channel-prefix paths wait up to 5 seconds on those locks and may answer
+with retryable `503` (`unavailable`) during startup.
 
 - **Idempotency and ownership:** Entries created by the bootstrap file are
   recorded in `bootstrap_bindings` and left untouched on later starts, even if
   their values in the file change. The file never adopts an existing scope,
   identity (live or retired), or channel that it did not create: any such name
   collision fails the start. A later start also stops if a bound channel was
-  renamed without updating the file, or if a bound identity's scope or
-  credential kind no longer matches the file.
+  renamed without updating the file, if a bound identity's scope or credential
+  kind no longer matches the file, or if an enrollment token's `label` was
+  renamed while keeping the same `token_file` (bindings are keyed by label, so
+  re-issuing the same token value under a new label fails startup with
+  `token value is already in use`).
 - **Administrator references:** `admins` entries may name only unscoped
-  identities declared in the file. Every start re-adds any listed administrator
-  reference that was removed (writing an audit warning); removing a bootstrap
+  identities declared in the file. Every start adds any missing `admins`
+  reference for a previously bound identity — both when an administrator
+  reference was removed and when a file edit adds an `admins` entry for a bound
+  identity that never had one — writing an audit warning; removing a bootstrap
   administrator therefore does not survive the next start of any replica. To
   make an administrator removal stick, either remove the entry from `admins` in
   every replica's bootstrap file (or unset `bootstrap_file`), or retire the

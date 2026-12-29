@@ -81,9 +81,9 @@ type EntryError struct{ Entry, Reason string }
 
 func (e *EntryError) Error() string {
 	if e.Entry == "" {
-		return "bootstrap: " + e.Reason
+		return e.Reason
 	}
-	return fmt.Sprintf("bootstrap: %s: %s", e.Entry, e.Reason)
+	return fmt.Sprintf("%s: %s", e.Entry, e.Reason)
 }
 
 func entryErr(entry, reason string) error { return &EntryError{Entry: entry, Reason: reason} }
