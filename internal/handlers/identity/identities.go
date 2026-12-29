@@ -11,7 +11,6 @@ import (
 	"github.com/ericfitz/agentmesh/internal/access"
 	"github.com/ericfitz/agentmesh/internal/api"
 	"github.com/ericfitz/agentmesh/internal/credential"
-	"github.com/ericfitz/agentmesh/internal/cursor"
 	"github.com/ericfitz/agentmesh/internal/handlers/kit"
 	"github.com/ericfitz/agentmesh/internal/middleware"
 	"github.com/ericfitz/agentmesh/internal/name"
@@ -278,13 +277,6 @@ func (h Handlers) ListIdentities(ctx context.Context, req api.ListIdentitiesRequ
 		return nil, problem.New(dec.Code(), "No valid token was presented.")
 	}
 
-	limit := defaultListLimit
-	if req.Params.Limit != nil {
-		limit = *req.Params.Limit
-	}
-	if limit < 1 || limit > MaxListLimit {
-		return nil, problem.Validation(problem.MemberError{Member: "limit", Reason: "must be between 1 and 200"})
-	}
 	var kindFilter *access.Kind
 	if req.Params.Kind != nil {
 		switch *req.Params.Kind {
@@ -300,20 +292,9 @@ func (h Handlers) ListIdentities(ctx context.Context, req api.ListIdentitiesRequ
 	}
 	includeRetired := req.Params.IncludeRetired != nil && *req.Params.IncludeRetired
 
-	now, err := h.d.DB.Now(ctx)
+	pg, err := kit.NamedPage(ctx, h.d, req.Params.Limit, req.Params.Cursor)
 	if err != nil {
-		return nil, kit.Problem(h.d, err)
-	}
-	var after *cursor.Position
-	if req.Params.Cursor != nil && *req.Params.Cursor != "" {
-		pos, cerr := cursor.Decode(*req.Params.Cursor, now)
-		switch {
-		case errors.Is(cerr, cursor.ErrExpired):
-			return nil, problem.Validation(problem.MemberError{Member: "cursor", Reason: "cursor_expired"})
-		case cerr != nil || pos.Name == "":
-			return nil, problem.Validation(problem.MemberError{Member: "cursor", Reason: "invalid"})
-		}
-		after = &pos
+		return nil, err
 	}
 
 	items, more, err := h.s.Identities.List(ctx, h.d.DB.SQL(), identities.ListFilter{
@@ -321,8 +302,8 @@ func (h Handlers) ListIdentities(ctx context.Context, req api.ListIdentitiesRequ
 		Inboxes:        h.d.Settings.Access.Inboxes(),
 		Kind:           kindFilter,
 		IncludeRetired: includeRetired,
-		After:          after,
-		Limit:          limit,
+		After:          pg.After,
+		Limit:          pg.Limit,
 	})
 	if err != nil {
 		return nil, kit.Problem(h.d, err)
@@ -335,8 +316,7 @@ func (h Handlers) ListIdentities(ctx context.Context, req api.ListIdentitiesRequ
 	page := api.IdentityPage{Items: out}
 	if more && len(items) > 0 {
 		last := items[len(items)-1]
-		next := cursor.Encode(cursor.Position{Name: last.View.Name(), ID: last.View.ID()}, now)
-		page.NextCursor = &next
+		page.NextCursor = pg.Next(last.View.Name(), last.View.ID())
 	}
 	return api.ListIdentities200JSONResponse{Body: page}, nil
 }

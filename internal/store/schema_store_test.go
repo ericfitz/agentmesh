@@ -90,6 +90,7 @@ func TestCatalog_Descriptors(t *testing.T) {
 			{dialect.KindConstraint, obj(dialect.Object{Table: "identities", Constraint: "identities_pk", ConstraintKind: dialect.PrimaryKey, Columns: []string{"id"}})},
 			{dialect.KindConstraint, obj(dialect.Object{Table: "identities", Constraint: "identities_name_uq", ConstraintKind: dialect.UniqueKey, Columns: []string{"name"}})},
 			{dialect.KindConstraint, obj(dialect.Object{Table: "identities", Constraint: "identities_kind_ck", ConstraintKind: dialect.Check, Columns: []string{"kind"}})},
+			{dialect.KindConstraint, obj(dialect.Object{Table: "tasks", Constraint: "task_owner_ck", ConstraintKind: dialect.Check, Columns: []string{"owner_id", "status"}})},
 			{dialect.KindConstraint, obj(dialect.Object{Table: "server_tokens", Constraint: "server_tokens_identity_fk", ConstraintKind: dialect.ForeignKey,
 				Columns: []string{"identity_id"}, RefTable: "identities", RefColumns: []string{"id"}})},
 			{dialect.KindDropTable, obj(dialect.Object{Table: "no_such_table"})},

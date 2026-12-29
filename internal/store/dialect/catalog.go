@@ -167,7 +167,14 @@ func HasIn(s Snapshot, checks Checks, k Kind, o Object) (bool, error) {
 		return false, nil
 	case KindConstraint:
 		c, ok := findConstraint(t, checks, o.Table, o.Constraint)
-		if !ok || c.Kind != o.ConstraintKind || !slices.Equal(c.Columns, o.Columns) {
+		if !ok || c.Kind != o.ConstraintKind {
+			return false, nil
+		}
+		want := o.Columns
+		if c.Kind == Check {
+			want = slices.Sorted(slices.Values(o.Columns))
+		}
+		if !slices.Equal(c.Columns, want) {
 			return false, nil
 		}
 		if c.Kind == ForeignKey {

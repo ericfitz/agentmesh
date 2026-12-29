@@ -8,7 +8,6 @@ import (
 
 	"github.com/ericfitz/agentmesh/internal/access"
 	"github.com/ericfitz/agentmesh/internal/credential"
-	"github.com/ericfitz/agentmesh/internal/cursor"
 	"github.com/ericfitz/agentmesh/internal/name"
 	"github.com/ericfitz/agentmesh/internal/secret"
 	"github.com/ericfitz/agentmesh/internal/store"
@@ -283,9 +282,9 @@ func (s *Store) EnrollTokenByID(ctx context.Context, q dialect.Queryer, id int64
 }
 
 // ListEnrollTokens returns up to limit enrollment tokens ordered by id ascending,
-// starting strictly after after.ID when after is non-nil (identity-54, api-40).
-func (s *Store) ListEnrollTokens(ctx context.Context, q dialect.Queryer, after *cursor.Position, limit int) (items []EnrollToken, more bool, err error) {
-	if limit < 1 || limit > maxEnrollLimit {
+// starting strictly after afterID when afterID > 0 (identity-54, api-40).
+func (s *Store) ListEnrollTokens(ctx context.Context, q dialect.Queryer, afterID int64, limit int) (items []EnrollToken, more bool, err error) {
+	if limit < 1 || limit > maxEnrollLimit || afterID < 0 {
 		return nil, false, ErrBadInput
 	}
 	d := s.db.Dialect()
@@ -294,9 +293,9 @@ func (s *Store) ListEnrollTokens(ctx context.Context, q dialect.Queryer, after *
 		query string
 		args  []any
 	)
-	if after != nil {
+	if afterID > 0 {
 		query = "SELECT " + s.enrollSelectColumns() + " FROM enroll_tokens WHERE id > " + p(2) + " ORDER BY id ASC" + d.Limit(p(3))
-		args = []any{d.Bool(true), after.ID, limit + 1}
+		args = []any{d.Bool(true), afterID, limit + 1}
 	} else {
 		query = "SELECT " + s.enrollSelectColumns() + " FROM enroll_tokens ORDER BY id ASC" + d.Limit(p(2))
 		args = []any{d.Bool(true), limit + 1}

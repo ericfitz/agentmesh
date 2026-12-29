@@ -8,7 +8,6 @@ import (
 	"strconv"
 
 	"github.com/ericfitz/agentmesh/internal/api"
-	"github.com/ericfitz/agentmesh/internal/cursor"
 	"github.com/ericfitz/agentmesh/internal/handlers/identity"
 	"github.com/ericfitz/agentmesh/internal/name"
 	"github.com/ericfitz/agentmesh/internal/problem"
@@ -160,9 +159,9 @@ func adminEnrollList(ctx context.Context, cfgPath string, env []string, stdout, 
 	defer func() { _ = db.Close() }()
 
 	out := make([]api.EnrollmentToken, 0)
-	var after *cursor.Position
+	var afterID int64
 	for {
-		items, more, err := ids.ListEnrollTokens(ctx, db.SQL(), after, identity.MaxListLimit)
+		items, more, err := ids.ListEnrollTokens(ctx, db.SQL(), afterID, identity.MaxListLimit)
 		if err != nil {
 			return failHostProblem(ctx, stderr, cmd, "", "", db, err, 0)
 		}
@@ -172,8 +171,7 @@ func adminEnrollList(ctx context.Context, cfgPath string, env []string, stdout, 
 		if !more || len(items) == 0 {
 			break
 		}
-		pos := cursor.Position{ID: items[len(items)-1].ID}
-		after = &pos
+		afterID = items[len(items)-1].ID
 	}
 	return writeJSON(stdout, stderr, cmd, api.EnrollmentTokenPage{Items: out}, "")
 }

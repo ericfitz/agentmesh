@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -152,6 +153,7 @@ func (c catalog) read(ctx context.Context, q dialect.Queryer) (dialect.Snapshot,
 			return
 		}
 		if cur.Kind == dialect.Check {
+			slices.Sort(cur.Columns)
 			checks[curTable] = append(checks[curTable], *cur)
 		} else {
 			t := get(curTable)
