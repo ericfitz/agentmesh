@@ -70,8 +70,8 @@ func write(t *testing.T, env *storetest.Env, a fixture.Agent, do func(tx *sql.Tx
 	}))
 }
 
-// indexed waits until the item of table's row id is found by the first word of
-// text; a text without a word is not waited for.
+// indexed requires that the item of table's row id is found by the first word of
+// text, if it has one.
 func indexed(t *testing.T, env *storetest.Env, table, key string, id int64, text string) {
 	t.Helper()
 	w := strings.Fields(strings.Trim(text, "!"))
@@ -81,7 +81,7 @@ func indexed(t *testing.T, env *storetest.Env, table, key string, id int64, text
 	var row int64
 	stmt := "SELECT search_id FROM " + table + " WHERE " + key + " = " + env.DB.Dialect().Placeholder(1)
 	check(t, env.Owner.QueryRowContext(t.Context(), stmt, id).Scan(&row))
-	fixture.AwaitMatch(t, env, row, w[0])
+	fixture.MustMatch(t, env, row, w[0])
 }
 
 func chat(t *testing.T, env *storetest.Env, a fixture.Agent, ch int64, content string) (seq int64) {

@@ -79,7 +79,10 @@ apply (`<owner>` is the value of `db_owner`):
 GRANT CTXAPP TO <owner>
 ```
 
-Without it the apply fails, naming the role, and creates nothing. The runtime
+Without it the apply fails, naming the role, and creates nothing. Oracle's
+documentation also asks for the privilege `CREATE JOB`, for the job that syncs
+the index; an Autonomous Database did not need it. If the statement that
+creates `sitem_words_ix` is refused for it, grant it to the owner too. The runtime
 user needs no such grant. Postgres needs nothing more.
 
 Stop every replica first: do not run the apply while replicas are serving.
@@ -165,10 +168,11 @@ A run that died holds its lease that long before `--take-over` is possible.
   an error could then depend on another team's words.
 - **An item that is never found** (Oracle only) may have failed to index. As
   the schema owner, see the view `CTX_USER_INDEX_ERRORS`.
-- **New items are not found for minutes** (Oracle only): Oracle indexes them in
-  the background, normally within 5 seconds. On a test database one item once took
-  over 7 minutes, for a cause not found. To index the waiting items at once,
-  run as the schema owner
+- **Searches get slower and slower** (Oracle only): a job of Oracle's syncs the
+  text index once a minute, and until then every search also reads the waiting
+  text. Items are found all the same. If the job stopped, the waiting text
+  grows. As the schema owner, see the views `CTXSYS.CTX_USER_AUTOSYNC_JOBS` and
+  `CTXSYS.CTX_USER_AUTOSYNC_STATUS`, and sync by hand with
   `BEGIN CTX_DDL.SYNC_INDEX('sitem_words_ix'); END;`.
 - **A statement that outlasts the lease** (a large index build, say) is not
   stopped. On Oracle its DDL stays applied and only its progress record is

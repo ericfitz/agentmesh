@@ -3,11 +3,7 @@
 package fixture
 
 import (
-	"context"
-	"fmt"
-	"os"
 	"testing"
-	"time"
 
 	"github.com/ericfitz/agentmesh/internal/store/dialect"
 	"github.com/ericfitz/agentmesh/internal/store/storetest"
@@ -70,33 +66,11 @@ func Matches(t *testing.T, env *storetest.Env, id int64, query string) bool {
 	return n == 1
 }
 
-// AwaitMatch waits until search row id matches query (AwaitIndex).
-func AwaitMatch(t *testing.T, env *storetest.Env, id int64, query string) {
+// MustMatch requires that search row id matches query now: a committed row is
+// found at once (search-37).
+func MustMatch(t *testing.T, env *storetest.Env, id int64, query string) {
 	t.Helper()
-	if !AwaitIndex(t, env, func() bool { return Matches(t, env, id, query) }) {
+	if !Matches(t, env, id, query) {
 		t.Fatalf("search row %d does not match %q", id, query)
 	}
-}
-
-// AwaitIndex polls found for up to 2 minutes and reports whether it held.
-// Oracle keeps its text index up in the background, normally within 4 seconds,
-// but on the test ADB a row once took over 7 minutes (2026-12-28, cause not
-// found). So after 30 seconds AwaitIndex asks Oracle to
-// index what waits, once, and prints that it did.
-func AwaitIndex(t *testing.T, env *storetest.Env, found func() bool) bool {
-	t.Helper()
-	start, synced := time.Now(), env.Engine != dialect.Oracle
-	for ; !found(); time.Sleep(200 * time.Millisecond) {
-		if time.Since(start) > 2*time.Minute {
-			return false
-		}
-		if !synced && time.Since(start) > 30*time.Second {
-			synced = true
-			ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
-			_, err := env.Owner.ExecContext(ctx, "BEGIN CTX_DDL.SYNC_INDEX('sitem_words_ix'); END;")
-			cancel()
-			fmt.Fprintf(os.Stderr, "fixture: %s: Oracle's text index is over 30 s late, asked it to sync: err=%v\n", t.Name(), err)
-		}
-	}
-	return true
 }
