@@ -58,6 +58,7 @@ type Hit struct {
 	Message   messages.Message // the current revision's
 	Score     float64
 	Incorrect bool // a flagged memory
+	Pruned    bool // a pruned memory: only a human finds one (memory-41)
 }
 
 // Store searches.
@@ -101,6 +102,7 @@ type row struct {
 	seq, channel int64
 	score        float64
 	flagged      int64 // 0 or 1
+	pruned       int64 // 0 or 1
 }
 
 // Search returns one page of hits in order. next is, in the newest order, the
@@ -163,7 +165,7 @@ func (s *Store) Search(ctx context.Context, q dialect.Queryer, p Params) (hits [
 	}
 	for _, r := range page {
 		if m, ok := bySeq[r.seq]; ok {
-			hits = append(hits, Hit{Message: m, Score: r.score, Incorrect: r.flagged == 1})
+			hits = append(hits, Hit{Message: m, Score: r.score, Incorrect: r.flagged == 1, Pruned: r.pruned == 1})
 		}
 	}
 	return hits, next, nil
@@ -178,7 +180,7 @@ func (s *Store) page(ctx context.Context, q dialect.Queryer, stmt string, args [
 	var page []row
 	for rows.Next() {
 		var r row
-		if err := rows.Scan(&r.seq, &r.channel, &r.score, &r.flagged); err != nil {
+		if err := rows.Scan(&r.seq, &r.channel, &r.score, &r.flagged, &r.pruned); err != nil {
 			return nil, s.db.Describe("search: scan", err)
 		}
 		page = append(page, r)

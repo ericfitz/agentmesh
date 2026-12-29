@@ -106,7 +106,10 @@ func (q Query) Postgres() string {
 // Oracle returns the query as a CONTAINS query template, empty when the query
 // matches nothing. Every word and phrase is in braces, because a marked word
 // can spell an operator (syn); a prefix cannot be in braces and always starts
-// with x.
+// with x. DEFINESCORE makes every term's score its number of matches in the
+// row. Without it, a query with a prefix scores a row the index has not taken
+// up yet by how many other rows, of any team, hold the row's words, whatever
+// the template's algorithm says.
 func (q Query) Oracle() string {
 	if len(q.terms) == 0 {
 		return ""
@@ -118,6 +121,7 @@ func (q Query) Oracle() string {
 		} else {
 			terms[i] = "{" + strings.Join(t.tokens, " ") + "}"
 		}
+		terms[i] = "DEFINESCORE(" + terms[i] + ", OCCURRENCE)"
 	}
 	return `<query><textquery>` + strings.Join(terms, " AND ") +
 		`</textquery><score datatype="INTEGER" algorithm="COUNT"/></query>`

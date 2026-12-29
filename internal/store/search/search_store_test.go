@@ -14,6 +14,7 @@ import (
 	"github.com/ericfitz/agentmesh/internal/access"
 	"github.com/ericfitz/agentmesh/internal/credential"
 	"github.com/ericfitz/agentmesh/internal/store/channels"
+	"github.com/ericfitz/agentmesh/internal/store/dialect"
 	"github.com/ericfitz/agentmesh/internal/store/fixture"
 	"github.com/ericfitz/agentmesh/internal/store/hook"
 	"github.com/ericfitz/agentmesh/internal/store/idrow"
@@ -70,8 +71,8 @@ func write(t *testing.T, env *storetest.Env, a fixture.Agent, do func(tx *sql.Tx
 	}))
 }
 
-// indexed waits until the item of table's row id is found by the first word of
-// text; a text without a word is not waited for.
+// indexed requires that the item of table's row id is found by the first word of
+// text, if it has one.
 func indexed(t *testing.T, env *storetest.Env, table, key string, id int64, text string) {
 	t.Helper()
 	w := strings.Fields(strings.Trim(text, "!"))
@@ -81,7 +82,7 @@ func indexed(t *testing.T, env *storetest.Env, table, key string, id int64, text
 	var row int64
 	stmt := "SELECT search_id FROM " + table + " WHERE " + key + " = " + env.DB.Dialect().Placeholder(1)
 	check(t, env.Owner.QueryRowContext(t.Context(), stmt, id).Scan(&row))
-	fixture.AwaitMatch(t, env, row, w[0])
+	fixture.MustMatch(t, env, row, w[0])
 }
 
 func chat(t *testing.T, env *storetest.Env, a fixture.Agent, ch int64, content string) (seq int64) {
@@ -220,7 +221,8 @@ func TestRule_search_21(t *testing.T) {
 
 // TestRule_search_20_OtherTeam: what another team writes changes no hit, score,
 // order or next, although it holds the same words and many more under the same
-// prefix.
+// prefix. On Oracle the first answers are normally from rows the index has
+// not taken up, and the second from a synced index.
 func TestRule_search_20_OtherTeam(t *testing.T) {
 	storetest.EachEngine(t, func(t *testing.T, env *storetest.Env) {
 		var teams [2]struct {
@@ -244,7 +246,8 @@ func TestRule_search_20_OtherTeam(t *testing.T) {
 
 		tagged := ask(t, env, us.a, "")
 		tagged.Tags = []string{tag}
-		asks := []search.Params{ask(t, env, us.a, w), ask(t, env, us.a, `"`+w+` lantern"`), ask(t, env, us.a, pre+"*"), ask(t, env, us.a, w+" "+pre+"*"), tagged}
+		asks := []search.Params{ask(t, env, us.a, w), ask(t, env, us.a, `"`+w+` lantern"`), ask(t, env, us.a, pre+"*"), ask(t, env, us.a, w+" "+pre+"*"),
+			ask(t, env, us.a, strings.Repeat(w+" ", 31)+pre+"*"), tagged}
 		type answer struct {
 			seqs   []int64
 			scores []float64
@@ -279,6 +282,13 @@ func TestRule_search_20_OtherTeam(t *testing.T) {
 		}
 		memory(t, env, them.a, them.mem, many, tag)
 		task(t, env, them.a, them.tasks, tasks.NewTask{Subject: w + " " + pre + "aa", Description: many})
+		if env.Engine == dialect.Oracle {
+			ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+			defer cancel()
+			if _, err := env.Owner.ExecContext(ctx, "BEGIN CTX_DDL.SYNC_INDEX('sitem_words_ix'); END;"); err != nil {
+				t.Fatal(err)
+			}
+		}
 
 		for i, got := range answers() {
 			was := before[i]
@@ -564,7 +574,10 @@ func TestRule_memory_41_Search(t *testing.T) {
 				t.Errorf("an agent, by %s: %d hits, next %d; want the live one and 0", name, len(hits), next)
 			}
 			q.Caller, q.Limit = principal(t, env, person), 50
-			want(t, "a human, by "+name, seqs(t, env, q), gone.Seq, kept)
+			hits, _ = find(t, env, q)
+			if len(hits) != 2 || hits[0].Message.Seq != gone.Seq || !hits[0].Pruned || hits[1].Message.Seq != kept || hits[1].Pruned {
+				t.Errorf("a human, by %s: %+v; want the pruned one, marked, and the live one", name, hits)
+			}
 		}
 	})
 }

@@ -83,7 +83,7 @@ func (h Handlers) Search(ctx context.Context, req api.SearchRequestObject) (api.
 	}
 	items := make([]api.SearchHit, len(hits))
 	for i, hit := range hits {
-		items[i] = toHit(hit, q)
+		items[i] = toHit(hit, q, p.Kind() == access.Human)
 	}
 	if p.Kind() != access.Human {
 		h.serve(ctx, hits)
@@ -153,7 +153,7 @@ func params(r api.SearchRequest) (out storesearch.Params, err error) {
 }
 
 // toHit projects a hit (search-13).
-func toHit(hit storesearch.Hit, q words.Query) api.SearchHit {
+func toHit(hit storesearch.Hit, q words.Query, human bool) api.SearchHit {
 	m := hit.Message
 	out := api.SearchHit{
 		Kind: api.SearchHitKind(m.Type), Channel: m.ChannelID, Seq: m.Seq, Sender: m.SenderID,
@@ -163,6 +163,9 @@ func toHit(hit storesearch.Hit, q words.Query) api.SearchHit {
 	switch {
 	case m.Memory != nil:
 		out.Memory, out.Incorrect = &m.Memory.MemoryID, &hit.Incorrect
+		if human {
+			out.Pruned = &hit.Pruned
+		}
 		subject, content = m.Memory.Subject, m.Memory.Content
 	case m.Task != nil:
 		out.Task = &m.Task.TaskID

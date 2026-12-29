@@ -47,14 +47,10 @@ func search(t *testing.T, in *apitest.Instance, a fixture.Agent, body obj) api.S
 	return out
 }
 
-// await polls until the search finds n items (fixture.AwaitIndex).
-func await(t *testing.T, in *apitest.Instance, a fixture.Agent, body obj, n int) api.SearchPage {
+// find is search, which must find n items.
+func find(t *testing.T, in *apitest.Instance, a fixture.Agent, body obj, n int) api.SearchPage {
 	t.Helper()
-	var out api.SearchPage
-	fixture.AwaitIndex(t, in.Env, func() bool {
-		out = search(t, in, a, body)
-		return len(out.Items) >= n
-	})
+	out := search(t, in, a, body)
 	if len(out.Items) != n {
 		t.Fatalf("search %v: %d hits, want %d", body, len(out.Items), n)
 	}
@@ -99,7 +95,7 @@ func TestRule_search_10(t *testing.T) {
 		send(t, in, a, channelURL(ch, "messages"), obj{"content": w})
 	}
 	// The defaults: 20 hits, by relevance, so no cursor.
-	if out := await(t, in, a, obj{"query": w}, 20); out.NextCursor != nil || out.SemanticPending != nil {
+	if out := find(t, in, a, obj{"query": w}, 20); out.NextCursor != nil || out.SemanticPending != nil {
 		t.Errorf("cursor %v, semantic_pending %v", out.NextCursor, out.SemanticPending)
 	}
 	// Comments and deferred tasks are left out unless asked.
@@ -110,7 +106,7 @@ func TestRule_search_10(t *testing.T) {
 	if status, raw := in.Do(t, "POST", channelURL(list, "tasks/")+strconv.FormatInt(deferred, 10)+"/defer", &a, obj{"deferred": true}); status != 200 {
 		t.Fatalf("defer HTTP %d %s", status, apitest.Redact(raw))
 	}
-	await(t, in, a, obj{"query": other, "include_comments": true, "include_deferred": true}, 3)
+	find(t, in, a, obj{"query": other, "include_comments": true, "include_deferred": true}, 3)
 	if out := search(t, in, a, obj{"query": other}); len(out.Items) != 1 || out.Items[0].Task == nil || *out.Items[0].Task != task {
 		t.Errorf("default task hits %+v", out.Items)
 	}
@@ -126,7 +122,7 @@ func TestRule_search_10(t *testing.T) {
 		}
 	}
 	// Kinds, channels, sender and the times narrow.
-	await(t, in, a, obj{"query": w, "kinds": []string{"chat"}, "channels": []int64{ch}, "sender": a.ID, "limit": 50,
+	find(t, in, a, obj{"query": w, "kinds": []string{"chat"}, "channels": []int64{ch}, "sender": a.ID, "limit": 50,
 		"since": "2000-01-01T00:00:00Z", "until": "9000-01-01T00:00:00Z"}, 21)
 	for _, filter := range []obj{{"kinds": []string{"memory", "task"}}, {"channels": []int64{list}},
 		{"sender": a.ID + 1_000_000}, {"since": "9000-01-01T00:00:00Z"}, {"until": "2000-01-01T00:00:00Z"}} {
@@ -189,7 +185,7 @@ func TestRule_search_13(t *testing.T) {
 	seq := send(t, in, a, channelURL(ch, "messages"), obj{"content": long})
 	memory := send(t, in, a, channelURL(notes, "memories"), obj{"subject": w, "content": "the memory body"})
 	task := send(t, in, a, channelURL(list, "tasks"), obj{"subject": "a task", "description": "the task " + w})
-	out := await(t, in, a, obj{"query": w}, 3)
+	out := find(t, in, a, obj{"query": w}, 3)
 	for _, h := range out.Items {
 		if h.Sender != a.ID || time.Time(h.Time).IsZero() || h.Score <= 0 || h.Seq <= 0 || len(h.Snippet) > 300 {
 			t.Errorf("hit %+v", h)
@@ -200,7 +196,7 @@ func TestRule_search_13(t *testing.T) {
 				t.Errorf("chat hit %+v", h)
 			}
 		case api.SearchHitKindMemory:
-			if h.Channel != notes || h.Memory == nil || *h.Memory != memory || h.Task != nil || h.Incorrect == nil || *h.Incorrect || h.Snippet != w {
+			if h.Channel != notes || h.Memory == nil || *h.Memory != memory || h.Task != nil || h.Incorrect == nil || *h.Incorrect || h.Pruned != nil || h.Snippet != w {
 				t.Errorf("memory hit %+v", h)
 			}
 		case api.SearchHitKindTask:
@@ -224,7 +220,7 @@ func TestRule_search_14(t *testing.T) {
 	w := word(in)
 	seq := send(t, in, a, channelURL(ch, "messages"), obj{"content": "release the " + w + " gateway"})
 	other := send(t, in, a, channelURL(ch, "messages"), obj{"content": w + " gateway, then release"})
-	await(t, in, a, obj{"query": w}, 2)
+	find(t, in, a, obj{"query": w}, 2)
 	for query, want := range map[string][]int64{
 		`"release the ` + w + `"`:         {seq},
 		w[:len(w)-2] + "* then":           {other},
@@ -256,7 +252,7 @@ func TestRule_search_17(t *testing.T) {
 		{obj{"query": w, "order": "relevance"}, []int64{often, again, once}},
 		{obj{"query": w, "order": "newest"}, []int64{again, once, often}},
 	} {
-		if got := seqs(await(t, in, a, c.body, 3)); !slices.Equal(got, c.want) {
+		if got := seqs(find(t, in, a, c.body, 3)); !slices.Equal(got, c.want) {
 			t.Errorf("%v: %v, want %v", c.body, got, c.want)
 		}
 	}
@@ -271,7 +267,7 @@ func TestRule_search_18(t *testing.T) {
 	for range 4 {
 		sent = append(sent, send(t, in, a, channelURL(ch, "messages"), obj{"content": w}))
 	}
-	await(t, in, a, obj{"query": w}, 4)
+	find(t, in, a, obj{"query": w}, 4)
 	if out := search(t, in, a, obj{"query": w, "limit": 2}); len(out.Items) != 2 || out.NextCursor != nil {
 		t.Errorf("relevance: %d hits, cursor %v", len(out.Items), out.NextCursor)
 	}
@@ -306,7 +302,7 @@ func TestRule_search_20_API(t *testing.T) {
 		a   fixture.Agent
 		seq int64
 	}{{one, oneSeq}, {two, twoSeq}} {
-		if got := seqs(await(t, in, c.a, obj{"query": w}, 1)); !slices.Equal(got, []int64{c.seq}) {
+		if got := seqs(find(t, in, c.a, obj{"query": w}, 1)); !slices.Equal(got, []int64{c.seq}) {
 			t.Errorf("own hits %v, want %d", got, c.seq)
 		}
 	}
@@ -329,9 +325,9 @@ func TestSearch_QueryNotLogged(t *testing.T) {
 	ch := fixture.NewChannel(t, in.Env, a)
 	// No z: the prepared form of a word then holds the word.
 	send(t, in, a, channelURL(ch, "messages"), obj{"content": "qsecretfound"})
-	await(t, in, a, obj{"query": "qsecretfound"}, 1)
+	find(t, in, a, obj{"query": "qsecretfound"}, 1)
 	refused(t, in, a, 400, "validation", "query", obj{"query": "qsecretrefused ab*"})
-	await(t, in, a, obj{"query": "qsecretempty"}, 0)
+	find(t, in, a, obj{"query": "qsecretempty"}, 0)
 	// The database goes away between the statement and the reading of its hit.
 	reached, release := hook.Pause(t, "search.before_read")
 	done := make(chan int, 1)
@@ -370,7 +366,7 @@ func TestUseCase_FindMemory(t *testing.T) {
 	memory := send(t, in, writer, channelURL(notes, "memories"),
 		obj{"content": "Tag the release, then deploy the gateway.", "tags": []string{"release:gateway"}})
 	for _, body := range []obj{{"query": "deploying"}, {"tags": []string{"Release:*"}}} {
-		out := await(t, in, reader, body, 1)
+		out := find(t, in, reader, body, 1)
 		if h := out.Items[0]; h.Memory == nil || *h.Memory != memory || h.Channel != notes {
 			t.Fatalf("%v: %+v", body, h)
 		}
@@ -450,8 +446,8 @@ func TestUseCase_NoiseLeaves(t *testing.T) {
 	if out := search(t, in, a, body); len(out.Items) != 0 {
 		t.Errorf("pruned, an agent: %d hits", len(out.Items))
 	}
-	if out := search(t, in, person, body); len(out.Items) != 1 {
-		t.Errorf("pruned, a human: %d hits", len(out.Items))
+	if out := search(t, in, person, body); len(out.Items) != 1 || out.Items[0].Pruned == nil || !*out.Items[0].Pruned {
+		t.Errorf("pruned, a human: %+v", out.Items)
 	}
 	if status, raw := in.Do(t, "POST", channelURL(notes, "memories/")+strconv.FormatInt(memory, 10)+"/restore", &person, nil); status != 200 {
 		t.Fatalf("restore HTTP %d %s", status, apitest.Redact(raw))

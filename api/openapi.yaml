@@ -3416,7 +3416,7 @@ paths:
       description: |-
         Access: memory feedback: `read` on each memory's channel. Rules: memory-31, memory-32, memory-41, delivery-08.
 
-        Applies 1 to 100 {memory, verdict} pairs, all or none; `memory` is a memory id. An id that is not a live memory the caller may read (deleted, a task id, one that names nothing, or for an agent a pruned memory) is `not_found`, never `forbidden`, so the answer never tells a task from nothing or a memory the caller may not read; an unknown verdict, or a `memory` that is not an id, is `validation` (`not_found` first when both occur) (memory-31).
+        Applies 1 to 100 {memory, verdict} pairs, all or none; `memory` is a memory id. An id that is not a live memory the caller may read (deleted, a task id, one that names nothing, or for an agent a pruned memory) is `not_found`, never `forbidden`, so the answer never tells a task from nothing or a memory the caller may not read; an unknown verdict, or a `memory` that is not an id, is `validation` and is answered first when both occur (memory-31).
       parameters:
       - $ref: '#/components/parameters/RequestId'
       - $ref: '#/components/parameters/IdempotencyKey'
@@ -3687,7 +3687,7 @@ paths:
       description: |-
         Access: search: authenticated; hits filtered by `read`. Rules: search-01, search-02, search-10 to search-18, search-20 to search-22, search-30, search-33, memory-30, api-21.
 
-        Full-text, semantic or hybrid search over what the caller may read. `channels` names channel ids and `sender` an identity id, so no case rule applies to them (search-16). `semantic_pending` is the global count of items not yet embedded, the figure health gives any identity, never filtered by the caller's access (search-33). `relevance` order returns one page and no `next_cursor` (search-18). A body, not a query string, because filters are lists; it changes no state and takes no `Idempotency-Key`. A search with neither query nor tag is `validation`; semantic or hybrid without an embedding provider is 503 `unavailable`.
+        Full-text, semantic or hybrid search over what the caller may read. `channels` names channel ids and `sender` an identity id, so no case rule applies to them (search-16). `semantic_pending` is the global count of items not yet embedded, the figure health gives any identity, never filtered by the caller's access (search-33). `relevance` order returns one page and no `next_cursor` (search-18). A body, not a query string, because filters are lists; it changes no state and takes no `Idempotency-Key`. A search with neither query nor tag is `validation`; semantic or hybrid with a query is 501 `not_implemented` until embeddings are built, and then 503 `unavailable` without an embedding provider.
       parameters:
       - $ref: '#/components/parameters/RequestId'
       requestBody:
@@ -9782,6 +9782,10 @@ components:
         incorrect:
           type: boolean
           description: True for a flagged memory.
+          example: false
+        pruned:
+          type: boolean
+          description: Memories only, humans only. True for a pruned memory (memory-41).
           example: false
       required:
       - kind
