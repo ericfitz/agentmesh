@@ -84,7 +84,9 @@ func TestPrepare_PositionLimit(t *testing.T) {
 	}
 }
 
+// oracleQuery is the template for terms, joined by AND.
 func oracleQuery(terms string) string {
+	terms = "DEFINESCORE(" + strings.ReplaceAll(terms, " AND ", ", OCCURRENCE) AND DEFINESCORE(") + ", OCCURRENCE)"
 	return `<query><textquery>` + terms + `</textquery><score datatype="INTEGER" algorithm="COUNT"/></query>`
 }
 

@@ -24,7 +24,7 @@ func TestRule_search_01_Rows(t *testing.T) {
 		made, err := create(t.Context(), env, ch, a, New{Subject: "heron", Content: "otters"})
 		check(t, err)
 		id := searchID(t, env, made.MemoryID)
-		fixture.AwaitMatch(t, env, id, "heron otter")
+		fixture.MustMatch(t, env, id, "heron otter")
 
 		for _, c := range []struct {
 			patch    Patch
@@ -36,7 +36,7 @@ func TestRule_search_01_Rows(t *testing.T) {
 		} {
 			_, err := edit(t.Context(), env, ch, made.MemoryID, a, c.patch)
 			check(t, err)
-			fixture.AwaitMatch(t, env, id, c.now)
+			fixture.MustMatch(t, env, id, c.now)
 			if fixture.Matches(t, env, id, c.old) {
 				t.Errorf("the row still matches %q", c.old)
 			}
