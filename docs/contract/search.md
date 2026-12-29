@@ -137,4 +137,4 @@ Within either, flagged memories come after unflagged ones (search-15), and ties 
 - Accepted cost: a search reads the waiting text (measured: 0.1 s with none, 0.4 s with 200 items of 1 KB, 2.2 s with 70 items of 60 KB more).
 - Rule for the query: every term is scored by `DEFINESCORE(..., OCCURRENCE)`. Measured: in a query with a prefix, Oracle otherwise scores a waiting row by the share of all rows that hold its words, which would tell an agent whether another team uses a word it guessed (search-20).
 - Call: Eric, 2026-12-29
-- Not ruled on yet: the waiting text is every team's, so one team's writes slow the others' searches for up to a minute, or for as long as the sync job is stopped, and a search's time hints at how much the server wrote lately.
+- Also accepted (Eric, 2026-12-29): the waiting text is every team's, so one team's writes slow the others' searches for up to a minute, or for as long as the sync job is stopped, and a search's time hints at how much the server wrote lately.
