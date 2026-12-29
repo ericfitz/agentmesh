@@ -47,12 +47,13 @@ func TestLogicalType(t *testing.T) {
 }
 
 // TestCatalog_TextMapping: a "C"-collated text column is "text" only with
-// the byte bound of exactly 65536, string(n) with a bound of at most 4000,
+// the byte bound of exactly 65536 or 262144, string(n) with a bound of at most 4000,
 // and "other:" with any other bound or none.
 func TestCatalog_TextMapping(t *testing.T) {
-	lengths := map[string]int{"big": 65536, "max": 4000, "small": 63, "gap": 4001, "short": 65535, "over": 65537, "dup": -1}
+	lengths := map[string]int{"big": 65536, "event": 262144, "max": 4000, "small": 63, "gap": 4001, "short": 65535, "over": 65537, "dup": -1}
 	for col, want := range map[string]string{
 		"big":   "text",
+		"event": "text",
 		"max":   "string(4000)",
 		"small": "string(63)",
 		"gap":   "other:text",
