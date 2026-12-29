@@ -156,13 +156,14 @@ func TestRule_task_21_Targets(t *testing.T) {
 	}
 
 	// An unscoped caller with access to both lists is told why.
+	ownMessages := messageCount(t, in, own)
 	raw := refused(t, in, a, 400, "validation", "references", "PATCH", taskURL(own, mine),
 		obj{"references": []obj{waitsFor(theirs, foreign)}})
 	if _, _, errs := in.Problem(t, raw); errs[0]["reason"] != storetasks.ScopeReason {
 		t.Errorf("reason %v", errs[0]["reason"])
 	}
-	if messageCount(t, in, foreign) != messages {
-		t.Error("the refused reference wrote to the other scope's list")
+	if messageCount(t, in, own) != ownMessages || messageCount(t, in, foreign) != messages {
+		t.Error("the refused reference wrote a message")
 	}
 }
 

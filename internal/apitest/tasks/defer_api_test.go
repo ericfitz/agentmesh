@@ -34,6 +34,22 @@ func TestRule_task_50_Defer(t *testing.T) {
 		t.Errorf("create deferred: %v", made)
 	}
 
+	// #191: the last instant of year 9999 round-trips over HTTP for both
+	// deferred_until and leased_until without server time arithmetic.
+	const maxTime = "9999-12-31T23:59:59.999Z"
+	got = call(t, in, a, 200, "POST", url+"/defer", obj{"deferred_until": maxTime})
+	if got["deferred_until"] != maxTime {
+		t.Errorf("max deferred_until: %v", got["deferred_until"])
+	}
+	call(t, in, a, 200, "POST", url+"/undefer", nil)
+	got = call(t, in, a, 200, "POST", url+"/claim", obj{"leased_until": maxTime})
+	if got["leased_until"] != maxTime {
+		t.Errorf("max leased_until: %v", got["leased_until"])
+	}
+	if read := get(t, in, a, url); read["leased_until"] != maxTime || read["status"] != "in_progress" {
+		t.Errorf("read after max leased_until: %v", read)
+	}
+
 	reader := fixture.NewAgent(t, in.Env)
 	shared := fixture.NewTaskList(t, in.Env, a, grant(t, a, "read", "write"), grant(t, reader, "read"))
 	other := id(create(t, in, a, shared, obj{"subject": "z"}))
