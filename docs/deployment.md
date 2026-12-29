@@ -169,8 +169,10 @@ A run that died holds its lease that long before `--take-over` is possible.
   `PARAMETERS` clause of the schema file. The prefix limit would come back, and
   an error could then depend on another team's words; and without
   `TRANSACTIONAL` new items are not found until a sync.
-- **An item that is never found** (Oracle only) may have failed to index. As
-  the schema owner, see the view `CTX_USER_INDEX_ERRORS`.
+- **An item that searches stop finding** within a minute or so of its write
+  (Oracle only) may have failed to index: it is found while it waits for the
+  sync, and not after. As the schema owner, see the view
+  `CTX_USER_INDEX_ERRORS`.
 - **Searches get slower and slower** (Oracle only): a job of Oracle's syncs the
   text index once a minute, and until then every search also reads the waiting
   text. Items are found all the same. If the job stopped, the waiting text

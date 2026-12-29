@@ -18,7 +18,7 @@ import (
 	"github.com/ericfitz/agentmesh/internal/store/storetest"
 )
 
-// canary is a word of no case: once a row matches it, the index holds the row.
+// canary is a word of no case: a row that matches it can be found.
 const canary = "kumquat"
 
 func searchID(t *testing.T, env *storetest.Env, seq int64) int64 {
