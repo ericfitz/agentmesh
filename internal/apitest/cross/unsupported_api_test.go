@@ -41,6 +41,7 @@ var unsupportedInputs = []unsupportedInput{
 	{"receive", "body", "exclude_origin_system", ""},
 	{"watch", "query", "exclude_origin_system", ""},
 	{"createChannel", "body", "acl[].permissions", "relay"},
+	{"changeAcl", "body", "entries[].permissions", "relay"},
 	{"openSession", "body", "context", ""},
 }
 
@@ -56,8 +57,8 @@ func TestRule_api_13_LedgerMatches(t *testing.T) {
 		}
 		want[row] = 1
 	}
-	if len(unsupportedInputs) != 16 || len(forms) != 3 || len(want) != 13 {
-		t.Fatal("expected 13 distinct list inputs and three token exchange inputs")
+	if len(unsupportedInputs) != 17 || len(forms) != 3 || len(want) != 14 {
+		t.Fatal("expected 14 distinct list inputs and three token exchange inputs")
 	}
 	got := make(map[unsupportedInput]int)
 	for _, item := range handlers.Unsupported() {
@@ -153,6 +154,10 @@ func TestRule_api_13_Inputs(t *testing.T) {
 					body["acl"] = []any{map[string]any{"identity": other.ID, "permissions": []string{row.value}}}
 					check("POST", "/v1/channels", &caller, body)
 				}
+			case "changeAcl":
+				for _, ch := range []string{channel, missing, hidden} {
+					check("PATCH", "/v1/channels/"+ch+"/acl", &caller, map[string]any{"entries": []any{map[string]any{"identity": other.ID, "permissions": []string{row.value}}}})
+				}
 			case "listChannels":
 				check("GET", "/v1/channels?kind="+row.value, &caller, nil)
 			case "listIdentities":
@@ -234,7 +239,6 @@ func TestRule_api_13_Operations(t *testing.T) {
 		"addAdmin":               `{"identity":1}`,
 		"addUser":                `{"identity":1}`,
 		"renameChannel":          `{"name":"general/renamed"}`,
-		"changeAcl":              `{"entries":[{"identity":1,"permissions":["read"]}]}`,
 		"setChannelCatchupBound": `{"catchup_max_messages":100}`,
 		"setChannelRetention":    `{"chat_days":30}`,
 		"setStatus":              `{"tag":"implementing","text":"sample"}`,
@@ -272,8 +276,8 @@ func TestRule_api_13_Operations(t *testing.T) {
 			checkUnsupported(t, st, raw, "The operation "+op.Name+" is not implemented.")
 		})
 	}
-	if outside != 23 {
-		t.Fatalf("outside slice = %d, want 23", outside)
+	if outside != 21 {
+		t.Fatalf("outside slice = %d, want 21", outside)
 	}
 }
 

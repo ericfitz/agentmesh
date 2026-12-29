@@ -38,7 +38,34 @@ func (s *Store) IsSubscribed(ctx context.Context, q dialect.Queryer, callerID, i
 // CreationEntry converts a single proposed grant into an ACL entry. The
 // store still validates the whole ACL and grantee liveness under lock.
 func CreationEntry(id int64, group string, names []string) (access.Entry, error) {
-	if id < 0 || (id == 0) == (group == "") || len(names) == 0 {
+	if len(names) == 0 {
+		return access.Entry{}, ErrACL
+	}
+	return ChangeEntry(id, group, names)
+}
+
+// permissionNames are the grants a request may name, in the order a response
+// lists them. relay is not one until relayed sends exist (access-50).
+var permissionNames = []struct {
+	name string
+	bit  access.Permissions
+}{{"read", access.Read}, {"write", access.Write}, {"admin", access.Admin}}
+
+// PermissionNames is an entry's permissions as a response names them.
+func PermissionNames(e access.Entry) []string {
+	var out []string
+	for _, n := range permissionNames {
+		if e.Permissions()&n.bit != 0 {
+			out = append(out, n.name)
+		}
+	}
+	return out
+}
+
+// ChangeEntry is CreationEntry for ChangeACL, where no names deletes the
+// entry (access-23).
+func ChangeEntry(id int64, group string, names []string) (access.Entry, error) {
+	if id < 0 || (id == 0) == (group == "") {
 		return access.Entry{}, ErrACL
 	}
 	if group != "" && group != "everyone" && group != "admins" && group != "humans" {
@@ -47,17 +74,12 @@ func CreationEntry(id int64, group string, names []string) (access.Entry, error)
 	var perms access.Permissions
 	for _, name := range names {
 		var bit access.Permissions
-		switch name {
-		case "read":
-			bit = access.Read
-		case "write":
-			bit = access.Write
-		case "admin":
-			bit = access.Admin
-		default:
-			return access.Entry{}, ErrACL
+		for _, n := range permissionNames {
+			if n.name == name {
+				bit = n.bit
+			}
 		}
-		if perms&bit != 0 {
+		if bit == 0 || perms&bit != 0 {
 			return access.Entry{}, ErrACL
 		}
 		perms |= bit

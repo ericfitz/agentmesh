@@ -46,3 +46,5 @@ search
 memoryFeedback
 restoreMemory
 clearMemoryFlag
+getAcl
+changeAcl

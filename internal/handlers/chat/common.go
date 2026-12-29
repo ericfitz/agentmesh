@@ -3,6 +3,7 @@ package chat
 import (
 	"context"
 	"errors"
+	"strconv"
 
 	"github.com/ericfitz/agentmesh/internal/access"
 	"github.com/ericfitz/agentmesh/internal/api"
@@ -27,6 +28,8 @@ func toChannel(c channels.Channel) api.Channel {
 	}
 	return out
 }
+
+func targetID(id int64) string { return strconv.FormatInt(id, 10) }
 
 // small is a stored override as the API's int; the columns' checks bound it.
 func small(v *int64) *int {

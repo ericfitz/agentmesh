@@ -89,6 +89,15 @@ func channelRequests(id int64) map[string]accessRequest {
 	}
 }
 
+// managementRequests are the operations that manage the channel id.
+func managementRequests(id int64) map[string]accessRequest {
+	path := fmt.Sprintf("/v1/channels/%d", id)
+	return map[string]accessRequest{
+		"getAcl":    {"GET", path + "/acl", nil},
+		"changeAcl": {"PATCH", path + "/acl", `{"entries":[{"group":"humans","permissions":["read"]}]}`},
+	}
+}
+
 // taskRequests are the writes and reads on one task of the list id.
 func taskRequests(id, task int64) map[string]accessRequest {
 	list := fmt.Sprintf("/v1/channels/%d/tasks", id)
@@ -241,13 +250,15 @@ func TestRule_access_01_EveryOperationRefuses(t *testing.T) {
 	attached := channelRequests(hidden)
 	attached["unsubscribe"] = accessRequest{"DELETE", attached["subscribe"].path, nil}
 	maps.Copy(attached, sessionRequests(session))
+	managed := managementRequests(hidden)
+	maps.Copy(attached, managed)
 	maps.Copy(attached, taskRequests(hidden, absentID))
 	maps.Copy(attached, memoryRequests(hidden, absentID))
 	callerSession := fixture.OpenSession(t, in.Env, caller)
 	for id, r := range attached {
 		cases[id] = func(t *testing.T) {
 			var headers []string
-			if id == "sendMessage" || id == "subscribe" || id == "unsubscribe" || strings.HasSuffix(id, "Task") || strings.HasSuffix(id, "Memory") || id == "clearMemoryFlag" {
+			if _, ok := managed[id]; ok && r.method != "GET" || id == "sendMessage" || id == "subscribe" || id == "unsubscribe" || strings.HasSuffix(id, "Task") || strings.HasSuffix(id, "Memory") || id == "clearMemoryFlag" {
 				// With these headers a write would leave a receipt or move a lease,
 				// which the sweep's table snapshot catches.
 				headers = []string{"Idempotency-Key", in.Env.Unique("denied"), "Agentmesh-Session", callerSession}

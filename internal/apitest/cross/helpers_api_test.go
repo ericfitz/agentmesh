@@ -29,6 +29,7 @@ func sweepWrites(t *testing.T, in *apitest.Instance, admin, person fixture.Agent
 	}}
 	ch := channelRequests(fixture.NewChannel(t, in.Env, admin))
 	reqs["sendMessage"] = ch["sendMessage"]
+	reqs["changeAcl"] = managementRequests(fixture.NewChannel(t, in.Env, admin))["changeAcl"]
 	reqs["subscribe"] = ch["subscribe"]
 	sub := channelRequests(fixture.NewChannel(t, in.Env, admin))["subscribe"]
 	if st, _ := sub.do(t, in, &admin); st != 200 {
