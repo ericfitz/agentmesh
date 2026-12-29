@@ -30,6 +30,7 @@ func catchupReads(engine dialect.Engine) (first, tail string) {
 }
 
 // seedCursors reads a single statement snapshot across all subscriptions.
+// A deleted channel gets no cursor: its rows wait for the purge (channel-12).
 // The identity lock keeps membership and acked marks stable. In particular,
 // no scan of a large backlog should hold the shared commit-order lock.
 func (s *Store) seedCursors(ctx context.Context, tx *sql.Tx, id int64, params OpenParams) error {
@@ -41,7 +42,7 @@ func (s *Store) seedCursors(ctx context.Context, tx *sql.Tx, id int64, params Op
 		// All channels share the same boundary. Only a channel with an actual
 		// skipped message gets a gap, even if a different channel advanced it.
 		stmt := insert + "SELECT " + p(1) + ",s.id,c.value," + first + //nolint:gosec // Static queries and dialect expressions only. All values are bound.
-			" FROM subscriptions s CROSS JOIN counters c WHERE c.name=" + p(2) + " AND s.identity_id=" + p(3)
+			" FROM subscriptions s JOIN channels ch ON ch.id=s.channel_id AND ch.live_name IS NOT NULL CROSS JOIN counters c WHERE c.name=" + p(2) + " AND s.identity_id=" + p(3)
 		_, err := tx.ExecContext(ctx, stmt, id, counters.CommitOrder, params.Identity.ID())
 		if err != nil {
 			return s.db.Describe("delivery: skip backlog", err)
@@ -85,7 +86,7 @@ func (s *Store) seedCursors(ctx context.Context, tx *sql.Tx, id int64, params Op
  FROM (
   SELECT s.id AS sub_id,COALESCE(s.acked_seq,s.start_seq) AS mark,
    ` + first + ` AS first_new,tail.oldest_kept,tail.newest
-  FROM subscriptions s JOIN channels ch ON ch.id=s.channel_id
+  FROM subscriptions s JOIN channels ch ON ch.id=s.channel_id AND ch.live_name IS NOT NULL
   CROSS JOIN LATERAL (
    SELECT MIN(` + keep + `) AS oldest_kept,MAX(recent.seq) AS newest
    FROM (SELECT r.seq,r.created_at,ROW_NUMBER() OVER (ORDER BY r.seq DESC) AS rn FROM (

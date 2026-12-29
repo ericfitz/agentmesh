@@ -395,7 +395,7 @@ func (h Handlers) DeleteChannel(ctx context.Context, req api.DeleteChannelReques
 }
 
 // SetChannelCatchupBound stores or clears the catch-up bound (delivery-41).
-func (h Handlers) SetChannelCatchupBound(ctx context.Context, req api.SetChannelCatchupBoundRequestObject) (api.SetChannelCatchupBoundResponseObject, error) {
+func (h Handlers) SetChannelCatchupBound(ctx context.Context, req api.SetChannelCatchupBoundRequestObject) (_ api.SetChannelCatchupBoundResponseObject, err error) {
 	p, err := kit.Principal(ctx)
 	if err != nil {
 		return nil, err
@@ -412,11 +412,14 @@ func (h Handlers) SetChannelCatchupBound(ctx context.Context, req api.SetChannel
 		return nil, problem.New(dec.Code(), dec.Refusal())
 	}
 	kit.NoteChannel(ctx, ch.View)
+	attempt := kit.BeginAttempt(ctx, h.d.Log, "set_channel_catchup_bound")
+	defer attempt.Finish(&err)
+	attempt.Target(targetID(req.ChannelId))
 	header := req.Params.AgentmeshSession
 	if req.Body == nil {
 		return nil, kit.SessionBeforeError(ctx, h.d, p, header, invalid("(body)", "required"))
 	}
-	out, _, err := h.manage(ctx, &p, manage{
+	out, replayed, err := h.manage(ctx, &p, manage{
 		op: "set_channel_catchup_bound", channel: req.ChannelId, status: http.StatusOK,
 		session: func(ctx context.Context) (*access.SessionView, error) { return kit.Session(ctx, h.d, p, header) },
 		lock: func(ctx context.Context, tx *sql.Tx) (managed, error) {
@@ -442,6 +445,9 @@ func (h Handlers) SetChannelCatchupBound(ctx context.Context, req api.SetChannel
 			return toChannel(l.channel), h.s.Channels.SetCatchup(ctx, tx, req.ChannelId, l.channel.CatchupMax)
 		},
 	})
+	if replayed {
+		attempt.Skip() // the first attempt was audited
+	}
 	if err != nil {
 		return nil, err
 	}

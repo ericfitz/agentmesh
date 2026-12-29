@@ -94,6 +94,8 @@ func (h Handlers) RetireScope(ctx context.Context, req api.RetireScopeRequestObj
 		if before.State != "done" {
 			return ports.IdemResult{Problem: problem.New(problem.Conflict, "The scope is open: mark it done first.")}, nil
 		}
+		// The channels go before Retire's sessions, against the usual order.
+		// Every session writer holds its identity's row, which is ours by now.
 		if err := h.s.Channels.HideScope(ctx, tx, scope.ID); err != nil {
 			return ports.IdemResult{}, err
 		}

@@ -225,6 +225,8 @@ func TestRule_channel_11(t *testing.T) {
 		}
 	}
 	rename(a, ch, taken, 409, "conflict")
+	createChat(t, in, admin, chatBody(elsewhere+"/there"))
+	rename(a, ch, elsewhere+"/there", 400, "validation") // not conflict: it would tell that the name exists
 	for _, bad := range []string{elsewhere + "/x", "general/x", area, "dm/x"} {
 		rename(admin, ch, bad, 400, "validation")
 	}

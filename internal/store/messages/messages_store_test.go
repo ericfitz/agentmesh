@@ -889,16 +889,17 @@ func TestAppend_Rejects(t *testing.T) {
 }
 
 // TestMessages_RedactedReadsEmpty: a redacted message returns no subject,
-// content or metadata (message-34 sets the flag; the store never returns the
-// text of a flagged row).
+// content or metadata (message-34).
 func TestMessages_RedactedReadsEmpty(t *testing.T) {
 	storetest.EachEngine(t, func(t *testing.T, env *storetest.Env) {
 		a := fixture.NewAgent(t, env)
 		ch := fixture.NewChannel(t, env, a)
 		out, err := appendOn(t.Context(), env.DB, messages.NewMessage{ChannelID: ch, Sender: view(t, env, a), Content: "secret", Subject: "s", Metadata: map[string]string{"k": "v"}, SenderMayRead: true}, nil)
 		check(t, err)
-		d := env.DB.Dialect()
-		ownerExec(t, env, "UPDATE messages SET content = NULL, search_id = NULL, redacted = "+d.Placeholder(1)+" WHERE seq = "+d.Placeholder(2), d.Bool(true), out.Seq)
+		check(t, env.DB.InTx(t.Context(), func(tx *sql.Tx) error {
+			_, err := messages.NewStore(env.DB).Redact(t.Context(), tx, ch, out.Seq)
+			return err
+		}))
 		got := history(t, env, messages.HistoryQuery{ChannelID: ch, Limit: 1}).Items[0]
 		if !got.Redacted || got.Content != "" || got.Subject != "" || got.Metadata != nil {
 			t.Fatalf("redacted message: %+v", got)

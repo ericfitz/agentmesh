@@ -14,6 +14,7 @@ import (
 	"github.com/ericfitz/agentmesh/internal/store/channels"
 	"github.com/ericfitz/agentmesh/internal/store/delivery"
 	"github.com/ericfitz/agentmesh/internal/store/idrow"
+	"github.com/ericfitz/agentmesh/internal/store/messages"
 	"github.com/ericfitz/agentmesh/internal/store/storetest"
 	"github.com/ericfitz/agentmesh/internal/store/tokens"
 )
@@ -68,9 +69,10 @@ func TestRule_delivery_24_RebuildLeavesOut(t *testing.T) {
 		checkMessages(t, first, lost, gone, redacted, kept)
 		r.readGrant(t, 0, false)
 		r.deleteMessage(t, gone)
-		d := env.DB.Dialect()
-		//nolint:gosec // Only dialect placeholders are interpolated. Values are bound.
-		if _, err := env.Owner.ExecContext(t.Context(), "UPDATE messages SET content=NULL, search_id=NULL, redacted="+d.Placeholder(1)+" WHERE seq="+d.Placeholder(2), d.Bool(true), redacted); err != nil {
+		if err := env.DB.InTx(t.Context(), func(tx *sql.Tx) error {
+			_, err := messages.NewStore(env.DB).Redact(t.Context(), tx, r.subs[1].ChannelID, redacted)
+			return err
+		}); err != nil {
 			t.Fatal(env.DB.Describe("test: redact", err))
 		}
 		again := r.receive(t, r.params(20, ""))

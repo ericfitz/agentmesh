@@ -89,7 +89,12 @@ A maintenance pass, after the task and memory passes, removes what a hidden chan
 
 ## Audit
 
-`change_acl`, `set_channel_retention`, `mark_scope_done` and `retire_scope` write an audit line (log-05). `delete_channel` does too: the delete removes the channel's own record of itself. log-05 gains it.
+`change_acl`, `set_channel_catchup_bound`, `set_channel_retention`, `mark_scope_done` and `retire_scope` write an audit line (log-05). `delete_channel` does too: the delete removes the channel's own record of itself. log-05 gains the delete and the catch-up bound.
+
+## Accepted by default (from the security review of this design)
+
+- A channel admin may rename or delete a channel the bootstrap file declares. After a rename, or a delete and a new channel of that name, the next start reports a conflict until the operator edits the file (identity-68). The operator gave that `admin` in the file.
+- `get_acl` and `acl_change` show every entry by identity id, never by name, also one naming an identity a scoped reader may not see. Only an administrator can remove such an entry.
 
 ## Contract changes
 

@@ -285,6 +285,7 @@ CREATE TABLE messages (
     CONSTRAINT msg_memory_ck CHECK ((msg_type = 'memory' AND memory_id IS NOT NULL AND memory_revision IS NOT NULL) OR (msg_type <> 'memory' AND memory_id IS NULL AND memory_revision IS NULL)),
     CONSTRAINT msg_detail_ck CHECK ((detail IS NOT NULL AND msg_type IN ('acl_change', 'notice')) OR (detail IS NULL AND msg_type NOT IN ('acl_change', 'notice'))),
     CONSTRAINT msg_search_uq UNIQUE (search_id),
+    CONSTRAINT msg_redacted_subject_ck CHECK (redacted = 0 OR subject IS NULL),
     CONSTRAINT msg_search_ck CHECK (search_id IS NULL OR (msg_type = 'chat' AND redacted = 0))
 )
 
