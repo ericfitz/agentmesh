@@ -103,7 +103,7 @@ func TestRule_task_12(t *testing.T) {
 	})
 }
 
-func TestRule_task_13(t *testing.T) {
+func TestRule_task_13_17(t *testing.T) {
 	storetest.EachEngine(t, func(t *testing.T, env *storetest.Env) {
 		x, y := fixture.NewAgent(t, env), fixture.NewAgent(t, env)
 		list := fixture.NewCleanedTaskList(t, env, x)
@@ -112,12 +112,18 @@ func TestRule_task_13(t *testing.T) {
 		until := time.Now().UTC().Add(time.Hour)
 		_, err = claimIt(t.Context(), env, list, made.TaskID, actor(t, env, x), &until)
 		check(t, err)
+		// task-17: a non-owner with write may update and release an owned task.
+		edited, err := patch(t, env, list, made.TaskID, actor(t, env, y), Patch{Subject: ptr("s2")})
+		check(t, err)
+		if edited.Subject != "s2" || edited.UpdatedBy != y.ID || edited.Revision != 3 {
+			t.Fatalf("non-owner update = %+v", edited)
+		}
 		got, err := releaseIt(t, env, list, made.TaskID, actor(t, env, y))
 		check(t, err)
-		if got.Status != "pending" || got.OwnerID != nil || got.LeasedUntil != nil || got.UpdatedBy != y.ID || got.Revision != 3 || !got.Ready {
+		if got.Status != "pending" || got.OwnerID != nil || got.LeasedUntil != nil || got.UpdatedBy != y.ID || got.Revision != 4 || !got.Ready {
 			t.Fatalf("release = %+v", got)
 		}
-		if n := ownerInt(t, env, "SELECT COUNT(*) FROM tasks WHERE status = 'pending' AND owner_id IS NULL AND leased_until IS NULL AND revision = 3 AND id = "+env.DB.Dialect().Placeholder(1), made.TaskID); n != 1 { //nolint:gosec // dialect placeholder only
+		if n := ownerInt(t, env, "SELECT COUNT(*) FROM tasks WHERE status = 'pending' AND owner_id IS NULL AND leased_until IS NULL AND revision = 4 AND id = "+env.DB.Dialect().Placeholder(1), made.TaskID); n != 1 { //nolint:gosec // dialect placeholder only
 			t.Error("the head was not released")
 		}
 	})

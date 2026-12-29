@@ -77,7 +77,7 @@ func TestRule_task_10(t *testing.T) {
 	}
 }
 
-func TestRules_Refusals(t *testing.T) {
+func TestRule_task_20_30_40_Refusals(t *testing.T) {
 	tree := fixtureTree()
 	create := func(n NewTask) func() error {
 		return func() error { _, err := newTask(tree, n); return err }

@@ -88,8 +88,11 @@ func walk(ctx context.Context, read edges, starts []int64, closes map[int64]bool
 
 // Walked is the proof that a request's dependencies were walked before its
 // locks: the value the list's counter (counters.TaskGraph of its scope) had
-// before the walk. A zero Walked matches no value, so a write given one walks
-// under the counter.
+// before the walk. A caller passing a non-zero Walked to Create or Update must
+// have called Walk with the same list, references and blocks (and task, 0 on
+// create) as the write; when the counter did not move, both the cycle and scope
+// checks rest on that. A zero Walked matches no value, so a write given one
+// walks under the counter.
 type Walked struct {
 	next int64 // what the write's bump of the counter returns if no edge was added since
 }
