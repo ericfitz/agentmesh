@@ -91,7 +91,7 @@ Derived on read, never stored: `blocked` (boolean), `open_blockers` ({`task`, `c
 
 **task-50** A `pending` task may be deferred until a time (`deferred_until`, in the future, else `validation`) or indefinitely (`deferred: true`). Deferring a task that is `in_progress` is refused with `conflict` (release it first); a comment cannot be deferred. A change of `status` on a deferred task is refused with `conflict` (undefer it first), as a claim is (task-12).
 
-**task-51** Anyone with `write` may defer (`defer`) or undefer (`undefer`, which clears `deferred_until` and `deferred`). When `deferred_until` passes, the server writes a revision clearing it (by maintenance, within one `maintenance_interval_seconds`, health-05, or earlier, before a read or write of the list returns), which wakes the list's watchers like any revision.
+**task-51** Anyone with `write` may defer (`defer`) or undefer (`undefer`, which clears `deferred_until` and `deferred`). When `deferred_until` passes, the server writes a revision clearing it (on the next maintenance pass — one ticks every `maintenance_interval_seconds`, health-05, though a long pass delays the next — or earlier, before a read or write of the list returns), which wakes the list's watchers like any revision.
 
 **task-52** A task is deferred while its own deferral holds; a task with a deferred ancestor is hidden with it. `list_tasks`, the ready filter and search leave deferred tasks out unless `include_deferred` is true; `list_tasks` and the ready filter report how many they left out.
 
