@@ -322,6 +322,36 @@ var sliceOps = []string{
 	"createMemory", "editMemory", "deleteMemory", "getMemory", "getMemoryHistory",
 	"search",
 	"memoryFeedback", "restoreMemory", "clearMemoryFlag",
+	"getAcl", "changeAcl", "renameChannel", "deleteChannel", "setChannelCatchupBound", "setChannelRetention", "redactMessage",
+	"listScopes", "markScopeDone", "retireScope",
+}
+
+// The management rows: admin on the channel, get_acl's read or administrator
+// (access-21), and the administrator's retention override (channel-16).
+func TestDecide_ManagementRows(t *testing.T) {
+	adminACL := []Entry{{identityID: agent.identityID, permissions: Admin}}
+	readACL := []Entry{{identityID: agent.identityID, permissions: Read | Write}}
+	facts := func(p Principal, op string, acl []Entry) Facts {
+		return ChannelFacts(p, op, unscopedChat, acl, false, defaultSet)
+	}
+	for _, op := range []string{"change_acl", "rename_channel", "delete_channel", "set_channel_catchup_bound", "redact_message"} {
+		allowed(t, &agent, op, facts(agent, op, adminACL))
+		allowed(t, &admin, op, facts(admin, op, nil))
+		denied(t, &agent, op, facts(agent, op, readACL), problem.Forbidden, "admin")
+		denied(t, &agent, op, facts(agent, op, nil), problem.NotFound, "")
+		denied(t, &scopedA, op, facts(scopedA, op, everyoneRWACL), problem.NotFound, "")
+	}
+	allowed(t, &agent, "get_acl", facts(agent, "get_acl", readACL))
+	allowed(t, &admin, "get_acl", facts(admin, "get_acl", nil))
+	denied(t, &agent, "get_acl", facts(agent, "get_acl", adminACL), problem.Forbidden, "read")
+	denied(t, &agent, "get_acl", facts(agent, "get_acl", nil), problem.NotFound, "")
+	const op = "set_channel_retention"
+	allowed(t, &admin, op, facts(admin, op, nil))
+	denied(t, &agent, op, facts(agent, op, adminACL), problem.Forbidden, "administrator")
+	denied(t, &agent, op, facts(agent, op, nil), problem.NotFound, "")
+	gone := unscopedChat
+	gone.deleted = true
+	denied(t, &admin, op, ChannelFacts(admin, op, gone, nil, false, defaultSet), problem.NotFound, "")
 }
 
 func TestTable_CoversSlice(t *testing.T) {
@@ -333,8 +363,8 @@ func TestTable_CoversSlice(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(sliceOps) != 48 || len(table) != 48 {
-		t.Fatalf("%d slice operations and %d rows, want 48 each", len(sliceOps), len(table))
+	if len(sliceOps) != 58 || len(table) != 58 {
+		t.Fatalf("%d slice operations and %d rows, want 58 each", len(sliceOps), len(table))
 	}
 	for _, id := range sliceOps {
 		if _, ok := tab.ByID(id); !ok {
@@ -344,7 +374,7 @@ func TestTable_CoversSlice(t *testing.T) {
 			t.Errorf("%s has no row", opmeta.SnakeName(id))
 		}
 	}
-	for _, op := range []string{"delete_channel", "", "sendMessage", "set_status"} {
+	for _, op := range []string{"peek", "", "sendMessage", "set_status"} {
 		if d, err := Decide(&admin, op, ServerFacts(op)); !errors.Is(err, ErrNoRow) || d.allowed {
 			t.Errorf("Decide(%q) = %+v, %v; want ErrNoRow", op, d, err)
 		}

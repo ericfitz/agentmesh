@@ -21,7 +21,20 @@ func channelScope(v access.ChannelView) *int64 {
 
 func toChannel(c channels.Channel) api.Channel {
 	v := c.View
-	return api.Channel{Id: v.ID(), Name: v.Name(), Kind: api.ChannelKind(v.Kind()), Scope: channelScope(v), Creator: c.CreatorID, CreatedAt: api.Time(c.CreatedAt)}
+	out := api.Channel{Id: v.ID(), Name: v.Name(), Kind: api.ChannelKind(v.Kind()), Scope: channelScope(v), Creator: c.CreatorID, CreatedAt: api.Time(c.CreatedAt), CatchupMaxMessages: small(c.CatchupMax)}
+	if r := c.Retention; r != (channels.Retention{}) {
+		out.Retention = &api.Retention{ChatDays: small(r.ChatDays), TaskRevisionDays: small(r.TaskRevisionDays), MemoryDays: small(r.MemoryDays), IdleDays: small(r.IdleDays)}
+	}
+	return out
+}
+
+// small is a stored override as the API's int; the columns' checks bound it.
+func small(v *int64) *int {
+	if v == nil {
+		return nil
+	}
+	n := int(*v)
+	return &n
 }
 
 // channelBody projects a fresh create in its transaction or a replay

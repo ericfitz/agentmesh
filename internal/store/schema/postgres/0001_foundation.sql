@@ -198,7 +198,7 @@ CREATE TABLE shared_settings (
     CONSTRAINT sset_pk PRIMARY KEY (name)
 )
 
--- +stmt table channels(id,name,live_name,kind,scope_id,creator_id,owner_id,created_at,deleted_at)
+-- +stmt table channels(id,name,live_name,kind,scope_id,creator_id,owner_id,created_at,deleted_at,catchup_max_messages,chat_days,task_revision_days,memory_days,idle_days)
 CREATE TABLE channels (
     id bigint GENERATED ALWAYS AS IDENTITY (MAXVALUE 9007199254740991),
     name text COLLATE "C" NOT NULL CONSTRAINT chan_name_len CHECK (octet_length(name) <= 256),
@@ -210,6 +210,11 @@ CREATE TABLE channels (
     owner_id bigint CONSTRAINT chan_owner_id_fk REFERENCES identities (id),
     created_at timestamptz(3) NOT NULL,
     deleted_at timestamptz(3),
+    catchup_max_messages bigint CONSTRAINT chan_catchup_max_messages_ck CHECK (catchup_max_messages BETWEEN 1 AND 10000),
+    chat_days bigint CONSTRAINT chan_chat_days_ck CHECK (chat_days BETWEEN 1 AND 36500),
+    task_revision_days bigint CONSTRAINT chan_task_revision_days_ck CHECK (task_revision_days BETWEEN 1 AND 36500),
+    memory_days bigint CONSTRAINT chan_memory_days_ck CHECK (memory_days BETWEEN 1 AND 36500),
+    idle_days bigint CONSTRAINT chan_idle_days_ck CHECK (idle_days BETWEEN 1 AND 36500),
     CONSTRAINT chan_pk PRIMARY KEY (id),
     CONSTRAINT chan_live_name_uq UNIQUE (live_name),
     CONSTRAINT chan_owner_id_uq UNIQUE (owner_id),
@@ -253,7 +258,7 @@ CREATE TABLE search_items (
 -- +stmt index sitem_words_ix search_items(words) text
 CREATE INDEX sitem_words_ix ON search_items USING gin (words)
 
--- +stmt table messages(seq,channel_id,sender_id,sender_kind,session_id,display_name,created_at,msg_type,subject,content,reply_to,thread_root,redacted,size_bytes,task_id,task_revision,memory_id,memory_revision,search_id)
+-- +stmt table messages(seq,channel_id,sender_id,sender_kind,session_id,display_name,created_at,msg_type,subject,content,reply_to,thread_root,redacted,size_bytes,task_id,task_revision,memory_id,memory_revision,search_id,detail)
 CREATE TABLE messages (
     seq bigint NOT NULL,
     channel_id bigint NOT NULL CONSTRAINT msg_channel_id_fk REFERENCES channels (id),
@@ -276,10 +281,12 @@ CREATE TABLE messages (
     memory_id bigint,
     memory_revision bigint,
     search_id bigint CONSTRAINT msg_search_fk REFERENCES search_items (id) DEFERRABLE INITIALLY DEFERRED,
+    detail text COLLATE "C" CONSTRAINT msg_detail_len CHECK (octet_length(detail) <= 262144),
     CONSTRAINT msg_pk PRIMARY KEY (seq),
     CONSTRAINT msg_content_ck CHECK ((content IS NOT NULL AND msg_type = 'chat' AND redacted = false) OR (content IS NULL AND (msg_type <> 'chat' OR redacted = true))),
     CONSTRAINT msg_task_ck CHECK ((msg_type = 'task' AND task_id IS NOT NULL AND task_revision IS NOT NULL) OR (msg_type <> 'task' AND task_id IS NULL AND task_revision IS NULL)),
     CONSTRAINT msg_memory_ck CHECK ((msg_type = 'memory' AND memory_id IS NOT NULL AND memory_revision IS NOT NULL) OR (msg_type <> 'memory' AND memory_id IS NULL AND memory_revision IS NULL)),
+    CONSTRAINT msg_detail_ck CHECK ((detail IS NOT NULL AND msg_type IN ('acl_change', 'notice')) OR (detail IS NULL AND msg_type NOT IN ('acl_change', 'notice'))),
     CONSTRAINT msg_search_uq UNIQUE (search_id),
     CONSTRAINT msg_search_ck CHECK (search_id IS NULL OR (msg_type = 'chat' AND redacted = false))
 )

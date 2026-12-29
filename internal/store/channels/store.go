@@ -55,11 +55,20 @@ func (s *Store) InsertInbox(ctx context.Context, tx *sql.Tx, owner access.Identi
 	return id, nil
 }
 
-// Channel is a live channel, its optional creator and its stored timestamp.
+// Channel is a live channel, its optional creator, its stored timestamp and
+// its overrides of the server's settings.
 type Channel struct {
-	View      access.ChannelView
-	CreatorID *int64
-	CreatedAt time.Time
+	View       access.ChannelView
+	CreatorID  *int64
+	CreatedAt  time.Time
+	CatchupMax *int64 // catchup_max_messages (delivery-41); nil: unset
+	Retention  Retention
+}
+
+// Retention is a channel's retention overrides in days (channel-16); nil: the
+// server's setting.
+type Retention struct {
+	ChatDays, TaskRevisionDays, MemoryDays, IdleDays *int64
 }
 
 // LiveName returns the active name for the bootstrap binding check.
@@ -98,7 +107,7 @@ func (s *Store) HasFirstComponent(ctx context.Context, q dialect.Queryer, first 
 // projection builds views for Get, List and LiveView. admin is the placeholder
 // bound to true.
 func channelColumns(admin string) string {
-	return "c.id, c.live_name, c.kind, c.scope_id, c.creator_id, c.created_at, " +
+	return "c.id, c.live_name, c.kind, c.scope_id, c.creator_id, c.created_at, c.catchup_max_messages, c.chat_days, c.task_revision_days, c.memory_days, c.idle_days, " +
 		"o.id AS inbox_owner, o.name AS owner_name, o.kind AS owner_kind, CASE WHEN o.admin = " + admin + " THEN 1 ELSE 0 END AS owner_admin, o.scope_id AS owner_scope, o.retired_at AS owner_retired"
 }
 
@@ -116,11 +125,11 @@ type scanner interface{ Scan(...any) error }
 func scanChannel(row scanner, extra ...any) (Channel, error) {
 	var id, admin int64
 	var n, kind string
-	var scope, creator, owner, ownerScope sql.NullInt64
+	var scope, creator, owner, ownerScope, catchup, chat, task, memory, idle sql.NullInt64
 	var ownerName, ownerKind sql.NullString
 	var retired sql.NullTime
 	var created time.Time
-	dest := []any{&id, &n, &kind, &scope, &creator, &created, &owner, &ownerName, &ownerKind, &admin, &ownerScope, &retired}
+	dest := []any{&id, &n, &kind, &scope, &creator, &created, &catchup, &chat, &task, &memory, &idle, &owner, &ownerName, &ownerKind, &admin, &ownerScope, &retired}
 	if err := row.Scan(append(dest, extra...)...); err != nil {
 		return Channel{}, err
 	}
@@ -129,7 +138,8 @@ func scanChannel(row scanner, extra ...any) (Channel, error) {
 		v := access.NewIdentityView(owner.Int64, ownerName.String, access.Kind(ownerKind.String), admin == 1, optional(ownerScope), retired.Valid)
 		o = &v
 	}
-	return Channel{View: access.NewChannelView(id, n, access.ChannelKind(kind), optional(scope), o, false), CreatorID: optional(creator), CreatedAt: created.UTC()}, nil
+	return Channel{View: access.NewChannelView(id, n, access.ChannelKind(kind), optional(scope), o, false), CreatorID: optional(creator), CreatedAt: created.UTC(), CatchupMax: optional(catchup),
+		Retention: Retention{ChatDays: optional(chat), TaskRevisionDays: optional(task), MemoryDays: optional(memory), IdleDays: optional(idle)}}, nil
 }
 
 // Get reads a live channel. Hidden and missing channels have the same answer.

@@ -76,6 +76,10 @@ func batchBody(batch storedelivery.Batch) (api.Batch, error) {
 					return api.Batch{}, err
 				}
 			}
+			var err error
+			if item.AclChange, item.Notice, err = kit.EventMember(m); err != nil {
+				return api.Batch{}, err
+			}
 			if m.Subject != "" {
 				item.Subject = &m.Subject
 			}
