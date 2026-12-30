@@ -77,7 +77,14 @@ func TestLockCaller_Store(t *testing.T) {
 func TestLockChannel_Store(t *testing.T) {
 	storetest.EachEngine(t, func(t *testing.T, env *storetest.Env) {
 		chStore := channels.NewStore(env.DB)
-		delStore := delivery.NewStore(env.DB, chStore, delivery.Options{})
+		delStore := delivery.NewStore(env.DB, chStore, delivery.Options{
+			SessionRetention:            24 * time.Hour,
+			SessionLease:                time.Minute,
+			CatchupMaxAge:               24 * time.Hour,
+			CatchupMaxMessages:          100,
+			MaxSubscriptionsPerIdentity: 10,
+			MaxSessionsPerIdentity:      10,
+		})
 		a := fixture.NewAgent(t, env)
 		ch := fixture.NewChannel(t, env, a, access.NewEntry(a.ID, "", access.Read|access.Write))
 
@@ -85,12 +92,12 @@ func TestLockChannel_Store(t *testing.T) {
 			t.Helper()
 			var sub bool
 			err := env.DB.InTx(t.Context(), func(tx *sql.Tx) error {
-				view, _, s, err := kit.LockChannel(t.Context(), tx, chStore, a.ID, ch)
+				locked, _, s, err := kit.LockChannel(t.Context(), tx, chStore, a.ID, ch)
 				if err != nil {
 					return err
 				}
-				if view.ID() != ch {
-					t.Errorf("view.ID() = %d, want %d", view.ID(), ch)
+				if locked.View.ID() != ch {
+					t.Errorf("locked.View.ID() = %d, want %d", locked.View.ID(), ch)
 				}
 				sub = s
 				return nil

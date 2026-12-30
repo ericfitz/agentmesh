@@ -144,18 +144,18 @@ func (h Handlers) RestoreMemory(ctx context.Context, req api.RestoreMemoryReques
 			if err != nil {
 				return locked{}, err
 			}
-			view, entries, lockedSub, err := kit.LockChannel(ctx, tx, h.s.Channels, lp.IdentityID(), req.ChannelId)
+			ch, entries, lockedSub, err := kit.LockChannel(ctx, tx, h.s.Channels, lp.IdentityID(), req.ChannelId)
 			if err != nil {
 				return locked{}, err
 			}
-			current, err := access.DecideChannel(&lp, "restore_memory", view, entries, lockedSub, h.d.Settings.Access)
+			current, err := access.DecideChannel(&lp, "restore_memory", ch.View, entries, lockedSub, h.d.Settings.Access)
 			if err != nil {
 				return locked{}, err
 			}
 			if !current.Allowed() {
 				return locked{}, kit.Denied(current)
 			}
-			return locked{principal: lp, sender: rows[lp.IdentityID()], channel: view, acl: entries}, nil
+			return locked{principal: lp, sender: rows[lp.IdentityID()], channel: ch.View, acl: entries}, nil
 		},
 	}, req.MemoryId, true, "memory restored")
 	if err != nil {
@@ -195,18 +195,18 @@ func (h Handlers) ClearMemoryFlag(ctx context.Context, req api.ClearMemoryFlagRe
 			if err != nil {
 				return locked{}, err
 			}
-			view, entries, lockedSub, err := kit.LockChannel(ctx, tx, h.s.Channels, lp.IdentityID(), req.ChannelId)
+			ch, entries, lockedSub, err := kit.LockChannel(ctx, tx, h.s.Channels, lp.IdentityID(), req.ChannelId)
 			if err != nil {
 				return locked{}, err
 			}
-			current, err := access.DecideChannel(&lp, "clear_memory_flag", view, entries, lockedSub, h.d.Settings.Access)
+			current, err := access.DecideChannel(&lp, "clear_memory_flag", ch.View, entries, lockedSub, h.d.Settings.Access)
 			if err != nil {
 				return locked{}, err
 			}
 			if !current.Allowed() {
 				return locked{}, kit.Denied(current)
 			}
-			return locked{principal: lp, sender: rows[lp.IdentityID()], channel: view, acl: entries}, nil
+			return locked{principal: lp, sender: rows[lp.IdentityID()], channel: ch.View, acl: entries}, nil
 		},
 	}, req.MemoryId, false, "memory flag cleared")
 	if err != nil {

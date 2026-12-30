@@ -4,7 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"maps"
 	"net/http"
 	"slices"
 	"time"
@@ -35,7 +34,7 @@ type write struct {
 	references *[]messages.TaskRef
 	named      []storetasks.Link
 	blocks     []storetasks.Link
-	blockLists map[int64]bool
+	blockLists []int64
 	session    func(context.Context) (*access.SessionView, error)
 	// lock takes the locks and decides again on them.
 	lock   func(context.Context, *sql.Tx) (locked, error)
@@ -58,7 +57,7 @@ func (h Handlers) run(ctx context.Context, p *access.Principal, w write) (api.Cr
 	if w.task != 0 {
 		tasks = []int64{w.task}
 	}
-	also := append(slices.Collect(maps.Keys(w.blockLists)), w.list)
+	also := append(slices.Clone(w.blockLists), w.list)
 	readable, err := h.view(ctx, p, w.list, tasks, nil, w.named, also)
 	if err != nil {
 		return out, kit.Problem(h.d, err)

@@ -318,17 +318,17 @@ func AuthorizeChannel(ctx context.Context, d Deps, s *channels.Store, p access.P
 
 // LockChannel locks the channel's row and reads its ACL and the caller's
 // subscription under it.
-func LockChannel(ctx context.Context, tx *sql.Tx, s *channels.Store, callerID, channel int64) (access.ChannelView, []access.Entry, bool, error) {
+func LockChannel(ctx context.Context, tx *sql.Tx, s *channels.Store, callerID, channel int64) (channels.Channel, []access.Entry, bool, error) {
 	ch, err := s.LockLive(ctx, tx, channel)
 	if err != nil {
-		return access.ChannelView{}, nil, false, err
+		return channels.Channel{}, nil, false, err
 	}
 	acl, err := s.ACL(ctx, tx, channel)
 	if err != nil {
-		return access.ChannelView{}, nil, false, err
+		return channels.Channel{}, nil, false, err
 	}
 	sub, err := s.IsSubscribed(ctx, tx, callerID, channel)
-	return ch.View, acl, sub, err
+	return ch, acl, sub, err
 }
 
 // LockCaller locks the caller's identities row and the others' in ascending id

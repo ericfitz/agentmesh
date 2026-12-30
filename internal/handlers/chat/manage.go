@@ -40,21 +40,6 @@ type managed struct {
 	channel   channels.Channel
 }
 
-// lockChannel locks the channel's row and reads its ACL and the caller's
-// subscription under it.
-func (h Handlers) lockChannel(ctx context.Context, tx *sql.Tx, callerID, id int64) (channels.Channel, []access.Entry, bool, error) {
-	ch, err := h.s.Channels.LockLive(ctx, tx, id)
-	if err != nil {
-		return channels.Channel{}, nil, false, err
-	}
-	acl, err := h.s.Channels.ACL(ctx, tx, id)
-	if err != nil {
-		return channels.Channel{}, nil, false, err
-	}
-	sub, err := h.s.Channels.IsSubscribed(ctx, tx, callerID, id)
-	return ch, acl, sub, err
-}
-
 // manage runs m once per Idempotency-Key. A replay is authorized again and
 // returns the channel as it is now.
 func (h Handlers) manage(ctx context.Context, p *access.Principal, m manage) (out api.Channel, replayed bool, err error) {
@@ -203,7 +188,7 @@ func (h Handlers) ChangeAcl(ctx context.Context, req api.ChangeAclRequestObject)
 			if err != nil {
 				return managed{}, err
 			}
-			ch, acl, lockedSub, err := h.lockChannel(ctx, tx, lp.IdentityID(), req.ChannelId)
+			ch, acl, lockedSub, err := kit.LockChannel(ctx, tx, h.s.Channels, lp.IdentityID(), req.ChannelId)
 			if err != nil {
 				return managed{}, err
 			}
@@ -307,7 +292,7 @@ func (h Handlers) RenameChannel(ctx context.Context, req api.RenameChannelReques
 			if err != nil {
 				return managed{}, err
 			}
-			ch, acl, lockedSub, err := h.lockChannel(ctx, tx, lp.IdentityID(), req.ChannelId)
+			ch, acl, lockedSub, err := kit.LockChannel(ctx, tx, h.s.Channels, lp.IdentityID(), req.ChannelId)
 			if err != nil {
 				return managed{}, err
 			}
@@ -386,7 +371,7 @@ func (h Handlers) DeleteChannel(ctx context.Context, req api.DeleteChannelReques
 			if err != nil {
 				return managed{}, err
 			}
-			ch, acl, lockedSub, err := h.lockChannel(ctx, tx, lp.IdentityID(), req.ChannelId)
+			ch, acl, lockedSub, err := kit.LockChannel(ctx, tx, h.s.Channels, lp.IdentityID(), req.ChannelId)
 			if err != nil {
 				return managed{}, err
 			}
@@ -445,7 +430,7 @@ func (h Handlers) SetChannelCatchupBound(ctx context.Context, req api.SetChannel
 			if err != nil {
 				return managed{}, err
 			}
-			ch, acl, lockedSub, err := h.lockChannel(ctx, tx, lp.IdentityID(), req.ChannelId)
+			ch, acl, lockedSub, err := kit.LockChannel(ctx, tx, h.s.Channels, lp.IdentityID(), req.ChannelId)
 			if err != nil {
 				return managed{}, err
 			}
@@ -506,7 +491,7 @@ func (h Handlers) SetChannelRetention(ctx context.Context, req api.SetChannelRet
 			if err != nil {
 				return managed{}, err
 			}
-			ch, acl, lockedSub, err := h.lockChannel(ctx, tx, lp.IdentityID(), req.ChannelId)
+			ch, acl, lockedSub, err := kit.LockChannel(ctx, tx, h.s.Channels, lp.IdentityID(), req.ChannelId)
 			if err != nil {
 				return managed{}, err
 			}
@@ -565,7 +550,7 @@ func (h Handlers) RedactMessage(ctx context.Context, req api.RedactMessageReques
 			if err != nil {
 				return managed{}, err
 			}
-			ch, acl, lockedSub, err := h.lockChannel(ctx, tx, lp.IdentityID(), req.ChannelId)
+			ch, acl, lockedSub, err := kit.LockChannel(ctx, tx, h.s.Channels, lp.IdentityID(), req.ChannelId)
 			if err != nil {
 				return managed{}, err
 			}

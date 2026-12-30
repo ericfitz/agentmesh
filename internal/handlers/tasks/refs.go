@@ -4,7 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"maps"
 	"slices"
 
 	"github.com/ericfitz/agentmesh/internal/access"
@@ -46,10 +45,9 @@ func dependencies(own int64, references *[]api.TaskReferenceInput, blocks *[]api
 
 // targets decides every list other than own that the request names, in request
 // order (a reference: read; a blocks entry: write), then checks that every
-// named task is in its list. It returns the lists of the blocks entries other
-// than own, each with the caller's subscription, which the locked decision
-// needs. An unknown list, a hidden one and a task not in its list are one
-// not_found (task-21, task-22).
+// named task is in its list. It returns the distinct lists of the blocks
+// entries other than own. An unknown list, a hidden one and a task not in its
+// list are one not_found (task-21, task-22).
 //
 // refs and named are the same references. One that fails either check passes
 // anyway when task already holds it, by type and task, and is returned in kept:
@@ -57,7 +55,7 @@ func dependencies(own int64, references *[]api.TaskReferenceInput, blocks *[]api
 // holds nothing, on create and for a caller who may not read own. The channel
 // given with a kept one is not looked at further, so the answer says nothing
 // about where its target is, and it is left out of checkedNamed.
-func (h Handlers) targets(ctx context.Context, p access.Principal, own, task int64, refs []messages.TaskRef, named, blocks []storetasks.Link) (blockLists map[int64]bool, kept []messages.TaskRef, checkedNamed []storetasks.Link, err error) {
+func (h Handlers) targets(ctx context.Context, p access.Principal, own, task int64, refs []messages.TaskRef, named, blocks []storetasks.Link) (blockLists []int64, kept []messages.TaskRef, checkedNamed []storetasks.Link, err error) {
 	var stored []messages.TaskRef
 	read := false
 	held := func(i int) (bool, error) {
@@ -87,7 +85,6 @@ func (h Handlers) targets(ctx context.Context, p access.Principal, own, task int
 	missing := problem.New(problem.NotFound, "The object was not found.")
 	links := slices.Concat(named, blocks)
 	decided := make([]bool, len(links)) // kept without a further check
-	blockLists = map[int64]bool{}
 	for i, l := range links {
 		if l.List == own {
 			continue
@@ -113,9 +110,11 @@ func (h Handlers) targets(ctx context.Context, p access.Principal, own, task int
 			continue
 		}
 		if write {
-			blockLists[l.List] = sub
+			blockLists = append(blockLists, l.List)
 		}
 	}
+	slices.Sort(blockLists)
+	blockLists = slices.Compact(blockLists)
 	for i, l := range links {
 		if decided[i] {
 			continue
@@ -245,8 +244,8 @@ func (h Handlers) show(ctx context.Context, p access.Principal, own int64, items
 // lockLists locks own and the blocks lists, each once, in ascending id, and
 // decides every blocks list again on the ACL and subscription it locked. It
 // returns own's view, ACL and subscription for the operation's own decision.
-func (h Handlers) lockLists(ctx context.Context, tx *sql.Tx, lp access.Principal, own int64, blockLists map[int64]bool) (view access.ChannelView, entries []access.Entry, ownSub bool, err error) {
-	lists := append(slices.Collect(maps.Keys(blockLists)), own)
+func (h Handlers) lockLists(ctx context.Context, tx *sql.Tx, lp access.Principal, own int64, blockLists []int64) (view access.ChannelView, entries []access.Entry, ownSub bool, err error) {
+	lists := append(slices.Clone(blockLists), own)
 	slices.Sort(lists)
 	for _, list := range lists {
 		ch, acl, sub, err := kit.LockChannel(ctx, tx, h.s.Channels, lp.IdentityID(), list)
@@ -254,10 +253,10 @@ func (h Handlers) lockLists(ctx context.Context, tx *sql.Tx, lp access.Principal
 			return view, nil, false, err
 		}
 		if list == own {
-			view, entries, ownSub = ch, acl, sub
+			view, entries, ownSub = ch.View, acl, sub
 			continue
 		}
-		if dec := access.TaskTarget(lp, true, ch, acl, sub, h.d.Settings.Access); !dec.Allowed() {
+		if dec := access.TaskTarget(lp, true, ch.View, acl, sub, h.d.Settings.Access); !dec.Allowed() {
 			return view, nil, false, kit.Denied(dec)
 		}
 	}
