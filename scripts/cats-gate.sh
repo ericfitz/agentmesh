@@ -133,7 +133,8 @@ gate_dir=$repo/.local/test-out/cats-gate
 ensure_dir "$gate_dir"
 
 # The run directories of gates that no longer exist hold a secret file: remove
-# them. A directory whose pid file is missing or names a live process is kept.
+# them. A directory that names a live process is kept; one with no pid file is
+# kept for a day.
 for d in "$gate_dir"/run.*; do
 	[[ -d $d && ! -L $d && -O $d ]] || continue
 	old_pid=""
@@ -141,6 +142,8 @@ for d in "$gate_dir"/run.*; do
 		IFS= read -r old_pid <"$d/pid" || true
 	fi
 	if [[ $old_pid =~ ^[1-9][0-9]*$ ]] && ! kill -0 "$old_pid" 2>/dev/null; then
+		rm -rf "$d"
+	elif [[ -z $old_pid && -n $(find "$d" -maxdepth 0 -mmin +1440) ]]; then
 		rm -rf "$d"
 	fi
 done
@@ -303,20 +306,15 @@ for _ in $(seq 1 300); do
 		server_pid=""
 		die "the server stopped before it answered"
 	fi
-	if curl -q --noproxy '*' --silent --fail --max-time 2 --output /dev/null "$server_url/livez" 2>/dev/null; then
+	# The server's own line with its bound address: unlike an answer on the
+	# port, it cannot come from another process that took the port.
+	if grep -qF "\"address\":\"127.0.0.1:$port\"" "$tmp/server.log"; then
 		ready=1
 		break
 	fi
 	sleep 0.2
 done
-((ready)) || die "the server did not answer on $server_url/livez within 60 seconds"
-# Another process may hold the port: an answer to /livez proves nothing unless
-# this run's server is still alive. The credentials go out only after this.
-if ! kill -0 "$server_pid" 2>/dev/null; then
-	tail -n 20 "$tmp/server.log" >&2
-	server_pid=""
-	die "the server stopped before the token request: whatever answered $server_url/livez is not this run's server"
-fi
+((ready)) || die "the server did not log that it serves on $server_url within 60 seconds"
 
 # 5. The token. The credentials are in a curl config file, never on a command line.
 cat >"$tmp/token.curl" <<CURL

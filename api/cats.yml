@@ -26,13 +26,9 @@ options:
 # Ignored findings. Each line carries its reason; a fuzzer's expected code is
 # in the fuzzersConfig block below, the request data in api/cats-refdata.yml.
 #
-# No global ignore of 409: a create whose name is already taken answers 409
-# (the contract's answer): CATS sends the same example name in every test and
-# cannot make one unique per test, so a fuzzer that sends a still-valid create
-# after the first one gets 409 and cannot pass. The fuzzers below are skipped
-# only on the creates where the run showed it (POST /oauth/register,
-# POST /v1/identities, POST /v1/channels, POST /v1/scopes); every other path and fuzzer keeps
-# any other 409 as a finding.
+# No ignore of 409: a create whose name is already taken answers 409 (the
+# contract's answer), so api/cats-refdata.yml gives each create a new name per
+# request.
 # POST /v1/enrollment-tokens/{token_id}/revoke takes no body (the contract and
 # the OpenAPI document declare none), but CATS posts "{}" to every POST; the
 # server rightly answers 400 "takes no request body" (api-05), so the three
@@ -43,14 +39,8 @@ options:
 # POST /v1/channels OnlyRequiredFields sends an ACL entry that names neither an
 # identity nor a group (access-23 refuses it; HappyPath names the group through
 # api/cats-refdata.yml, which a required-only request does not take).
-# ExamplesFields (full run only, #117) on registerClient, updateClient,
-# createIdentity and createChannel
-# makes CATS 15.6.0 throw "net.minidev.json.parser.ParseException: Unexpected End
-# Of File" while it builds the request (a CATS bug: it throws against a plain 501
-# stub too), which ends the whole run as FAILED. HappyPath and the other
-# fuzzers still send each operation's documented example.
 # POST /v1/identities EmptyStringsInFields (full run only, #117): an empty string
-# is null (api-04), so the 409 of a taken name or the 201 is right, not a 4xx.
+# is null (api-04), so the 201 is right, not a 4xx.
 # POST /v1/search has no required member but needs a query or a tag (search-11):
 # the empty body of OnlyRequiredFields and EmptyJsonBody is rightly 400.
 # GET: CATS NewFields adds an undeclared query parameter; the server refuses an
@@ -63,9 +53,6 @@ options:
 # a null, a shortest or a longest random value is no assertion, 400 invalid_request is right.
 # POST /v1/enrollment-tokens StringFieldsLeftBoundary sends "" for label or
 # identity_name; an empty string is null (api-04), so 201 is right.
-# Operations still answering 501 (not implemented) fail MassAssignment and
-# InvalidReferencesFields, which expect a 4xx refusal; the entries go when the
-# operation lands (HappyPath of the 501-only phase reports them as warnings).
 # POST .../reset-credential and .../retire take no body (the contract declares
 # none), but CATS posts "{}"; the server rightly answers 400 "takes no request
 # body" (api-05), so HappyPath and OnlyRequiredFields cannot pass.
@@ -111,8 +98,6 @@ options:
 # api/cats-refdata.yml, leaving a valid request that rightly answers 200.
 # POST touch, retire and reset-credential take no body: a Content-Type alone
 # leaves the 200 unchanged, as for DELETE below (CATS 16 DummyContentTypeHeaders).
-# POST /v1/identities and /v1/scopes OnlyRequiredFields (CATS 16 runs it after HappyPath
-# created the example name): the 409 of a taken name is right.
 # NewFields adds an undeclared query parameter to these bodyless POSTs; the server
 # refuses it with 400 (api-05), the fuzzer expects 2xx.
 # POST touch takes no body. HappyPath and OnlyRequiredFields send a JSON
@@ -129,24 +114,20 @@ options:
 # X-Request-Id header fuzzing (EmptyStringsInHeaders, OnlySpacesInHeaders,
 # RemoveHeaders via catsrun cats-spec's inlined RequestId) expects 2xx, so it is
 # skipped only on operations where repeated valid requests cannot answer 2xx:
-# the four duplicate-name creates (409), PUT /oauth/register/{client_id} (401
-# rotating registration access token), and DELETE subscription (404 once the
-# subscription is deleted). IdempotencyKey and AgentmeshSession stay $ref in
-# the derived spec because their static examples collide (409/404) and CATS
-# expects 2xx on empty/space optional headers whereas the contract requires 400
-# validation (covered by Go unit/store/API tests).
+# PUT /oauth/register/{client_id} (401 rotating registration access token) and
+# DELETE subscription (404 once the subscription is deleted). IdempotencyKey and
+# AgentmeshSession stay $ref in the derived spec because their static examples
+# collide (409/404) and CATS expects 2xx on empty/space optional headers whereas
+# the contract requires 400 validation (covered by Go unit/store/API tests).
   skipFuzzers:
-    - "POST /v1/enrollment-tokens/*=HappyPath;OnlyRequiredFields;DummyContentTypeHeaders;NewFields"
+    - "POST /v1/enrollment-tokens/{token_id}/revoke=HappyPath;OnlyRequiredFields;DummyContentTypeHeaders;NewFields"
     - "POST /v1/enrollment-tokens=StringFieldsLeftBoundary"
     - "GET /v1/info=BypassAuthentication"
     - "POST /oauth/token=ExamplesFields;NullValuesInFields;MinLengthExactValuesInStringFields;MaxLengthExactValuesInStringFields"
-    - "POST /v1/channels=OnlyRequiredFields;ExamplesFields;RemoveFields;EmptyStringsInHeaders;OnlySpacesInHeaders;RemoveHeaders"
-    - "POST /oauth/register=ExamplesFields;OnlyRequiredFields;RemoveFields;NullValuesInFields;MinLengthExactValuesInStringFields;EmptyStringsInHeaders;OnlySpacesInHeaders;RemoveHeaders"
-    - "PUT /oauth/register/*=ExamplesFields"
-    - "POST /v1/identities=OnlyRequiredFields;ExamplesFields;RemoveFields;NullValuesInFields;EmptyStringsInFields;EmptyStringsInHeaders;OnlySpacesInHeaders;RemoveHeaders"
-    - "POST /v1/scopes=OnlyRequiredFields;ExamplesFields;EmptyStringsInHeaders;OnlySpacesInHeaders;RemoveHeaders"
+    - "POST /v1/channels=OnlyRequiredFields"
+    - "POST /v1/identities=EmptyStringsInFields"
     - "PUT /v1/channels/{channel_id}/subscription=EmptyJsonBody;RemoveFields;NullValuesInFields"
-    - "PUT /oauth/register/{client_id}=HappyPath;OnlyRequiredFields;EmptyJsonBody;InvalidValuesInEnumsFields;MaxLengthExactValuesInStringFields;MinLengthExactValuesInStringFields;NullValuesInFields;RandomResources;RemoveFields;StringFieldsLeftBoundary;StringFieldsRightBoundary;EmptyStringsInHeaders;OnlySpacesInHeaders;RemoveHeaders"
+    - "PUT /oauth/register/{client_id}=HappyPath;OnlyRequiredFields;EmptyJsonBody;InvalidValuesInEnumsFields;MaxLengthExactValuesInStringFields;MinLengthExactValuesInStringFields;NullValuesInFields;RandomResources;RemoveFields;StringFieldsLeftBoundary;StringFieldsRightBoundary;EmptyStringsInHeaders;OnlySpacesInHeaders;RemoveHeaders;ExamplesFields;DummyAcceptHeaders;UnsupportedAcceptHeaders"
     - "POST /v1/sessions=StringFieldsLeftBoundary"
     - "POST /v1/sessions/{session_id}/touch=HappyPath;OnlyRequiredFields;DummyContentTypeHeaders;NewFields"
     - "DELETE /v1/sessions/{session_id}=DummyContentTypeHeaders;NewFields"
@@ -154,7 +135,6 @@ options:
     - "POST /oauth/revoke=InvalidValuesInEnumsFields;StringFieldsLeftBoundary;StringFieldsRightBoundary"
     - "DELETE /v1/channels/{channel_id}/subscription=DummyContentTypeHeaders;NewFields;EmptyStringsInHeaders;OnlySpacesInHeaders;RemoveHeaders"
     - "POST /v1/identities/{identity_id}/retire=HappyPath;OnlyRequiredFields;DummyContentTypeHeaders;NewFields"
-    - "GET /v1/sessions/{session_id}/watch=InvalidReferencesFields"
     - "POST /v1/identities/{identity_id}/reset-credential=HappyPath;OnlyRequiredFields;DummyContentTypeHeaders;NewFields"
     - "GET=DummyContentTypeHeaders;NewFields"
     - "DELETE /v1/channels/{channel_id}=DummyContentTypeHeaders;NewFields;InvalidReferencesFields;EmptyStringsInHeaders;OnlySpacesInHeaders;RemoveHeaders"
@@ -175,6 +155,10 @@ options:
 # 400 validation (api-01, api-13), and the OAuth endpoints answer
 # invalid_request; CATS expects 415 by default.
 fuzzersConfig:
+  # Accept is ignored: every operation answers its one representation and never
+  # 406 (ADR 0005 Decision 40).
+  UnsupportedAcceptHeaders.expectedResponseCode: 2XX
+  DummyAcceptHeaders.expectedResponseCode: 2XX
   DummyContentTypeHeaders.expectedResponseCode: 400
   # The same refusal for a media type the operation does not list.
   UnsupportedContentTypesHeaders.expectedResponseCode: 400

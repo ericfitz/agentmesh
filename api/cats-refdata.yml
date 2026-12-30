@@ -11,11 +11,10 @@ all:
 
 # An ACL entry names one identity or group (access-23); the example entry
 # names neither.
-# Each create has a name of its own: the run is one database, and a name taken
-# by another operation's request answers 409 (identity-12), so HappyPath of each
-# create would fail on the example name "pai" depending on the order of the run.
+# Each create request has a new name (CATS evaluates #(uuid) per request): the
+# run is one database, and a taken name answers 409 (identity-12).
 "POST /v1/channels":
-  name: cats-channel
+  name: "cats-#(uuid)"
   # CATS 16 sends the example "agent" of another schema for this enum; the
   # server answers 400 (kind not_allowed) and no channel exists for the
   # operations that need one.
@@ -24,10 +23,10 @@ all:
 
 # cats-scope itself is the bootstrap file's (scripts/cats-gate.sh).
 "POST /v1/scopes":
-  name: cats-new-scope
+  name: "cats-#(uuid)"
 
 "POST /v1/identities":
-  name: cats-identity
+  name: "cats-#(uuid)"
   # With useSchemaExamples=false, CATS populates every optional property.
   # issuer and email belong to human creation (501 in part 2, api-13), and jwks
   # belongs to private_key_jwt (refused beside the default client_secret_basic).
@@ -51,7 +50,7 @@ all:
 # jwks belongs to private_key_jwt only; CATS sends it beside
 # client_secret_basic, which the contract refuses (identity-11, identity-20).
 "POST /oauth/register":
-  client_name: cats-client
+  client_name: "cats-#(uuid)"
   jwks: cats_remove_field
   token_endpoint_auth_method: client_secret_basic
 
