@@ -4,6 +4,7 @@ package memories
 
 import (
 	"bytes"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -17,6 +18,7 @@ import (
 	"github.com/ericfitz/agentmesh/internal/store"
 	"github.com/ericfitz/agentmesh/internal/store/channels"
 	"github.com/ericfitz/agentmesh/internal/store/fixture"
+	"github.com/ericfitz/agentmesh/internal/store/hook"
 )
 
 const feedbackURL = "/v1/memories/feedback"
@@ -58,17 +60,17 @@ func flag(t *testing.T, in *apitest.Instance, memory int64) {
 
 func served(t *testing.T, in *apitest.Instance, memory int64) int {
 	t.Helper()
-	return count(t, in, "SELECT served_count FROM memories WHERE id = %d", memory)
+	return apitest.Count(t, in, "SELECT served_count FROM memories WHERE id = %d", memory)
 }
 
 func used(t *testing.T, in *apitest.Instance, memory int64) int {
 	t.Helper()
-	return count(t, in, "SELECT used_count FROM memories WHERE id = %d", memory)
+	return apitest.Count(t, in, "SELECT used_count FROM memories WHERE id = %d", memory)
 }
 
 func flagged(t *testing.T, in *apitest.Instance, memory int64) int {
 	t.Helper()
-	return count(t, in, "SELECT COUNT(*) FROM memories WHERE id = %d AND flagged_at IS NOT NULL", memory)
+	return apitest.Count(t, in, "SELECT COUNT(*) FROM memories WHERE id = %d AND flagged_at IS NOT NULL", memory)
 }
 
 func accessed(t *testing.T, in *apitest.Instance, memory int64) (at time.Time) {
@@ -91,16 +93,16 @@ func pairs(verdict string, memories ...int64) obj {
 func TestRule_memory_30(t *testing.T) {
 	in := apitest.StartReal(t)
 	a, writer, person := fixture.NewAgent(t, in.Env), fixture.NewAgent(t, in.Env), fixture.NewAgent(t, in.Env, fixture.WithHuman())
-	ch := fixture.NewMemoryChannel(t, in.Env, a, grant(t, a, "read", "write"), grant(t, writer, "write"), grant(t, person, "read"))
+	ch := fixture.NewMemoryChannel(t, in.Env, a, apitest.Grant(t, a, "read", "write"), apitest.Grant(t, writer, "write"), apitest.Grant(t, person, "read"))
 	memory := id(create(t, in, a, ch, obj{"content": "one"}))
 
-	call(t, in, person, 200, "GET", memoryURL(ch, memory), nil)
-	call(t, in, a, 200, "GET", memoryURL(ch, memory)+"/history", nil)
-	call(t, in, writer, 403, "GET", memoryURL(ch, memory), nil)
+	apitest.Call(t, in, person, 200, "GET", memoryURL(ch, memory), nil)
+	apitest.Call(t, in, a, 200, "GET", memoryURL(ch, memory)+"/history", nil)
+	apitest.Call(t, in, writer, 403, "GET", memoryURL(ch, memory), nil)
 	if n := served(t, in, memory); n != 0 {
 		t.Fatalf("not a serve: served %d", n)
 	}
-	got := call(t, in, a, 200, "GET", memoryURL(ch, memory), nil)
+	got := apitest.Call(t, in, a, 200, "GET", memoryURL(ch, memory), nil)
 	if n := served(t, in, memory); n != 1 {
 		t.Errorf("served %d", n)
 	}
@@ -109,7 +111,7 @@ func TestRule_memory_30(t *testing.T) {
 			t.Errorf("an agent received %s", member)
 		}
 	}
-	seen := call(t, in, person, 200, "GET", memoryURL(ch, memory), nil)
+	seen := apitest.Call(t, in, person, 200, "GET", memoryURL(ch, memory), nil)
 	if seen["pruned"] != false || seen["served_count"] != float64(1) || seen["used_count"] != float64(0) {
 		t.Errorf("a human received %v", seen)
 	}
@@ -118,7 +120,7 @@ func TestRule_memory_30(t *testing.T) {
 func TestRule_memory_32(t *testing.T) {
 	in := apitest.StartReal(t)
 	a, person := fixture.NewAgent(t, in.Env), fixture.NewAgent(t, in.Env, fixture.WithHuman())
-	ch := fixture.NewMemoryChannel(t, in.Env, a, grant(t, a, "read", "write"), grant(t, person, "read"))
+	ch := fixture.NewMemoryChannel(t, in.Env, a, apitest.Grant(t, a, "read", "write"), apitest.Grant(t, person, "read"))
 	began := time.Now().Add(-time.Minute)
 	memory := id(create(t, in, a, ch, obj{"content": "one"}))
 	for _, step := range []struct {
@@ -128,11 +130,11 @@ func TestRule_memory_32(t *testing.T) {
 	}{
 		{"create", func() {}, true},
 		{"edit", func() { edit(t, in, a, ch, memory, obj{"content": "two"}) }, true},
-		{"serve", func() { call(t, in, a, 200, "GET", memoryURL(ch, memory), nil) }, true},
-		{"used", func() { call(t, in, a, 200, "POST", feedbackURL, pairs("used", memory)) }, true},
-		{"incorrect", func() { call(t, in, a, 200, "POST", feedbackURL, pairs("incorrect", memory)) }, false},
-		{"a human's read", func() { call(t, in, person, 200, "GET", memoryURL(ch, memory), nil) }, false},
-		{"history", func() { call(t, in, a, 200, "GET", memoryURL(ch, memory)+"/history", nil) }, false},
+		{"serve", func() { apitest.Call(t, in, a, 200, "GET", memoryURL(ch, memory), nil) }, true},
+		{"used", func() { apitest.Call(t, in, a, 200, "POST", feedbackURL, pairs("used", memory)) }, true},
+		{"incorrect", func() { apitest.Call(t, in, a, 200, "POST", feedbackURL, pairs("incorrect", memory)) }, false},
+		{"a human's read", func() { apitest.Call(t, in, person, 200, "GET", memoryURL(ch, memory), nil) }, false},
+		{"history", func() { apitest.Call(t, in, a, 200, "GET", memoryURL(ch, memory)+"/history", nil) }, false},
 	} {
 		if step.name != "create" {
 			set(t, in, memory, "accessed_at", longAgo)
@@ -156,7 +158,7 @@ func TestRule_memory_30_LockedHead(t *testing.T) {
 		t.Fatal(err)
 	}
 	began := time.Now()
-	call(t, in, a, 200, "GET", memoryURL(ch, memory), nil)
+	apitest.Call(t, in, a, 200, "GET", memoryURL(ch, memory), nil)
 	// serveWait is a second; Oracle can take AbortGrace more to give up.
 	if d := time.Since(began); d > time.Second+store.AbortGrace+2*time.Second {
 		t.Errorf("answered after %v", d)
@@ -172,7 +174,7 @@ func TestRule_memory_31(t *testing.T) {
 	blue := fixture.NewScope(t, in.Env, in.Env.Unique("blue"))
 	a := fixture.NewAgent(t, in.Env, fixture.WithScope(red))
 	other := fixture.NewAgent(t, in.Env, fixture.WithScope(blue))
-	ch := fixture.NewMemoryChannel(t, in.Env, a, grant(t, a, "read", "write"))
+	ch := fixture.NewMemoryChannel(t, in.Env, a, apitest.Grant(t, a, "read", "write"))
 	mine := id(create(t, in, a, ch, obj{"content": "mine"}))
 	gone := id(create(t, in, a, ch, obj{"content": "gone"}))
 	prune(t, in, gone)
@@ -180,7 +182,7 @@ func TestRule_memory_31(t *testing.T) {
 	list := fixture.NewTaskList(t, in.Env, a)
 	var task int64
 	for task == 0 || task == mine || task == gone {
-		task = id(call(t, in, a, 201, "POST", fmt.Sprintf("/v1/channels/%d/tasks", list), obj{"subject": "t"}))
+		task = id(apitest.Call(t, in, a, 201, "POST", fmt.Sprintf("/v1/channels/%d/tasks", list), obj{"subject": "t"}))
 	}
 
 	var first []byte
@@ -207,7 +209,7 @@ func TestRule_memory_31(t *testing.T) {
 	// The same key counts once.
 	key := []string{"Idempotency-Key", in.Env.Unique("feedback")}
 	for range 2 {
-		if got := call(t, in, a, 200, "POST", feedbackURL, pairs("used", mine, mine), key...); got["applied"] != float64(2) {
+		if got := apitest.Call(t, in, a, 200, "POST", feedbackURL, pairs("used", mine, mine), key...); got["applied"] != float64(2) {
 			t.Errorf("answer %v", got)
 		}
 	}
@@ -217,10 +219,10 @@ func TestRule_memory_31(t *testing.T) {
 
 	// A human may name a pruned memory.
 	person := fixture.NewAgent(t, in.Env, fixture.WithHuman(), fixture.WithAdmin())
-	allowed := fixture.NewMemoryChannel(t, in.Env, a, grant(t, a, "read", "write"), grant(t, person, "read"))
+	allowed := fixture.NewMemoryChannel(t, in.Env, a, apitest.Grant(t, a, "read", "write"), apitest.Grant(t, person, "read"))
 	hidden := id(create(t, in, a, allowed, obj{"content": "pruned"}))
 	prune(t, in, hidden)
-	call(t, in, person, 200, "POST", feedbackURL, pairs("used", hidden))
+	apitest.Call(t, in, person, 200, "POST", feedbackURL, pairs("used", hidden))
 	if used(t, in, hidden) != 1 {
 		t.Error("a human's feedback on a pruned memory was not counted")
 	}
@@ -232,12 +234,12 @@ func TestRule_memory_31(t *testing.T) {
 	for name, since := range map[string]func(memory int64){
 		"deleted":    func(memory int64) { remove(t, in, a, ch, memory) },
 		"pruned":     func(memory int64) { prune(t, in, memory) },
-		"unreadable": func(int64) { setACL(t, in, ch, grant(t, a, "write")) },
+		"unreadable": func(int64) { setACL(t, in, ch, apitest.Grant(t, a, "write")) },
 	} {
-		setACL(t, in, ch, grant(t, a, "read", "write"))
+		setACL(t, in, ch, apitest.Grant(t, a, "read", "write"))
 		memory := id(create(t, in, a, ch, obj{"content": name}))
 		key := []string{"Idempotency-Key", in.Env.Unique(name)}
-		call(t, in, a, 200, "POST", feedbackURL, pairs("used", memory), key...)
+		apitest.Call(t, in, a, 200, "POST", feedbackURL, pairs("used", memory), key...)
 		since(memory)
 		if status, raw := in.Do(t, "POST", feedbackURL, &a, pairs("used", memory), key...); status != 200 || string(raw) != `{"applied":1}`+"\n" {
 			t.Errorf("replay, %s: %d %s", name, status, apitest.Redact(raw))
@@ -299,16 +301,16 @@ func TestRule_memory_41(t *testing.T) {
 	if gs, gh, gb := feedback(pruned); gs != ws || gb != wb || !reflect.DeepEqual(gh, wh) {
 		t.Errorf("feedback: pruned %d %s, deleted %d %s", gs, gb, ws, wb)
 	}
-	if n := count(t, in, "SELECT revision FROM memories WHERE id = %d", pruned); n != 1 || served(t, in, pruned) != 0 || used(t, in, pruned) != 0 {
+	if n := apitest.Count(t, in, "SELECT revision FROM memories WHERE id = %d", pruned); n != 1 || served(t, in, pruned) != 0 || used(t, in, pruned) != 0 {
 		t.Error("a refused operation changed the pruned memory")
 	}
 
 	person := fixture.NewAgent(t, in.Env, fixture.WithHuman())
-	setACL(t, in, ch, grant(t, a, "read", "write"), grant(t, person, "read", "write"))
-	if got := call(t, in, person, 200, "GET", memoryURL(ch, pruned), nil); got["pruned"] != true {
+	setACL(t, in, ch, apitest.Grant(t, a, "read", "write"), apitest.Grant(t, person, "read", "write"))
+	if got := apitest.Call(t, in, person, 200, "GET", memoryURL(ch, pruned), nil); got["pruned"] != true {
 		t.Errorf("a human's read %v", got)
 	}
-	call(t, in, person, 200, "GET", memoryURL(ch, pruned)+"/history", nil)
+	apitest.Call(t, in, person, 200, "GET", memoryURL(ch, pruned)+"/history", nil)
 	// An edit by a human leaves it pruned.
 	if got := edit(t, in, person, ch, pruned, obj{"content": "fixed"}); got["pruned"] != true {
 		t.Errorf("a human's edit %v", got)
@@ -326,7 +328,7 @@ func TestRule_memory_41_History(t *testing.T) {
 	prune(t, in, newest)
 
 	url := fmt.Sprintf("/v1/channels/%d/messages", ch)
-	items, _ := call(t, in, a, 200, "GET", url, nil)["items"].([]any)
+	items, _ := apitest.Call(t, in, a, 200, "GET", url, nil)["items"].([]any)
 	if len(items) != 1 {
 		t.Fatalf("an agent received %d messages, want 1", len(items))
 	}
@@ -336,8 +338,8 @@ func TestRule_memory_41_History(t *testing.T) {
 	}
 
 	person := fixture.NewAgent(t, in.Env, fixture.WithHuman())
-	setACL(t, in, ch, grant(t, a, "read", "write"), grant(t, person, "read"))
-	all, _ := call(t, in, person, 200, "GET", url, nil)["items"].([]any)
+	setACL(t, in, ch, apitest.Grant(t, a, "read", "write"), apitest.Grant(t, person, "read"))
+	all, _ := apitest.Call(t, in, person, 200, "GET", url, nil)["items"].([]any)
 	if len(all) != 4 {
 		t.Errorf("a human received %d messages, want 4", len(all))
 	}
@@ -359,7 +361,7 @@ func TestRule_memory_42(t *testing.T) {
 	a, stranger := fixture.NewAgent(t, in.Env), fixture.NewAgent(t, in.Env)
 	person, reader, writer := fixture.NewAgent(t, in.Env, fixture.WithHuman()), fixture.NewAgent(t, in.Env, fixture.WithHuman()), fixture.NewAgent(t, in.Env, fixture.WithHuman())
 	ch := fixture.NewMemoryChannel(t, in.Env, a,
-		grant(t, a, "read", "write"), grant(t, person, "read", "write"), grant(t, reader, "read"), grant(t, writer, "write"))
+		apitest.Grant(t, a, "read", "write"), apitest.Grant(t, person, "read", "write"), apitest.Grant(t, reader, "read"), apitest.Grant(t, writer, "write"))
 	memory := id(create(t, in, a, ch, obj{"content": "one"}))
 	restore, clearFlag := memoryURL(ch, memory)+"/restore", memoryURL(ch, memory)+"/clear-flag"
 	prune(t, in, memory)
@@ -367,20 +369,20 @@ func TestRule_memory_42(t *testing.T) {
 	set(t, in, memory, "accessed_at", longAgo)
 
 	for _, url := range []string{restore, clearFlag} {
-		if got := call(t, in, a, 403, "POST", url, nil); got["detail"] != "Only a human may do this." {
+		if got := apitest.Call(t, in, a, 403, "POST", url, nil); got["detail"] != "Only a human may do this." {
 			t.Errorf("an agent with write: %v", got["detail"])
 		}
-		if got := call(t, in, reader, 403, "POST", url, nil); got["detail"] != "The channel requires the write permission." {
+		if got := apitest.Call(t, in, reader, 403, "POST", url, nil); got["detail"] != "The channel requires the write permission." {
 			t.Errorf("a human without write: %v", got["detail"])
 		}
 		refused(t, in, stranger, 404, "not_found", "", "POST", url, nil)
 	}
-	if n := count(t, in, "SELECT COUNT(*) FROM memories WHERE id = %d AND flagged_at IS NOT NULL AND accessed_at < CURRENT_TIMESTAMP", memory); n != 1 {
+	if n := apitest.Count(t, in, "SELECT COUNT(*) FROM memories WHERE id = %d AND flagged_at IS NOT NULL AND accessed_at < CURRENT_TIMESTAMP", memory); n != 1 {
 		t.Fatal("a refused call changed the memory")
 	}
 
 	messages := messageCount(t, in, ch)
-	cleared := call(t, in, person, 200, "POST", clearFlag, nil)
+	cleared := apitest.Call(t, in, person, 200, "POST", clearFlag, nil)
 	if cleared["incorrect"] != false || cleared["pruned"] != true || !accessed(t, in, memory).Equal(longAgo) {
 		t.Errorf("cleared %v", cleared)
 	}
@@ -388,7 +390,7 @@ func TestRule_memory_42(t *testing.T) {
 	flag(t, in, memory)
 	key := []string{"Idempotency-Key", in.Env.Unique("restore")}
 	for range 2 {
-		got := call(t, in, person, 200, "POST", restore, nil, key...)
+		got := apitest.Call(t, in, person, 200, "POST", restore, nil, key...)
 		if got["pruned"] != false || got["incorrect"] != false || got["revision"] != float64(1) || !accessed(t, in, memory).After(longAgo) {
 			t.Errorf("restored %v", got)
 		}
@@ -397,36 +399,87 @@ func TestRule_memory_42(t *testing.T) {
 	if n := messageCount(t, in, ch); n != messages {
 		t.Errorf("restoring wrote %d messages", n-messages)
 	}
-	call(t, in, a, 200, "GET", memoryURL(ch, memory), nil)
+	apitest.Call(t, in, a, 200, "GET", memoryURL(ch, memory), nil)
 
 	// Without read the answer is the receipt (access-24).
 	prune(t, in, memory)
-	requireReceipt(t, call(t, in, writer, 200, "POST", restore, nil), memory, 1)
+	requireReceipt(t, apitest.Call(t, in, writer, 200, "POST", restore, nil), memory, 1)
 	refused(t, in, person, 404, "not_found", "", "POST", memoryURL(ch, absent)+"/restore", nil)
 }
 
 func TestUseCase_WrongMemory(t *testing.T) {
 	in := apitest.StartReal(t)
 	author, other := fixture.NewAgent(t, in.Env), fixture.NewAgent(t, in.Env)
-	ch := fixture.NewMemoryChannel(t, in.Env, author, grant(t, author, "read", "write"), grant(t, other, "read"))
+	ch := fixture.NewMemoryChannel(t, in.Env, author, apitest.Grant(t, author, "read", "write"), apitest.Grant(t, other, "read"))
 	memory := id(create(t, in, author, ch, obj{"content": "Deploy from the laptop."}))
 
-	call(t, in, other, 200, "POST", feedbackURL, pairs("incorrect", memory))
-	if got := call(t, in, other, 200, "GET", memoryURL(ch, memory), nil); got["incorrect"] != true {
+	apitest.Call(t, in, other, 200, "POST", feedbackURL, pairs("incorrect", memory))
+	if got := apitest.Call(t, in, other, 200, "GET", memoryURL(ch, memory), nil); got["incorrect"] != true {
 		t.Errorf("after the flag %v", got)
 	}
-	items, _ := call(t, in, other, 200, "GET", memoryURL(ch, memory)+"/history", nil)["items"].([]any)
+	items, _ := apitest.Call(t, in, other, 200, "GET", memoryURL(ch, memory)+"/history", nil)["items"].([]any)
 	if first, _ := items[0].(map[string]any); first["incorrect"] != true {
 		t.Errorf("history after the flag %v", first)
 	}
 	if got := edit(t, in, author, ch, memory, obj{"content": "Deploy from CI."}); got["incorrect"] != false {
 		t.Errorf("after the edit %v", got)
 	}
-	if got := call(t, in, other, 200, "GET", memoryURL(ch, memory), nil); got["incorrect"] != false {
+	if got := apitest.Call(t, in, other, 200, "GET", memoryURL(ch, memory), nil); got["incorrect"] != false {
 		t.Errorf("read after the edit %v", got)
 	}
 	log := in.LogText()
 	if !strings.Contains(log, "memory feedback") || !strings.Contains(log, fmt.Sprintf("%d:incorrect", memory)) || strings.Contains(log, "laptop") {
 		t.Error("the feedback log line is wrong")
+	}
+}
+
+// TestMemoryFeedback_DeleteBetweenCheckAndUpdate: a memory deleted between
+// judge and Feedback answers structured not_found naming the vanished pair and
+// rolls back the whole batch (#262).
+func TestMemoryFeedback_DeleteBetweenCheckAndUpdate(t *testing.T) {
+	in := apitest.StartReal(t)
+	a, b := fixture.NewAgent(t, in.Env), fixture.NewAgent(t, in.Env)
+	ch := fixture.NewMemoryChannel(t, in.Env, a, apitest.Grant(t, a, "read", "write"), apitest.Grant(t, b, "read", "write"))
+	first := id(create(t, in, a, ch, obj{"content": "keep"}))
+	second := id(create(t, in, a, ch, obj{"content": "delete me"}))
+
+	reached, release := hook.Pause(t, "memories.feedback.before_update")
+	type result struct {
+		status int
+		body   obj
+	}
+	done := make(chan result, 1)
+	go func() {
+		st, raw := in.Do(t, "POST", feedbackURL, &a, pairs("used", first, second))
+		var body obj
+		if err := json.Unmarshal(raw, &body); err != nil {
+			t.Errorf("decode feedback response: %v", err)
+		}
+		done <- result{st, body}
+	}()
+	select {
+	case <-reached:
+	case got := <-done:
+		t.Fatalf("feedback finished before hook: %d %v", got.status, got.body)
+	case <-time.After(30 * time.Second):
+		t.Fatal("feedback did not reach hook")
+	}
+	apitest.Call(t, in, b, 204, "DELETE", memoryURL(ch, second), nil)
+	release()
+
+	got := <-done
+	if got.status != 404 || got.body["code"] != "not_found" {
+		t.Fatalf("status %d body %v, want 404 not_found", got.status, got.body)
+	}
+	errs, _ := got.body["errors"].([]any)
+	if len(errs) != 1 {
+		t.Fatalf("errors %v, want 1 entry naming feedback[1].memory", got.body["errors"])
+	}
+	entry, _ := errs[0].(map[string]any)
+	if entry["member"] != "feedback[1].memory" || entry["reason"] != "not_found" {
+		t.Fatalf("error entry %v, want feedback[1].memory not_found", entry)
+	}
+	if n := used(t, in, first); n != 0 {
+		t.Fatalf("first memory used_count = %d, want 0 (rollback)", n)
 	}
 }

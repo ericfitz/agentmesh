@@ -49,7 +49,7 @@ func (f *fx) safe(err error) string {
 	return f.env.DB.Describe("error", err).Error()
 }
 
-// wipe drops every table of the owner.
+// wipe drops every table of the owner and, on Oracle, its text preferences.
 func (f *fx) wipe() {
 	f.t.Helper()
 	ctx := f.t.Context()
@@ -64,6 +64,11 @@ func (f *fx) wipe() {
 	for _, n := range f.strings(q, args...) {
 		if _, err := f.x.Owner.ExecContext(ctx, strings.Replace(drop, "%s", n, 1)); err != nil {
 			f.t.Fatalf("wipe: drop %s: %s", n, f.safe(err))
+		}
+	}
+	if f.env.Engine == dialect.Oracle {
+		for _, n := range f.strings("SELECT pre_name FROM ctx_user_preferences") {
+			f.ddl("BEGIN CTX_DDL.DROP_PREFERENCE('" + n + "'); END;")
 		}
 	}
 }

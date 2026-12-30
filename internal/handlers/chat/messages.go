@@ -104,16 +104,11 @@ func (h Handlers) SendMessage(ctx context.Context, req api.SendMessageRequestObj
 		if err != nil {
 			return ports.IdemResult{}, err
 		}
-		locked, err := h.s.Channels.LockLive(ctx, tx, req.ChannelId)
+		locked, entries, lockedSub, err := kit.LockChannel(ctx, tx, h.s.Channels, lp.IdentityID(), req.ChannelId)
 		if err != nil {
 			return ports.IdemResult{}, err
 		}
-		entries, err := h.s.Channels.ACL(ctx, tx, req.ChannelId)
-		if err != nil {
-			return ports.IdemResult{}, err
-		}
-		// send_message depends on write permission, never on subscription.
-		current, err := access.DecideChannel(&lp, "send_message", locked.View, entries, sub, h.d.Settings.Access)
+		current, err := access.DecideChannel(&lp, "send_message", locked.View, entries, lockedSub, h.d.Settings.Access)
 		if err != nil {
 			return ports.IdemResult{}, err
 		}
@@ -223,7 +218,7 @@ func (h Handlers) GetHistory(ctx context.Context, req api.GetHistoryRequestObjec
 	if q.Before != nil && q.After != nil {
 		return nil, invalid("before", "cannot be combined with after")
 	}
-	filter := messages.HistoryQuery{HidePruned: p.Kind() != access.Human && ch.View.Kind() == access.ChannelMemory, ChannelID: req.ChannelId, Before: q.Before, After: q.After, Limit: 50, SenderID: q.Sender, ThreadRoot: q.ThreadRoot, Since: (*time.Time)(q.Since), Until: (*time.Time)(q.Until)}
+	filter := messages.HistoryQuery{HidePruned: kit.IsAgent(p) && ch.View.Kind() == access.ChannelMemory, ChannelID: req.ChannelId, Before: q.Before, After: q.After, Limit: 50, SenderID: q.Sender, ThreadRoot: q.ThreadRoot, Since: (*time.Time)(q.Since), Until: (*time.Time)(q.Until)}
 	if q.Limit != nil {
 		filter.Limit = *q.Limit
 	}

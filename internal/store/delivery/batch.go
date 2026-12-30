@@ -191,8 +191,11 @@ func (s *Store) recordEnds(ctx context.Context, tx dialect.Execer, session int64
 	if err != nil {
 		return s.db.Describe("delivery: count batch channels", err)
 	}
-	if n != int64(len(group)) {
-		return errors.New("delivery: cursor disappeared while preparing batch")
+	// delete_channel takes a channel's cursors without the identity lock. One
+	// that went since the streams were read has no row here, as if the delete
+	// had followed this batch.
+	if n > int64(len(group)) {
+		return errors.New("delivery: unexpected batch channel count")
 	}
 	return nil
 }

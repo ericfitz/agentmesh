@@ -52,10 +52,17 @@ ORDER BY c.table_name, c.column_id`
 // The indexes on the tables, with their key columns in order; LOB indexes
 // are the engine's own. A text index is a CTXSYS.CONTEXT index whose build
 // succeeded: a failed or cut-off one stays behind under its name, and both
-// statuses must say VALID.
+// statuses must say VALID. It must also hold the unlimited prefix expansion and
+// a lexer whose MIXED_CASE was set, as the applier's are, so one rebuilt by
+// hand without the two preferences is not taken for it. The CTX_USER_ views answer for the session
+// user, which is the owner.
 const oraIndexes = `SELECT i.table_name, i.index_name, i.uniqueness,
 	CASE WHEN i.ityp_owner = 'CTXSYS' AND i.ityp_name = 'CONTEXT'
-		AND i.status = 'VALID' AND i.domidx_opstatus = 'VALID' THEN 1 ELSE 0 END,
+		AND i.status = 'VALID' AND i.domidx_opstatus = 'VALID'
+		AND EXISTS (SELECT 1 FROM ctx_user_index_values v WHERE v.ixv_index_name = i.index_name
+			AND v.ixv_class = 'WORDLIST' AND v.ixv_attribute = 'WILDCARD_MAXTERMS' AND v.ixv_value = '0')
+		AND EXISTS (SELECT 1 FROM ctx_user_index_values v WHERE v.ixv_index_name = i.index_name
+			AND v.ixv_class = 'LEXER' AND v.ixv_attribute = 'MIXED_CASE') THEN 1 ELSE 0 END,
 	ic.column_name, ic.column_position
 FROM user_indexes i
 JOIN user_ind_columns ic ON ic.index_name = i.index_name

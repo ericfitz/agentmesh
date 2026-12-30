@@ -39,19 +39,20 @@ var Implemented = []string{
 // New builds the handlers.
 func New(d kit.Deps, s Stores) Handlers { return Handlers{d: d, s: s} }
 
-// current reclaims the lists' due tasks before they are read or written. A list
-// that cannot be brought up to date is a retryable unavailable (task-16).
-func (h Handlers) current(ctx context.Context, lists ...int64) error {
+// current reclaims the lists' due tasks before they are read or written and
+// reports whether at least one list was due. A list that cannot be brought up
+// to date is a retryable unavailable (task-16).
+func (h Handlers) current(ctx context.Context, lists ...int64) (bool, error) {
 	ctx, cancel := context.WithTimeout(ctx, currentTimeout)
 	defer cancel()
-	err := h.s.Tasks.Current(ctx, lists...)
+	swept, err := h.s.Tasks.Current(ctx, lists...)
 	if err == nil {
-		return nil
+		return swept, nil
 	}
 	p := problem.New(problem.Unavailable, "The task list could not be brought up to date; try again.")
 	p.Retryable = true
 	// StoreFailure logs the error's class, never its text.
-	return middleware.StoreFailure{Problem: p, Class: h.d.DB.Class(err)}
+	return swept, middleware.StoreFailure{Problem: p, Class: h.d.DB.Class(err)}
 }
 
 func invalid(member, reason string) *problem.Error {

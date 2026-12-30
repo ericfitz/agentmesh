@@ -42,14 +42,14 @@ func (s *Store) due(q *dialect.Binder, t string) string {
 }
 
 // Current brings the lists up to date: one probe of all of them, then, for
-// each list with a due task, sweeps until one takes less than a batch. When a
-// list is still due after s.sweeps batches it returns ErrUnfinished, having
-// swept the others. A list that is gone is up to date. With no list it does
-// nothing.
-func (s *Store) Current(ctx context.Context, lists ...int64) error {
+// each list with a due task, sweeps until one takes less than a batch. It
+// reports whether at least one list was due and entered sweepList. When a list
+// is still due after s.sweeps batches it returns ErrUnfinished, having swept
+// the others. A list that is gone is up to date. With no list it does nothing.
+func (s *Store) Current(ctx context.Context, lists ...int64) (bool, error) {
 	due, err := s.dueLists(ctx, lists)
 	if err != nil {
-		return err
+		return false, err
 	}
 	var unfinished error
 	for _, list := range due {
@@ -57,10 +57,10 @@ func (s *Store) Current(ctx context.Context, lists ...int64) error {
 		case errors.Is(err, ErrUnfinished):
 			unfinished = err
 		case err != nil:
-			return err
+			return len(due) > 0, err
 		}
 	}
-	return unfinished
+	return len(due) > 0, unfinished
 }
 
 // Pass is maintenance's Current: every list with a due task, each given what
@@ -83,7 +83,7 @@ func (s *Store) Pass(ctx context.Context) error {
 }
 
 // sweepList sweeps the list until a sweep takes less than a batch, at most
-// s.sweeps times; a list that may still be due is ErrUnfinished.
+// s.sweeps times; a list that still has a due task afterwards is ErrUnfinished.
 func (s *Store) sweepList(ctx context.Context, list int64) error {
 	taken := s.batch
 	for i := 0; i < s.sweeps && taken >= s.batch; i++ {
@@ -93,7 +93,13 @@ func (s *Store) sweepList(ctx context.Context, list int64) error {
 		}
 	}
 	if taken >= s.batch {
-		return ErrUnfinished
+		due, err := s.dueLists(ctx, []int64{list})
+		if err != nil {
+			return err
+		}
+		if len(due) > 0 {
+			return ErrUnfinished
+		}
 	}
 	return nil
 }

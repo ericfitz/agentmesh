@@ -55,6 +55,10 @@ func Principal(ctx context.Context) (access.Principal, error) {
 	return p, nil
 }
 
+// IsAgent reports whether p is an agent (fail-closed: anything other than a
+// human counts as an agent).
+func IsAgent(p access.Principal) bool { return p.Kind() != access.Human }
+
 // Session resolves the Agentmesh-Session header for p. Call it after the
 // access decision and before the write transaction: a live session renews
 // its lease in its own transaction (delivery-08).
@@ -312,14 +316,19 @@ func AuthorizeChannel(ctx context.Context, d Deps, s *channels.Store, p access.P
 	return nil
 }
 
-// LockChannel locks the channel's row and reads its ACL under it.
-func LockChannel(ctx context.Context, tx *sql.Tx, s *channels.Store, channel int64) (access.ChannelView, []access.Entry, error) {
+// LockChannel locks the channel's row and reads its ACL and the caller's
+// subscription under it.
+func LockChannel(ctx context.Context, tx *sql.Tx, s *channels.Store, callerID, channel int64) (channels.Channel, []access.Entry, bool, error) {
 	ch, err := s.LockLive(ctx, tx, channel)
 	if err != nil {
-		return access.ChannelView{}, nil, err
+		return channels.Channel{}, nil, false, err
 	}
 	acl, err := s.ACL(ctx, tx, channel)
-	return ch.View, acl, err
+	if err != nil {
+		return channels.Channel{}, nil, false, err
+	}
+	sub, err := s.IsSubscribed(ctx, tx, callerID, channel)
+	return ch, acl, sub, err
 }
 
 // LockCaller locks the caller's identities row and the others' in ascending id

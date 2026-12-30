@@ -145,7 +145,8 @@ func TestRule_task_15(t *testing.T) {
 		age(t, env, task, long)
 		due[task], names[task] = false, "a human without a lease"
 
-		check(t, newStore(env).Current(t.Context(), list))
+		_, err := newStore(env).Current(t.Context(), list)
+		check(t, err)
 		for task, want := range due {
 			if got := head(t, env, task).Status == "pending"; got != want {
 				t.Errorf("%s: reclaimed %v, want %v", names[task], got, want)
@@ -169,7 +170,8 @@ func TestRule_task_16(t *testing.T) {
 		passLease(t, env, made.TaskID)
 		before := head(t, env, made.TaskID)
 
-		check(t, newStore(env).Current(t.Context(), list))
+		_, err = newStore(env).Current(t.Context(), list)
+		check(t, err)
 		got := head(t, env, made.TaskID)
 		if got.Status != "pending" || got.OwnerID != nil || got.LeasedUntil != nil || got.Revision != before.Revision+1 ||
 			got.ReclaimedFrom == nil || *got.ReclaimedFrom != owner.ID || got.ReclaimedAt == nil {
@@ -202,7 +204,8 @@ func TestRule_task_64_identity_71(t *testing.T) {
 			t.Fatalf("retirement wrote rows: %v, then %v", n, after)
 		}
 
-		check(t, newStore(env).Current(t.Context(), list))
+		_, err = newStore(env).Current(t.Context(), list)
+		check(t, err)
 		server := ownerInt(t, env, "SELECT id FROM identities WHERE name = 'server'")
 		p := env.DB.Dialect().Placeholder(1)
 		for _, task := range []int64{held, assigned.TaskID} {
@@ -266,7 +269,8 @@ func TestSweep_Batches(t *testing.T) {
 		if !slices.Equal(taken, []int{3, 3, 1, 0}) || reclaimed(t, env, list) != 7 {
 			t.Fatalf("taken %v, reclaimed %d", taken, reclaimed(t, env, list))
 		}
-		check(t, s.Current(t.Context(), list))
+		_, err := s.Current(t.Context(), list)
+		check(t, err)
 	})
 }
 
@@ -275,12 +279,22 @@ func TestSweep_Unfinished(t *testing.T) {
 		list, _ := dueTasks(t, env, 3)
 		s := newStore(env)
 		s.batch, s.sweeps = 1, 2
-		if err := s.Current(t.Context(), list); !errors.Is(err, ErrUnfinished) || reclaimed(t, env, list) != 2 {
-			t.Fatalf("first Current = %v, reclaimed %d", err, reclaimed(t, env, list))
+		if swept, err := s.Current(t.Context(), list); !swept || !errors.Is(err, ErrUnfinished) || reclaimed(t, env, list) != 2 {
+			t.Fatalf("first Current = (%v, %v), reclaimed %d", swept, err, reclaimed(t, env, list))
 		}
-		check(t, s.Current(t.Context(), list))
+		_, err := s.Current(t.Context(), list)
+		check(t, err)
 		if n := reclaimed(t, env, list); n != 3 {
 			t.Fatalf("reclaimed %d", n)
+		}
+
+		// Exactly batch*sweeps due tasks finishes without a needless ErrUnfinished (#255).
+		exact, _ := dueTasks(t, env, 2)
+		if swept, err := s.Current(t.Context(), exact); !swept || err != nil {
+			t.Fatalf("exact Current = (%v, %v), want (true, nil)", swept, err)
+		}
+		if n := reclaimed(t, env, exact); n != 2 {
+			t.Fatalf("exact reclaimed %d, want 2", n)
 		}
 	})
 }
@@ -293,13 +307,13 @@ func TestSweep_Overlap(t *testing.T) {
 		defer cancel()
 		reached, release := hook.Pause(t, "tasks.sweep.locked")
 		first, second := make(chan error, 1), make(chan error, 1)
-		go func() { first <- newStore(env).Current(ctx, list) }()
+		go func() { _, err := newStore(env).Current(ctx, list); first <- err }()
 		select {
 		case <-reached:
 		case err := <-first:
 			t.Fatalf("the first Current ended before the lock: %v", err)
 		}
-		go func() { second <- newStore(env).Current(ctx, list) }()
+		go func() { _, err := newStore(env).Current(ctx, list); second <- err }()
 		select {
 		case err := <-second:
 			t.Fatalf("the second Current did not wait: %v", err)
@@ -321,9 +335,12 @@ func TestSweep_SecondRun(t *testing.T) {
 	storetest.EachEngine(t, func(t *testing.T, env *storetest.Env) {
 		list, _ := dueTasks(t, env, 1)
 		s := newStore(env)
-		check(t, s.Current(t.Context(), list))
+		_, err := s.Current(t.Context(), list)
+		check(t, err)
 		want := rows(t, env, list)
-		check(t, s.Current(t.Context(), list))
+		if swept, err := s.Current(t.Context(), list); swept || err != nil {
+			t.Fatalf("second Current = (%v, %v), want (false, nil)", swept, err)
+		}
 		n, err := s.Sweep(t.Context(), list)
 		if check(t, err); n != 0 || rows(t, env, list) != want {
 			t.Fatalf("second run took %d, rows %v, want %v", n, rows(t, env, list), want)
@@ -332,7 +349,8 @@ func TestSweep_SecondRun(t *testing.T) {
 		gone, _ := dueTasks(t, env, 1)
 		want = rows(t, env, gone)
 		check(t, env.DB.InTx(t.Context(), func(tx *sql.Tx) error { return s.channels.Hide(t.Context(), tx, gone) }))
-		check(t, s.Current(t.Context(), gone))
+		_, err = s.Current(t.Context(), gone)
+		check(t, err)
 		n, err = s.Sweep(t.Context(), gone)
 		if check(t, err); n != 0 || rows(t, env, gone) != want || reclaimed(t, env, gone) != 0 {
 			t.Fatalf("a deleted list: took %d, rows %v, want %v", n, rows(t, env, gone), want)
@@ -356,7 +374,8 @@ func TestSweep_KeepsReferences(t *testing.T) {
 		before := head(t, env, task)
 		retire(t, env, gone.ID)
 
-		check(t, newStore(env).Current(t.Context(), list))
+		_, err = newStore(env).Current(t.Context(), list)
+		check(t, err)
 		got := head(t, env, task)
 		if got.Status != "pending" || got.Revision != before.Revision+1 {
 			t.Fatalf("reclaim = %+v", got)
@@ -376,12 +395,14 @@ func TestCurrent_Lists(t *testing.T) {
 		running(t, env, quiet, actor(t, env, x), x.ID, &later)
 		two, _ := dueTasks(t, env, 1)
 		s := newStore(env)
-		check(t, s.Current(t.Context()))
+		_, err := s.Current(t.Context())
+		check(t, err)
 		if reclaimed(t, env, one) != 0 || reclaimed(t, env, two) != 0 {
 			t.Fatal("a Current of no list reclaimed")
 		}
 		want := rows(t, env, quiet)
-		check(t, s.Current(t.Context(), one, quiet, two))
+		_, err = s.Current(t.Context(), one, quiet, two)
+		check(t, err)
 		if reclaimed(t, env, one) != 1 || reclaimed(t, env, two) != 1 || rows(t, env, quiet) != want {
 			t.Fatalf("reclaimed %d and %d, the third list %v, want %v", reclaimed(t, env, one), reclaimed(t, env, two), rows(t, env, quiet), want)
 		}
@@ -390,7 +411,7 @@ func TestCurrent_Lists(t *testing.T) {
 		long, _ := dueTasks(t, env, 2)
 		other, _ := dueTasks(t, env, 1)
 		s.batch, s.sweeps = 1, 1
-		if err := s.Current(t.Context(), other, long); !errors.Is(err, ErrUnfinished) || reclaimed(t, env, long) != 1 || reclaimed(t, env, other) != 1 {
+		if _, err := s.Current(t.Context(), other, long); !errors.Is(err, ErrUnfinished) || reclaimed(t, env, long) != 1 || reclaimed(t, env, other) != 1 {
 			t.Fatalf("Current = %v, reclaimed %d and %d", err, reclaimed(t, env, long), reclaimed(t, env, other))
 		}
 	})
@@ -427,9 +448,11 @@ func TestRule_task_51_Expiry(t *testing.T) {
 		current := func(tasks ...int64) {
 			t.Helper()
 			before := rows(t, env, list)
-			check(t, s.Current(t.Context(), list))
+			_, err := s.Current(t.Context(), list)
+			check(t, err)
 			want := [3]int64{before[0], before[1] + int64(len(tasks)), before[2] + int64(len(tasks))}
-			check(t, s.Current(t.Context(), list))
+			_, err = s.Current(t.Context(), list)
+			check(t, err)
 			if got := rows(t, env, list); got != want {
 				t.Fatalf("rows %v, want %v", got, want)
 			}

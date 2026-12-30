@@ -4,7 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"maps"
 	"net/http"
 	"slices"
 	"time"
@@ -14,6 +13,7 @@ import (
 	"github.com/ericfitz/agentmesh/internal/handlers/kit"
 	"github.com/ericfitz/agentmesh/internal/middleware"
 	"github.com/ericfitz/agentmesh/internal/problem"
+	"github.com/ericfitz/agentmesh/internal/store/hook"
 	"github.com/ericfitz/agentmesh/internal/store/messages"
 	"github.com/ericfitz/agentmesh/internal/store/ports"
 	storetasks "github.com/ericfitz/agentmesh/internal/store/tasks"
@@ -34,7 +34,7 @@ type write struct {
 	references *[]messages.TaskRef
 	named      []storetasks.Link
 	blocks     []storetasks.Link
-	blockLists map[int64]bool
+	blockLists []int64
 	session    func(context.Context) (*access.SessionView, error)
 	// lock takes the locks and decides again on them.
 	lock   func(context.Context, *sql.Tx) (locked, error)
@@ -57,8 +57,8 @@ func (h Handlers) run(ctx context.Context, p *access.Principal, w write) (api.Cr
 	if w.task != 0 {
 		tasks = []int64{w.task}
 	}
-	also := append(slices.Collect(maps.Keys(w.blockLists)), w.list)
-	readable, err := h.view(ctx, *p, w.list, tasks, nil, w.named, also)
+	also := append(slices.Clone(w.blockLists), w.list)
+	readable, err := h.view(ctx, p, w.list, tasks, nil, w.named, also)
 	if err != nil {
 		return out, kit.Problem(h.d, err)
 	}
@@ -85,9 +85,35 @@ func (h Handlers) run(ctx context.Context, p *access.Principal, w write) (api.Cr
 				}
 			}
 		}
+		hook.Reach(ctx, "tasks.write.before_lock")
 		l, err := w.lock(ctx, tx)
 		if err != nil {
 			return ports.IdemResult{}, err
+		}
+		// Recheck readability of referenced lists once inside the transaction
+		// against the locked principal, and refuse new cross-list references
+		// from that same load (#258).
+		var toCheck []int64
+		for list, may := range readable {
+			if may && list != w.list {
+				toCheck = append(toCheck, list)
+			}
+		}
+		for _, ref := range w.named {
+			if ref.List != w.list {
+				toCheck = append(toCheck, ref.List)
+			}
+		}
+		slices.Sort(toCheck)
+		toCheck = slices.Compact(toCheck)
+		txReadable, txDenied, err := h.readers(ctx, tx, l.principal, toCheck)
+		if err != nil {
+			return ports.IdemResult{}, err
+		}
+		for _, ref := range w.named {
+			if ref.List != w.list && !txReadable[ref.List] {
+				return ports.IdemResult{}, txDenied[ref.List]
+			}
 		}
 		// The owner is checked before anything about the task is learned, with
 		// no lock on its row: a retired owner is reclaimed later (task-11).
@@ -103,19 +129,11 @@ func (h Handlers) run(ctx context.Context, p *access.Principal, w write) (api.Cr
 		if walkErr != nil {
 			return storeResult(walkErr)
 		}
-		// Recheck readability of referenced lists inside the transaction against
-		// the locked principal (lists not readable before the tx stay false so
-		// unswept lists are never shown).
-		var toCheck []int64
-		for list, may := range readable {
-			if may && list != w.list {
-				toCheck = append(toCheck, list)
+		// Lists not readable before the tx stay false so unswept lists are never shown.
+		for list := range txReadable {
+			if !readable[list] {
+				txReadable[list] = false
 			}
-		}
-		slices.Sort(toCheck)
-		txReadable, err := h.readers(ctx, tx, l.principal, toCheck)
-		if err != nil {
-			return ports.IdemResult{}, err
 		}
 		txReadable[w.list] = access.MayRead(l.principal, l.channel, l.acl, h.d.Settings.Access)
 		actor := storetasks.Actor{Sender: l.sender, Session: session, Readable: txReadable, Charge: func(n int64) error { return middleware.ChargeStored(ctx, n) }}
@@ -222,7 +240,7 @@ func (h Handlers) CreateTask(ctx context.Context, req api.CreateTaskRequestObjec
 	}
 	n.Deferral = deferral(in.Deferred, in.DeferredUntil)
 	refs, named, blocks := dependencies(req.ChannelId, in.References, in.Blocks)
-	blockLists, _, err := h.targets(ctx, p, req.ChannelId, 0, refs, named, blocks)
+	blockLists, _, named, err := h.targets(ctx, p, req.ChannelId, 0, refs, named, blocks)
 	if err != nil {
 		return nil, err
 	}
@@ -242,11 +260,11 @@ func (h Handlers) CreateTask(ctx context.Context, req api.CreateTaskRequestObjec
 			if err != nil {
 				return locked{}, err
 			}
-			view, entries, err := h.lockLists(ctx, tx, lp, req.ChannelId, blockLists)
+			view, entries, lockedSub, err := h.lockLists(ctx, tx, lp, req.ChannelId, blockLists)
 			if err != nil {
 				return locked{}, err
 			}
-			current, err := access.DecideChannel(&lp, "create_task", view, entries, sub, h.d.Settings.Access)
+			current, err := access.DecideChannel(&lp, "create_task", view, entries, lockedSub, h.d.Settings.Access)
 			if err != nil {
 				return locked{}, err
 			}
@@ -311,7 +329,7 @@ func (h Handlers) UpdateTask(ctx context.Context, req api.UpdateTaskRequestObjec
 	if access.MayRead(p, ch.View, acl, h.d.Settings.Access) {
 		holder = req.TaskId
 	}
-	blockLists, kept, err := h.targets(ctx, p, req.ChannelId, holder, refs, named, blocks)
+	blockLists, kept, named, err := h.targets(ctx, p, req.ChannelId, holder, refs, named, blocks)
 	if err != nil {
 		return nil, err
 	}
@@ -331,11 +349,11 @@ func (h Handlers) UpdateTask(ctx context.Context, req api.UpdateTaskRequestObjec
 			if err != nil {
 				return locked{}, err
 			}
-			view, entries, err := h.lockLists(ctx, tx, lp, req.ChannelId, blockLists)
+			view, entries, lockedSub, err := h.lockLists(ctx, tx, lp, req.ChannelId, blockLists)
 			if err != nil {
 				return locked{}, err
 			}
-			current, err := access.DecideChannel(&lp, "update_task", view, entries, sub, h.d.Settings.Access)
+			current, err := access.DecideChannel(&lp, "update_task", view, entries, lockedSub, h.d.Settings.Access)
 			if err != nil {
 				return locked{}, err
 			}
@@ -394,11 +412,11 @@ func (h Handlers) ClaimTask(ctx context.Context, req api.ClaimTaskRequestObject)
 			if err != nil {
 				return locked{}, err
 			}
-			view, entries, err := h.lockLists(ctx, tx, lp, req.ChannelId, nil)
+			view, entries, lockedSub, err := h.lockLists(ctx, tx, lp, req.ChannelId, nil)
 			if err != nil {
 				return locked{}, err
 			}
-			current, err := access.DecideChannel(&lp, "claim_task", view, entries, sub, h.d.Settings.Access)
+			current, err := access.DecideChannel(&lp, "claim_task", view, entries, lockedSub, h.d.Settings.Access)
 			if err != nil {
 				return locked{}, err
 			}
@@ -456,11 +474,11 @@ func (h Handlers) ReleaseTask(ctx context.Context, req api.ReleaseTaskRequestObj
 			if err != nil {
 				return locked{}, err
 			}
-			view, entries, err := h.lockLists(ctx, tx, lp, req.ChannelId, nil)
+			view, entries, lockedSub, err := h.lockLists(ctx, tx, lp, req.ChannelId, nil)
 			if err != nil {
 				return locked{}, err
 			}
-			current, err := access.DecideChannel(&lp, "release_task", view, entries, sub, h.d.Settings.Access)
+			current, err := access.DecideChannel(&lp, "release_task", view, entries, lockedSub, h.d.Settings.Access)
 			if err != nil {
 				return locked{}, err
 			}
@@ -520,11 +538,11 @@ func (h Handlers) DeferTask(ctx context.Context, req api.DeferTaskRequestObject)
 			if err != nil {
 				return locked{}, err
 			}
-			view, entries, err := h.lockLists(ctx, tx, lp, req.ChannelId, nil)
+			view, entries, lockedSub, err := h.lockLists(ctx, tx, lp, req.ChannelId, nil)
 			if err != nil {
 				return locked{}, err
 			}
-			current, err := access.DecideChannel(&lp, "defer_task", view, entries, sub, h.d.Settings.Access)
+			current, err := access.DecideChannel(&lp, "defer_task", view, entries, lockedSub, h.d.Settings.Access)
 			if err != nil {
 				return locked{}, err
 			}
@@ -582,11 +600,11 @@ func (h Handlers) UndeferTask(ctx context.Context, req api.UndeferTaskRequestObj
 			if err != nil {
 				return locked{}, err
 			}
-			view, entries, err := h.lockLists(ctx, tx, lp, req.ChannelId, nil)
+			view, entries, lockedSub, err := h.lockLists(ctx, tx, lp, req.ChannelId, nil)
 			if err != nil {
 				return locked{}, err
 			}
-			current, err := access.DecideChannel(&lp, "undefer_task", view, entries, sub, h.d.Settings.Access)
+			current, err := access.DecideChannel(&lp, "undefer_task", view, entries, lockedSub, h.d.Settings.Access)
 			if err != nil {
 				return locked{}, err
 			}
@@ -641,11 +659,11 @@ func (h Handlers) DeleteTask(ctx context.Context, req api.DeleteTaskRequestObjec
 			if err != nil {
 				return locked{}, err
 			}
-			view, entries, err := h.lockLists(ctx, tx, lp, req.ChannelId, nil)
+			view, entries, lockedSub, err := h.lockLists(ctx, tx, lp, req.ChannelId, nil)
 			if err != nil {
 				return locked{}, err
 			}
-			current, err := access.DecideChannel(&lp, "delete_task", view, entries, sub, h.d.Settings.Access)
+			current, err := access.DecideChannel(&lp, "delete_task", view, entries, lockedSub, h.d.Settings.Access)
 			if err != nil {
 				return locked{}, err
 			}

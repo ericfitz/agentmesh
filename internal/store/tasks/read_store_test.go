@@ -675,5 +675,36 @@ func TestRead_RevisionGone(t *testing.T) {
 				t.Errorf("History = %v, want ErrNotFound", err)
 			}
 		})
+		t.Run("comments parent deleted", func(t *testing.T) {
+			for _, tc := range []struct {
+				name       string
+				withCursor bool
+			}{
+				{"no cursor", false},
+				{"with cursor", true},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					l := fixture.NewCleanedTaskList(t, env, x)
+					parent := add(t, env, l, a, NewTask{Subject: "parent"})
+					var after int64
+					if tc.withCursor {
+						after = add(t, env, l, a, NewTask{Subject: "c", Comment: true, Parent: &parent})
+					}
+					reached, release := hook.Pause(t, "tasks.comments.after_head")
+					done := make(chan error, 1)
+					go func() {
+						_, _, err := s.Comments(t.Context(), q, l, parent, after, 5)
+						done <- err
+					}()
+					<-reached
+					_, derr := deleteIt(t.Context(), env, l, parent, a)
+					check(t, derr)
+					release()
+					if err := <-done; !errors.Is(err, ports.ErrNotFound) {
+						t.Errorf("Comments = %v, want ErrNotFound", err)
+					}
+				})
+			}
+		})
 	})
 }

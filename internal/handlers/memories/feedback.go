@@ -13,6 +13,7 @@ import (
 	"github.com/ericfitz/agentmesh/internal/handlers/kit"
 	"github.com/ericfitz/agentmesh/internal/problem"
 	"github.com/ericfitz/agentmesh/internal/store/dialect"
+	"github.com/ericfitz/agentmesh/internal/store/hook"
 	storememories "github.com/ericfitz/agentmesh/internal/store/memories"
 	"github.com/ericfitz/agentmesh/internal/store/ports"
 )
@@ -46,7 +47,14 @@ func (h Handlers) MemoryFeedback(ctx context.Context, req api.MemoryFeedbackRequ
 	key, fp := kit.Idem(ctx)
 	idem := ports.IdemRequest{IdentityID: p.IdentityID(), Operation: "memory_feedback", Key: key, Fingerprint: fp}
 	_, replayed, err := h.d.Idem.Run(ctx, idem, kit.Authorizer(h.d, &p, func(ctx context.Context) error {
-		_, err := kit.Session(ctx, h.d, p, req.Params.AgentmeshSession)
+		dec, err := access.Decide(&p, "memory_feedback", access.ServerFacts("memory_feedback"))
+		if err != nil {
+			return err
+		}
+		if !dec.Allowed() {
+			return kit.Denied(dec)
+		}
+		_, err = kit.Session(ctx, h.d, p, req.Params.AgentmeshSession)
 		return err
 	}), func(ctx context.Context, tx *sql.Tx) (ports.IdemResult, error) {
 		lp, _, err := kit.LockCaller(ctx, h.d, tx, p)
@@ -63,7 +71,13 @@ func (h Handlers) MemoryFeedback(ctx context.Context, req api.MemoryFeedbackRequ
 		if err := h.judge(ctx, tx, lp, ids); err != nil {
 			return ports.IdemResult{}, err
 		}
+		hook.Reach(ctx, "memories.feedback.before_update")
 		if err := h.s.Memories.Feedback(ctx, tx, verdicts); err != nil {
+			if errors.Is(err, ports.ErrNotFound) {
+				if rerr := h.judge(ctx, tx, lp, ids); rerr != nil {
+					return ports.IdemResult{}, rerr
+				}
+			}
 			return ports.IdemResult{}, err
 		}
 		return ports.IdemResult{Status: http.StatusOK}, nil
@@ -81,24 +95,13 @@ func (h Handlers) MemoryFeedback(ctx context.Context, req api.MemoryFeedbackRequ
 // judge refuses, as not_found naming each bad pair, the memories p may not
 // read and those that are not live, which for an agent includes a pruned one.
 func (h Handlers) judge(ctx context.Context, q dialect.Queryer, p access.Principal, ids []int64) error {
-	places, err := h.s.Memories.Places(ctx, q, ids, p.Kind() != access.Human)
+	places, err := h.s.Memories.Places(ctx, q, p, h.d.Settings.Access, ids, kit.IsAgent(p))
 	if err != nil {
 		return err
 	}
-	readable := map[int64]bool{} // by channel
 	var bad []problem.MemberError
 	for i, id := range ids {
-		channel, found := places[id]
-		may, seen := readable[channel]
-		if found && !seen {
-			ch, acl, _, err := h.s.Channels.Load(ctx, q, p.IdentityID(), channel)
-			if err != nil && !errors.Is(err, ports.ErrNotFound) {
-				return err
-			}
-			may = err == nil && access.MayRead(p, ch.View, acl, h.d.Settings.Access)
-			readable[channel] = may
-		}
-		if !found || !may {
+		if _, found := places[id]; !found {
 			bad = append(bad, problem.MemberError{Member: fmt.Sprintf("feedback[%d].memory", i), Reason: "not_found"})
 		}
 	}
@@ -141,18 +144,18 @@ func (h Handlers) RestoreMemory(ctx context.Context, req api.RestoreMemoryReques
 			if err != nil {
 				return locked{}, err
 			}
-			view, entries, err := kit.LockChannel(ctx, tx, h.s.Channels, req.ChannelId)
+			ch, entries, lockedSub, err := kit.LockChannel(ctx, tx, h.s.Channels, lp.IdentityID(), req.ChannelId)
 			if err != nil {
 				return locked{}, err
 			}
-			current, err := access.DecideChannel(&lp, "restore_memory", view, entries, sub, h.d.Settings.Access)
+			current, err := access.DecideChannel(&lp, "restore_memory", ch.View, entries, lockedSub, h.d.Settings.Access)
 			if err != nil {
 				return locked{}, err
 			}
 			if !current.Allowed() {
 				return locked{}, kit.Denied(current)
 			}
-			return locked{principal: lp, sender: rows[lp.IdentityID()], channel: view, acl: entries}, nil
+			return locked{principal: lp, sender: rows[lp.IdentityID()], channel: ch.View, acl: entries}, nil
 		},
 	}, req.MemoryId, true, "memory restored")
 	if err != nil {
@@ -192,18 +195,18 @@ func (h Handlers) ClearMemoryFlag(ctx context.Context, req api.ClearMemoryFlagRe
 			if err != nil {
 				return locked{}, err
 			}
-			view, entries, err := kit.LockChannel(ctx, tx, h.s.Channels, req.ChannelId)
+			ch, entries, lockedSub, err := kit.LockChannel(ctx, tx, h.s.Channels, lp.IdentityID(), req.ChannelId)
 			if err != nil {
 				return locked{}, err
 			}
-			current, err := access.DecideChannel(&lp, "clear_memory_flag", view, entries, sub, h.d.Settings.Access)
+			current, err := access.DecideChannel(&lp, "clear_memory_flag", ch.View, entries, lockedSub, h.d.Settings.Access)
 			if err != nil {
 				return locked{}, err
 			}
 			if !current.Allowed() {
 				return locked{}, kit.Denied(current)
 			}
-			return locked{principal: lp, sender: rows[lp.IdentityID()], channel: view, acl: entries}, nil
+			return locked{principal: lp, sender: rows[lp.IdentityID()], channel: ch.View, acl: entries}, nil
 		},
 	}, req.MemoryId, false, "memory flag cleared")
 	if err != nil {

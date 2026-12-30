@@ -82,10 +82,11 @@ func (h Handlers) Search(ctx context.Context, req api.SearchRequestObject) (api.
 		q = *params.Query
 	}
 	items := make([]api.SearchHit, len(hits))
+	agent := kit.IsAgent(p)
 	for i, hit := range hits {
-		items[i] = toHit(hit, q, p.Kind() == access.Human)
+		items[i] = toHit(hit, q, !agent)
 	}
-	if p.Kind() != access.Human {
+	if agent {
 		h.serve(ctx, hits)
 	}
 	return api.Search200JSONResponse{Body: api.SearchPage{Items: items, NextCursor: pg.Next(next)}}, nil

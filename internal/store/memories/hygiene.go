@@ -7,6 +7,8 @@ import (
 	"slices"
 	"time"
 
+	"github.com/ericfitz/agentmesh/internal/access"
+	"github.com/ericfitz/agentmesh/internal/store/channels"
 	"github.com/ericfitz/agentmesh/internal/store/dialect"
 	"github.com/ericfitz/agentmesh/internal/store/ports"
 )
@@ -23,6 +25,9 @@ const unflag = "flagged_at = NULL, flagged_served = NULL"
 
 // serveWait bounds Serve: the answer it follows is already built. On Oracle a
 // blocked serve can hold that answer about 2.5 s.
+// shortcut: a serve whose row stays locked past the wait is logged and not
+// counted (memory-30, memory-32); queue it for maintenance if counts that
+// drive pruning prove short.
 const serveWait = time.Second
 
 // Verdict is one memory of a feedback call: incorrect, else used.
@@ -65,17 +70,19 @@ func (s *Store) Feedback(ctx context.Context, tx *sql.Tx, vs []Verdict) error {
 	return nil
 }
 
-// Places returns the channel of each of the memories that exists. With
-// hidePruned a pruned one is left out. ids is not empty.
-func (s *Store) Places(ctx context.Context, q dialect.Queryer, ids []int64, hidePruned bool) (map[int64]int64, error) {
+// Places returns the channel of each live memory in ids whose channel p may
+// read (according to channels.Condition). With hidePruned a pruned one is left
+// out. ids is not empty.
+func (s *Store) Places(ctx context.Context, q dialect.Queryer, p access.Principal, settings access.Settings, ids []int64, hidePruned bool) (map[int64]int64, error) {
 	out := map[int64]int64{}
 	d := s.db.Dialect()
 	b := &dialect.Binder{D: d}
 	// The values are bound in the order of the text.
-	stmt := "SELECT id, channel_id FROM memories WHERE id IN " + b.In(ids)
+	stmt := "SELECT m.id, m.channel_id FROM memories m JOIN " + channels.LiveView(b) + " v ON v.id = m.channel_id WHERE m.id IN " + b.In(ids)
 	if hidePruned {
-		stmt += " AND pruned = " + b.Bind(d.Bool(false))
+		stmt += " AND m.pruned = " + b.Bind(d.Bool(false))
 	}
+	stmt += " AND " + channels.Condition(b, p, settings, true)
 	rows, err := q.QueryContext(ctx, stmt, b.Args...)
 	if err != nil {
 		return nil, s.db.Describe("memories: places", err)

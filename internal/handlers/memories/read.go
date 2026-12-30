@@ -30,7 +30,7 @@ func (h Handlers) GetMemory(ctx context.Context, req api.GetMemoryRequestObject)
 	if ch.View.Kind() != access.ChannelMemory {
 		return nil, notMemoryChannel()
 	}
-	human := p.Kind() == access.Human
+	human := !kit.IsAgent(p)
 	it, err := h.s.Memories.Get(ctx, h.d.DB.SQL(), req.ChannelId, req.MemoryId, !human)
 	if err != nil {
 		return nil, kit.ReadProblem(h.d, err)
@@ -69,7 +69,7 @@ func (h Handlers) GetMemoryHistory(ctx context.Context, req api.GetMemoryHistory
 	if err != nil {
 		return nil, err
 	}
-	human := p.Kind() == access.Human
+	human := !kit.IsAgent(p)
 	items, next, err := h.s.Memories.History(ctx, h.d.DB.SQL(), req.ChannelId, req.MemoryId, pg.After, pg.Limit, !human)
 	if err != nil {
 		return nil, kit.ReadProblem(h.d, err)

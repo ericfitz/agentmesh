@@ -255,7 +255,7 @@ CREATE TABLE search_items (
 -- +stmt index sitem_words_ix search_items(words) text
 CREATE INDEX sitem_words_ix ON search_items (words)
     INDEXTYPE IS CTXSYS.CONTEXT
-    PARAMETERS ('WORDLIST agentmesh_words STOPLIST CTXSYS.EMPTY_STOPLIST MAINTENANCE MANUAL TRANSACTIONAL SYNC (EVERY "FREQ=MINUTELY")')
+    PARAMETERS ('LEXER agentmesh_lexer WORDLIST agentmesh_words STOPLIST CTXSYS.EMPTY_STOPLIST MAINTENANCE MANUAL TRANSACTIONAL SYNC (EVERY "FREQ=MINUTELY")')
 
 -- +stmt table messages(seq,channel_id,sender_id,sender_kind,session_id,display_name,created_at,msg_type,subject,content,reply_to,thread_root,redacted,size_bytes,task_id,task_revision,memory_id,memory_revision,search_id,detail)
 CREATE TABLE messages (
@@ -413,13 +413,12 @@ CREATE TABLE memories (
 -- +stmt index mem_channel_id_ix memories(channel_id)
 CREATE INDEX mem_channel_id_ix ON memories (channel_id)
 
--- +stmt table memory_revisions(memory_id,revision,subject,content,size_bytes)
+-- +stmt table memory_revisions(memory_id,revision,subject,content)
 CREATE TABLE memory_revisions (
     memory_id NUMBER(16) NOT NULL CONSTRAINT mrev_memory_id_fk REFERENCES memories (id),
     revision NUMBER(16) NOT NULL CONSTRAINT mrev_revision_ck CHECK (revision >= 1),
     subject VARCHAR2(200 BYTE),
     content CLOB NOT NULL,
-    size_bytes NUMBER(16) NOT NULL CONSTRAINT mrev_size_bytes_ck CHECK (size_bytes >= 1),
     CONSTRAINT mrev_pk PRIMARY KEY (memory_id, revision)
 )
 

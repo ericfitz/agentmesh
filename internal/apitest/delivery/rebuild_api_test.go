@@ -162,7 +162,8 @@ func TestReceive_HiddenDuringPending(t *testing.T) {
 		t.Fatal("hidden channel leaked or pending token changed")
 	}
 	idle := r.batch(t, map[string]string{"ack": *first.BatchToken})
-	if idle.BatchToken != nil || idle.Gaps != nil || r.position(t) != before {
+	// The delete took the cursor; the acknowledged mark stays where it was.
+	if idle.BatchToken != nil || idle.Gaps != nil || r.position(t) != (receivePosition{acked: before.acked}) {
 		t.Fatal("hidden channel returned data or advanced on acknowledgement")
 	}
 }

@@ -21,7 +21,7 @@ import (
 
 func get(t *testing.T, in *apitest.Instance, a fixture.Agent, path string) obj {
 	t.Helper()
-	return call(t, in, a, 200, "GET", path, nil)
+	return apitest.Call(t, in, a, 200, "GET", path, nil)
 }
 
 func items(o obj) []obj {
@@ -160,7 +160,7 @@ func TestRule_task_42_65_Reads(t *testing.T) {
 func TestRule_task_18_access_Reads(t *testing.T) {
 	in, a, _ := setup(t)
 	writer, stranger := fixture.NewAgent(t, in.Env), fixture.NewAgent(t, in.Env)
-	list := fixture.NewTaskList(t, in.Env, a, grant(t, a, "read", "write"), grant(t, writer, "write"))
+	list := fixture.NewTaskList(t, in.Env, a, apitest.Grant(t, a, "read", "write"), apitest.Grant(t, writer, "write"))
 	task := id(create(t, in, a, list, obj{"subject": "x"}))
 	claim(t, in, a, list, task)
 	patch(t, in, a, list, task, obj{"leased_until": time.Now().Add(time.Hour).UTC().Format("2006-01-02T15:04:05.000Z")})
@@ -192,7 +192,7 @@ func TestRule_task_16_identity_71(t *testing.T) {
 	in, a, _ := setup(t)
 	b := fixture.NewAgent(t, in.Env)
 	admin := fixture.NewAgent(t, in.Env, fixture.WithAdmin())
-	list := fixture.NewTaskList(t, in.Env, a, grant(t, a, "read", "write"), grant(t, b, "read", "write"))
+	list := fixture.NewTaskList(t, in.Env, a, apitest.Grant(t, a, "read", "write"), apitest.Grant(t, b, "read", "write"))
 	claimed := id(create(t, in, a, list, obj{"subject": "claimed"}))
 	assigned := id(create(t, in, a, list, obj{"subject": "assigned"}))
 	claim(t, in, b, list, claimed)
@@ -200,7 +200,7 @@ func TestRule_task_16_identity_71(t *testing.T) {
 	before := messageCount(t, in, list)
 	retire := func(who fixture.Agent) {
 		t.Helper()
-		call(t, in, admin, 200, "POST", fmt.Sprintf("/v1/identities/%d/retire", who.ID), nil)
+		apitest.Call(t, in, admin, 200, "POST", fmt.Sprintf("/v1/identities/%d/retire", who.ID), nil)
 	}
 	retire(b)
 	if got := messageCount(t, in, list); got != before {
@@ -212,7 +212,7 @@ func TestRule_task_16_identity_71(t *testing.T) {
 		t.Fatalf("after retirement %v", got)
 	}
 	history := items(get(t, in, a, fmt.Sprintf("/v1/channels/%d/messages?limit=2", list)))
-	server := float64(count(t, in, "SELECT id FROM identities WHERE kind = 'server'"))
+	server := float64(apitest.Count(t, in, "SELECT id FROM identities WHERE kind = 'server'"))
 	if len(history) != 2 || messageCount(t, in, list) != before+2 {
 		t.Fatalf("reclaim messages %v", history)
 	}
@@ -292,4 +292,30 @@ func TestRule_api_30_TaskReads(t *testing.T) {
 	}
 	first()
 	second()
+}
+
+// #255: a task read that waited on reclaim re-checks channel access before
+// returning tasks.
+func TestTaskRead_RevokedDuringSweep(t *testing.T) {
+	in, a, list := setup(t)
+	admin := fixture.NewAgent(t, in.Env, fixture.WithAdmin())
+	worker := fixture.NewAgent(t, in.Env)
+	setACL(t, in, list, apitest.Grant(t, a, "read", "write"), apitest.Grant(t, worker, "read", "write"))
+	task := id(create(t, in, a, list, obj{"subject": "due"}))
+	claim(t, in, worker, list, task)
+	apitest.Call(t, in, admin, 200, "POST", fmt.Sprintf("/v1/identities/%d/retire", worker.ID), nil)
+
+	answer := in.Held(t, a, "tasks.sweep.locked", "GET", taskURL(list, task), nil)
+	// Revoke a's read permission (keep write = 2) while the sweep holds the
+	// channel lock so the read must re-authorize after currentForRead.
+	p := in.Env.DB.Dialect().Placeholder
+	if _, err := in.Env.Owner.ExecContext(t.Context(),
+		"UPDATE acl_identities SET permissions = "+p(1)+" WHERE channel_id = "+p(2)+" AND identity_id = "+p(3), //nolint:gosec // dialect placeholders only
+		int64(access.Write), list, a.ID); err != nil {
+		t.Fatal(err)
+	}
+	raw := answer(403)
+	if code, _, _ := in.Problem(t, raw); code != "forbidden" {
+		t.Fatalf("code %q, want forbidden: %s", code, apitest.Redact(raw))
+	}
 }

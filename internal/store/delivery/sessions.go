@@ -173,6 +173,7 @@ func (s *Store) Open(ctx context.Context, tx *sql.Tx, params OpenParams) (Opened
 	if err := s.seedCursors(ctx, tx, id, params); err != nil {
 		return Opened{}, err
 	}
+	hook.Reach(ctx, "delivery.open.after_cursors")
 	return s.opened(ctx, tx, who, hash, token, false)
 }
 

@@ -8,12 +8,43 @@ import (
 	"github.com/ericfitz/agentmesh/internal/handlers/kit"
 	"github.com/ericfitz/agentmesh/internal/problem"
 	"github.com/ericfitz/agentmesh/internal/store/hook"
+	"github.com/ericfitz/agentmesh/internal/store/idrow"
 	"github.com/ericfitz/agentmesh/internal/store/ports"
 	storetasks "github.com/ericfitz/agentmesh/internal/store/tasks"
 )
 
-// Every read decides on the channel and checks its kind before h.current, so a
-// caller who may not read cannot start reclaim work.
+func (h Handlers) refreshCaller(ctx context.Context, p *access.Principal) error {
+	me, err := idrow.View(ctx, h.d.DB.SQL(), h.d.DB.Dialect(), p.IdentityID())
+	if err != nil {
+		return kit.Problem(h.d, err)
+	}
+	current, err := kit.RefreshCaller(*p, me)
+	if err != nil {
+		return err
+	}
+	*p = current
+	return nil
+}
+
+// Every read decides on the channel and checks its kind before currentForRead,
+// so a caller who may not read cannot start reclaim work. When the reclaim ran,
+// currentForRead checks the caller and channel access again before the read.
+func (h Handlers) currentForRead(ctx context.Context, p *access.Principal, op string, channel int64) error {
+	swept, err := h.current(ctx, channel)
+	if err != nil {
+		return err
+	}
+	if !swept {
+		return nil
+	}
+	if err := h.refreshCaller(ctx, p); err != nil {
+		return err
+	}
+	if err := kit.AuthorizeChannel(ctx, h.d, h.s.Channels, *p, op, channel); err != nil {
+		return kit.Problem(h.d, err)
+	}
+	return nil
+}
 
 // GetTask returns a task's current revision. A comment id is not_found: only
 // ListTaskComments returns comments (task-42).
@@ -40,7 +71,7 @@ func (h Handlers) GetTask(ctx context.Context, req api.GetTaskRequestObject) (ap
 	if ch.View.Kind() != access.ChannelTasks {
 		return nil, notTaskList()
 	}
-	if err := h.current(ctx, req.ChannelId); err != nil {
+	if err := h.currentForRead(ctx, &p, "get_task", req.ChannelId); err != nil {
 		return nil, err
 	}
 	hook.Reach(ctx, "tasks.get.before_read")
@@ -98,7 +129,7 @@ func (h Handlers) ListTasks(ctx context.Context, req api.ListTasksRequestObject)
 		}
 		f.Owner = *req.Params.Owner // not looked up: an unknown identity owns nothing
 	}
-	if err := h.current(ctx, req.ChannelId); err != nil {
+	if err := h.currentForRead(ctx, &p, "list_tasks", req.ChannelId); err != nil {
 		return nil, err
 	}
 	items, next, leftOut, err := h.s.Tasks.List(ctx, h.d.DB.SQL(), req.ChannelId, f, pg.After, pg.Limit)
@@ -139,7 +170,7 @@ func (h Handlers) ListTaskComments(ctx context.Context, req api.ListTaskComments
 	if err != nil {
 		return nil, err
 	}
-	if err := h.current(ctx, req.ChannelId); err != nil {
+	if err := h.currentForRead(ctx, &p, "list_task_comments", req.ChannelId); err != nil {
 		return nil, err
 	}
 	items, next, err := h.s.Tasks.Comments(ctx, h.d.DB.SQL(), req.ChannelId, req.TaskId, pg.After, pg.Limit)
@@ -180,7 +211,7 @@ func (h Handlers) GetTaskHistory(ctx context.Context, req api.GetTaskHistoryRequ
 	if err != nil {
 		return nil, err
 	}
-	if err := h.current(ctx, req.ChannelId); err != nil {
+	if err := h.currentForRead(ctx, &p, "get_task_history", req.ChannelId); err != nil {
 		return nil, err
 	}
 	items, next, err := h.s.Tasks.History(ctx, h.d.DB.SQL(), req.ChannelId, req.TaskId, pg.After, pg.Limit)

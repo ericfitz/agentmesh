@@ -39,28 +39,19 @@ func setup(t *testing.T, mods ...func(*config.Config)) (*apitest.Instance, fixtu
 }
 
 // call sends one write and requires status want; the answer is the decoded body.
-func call(t *testing.T, in *apitest.Instance, a fixture.Agent, want int, method, path string, body any, hdr ...string) obj {
-	t.Helper()
-	var out obj
-	if status := in.JSON(t, method, path, &a, body, &out, hdr...); status != want {
-		t.Fatalf("%s HTTP %d %v %v, want %d", method, status, out["code"], out["errors"], want)
-	}
-	return out
-}
-
 func create(t *testing.T, in *apitest.Instance, a fixture.Agent, list int64, body obj, hdr ...string) obj {
 	t.Helper()
-	return call(t, in, a, 201, "POST", tasksURL(list), body, hdr...)
+	return apitest.Call(t, in, a, 201, "POST", tasksURL(list), body, hdr...)
 }
 
 func patch(t *testing.T, in *apitest.Instance, a fixture.Agent, list, task int64, body any) obj {
 	t.Helper()
-	return call(t, in, a, 200, "PATCH", taskURL(list, task), body)
+	return apitest.Call(t, in, a, 200, "PATCH", taskURL(list, task), body)
 }
 
 func claim(t *testing.T, in *apitest.Instance, a fixture.Agent, list, task int64, hdr ...string) obj {
 	t.Helper()
-	return call(t, in, a, 200, "POST", taskURL(list, task)+"/claim", obj{}, hdr...)
+	return apitest.Call(t, in, a, 200, "POST", taskURL(list, task)+"/claim", obj{}, hdr...)
 }
 
 func id(o obj) int64 { n, _ := o["id"].(float64); return int64(n) }
@@ -81,26 +72,9 @@ func refused(t *testing.T, in *apitest.Instance, a fixture.Agent, status int, co
 	return raw
 }
 
-func count(t *testing.T, in *apitest.Instance, query string, args ...any) (n int) {
-	t.Helper()
-	if err := in.Env.Owner.QueryRowContext(t.Context(), fmt.Sprintf(query, args...)).Scan(&n); err != nil {
-		t.Fatal(err)
-	}
-	return n
-}
-
 func messageCount(t *testing.T, in *apitest.Instance, list int64) int {
 	t.Helper()
-	return count(t, in, "SELECT COUNT(*) FROM messages WHERE channel_id = %d", list)
-}
-
-func grant(t *testing.T, a fixture.Agent, perms ...string) access.Entry {
-	t.Helper()
-	e, err := channels.CreationEntry(a.ID, "", perms)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return e
+	return apitest.Count(t, in, "SELECT COUNT(*) FROM messages WHERE channel_id = %d", list)
 }
 
 func TestRule_task_18(t *testing.T) {
@@ -137,9 +111,9 @@ func TestRule_task_11(t *testing.T) {
 	admin := fixture.NewAgent(t, in.Env, fixture.WithAdmin())
 	list := fixture.NewTaskList(t, in.Env, a)
 	retired := fixture.NewAgent(t, in.Env, fixture.WithScope(scope))
-	call(t, in, admin, 200, "POST", fmt.Sprintf("/v1/identities/%d/retire", retired.ID), nil)
+	apitest.Call(t, in, admin, 200, "POST", fmt.Sprintf("/v1/identities/%d/retire", retired.ID), nil)
 	unseen := fixture.NewAgent(t, in.Env, fixture.WithScope(fixture.NewScope(t, in.Env, in.Env.Unique("theirs"))))
-	server := int64(count(t, in, "SELECT id FROM identities WHERE kind = 'server'"))
+	server := int64(apitest.Count(t, in, "SELECT id FROM identities WHERE kind = 'server'"))
 	task := id(create(t, in, a, list, obj{"subject": "x", "owner": a.ID}))
 
 	var first []byte
@@ -169,7 +143,7 @@ func TestRule_task_11(t *testing.T) {
 func TestRule_task_12_api_72(t *testing.T) {
 	in, a, _ := setup(t)
 	b, writer := fixture.NewAgent(t, in.Env), fixture.NewAgent(t, in.Env)
-	list := fixture.NewTaskList(t, in.Env, a, grant(t, a, "read", "write"), grant(t, b, "read", "write"), grant(t, writer, "write"))
+	list := fixture.NewTaskList(t, in.Env, a, apitest.Grant(t, a, "read", "write"), apitest.Grant(t, b, "read", "write"), apitest.Grant(t, writer, "write"))
 	task := id(create(t, in, a, list, obj{"subject": "x"}))
 	path := taskURL(list, task) + "/claim"
 	claim(t, in, a, list, task)
@@ -193,7 +167,7 @@ func TestRule_task_12_api_72(t *testing.T) {
 func TestRule_task_60_access_24(t *testing.T) {
 	in, a, _ := setup(t)
 	writer := fixture.NewAgent(t, in.Env)
-	list := fixture.NewTaskList(t, in.Env, a, grant(t, a, "read", "write"), grant(t, writer, "write"))
+	list := fixture.NewTaskList(t, in.Env, a, apitest.Grant(t, a, "read", "write"), apitest.Grant(t, writer, "write"))
 	receipt := func(o obj, rev int) {
 		t.Helper()
 		if len(o) != 2 || id(o) <= 0 || revision(o) != rev {
@@ -206,7 +180,7 @@ func TestRule_task_60_access_24(t *testing.T) {
 	receipt(patch(t, in, writer, list, task, obj{"subject": "y"}), 2)
 	receipt(patch(t, in, writer, list, task, obj{}), 2)
 	receipt(claim(t, in, writer, list, task), 3)
-	receipt(call(t, in, writer, 200, "POST", taskURL(list, task)+"/release", nil), 4)
+	receipt(apitest.Call(t, in, writer, 200, "POST", taskURL(list, task)+"/release", nil), 4)
 
 	create(t, in, a, list, obj{"subject": "c", "comment": true, "parent": task})
 	full := patch(t, in, a, list, task, obj{})
@@ -319,13 +293,13 @@ func TestRule_api_30_StoredBytes(t *testing.T) {
 	if resp.StatusCode != 429 || resp.Header.Get("Retry-After") == "" {
 		t.Errorf("over the limit: HTTP %d, Retry-After %q", resp.StatusCode, resp.Header.Get("Retry-After"))
 	}
-	if n := count(t, in, "SELECT COUNT(*) FROM idem_receipts WHERE idem_key = '%s'", refusedKey); n != 0 {
+	if n := apitest.Count(t, in, "SELECT COUNT(*) FROM idem_receipts WHERE idem_key = '%s'", refusedKey); n != 0 {
 		t.Errorf("%d receipts for a refused charge", n)
 	}
 	if got := messageCount(t, in, list); got != messages {
 		t.Errorf("messages %d, want %d", got, messages)
 	}
-	if n := count(t, in, "SELECT revision FROM tasks WHERE id = %d", task); n != 2 {
+	if n := apitest.Count(t, in, "SELECT revision FROM tasks WHERE id = %d", task); n != 2 {
 		t.Errorf("revision %d after a refused write", n)
 	}
 }
@@ -334,7 +308,7 @@ func TestRule_api_51_TaskReplay(t *testing.T) {
 	in, a, _ := setup(t)
 	b := fixture.NewAgent(t, in.Env)
 	admin := fixture.NewAgent(t, in.Env, fixture.WithAdmin())
-	list := fixture.NewTaskList(t, in.Env, a, grant(t, a, "read", "write"), grant(t, b, "read", "write"))
+	list := fixture.NewTaskList(t, in.Env, a, apitest.Grant(t, a, "read", "write"), apitest.Grant(t, b, "read", "write"))
 	key := func() []string { return []string{"Idempotency-Key", in.Env.Unique("replay")} }
 
 	createKey := key()
@@ -349,9 +323,9 @@ func TestRule_api_51_TaskReplay(t *testing.T) {
 	claim(t, in, b, list, id(made))
 	conflictKey := key()
 	path := taskURL(list, id(made)) + "/claim"
-	call(t, in, a, 409, "POST", path, obj{}, conflictKey...)
-	call(t, in, a, 200, "POST", taskURL(list, id(made))+"/release", obj{})
-	if res := call(t, in, a, 409, "POST", path, obj{}, conflictKey...); res["code"] != "conflict" {
+	apitest.Call(t, in, a, 409, "POST", path, obj{}, conflictKey...)
+	apitest.Call(t, in, a, 200, "POST", taskURL(list, id(made))+"/release", obj{})
+	if res := apitest.Call(t, in, a, 409, "POST", path, obj{}, conflictKey...); res["code"] != "conflict" {
 		t.Errorf("replayed %v", res["code"])
 	}
 
@@ -359,15 +333,15 @@ func TestRule_api_51_TaskReplay(t *testing.T) {
 	owner := fixture.NewAgent(t, in.Env)
 	assignKey := key()
 	assign := obj{"owner": owner.ID}
-	first := call(t, in, a, 200, "PATCH", taskURL(list, id(made)), assign, assignKey...)
-	call(t, in, admin, 200, "POST", fmt.Sprintf("/v1/identities/%d/retire", owner.ID), nil)
-	second := call(t, in, a, 200, "PATCH", taskURL(list, id(made)), assign, assignKey...)
+	first := apitest.Call(t, in, a, 200, "PATCH", taskURL(list, id(made)), assign, assignKey...)
+	apitest.Call(t, in, admin, 200, "POST", fmt.Sprintf("/v1/identities/%d/retire", owner.ID), nil)
+	second := apitest.Call(t, in, a, 200, "PATCH", taskURL(list, id(made)), assign, assignKey...)
 	if revision(second) != revision(first) || second["owner"] != float64(owner.ID) {
 		t.Errorf("replayed assignment %v", second)
 	}
 
 	// Without read the replay is the receipt.
-	if err := channels.SetACLForTest(t.Context(), in.Env.DB, list, []access.Entry{grant(t, a, "write")}); err != nil {
+	if err := channels.SetACLForTest(t.Context(), in.Env.DB, list, []access.Entry{apitest.Grant(t, a, "write")}); err != nil {
 		t.Fatal(err)
 	}
 	if blind := create(t, in, a, list, obj{"subject": "x"}, createKey...); len(blind) != 2 || id(blind) != id(made) || revision(blind) != 1 {
@@ -421,7 +395,7 @@ func TestTasks_AuthorizeChannelBeforeSession(t *testing.T) {
 	create(t, in, a, list, body, hdr...)
 
 	answer := in.Held(t, a, "idempotency.before_claim", "POST", tasksURL(list), body, hdr...)
-	setACL(t, in, list, grant(t, a, "read"))
+	setACL(t, in, list, apitest.Grant(t, a, "read"))
 	if st, raw := in.Do(t, "DELETE", "/v1/sessions/"+sid, &a, nil); st != 204 {
 		t.Fatalf("close session HTTP %d %s", st, apitest.Redact(raw))
 	}

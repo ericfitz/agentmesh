@@ -6,6 +6,7 @@ import (
 	"reflect"
 	"testing"
 
+	"github.com/ericfitz/agentmesh/internal/apitest"
 	"github.com/ericfitz/agentmesh/internal/store/fixture"
 )
 
@@ -16,16 +17,16 @@ func TestRule_task_50_Defer(t *testing.T) {
 	task := id(create(t, in, a, list, obj{"subject": "x"}))
 	url := taskURL(list, task)
 
-	got := call(t, in, a, 200, "POST", url+"/defer", obj{"deferred_until": later})
+	got := apitest.Call(t, in, a, 200, "POST", url+"/defer", obj{"deferred_until": later})
 	if got["deferred_until"] != later || got["deferred"] != false || got["ready"] != false {
 		t.Errorf("defer by time: %v", got)
 	}
-	got = call(t, in, a, 200, "POST", url+"/defer", obj{"deferred": true})
+	got = apitest.Call(t, in, a, 200, "POST", url+"/defer", obj{"deferred": true})
 	if got["deferred_until"] != nil || got["deferred"] != true {
 		t.Errorf("defer indefinitely: %v", got)
 	}
 	refused(t, in, a, 400, "validation", "deferred", "POST", url+"/defer", obj{"deferred": true, "deferred_until": later})
-	got = call(t, in, a, 200, "POST", url+"/undefer", nil)
+	got = apitest.Call(t, in, a, 200, "POST", url+"/undefer", nil)
 	if got["deferred_until"] != nil || got["deferred"] != false || got["ready"] != true {
 		t.Errorf("undefer: %v", got)
 	}
@@ -37,12 +38,12 @@ func TestRule_task_50_Defer(t *testing.T) {
 	// #191: the last instant of year 9999 round-trips over HTTP for both
 	// deferred_until and leased_until without server time arithmetic.
 	const maxTime = "9999-12-31T23:59:59.999Z"
-	got = call(t, in, a, 200, "POST", url+"/defer", obj{"deferred_until": maxTime})
+	got = apitest.Call(t, in, a, 200, "POST", url+"/defer", obj{"deferred_until": maxTime})
 	if got["deferred_until"] != maxTime {
 		t.Errorf("max deferred_until: %v", got["deferred_until"])
 	}
-	call(t, in, a, 200, "POST", url+"/undefer", nil)
-	got = call(t, in, a, 200, "POST", url+"/claim", obj{"leased_until": maxTime})
+	apitest.Call(t, in, a, 200, "POST", url+"/undefer", nil)
+	got = apitest.Call(t, in, a, 200, "POST", url+"/claim", obj{"leased_until": maxTime})
 	if got["leased_until"] != maxTime {
 		t.Errorf("max leased_until: %v", got["leased_until"])
 	}
@@ -51,7 +52,7 @@ func TestRule_task_50_Defer(t *testing.T) {
 	}
 
 	reader := fixture.NewAgent(t, in.Env)
-	shared := fixture.NewTaskList(t, in.Env, a, grant(t, a, "read", "write"), grant(t, reader, "read"))
+	shared := fixture.NewTaskList(t, in.Env, a, apitest.Grant(t, a, "read", "write"), apitest.Grant(t, reader, "read"))
 	other := id(create(t, in, a, shared, obj{"subject": "z"}))
 	for op, body := range map[string]obj{"/defer": {"deferred": true}, "/undefer": {}} {
 		refused(t, in, reader, 403, "forbidden", "", "POST", taskURL(shared, other)+op, body)
@@ -64,7 +65,7 @@ func TestRule_task_52_Listing(t *testing.T) {
 	child := id(create(t, in, a, list, obj{"subject": "c", "parent": parent}))
 	open := id(create(t, in, a, list, obj{"subject": "o"}))
 	create(t, in, a, list, obj{"subject": "note", "comment": true, "parent": open})
-	call(t, in, a, 200, "POST", taskURL(list, parent)+"/defer", obj{"deferred": true})
+	apitest.Call(t, in, a, 200, "POST", taskURL(list, parent)+"/defer", obj{"deferred": true})
 
 	listed := func(query string, leftOut float64, want ...int64) {
 		t.Helper()

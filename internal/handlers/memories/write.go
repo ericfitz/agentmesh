@@ -67,7 +67,7 @@ func (h Handlers) run(ctx context.Context, p *access.Principal, w write) (api.Cr
 		// Nothing but the receipt's completion may run after the store call:
 		// the commit_order counter is held.
 		if w.status != http.StatusNoContent {
-			if out, err = body(it, access.MayRead(l.principal, l.channel, l.acl, h.d.Settings.Access), l.principal.Kind() == access.Human); err != nil {
+			if out, err = body(it, access.MayRead(l.principal, l.channel, l.acl, h.d.Settings.Access), !kit.IsAgent(l.principal)); err != nil {
 				return ports.IdemResult{}, err
 			}
 		}
@@ -103,14 +103,14 @@ func (h Handlers) replay(ctx context.Context, p access.Principal, channel int64,
 	if !access.MayRead(p, ch.View, acl, h.d.Settings.Access) {
 		return receipt(res.ID, res.Ref)
 	}
-	it, ok, err := h.s.Memories.Revision(ctx, h.d.DB.SQL(), channel, res.ID, res.Ref, p.Kind() != access.Human)
+	it, ok, err := h.s.Memories.Revision(ctx, h.d.DB.SQL(), channel, res.ID, res.Ref, kit.IsAgent(p))
 	if err != nil {
 		return api.CreateMemory201JSONResponseBody{}, err
 	}
 	if !ok {
 		return receipt(res.ID, res.Ref)
 	}
-	return body(it, true, p.Kind() == access.Human)
+	return body(it, true, !kit.IsAgent(p))
 }
 
 // CreateMemory adds a memory to a memory channel (memory-01).
@@ -158,18 +158,18 @@ func (h Handlers) CreateMemory(ctx context.Context, req api.CreateMemoryRequestO
 			if err != nil {
 				return locked{}, err
 			}
-			view, entries, err := kit.LockChannel(ctx, tx, h.s.Channels, req.ChannelId)
+			ch, entries, lockedSub, err := kit.LockChannel(ctx, tx, h.s.Channels, lp.IdentityID(), req.ChannelId)
 			if err != nil {
 				return locked{}, err
 			}
-			current, err := access.DecideChannel(&lp, "create_memory", view, entries, sub, h.d.Settings.Access)
+			current, err := access.DecideChannel(&lp, "create_memory", ch.View, entries, lockedSub, h.d.Settings.Access)
 			if err != nil {
 				return locked{}, err
 			}
 			if !current.Allowed() {
 				return locked{}, kit.Denied(current)
 			}
-			return locked{principal: lp, sender: rows[lp.IdentityID()], channel: view, acl: entries}, nil
+			return locked{principal: lp, sender: rows[lp.IdentityID()], channel: ch.View, acl: entries}, nil
 		},
 		change: func(ctx context.Context, tx *sql.Tx, a storememories.Actor) (storememories.Item, error) {
 			return h.s.Memories.Create(ctx, tx, req.ChannelId, a, n)
@@ -226,18 +226,18 @@ func (h Handlers) EditMemory(ctx context.Context, req api.EditMemoryRequestObjec
 			if err != nil {
 				return locked{}, err
 			}
-			view, entries, err := kit.LockChannel(ctx, tx, h.s.Channels, req.ChannelId)
+			ch, entries, lockedSub, err := kit.LockChannel(ctx, tx, h.s.Channels, lp.IdentityID(), req.ChannelId)
 			if err != nil {
 				return locked{}, err
 			}
-			current, err := access.DecideChannel(&lp, "edit_memory", view, entries, sub, h.d.Settings.Access)
+			current, err := access.DecideChannel(&lp, "edit_memory", ch.View, entries, lockedSub, h.d.Settings.Access)
 			if err != nil {
 				return locked{}, err
 			}
 			if !current.Allowed() {
 				return locked{}, kit.Denied(current)
 			}
-			return locked{principal: lp, sender: rows[lp.IdentityID()], channel: view, acl: entries}, nil
+			return locked{principal: lp, sender: rows[lp.IdentityID()], channel: ch.View, acl: entries}, nil
 		},
 		change: func(ctx context.Context, tx *sql.Tx, a storememories.Actor) (storememories.Item, error) {
 			return h.s.Memories.Edit(ctx, tx, req.ChannelId, req.MemoryId, a, patch)
@@ -280,18 +280,18 @@ func (h Handlers) DeleteMemory(ctx context.Context, req api.DeleteMemoryRequestO
 			if err != nil {
 				return locked{}, err
 			}
-			view, entries, err := kit.LockChannel(ctx, tx, h.s.Channels, req.ChannelId)
+			ch, entries, lockedSub, err := kit.LockChannel(ctx, tx, h.s.Channels, lp.IdentityID(), req.ChannelId)
 			if err != nil {
 				return locked{}, err
 			}
-			current, err := access.DecideChannel(&lp, "delete_memory", view, entries, sub, h.d.Settings.Access)
+			current, err := access.DecideChannel(&lp, "delete_memory", ch.View, entries, lockedSub, h.d.Settings.Access)
 			if err != nil {
 				return locked{}, err
 			}
 			if !current.Allowed() {
 				return locked{}, kit.Denied(current)
 			}
-			return locked{principal: lp, sender: rows[lp.IdentityID()], channel: view, acl: entries}, nil
+			return locked{principal: lp, sender: rows[lp.IdentityID()], channel: ch.View, acl: entries}, nil
 		},
 		change: func(ctx context.Context, tx *sql.Tx, a storememories.Actor) (storememories.Item, error) {
 			key, err := h.s.Memories.Delete(ctx, tx, req.ChannelId, req.MemoryId, a)

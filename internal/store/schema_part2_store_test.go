@@ -424,7 +424,7 @@ func TestSchema_MemoryChecks(t *testing.T) {
 		if err != nil {
 			t.Fatal(safe(env.DB, err))
 		}
-		rev := "INSERT INTO memory_revisions (memory_id, revision, content, size_bytes) VALUES (" + p(1) + ", 1, 'c', 1)" //nolint:gosec // dialect text only; values are bound
+		rev := "INSERT INTO memory_revisions (memory_id, revision, content) VALUES (" + p(1) + ", 1, 'c')" //nolint:gosec // dialect text only; values are bound
 		wantErrClass(t, env, "revision", runtimeExec(t, env, rev, memory), ok)
 		// No memory has this id.
 		wantErrClass(t, env, "revision of no memory", runtimeExec(t, env, rev, int64(9007199254740991)), dialect.Constraint)

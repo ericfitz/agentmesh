@@ -12,11 +12,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ericfitz/agentmesh/internal/access"
 	"github.com/ericfitz/agentmesh/internal/api"
 	"github.com/ericfitz/agentmesh/internal/apitest"
 	"github.com/ericfitz/agentmesh/internal/config"
-	"github.com/ericfitz/agentmesh/internal/store/channels"
 	"github.com/ericfitz/agentmesh/internal/store/fixture"
 	"github.com/ericfitz/agentmesh/internal/store/hook"
 	"github.com/ericfitz/agentmesh/internal/store/memories"
@@ -306,17 +304,21 @@ func TestRule_search_20_API(t *testing.T) {
 			t.Errorf("own hits %v, want %d", got, c.seq)
 		}
 	}
-	// Another team's channel answers as an unknown one does.
-	raw := func(ch int64) []byte {
-		status, raw := in.Do(t, "POST", path, &one, obj{"query": w, "channels": []int64{ch}})
+	// Another team's channel or identity answers as an unknown one does.
+	raw := func(filter string, value any) []byte {
+		status, raw := in.Do(t, "POST", path, &one, obj{"query": w, filter: value})
 		if status != 200 {
 			t.Fatalf("HTTP %d", status)
 		}
 		return raw
 	}
-	theirs, unknown := raw(twoCh), raw(987654321)
+	theirs, unknown := raw("channels", []int64{twoCh}), raw("channels", []int64{987654321})
 	if !bytes.Equal(theirs, unknown) || len(search(t, in, one, obj{"query": w, "channels": []int64{twoCh}}).Items) != 0 {
 		t.Errorf("another team's channel: %s, unknown: %s", apitest.Redact(theirs), apitest.Redact(unknown))
+	}
+	theirs, unknown = raw("sender", two.ID), raw("sender", 987654321)
+	if !bytes.Equal(theirs, unknown) || len(search(t, in, one, obj{"query": w, "sender": two.ID}).Items) != 0 {
+		t.Errorf("another team's identity: %s, unknown: %s", apitest.Redact(theirs), apitest.Redact(unknown))
 	}
 }
 
@@ -377,15 +379,6 @@ func TestUseCase_FindMemory(t *testing.T) {
 	}
 }
 
-func grant(t *testing.T, a fixture.Agent, perms ...string) access.Entry {
-	t.Helper()
-	e, err := channels.CreationEntry(a.ID, "", perms)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return e
-}
-
 func served(t *testing.T, in *apitest.Instance, memory int64) (n int) {
 	t.Helper()
 	p := in.Env.DB.Dialect().Placeholder(1)
@@ -400,7 +393,7 @@ func served(t *testing.T, in *apitest.Instance, memory int64) (n int) {
 func TestRule_search_22(t *testing.T) {
 	in, a := setup(t)
 	person := fixture.NewAgent(t, in.Env, fixture.WithHuman())
-	notes := fixture.NewMemoryChannel(t, in.Env, a, grant(t, a, "read", "write"), grant(t, person, "read"))
+	notes := fixture.NewMemoryChannel(t, in.Env, a, apitest.Grant(t, a, "read", "write"), apitest.Grant(t, person, "read"))
 	tag := word(in)
 	var m []int64
 	for range 3 {
@@ -427,7 +420,7 @@ func TestRule_search_22(t *testing.T) {
 func TestUseCase_NoiseLeaves(t *testing.T) {
 	in, a := setup(t)
 	person := fixture.NewAgent(t, in.Env, fixture.WithHuman())
-	notes := fixture.NewMemoryChannel(t, in.Env, a, grant(t, a, "read", "write"), grant(t, person, "read", "write"))
+	notes := fixture.NewMemoryChannel(t, in.Env, a, apitest.Grant(t, a, "read", "write"), apitest.Grant(t, person, "read", "write"))
 	tag := word(in)
 	memory := send(t, in, a, channelURL(notes, "memories"), obj{"content": "noise", "tags": []string{tag}})
 	body := obj{"tags": []string{tag}}

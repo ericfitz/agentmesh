@@ -158,9 +158,14 @@ func (s *Store) Comments(ctx context.Context, q dialect.Queryer, list, task, aft
 	if comment {
 		return nil, 0, ports.ErrNotFound
 	}
+	hook.Reach(ctx, "tasks.comments.after_head")
 	if after != 0 {
 		_, _, err := s.head(ctx, q, list, after)
 		if errors.Is(err, ports.ErrNotFound) {
+			// A delete of the parent since the head read takes its comments too.
+			if _, _, perr := s.head(ctx, q, list, task); perr != nil {
+				return nil, 0, perr
+			}
 			return nil, 0, cursor.ErrInvalid
 		}
 		if err != nil {
@@ -190,6 +195,11 @@ func (s *Store) Comments(ctx context.Context, q dialect.Queryer, list, task, aft
 			break
 		}
 		cursorID = rest[consumed-1].Key.ID
+	}
+	if len(revisions) == 0 {
+		if _, _, err := s.head(ctx, q, list, task); err != nil {
+			return nil, 0, err
+		}
 	}
 	for _, r := range revisions {
 		items = append(items, derive(nil, r, 0)) // a comment needs no tree

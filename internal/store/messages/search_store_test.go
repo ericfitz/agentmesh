@@ -116,11 +116,18 @@ func TestRule_search_16_Engines(t *testing.T) {
 		for _, id := range ids {
 			fixture.MustMatch(t, env, id, canary)
 		}
-		for i, c := range cases {
-			if got := fixture.Matches(t, env, ids[i], c.Query); got != c.Matches {
-				t.Errorf("query %q on %q, %q = %v", c.Query, c.Subject, c.Content, got)
+		matches := func(when string) {
+			for i, c := range cases {
+				if got := fixture.Matches(t, env, ids[i], c.Query); got != c.Matches {
+					t.Errorf("%s: query %q on %q, %q = %v", when, c.Query, c.Subject, c.Content, got)
+				}
 			}
 		}
+		// On Oracle the rows are first read as waiting for the index sync, then
+		// from the index.
+		matches("as written")
+		fixture.SyncIndex(t, env)
+		matches("synced")
 
 		// 65536 bytes: many distinct words of three-byte characters.
 		var b strings.Builder
@@ -135,6 +142,8 @@ func TestRule_search_16_Engines(t *testing.T) {
 		ch := fixture.NewChannel(t, env, a)
 		id := searchID(t, env, send(t, env, ch, a, content).Seq)
 		last := strings.Fields(b.String())
+		fixture.MustMatch(t, env, id, last[0]+" "+last[len(last)-1])
+		fixture.SyncIndex(t, env)
 		fixture.MustMatch(t, env, id, last[0]+" "+last[len(last)-1])
 	})
 }
