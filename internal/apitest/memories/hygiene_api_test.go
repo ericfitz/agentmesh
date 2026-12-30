@@ -4,6 +4,7 @@ package memories
 
 import (
 	"bytes"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -17,6 +18,7 @@ import (
 	"github.com/ericfitz/agentmesh/internal/store"
 	"github.com/ericfitz/agentmesh/internal/store/channels"
 	"github.com/ericfitz/agentmesh/internal/store/fixture"
+	"github.com/ericfitz/agentmesh/internal/store/hook"
 )
 
 const feedbackURL = "/v1/memories/feedback"
@@ -428,5 +430,56 @@ func TestUseCase_WrongMemory(t *testing.T) {
 	log := in.LogText()
 	if !strings.Contains(log, "memory feedback") || !strings.Contains(log, fmt.Sprintf("%d:incorrect", memory)) || strings.Contains(log, "laptop") {
 		t.Error("the feedback log line is wrong")
+	}
+}
+
+// TestMemoryFeedback_DeleteBetweenCheckAndUpdate: a memory deleted between
+// judge and Feedback answers structured not_found naming the vanished pair and
+// rolls back the whole batch (#262).
+func TestMemoryFeedback_DeleteBetweenCheckAndUpdate(t *testing.T) {
+	in := apitest.StartReal(t)
+	a, b := fixture.NewAgent(t, in.Env), fixture.NewAgent(t, in.Env)
+	ch := fixture.NewMemoryChannel(t, in.Env, a, grant(t, a, "read", "write"), grant(t, b, "read", "write"))
+	first := id(create(t, in, a, ch, obj{"content": "keep"}))
+	second := id(create(t, in, a, ch, obj{"content": "delete me"}))
+
+	reached, release := hook.Pause(t, "memories.feedback.before_update")
+	type result struct {
+		status int
+		body   obj
+	}
+	done := make(chan result, 1)
+	go func() {
+		st, raw := in.Do(t, "POST", feedbackURL, &a, pairs("used", first, second))
+		var body obj
+		if err := json.Unmarshal(raw, &body); err != nil {
+			t.Errorf("decode feedback response: %v", err)
+		}
+		done <- result{st, body}
+	}()
+	select {
+	case <-reached:
+	case got := <-done:
+		t.Fatalf("feedback finished before hook: %d %v", got.status, got.body)
+	case <-time.After(30 * time.Second):
+		t.Fatal("feedback did not reach hook")
+	}
+	call(t, in, b, 204, "DELETE", memoryURL(ch, second), nil)
+	release()
+
+	got := <-done
+	if got.status != 404 || got.body["code"] != "not_found" {
+		t.Fatalf("status %d body %v, want 404 not_found", got.status, got.body)
+	}
+	errs, _ := got.body["errors"].([]any)
+	if len(errs) != 1 {
+		t.Fatalf("errors %v, want 1 entry naming feedback[1].memory", got.body["errors"])
+	}
+	entry, _ := errs[0].(map[string]any)
+	if entry["member"] != "feedback[1].memory" || entry["reason"] != "not_found" {
+		t.Fatalf("error entry %v, want feedback[1].memory not_found", entry)
+	}
+	if n := used(t, in, first); n != 0 {
+		t.Fatalf("first memory used_count = %d, want 0 (rollback)", n)
 	}
 }

@@ -55,6 +55,10 @@ func Principal(ctx context.Context) (access.Principal, error) {
 	return p, nil
 }
 
+// IsAgent reports whether p is an agent (fail-closed: anything other than a
+// human counts as an agent).
+func IsAgent(p access.Principal) bool { return p.Kind() != access.Human }
+
 // Session resolves the Agentmesh-Session header for p. Call it after the
 // access decision and before the write transaction: a live session renews
 // its lease in its own transaction (delivery-08).

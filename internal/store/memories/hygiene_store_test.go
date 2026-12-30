@@ -10,10 +10,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ericfitz/agentmesh/internal/access"
+	"github.com/ericfitz/agentmesh/internal/credential"
+	"github.com/ericfitz/agentmesh/internal/store/channels"
 	"github.com/ericfitz/agentmesh/internal/store/dialect"
 	"github.com/ericfitz/agentmesh/internal/store/fixture"
 	"github.com/ericfitz/agentmesh/internal/store/ports"
 	"github.com/ericfitz/agentmesh/internal/store/storetest"
+	"github.com/ericfitz/agentmesh/internal/store/tokens"
 )
 
 const day = 24 * time.Hour
@@ -367,6 +371,44 @@ func TestPrune_RacesUsed(t *testing.T) {
 		check(t, <-pruned)
 		if got := get(t, env, memory); got.Pruned {
 			t.Fatalf("pruned on the old values: %+v", got)
+		}
+	})
+}
+
+// TestPlaces_ReadableOnly: Places omits memories whose channel the caller
+// cannot read, matching an unknown id so feedback runs no extra channel load.
+func TestPlaces_ReadableOnly(t *testing.T) {
+	storetest.EachEngine(t, func(t *testing.T, env *storetest.Env) {
+		grant := func(id int64, perms ...string) access.Entry {
+			t.Helper()
+			e, err := channels.CreationEntry(id, "", perms)
+			check(t, err)
+			return e
+		}
+		x, other := fixture.NewAgent(t, env), fixture.NewAgent(t, env)
+		ch := fixture.NewMemoryChannel(t, env, x, grant(x.ID, "read", "write"))
+		otherCh := fixture.NewMemoryChannel(t, env, x, grant(x.ID, "read", "write"), grant(other.ID, "write"))
+		m1, err := create(t.Context(), env, ch, actor(t, env, x), New{Content: "hidden"})
+		check(t, err)
+		m2, err := create(t.Context(), env, otherCh, actor(t, env, x), New{Content: "write-only"})
+		check(t, err)
+		p, err := tokens.NewStore(env.DB).Lookup(t.Context(), credential.Hash(other.Token))
+		check(t, err)
+		s := NewStore(env.DB)
+		// other has no read on ch or otherCh (only write on otherCh).
+		got, err := s.Places(t.Context(), env.DB.SQL(), p, access.Settings{}, []int64{m1.MemoryID, m2.MemoryID, 999999999}, true)
+		check(t, err)
+		if len(got) != 0 {
+			t.Fatalf("unreadable memories returned: %v", got)
+		}
+		// A memory in a channel other can read is returned.
+		ownCh := fixture.NewMemoryChannel(t, env, other, grant(other.ID, "read", "write"))
+		it, err := create(t.Context(), env, ownCh, actor(t, env, other), New{Content: "own"})
+		check(t, err)
+		got, err = s.Places(t.Context(), env.DB.SQL(), p, access.Settings{}, []int64{it.MemoryID, m1.MemoryID, m2.MemoryID, 999999999}, true)
+		check(t, err)
+		if len(got) != 1 || got[it.MemoryID] != ownCh {
+			t.Fatalf("got %v, want only {%d: %d}", got, it.MemoryID, ownCh)
 		}
 	})
 }

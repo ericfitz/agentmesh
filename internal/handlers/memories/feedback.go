@@ -13,6 +13,7 @@ import (
 	"github.com/ericfitz/agentmesh/internal/handlers/kit"
 	"github.com/ericfitz/agentmesh/internal/problem"
 	"github.com/ericfitz/agentmesh/internal/store/dialect"
+	"github.com/ericfitz/agentmesh/internal/store/hook"
 	storememories "github.com/ericfitz/agentmesh/internal/store/memories"
 	"github.com/ericfitz/agentmesh/internal/store/ports"
 )
@@ -45,8 +46,15 @@ func (h Handlers) MemoryFeedback(ctx context.Context, req api.MemoryFeedbackRequ
 
 	key, fp := kit.Idem(ctx)
 	idem := ports.IdemRequest{IdentityID: p.IdentityID(), Operation: "memory_feedback", Key: key, Fingerprint: fp}
-	_, replayed, err := h.d.Idem.Run(ctx, idem, kit.Authorizer(h.d, &p, func(ctx context.Context) error {
-		_, err := kit.Session(ctx, h.d, p, req.Params.AgentmeshSession)
+	res, replayed, err := h.d.Idem.Run(ctx, idem, kit.Authorizer(h.d, &p, func(ctx context.Context) error {
+		dec, err := access.Decide(&p, "memory_feedback", access.ServerFacts("memory_feedback"))
+		if err != nil {
+			return err
+		}
+		if !dec.Allowed() {
+			return kit.Denied(dec)
+		}
+		_, err = kit.Session(ctx, h.d, p, req.Params.AgentmeshSession)
 		return err
 	}), func(ctx context.Context, tx *sql.Tx) (ports.IdemResult, error) {
 		lp, _, err := kit.LockCaller(ctx, h.d, tx, p)
@@ -63,13 +71,22 @@ func (h Handlers) MemoryFeedback(ctx context.Context, req api.MemoryFeedbackRequ
 		if err := h.judge(ctx, tx, lp, ids); err != nil {
 			return ports.IdemResult{}, err
 		}
+		hook.Reach(ctx, "memories.feedback.before_update")
 		if err := h.s.Memories.Feedback(ctx, tx, verdicts); err != nil {
+			if errors.Is(err, ports.ErrNotFound) {
+				if rerr := h.judge(ctx, tx, lp, ids); rerr != nil {
+					return ports.IdemResult{}, rerr
+				}
+			}
 			return ports.IdemResult{}, err
 		}
 		return ports.IdemResult{Status: http.StatusOK}, nil
 	})
 	if err != nil {
 		return nil, kit.Problem(h.d, err)
+	}
+	if res.Problem != nil {
+		return nil, res.Problem
 	}
 	// A replay only echoes the request, so it judges no id again (api-51).
 	if !replayed {
@@ -81,7 +98,7 @@ func (h Handlers) MemoryFeedback(ctx context.Context, req api.MemoryFeedbackRequ
 // judge refuses, as not_found naming each bad pair, the memories p may not
 // read and those that are not live, which for an agent includes a pruned one.
 func (h Handlers) judge(ctx context.Context, q dialect.Queryer, p access.Principal, ids []int64) error {
-	places, err := h.s.Memories.Places(ctx, q, ids, p.Kind() != access.Human)
+	places, err := h.s.Memories.Places(ctx, q, p, h.d.Settings.Access, ids, kit.IsAgent(p))
 	if err != nil {
 		return err
 	}
