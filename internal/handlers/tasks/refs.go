@@ -188,7 +188,8 @@ func (h Handlers) view(ctx context.Context, p access.Principal, own int64, tasks
 			also = append(also, list)
 		}
 	}
-	return readable, h.current(ctx, also...)
+	_, err = h.current(ctx, also...)
+	return readable, err
 }
 
 // show resolves p's view of items read from own (task-23). A list that came to

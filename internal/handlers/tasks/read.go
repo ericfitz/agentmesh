@@ -17,7 +17,7 @@ import (
 // so a caller who may not read cannot start reclaim work. When the reclaim ran,
 // currentForRead checks the caller and channel access again before the read.
 func (h Handlers) currentForRead(ctx context.Context, p *access.Principal, op string, channel int64) error {
-	swept, err := h.currentSwept(ctx, channel)
+	swept, err := h.current(ctx, channel)
 	if err != nil {
 		return err
 	}

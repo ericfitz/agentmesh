@@ -39,18 +39,13 @@ var Implemented = []string{
 // New builds the handlers.
 func New(d kit.Deps, s Stores) Handlers { return Handlers{d: d, s: s} }
 
-// current reclaims the lists' due tasks before they are read or written. A list
-// that cannot be brought up to date is a retryable unavailable (task-16).
-func (h Handlers) current(ctx context.Context, lists ...int64) error {
-	_, err := h.currentSwept(ctx, lists...)
-	return err
-}
-
-// currentSwept is current and also reports whether at least one list was due.
-func (h Handlers) currentSwept(ctx context.Context, lists ...int64) (bool, error) {
+// current reclaims the lists' due tasks before they are read or written and
+// reports whether at least one list was due. A list that cannot be brought up
+// to date is a retryable unavailable (task-16).
+func (h Handlers) current(ctx context.Context, lists ...int64) (bool, error) {
 	ctx, cancel := context.WithTimeout(ctx, currentTimeout)
 	defer cancel()
-	swept, err := h.s.Tasks.CurrentSwept(ctx, lists...)
+	swept, err := h.s.Tasks.Current(ctx, lists...)
 	if err == nil {
 		return swept, nil
 	}

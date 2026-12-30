@@ -74,7 +74,8 @@ func TestRule_health_05_Pass(t *testing.T) {
 		deferred := add(t, env, other, a, NewTask{Subject: "s", Deferral: Deferral{Until: &later}})
 		passDeferral(t, env, deferred)
 
-		check(t, s.Current(t.Context()))
+		_, err := s.Current(t.Context())
+		check(t, err)
 		if head(t, env, gone).Revision != 2 || head(t, env, deferred).Revision != 1 {
 			t.Fatal("a Current of no list wrote")
 		}
