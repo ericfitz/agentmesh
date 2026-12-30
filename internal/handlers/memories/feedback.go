@@ -46,7 +46,7 @@ func (h Handlers) MemoryFeedback(ctx context.Context, req api.MemoryFeedbackRequ
 
 	key, fp := kit.Idem(ctx)
 	idem := ports.IdemRequest{IdentityID: p.IdentityID(), Operation: "memory_feedback", Key: key, Fingerprint: fp}
-	res, replayed, err := h.d.Idem.Run(ctx, idem, kit.Authorizer(h.d, &p, func(ctx context.Context) error {
+	_, replayed, err := h.d.Idem.Run(ctx, idem, kit.Authorizer(h.d, &p, func(ctx context.Context) error {
 		dec, err := access.Decide(&p, "memory_feedback", access.ServerFacts("memory_feedback"))
 		if err != nil {
 			return err
@@ -85,9 +85,6 @@ func (h Handlers) MemoryFeedback(ctx context.Context, req api.MemoryFeedbackRequ
 	if err != nil {
 		return nil, kit.Problem(h.d, err)
 	}
-	if res.Problem != nil {
-		return nil, res.Problem
-	}
 	// A replay only echoes the request, so it judges no id again (api-51).
 	if !replayed {
 		h.log(ctx, slog.LevelInfo, "memory feedback", slog.Int64("identity_id", p.IdentityID()), slog.Any("verdicts", logged))
@@ -102,20 +99,9 @@ func (h Handlers) judge(ctx context.Context, q dialect.Queryer, p access.Princip
 	if err != nil {
 		return err
 	}
-	readable := map[int64]bool{} // by channel
 	var bad []problem.MemberError
 	for i, id := range ids {
-		channel, found := places[id]
-		may, seen := readable[channel]
-		if found && !seen {
-			ch, acl, _, err := h.s.Channels.Load(ctx, q, p.IdentityID(), channel)
-			if err != nil && !errors.Is(err, ports.ErrNotFound) {
-				return err
-			}
-			may = err == nil && access.MayRead(p, ch.View, acl, h.d.Settings.Access)
-			readable[channel] = may
-		}
-		if !found || !may {
+		if _, found := places[id]; !found {
 			bad = append(bad, problem.MemberError{Member: fmt.Sprintf("feedback[%d].memory", i), Reason: "not_found"})
 		}
 	}
@@ -158,11 +144,11 @@ func (h Handlers) RestoreMemory(ctx context.Context, req api.RestoreMemoryReques
 			if err != nil {
 				return locked{}, err
 			}
-			view, entries, err := kit.LockChannel(ctx, tx, h.s.Channels, req.ChannelId)
+			view, entries, lockedSub, err := kit.LockChannel(ctx, tx, h.s.Channels, lp.IdentityID(), req.ChannelId)
 			if err != nil {
 				return locked{}, err
 			}
-			current, err := access.DecideChannel(&lp, "restore_memory", view, entries, sub, h.d.Settings.Access)
+			current, err := access.DecideChannel(&lp, "restore_memory", view, entries, lockedSub, h.d.Settings.Access)
 			if err != nil {
 				return locked{}, err
 			}
@@ -209,11 +195,11 @@ func (h Handlers) ClearMemoryFlag(ctx context.Context, req api.ClearMemoryFlagRe
 			if err != nil {
 				return locked{}, err
 			}
-			view, entries, err := kit.LockChannel(ctx, tx, h.s.Channels, req.ChannelId)
+			view, entries, lockedSub, err := kit.LockChannel(ctx, tx, h.s.Channels, lp.IdentityID(), req.ChannelId)
 			if err != nil {
 				return locked{}, err
 			}
-			current, err := access.DecideChannel(&lp, "clear_memory_flag", view, entries, sub, h.d.Settings.Access)
+			current, err := access.DecideChannel(&lp, "clear_memory_flag", view, entries, lockedSub, h.d.Settings.Access)
 			if err != nil {
 				return locked{}, err
 			}

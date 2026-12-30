@@ -56,7 +56,8 @@ func TestRule_search_01_Rows(t *testing.T) {
 		_, err = patch(t, env, list, task, a, Patch{Status: new("in_progress"), Owner: &y.ID})
 		check(t, err)
 		age(t, env, task, time.Hour)
-		check(t, newStore(env).Current(t.Context(), list))
+		_, err = newStore(env).Current(t.Context(), list)
+		check(t, err)
 		if r := head(t, env, task); r.Status != "pending" {
 			t.Fatalf("not reclaimed: %+v", r)
 		}

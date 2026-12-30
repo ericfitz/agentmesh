@@ -42,18 +42,11 @@ func (s *Store) due(q *dialect.Binder, t string) string {
 }
 
 // Current brings the lists up to date: one probe of all of them, then, for
-// each list with a due task, sweeps until one takes less than a batch. When a
-// list is still due after s.sweeps batches it returns ErrUnfinished, having
-// swept the others. A list that is gone is up to date. With no list it does
-// nothing.
-func (s *Store) Current(ctx context.Context, lists ...int64) error {
-	_, err := s.CurrentSwept(ctx, lists...)
-	return err
-}
-
-// CurrentSwept is Current and also reports whether at least one list was due
-// and entered sweepList.
-func (s *Store) CurrentSwept(ctx context.Context, lists ...int64) (bool, error) {
+// each list with a due task, sweeps until one takes less than a batch. It
+// reports whether at least one list was due and entered sweepList. When a list
+// is still due after s.sweeps batches it returns ErrUnfinished, having swept
+// the others. A list that is gone is up to date. With no list it does nothing.
+func (s *Store) Current(ctx context.Context, lists ...int64) (bool, error) {
 	due, err := s.dueLists(ctx, lists)
 	if err != nil {
 		return false, err

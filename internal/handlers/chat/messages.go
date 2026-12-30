@@ -104,23 +104,18 @@ func (h Handlers) SendMessage(ctx context.Context, req api.SendMessageRequestObj
 		if err != nil {
 			return ports.IdemResult{}, err
 		}
-		locked, err := h.s.Channels.LockLive(ctx, tx, req.ChannelId)
+		view, entries, lockedSub, err := kit.LockChannel(ctx, tx, h.s.Channels, lp.IdentityID(), req.ChannelId)
 		if err != nil {
 			return ports.IdemResult{}, err
 		}
-		entries, err := h.s.Channels.ACL(ctx, tx, req.ChannelId)
-		if err != nil {
-			return ports.IdemResult{}, err
-		}
-		// send_message depends on write permission, never on subscription.
-		current, err := access.DecideChannel(&lp, "send_message", locked.View, entries, sub, h.d.Settings.Access)
+		current, err := access.DecideChannel(&lp, "send_message", view, entries, lockedSub, h.d.Settings.Access)
 		if err != nil {
 			return ports.IdemResult{}, err
 		}
 		if !current.Allowed() {
 			return ports.IdemResult{}, kit.Denied(current)
 		}
-		m := messages.NewMessage{ChannelID: req.ChannelId, Sender: rows[lp.IdentityID()], Session: session, Content: body.Content, ReplyTo: body.ReplyTo, SenderMayRead: access.MayRead(lp, locked.View, entries, h.d.Settings.Access)}
+		m := messages.NewMessage{ChannelID: req.ChannelId, Sender: rows[lp.IdentityID()], Session: session, Content: body.Content, ReplyTo: body.ReplyTo, SenderMayRead: access.MayRead(lp, view, entries, h.d.Settings.Access)}
 		if body.Metadata != nil {
 			m.Metadata = *body.Metadata
 		}

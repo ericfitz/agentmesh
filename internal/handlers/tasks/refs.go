@@ -139,25 +139,33 @@ func (h Handlers) targets(ctx context.Context, p access.Principal, own, task int
 	return blockLists, kept, checkedNamed, nil
 }
 
-// readers decides, once each, whether p may read the lists on q. A list that
-// is gone is not readable.
-func (h Handlers) readers(ctx context.Context, q dialect.Queryer, p access.Principal, lists []int64) (map[int64]bool, error) {
-	out := map[int64]bool{}
+// readers decides, once each, whether p may read the task lists on q. A list
+// that is gone is not readable. denied records the refusal for each unreadable
+// list (ports.ErrNotFound when gone, else kit.Denied) so a write can refuse
+// new cross-list references from the same load.
+func (h Handlers) readers(ctx context.Context, q dialect.Queryer, p access.Principal, lists []int64) (readable map[int64]bool, denied map[int64]error, err error) {
+	readable, denied = map[int64]bool{}, map[int64]error{}
 	for _, list := range lists {
-		if _, done := out[list]; done {
+		if _, done := readable[list]; done {
 			continue
 		}
-		ch, acl, _, err := h.s.Channels.Load(ctx, q, p.IdentityID(), list)
+		ch, acl, sub, err := h.s.Channels.Load(ctx, q, p.IdentityID(), list)
 		if errors.Is(err, ports.ErrNotFound) {
-			out[list] = false
+			readable[list] = false
+			denied[list] = ports.ErrNotFound
 			continue
 		}
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
-		out[list] = access.MayRead(p, ch.View, acl, h.d.Settings.Access)
+		if dec := access.TaskTarget(p, false, ch.View, acl, sub, h.d.Settings.Access); dec.Allowed() {
+			readable[list] = true
+		} else {
+			readable[list] = false
+			denied[list] = kit.Denied(dec)
+		}
 	}
-	return out, nil
+	return readable, denied, nil
 }
 
 // view decides which lists of a response p may read, and returns that
@@ -171,7 +179,7 @@ func (h Handlers) readers(ctx context.Context, q dialect.Queryer, p access.Princ
 //
 // targets must come from references stored on tasks of own, never from the
 // request.
-func (h Handlers) view(ctx context.Context, p access.Principal, own int64, tasks, targets []int64, named []storetasks.Link, also []int64) (map[int64]bool, error) {
+func (h Handlers) view(ctx context.Context, p *access.Principal, own int64, tasks, targets []int64, named []storetasks.Link, also []int64) (map[int64]bool, error) {
 	shown, naming, err := h.s.Tasks.Lists(ctx, h.d.DB.SQL(), own, tasks, targets)
 	if err != nil {
 		return nil, err
@@ -179,7 +187,7 @@ func (h Handlers) view(ctx context.Context, p access.Principal, own int64, tasks
 	for _, l := range named {
 		shown = append(shown, l.List)
 	}
-	readable, err := h.readers(ctx, h.d.DB.SQL(), p, slices.Concat([]int64{own}, shown, naming, also))
+	readable, _, err := h.readers(ctx, h.d.DB.SQL(), *p, slices.Concat([]int64{own}, shown, naming, also))
 	if err != nil {
 		return nil, err
 	}
@@ -188,7 +196,30 @@ func (h Handlers) view(ctx context.Context, p access.Principal, own int64, tasks
 			also = append(also, list)
 		}
 	}
-	return readable, h.current(ctx, also...)
+	swept, err := h.current(ctx, also...)
+	if err != nil {
+		return nil, err
+	}
+	if swept {
+		if err := h.refreshCaller(ctx, p); err != nil {
+			return nil, err
+		}
+		// Re-decide previously readable lists after the sweep; lists not
+		// readable before stay false so unswept lists are never shown.
+		var toCheck []int64
+		for list, may := range readable {
+			if may {
+				toCheck = append(toCheck, list)
+			}
+		}
+		slices.Sort(toCheck)
+		fresh, _, err := h.readers(ctx, h.d.DB.SQL(), *p, toCheck)
+		if err != nil {
+			return nil, err
+		}
+		readable = fresh
+	}
+	return readable, nil
 }
 
 // show resolves p's view of items read from own (task-23). A list that came to
@@ -204,7 +235,7 @@ func (h Handlers) show(ctx context.Context, p access.Principal, own int64, items
 			targets = append(targets, r.Target)
 		}
 	}
-	readable, err := h.view(ctx, p, own, tasks, targets, nil, nil)
+	readable, err := h.view(ctx, &p, own, tasks, targets, nil, nil)
 	if err != nil {
 		return err
 	}
@@ -212,23 +243,23 @@ func (h Handlers) show(ctx context.Context, p access.Principal, own int64, items
 }
 
 // lockLists locks own and the blocks lists, each once, in ascending id, and
-// decides every blocks list again on the ACL it locked. It returns own's view
-// and ACL for the operation's own decision.
-func (h Handlers) lockLists(ctx context.Context, tx *sql.Tx, lp access.Principal, own int64, blockLists map[int64]bool) (view access.ChannelView, entries []access.Entry, err error) {
+// decides every blocks list again on the ACL and subscription it locked. It
+// returns own's view, ACL and subscription for the operation's own decision.
+func (h Handlers) lockLists(ctx context.Context, tx *sql.Tx, lp access.Principal, own int64, blockLists map[int64]bool) (view access.ChannelView, entries []access.Entry, ownSub bool, err error) {
 	lists := append(slices.Collect(maps.Keys(blockLists)), own)
 	slices.Sort(lists)
 	for _, list := range lists {
-		ch, acl, err := kit.LockChannel(ctx, tx, h.s.Channels, list)
+		ch, acl, sub, err := kit.LockChannel(ctx, tx, h.s.Channels, lp.IdentityID(), list)
 		if err != nil {
-			return view, nil, err
+			return view, nil, false, err
 		}
 		if list == own {
-			view, entries = ch, acl
+			view, entries, ownSub = ch, acl, sub
 			continue
 		}
-		if dec := access.TaskTarget(lp, true, ch, acl, blockLists[list], h.d.Settings.Access); !dec.Allowed() {
-			return view, nil, kit.Denied(dec)
+		if dec := access.TaskTarget(lp, true, ch, acl, sub, h.d.Settings.Access); !dec.Allowed() {
+			return view, nil, false, kit.Denied(dec)
 		}
 	}
-	return view, entries, nil
+	return view, entries, ownSub, nil
 }

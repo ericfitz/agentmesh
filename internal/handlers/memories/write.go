@@ -158,11 +158,11 @@ func (h Handlers) CreateMemory(ctx context.Context, req api.CreateMemoryRequestO
 			if err != nil {
 				return locked{}, err
 			}
-			view, entries, err := kit.LockChannel(ctx, tx, h.s.Channels, req.ChannelId)
+			view, entries, lockedSub, err := kit.LockChannel(ctx, tx, h.s.Channels, lp.IdentityID(), req.ChannelId)
 			if err != nil {
 				return locked{}, err
 			}
-			current, err := access.DecideChannel(&lp, "create_memory", view, entries, sub, h.d.Settings.Access)
+			current, err := access.DecideChannel(&lp, "create_memory", view, entries, lockedSub, h.d.Settings.Access)
 			if err != nil {
 				return locked{}, err
 			}
@@ -226,11 +226,11 @@ func (h Handlers) EditMemory(ctx context.Context, req api.EditMemoryRequestObjec
 			if err != nil {
 				return locked{}, err
 			}
-			view, entries, err := kit.LockChannel(ctx, tx, h.s.Channels, req.ChannelId)
+			view, entries, lockedSub, err := kit.LockChannel(ctx, tx, h.s.Channels, lp.IdentityID(), req.ChannelId)
 			if err != nil {
 				return locked{}, err
 			}
-			current, err := access.DecideChannel(&lp, "edit_memory", view, entries, sub, h.d.Settings.Access)
+			current, err := access.DecideChannel(&lp, "edit_memory", view, entries, lockedSub, h.d.Settings.Access)
 			if err != nil {
 				return locked{}, err
 			}
@@ -280,11 +280,11 @@ func (h Handlers) DeleteMemory(ctx context.Context, req api.DeleteMemoryRequestO
 			if err != nil {
 				return locked{}, err
 			}
-			view, entries, err := kit.LockChannel(ctx, tx, h.s.Channels, req.ChannelId)
+			view, entries, lockedSub, err := kit.LockChannel(ctx, tx, h.s.Channels, lp.IdentityID(), req.ChannelId)
 			if err != nil {
 				return locked{}, err
 			}
-			current, err := access.DecideChannel(&lp, "delete_memory", view, entries, sub, h.d.Settings.Access)
+			current, err := access.DecideChannel(&lp, "delete_memory", view, entries, lockedSub, h.d.Settings.Access)
 			if err != nil {
 				return locked{}, err
 			}
