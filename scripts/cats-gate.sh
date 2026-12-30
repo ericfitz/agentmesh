@@ -26,10 +26,11 @@
 #      under CATS 16 / OpenAPI 3.1): the private_key_jwt profile on issueToken
 #      (happy path with a fresh signed assertion, then negative fuzzers), every
 #      operation of api/cats-operations.txt with api/cats-gate-fuzzers.txt
-#      (splitting updateTask and editMemory so only their NullValuesInFields and
-#      InvalidReferencesFields sub-phases carry narrowed ignoreResponseRegex,
+#      (splitting updateTask and editMemory so only their NullValuesInFields
+#      sub-phases carry a narrowed ignoreResponseRegex,
 #      fronting claimTask/releaseTask with catsrun task-proxy for fresh tasks,
-#      and running a second createTask phase for top-level before), and every
+#      running a second createTask phase for top-level before, and deleteChannel
+#      alone), and every
 #      other operation of the contract with HappyPath alone (501);
 #   7. prints "cats-gate: N run, P passed, F failed, W warnings" over all phases,
 #      then the failing test names cats.sh printed. Exit 0 when no phase
@@ -343,11 +344,12 @@ token=""
 # parent/sibling anchors, claimTask and releaseTask (proxied to fresh tasks per
 # request), references and blocks targets, deferTask/undeferTask, and deleteTask.
 printf 'header = "Authorization: Bearer %s"\n' "$(cat "$tmp/token")" >"$tmp/auth.curl"
-# post PATH BODY: the positive integer id of what the request made or changed.
+# post PATH BODY [MEMBER]: the positive integer id (or MEMBER) of what the
+# request made or changed.
 post() {
 	local id
 	id=$(curl -q --noproxy '*' --silent --show-error --fail --max-time 15 -K "$tmp/auth.curl" \
-		-H 'Content-Type: application/json' -d "$2" "$server_url$1" | jq -er '.id') || return 1
+		-H 'Content-Type: application/json' -d "$2" "$server_url$1" | jq -er ".${3:-id}") || return 1
 	[[ $id =~ ^[1-9][0-9]*$ ]] || die "unexpected id from $1"
 	printf '%s\n' "$id"
 }
@@ -369,6 +371,16 @@ memories=()
 for _ in edit delete; do
 	memories+=("$(post "/v1/channels/$notes/memories" '{"content":"cats"}')") || die "could not create a memory"
 done
+# The management operations change, delete and retire what they name: each gets
+# a target nothing else uses (one channel to change, one to delete, a scope to
+# mark done, a done scope to retire, an identity for the ACL entry).
+managed=$(post /v1/channels '{"name":"general/cats-managed","kind":"chat"}') || die "could not create the channel to manage"
+message=$(post "/v1/channels/$managed/messages" '{"content":"cats"}' seq) || die "could not send the message to redact"
+doomed=$(post /v1/channels '{"name":"general/cats-doomed","kind":"chat"}') || die "could not create the channel to delete"
+member=$(post /v1/identities '{"name":"cats-member","kind":"agent"}' identity.id) || die "could not create the ACL identity"
+done_scope=$(post /v1/scopes '{"name":"cats-done"}') || die "could not create the scope to mark done"
+retire_scope=$(post /v1/scopes '{"name":"cats-retire"}') || die "could not create the scope to retire"
+post "/v1/scopes/$retire_scope/done" '' >/dev/null || die "could not mark the scope to retire done"
 rm -f "$tmp/auth.curl"
 sed -e "s/\"@ADMIN_ID@\"/$admin_id/g" \
 	-e "s/\"@TASK_LIST@\"/$list/g" -e "s/\"@UPDATE_TASK@\"/${tasks[0]}/g" -e "s/\"@CLAIM_TASK@\"/${tasks[1]}/g" \
@@ -376,6 +388,8 @@ sed -e "s/\"@ADMIN_ID@\"/$admin_id/g" \
 	-e "s/\"@DEFER_TASK@\"/${tasks[5]}/g" -e "s/\"@DELETE_TASK@\"/${tasks[6]}/g" \
 	-e "s/\"@PARENT_TASK@\"/${tasks[7]}/g" -e "s/\"@SIBLING_TASK@\"/${tasks[8]}/g" \
 	-e "s/\"@MEMORY_CHANNEL@\"/$notes/g" -e "s/\"@EDIT_MEMORY@\"/${memories[0]}/g" -e "s/\"@DELETE_MEMORY@\"/${memories[1]}/g" \
+	-e "s/\"@MANAGED_CHANNEL@\"/$managed/g" -e "s/\"@REDACT_SEQ@\"/$message/g" -e "s/\"@DOOMED_CHANNEL@\"/$doomed/g" \
+	-e "s/\"@MEMBER_ID@\"/$member/g" -e "s/\"@DONE_SCOPE@\"/$done_scope/g" -e "s/\"@RETIRE_SCOPE@\"/$retire_scope/g" \
 	"$repo/api/cats-refdata.yml" >"$tmp/refdata.yml"
 # Second refData for createTask fuzzing `before` at the top level (mutually
 # exclusive with parent's non-top-level children), scoped to the POST block.
@@ -411,11 +425,12 @@ phase() {
 		--ref-data "$tmp/refdata.yml" "$@"
 }
 # Split out the operations that use narrowed per-fuzzer ignoreResponseRegex or
-# the fresh-task proxy so the main slice and HappyPath run with zero ignores.
+# the fresh-task proxy, and deleteChannel (beside the creates CATS sends every
+# create again, with its taken name, before the delete), so the main slice and HappyPath run with zero ignores.
 main_ops=()
 for op in "${ops[@]}"; do
 	case $op in
-	updateTask | editMemory | claimTask | releaseTask) ;;
+	updateTask | editMemory | claimTask | releaseTask | deleteChannel) ;;
 	*) main_ops+=("$op") ;;
 	esac
 done
@@ -423,7 +438,7 @@ main_ops_csv=$(IFS=,; echo "${main_ops[*]}")
 base_fuzzers=()
 for f in "${fuzzers[@]}"; do
 	case $f in
-	NullValuesInFields | InvalidReferencesFields) ;;
+	NullValuesInFields) ;;
 	*) base_fuzzers+=("$f") ;;
 	esac
 done
@@ -442,8 +457,6 @@ jwt_neg_fuzzers="DummyContentTypeHeaders,DuplicateKeysFields,EmptyBody,MassAssig
 run_cats_phase "jwt negative" "$server_url" --ref-data "$tmp/refdata-jwt.yml" --operations issueToken --fuzzers "$jwt_neg_fuzzers"
 phase "slice" --operations "$main_ops_csv" --fuzzers "$fuzzers_csv"
 phase "patch" --operations updateTask,editMemory --fuzzers "$base_fuzzers_csv"
-phase "patch-refs" --operations updateTask,editMemory --fuzzers InvalidReferencesFields \
-	--ignore-response-regex '"detail":"The operation rename_channel is not implemented\."'
 phase "updateTask-nulls" --operations updateTask --fuzzers NullValuesInFields \
 	--ignore-response-regex '"errors":\[\{"member":"subject","reason":"wrong_type"\}\]|"errors":\[\{"member":"status","reason":"cannot be removed"\}\]|"errors":\[\{"member":"owner","reason":"must be a live agent or human you can see"\}\]'
 phase "editMemory-nulls" --operations editMemory --fuzzers NullValuesInFields \
@@ -478,6 +491,7 @@ proxy_pid=""
 
 run_cats_phase "createTask-before" "$server_url" --token-file "$tmp/token" \
 	--ref-data "$tmp/refdata-before.yml" --operations createTask --fuzzers "$fuzzers_csv"
+phase "deleteChannel" --operations deleteChannel --fuzzers "$fuzzers_csv"
 phase "501 only" --skip-operations "$ops_csv" --fuzzers HappyPath
 
 echo "cats-gate: $total run, $passed passed, $failed failed, $warnings warnings"

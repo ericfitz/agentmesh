@@ -194,3 +194,35 @@ all:
 # RemoveFields and NullValuesInFields leave out; newest is valid either way.
 "POST /v1/search":
   order: newest
+
+# The management operations change, delete and retire what they name, so each
+# has a target nothing else in the run uses (scripts/cats-gate.sh makes them).
+"PATCH /v1/channels/{channel_id}":
+  channel_id: "@MANAGED_CHANNEL@"
+  name: general/cats-renamed
+
+"GET /v1/channels/{channel_id}/acl":
+  channel_id: "@MANAGED_CHANNEL@"
+
+"PATCH /v1/channels/{channel_id}/acl":
+  channel_id: "@MANAGED_CHANNEL@"
+  entries[0].identity: "@MEMBER_ID@"
+
+"PUT /v1/channels/{channel_id}/catchup-bound":
+  channel_id: "@MANAGED_CHANNEL@"
+
+"PUT /v1/channels/{channel_id}/retention":
+  channel_id: "@MANAGED_CHANNEL@"
+
+"POST /v1/channels/{channel_id}/messages/{seq}/redact":
+  channel_id: "@MANAGED_CHANNEL@"
+  seq: "@REDACT_SEQ@"
+
+"DELETE /v1/channels/{channel_id}":
+  channel_id: "@DOOMED_CHANNEL@"
+
+"POST /v1/scopes/{scope_id}/done":
+  scope_id: "@DONE_SCOPE@"
+
+"POST /v1/scopes/{scope_id}/retire":
+  scope_id: "@RETIRE_SCOPE@"
