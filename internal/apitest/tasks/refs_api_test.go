@@ -644,11 +644,11 @@ func TestView_RefListRevokedDuringSweep(t *testing.T) {
 	admin := fixture.NewAgent(t, in.Env, fixture.WithAdmin())
 	worker := fixture.NewAgent(t, in.Env)
 	refList := fixture.NewCleanedTaskList(t, in.Env, a)
-	setACL(t, in, refList, grant(t, a, "read", "write"), grant(t, worker, "read", "write"))
+	setACL(t, in, refList, apitest.Grant(t, a, "read", "write"), apitest.Grant(t, worker, "read", "write"))
 	target := id(create(t, in, a, refList, obj{"subject": "secret-target"}))
 	holder := id(create(t, in, a, own, obj{"subject": "holder", "references": []obj{{"type": "relates_to", "task": target, "channel": refList}}}))
 	claim(t, in, worker, refList, target)
-	call(t, in, admin, 200, "POST", fmt.Sprintf("/v1/identities/%d/retire", worker.ID), nil)
+	apitest.Call(t, in, admin, 200, "POST", fmt.Sprintf("/v1/identities/%d/retire", worker.ID), nil)
 
 	answer := in.Held(t, a, "tasks.sweep.locked", "GET", taskURL(own, holder), nil)
 	p := in.Env.DB.Dialect().Placeholder
