@@ -9651,7 +9651,7 @@ components:
       properties:
         query:
           type: string
-          description: At most 1024 bytes and 32 words (search-10). Needs a query or at least one tag (search-11).
+          description: At most 1024 bytes and 32 words (search-10); one of many long words outside ASCII can be refused with `validation` below both limits, because its form for Oracle is limited to 4000 bytes. Needs a query or at least one tag (search-11).
           maxLength: 1024
           pattern: "^[^\\x00-\\x1f\\x7f-\\x9f\L\P\u202A-\u202E\u2066-\u2069\u200E\u200F\u061C]*$"
           example: release plan
@@ -9698,15 +9698,16 @@ components:
           - release
         sender:
           $ref: '#/components/schemas/IdentityId'
+          description: Only items whose current revision this identity sent (search-01).
         since:
           type: string
           format: date-time
-          description: Only items at or after this time.
+          description: Only items whose current revision is at or after this time (search-01).
           example: '2026-12-06T14:03:07.123Z'
         until:
           type: string
           format: date-time
-          description: Only items at or before this time.
+          description: Only items whose current revision is at or before this time (search-01).
           example: '2026-12-07T14:03:07.123Z'
         include_comments:
           type: boolean
