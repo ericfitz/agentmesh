@@ -5,7 +5,9 @@
 # (-v raises it).
 
 options:
-  maxRequestsPerMinute: 500
+  # The gate's server has no request limit in the way (tools/catsrun); at 500 the
+  # gate's 12,800 requests alone take over 25 minutes.
+  maxRequestsPerMinute: 6000
   callTimeout: 20
   connectionTimeout: 10
   readTimeout: 10
