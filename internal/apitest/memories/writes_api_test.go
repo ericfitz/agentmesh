@@ -37,23 +37,14 @@ func setup(t *testing.T, mods ...func(*config.Config)) (*apitest.Instance, fixtu
 }
 
 // call sends one request and requires status want; the answer is the decoded body.
-func call(t *testing.T, in *apitest.Instance, a fixture.Agent, want int, method, path string, body any, hdr ...string) obj {
-	t.Helper()
-	var out obj
-	if status := in.JSON(t, method, path, &a, body, &out, hdr...); status != want {
-		t.Fatalf("%s HTTP %d %v %v, want %d", method, status, out["code"], out["errors"], want)
-	}
-	return out
-}
-
 func create(t *testing.T, in *apitest.Instance, a fixture.Agent, ch int64, body obj, hdr ...string) obj {
 	t.Helper()
-	return call(t, in, a, 201, "POST", memoriesURL(ch), body, hdr...)
+	return apitest.Call(t, in, a, 201, "POST", memoriesURL(ch), body, hdr...)
 }
 
 func edit(t *testing.T, in *apitest.Instance, a fixture.Agent, ch, memory int64, body obj, hdr ...string) obj {
 	t.Helper()
-	return call(t, in, a, 200, "PATCH", memoryURL(ch, memory), body, hdr...)
+	return apitest.Call(t, in, a, 200, "PATCH", memoryURL(ch, memory), body, hdr...)
 }
 
 func remove(t *testing.T, in *apitest.Instance, a fixture.Agent, ch, memory int64, hdr ...string) {
@@ -81,26 +72,9 @@ func refused(t *testing.T, in *apitest.Instance, a fixture.Agent, status int, co
 	return raw
 }
 
-func count(t *testing.T, in *apitest.Instance, query string, args ...any) (n int) {
-	t.Helper()
-	if err := in.Env.Owner.QueryRowContext(t.Context(), fmt.Sprintf(query, args...)).Scan(&n); err != nil {
-		t.Fatal(err)
-	}
-	return n
-}
-
 func messageCount(t *testing.T, in *apitest.Instance, ch int64) int {
 	t.Helper()
-	return count(t, in, "SELECT COUNT(*) FROM messages WHERE channel_id = %d", ch)
-}
-
-func grant(t *testing.T, a fixture.Agent, perms ...string) access.Entry {
-	t.Helper()
-	e, err := channels.CreationEntry(a.ID, "", perms)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return e
+	return apitest.Count(t, in, "SELECT COUNT(*) FROM messages WHERE channel_id = %d", ch)
 }
 
 func requireReceipt(t *testing.T, o obj, memory int64, rev int) {
@@ -114,11 +88,11 @@ func TestRule_channel_04(t *testing.T) {
 	in := apitest.StartReal(t)
 	admin := fixture.NewAgent(t, in.Env, fixture.WithAdmin())
 	name := "general/" + in.Env.Unique("notes")
-	made := call(t, in, admin, 201, "POST", "/v1/channels", obj{"name": name, "kind": "memory"})
+	made := apitest.Call(t, in, admin, 201, "POST", "/v1/channels", obj{"name": name, "kind": "memory"})
 	if made["kind"] != "memory" {
 		t.Fatalf("channel %v", made)
 	}
-	listed := call(t, in, admin, 200, "GET", "/v1/channels?kind=memory&limit=200", nil)
+	listed := apitest.Call(t, in, admin, 200, "GET", "/v1/channels?kind=memory&limit=200", nil)
 	items, _ := listed["items"].([]any)
 	found := false
 	for _, it := range items {
@@ -188,12 +162,12 @@ func TestRule_memory_03(t *testing.T) {
 	}
 	key := []string{"Idempotency-Key", in.Env.Unique("stale")}
 	for range 2 { // the refusal replays as it was (api-52)
-		got := call(t, in, a, 409, "PATCH", memoryURL(ch, memory), obj{"content": "three", "if_revision": 1}, key...)
+		got := apitest.Call(t, in, a, 409, "PATCH", memoryURL(ch, memory), obj{"content": "three", "if_revision": 1}, key...)
 		if got["code"] != "conflict" || got["detail"] != "if_revision" {
 			t.Errorf("stale edit %v", got)
 		}
 	}
-	if n := count(t, in, "SELECT revision FROM memories WHERE id = %d", memory); n != 2 {
+	if n := apitest.Count(t, in, "SELECT revision FROM memories WHERE id = %d", memory); n != 2 {
 		t.Errorf("revision %d", n)
 	}
 }
@@ -213,7 +187,7 @@ func TestRule_memory_05(t *testing.T) {
 func TestRule_access_24_Memory(t *testing.T) {
 	in := apitest.StartReal(t)
 	a, writer, reader := fixture.NewAgent(t, in.Env), fixture.NewAgent(t, in.Env), fixture.NewAgent(t, in.Env)
-	ch := fixture.NewMemoryChannel(t, in.Env, a, grant(t, a, "read", "write"), grant(t, writer, "write"), grant(t, reader, "read"))
+	ch := fixture.NewMemoryChannel(t, in.Env, a, apitest.Grant(t, a, "read", "write"), apitest.Grant(t, writer, "write"), apitest.Grant(t, reader, "read"))
 	made := create(t, in, writer, ch, obj{"content": "one"})
 	memory := id(made)
 	requireReceipt(t, made, memory, 1)
@@ -258,12 +232,12 @@ func TestRule_api_51_Memory(t *testing.T) {
 	}
 
 	// Without read the replay is the receipt.
-	if err := channels.SetACLForTest(t.Context(), in.Env.DB, ch, []access.Entry{grant(t, a, "write")}); err != nil {
+	if err := channels.SetACLForTest(t.Context(), in.Env.DB, ch, []access.Entry{apitest.Grant(t, a, "write")}); err != nil {
 		t.Fatal(err)
 	}
 	requireReceipt(t, create(t, in, a, ch, obj{"content": "one"}, createKey...), memory, 1)
 	requireReceipt(t, edit(t, in, a, ch, memory, obj{"content": "two"}, editKey...), memory, 2)
-	if err := channels.SetACLForTest(t.Context(), in.Env.DB, ch, []access.Entry{grant(t, a, "read", "write")}); err != nil {
+	if err := channels.SetACLForTest(t.Context(), in.Env.DB, ch, []access.Entry{apitest.Grant(t, a, "read", "write")}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -282,7 +256,7 @@ func TestRule_api_30_Memory(t *testing.T) {
 	if got := messageCount(t, in, ch); got != messages {
 		t.Errorf("messages %d, want %d", got, messages)
 	}
-	if n := count(t, in, "SELECT revision FROM memories WHERE id = %d", memory); n != 1 {
+	if n := apitest.Count(t, in, "SELECT revision FROM memories WHERE id = %d", memory); n != 1 {
 		t.Errorf("revision %d after a refused write", n)
 	}
 }
@@ -336,7 +310,7 @@ func TestMemories_AuthorizeChannelBeforeSession(t *testing.T) {
 	create(t, in, a, ch, body, hdr...)
 
 	answer := in.Held(t, a, "idempotency.before_claim", "POST", memoriesURL(ch), body, hdr...)
-	if err := channels.SetACLForTest(t.Context(), in.Env.DB, ch, []access.Entry{grant(t, a, "read")}); err != nil {
+	if err := channels.SetACLForTest(t.Context(), in.Env.DB, ch, []access.Entry{apitest.Grant(t, a, "read")}); err != nil {
 		t.Fatal(err)
 	}
 	if st, raw := in.Do(t, "DELETE", "/v1/sessions/"+sid, &a, nil); st != 204 {

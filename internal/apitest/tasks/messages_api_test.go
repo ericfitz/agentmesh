@@ -5,6 +5,7 @@ package tasks
 import (
 	"bytes"
 	"fmt"
+	"github.com/ericfitz/agentmesh/internal/apitest"
 	"reflect"
 	"testing"
 	"time"
@@ -16,15 +17,15 @@ import (
 func TestRule_message_13_Task(t *testing.T) {
 	in, a, list := setup(t)
 	reader := fixture.NewAgent(t, in.Env, fixture.WithAdmin())
-	call(t, in, reader, 200, "PUT", fmt.Sprintf("/v1/channels/%d/subscription", list), obj{})
-	session := call(t, in, reader, 201, "POST", "/v1/sessions", obj{})["id"].(string)
+	apitest.Call(t, in, reader, 200, "PUT", fmt.Sprintf("/v1/channels/%d/subscription", list), obj{})
+	session := apitest.Call(t, in, reader, 201, "POST", "/v1/sessions", obj{})["id"].(string)
 	task := id(create(t, in, a, list, obj{
 		"subject": "x", "description": "d", "priority": 1, "metadata": obj{"m": "1"}, "context": obj{"c": "2"},
 	}))
 
-	batch := call(t, in, reader, 200, "POST", "/v1/sessions/"+session+"/receive", obj{})
+	batch := apitest.Call(t, in, reader, 200, "POST", "/v1/sessions/"+session+"/receive", obj{})
 	token, _ := batch["batch_token"].(string)
-	call(t, in, reader, 200, "POST", "/v1/sessions/"+session+"/receive", obj{"ack": token})
+	apitest.Call(t, in, reader, 200, "POST", "/v1/sessions/"+session+"/receive", obj{"ack": token})
 
 	// A watch armed before a claim returns when the claim commits.
 	woke := make(chan []byte, 1)
@@ -65,7 +66,7 @@ func TestRule_message_13_Task(t *testing.T) {
 			t.Errorf("%s task %v, want %v", where, m["task"], want)
 		}
 	}
-	delivered := items(obj{"items": call(t, in, reader, 200, "POST", "/v1/sessions/"+session+"/receive", obj{})["messages"]})
+	delivered := items(obj{"items": apitest.Call(t, in, reader, 200, "POST", "/v1/sessions/"+session+"/receive", obj{})["messages"]})
 	if len(delivered) != 1 || len(revisions) != 2 {
 		t.Fatalf("received %v, history %v", delivered, revisions)
 	}
@@ -92,7 +93,7 @@ func TestRule_message_13_TaskReferences(t *testing.T) {
 func TestRule_message_13_Deferral(t *testing.T) {
 	in, a, list := setup(t)
 	task := id(create(t, in, a, list, obj{"subject": "x"}))
-	call(t, in, a, 200, "POST", taskURL(list, task)+"/defer", obj{"deferred_until": later})
+	apitest.Call(t, in, a, 200, "POST", taskURL(list, task)+"/defer", obj{"deferred_until": later})
 
 	history := items(get(t, in, a, fmt.Sprintf("/v1/channels/%d/messages", list)))
 	if len(history) != 2 {

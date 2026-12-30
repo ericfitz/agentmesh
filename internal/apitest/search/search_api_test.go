@@ -12,11 +12,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ericfitz/agentmesh/internal/access"
 	"github.com/ericfitz/agentmesh/internal/api"
 	"github.com/ericfitz/agentmesh/internal/apitest"
 	"github.com/ericfitz/agentmesh/internal/config"
-	"github.com/ericfitz/agentmesh/internal/store/channels"
 	"github.com/ericfitz/agentmesh/internal/store/fixture"
 	"github.com/ericfitz/agentmesh/internal/store/hook"
 	"github.com/ericfitz/agentmesh/internal/store/memories"
@@ -381,15 +379,6 @@ func TestUseCase_FindMemory(t *testing.T) {
 	}
 }
 
-func grant(t *testing.T, a fixture.Agent, perms ...string) access.Entry {
-	t.Helper()
-	e, err := channels.CreationEntry(a.ID, "", perms)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return e
-}
-
 func served(t *testing.T, in *apitest.Instance, memory int64) (n int) {
 	t.Helper()
 	p := in.Env.DB.Dialect().Placeholder(1)
@@ -404,7 +393,7 @@ func served(t *testing.T, in *apitest.Instance, memory int64) (n int) {
 func TestRule_search_22(t *testing.T) {
 	in, a := setup(t)
 	person := fixture.NewAgent(t, in.Env, fixture.WithHuman())
-	notes := fixture.NewMemoryChannel(t, in.Env, a, grant(t, a, "read", "write"), grant(t, person, "read"))
+	notes := fixture.NewMemoryChannel(t, in.Env, a, apitest.Grant(t, a, "read", "write"), apitest.Grant(t, person, "read"))
 	tag := word(in)
 	var m []int64
 	for range 3 {
@@ -431,7 +420,7 @@ func TestRule_search_22(t *testing.T) {
 func TestUseCase_NoiseLeaves(t *testing.T) {
 	in, a := setup(t)
 	person := fixture.NewAgent(t, in.Env, fixture.WithHuman())
-	notes := fixture.NewMemoryChannel(t, in.Env, a, grant(t, a, "read", "write"), grant(t, person, "read", "write"))
+	notes := fixture.NewMemoryChannel(t, in.Env, a, apitest.Grant(t, a, "read", "write"), apitest.Grant(t, person, "read", "write"))
 	tag := word(in)
 	memory := send(t, in, a, channelURL(notes, "memories"), obj{"content": "noise", "tags": []string{tag}})
 	body := obj{"tags": []string{tag}}

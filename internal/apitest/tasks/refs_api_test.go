@@ -94,13 +94,13 @@ func TestRule_task_21_Targets(t *testing.T) {
 	in, a, own := setup(t)
 	b := fixture.NewAgent(t, in.Env)
 	list := func(entries ...access.Entry) (int64, int64) {
-		l := fixture.NewTaskList(t, in.Env, b, append(entries, grant(t, b, "read", "write"))...)
+		l := fixture.NewTaskList(t, in.Env, b, append(entries, apitest.Grant(t, b, "read", "write"))...)
 		return l, id(create(t, in, b, l, obj{"subject": "target"}))
 	}
 	hidden, secret := list()
-	writeOnly, unreadable := list(grant(t, a, "write"))
-	readOnly, unwritable := list(grant(t, a, "read"))
-	open, _ := list(grant(t, a, "read", "write"))
+	writeOnly, unreadable := list(apitest.Grant(t, a, "write"))
+	readOnly, unwritable := list(apitest.Grant(t, a, "read"))
+	open, _ := list(apitest.Grant(t, a, "read", "write"))
 	chat := fixture.NewChannel(t, in.Env, a)
 
 	refused(t, in, a, 403, "forbidden", "", "POST", tasksURL(own), obj{"subject": "x", "references": []obj{waitsFor(unreadable, writeOnly)}})
@@ -132,12 +132,12 @@ func TestRule_task_21_Targets(t *testing.T) {
 		t.Error("a refused request wrote to the target's list")
 	}
 	// Nothing was stored: the same key succeeds once access is granted.
-	setACL(t, in, hidden, grant(t, b, "read", "write"), grant(t, a, "read", "write"))
-	call(t, in, a, 201, "POST", tasksURL(own), obj{"subject": "x", "references": []obj{waitsFor(secret, hidden)}}, "Idempotency-Key", keys["references"])
+	setACL(t, in, hidden, apitest.Grant(t, b, "read", "write"), apitest.Grant(t, a, "read", "write"))
+	apitest.Call(t, in, a, 201, "POST", tasksURL(own), obj{"subject": "x", "references": []obj{waitsFor(secret, hidden)}}, "Idempotency-Key", keys["references"])
 	if messageCount(t, in, hidden) != before {
 		t.Error("a reference wrote to the target's list")
 	}
-	call(t, in, a, 201, "POST", tasksURL(own), obj{"subject": "x", "blocks": []obj{link(secret, hidden)}}, "Idempotency-Key", keys["blocks"])
+	apitest.Call(t, in, a, 201, "POST", tasksURL(own), obj{"subject": "x", "blocks": []obj{link(secret, hidden)}}, "Idempotency-Key", keys["blocks"])
 
 	// A scoped agent does not reach another scope's list that everyone may write.
 	one := fixture.NewAgent(t, in.Env, fixture.WithScope(fixture.NewScope(t, in.Env, in.Env.Unique("one"))))
@@ -151,7 +151,7 @@ func TestRule_task_21_Targets(t *testing.T) {
 	messages := messageCount(t, in, foreign)
 	refused(t, in, one, 404, "not_found", "", "POST", tasksURL(fixture.NewTaskList(t, in.Env, one)),
 		obj{"subject": "x", "blocks": []obj{link(theirs, foreign)}})
-	if messageCount(t, in, foreign) != messages || count(t, in, "SELECT revision FROM tasks WHERE id = %d", theirs) != 1 {
+	if messageCount(t, in, foreign) != messages || apitest.Count(t, in, "SELECT revision FROM tasks WHERE id = %d", theirs) != 1 {
 		t.Error("the refused blocks entry changed the other scope's list")
 	}
 
@@ -170,9 +170,9 @@ func TestRule_task_21_Targets(t *testing.T) {
 func TestRule_task_22_Blocks(t *testing.T) {
 	in, a, own := setup(t)
 	b := fixture.NewAgent(t, in.Env)
-	other := fixture.NewTaskList(t, in.Env, b, grant(t, b, "read", "write"), grant(t, a, "read", "write"))
+	other := fixture.NewTaskList(t, in.Env, b, apitest.Grant(t, b, "read", "write"), apitest.Grant(t, a, "read", "write"))
 	target := id(create(t, in, b, other, obj{"subject": "target"}))
-	session := call(t, in, a, 201, "POST", "/v1/sessions", obj{})["id"].(string)
+	session := apitest.Call(t, in, a, 201, "POST", "/v1/sessions", obj{})["id"].(string)
 
 	response := create(t, in, a, own, obj{"subject": "x", "blocks": []obj{link(target, other)}}, "Agentmesh-Session", session)
 	made := id(response)
@@ -189,8 +189,8 @@ func TestRule_task_22_Blocks(t *testing.T) {
 	same(t, "references of the message", task["references"], []obj{{"type": "blocked_by", "task": made}})
 
 	w := fixture.NewAgent(t, in.Env)
-	setACL(t, in, own, grant(t, a, "read", "write"), grant(t, w, "read", "write"))
-	setACL(t, in, other, grant(t, b, "read", "write"), grant(t, a, "read", "write"), grant(t, w, "write"))
+	setACL(t, in, own, apitest.Grant(t, a, "read", "write"), apitest.Grant(t, w, "read", "write"))
+	setACL(t, in, other, apitest.Grant(t, b, "read", "write"), apitest.Grant(t, a, "read", "write"), apitest.Grant(t, w, "write"))
 	if got := create(t, in, w, own, obj{"subject": "w", "blocks": []obj{link(target, other)}}); got["subject"] != "w" || got["blocks"] != nil {
 		t.Errorf("without read on the blocks list: %v", got)
 	}
@@ -199,7 +199,7 @@ func TestRule_task_22_Blocks(t *testing.T) {
 	mine := id(create(t, in, a, own, obj{"subject": "mine"}))
 	answer := in.Held(t, a, "tasks.walk.done", "POST", tasksURL(own),
 		obj{"subject": "y", "references": []obj{{"type": "relates_to", "task": mine}}, "blocks": []obj{link(target, other)}})
-	setACL(t, in, other, grant(t, b, "read", "write"), grant(t, a, "read"))
+	setACL(t, in, other, apitest.Grant(t, b, "read", "write"), apitest.Grant(t, a, "read"))
 	ownBefore, otherBefore := messageCount(t, in, own), messageCount(t, in, other)
 	var p obj
 	if err := json.Unmarshal(answer(403), &p); err != nil || p["code"] != "forbidden" {
@@ -269,8 +269,8 @@ func TestRule_api_72_GraphRace(t *testing.T) {
 func TestRule_task_23_33_View(t *testing.T) {
 	in, a, own := setup(t)
 	b := fixture.NewAgent(t, in.Env)
-	setACL(t, in, own, grant(t, a, "read", "write"), grant(t, b, "read", "write"))
-	secret := fixture.NewTaskList(t, in.Env, a, grant(t, a, "read", "write"))
+	setACL(t, in, own, apitest.Grant(t, a, "read", "write"), apitest.Grant(t, b, "read", "write"))
+	secret := fixture.NewTaskList(t, in.Env, a, apitest.Grant(t, a, "read", "write"))
 	target := id(create(t, in, a, secret, obj{"subject": "target"}))
 	made := create(t, in, a, own, obj{"subject": "x", "references": []obj{waitsFor(target, secret)}})
 	task := id(made)
@@ -300,7 +300,7 @@ func TestRule_task_23_33_View(t *testing.T) {
 	same(t, "current history", view(history[0]), obj{})
 
 	// A replay shows what the caller may read now.
-	shared := fixture.NewTaskList(t, in.Env, b, grant(t, b, "read", "write"), grant(t, a, "read"))
+	shared := fixture.NewTaskList(t, in.Env, b, apitest.Grant(t, b, "read", "write"), apitest.Grant(t, a, "read"))
 	theirs := id(create(t, in, b, shared, obj{"subject": "theirs"}))
 	body := obj{"subject": "y", "references": []obj{waitsFor(theirs, shared)}}
 	key := []string{"Idempotency-Key", in.Env.Unique("view")}
@@ -309,22 +309,22 @@ func TestRule_task_23_33_View(t *testing.T) {
 	if first["blocked"] != true {
 		t.Errorf("create %v", first)
 	}
-	setACL(t, in, shared, grant(t, b, "read", "write"), grant(t, a, "write"))
+	setACL(t, in, shared, apitest.Grant(t, b, "read", "write"), apitest.Grant(t, a, "write"))
 	// A replay decides the request's targets again.
 	refused(t, in, a, 403, "forbidden", "", "POST", tasksURL(own), body)
 	// A request that names no target replays with the view the caller has now.
 	released := []string{"Idempotency-Key", in.Env.Unique("view")}
-	call(t, in, a, 200, "PATCH", taskURL(own, id(first)), obj{"subject": "z"}, released...)
-	same(t, "replay without read", view(call(t, in, a, 200, "PATCH", taskURL(own, id(first)), obj{"subject": "z"}, released...)),
+	apitest.Call(t, in, a, 200, "PATCH", taskURL(own, id(first)), obj{"subject": "z"}, released...)
+	same(t, "replay without read", view(apitest.Call(t, in, a, 200, "PATCH", taskURL(own, id(first)), obj{"subject": "z"}, released...)),
 		obj{"references": []obj{{"type": "blocked_by", "task": theirs}}, "blocked": true})
-	setACL(t, in, shared, grant(t, b, "read", "write"), grant(t, a, "read"))
-	later := fixture.NewTaskList(t, in.Env, b, grant(t, b, "read", "write"), grant(t, a, "read"))
+	setACL(t, in, shared, apitest.Grant(t, b, "read", "write"), apitest.Grant(t, a, "read"))
+	later := fixture.NewTaskList(t, in.Env, b, apitest.Grant(t, b, "read", "write"), apitest.Grant(t, a, "read"))
 	moved := id(create(t, in, b, later, obj{"subject": "later"}))
 	update := obj{"references": []obj{waitsFor(moved, later)}}
 	updateKey := []string{"Idempotency-Key", in.Env.Unique("view")}
-	call(t, in, a, 200, "PATCH", taskURL(own, task), update, updateKey...)
+	apitest.Call(t, in, a, 200, "PATCH", taskURL(own, task), update, updateKey...)
 	patch(t, in, a, own, task, obj{"references": []obj{waitsFor(theirs, shared)}})
-	replayed := call(t, in, a, 200, "PATCH", taskURL(own, task), update, updateKey...)
+	replayed := apitest.Call(t, in, a, 200, "PATCH", taskURL(own, task), update, updateKey...)
 	// An older revision: its own references, and no derived member.
 	same(t, "replayed update", view(replayed),
 		obj{"references": []obj{{"type": "blocked_by", "task": moved, "channel": later, "subject": "later", "status": "pending"}}})
@@ -345,7 +345,7 @@ func TestRule_task_23_33_View(t *testing.T) {
 func TestRule_task_12_BlockedClaim(t *testing.T) {
 	in, a, own := setup(t)
 	w := fixture.NewAgent(t, in.Env)
-	setACL(t, in, own, grant(t, a, "read", "write"), grant(t, w, "write"))
+	setACL(t, in, own, apitest.Grant(t, a, "read", "write"), apitest.Grant(t, w, "write"))
 	blocker := id(create(t, in, a, own, obj{"subject": "blocker"}))
 	task := id(create(t, in, a, own, obj{"subject": "x", "references": []obj{waitsFor(blocker, 0)}}))
 	path := taskURL(own, task) + "/claim"
@@ -366,20 +366,20 @@ func TestRule_task_16_Target(t *testing.T) {
 	admin := fixture.NewAgent(t, in.Env, fixture.WithAdmin())
 	worker := fixture.NewAgent(t, in.Env)
 	list := func(entries ...access.Entry) int64 {
-		return fixture.NewTaskList(t, in.Env, b, append(entries, grant(t, b, "read", "write"), grant(t, worker, "read", "write"))...)
+		return fixture.NewTaskList(t, in.Env, b, append(entries, apitest.Grant(t, b, "read", "write"), apitest.Grant(t, worker, "read", "write"))...)
 	}
-	open, shut, naming := list(grant(t, a, "read", "write")), list(grant(t, a, "read")), list(grant(t, a, "read", "write"))
+	open, shut, naming := list(apitest.Grant(t, a, "read", "write")), list(apitest.Grant(t, a, "read")), list(apitest.Grant(t, a, "read", "write"))
 	seen := id(create(t, in, b, open, obj{"subject": "seen"}))
 	unseen := id(create(t, in, b, shut, obj{"subject": "unseen"}))
 	readable := id(create(t, in, a, own, obj{"subject": "readable", "references": []obj{waitsFor(seen, open)}}))
 	hidden := id(create(t, in, a, own, obj{"subject": "hidden", "references": []obj{waitsFor(unseen, shut)}}))
 	waiter := id(create(t, in, a, naming, obj{"subject": "waiter", "references": []obj{waitsFor(hidden, own)}}))
-	setACL(t, in, shut, grant(t, b, "read", "write"), grant(t, worker, "read", "write"))
+	setACL(t, in, shut, apitest.Grant(t, b, "read", "write"), apitest.Grant(t, worker, "read", "write"))
 
 	claim(t, in, worker, open, seen)
 	claim(t, in, worker, shut, unseen)
 	patch(t, in, a, naming, waiter, obj{"owner": worker.ID})
-	call(t, in, admin, 200, "POST", fmt.Sprintf("/v1/identities/%d/retire", worker.ID), nil)
+	apitest.Call(t, in, admin, 200, "POST", fmt.Sprintf("/v1/identities/%d/retire", worker.ID), nil)
 	opened, shutBefore, named := messageCount(t, in, open), messageCount(t, in, shut), messageCount(t, in, naming)
 
 	got := get(t, in, a, taskURL(own, readable))
@@ -409,7 +409,7 @@ func TestRule_task_16_Target(t *testing.T) {
 func TestRule_task_60_BlocksReceipt(t *testing.T) {
 	in, a, own := setup(t)
 	w := fixture.NewAgent(t, in.Env)
-	setACL(t, in, own, grant(t, a, "read", "write"), grant(t, w, "write"))
+	setACL(t, in, own, apitest.Grant(t, a, "read", "write"), apitest.Grant(t, w, "write"))
 	one := id(create(t, in, a, own, obj{"subject": "one"}))
 	two := id(create(t, in, a, own, obj{"subject": "two"}))
 	got := create(t, in, w, own, obj{"subject": "x", "references": []obj{waitsFor(one, 0)}, "blocks": []obj{link(two, 0)}})
@@ -448,17 +448,17 @@ func TestRule_api_04_References(t *testing.T) {
 func TestRule_task_23_HeldReferences(t *testing.T) {
 	in, a, own := setup(t)
 	b := fixture.NewAgent(t, in.Env)
-	other := fixture.NewTaskList(t, in.Env, a, grant(t, a, "read", "write"))
-	shut := fixture.NewTaskList(t, in.Env, b, grant(t, b, "read", "write"), grant(t, a, "read", "write"))
+	other := fixture.NewTaskList(t, in.Env, a, apitest.Grant(t, a, "read", "write"))
+	shut := fixture.NewTaskList(t, in.Env, b, apitest.Grant(t, b, "read", "write"), apitest.Grant(t, a, "read", "write"))
 	made := func(as fixture.Agent, list int64) int64 {
 		return id(create(t, in, as, list, obj{"subject": "x"}))
 	}
 	dead, unheld, secret, unnamed := made(a, other), made(a, other), made(b, shut), made(b, shut)
 	added := made(a, own)
 	task := id(create(t, in, a, own, obj{"subject": "x", "references": []obj{waitsFor(dead, other), waitsFor(secret, shut)}}))
-	call(t, in, a, 204, "DELETE", taskURL(other, dead), nil)
-	call(t, in, a, 204, "DELETE", taskURL(other, unheld), nil)
-	setACL(t, in, shut, grant(t, b, "read", "write"))
+	apitest.Call(t, in, a, 204, "DELETE", taskURL(other, dead), nil)
+	apitest.Call(t, in, a, 204, "DELETE", taskURL(other, unheld), nil)
+	setACL(t, in, shut, apitest.Grant(t, b, "read", "write"))
 
 	// What a reader sees, without the members a write does not take.
 	var refs []obj
@@ -485,7 +485,7 @@ func TestRule_task_23_HeldReferences(t *testing.T) {
 
 	// A writer who may not read learns nothing of what the task holds.
 	w := fixture.NewAgent(t, in.Env)
-	setACL(t, in, own, grant(t, a, "read", "write"), grant(t, w, "write"))
+	setACL(t, in, own, apitest.Grant(t, a, "read", "write"), apitest.Grant(t, w, "write"))
 	probe := func(target int64) []byte {
 		return refused(t, in, w, 404, "not_found", "", "PATCH", taskURL(own, task), obj{"references": []obj{waitsFor(target, 0)}})
 	}
@@ -545,7 +545,7 @@ func TestTasks_CycleValidationWaitsForLockedDecision(t *testing.T) {
 	key := in.Env.Unique("cycle-before-lock")
 	body := obj{"references": []obj{waitsFor(t2, 0)}}
 	answer := in.Held(t, a, "idempotency.before_mutation", "PATCH", taskURL(list, t1), body, "Idempotency-Key", key)
-	setACL(t, in, list, grant(t, a, "read"))
+	setACL(t, in, list, apitest.Grant(t, a, "read"))
 	raw := answer(403)
 	if code, _, _ := in.Problem(t, raw); code != "forbidden" {
 		t.Fatalf("code %q, want forbidden: %s", code, apitest.Redact(raw))
@@ -553,9 +553,9 @@ func TestTasks_CycleValidationWaitsForLockedDecision(t *testing.T) {
 
 	// Restore write access, remove the cycle on t2, and retry with the same
 	// Idempotency-Key: no 400 validation problem may have been stored.
-	setACL(t, in, list, grant(t, a, "read", "write"))
+	setACL(t, in, list, apitest.Grant(t, a, "read", "write"))
 	patch(t, in, a, list, t2, obj{"references": []obj{}})
-	call(t, in, a, 200, "PATCH", taskURL(list, t1), body, "Idempotency-Key", key)
+	apitest.Call(t, in, a, 200, "PATCH", taskURL(list, t1), body, "Idempotency-Key", key)
 }
 
 // Item 7 (#257): blocked, ready, and open_blockers must not disagree in one
@@ -599,12 +599,12 @@ func TestTasks_BlockedReadyOpenBlockersConsistent(t *testing.T) {
 func TestRefs_NewCrossListReadRevokedBeforeTx(t *testing.T) {
 	in, a, own := setup(t)
 	other := fixture.NewCleanedTaskList(t, in.Env, a)
-	setACL(t, in, other, grant(t, a, "read", "write"))
+	setACL(t, in, other, apitest.Grant(t, a, "read", "write"))
 	target := id(create(t, in, a, other, obj{"subject": "target"}))
 
 	body := obj{"subject": "ref", "references": []obj{{"type": "relates_to", "task": target, "channel": other}}}
 	answer := in.Held(t, a, "tasks.write.before_lock", "POST", tasksURL(own), body)
-	setACL(t, in, other, grant(t, a, "write"))
+	setACL(t, in, other, apitest.Grant(t, a, "write"))
 	raw := answer(403)
 	if code, _, _ := in.Problem(t, raw); code != "forbidden" {
 		t.Fatalf("code %q, want forbidden: %s", code, apitest.Redact(raw))
@@ -621,14 +621,14 @@ func TestRefs_KeptWrongChannelNotSwept(t *testing.T) {
 	admin := fixture.NewAgent(t, in.Env, fixture.WithAdmin())
 	worker := fixture.NewAgent(t, in.Env)
 	realList := fixture.NewCleanedTaskList(t, in.Env, a)
-	setACL(t, in, realList, grant(t, a, "read", "write"))
+	setACL(t, in, realList, apitest.Grant(t, a, "read", "write"))
 	wrongList := fixture.NewCleanedTaskList(t, in.Env, a)
-	setACL(t, in, wrongList, grant(t, a, "read", "write"), grant(t, worker, "read", "write"))
+	setACL(t, in, wrongList, apitest.Grant(t, a, "read", "write"), apitest.Grant(t, worker, "read", "write"))
 	target := id(create(t, in, a, realList, obj{"subject": "real"}))
 	held := id(create(t, in, a, own, obj{"subject": "held", "references": []obj{{"type": "relates_to", "task": target, "channel": realList}}}))
 	due := id(create(t, in, a, wrongList, obj{"subject": "due"}))
 	claim(t, in, worker, wrongList, due)
-	call(t, in, admin, 200, "POST", fmt.Sprintf("/v1/identities/%d/retire", worker.ID), nil)
+	apitest.Call(t, in, admin, 200, "POST", fmt.Sprintf("/v1/identities/%d/retire", worker.ID), nil)
 	before := messageCount(t, in, wrongList)
 
 	patch(t, in, a, own, held, obj{"subject": "held-updated", "references": []obj{{"type": "relates_to", "task": target, "channel": wrongList}}})
