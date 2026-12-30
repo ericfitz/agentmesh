@@ -16,6 +16,8 @@ var ErrNotChat = errors.New("messages: only a chat message can be redacted")
 // redacted before. ports.ErrNotFound: the channel has no such message. The
 // caller holds the channel's row lock.
 //
+// The table has no tags or origin column yet; when one lands, clear it here too.
+//
 // This is the one place that changes a stored message (message-03);
 // messages_ast_test.go leaves this file out by name.
 func (s *Store) Redact(ctx context.Context, tx *sql.Tx, channelID, seq int64) (changed bool, err error) {
