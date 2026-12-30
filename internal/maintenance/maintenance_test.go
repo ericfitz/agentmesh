@@ -114,6 +114,9 @@ func TestRun(t *testing.T) {
 	f.results <- errors.New("pass failed")
 	f.next(t, answer{held: true})
 	<-f.ran
+	f.results <- errors.Join(errors.Join(errors.New("list 1"), errors.New("list 2")), errors.New("channel 3"))
+	f.next(t, answer{held: true})
+	<-f.ran
 	f.results <- nil
 	last := f.next(t, answer{})
 	stop()
@@ -124,7 +127,12 @@ func TestRun(t *testing.T) {
 		t.Errorf("released %q, want %q", got, first.holder)
 	}
 	out := log.String()
-	if strings.Count(out, "level=WARN") != 2 || !strings.Contains(out, "take failed") || !strings.Contains(out, "pass failed") {
+	for _, each := range []string{`error="list 1"`, `error="list 2"`, `error="channel 3"`} {
+		if !strings.Contains(out, each) {
+			t.Errorf("no line of its own for %s: %s", each, out)
+		}
+	}
+	if strings.Count(out, "level=WARN") != 5 || !strings.Contains(out, "take failed") || !strings.Contains(out, "pass failed") {
 		t.Errorf("log: %s", out)
 	}
 }
