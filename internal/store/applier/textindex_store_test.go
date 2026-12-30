@@ -28,8 +28,9 @@ func TestCatalog_TextIndex(t *testing.T) {
 			"CREATE INDEX ti_ix ON ti USING gin (words)"
 		if env.Engine == dialect.Oracle {
 			typ = "CLOB"
-			usable = "CREATE INDEX ti_ix ON ti (words) INDEXTYPE IS CTXSYS.CONTEXT"
-			unusable = usable + " PARAMETERS ('WORDLIST no_such_wordlist')"
+			plain := "CREATE INDEX ti_ix ON ti (words) INDEXTYPE IS CTXSYS.CONTEXT"
+			usable = plain + " PARAMETERS ('LEXER agentmesh_lexer WORDLIST agentmesh_words')"
+			unusable = plain + " PARAMETERS ('WORDLIST no_such_wordlist')"
 		}
 		f.ddl("CREATE TABLE ti (words " + typ + " NOT NULL)")
 		o := dialect.Object{Index: "ti_ix", Table: "ti", Columns: []string{"words"}, Text: true}
@@ -54,6 +55,20 @@ func TestCatalog_TextIndex(t *testing.T) {
 			t.Error("Has is true for an index that is no usable text index")
 		}
 		f.ddl("DROP INDEX ti_ix")
+		if env.Engine == dialect.Oracle {
+			f.ddl("BEGIN CTX_DDL.CREATE_PREFERENCE('agentmesh_words', 'BASIC_WORDLIST'); END;")
+			f.ddl("BEGIN CTX_DDL.SET_ATTRIBUTE('agentmesh_words', 'WILDCARD_MAXTERMS', '0'); END;")
+			f.ddl("BEGIN CTX_DDL.CREATE_PREFERENCE('agentmesh_lexer', 'BASIC_LEXER'); END;")
+			f.ddl("BEGIN CTX_DDL.SET_ATTRIBUTE('agentmesh_lexer', 'MIXED_CASE', 'NO'); END;")
+			// Built, but each without one of the two settings.
+			for _, params := range []string{"", " PARAMETERS ('LEXER agentmesh_lexer')", " PARAMETERS ('WORDLIST agentmesh_words')"} {
+				f.ddl("CREATE INDEX ti_ix ON ti (words) INDEXTYPE IS CTXSYS.CONTEXT" + params)
+				if has() {
+					t.Errorf("Has is true for a text index with%q", params)
+				}
+				f.ddl("DROP INDEX ti_ix")
+			}
+		}
 		f.ddl(usable)
 		if !has() {
 			t.Error("Has is false for the text index")
