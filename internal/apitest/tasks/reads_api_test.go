@@ -293,3 +293,29 @@ func TestRule_api_30_TaskReads(t *testing.T) {
 	first()
 	second()
 }
+
+// #255: a task read that waited on reclaim re-checks channel access before
+// returning tasks.
+func TestTaskRead_RevokedDuringSweep(t *testing.T) {
+	in, a, list := setup(t)
+	admin := fixture.NewAgent(t, in.Env, fixture.WithAdmin())
+	worker := fixture.NewAgent(t, in.Env)
+	setACL(t, in, list, grant(t, a, "read", "write"), grant(t, worker, "read", "write"))
+	task := id(create(t, in, a, list, obj{"subject": "due"}))
+	claim(t, in, worker, list, task)
+	call(t, in, admin, 200, "POST", fmt.Sprintf("/v1/identities/%d/retire", worker.ID), nil)
+
+	answer := in.Held(t, a, "tasks.sweep.locked", "GET", taskURL(list, task), nil)
+	// Revoke a's read permission (keep write = 2) while the sweep holds the
+	// channel lock so the read must re-authorize after currentForRead.
+	p := in.Env.DB.Dialect().Placeholder
+	if _, err := in.Env.Owner.ExecContext(t.Context(),
+		"UPDATE acl_identities SET permissions = "+p(1)+" WHERE channel_id = "+p(2)+" AND identity_id = "+p(3), //nolint:gosec // dialect placeholders only
+		int64(access.Write), list, a.ID); err != nil {
+		t.Fatal(err)
+	}
+	raw := answer(403)
+	if code, _, _ := in.Problem(t, raw); code != "forbidden" {
+		t.Fatalf("code %q, want forbidden: %s", code, apitest.Redact(raw))
+	}
+}

@@ -432,3 +432,35 @@ func TestRule_api_30_ACLChangeCharged(t *testing.T) {
 	}
 	t.Fatal("40 changes of a 41-entry ACL were never refused")
 }
+
+// TestChangeACL_DistinctReasons: duplicate principal and retired grantee each
+// answer their own validation reason on entries (#264).
+func TestChangeACL_DistinctReasons(t *testing.T) {
+	in := apitest.StartReal(t)
+	a, b, admin := fixture.NewAgent(t, in.Env), fixture.NewAgent(t, in.Env), fixture.NewAgent(t, in.Env, fixture.WithAdmin())
+	ch := fixture.NewChannel(t, in.Env, a, messageGrant(t, a, "read", "admin"), messageGrant(t, b, "read"))
+	if status, raw := in.Do(t, "POST", fmt.Sprintf("/v1/identities/%d/retire", b.ID), &admin, nil); status != 200 {
+		t.Fatalf("retire: %d %s", status, apitest.Redact(raw))
+	}
+	reasonOf := func(raw []byte) string {
+		t.Helper()
+		var body struct {
+			Errors []struct {
+				Member string `json:"member"`
+				Reason string `json:"reason"`
+			} `json:"errors"`
+		}
+		if err := json.Unmarshal(raw, &body); err != nil {
+			t.Fatal(err)
+		}
+		if len(body.Errors) != 1 || body.Errors[0].Member != "entries" {
+			t.Fatalf("errors = %+v", body.Errors)
+		}
+		return body.Errors[0].Reason
+	}
+	dup := reasonOf(changeACL(t, in, a, ch, 400, "validation", grant(a.ID, "read", "admin"), grant(a.ID, "read", "admin")))
+	ret := reasonOf(changeACL(t, in, a, ch, 400, "validation", grant(b.ID, "read", "write")))
+	if dup == "" || ret == "" || dup == ret {
+		t.Fatalf("expected distinct reasons, got dup=%q ret=%q", dup, ret)
+	}
+}

@@ -28,6 +28,11 @@ var (
 	ErrACL          = errors.New("channels: invalid ACL")
 	// ErrACLIdentity distinguishes an unavailable grantee from a malformed grant.
 	ErrACLIdentity = fmt.Errorf("%w: identity unavailable", ErrACL)
+	// ErrACLDuplicate, ErrACLRetired and ErrACLTooLarge distinguish the three
+	// ChangeACL validation refusals while remaining ErrACL.
+	ErrACLDuplicate = fmt.Errorf("%w: principal named more than once", ErrACL)
+	ErrACLRetired   = fmt.Errorf("%w: retired identity cannot be granted permissions", ErrACL)
+	ErrACLTooLarge  = fmt.Errorf("%w: exceeds 1000 entries", ErrACL)
 )
 
 func component(n string) (string, error) {

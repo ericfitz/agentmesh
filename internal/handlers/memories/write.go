@@ -67,7 +67,7 @@ func (h Handlers) run(ctx context.Context, p *access.Principal, w write) (api.Cr
 		// Nothing but the receipt's completion may run after the store call:
 		// the commit_order counter is held.
 		if w.status != http.StatusNoContent {
-			if out, err = body(it, access.MayRead(l.principal, l.channel, l.acl, h.d.Settings.Access), l.principal.Kind() == access.Human); err != nil {
+			if out, err = body(it, access.MayRead(l.principal, l.channel, l.acl, h.d.Settings.Access), !kit.IsAgent(l.principal)); err != nil {
 				return ports.IdemResult{}, err
 			}
 		}
@@ -103,14 +103,14 @@ func (h Handlers) replay(ctx context.Context, p access.Principal, channel int64,
 	if !access.MayRead(p, ch.View, acl, h.d.Settings.Access) {
 		return receipt(res.ID, res.Ref)
 	}
-	it, ok, err := h.s.Memories.Revision(ctx, h.d.DB.SQL(), channel, res.ID, res.Ref, p.Kind() != access.Human)
+	it, ok, err := h.s.Memories.Revision(ctx, h.d.DB.SQL(), channel, res.ID, res.Ref, kit.IsAgent(p))
 	if err != nil {
 		return api.CreateMemory201JSONResponseBody{}, err
 	}
 	if !ok {
 		return receipt(res.ID, res.Ref)
 	}
-	return body(it, true, p.Kind() == access.Human)
+	return body(it, true, !kit.IsAgent(p))
 }
 
 // CreateMemory adds a memory to a memory channel (memory-01).

@@ -282,6 +282,13 @@ func TestSweep_Unfinished(t *testing.T) {
 		if n := reclaimed(t, env, list); n != 3 {
 			t.Fatalf("reclaimed %d", n)
 		}
+
+		// Exactly batch*sweeps due tasks finishes without a needless ErrUnfinished (#255).
+		exact, _ := dueTasks(t, env, 2)
+		check(t, s.Current(t.Context(), exact))
+		if n := reclaimed(t, env, exact); n != 2 {
+			t.Fatalf("exact reclaimed %d, want 2", n)
+		}
 	})
 }
 
