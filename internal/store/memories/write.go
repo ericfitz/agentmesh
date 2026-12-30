@@ -187,7 +187,7 @@ func (s *Store) write(ctx context.Context, tx *sql.Tx, a Actor, r messages.Memor
 	if err := messages.CheckSender(a.Sender, session); err != nil {
 		return Item{}, err
 	}
-	_, size := messages.MemorySizes(r)
+	size := messages.MemorySize(r)
 	if err := a.Charge(size); err != nil {
 		return Item{}, err
 	}
