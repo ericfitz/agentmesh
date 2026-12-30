@@ -64,6 +64,10 @@ func (f *fake) pass(ctx context.Context) error {
 	}
 }
 
+// testInterval leaves a pass, which has three of them, room for the test's
+// steps.
+const testInterval = 100 * time.Millisecond
+
 // start runs the loop until the test calls stop, which waits for it.
 func start(t *testing.T) (f *fake, log *bytes.Buffer, stop func()) {
 	t.Helper()
@@ -76,7 +80,7 @@ func start(t *testing.T) (f *fake, log *bytes.Buffer, stop func()) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		Run(ctx, f, time.Millisecond, f.pass, slog.New(slog.NewTextHandler(log, nil)))
+		Run(ctx, f, testInterval, f.pass, slog.New(slog.NewTextHandler(log, nil)))
 	}()
 	return f, log, func() { cancel(); <-done }
 }
@@ -105,7 +109,7 @@ func TestRun(t *testing.T) {
 	select {
 	case <-f.takes:
 		t.Fatal("a tick while a pass runs")
-	case <-time.After(20 * time.Millisecond):
+	case <-time.After(testInterval + testInterval/2):
 	}
 	f.results <- errors.New("pass failed")
 	f.next(t, answer{held: true})
@@ -113,7 +117,7 @@ func TestRun(t *testing.T) {
 	f.results <- nil
 	last := f.next(t, answer{})
 	stop()
-	if first.holder == "" || first != last || first.ttl != 3*time.Millisecond {
+	if first.holder == "" || first != last || first.ttl != 3*testInterval {
 		t.Errorf("takes %+v and %+v", first, last)
 	}
 	if got := <-f.released; got != first.holder {
@@ -122,6 +126,38 @@ func TestRun(t *testing.T) {
 	out := log.String()
 	if strings.Count(out, "level=WARN") != 2 || !strings.Contains(out, "take failed") || !strings.Contains(out, "pass failed") {
 		t.Errorf("log: %s", out)
+	}
+}
+
+// A pass that outlives its lease would run beside another replica's.
+func TestRun_PassEndsWithLease(t *testing.T) {
+	f := &fake{takes: make(chan take), answers: make(chan answer), released: make(chan string, 1)}
+	left := make(chan time.Duration, 1)
+	ended := make(chan error, 1)
+	pass := func(ctx context.Context) error {
+		deadline, ok := ctx.Deadline()
+		if !ok {
+			left <- 0
+			return nil
+		}
+		left <- time.Until(deadline)
+		<-ctx.Done()
+		ended <- ctx.Err()
+		return nil
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		Run(ctx, f, testInterval, pass, slog.New(slog.DiscardHandler))
+	}()
+	defer func() { cancel(); <-done }()
+	f.next(t, answer{held: true})
+	if d := <-left; d <= 0 || d > 3*testInterval {
+		t.Fatalf("the pass has %v, want at most the lease of %v", d, 3*testInterval)
+	}
+	if err := <-ended; !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("the pass ended with %v", err)
 	}
 }
 
