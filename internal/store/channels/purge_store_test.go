@@ -297,6 +297,32 @@ func TestRule_channel_12_PurgeAllData(t *testing.T) {
 	})
 }
 
+// Hidden channels do not count against the subscription limit, so their
+// cursors go with the delete, not with the purge (ADR 0005 Decision 60).
+func TestRule_channel_12_HideDropsCursors(t *testing.T) {
+	storetest.EachEngine(t, func(t *testing.T, env *storetest.Env) {
+		owner := fixture.NewAgent(t, env)
+		acl := access.NewEntry(owner.ID, "", access.Read|access.Write|access.Admin)
+		gone, kept := fixture.NewChannel(t, env, owner, acl), fixture.NewChannel(t, env, owner, acl)
+		subscribeAndOpen(t, env, gone, owner)
+		subscribeAndOpen(t, env, kept, owner)
+		cursors := func(ch int64) int64 {
+			return countQuery(t, env.DB, "SELECT COUNT(*) FROM cursors c JOIN subscriptions s ON s.id = c.subscription_id WHERE s.channel_id = "+env.DB.Dialect().Placeholder(1), ch)
+		}
+		live := cursors(kept)
+		if cursors(gone) == 0 || live == 0 {
+			t.Fatal("expected cursors on both channels")
+		}
+		hide(t, env, gone)
+		if n := cursors(gone); n != 0 {
+			t.Errorf("hidden channel keeps %d cursors", n)
+		}
+		if n := cursors(kept); n != live {
+			t.Errorf("live channel has %d cursors, want %d", n, live)
+		}
+	})
+}
+
 func TestRule_channel_12_PurgeConcurrentOverlap(t *testing.T) {
 	storetest.EachEngine(t, func(t *testing.T, env *storetest.Env) {
 		db := env.DB
