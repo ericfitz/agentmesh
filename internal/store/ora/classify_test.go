@@ -127,6 +127,25 @@ func TestClassify_Codes(t *testing.T) {
 	})
 }
 
+// TestClassify_TextIndex: a text search wraps a cancel and a snapshot too old
+// in ORA-29902.
+func TestClassify_TextIndex(t *testing.T) {
+	wrapped := func(inner string) error {
+		return fmt.Errorf("op: %w", &network.OracleError{ErrCode: 29902, ErrMsg: "ORA-29902: error in executing ODCIIndexStart() routine\n" + inner})
+	}
+	cancel := wrapped("ORA-01013: user requested cancel of current operation")
+	old := wrapped("ORA-01555: snapshot too old: rollback segment number 7 with name \"_SYSSMU7$\" too small")
+	other := wrapped("ORA-20000: Oracle Text error:\nDRG-50901: text query parser syntax error on line 1, column 1")
+	check(t, []row{
+		{"a snapshot too old", old, dialect.Serialization},
+		{"a cancel", cancel, dialect.Other},
+		{"another inner error", other, dialect.Other},
+	})
+	if !CallCanceled(cancel) || CallCanceled(old) || CallCanceled(other) {
+		t.Error("CallCanceled: want true for the wrapped cancel only")
+	}
+}
+
 // TestClassify_DriverText: go-ora reports these lost or refused connections as
 // plain text with no ORA- code (#243). The errors come from the driver itself,
 // so a driver upgrade that rewords one fails here instead of answering 500.

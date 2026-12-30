@@ -32,7 +32,7 @@ func Classify(err error) dialect.Class {
 	}
 	var oe *network.OracleError
 	if errors.As(err, &oe) {
-		return codeClass(oe.ErrCode)
+		return codeClass(errCode(oe))
 	}
 	if errors.Is(err, network.ErrConnReset) {
 		return dialect.Other
@@ -49,9 +49,24 @@ func Classify(err error) dialect.Class {
 func CallCanceled(err error) bool {
 	var oe *network.OracleError
 	if errors.As(err, &oe) {
-		return oe.ErrCode == 1013
+		return errCode(oe) == 1013
 	}
 	return errors.Is(err, network.ErrConnReset)
+}
+
+// errCode is oe's ORA- code. A text search reports a cancel or a snapshot too
+// old inside ORA-29902 (error in executing ODCIIndexStart), as a further line
+// of the message; those two codes are taken from there.
+func errCode(oe *network.OracleError) int {
+	if oe.ErrCode == 29902 {
+		switch {
+		case strings.Contains(oe.ErrMsg, "ORA-01013:"):
+			return 1013
+		case strings.Contains(oe.ErrMsg, "ORA-01555:"):
+			return 1555
+		}
+	}
+	return oe.ErrCode
 }
 
 // lostText reports whether err's tree holds an error whose text go-ora uses
