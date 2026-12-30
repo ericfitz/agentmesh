@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/http"
 	"slices"
 
@@ -257,7 +258,7 @@ func (h Handlers) ChangeAcl(ctx context.Context, req api.ChangeAclRequestObject)
 }
 
 // RenameChannel changes the name and nothing else (channel-11).
-func (h Handlers) RenameChannel(ctx context.Context, req api.RenameChannelRequestObject) (api.RenameChannelResponseObject, error) {
+func (h Handlers) RenameChannel(ctx context.Context, req api.RenameChannelRequestObject) (_ api.RenameChannelResponseObject, err error) {
 	p, err := kit.Principal(ctx)
 	if err != nil {
 		return nil, err
@@ -274,6 +275,9 @@ func (h Handlers) RenameChannel(ctx context.Context, req api.RenameChannelReques
 		return nil, problem.New(dec.Code(), dec.Refusal())
 	}
 	kit.NoteChannel(ctx, ch.View)
+	attempt := kit.BeginAttempt(ctx, h.d.Log, "rename_channel")
+	defer attempt.Finish(&err)
+	attempt.Target(targetID(req.ChannelId))
 	header := req.Params.AgentmeshSession
 	if ch.View.Kind() == access.ChannelInbox {
 		return nil, kit.SessionBeforeError(ctx, h.d, p, header, inboxFixed())
@@ -281,7 +285,7 @@ func (h Handlers) RenameChannel(ctx context.Context, req api.RenameChannelReques
 	if req.Body == nil {
 		return nil, kit.SessionBeforeError(ctx, h.d, p, header, invalid("name", "required"))
 	}
-	out, _, err := h.manage(ctx, &p, manage{
+	out, replayed, err := h.manage(ctx, &p, manage{
 		op: "rename_channel", channel: req.ChannelId, status: http.StatusOK,
 		session: func(ctx context.Context) (*access.SessionView, error) { return kit.Session(ctx, h.d, p, header) },
 		lock: func(ctx context.Context, tx *sql.Tx) (managed, error) {
@@ -324,6 +328,9 @@ func (h Handlers) RenameChannel(ctx context.Context, req api.RenameChannelReques
 			return out, h.appendEvent(ctx, tx, l, session, "notice", detail)
 		},
 	})
+	if replayed {
+		attempt.Skip() // the first attempt was audited
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -517,7 +524,7 @@ func (h Handlers) SetChannelRetention(ctx context.Context, req api.SetChannelRet
 }
 
 // RedactMessage removes a chat message's text for good (message-34).
-func (h Handlers) RedactMessage(ctx context.Context, req api.RedactMessageRequestObject) (api.RedactMessageResponseObject, error) {
+func (h Handlers) RedactMessage(ctx context.Context, req api.RedactMessageRequestObject) (_ api.RedactMessageResponseObject, err error) {
 	p, err := kit.Principal(ctx)
 	if err != nil {
 		return nil, err
@@ -534,8 +541,12 @@ func (h Handlers) RedactMessage(ctx context.Context, req api.RedactMessageReques
 		return nil, problem.New(dec.Code(), dec.Refusal())
 	}
 	kit.NoteChannel(ctx, ch.View)
+	attempt := kit.BeginAttempt(ctx, h.d.Log, "redact_message")
+	defer attempt.Finish(&err)
+	attempt.Target(targetID(req.ChannelId))
+	attempt.Attr(slog.Int64("seq", req.Seq))
 	header := req.Params.AgentmeshSession
-	_, _, err = h.manage(ctx, &p, manage{
+	_, replayed, err := h.manage(ctx, &p, manage{
 		op: "redact_message", channel: req.ChannelId, status: http.StatusNoContent,
 		session: func(ctx context.Context) (*access.SessionView, error) { return kit.Session(ctx, h.d, p, header) },
 		lock: func(ctx context.Context, tx *sql.Tx) (managed, error) {
@@ -571,6 +582,9 @@ func (h Handlers) RedactMessage(ctx context.Context, req api.RedactMessageReques
 			return api.Channel{}, h.appendEvent(ctx, tx, l, session, "notice", detail)
 		},
 	})
+	if replayed {
+		attempt.Skip() // the first attempt was audited
+	}
 	if err != nil {
 		return nil, err
 	}
