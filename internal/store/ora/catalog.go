@@ -53,8 +53,8 @@ ORDER BY c.table_name, c.column_id`
 // are the engine's own. A text index is a CTXSYS.CONTEXT index whose build
 // succeeded: a failed or cut-off one stays behind under its name, and both
 // statuses must say VALID. It must also hold the unlimited prefix expansion and
-// the BASIC_LEXER attribute that the applier sets, so one rebuilt by hand
-// without them is not taken for it. The CTX_USER_ views answer for the session
+// a lexer whose MIXED_CASE was set, as the applier's are, so one rebuilt by
+// hand without the two preferences is not taken for it. The CTX_USER_ views answer for the session
 // user, which is the owner.
 const oraIndexes = `SELECT i.table_name, i.index_name, i.uniqueness,
 	CASE WHEN i.ityp_owner = 'CTXSYS' AND i.ityp_name = 'CONTEXT'
