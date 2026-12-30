@@ -61,6 +61,10 @@ func TestRule_delivery_08_HeaderOnEveryWrite(t *testing.T) {
 			}
 			// Set the lease against the database clock just before each request.
 			// A refusal must leave the selected lease untouched.
+			// One snapshot before all the refusals and one after them: reading
+			// every table around each request is most of this test's time on
+			// Oracle. The sessions table, which the lease moves change, is
+			// compared around each request instead.
 			write := func(sid string, offset time.Duration, want int) []byte {
 				t.Helper()
 				row, ok := delivery.ParseSessionID(sid)
@@ -69,7 +73,7 @@ func TestRule_delivery_08_HeaderOnEveryWrite(t *testing.T) {
 				}
 				fixture.MoveSessionLease(t, in.Env, row, offset)
 				before := fixture.ReadSessionLease(t, in.Env.DB, row)
-				rows := snapshotTables(t, in)
+				sessions := rowHashes(t, in, "sessions")
 				st, raw := r.do(t, in, &caller, "Agentmesh-Session", sid)
 				after := fixture.ReadSessionLease(t, in.Env.DB, row)
 				if st != want {
@@ -87,27 +91,34 @@ func TestRule_delivery_08_HeaderOnEveryWrite(t *testing.T) {
 					if !after.Equal(before) {
 						t.Fatal("refusal changed the selected lease")
 					}
-					assertTablesUnchanged(t, in, rows)
+					if !maps.Equal(sessions, rowHashes(t, in, "sessions")) {
+						t.Fatal("refusal changed sessions")
+					}
 				}
 				if want < 400 && !after.After(before) {
 					t.Fatal("live session lease did not advance")
 				}
 				return raw
 			}
+			rows := snapshotTables(t, in)
+			delete(rows, "sessions")
 			// 40s stays below the 60s lease.
 			live := write(foreign, 40*time.Second, 404)
 			lapsed := write(foreign, -time.Minute, 404)
 			expired := write(gone, -48*time.Hour, 404)
-			rows := snapshotTables(t, in)
+			sessions := rowHashes(t, in, "sessions")
 			st, never := r.do(t, in, &caller, "Agentmesh-Session", delivery.FormatSessionID(absentID))
 			if st != 404 || !bytes.Equal(live, never) {
 				t.Fatal("a never-existed session differs from a foreign one")
 			}
-			assertTablesUnchanged(t, in, rows)
+			if !maps.Equal(sessions, rowHashes(t, in, "sessions")) {
+				t.Fatal("a never-existed session changed sessions")
+			}
 			if !bytes.Equal(live, lapsed) || !bytes.Equal(live, expired) {
 				t.Fatal("session state changed the not_found body")
 			}
 			write(own, -time.Minute, 409)
+			assertTablesUnchanged(t, in, rows)
 			ok := shapeStatus(id)
 			write(own, 40*time.Second, ok)
 			if st, _ := unnamed[id].do(t, in, &caller); st != ok {
