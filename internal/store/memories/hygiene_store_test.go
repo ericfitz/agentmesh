@@ -178,6 +178,28 @@ func TestRule_memory_40(t *testing.T) {
 	})
 }
 
+func TestRule_memory_44_PruneDeletesNothing(t *testing.T) {
+	storetest.EachEngine(t, func(t *testing.T, env *storetest.Env) {
+		_, memory, _ := made(t, env)
+		put(t, env, memory, row{Served: 5, Grace: 3 * day})
+		p := env.DB.Dialect().Placeholder
+		q := "SELECT COUNT(*) FROM memories h JOIN messages m ON m.memory_id = h.id" +
+			" JOIN memory_revisions r ON r.memory_id = h.id AND r.revision = m.memory_revision" +
+			" JOIN search_items s ON s.id = h.search_id WHERE h.id = " + p(1)
+		kept := func() (n int) {
+			check(t, env.Owner.QueryRowContext(t.Context(), q, memory).Scan(&n))
+			return n
+		}
+		if n := kept(); n != 1 {
+			t.Fatalf("%d rows before the pass", n)
+		}
+		check(t, NewStore(env.DB).Prune(t.Context(), Limits{NoiseServes: 3, NoiseDays: 2}))
+		if !get(t, env, memory).Pruned || kept() != 1 {
+			t.Fatalf("pruned %v, %d rows: want it marked and all of it kept", get(t, env, memory).Pruned, kept())
+		}
+	})
+}
+
 func TestRule_memory_04_Flag(t *testing.T) {
 	before := row{Served: 7, Used: 2, GraceServed: 1, FlaggedServed: 3, Grace: 40 * day, Accessed: day, UsedAt: ago(2 * day), Flagged: ago(3 * day)}
 	storetest.EachEngine(t, func(t *testing.T, env *storetest.Env) {

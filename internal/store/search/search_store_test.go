@@ -71,20 +71,6 @@ func write(t *testing.T, env *storetest.Env, a fixture.Agent, do func(tx *sql.Tx
 	}))
 }
 
-// indexed requires that the item of table's row id is found by the first word of
-// text, if it has one.
-func indexed(t *testing.T, env *storetest.Env, table, key string, id int64, text string) {
-	t.Helper()
-	w := strings.Fields(strings.Trim(text, "!"))
-	if len(w) == 0 {
-		return
-	}
-	var row int64
-	stmt := "SELECT search_id FROM " + table + " WHERE " + key + " = " + env.DB.Dialect().Placeholder(1)
-	check(t, env.Owner.QueryRowContext(t.Context(), stmt, id).Scan(&row))
-	fixture.MustMatch(t, env, row, w[0])
-}
-
 func chat(t *testing.T, env *storetest.Env, a fixture.Agent, ch int64, content string) (seq int64) {
 	t.Helper()
 	write(t, env, a, func(tx *sql.Tx, who access.IdentityView) error {
@@ -92,7 +78,6 @@ func chat(t *testing.T, env *storetest.Env, a fixture.Agent, ch int64, content s
 		seq = out.Seq
 		return err
 	})
-	indexed(t, env, "messages", "seq", seq, content)
 	return seq
 }
 
@@ -106,7 +91,6 @@ func memory(t *testing.T, env *storetest.Env, a fixture.Agent, ch int64, content
 		it, err = memories.NewStore(env.DB).Create(t.Context(), tx, ch, memoryActor(who), memories.New{Content: content, Tags: tags})
 		return err
 	})
-	indexed(t, env, "memories", "id", it.MemoryID, content)
 	return it
 }
 
@@ -122,7 +106,6 @@ func task(t *testing.T, env *storetest.Env, a fixture.Agent, list int64, n tasks
 		it, err = taskStore(env).Create(t.Context(), tx, list, taskActor(who), n)
 		return err
 	})
-	indexed(t, env, "tasks", "id", it.TaskID, n.Subject)
 	return it
 }
 
@@ -221,8 +204,8 @@ func TestRule_search_21(t *testing.T) {
 
 // TestRule_search_20_OtherTeam: what another team writes changes no hit, score,
 // order or next, although it holds the same words and many more under the same
-// prefix. On Oracle the first answers are normally from rows the index has
-// not taken up, and the second from a synced index.
+// prefix. On Oracle the answers are compared while the other team's rows are
+// normally still waiting for the index sync, and again from a synced index.
 func TestRule_search_20_OtherTeam(t *testing.T) {
 	storetest.EachEngine(t, func(t *testing.T, env *storetest.Env) {
 		var teams [2]struct {
@@ -282,19 +265,22 @@ func TestRule_search_20_OtherTeam(t *testing.T) {
 		}
 		memory(t, env, them.a, them.mem, many, tag)
 		task(t, env, them.a, them.tasks, tasks.NewTask{Subject: w + " " + pre + "aa", Description: many})
-		if env.Engine == dialect.Oracle {
-			ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
-			defer cancel()
-			if _, err := env.Owner.ExecContext(ctx, "BEGIN CTX_DDL.SYNC_INDEX('sitem_words_ix'); END;"); err != nil {
-				t.Fatal(err)
+		same := func(when string) {
+			for i, got := range answers() {
+				was := before[i]
+				if !slices.Equal(got.seqs, was.seqs) || !slices.Equal(got.scores, was.scores) || got.next != was.next {
+					t.Errorf("%s: answer %d changed: %+v, was %+v", when, i, got, was)
+				}
 			}
 		}
+		same("before the sync")
+		fixture.SyncIndex(t, env)
+		same("after the sync")
 
-		for i, got := range answers() {
-			was := before[i]
-			if !slices.Equal(got.seqs, was.seqs) || !slices.Equal(got.scores, was.scores) || got.next != was.next {
-				t.Errorf("answer %d changed: %+v, was %+v", i, got, was)
-			}
+		// The own team's write made after the sync is found at once.
+		late := chat(t, env, us.a, us.ch, w)
+		if got := seqs(t, env, ask(t, env, us.a, w)); !slices.Contains(got, late) {
+			t.Errorf("own write after the sync: hits %v, want %d among them", got, late)
 		}
 	})
 }
@@ -407,6 +393,36 @@ func TestRule_task_52_Search(t *testing.T) {
 		wantSet(t, "the top task deferred", seqs(t, env, p), passed.Seq)
 		p.Deferred = true
 		wantSet(t, "deferred asked for", seqs(t, env, p), deepest.Seq, comment.Seq, timed.Seq, passed.Seq)
+	})
+}
+
+// brokenQueryer sends the search statement with a table that does not exist.
+type brokenQueryer struct {
+	dialect.Queryer
+	table string
+}
+
+func (b brokenQueryer) QueryContext(ctx context.Context, stmt string, args ...any) (*sql.Rows, error) {
+	return b.Queryer.QueryContext(ctx, strings.ReplaceAll(stmt, "search_items", b.table), args...)
+}
+
+// An engine error inside the statement fails the search, with no hit, no next
+// and none of the engine's text, which can hold the words of a query.
+func TestSearch_EngineError(t *testing.T) {
+	storetest.EachEngine(t, func(t *testing.T, env *storetest.Env) {
+		a := fixture.NewAgent(t, env)
+		w := word(env)
+		chat(t, env, a, fixture.NewChannel(t, env, a), w)
+		s := search.NewStore(env.DB, channels.NewStore(env.DB), messages.NewStore(env.DB))
+		p := ask(t, env, a, w)
+		p.Limit = 50
+		hits, next, err := s.Search(t.Context(), brokenQueryer{env.DB.SQL(), w}, p)
+		if err == nil || len(hits) != 0 || next != 0 {
+			t.Fatalf("%d hits, next %d, error %v", len(hits), next, err)
+		}
+		if strings.Contains(strings.ToLower(err.Error()), w) {
+			t.Errorf("the error holds the engine's text: %v", err)
+		}
 	})
 }
 

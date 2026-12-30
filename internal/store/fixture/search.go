@@ -3,7 +3,9 @@
 package fixture
 
 import (
+	"context"
 	"testing"
+	"time"
 
 	"github.com/ericfitz/agentmesh/internal/store/dialect"
 	"github.com/ericfitz/agentmesh/internal/store/storetest"
@@ -64,6 +66,21 @@ func Matches(t *testing.T, env *storetest.Env, id int64, query string) bool {
 		t.Fatal(env.DB.Describe("fixture: search", err))
 	}
 	return n == 1
+}
+
+// SyncIndex brings the Oracle text index up to date now, so that a search
+// reads the index and not the rows still waiting for it. PostgreSQL keeps its
+// index in the writing transaction.
+func SyncIndex(t *testing.T, env *storetest.Env) {
+	t.Helper()
+	if env.Engine != dialect.Oracle {
+		return
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	if _, err := env.Owner.ExecContext(ctx, "BEGIN CTX_DDL.SYNC_INDEX('sitem_words_ix'); END;"); err != nil {
+		t.Fatal(env.DB.Describe("fixture: sync index", err))
+	}
 }
 
 // MustMatch requires that search row id matches query now: a committed row is

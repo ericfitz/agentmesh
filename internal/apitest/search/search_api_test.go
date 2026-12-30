@@ -306,17 +306,21 @@ func TestRule_search_20_API(t *testing.T) {
 			t.Errorf("own hits %v, want %d", got, c.seq)
 		}
 	}
-	// Another team's channel answers as an unknown one does.
-	raw := func(ch int64) []byte {
-		status, raw := in.Do(t, "POST", path, &one, obj{"query": w, "channels": []int64{ch}})
+	// Another team's channel or identity answers as an unknown one does.
+	raw := func(filter string, value any) []byte {
+		status, raw := in.Do(t, "POST", path, &one, obj{"query": w, filter: value})
 		if status != 200 {
 			t.Fatalf("HTTP %d", status)
 		}
 		return raw
 	}
-	theirs, unknown := raw(twoCh), raw(987654321)
+	theirs, unknown := raw("channels", []int64{twoCh}), raw("channels", []int64{987654321})
 	if !bytes.Equal(theirs, unknown) || len(search(t, in, one, obj{"query": w, "channels": []int64{twoCh}}).Items) != 0 {
 		t.Errorf("another team's channel: %s, unknown: %s", apitest.Redact(theirs), apitest.Redact(unknown))
+	}
+	theirs, unknown = raw("sender", two.ID), raw("sender", 987654321)
+	if !bytes.Equal(theirs, unknown) || len(search(t, in, one, obj{"query": w, "sender": two.ID}).Items) != 0 {
+		t.Errorf("another team's identity: %s, unknown: %s", apitest.Redact(theirs), apitest.Redact(unknown))
 	}
 }
 

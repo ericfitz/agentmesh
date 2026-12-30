@@ -300,6 +300,40 @@ func TestRule_access_25_EntryBound(t *testing.T) {
 	})
 }
 
+// A channel that holds the most entries an ACL may hold is read whole, takes a
+// change of one of them and refuses one more.
+func TestRule_access_25_Full(t *testing.T) {
+	storetest.EachEngine(t, func(t *testing.T, env *storetest.Env) {
+		a := fixture.NewAgent(t, env)
+		id := fixture.NewChannel(t, env, a, []access.Entry{}...)
+		prefix := env.Unique("full")
+		p := env.DB.Dialect().Placeholder
+		// One statement each: 1000 identities made one by one are minutes on Oracle.
+		people := "INSERT INTO identities (name, kind, admin, created_at) SELECT " + p(1) + " || n, 'agent', false, now() FROM generate_series(1, 1000) n"
+		if env.Engine == dialect.Oracle {
+			people = "INSERT INTO identities (name, kind, admin, created_at) SELECT " + p(1) +
+				" || LEVEL, 'agent', 0, SYS_EXTRACT_UTC(SYSTIMESTAMP) FROM dual CONNECT BY LEVEL <= 1000"
+		}
+		ownerExec(t, env, people, prefix)
+		ownerExec(t, env, "INSERT INTO acl_identities (channel_id, identity_id, permissions) SELECT "+p(1)+", id, 1 FROM identities WHERE name LIKE "+p(2), id, prefix+"%")
+		got, err := channels.NewStore(env.DB).ACL(t.Context(), env.DB.SQL(), id)
+		check(t, err)
+		if len(got) != 1000 {
+			t.Fatalf("read %d entries", len(got))
+		}
+		who := caller(t, env, a)
+		both := access.NewEntry(got[999].IdentityID(), "", access.Read|access.Write)
+		_, after, err := changeACL(t.Context(), env, who, id, both)
+		check(t, err)
+		if len(after) != 1000 || !slices.Contains(after, both) {
+			t.Fatalf("after a change: %d entries", len(after))
+		}
+		if _, _, err := changeACL(t.Context(), env, who, id, access.NewEntry(a.ID, "", access.Read)); !errors.Is(err, channels.ErrACL) {
+			t.Fatalf("entry 1001: %v, want ErrACL", err)
+		}
+	})
+}
+
 func TestChannels_InvalidACL(t *testing.T) {
 	storetest.EachEngine(t, func(t *testing.T, env *storetest.Env) {
 		e := access.NewEntry(0, "everyone", access.Read)
