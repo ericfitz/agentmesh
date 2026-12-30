@@ -117,7 +117,7 @@ func (s *Store) ChangeACL(ctx context.Context, tx *sql.Tx, p access.Principal, i
 	for _, e := range changes {
 		g := granteeOf(e)
 		if seen[g] {
-			return nil, nil, ErrACL
+			return nil, nil, ErrACLDuplicate
 		}
 		seen[g] = true
 		have, want := held[g], e.Permissions()
@@ -126,7 +126,7 @@ func (s *Store) ChangeACL(ctx context.Context, tx *sql.Tx, p access.Principal, i
 		}
 		v := rows[g.id]
 		if g.group == "" && v.Retired() && want != 0 {
-			return nil, nil, ErrACL
+			return nil, nil, ErrACLRetired
 		}
 		protected := g.group != "" || v.Kind() == access.Human || v.Admin()
 		if protected && have&^want != 0 && p.Kind() == access.Agent && !p.Admin() {
@@ -142,7 +142,7 @@ func (s *Store) ChangeACL(ctx context.Context, tx *sql.Tx, p access.Principal, i
 		}
 	}
 	if count > maxACL {
-		return nil, nil, ErrACL
+		return nil, nil, ErrACLTooLarge
 	}
 	if len(drop)+len(add) == 0 {
 		return before, before, nil

@@ -39,14 +39,19 @@ type managed struct {
 	channel   channels.Channel
 }
 
-// lockChannel locks the channel's row and reads its ACL under it.
-func (h Handlers) lockChannel(ctx context.Context, tx *sql.Tx, id int64) (channels.Channel, []access.Entry, error) {
+// lockChannel locks the channel's row and reads its ACL and the caller's
+// subscription under it.
+func (h Handlers) lockChannel(ctx context.Context, tx *sql.Tx, callerID, id int64) (channels.Channel, []access.Entry, bool, error) {
 	ch, err := h.s.Channels.LockLive(ctx, tx, id)
 	if err != nil {
-		return channels.Channel{}, nil, err
+		return channels.Channel{}, nil, false, err
 	}
 	acl, err := h.s.Channels.ACL(ctx, tx, id)
-	return ch, acl, err
+	if err != nil {
+		return channels.Channel{}, nil, false, err
+	}
+	sub, err := h.s.Channels.IsSubscribed(ctx, tx, callerID, id)
+	return ch, acl, sub, err
 }
 
 // manage runs m once per Idempotency-Key. A replay is authorized again and
@@ -197,11 +202,11 @@ func (h Handlers) ChangeAcl(ctx context.Context, req api.ChangeAclRequestObject)
 			if err != nil {
 				return managed{}, err
 			}
-			ch, acl, err := h.lockChannel(ctx, tx, req.ChannelId)
+			ch, acl, lockedSub, err := h.lockChannel(ctx, tx, lp.IdentityID(), req.ChannelId)
 			if err != nil {
 				return managed{}, err
 			}
-			current, err := access.DecideChannel(&lp, "change_acl", ch.View, acl, sub, h.d.Settings.Access)
+			current, err := access.DecideChannel(&lp, "change_acl", ch.View, acl, lockedSub, h.d.Settings.Access)
 			if err != nil {
 				return managed{}, err
 			}
@@ -220,8 +225,14 @@ func (h Handlers) ChangeAcl(ctx context.Context, req api.ChangeAclRequestObject)
 			switch {
 			case errors.Is(err, channels.ErrProtected):
 				return api.Channel{}, problem.New(problem.Forbidden, "Only a human or an administrator may take permissions from this entry.")
+			case errors.Is(err, channels.ErrACLDuplicate):
+				return api.Channel{}, invalid("entries", "a principal may only be named once")
+			case errors.Is(err, channels.ErrACLRetired):
+				return api.Channel{}, invalid("entries", "cannot grant permissions to a retired identity")
+			case errors.Is(err, channels.ErrACLTooLarge):
+				return api.Channel{}, invalid("entries", "at most 1000 entries")
 			case errors.Is(err, channels.ErrACL):
-				return api.Channel{}, invalid("entries", "a principal named twice, a grant to a retired identity, or more than 1000 entries")
+				return api.Channel{}, invalid("entries", "invalid ACL entries")
 			case err != nil:
 				return api.Channel{}, err
 			}
@@ -292,11 +303,11 @@ func (h Handlers) RenameChannel(ctx context.Context, req api.RenameChannelReques
 			if err != nil {
 				return managed{}, err
 			}
-			ch, acl, err := h.lockChannel(ctx, tx, req.ChannelId)
+			ch, acl, lockedSub, err := h.lockChannel(ctx, tx, lp.IdentityID(), req.ChannelId)
 			if err != nil {
 				return managed{}, err
 			}
-			current, err := access.DecideChannel(&lp, "rename_channel", ch.View, acl, sub, h.d.Settings.Access)
+			current, err := access.DecideChannel(&lp, "rename_channel", ch.View, acl, lockedSub, h.d.Settings.Access)
 			if err != nil {
 				return managed{}, err
 			}
@@ -368,11 +379,11 @@ func (h Handlers) DeleteChannel(ctx context.Context, req api.DeleteChannelReques
 			if err != nil {
 				return managed{}, err
 			}
-			ch, acl, err := h.lockChannel(ctx, tx, req.ChannelId)
+			ch, acl, lockedSub, err := h.lockChannel(ctx, tx, lp.IdentityID(), req.ChannelId)
 			if err != nil {
 				return managed{}, err
 			}
-			current, err := access.DecideChannel(&lp, "delete_channel", ch.View, acl, sub, h.d.Settings.Access)
+			current, err := access.DecideChannel(&lp, "delete_channel", ch.View, acl, lockedSub, h.d.Settings.Access)
 			if err != nil {
 				return managed{}, err
 			}
@@ -427,11 +438,11 @@ func (h Handlers) SetChannelCatchupBound(ctx context.Context, req api.SetChannel
 			if err != nil {
 				return managed{}, err
 			}
-			ch, acl, err := h.lockChannel(ctx, tx, req.ChannelId)
+			ch, acl, lockedSub, err := h.lockChannel(ctx, tx, lp.IdentityID(), req.ChannelId)
 			if err != nil {
 				return managed{}, err
 			}
-			current, err := access.DecideChannel(&lp, "set_channel_catchup_bound", ch.View, acl, sub, h.d.Settings.Access)
+			current, err := access.DecideChannel(&lp, "set_channel_catchup_bound", ch.View, acl, lockedSub, h.d.Settings.Access)
 			if err != nil {
 				return managed{}, err
 			}
@@ -488,11 +499,11 @@ func (h Handlers) SetChannelRetention(ctx context.Context, req api.SetChannelRet
 			if err != nil {
 				return managed{}, err
 			}
-			ch, acl, err := h.lockChannel(ctx, tx, req.ChannelId)
+			ch, acl, lockedSub, err := h.lockChannel(ctx, tx, lp.IdentityID(), req.ChannelId)
 			if err != nil {
 				return managed{}, err
 			}
-			current, err := access.DecideChannel(&lp, "set_channel_retention", ch.View, acl, sub, h.d.Settings.Access)
+			current, err := access.DecideChannel(&lp, "set_channel_retention", ch.View, acl, lockedSub, h.d.Settings.Access)
 			if err != nil {
 				return managed{}, err
 			}
@@ -543,11 +554,11 @@ func (h Handlers) RedactMessage(ctx context.Context, req api.RedactMessageReques
 			if err != nil {
 				return managed{}, err
 			}
-			ch, acl, err := h.lockChannel(ctx, tx, req.ChannelId)
+			ch, acl, lockedSub, err := h.lockChannel(ctx, tx, lp.IdentityID(), req.ChannelId)
 			if err != nil {
 				return managed{}, err
 			}
-			current, err := access.DecideChannel(&lp, "redact_message", ch.View, acl, sub, h.d.Settings.Access)
+			current, err := access.DecideChannel(&lp, "redact_message", ch.View, acl, lockedSub, h.d.Settings.Access)
 			if err != nil {
 				return managed{}, err
 			}

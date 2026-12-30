@@ -889,9 +889,16 @@ func TestChangeACL_Refused(t *testing.T) {
 		ownerExec(t, env, "UPDATE identities SET retired_at = "+env.DB.Dialect().Now()+" WHERE id = "+env.DB.Dialect().Placeholder(1), gone.ID)
 		p := caller(t, env, a)
 		one := access.NewEntry(a.ID, "", access.Read)
-		for _, changes := range [][]access.Entry{{one, one}, {access.NewEntry(gone.ID, "", access.Read)}} {
-			if _, _, err := changeACL(t.Context(), env, p, id, changes...); !errors.Is(err, channels.ErrACL) {
-				t.Errorf("%v: %v, want ErrACL", changes, err)
+		for _, tc := range []struct {
+			changes []access.Entry
+			want    error
+		}{
+			{[]access.Entry{one, one}, channels.ErrACLDuplicate},
+			{[]access.Entry{access.NewEntry(gone.ID, "", access.Read)}, channels.ErrACLRetired},
+		} {
+			_, _, err := changeACL(t.Context(), env, p, id, tc.changes...)
+			if !errors.Is(err, tc.want) || !errors.Is(err, channels.ErrACL) {
+				t.Errorf("%v: %v, want %v (wrapping ErrACL)", tc.changes, err, tc.want)
 			}
 		}
 		if _, after, err := changeACL(t.Context(), env, p, id, access.NewEntry(gone.ID, "", 0)); err != nil || len(after) != 0 {
