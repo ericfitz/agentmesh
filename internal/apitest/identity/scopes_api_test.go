@@ -106,7 +106,9 @@ func TestRule_access_34_Lifecycle(t *testing.T) {
 }
 
 // TestRule_access_34_Overlap: two retirements at once, while the scope's agents
-// send, both succeed and leave one retired scope.
+// send, both succeed and leave one retired scope. A request that waits longer
+// than the lock wait for another's locks is answered 503 and repeated, as a
+// client does: on a slow engine the first retirement can take that long.
 func TestRule_access_34_Overlap(t *testing.T) {
 	a, b := apitest.StartRealPair(t)
 	admin := fixture.NewAgent(t, a.Env, fixture.WithAdmin())
@@ -116,12 +118,21 @@ func TestRule_access_34_Overlap(t *testing.T) {
 		agents = append(agents, fixture.NewAgent(t, a.Env, fixture.WithScope(scope)))
 	}
 	scopeOK(t, a, admin, scope, "done")
+	do := func(in *apitest.Instance, who fixture.Agent, path string, body any) (status int, raw []byte, err error) {
+		for range 5 {
+			if status, raw, err = in.TryDo(t.Context(), "POST", path, &who, body); err != nil || status != 503 {
+				break
+			}
+			t.Logf("503 from %s, sent again", path)
+		}
+		return status, raw, err
+	}
 	var wg sync.WaitGroup
 	for _, x := range agents {
 		wg.Go(func() {
 			for range 5 {
 				// 201 before the retirement; refused after it, never a failure.
-				status, _, err := a.TryDo(t.Context(), "POST", fmt.Sprintf("/v1/channels/%d/messages", agents[0].InboxID), &x, map[string]any{"content": "hi"})
+				status, _, err := do(a, x, fmt.Sprintf("/v1/channels/%d/messages", agents[0].InboxID), map[string]any{"content": "hi"})
 				if err != nil || status >= 500 {
 					t.Errorf("send during the retirement: %d %v", status, err)
 				}
@@ -130,13 +141,22 @@ func TestRule_access_34_Overlap(t *testing.T) {
 	}
 	for _, in := range []*apitest.Instance{a, b} {
 		wg.Go(func() {
-			status, raw, err := in.TryDo(t.Context(), "POST", fmt.Sprintf("/v1/scopes/%d/retire", scope), &admin, nil)
+			status, raw, err := do(in, admin, fmt.Sprintf("/v1/scopes/%d/retire", scope), nil)
 			if err != nil || status != 200 {
 				t.Errorf("retire: %d %s %v", status, apitest.Redact(raw), err)
 			}
 		})
 	}
 	wg.Wait()
+	for _, in := range []*apitest.Instance{a, b} {
+		for line := range strings.Lines(in.LogText()) {
+			if _, class, ok := strings.Cut(line, `"error_class":"`); ok {
+				if class, _, _ = strings.Cut(class, `"`); class != "LockTimeout" {
+					t.Errorf("a store failure of class %s, want only LockTimeout", class)
+				}
+			}
+		}
+	}
 	if s := scopeOK(t, a, admin, scope, "retire"); s.State != "retired" {
 		t.Errorf("scope %+v", s)
 	}
