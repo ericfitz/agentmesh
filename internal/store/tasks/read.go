@@ -6,7 +6,6 @@ import (
 	"database/sql"
 	"errors"
 	"slices"
-	"strings"
 
 	"github.com/ericfitz/agentmesh/internal/cursor"
 	"github.com/ericfitz/agentmesh/internal/store/dialect"
@@ -399,30 +398,23 @@ func (s *Store) Show(ctx context.Context, q dialect.Queryer, items []Item, reada
 		return err
 	}
 
-	// Only the targets in readable lists are read further, bound to the list
-	// decided readable.
+	// Only the targets in readable lists are read further.
 	open := slices.DeleteFunc(slices.Clone(targets), func(id int64) bool { return !readable[lists[id]] })
 	type text struct{ subject, status string }
 	texts := map[int64]text{}
-	for group := range slices.Chunk(open, idGroup/2) {
-		err = s.query(ctx, q, "tasks: targets", func(b *dialect.Binder) string {
-			pairs := make([]string, len(group))
-			for i, id := range group {
-				pairs[i] = "(" + b.Bind(id) + ", " + b.Bind(lists[id]) + ")"
-			}
-			return "SELECT h.id, h.status, r.subject FROM tasks h JOIN task_revisions r ON r.task_id = h.id AND r.revision = h.revision" +
-				" WHERE (h.id, h.channel_id) IN (" + strings.Join(pairs, ", ") + ")"
-		}, func(rows *sql.Rows) error {
-			var id int64
-			var status sql.NullString // NULL on a comment
-			var subject string
-			err := rows.Scan(&id, &status, &subject)
-			texts[id] = text{subject, status.String}
-			return err
-		})
-		if err != nil {
-			return err
-		}
+	err = s.grouped(ctx, q, "tasks: targets", open, func(b *dialect.Binder, group []int64) string {
+		return "SELECT h.id, h.status, r.subject FROM tasks h JOIN task_revisions r ON r.task_id = h.id AND r.revision = h.revision" +
+			" WHERE h.id IN " + b.In(group)
+	}, func(rows *sql.Rows) error {
+		var id int64
+		var status sql.NullString // NULL on a comment
+		var subject string
+		err := rows.Scan(&id, &status, &subject)
+		texts[id] = text{subject, status.String}
+		return err
+	})
+	if err != nil {
+		return err
 	}
 
 	blocks := map[int64][]Link{} // a task to the readable tasks that name it
