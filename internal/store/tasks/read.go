@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"errors"
 	"slices"
+	"strings"
 
 	"github.com/ericfitz/agentmesh/internal/cursor"
 	"github.com/ericfitz/agentmesh/internal/store/dialect"
@@ -158,9 +159,14 @@ func (s *Store) Comments(ctx context.Context, q dialect.Queryer, list, task, aft
 	if comment {
 		return nil, 0, ports.ErrNotFound
 	}
+	hook.Reach(ctx, "tasks.comments.after_head")
 	if after != 0 {
 		_, _, err := s.head(ctx, q, list, after)
 		if errors.Is(err, ports.ErrNotFound) {
+			// A delete of the parent since the head read takes its comments too.
+			if _, _, perr := s.head(ctx, q, list, task); perr != nil {
+				return nil, 0, perr
+			}
 			return nil, 0, cursor.ErrInvalid
 		}
 		if err != nil {
@@ -190,6 +196,11 @@ func (s *Store) Comments(ctx context.Context, q dialect.Queryer, list, task, aft
 			break
 		}
 		cursorID = rest[consumed-1].Key.ID
+	}
+	if len(revisions) == 0 {
+		if _, _, err := s.head(ctx, q, list, task); err != nil {
+			return nil, 0, err
+		}
 	}
 	for _, r := range revisions {
 		items = append(items, derive(nil, r, 0)) // a comment needs no tree
@@ -388,23 +399,30 @@ func (s *Store) Show(ctx context.Context, q dialect.Queryer, items []Item, reada
 		return err
 	}
 
-	// Only the targets in readable lists are read further.
+	// Only the targets in readable lists are read further, bound to the list
+	// decided readable.
 	open := slices.DeleteFunc(slices.Clone(targets), func(id int64) bool { return !readable[lists[id]] })
 	type text struct{ subject, status string }
 	texts := map[int64]text{}
-	err = s.grouped(ctx, q, "tasks: targets", open, func(b *dialect.Binder, group []int64) string {
-		return "SELECT h.id, h.status, r.subject FROM tasks h JOIN task_revisions r ON r.task_id = h.id AND r.revision = h.revision" +
-			" WHERE h.id IN " + b.In(group)
-	}, func(rows *sql.Rows) error {
-		var id int64
-		var status sql.NullString // NULL on a comment
-		var subject string
-		err := rows.Scan(&id, &status, &subject)
-		texts[id] = text{subject, status.String}
-		return err
-	})
-	if err != nil {
-		return err
+	for group := range slices.Chunk(open, idGroup/2) {
+		err = s.query(ctx, q, "tasks: targets", func(b *dialect.Binder) string {
+			pairs := make([]string, len(group))
+			for i, id := range group {
+				pairs[i] = "(" + b.Bind(id) + ", " + b.Bind(lists[id]) + ")"
+			}
+			return "SELECT h.id, h.status, r.subject FROM tasks h JOIN task_revisions r ON r.task_id = h.id AND r.revision = h.revision" +
+				" WHERE (h.id, h.channel_id) IN (" + strings.Join(pairs, ", ") + ")"
+		}, func(rows *sql.Rows) error {
+			var id int64
+			var status sql.NullString // NULL on a comment
+			var subject string
+			err := rows.Scan(&id, &status, &subject)
+			texts[id] = text{subject, status.String}
+			return err
+		})
+		if err != nil {
+			return err
+		}
 	}
 
 	blocks := map[int64][]Link{} // a task to the readable tasks that name it

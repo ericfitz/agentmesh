@@ -14,6 +14,7 @@ import (
 	"github.com/ericfitz/agentmesh/internal/handlers/kit"
 	"github.com/ericfitz/agentmesh/internal/middleware"
 	"github.com/ericfitz/agentmesh/internal/problem"
+	"github.com/ericfitz/agentmesh/internal/store/hook"
 	"github.com/ericfitz/agentmesh/internal/store/messages"
 	"github.com/ericfitz/agentmesh/internal/store/ports"
 	storetasks "github.com/ericfitz/agentmesh/internal/store/tasks"
@@ -85,9 +86,26 @@ func (h Handlers) run(ctx context.Context, p *access.Principal, w write) (api.Cr
 				}
 			}
 		}
+		hook.Reach(ctx, "tasks.write.before_lock")
 		l, err := w.lock(ctx, tx)
 		if err != nil {
 			return ports.IdemResult{}, err
+		}
+		// Recheck read access on new cross-list reference lists inside the
+		// transaction against the locked principal (#258).
+		checkedRefs := map[int64]bool{}
+		for _, ref := range w.named {
+			if ref.List == w.list || checkedRefs[ref.List] {
+				continue
+			}
+			checkedRefs[ref.List] = true
+			ch, acl, sub, err := h.s.Channels.Load(ctx, tx, l.principal.IdentityID(), ref.List)
+			if err != nil {
+				return ports.IdemResult{}, err
+			}
+			if dec := access.TaskTarget(l.principal, false, ch.View, acl, sub, h.d.Settings.Access); !dec.Allowed() {
+				return ports.IdemResult{}, kit.Denied(dec)
+			}
 		}
 		// The owner is checked before anything about the task is learned, with
 		// no lock on its row: a retired owner is reclaimed later (task-11).
@@ -222,7 +240,7 @@ func (h Handlers) CreateTask(ctx context.Context, req api.CreateTaskRequestObjec
 	}
 	n.Deferral = deferral(in.Deferred, in.DeferredUntil)
 	refs, named, blocks := dependencies(req.ChannelId, in.References, in.Blocks)
-	blockLists, _, err := h.targets(ctx, p, req.ChannelId, 0, refs, named, blocks)
+	blockLists, _, named, err := h.targets(ctx, p, req.ChannelId, 0, refs, named, blocks)
 	if err != nil {
 		return nil, err
 	}
@@ -311,7 +329,7 @@ func (h Handlers) UpdateTask(ctx context.Context, req api.UpdateTaskRequestObjec
 	if access.MayRead(p, ch.View, acl, h.d.Settings.Access) {
 		holder = req.TaskId
 	}
-	blockLists, kept, err := h.targets(ctx, p, req.ChannelId, holder, refs, named, blocks)
+	blockLists, kept, named, err := h.targets(ctx, p, req.ChannelId, holder, refs, named, blocks)
 	if err != nil {
 		return nil, err
 	}

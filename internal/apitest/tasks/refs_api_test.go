@@ -593,3 +593,46 @@ func TestTasks_BlockedReadyOpenBlockersConsistent(t *testing.T) {
 		}
 	})
 }
+
+// #258: a new cross-list reference re-validates read access inside the write
+// transaction so revoking read after h.targets refuses the write.
+func TestRefs_NewCrossListReadRevokedBeforeTx(t *testing.T) {
+	in, a, own := setup(t)
+	other := fixture.NewCleanedTaskList(t, in.Env, a)
+	setACL(t, in, other, grant(t, a, "read", "write"))
+	target := id(create(t, in, a, other, obj{"subject": "target"}))
+
+	body := obj{"subject": "ref", "references": []obj{{"type": "relates_to", "task": target, "channel": other}}}
+	answer := in.Held(t, a, "tasks.write.before_lock", "POST", tasksURL(own), body)
+	setACL(t, in, other, grant(t, a, "write"))
+	raw := answer(403)
+	if code, _, _ := in.Problem(t, raw); code != "forbidden" {
+		t.Fatalf("code %q, want forbidden: %s", code, apitest.Redact(raw))
+	}
+	if got := get(t, in, a, tasksURL(own)); len(got["items"].([]any)) != 0 {
+		t.Fatalf("task created despite revoked cross-list read: %v", got)
+	}
+}
+
+// #258: a held reference sent back with an unrelated readable channel does not
+// bring that channel up to date.
+func TestRefs_KeptWrongChannelNotSwept(t *testing.T) {
+	in, a, own := setup(t)
+	admin := fixture.NewAgent(t, in.Env, fixture.WithAdmin())
+	worker := fixture.NewAgent(t, in.Env)
+	realList := fixture.NewCleanedTaskList(t, in.Env, a)
+	setACL(t, in, realList, grant(t, a, "read", "write"))
+	wrongList := fixture.NewCleanedTaskList(t, in.Env, a)
+	setACL(t, in, wrongList, grant(t, a, "read", "write"), grant(t, worker, "read", "write"))
+	target := id(create(t, in, a, realList, obj{"subject": "real"}))
+	held := id(create(t, in, a, own, obj{"subject": "held", "references": []obj{{"type": "relates_to", "task": target, "channel": realList}}}))
+	due := id(create(t, in, a, wrongList, obj{"subject": "due"}))
+	claim(t, in, worker, wrongList, due)
+	call(t, in, admin, 200, "POST", fmt.Sprintf("/v1/identities/%d/retire", worker.ID), nil)
+	before := messageCount(t, in, wrongList)
+
+	patch(t, in, a, own, held, obj{"subject": "held-updated", "references": []obj{{"type": "relates_to", "task": target, "channel": wrongList}}})
+	if after := messageCount(t, in, wrongList); after != before {
+		t.Fatalf("wrongList swept: messages %d -> %d", before, after)
+	}
+}

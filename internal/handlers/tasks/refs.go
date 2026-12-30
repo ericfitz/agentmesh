@@ -56,8 +56,8 @@ func dependencies(own int64, references *[]api.TaskReferenceInput, blocks *[]api
 // the store requires the task still to hold it under its lock. task is 0, which
 // holds nothing, on create and for a caller who may not read own. The channel
 // given with a kept one is not looked at further, so the answer says nothing
-// about where its target is.
-func (h Handlers) targets(ctx context.Context, p access.Principal, own, task int64, refs []messages.TaskRef, named, blocks []storetasks.Link) (blockLists map[int64]bool, kept []messages.TaskRef, err error) {
+// about where its target is, and it is left out of checkedNamed.
+func (h Handlers) targets(ctx context.Context, p access.Principal, own, task int64, refs []messages.TaskRef, named, blocks []storetasks.Link) (blockLists map[int64]bool, kept []messages.TaskRef, checkedNamed []storetasks.Link, err error) {
 	var stored []messages.TaskRef
 	read := false
 	held := func(i int) (bool, error) {
@@ -99,7 +99,7 @@ func (h Handlers) targets(ctx context.Context, p access.Principal, own, task int
 		case errors.Is(err, ports.ErrNotFound):
 			refused = kit.Problem(h.d, err)
 		case err != nil:
-			return nil, nil, kit.Problem(h.d, err)
+			return nil, nil, nil, kit.Problem(h.d, err)
 		default:
 			if dec := access.TaskTarget(p, write, ch.View, acl, sub, h.d.Settings.Access); !dec.Allowed() {
 				refused = kit.Denied(dec)
@@ -107,7 +107,7 @@ func (h Handlers) targets(ctx context.Context, p access.Principal, own, task int
 		}
 		if refused != nil {
 			if err := pass(i, refused); err != nil {
-				return nil, nil, err
+				return nil, nil, nil, err
 			}
 			decided[i] = true
 			continue
@@ -122,15 +122,21 @@ func (h Handlers) targets(ctx context.Context, p access.Principal, own, task int
 		}
 		ok, err := h.s.Tasks.Holds(ctx, h.d.DB.SQL(), []storetasks.Link{l})
 		if err != nil {
-			return nil, nil, kit.Problem(h.d, err)
+			return nil, nil, nil, kit.Problem(h.d, err)
 		}
 		if !ok {
 			if err := pass(i, missing); err != nil {
-				return nil, nil, err
+				return nil, nil, nil, err
 			}
+			decided[i] = true
 		}
 	}
-	return blockLists, kept, nil
+	for i, l := range named {
+		if !decided[i] {
+			checkedNamed = append(checkedNamed, l)
+		}
+	}
+	return blockLists, kept, checkedNamed, nil
 }
 
 // readers decides, once each, whether p may read the lists on q. A list that
