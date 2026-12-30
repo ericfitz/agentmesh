@@ -102,9 +102,6 @@ func TestApplier_TextIndex(t *testing.T) {
 			t.Fatal("no statement makes sitem_words_ix")
 		}
 		if env.Engine == dialect.Oracle {
-			if len(f.strings("SELECT pre_name FROM ctx_user_preferences WHERE pre_name = 'AGENTMESH_WORDS'")) > 0 {
-				f.ddl("BEGIN CTX_DDL.DROP_PREFERENCE('agentmesh_words'); END;")
-			}
 			f.ddl("BEGIN CTX_DDL.CREATE_PREFERENCE('agentmesh_words', 'BASIC_WORDLIST'); END;")
 		}
 		die := func(_ context.Context, p applier.HookPoint, _ dialect.Execer, _ string, i int) error {
