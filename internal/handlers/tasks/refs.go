@@ -179,7 +179,7 @@ func (h Handlers) readers(ctx context.Context, q dialect.Queryer, p access.Princ
 //
 // targets must come from references stored on tasks of own, never from the
 // request.
-func (h Handlers) view(ctx context.Context, p access.Principal, own int64, tasks, targets []int64, named []storetasks.Link, also []int64) (map[int64]bool, error) {
+func (h Handlers) view(ctx context.Context, p *access.Principal, own int64, tasks, targets []int64, named []storetasks.Link, also []int64) (map[int64]bool, error) {
 	shown, naming, err := h.s.Tasks.Lists(ctx, h.d.DB.SQL(), own, tasks, targets)
 	if err != nil {
 		return nil, err
@@ -187,7 +187,7 @@ func (h Handlers) view(ctx context.Context, p access.Principal, own int64, tasks
 	for _, l := range named {
 		shown = append(shown, l.List)
 	}
-	readable, _, err := h.readers(ctx, h.d.DB.SQL(), p, slices.Concat([]int64{own}, shown, naming, also))
+	readable, _, err := h.readers(ctx, h.d.DB.SQL(), *p, slices.Concat([]int64{own}, shown, naming, also))
 	if err != nil {
 		return nil, err
 	}
@@ -196,8 +196,30 @@ func (h Handlers) view(ctx context.Context, p access.Principal, own int64, tasks
 			also = append(also, list)
 		}
 	}
-	_, err = h.current(ctx, also...)
-	return readable, err
+	swept, err := h.current(ctx, also...)
+	if err != nil {
+		return nil, err
+	}
+	if swept {
+		if err := h.refreshCaller(ctx, p); err != nil {
+			return nil, err
+		}
+		// Re-decide previously readable lists after the sweep; lists not
+		// readable before stay false so unswept lists are never shown.
+		var toCheck []int64
+		for list, may := range readable {
+			if may {
+				toCheck = append(toCheck, list)
+			}
+		}
+		slices.Sort(toCheck)
+		fresh, _, err := h.readers(ctx, h.d.DB.SQL(), *p, toCheck)
+		if err != nil {
+			return nil, err
+		}
+		readable = fresh
+	}
+	return readable, nil
 }
 
 // show resolves p's view of items read from own (task-23). A list that came to
@@ -213,7 +235,7 @@ func (h Handlers) show(ctx context.Context, p access.Principal, own int64, items
 			targets = append(targets, r.Target)
 		}
 	}
-	readable, err := h.view(ctx, p, own, tasks, targets, nil, nil)
+	readable, err := h.view(ctx, &p, own, tasks, targets, nil, nil)
 	if err != nil {
 		return err
 	}

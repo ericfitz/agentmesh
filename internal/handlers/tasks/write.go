@@ -59,7 +59,7 @@ func (h Handlers) run(ctx context.Context, p *access.Principal, w write) (api.Cr
 		tasks = []int64{w.task}
 	}
 	also := append(slices.Collect(maps.Keys(w.blockLists)), w.list)
-	readable, err := h.view(ctx, *p, w.list, tasks, nil, w.named, also)
+	readable, err := h.view(ctx, p, w.list, tasks, nil, w.named, also)
 	if err != nil {
 		return out, kit.Problem(h.d, err)
 	}

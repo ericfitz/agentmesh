@@ -13,6 +13,19 @@ import (
 	storetasks "github.com/ericfitz/agentmesh/internal/store/tasks"
 )
 
+func (h Handlers) refreshCaller(ctx context.Context, p *access.Principal) error {
+	me, err := idrow.View(ctx, h.d.DB.SQL(), h.d.DB.Dialect(), p.IdentityID())
+	if err != nil {
+		return kit.Problem(h.d, err)
+	}
+	current, err := kit.RefreshCaller(*p, me)
+	if err != nil {
+		return err
+	}
+	*p = current
+	return nil
+}
+
 // Every read decides on the channel and checks its kind before currentForRead,
 // so a caller who may not read cannot start reclaim work. When the reclaim ran,
 // currentForRead checks the caller and channel access again before the read.
@@ -24,15 +37,9 @@ func (h Handlers) currentForRead(ctx context.Context, p *access.Principal, op st
 	if !swept {
 		return nil
 	}
-	me, err := idrow.View(ctx, h.d.DB.SQL(), h.d.DB.Dialect(), p.IdentityID())
-	if err != nil {
-		return kit.Problem(h.d, err)
-	}
-	current, err := kit.RefreshCaller(*p, me)
-	if err != nil {
+	if err := h.refreshCaller(ctx, p); err != nil {
 		return err
 	}
-	*p = current
 	if err := kit.AuthorizeChannel(ctx, h.d, h.s.Channels, *p, op, channel); err != nil {
 		return kit.Problem(h.d, err)
 	}

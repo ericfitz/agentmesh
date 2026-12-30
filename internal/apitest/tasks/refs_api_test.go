@@ -636,3 +636,41 @@ func TestRefs_KeptWrongChannelNotSwept(t *testing.T) {
 		t.Fatalf("wrongList swept: messages %d -> %d", before, after)
 	}
 }
+
+// #255: view re-decides referenced lists after a sweep that did work, so a
+// referenced list whose read permission is revoked during the sweep is hidden.
+func TestView_RefListRevokedDuringSweep(t *testing.T) {
+	in, a, own := setup(t)
+	admin := fixture.NewAgent(t, in.Env, fixture.WithAdmin())
+	worker := fixture.NewAgent(t, in.Env)
+	refList := fixture.NewCleanedTaskList(t, in.Env, a)
+	setACL(t, in, refList, grant(t, a, "read", "write"), grant(t, worker, "read", "write"))
+	target := id(create(t, in, a, refList, obj{"subject": "secret-target"}))
+	holder := id(create(t, in, a, own, obj{"subject": "holder", "references": []obj{{"type": "relates_to", "task": target, "channel": refList}}}))
+	claim(t, in, worker, refList, target)
+	call(t, in, admin, 200, "POST", fmt.Sprintf("/v1/identities/%d/retire", worker.ID), nil)
+
+	answer := in.Held(t, a, "tasks.sweep.locked", "GET", taskURL(own, holder), nil)
+	p := in.Env.DB.Dialect().Placeholder
+	if _, err := in.Env.Owner.ExecContext(t.Context(),
+		"DELETE FROM acl_identities WHERE channel_id = "+p(1)+" AND identity_id = "+p(2), //nolint:gosec // dialect placeholders only
+		refList, a.ID); err != nil {
+		t.Fatal(err)
+	}
+	raw := answer(200)
+	var got obj
+	if err := json.Unmarshal(raw, &got); err != nil {
+		t.Fatal(err)
+	}
+	refs, _ := got["references"].([]any)
+	if len(refs) != 1 {
+		t.Fatalf("references = %v", got["references"])
+	}
+	ref, _ := refs[0].(map[string]any)
+	if _, hasSubj := ref["subject"]; hasSubj {
+		t.Fatalf("revoked referenced list leaked subject: %v", ref)
+	}
+	if _, hasCh := ref["channel"]; hasCh {
+		t.Fatalf("revoked referenced list leaked channel: %v", ref)
+	}
+}
