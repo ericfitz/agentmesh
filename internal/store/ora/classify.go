@@ -55,10 +55,11 @@ func CallCanceled(err error) bool {
 }
 
 // errCode is oe's ORA- code. A text search reports a cancel or a snapshot too
-// old inside ORA-29902 (error in executing ODCIIndexStart), as a further line
-// of the message; those two codes are taken from there.
+// old inside ORA-29902 or ORA-29903 (error in executing ODCIIndexStart or
+// ODCIIndexFetch), as a further line of the message; those two codes are taken
+// from there.
 func errCode(oe *network.OracleError) int {
-	if oe.ErrCode == 29902 {
+	if oe.ErrCode == 29902 || oe.ErrCode == 29903 {
 		switch {
 		case strings.Contains(oe.ErrMsg, "ORA-01013:"):
 			return 1013
