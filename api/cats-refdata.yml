@@ -190,10 +190,11 @@ all:
   channel_id: "@MEMORY_CHANNEL@"
   memory_id: "@EDIT_MEMORY@"
 
-# relevance, the example order, is refused without a query (search-17), which
-# RemoveFields and NullValuesInFields leave out; newest is valid either way.
+# No order is sent: the server's default is relevance with a query and newest
+# without one (search-17). The example order relevance would be refused where
+# RemoveFields and NullValuesInFields leave the query out.
 "POST /v1/search":
-  order: newest
+  order: cats_remove_field
 
 # The management operations change, delete and retire what they name, so each
 # has a target nothing else in the run uses (scripts/cats-gate.sh makes them).
