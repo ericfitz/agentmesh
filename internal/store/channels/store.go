@@ -248,8 +248,11 @@ func (s *Store) HideScope(ctx context.Context, tx *sql.Tx, scopeID int64) error 
 	return nil
 }
 
-// Hide tombstones a channel, frees its name and removes its bootstrap binding
-// (channel-12, identity-68). The caller holds LockLive, and before it
+// Hide tombstones a channel, frees its name, removes its bootstrap binding and
+// its sessions' cursors (channel-12, identity-68). Cursors cannot wait for the
+// purge: a hidden channel's subscription no longer counts against the limit,
+// so they would pass the bound on sessions times subscriptions (ADR 0005
+// Decision 60). The caller holds LockLive, and before it
 // LockPrefixes for a channel that may have a binding (any but an inbox).
 func (s *Store) Hide(ctx context.Context, tx *sql.Tx, id int64) error {
 	d := s.db.Dialect()
@@ -267,6 +270,9 @@ func (s *Store) Hide(ctx context.Context, tx *sql.Tx, id int64) error {
 	}
 	if _, err := tx.ExecContext(ctx, "DELETE FROM bootstrap_bindings WHERE entry_kind = 'channel' AND object_id = "+d.Placeholder(1), id); err != nil { //nolint:gosec // dialect placeholder only
 		return s.db.Describe("channels: remove binding", err)
+	}
+	if _, err := tx.ExecContext(ctx, "DELETE FROM cursors WHERE subscription_id IN (SELECT id FROM subscriptions WHERE channel_id = "+d.Placeholder(1)+")", id); err != nil { //nolint:gosec // dialect placeholder only
+		return s.db.Describe("channels: remove cursors", err)
 	}
 	return nil
 }

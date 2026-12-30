@@ -160,6 +160,17 @@ func TestRule_access_21(t *testing.T) {
 	changeACL(t, in, b, ch, 403, "forbidden", grant(b.ID, "read"))
 }
 
+// audited reports whether the log has an audit line (log-05) for op. A request's
+// own log line names the operation too, so the mark is part of the match.
+func audited(in *apitest.Instance, op string) bool {
+	for line := range strings.Lines(in.LogText()) {
+		if strings.Contains(line, `"audit":true`) && strings.Contains(line, `"operation":"`+op+`"`) {
+			return true
+		}
+	}
+	return false
+}
+
 // TestChangeACL_Replay: a repeated key changes nothing, and one whose caller
 // lost admin since is refused.
 func TestChangeACL_Replay(t *testing.T) {
@@ -181,7 +192,7 @@ func TestChangeACL_Replay(t *testing.T) {
 	}
 	changeACL(t, in, admin, ch, 204, "", grant(a.ID, "read"))
 	send(403)
-	if log := in.LogText(); strings.Count(log, `"operation":"change_acl"`) == 0 {
+	if !audited(in, "change_acl") {
 		t.Error("no audit line for change_acl")
 	}
 }
@@ -240,6 +251,9 @@ func TestRule_channel_11(t *testing.T) {
 		*items[0].Notice.OldName != area+"/old" || *items[0].Notice.NewName != area+"/new" {
 		t.Fatalf("messages %+v", items)
 	}
+	if !audited(in, "rename_channel") {
+		t.Error("no audit line for rename_channel")
+	}
 	createChat(t, in, a, chatBody(area+"/old"))
 	b := fixture.NewAgent(t, in.Env, fixture.WithScope(scope))
 	rename(b, ch, area+"/mine", 403, "forbidden")
@@ -268,7 +282,7 @@ func TestRule_channel_12(t *testing.T) {
 		status, raw := del(a, ch, headers...)
 		wantProblem(t, in, status, raw, 404, "not_found")
 	}
-	if !strings.Contains(in.LogText(), `"operation":"delete_channel"`) {
+	if !audited(in, "delete_channel") {
 		t.Error("no audit line for delete_channel")
 	}
 	invisible(t, in, a, ch)
@@ -319,7 +333,7 @@ func TestRule_channel_16(t *testing.T) {
 		t.Fatalf("not cleared: %+v", c)
 	}
 	for _, op := range []string{"set_channel_retention", "set_channel_catchup_bound"} {
-		if !strings.Contains(in.LogText(), `"operation":"`+op+`"`) {
+		if !audited(in, op) {
 			t.Errorf("no audit line for %s", op)
 		}
 	}
@@ -364,6 +378,9 @@ func TestRule_message_34(t *testing.T) {
 	n := items[2]
 	if n.Type != "notice" || n.Notice.Kind != "redacted" || *n.Notice.Seq != seq {
 		t.Fatalf("notice %+v", n)
+	}
+	if !audited(in, "redact_message") {
+		t.Error("no audit line for redact_message")
 	}
 	status, raw = redact(a, ch, n.Seq)
 	wantProblem(t, in, status, raw, 409, "conflict")
