@@ -1030,6 +1030,56 @@ func TestReceive_LapsedDuringAck(t *testing.T) {
 	})
 }
 
+// hideBeforeEnds deletes a channel, in a transaction of its own, after the
+// batch's rows were read and just before its channel positions are written.
+type hideBeforeEnds struct {
+	*sql.Tx
+	db      *store.DB
+	channel int64
+}
+
+func (x hideBeforeEnds) ExecContext(ctx context.Context, stmt string, args ...any) (sql.Result, error) {
+	if strings.HasPrefix(stmt, "INSERT INTO batch_channels") {
+		s := channels.NewStore(x.db)
+		if err := x.db.InTx(ctx, func(tx *sql.Tx) error {
+			if _, err := s.LockLive(ctx, tx, x.channel); err != nil {
+				return err
+			}
+			return s.Hide(ctx, tx, x.channel)
+		}); err != nil {
+			return nil, err
+		}
+	}
+	return x.Tx.ExecContext(ctx, stmt, args...)
+}
+
+func TestReceive_ChannelDeletedDuringBatch(t *testing.T) {
+	storetest.EachEngine(t, func(t *testing.T, env *storetest.Env) {
+		db, ctx := env.DB, t.Context()
+		r := newReceiver(t, env, 2)
+		r.send(t, 0, nil, "", "deleted")
+		kept := r.send(t, 1, nil, "", "kept")
+		var first delivery.Batch
+		if err := db.InTx(ctx, func(tx *sql.Tx) error {
+			if _, err := idrow.LockLive(ctx, tx, db.Dialect(), r.caller.IdentityID()); err != nil {
+				return err
+			}
+			var err error
+			first, err = delivery.ReceiveOn(sessionStore(db, 100), ctx, hideBeforeEnds{tx, db, r.subs[0].ChannelID}, r.params(10, ""))
+			return err
+		}); err != nil {
+			t.Fatalf("receive beside a channel's deletion: %v", err)
+		}
+		again := r.receive(t, r.params(10, ""))
+		checkMessages(t, again, kept)
+		if again.Token != first.Token {
+			t.Fatal("the pending batch changed")
+		}
+		checkMessages(t, r.receive(t, r.params(10, first.Token)))
+		r.checkCursor(t, 1, kept, 0)
+	})
+}
+
 func (r receiver) inbox(t *testing.T) delivery.Subscription {
 	t.Helper()
 	db, ctx := r.env.DB, t.Context()

@@ -78,7 +78,8 @@ func (state batchState) judge(session int64, ack string) (bool, error) {
 // The session lock covers renewal, acknowledgement, selection and hand-out.
 // A pending batch keeps its original selection regardless of new filters.
 // Plain UPDATE and DELETE have no lock timeout on Oracle. All writers of
-// subscriptions, cursors and batches must hold this same identity lock.
+// subscriptions, cursors and batches must hold this same identity lock,
+// except the deletes of a hidden channel's rows (channels.Hide and Purge).
 // Before writing the session we also hold its bounded row lock.
 func (s *Store) Receive(ctx context.Context, tx *sql.Tx, p ReceiveParams) (Batch, error) {
 	return s.receive(ctx, tx, p)
