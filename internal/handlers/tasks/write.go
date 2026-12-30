@@ -91,20 +91,29 @@ func (h Handlers) run(ctx context.Context, p *access.Principal, w write) (api.Cr
 		if err != nil {
 			return ports.IdemResult{}, err
 		}
-		// Recheck read access on new cross-list reference lists inside the
-		// transaction against the locked principal (#258).
-		checkedRefs := map[int64]bool{}
+		// Recheck readability of referenced lists once inside the transaction
+		// against the locked principal, and refuse new cross-list references
+		// from that same load (#258).
+		var toCheck []int64
+		for list, may := range readable {
+			if may && list != w.list {
+				toCheck = append(toCheck, list)
+			}
+		}
 		for _, ref := range w.named {
-			if ref.List == w.list || checkedRefs[ref.List] {
-				continue
+			if ref.List != w.list {
+				toCheck = append(toCheck, ref.List)
 			}
-			checkedRefs[ref.List] = true
-			ch, acl, sub, err := h.s.Channels.Load(ctx, tx, l.principal.IdentityID(), ref.List)
-			if err != nil {
-				return ports.IdemResult{}, err
-			}
-			if dec := access.TaskTarget(l.principal, false, ch.View, acl, sub, h.d.Settings.Access); !dec.Allowed() {
-				return ports.IdemResult{}, kit.Denied(dec)
+		}
+		slices.Sort(toCheck)
+		toCheck = slices.Compact(toCheck)
+		txReadable, txDenied, err := h.readers(ctx, tx, l.principal, toCheck)
+		if err != nil {
+			return ports.IdemResult{}, err
+		}
+		for _, ref := range w.named {
+			if ref.List != w.list && !txReadable[ref.List] {
+				return ports.IdemResult{}, txDenied[ref.List]
 			}
 		}
 		// The owner is checked before anything about the task is learned, with
@@ -121,19 +130,11 @@ func (h Handlers) run(ctx context.Context, p *access.Principal, w write) (api.Cr
 		if walkErr != nil {
 			return storeResult(walkErr)
 		}
-		// Recheck readability of referenced lists inside the transaction against
-		// the locked principal (lists not readable before the tx stay false so
-		// unswept lists are never shown).
-		var toCheck []int64
-		for list, may := range readable {
-			if may && list != w.list {
-				toCheck = append(toCheck, list)
+		// Lists not readable before the tx stay false so unswept lists are never shown.
+		for list := range txReadable {
+			if !readable[list] {
+				txReadable[list] = false
 			}
-		}
-		slices.Sort(toCheck)
-		txReadable, err := h.readers(ctx, tx, l.principal, toCheck)
-		if err != nil {
-			return ports.IdemResult{}, err
 		}
 		txReadable[w.list] = access.MayRead(l.principal, l.channel, l.acl, h.d.Settings.Access)
 		actor := storetasks.Actor{Sender: l.sender, Session: session, Readable: txReadable, Charge: func(n int64) error { return middleware.ChargeStored(ctx, n) }}

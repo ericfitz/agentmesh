@@ -139,25 +139,33 @@ func (h Handlers) targets(ctx context.Context, p access.Principal, own, task int
 	return blockLists, kept, checkedNamed, nil
 }
 
-// readers decides, once each, whether p may read the lists on q. A list that
-// is gone is not readable.
-func (h Handlers) readers(ctx context.Context, q dialect.Queryer, p access.Principal, lists []int64) (map[int64]bool, error) {
-	out := map[int64]bool{}
+// readers decides, once each, whether p may read the task lists on q. A list
+// that is gone is not readable. denied records the refusal for each unreadable
+// list (ports.ErrNotFound when gone, else kit.Denied) so a write can refuse
+// new cross-list references from the same load.
+func (h Handlers) readers(ctx context.Context, q dialect.Queryer, p access.Principal, lists []int64) (readable map[int64]bool, denied map[int64]error, err error) {
+	readable, denied = map[int64]bool{}, map[int64]error{}
 	for _, list := range lists {
-		if _, done := out[list]; done {
+		if _, done := readable[list]; done {
 			continue
 		}
-		ch, acl, _, err := h.s.Channels.Load(ctx, q, p.IdentityID(), list)
+		ch, acl, sub, err := h.s.Channels.Load(ctx, q, p.IdentityID(), list)
 		if errors.Is(err, ports.ErrNotFound) {
-			out[list] = false
+			readable[list] = false
+			denied[list] = ports.ErrNotFound
 			continue
 		}
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
-		out[list] = access.MayRead(p, ch.View, acl, h.d.Settings.Access)
+		if dec := access.TaskTarget(p, false, ch.View, acl, sub, h.d.Settings.Access); dec.Allowed() {
+			readable[list] = true
+		} else {
+			readable[list] = false
+			denied[list] = kit.Denied(dec)
+		}
 	}
-	return out, nil
+	return readable, denied, nil
 }
 
 // view decides which lists of a response p may read, and returns that
@@ -179,7 +187,7 @@ func (h Handlers) view(ctx context.Context, p access.Principal, own int64, tasks
 	for _, l := range named {
 		shown = append(shown, l.List)
 	}
-	readable, err := h.readers(ctx, h.d.DB.SQL(), p, slices.Concat([]int64{own}, shown, naming, also))
+	readable, _, err := h.readers(ctx, h.d.DB.SQL(), p, slices.Concat([]int64{own}, shown, naming, also))
 	if err != nil {
 		return nil, err
 	}
