@@ -323,6 +323,57 @@ func TestRule_channel_12_HideDropsCursors(t *testing.T) {
 	})
 }
 
+// An open that read the channel as live may commit its cursor after the purge
+// removed the cursors and before it removes the subscriptions. The purge leaves
+// that channel for its next pass and reports nothing.
+func TestRule_channel_12_PurgeCursorFromOpen(t *testing.T) {
+	storetest.EachEngine(t, func(t *testing.T, env *storetest.Env) {
+		db := env.DB
+		owner := fixture.NewAgent(t, env)
+		ch := fixture.NewChannel(t, env, owner, access.NewEntry(owner.ID, "", access.Read|access.Write|access.Admin))
+		subscribeAndOpen(t, env, ch, owner)
+		cs := channels.NewStore(db)
+		check(t, cs.PurgeWithBatch(t.Context(), 100)) // what earlier tests hid would reach the pause first
+
+		seeded, commit := hook.Pause(t, "delivery.open.after_cursors")
+		opened := make(chan error, 1)
+		go func() {
+			ds := delivery.NewStore(db, channels.NewStore(db), delivery.Options{
+				Inboxes: true, SessionLease: time.Minute, SessionRetention: 24 * time.Hour, MaxSessionsPerIdentity: 10,
+				CatchupMaxAge: 24 * time.Hour, CatchupMaxMessages: 100,
+			})
+			opened <- db.InTx(t.Context(), func(tx *sql.Tx) error {
+				v, err := idrow.LockLive(t.Context(), tx, db.Dialect(), owner.ID)
+				if err != nil {
+					return err
+				}
+				_, err = ds.Open(t.Context(), tx, delivery.OpenParams{Identity: v})
+				return err
+			})
+		}()
+		<-seeded
+		hide(t, env, ch)
+
+		between, deleteParents := hook.Pause(t, "channels.purge.children")
+		purged := make(chan error, 1)
+		go func() { purged <- cs.PurgeWithBatch(t.Context(), 100) }()
+		<-between
+		commit()
+		check(t, <-opened)
+		deleteParents()
+		check(t, <-purged)
+		if countChannelRows(t, db, ch)["channels"] != 1 {
+			t.Fatal("the race did not happen: the channel is already gone")
+		}
+		check(t, cs.PurgeWithBatch(t.Context(), 100))
+		for table, n := range countChannelRows(t, db, ch) {
+			if n != 0 {
+				t.Errorf("%s still has %d rows", table, n)
+			}
+		}
+	})
+}
+
 func TestRule_channel_12_PurgeConcurrentOverlap(t *testing.T) {
 	storetest.EachEngine(t, func(t *testing.T, env *storetest.Env) {
 		db := env.DB

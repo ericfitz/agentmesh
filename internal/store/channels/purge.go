@@ -18,9 +18,16 @@ type purgeChild struct {
 	table, fkCol, selCol string
 }
 
+// errRowAppeared leaves a channel for the next pass: an open_session that read
+// it as live committed a cursor after the pass removed its subscriptions'
+// cursors.
+var errRowAppeared = errors.New("channels: a row appeared during the purge")
+
 type purgeStage struct {
 	table, idCol, extra string
 	children            []purgeChild
+	// late: a writer can still add a child while the stage runs.
+	late bool
 }
 
 // purgeStages orders every child table of a hidden channel before its parent
@@ -58,6 +65,7 @@ var purgeStages = []purgeStage{
 		children: []purgeChild{
 			{"cursors", "subscription_id", "id"},
 		},
+		late: true,
 	},
 	{
 		table: "acl_identities", idCol: "identity_id",
@@ -80,7 +88,7 @@ func (s *Store) purge(ctx context.Context, batch int) error {
 	}
 	var failed []error
 	for _, id := range ids {
-		if err := s.purgeChannel(ctx, id, batch); err != nil {
+		if err := s.purgeChannel(ctx, id, batch); err != nil && !errors.Is(err, errRowAppeared) {
 			failed = append(failed, fmt.Errorf("channel %d: %w", id, err))
 			if ctx.Err() != nil {
 				break
@@ -111,7 +119,14 @@ func (s *Store) purgeStage(ctx context.Context, ch int64, st purgeStage, batch i
 					return err
 				}
 			}
-			return s.deleteParent(ctx, tx, ch, st.table, st.idCol, ids)
+			hook.Reach(ctx, "channels.purge.children")
+			err := s.deleteParent(ctx, tx, ch, st.table, st.idCol, ids)
+			// The children went just above, so a foreign key refusal here
+			// is a child added since.
+			if st.late && err != nil && s.db.Class(err) == dialect.Constraint {
+				return errRowAppeared
+			}
+			return err
 		}); err != nil {
 			return err
 		}
