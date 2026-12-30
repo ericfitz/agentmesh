@@ -144,11 +144,11 @@ func (h Handlers) RestoreMemory(ctx context.Context, req api.RestoreMemoryReques
 			if err != nil {
 				return locked{}, err
 			}
-			view, entries, err := kit.LockChannel(ctx, tx, h.s.Channels, req.ChannelId)
+			view, entries, lockedSub, err := kit.LockChannel(ctx, tx, h.s.Channels, lp.IdentityID(), req.ChannelId)
 			if err != nil {
 				return locked{}, err
 			}
-			current, err := access.DecideChannel(&lp, "restore_memory", view, entries, sub, h.d.Settings.Access)
+			current, err := access.DecideChannel(&lp, "restore_memory", view, entries, lockedSub, h.d.Settings.Access)
 			if err != nil {
 				return locked{}, err
 			}
@@ -195,11 +195,11 @@ func (h Handlers) ClearMemoryFlag(ctx context.Context, req api.ClearMemoryFlagRe
 			if err != nil {
 				return locked{}, err
 			}
-			view, entries, err := kit.LockChannel(ctx, tx, h.s.Channels, req.ChannelId)
+			view, entries, lockedSub, err := kit.LockChannel(ctx, tx, h.s.Channels, lp.IdentityID(), req.ChannelId)
 			if err != nil {
 				return locked{}, err
 			}
-			current, err := access.DecideChannel(&lp, "clear_memory_flag", view, entries, sub, h.d.Settings.Access)
+			current, err := access.DecideChannel(&lp, "clear_memory_flag", view, entries, lockedSub, h.d.Settings.Access)
 			if err != nil {
 				return locked{}, err
 			}

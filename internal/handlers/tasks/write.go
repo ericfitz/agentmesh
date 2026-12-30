@@ -261,11 +261,11 @@ func (h Handlers) CreateTask(ctx context.Context, req api.CreateTaskRequestObjec
 			if err != nil {
 				return locked{}, err
 			}
-			view, entries, err := h.lockLists(ctx, tx, lp, req.ChannelId, blockLists)
+			view, entries, lockedSub, err := h.lockLists(ctx, tx, lp, req.ChannelId, blockLists)
 			if err != nil {
 				return locked{}, err
 			}
-			current, err := access.DecideChannel(&lp, "create_task", view, entries, sub, h.d.Settings.Access)
+			current, err := access.DecideChannel(&lp, "create_task", view, entries, lockedSub, h.d.Settings.Access)
 			if err != nil {
 				return locked{}, err
 			}
@@ -350,11 +350,11 @@ func (h Handlers) UpdateTask(ctx context.Context, req api.UpdateTaskRequestObjec
 			if err != nil {
 				return locked{}, err
 			}
-			view, entries, err := h.lockLists(ctx, tx, lp, req.ChannelId, blockLists)
+			view, entries, lockedSub, err := h.lockLists(ctx, tx, lp, req.ChannelId, blockLists)
 			if err != nil {
 				return locked{}, err
 			}
-			current, err := access.DecideChannel(&lp, "update_task", view, entries, sub, h.d.Settings.Access)
+			current, err := access.DecideChannel(&lp, "update_task", view, entries, lockedSub, h.d.Settings.Access)
 			if err != nil {
 				return locked{}, err
 			}
@@ -413,11 +413,11 @@ func (h Handlers) ClaimTask(ctx context.Context, req api.ClaimTaskRequestObject)
 			if err != nil {
 				return locked{}, err
 			}
-			view, entries, err := h.lockLists(ctx, tx, lp, req.ChannelId, nil)
+			view, entries, lockedSub, err := h.lockLists(ctx, tx, lp, req.ChannelId, nil)
 			if err != nil {
 				return locked{}, err
 			}
-			current, err := access.DecideChannel(&lp, "claim_task", view, entries, sub, h.d.Settings.Access)
+			current, err := access.DecideChannel(&lp, "claim_task", view, entries, lockedSub, h.d.Settings.Access)
 			if err != nil {
 				return locked{}, err
 			}
@@ -475,11 +475,11 @@ func (h Handlers) ReleaseTask(ctx context.Context, req api.ReleaseTaskRequestObj
 			if err != nil {
 				return locked{}, err
 			}
-			view, entries, err := h.lockLists(ctx, tx, lp, req.ChannelId, nil)
+			view, entries, lockedSub, err := h.lockLists(ctx, tx, lp, req.ChannelId, nil)
 			if err != nil {
 				return locked{}, err
 			}
-			current, err := access.DecideChannel(&lp, "release_task", view, entries, sub, h.d.Settings.Access)
+			current, err := access.DecideChannel(&lp, "release_task", view, entries, lockedSub, h.d.Settings.Access)
 			if err != nil {
 				return locked{}, err
 			}
@@ -539,11 +539,11 @@ func (h Handlers) DeferTask(ctx context.Context, req api.DeferTaskRequestObject)
 			if err != nil {
 				return locked{}, err
 			}
-			view, entries, err := h.lockLists(ctx, tx, lp, req.ChannelId, nil)
+			view, entries, lockedSub, err := h.lockLists(ctx, tx, lp, req.ChannelId, nil)
 			if err != nil {
 				return locked{}, err
 			}
-			current, err := access.DecideChannel(&lp, "defer_task", view, entries, sub, h.d.Settings.Access)
+			current, err := access.DecideChannel(&lp, "defer_task", view, entries, lockedSub, h.d.Settings.Access)
 			if err != nil {
 				return locked{}, err
 			}
@@ -601,11 +601,11 @@ func (h Handlers) UndeferTask(ctx context.Context, req api.UndeferTaskRequestObj
 			if err != nil {
 				return locked{}, err
 			}
-			view, entries, err := h.lockLists(ctx, tx, lp, req.ChannelId, nil)
+			view, entries, lockedSub, err := h.lockLists(ctx, tx, lp, req.ChannelId, nil)
 			if err != nil {
 				return locked{}, err
 			}
-			current, err := access.DecideChannel(&lp, "undefer_task", view, entries, sub, h.d.Settings.Access)
+			current, err := access.DecideChannel(&lp, "undefer_task", view, entries, lockedSub, h.d.Settings.Access)
 			if err != nil {
 				return locked{}, err
 			}
@@ -660,11 +660,11 @@ func (h Handlers) DeleteTask(ctx context.Context, req api.DeleteTaskRequestObjec
 			if err != nil {
 				return locked{}, err
 			}
-			view, entries, err := h.lockLists(ctx, tx, lp, req.ChannelId, nil)
+			view, entries, lockedSub, err := h.lockLists(ctx, tx, lp, req.ChannelId, nil)
 			if err != nil {
 				return locked{}, err
 			}
-			current, err := access.DecideChannel(&lp, "delete_task", view, entries, sub, h.d.Settings.Access)
+			current, err := access.DecideChannel(&lp, "delete_task", view, entries, lockedSub, h.d.Settings.Access)
 			if err != nil {
 				return locked{}, err
 			}

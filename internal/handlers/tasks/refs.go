@@ -243,23 +243,23 @@ func (h Handlers) show(ctx context.Context, p access.Principal, own int64, items
 }
 
 // lockLists locks own and the blocks lists, each once, in ascending id, and
-// decides every blocks list again on the ACL it locked. It returns own's view
-// and ACL for the operation's own decision.
-func (h Handlers) lockLists(ctx context.Context, tx *sql.Tx, lp access.Principal, own int64, blockLists map[int64]bool) (view access.ChannelView, entries []access.Entry, err error) {
+// decides every blocks list again on the ACL and subscription it locked. It
+// returns own's view, ACL and subscription for the operation's own decision.
+func (h Handlers) lockLists(ctx context.Context, tx *sql.Tx, lp access.Principal, own int64, blockLists map[int64]bool) (view access.ChannelView, entries []access.Entry, ownSub bool, err error) {
 	lists := append(slices.Collect(maps.Keys(blockLists)), own)
 	slices.Sort(lists)
 	for _, list := range lists {
-		ch, acl, err := kit.LockChannel(ctx, tx, h.s.Channels, list)
+		ch, acl, sub, err := kit.LockChannel(ctx, tx, h.s.Channels, lp.IdentityID(), list)
 		if err != nil {
-			return view, nil, err
+			return view, nil, false, err
 		}
 		if list == own {
-			view, entries = ch, acl
+			view, entries, ownSub = ch, acl, sub
 			continue
 		}
-		if dec := access.TaskTarget(lp, true, ch, acl, blockLists[list], h.d.Settings.Access); !dec.Allowed() {
-			return view, nil, kit.Denied(dec)
+		if dec := access.TaskTarget(lp, true, ch, acl, sub, h.d.Settings.Access); !dec.Allowed() {
+			return view, nil, false, kit.Denied(dec)
 		}
 	}
-	return view, entries, nil
+	return view, entries, ownSub, nil
 }
