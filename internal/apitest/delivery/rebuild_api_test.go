@@ -8,6 +8,7 @@ import (
 
 	"github.com/ericfitz/agentmesh/internal/access"
 	"github.com/ericfitz/agentmesh/internal/store/channels"
+	"github.com/ericfitz/agentmesh/internal/store/messages"
 )
 
 func (r receiving) allow(t *testing.T, read bool) {
@@ -99,9 +100,10 @@ func TestReceive_RebuildRedactedMessage(t *testing.T) {
 	seq := r.send(t, r.channel, map[string]any{"content": "private", "subject": "subject", "metadata": map[string]string{"key": "value"}})
 	first := r.batch(t, nil, seq)
 	db := r.in.Env.DB
-	d := db.Dialect()
-	//nolint:gosec // The dialect supplies only placeholders. All values are bound.
-	if _, err := r.in.Env.Owner.ExecContext(t.Context(), "UPDATE messages SET content=NULL, search_id=NULL, redacted="+d.Placeholder(1)+" WHERE seq="+d.Placeholder(2), d.Bool(true), seq); err != nil {
+	if err := db.InTx(t.Context(), func(tx *sql.Tx) error {
+		_, err := messages.NewStore(db).Redact(t.Context(), tx, r.channel, seq)
+		return err
+	}); err != nil {
 		t.Fatal(db.Describe("test: redact", err))
 	}
 	again := r.batch(t, nil, seq)

@@ -251,13 +251,13 @@ func logicalType(typ string, identity bool, coll string, lengths map[string]int,
 		return "words"
 	case typ == "text" && coll == "C":
 		// The byte bound is what makes a text column a logical type: at most
-		// 4000 is string(n), exactly 65536 is text, any other bound or none
-		// is not in the mapping.
+		// 4000 is string(n), exactly 65536 (content) or 262144 (an event's
+		// detail) is text, any other bound or none is not in the mapping.
 		if n, ok := lengths[col]; ok && n > 0 {
 			switch {
 			case n <= 4000:
 				return "string(" + strconv.Itoa(n) + ")"
-			case n == 65536:
+			case n == 65536, n == 262144:
 				return "text"
 			}
 		}

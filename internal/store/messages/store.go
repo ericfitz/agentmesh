@@ -1,7 +1,7 @@
 // Package messages stores messages: Append writes a chat message and
 // AppendTasks task revisions, History and BySeqs read them. A message is
 // immutable once written (message-03), so no statement of this package updates
-// the messages table.
+// the messages table but Redact's.
 package messages
 
 import (
@@ -271,6 +271,33 @@ func (s *Store) Append(ctx context.Context, tx *sql.Tx, m NewMessage) (Appended,
 		}
 	}
 	return Appended{Seq: seq, CreatedAt: createdAt.UTC(), ThreadRoot: root}, nil
+}
+
+// AppendEvent writes one acl_change or notice message (message-12, message-13),
+// a thread of its own. detail is its typed member, as the JSON the API returns.
+// The caller holds the sender's and the channel's row locks; as in Append, the
+// counter is taken last.
+func (s *Store) AppendEvent(ctx context.Context, tx *sql.Tx, sender access.IdentityView, session *access.SessionView, channelID int64, msgType, detail string) (Appended, error) {
+	if err := CheckSender(sender, session); err != nil {
+		return Appended{}, err
+	}
+	d := s.db.Dialect()
+	var sid sql.NullInt64
+	var display sql.NullString
+	if session != nil {
+		sid = sql.NullInt64{Int64: session.ID(), Valid: true}
+		display = sql.NullString{String: session.DisplayName(), Valid: session.DisplayName() != ""}
+	}
+	seq, at, err := counters.NextSeq(ctx, tx, d, 1, store.LockWait)
+	if err != nil {
+		return Appended{}, err // already described
+	}
+	if err := s.insertRows(ctx, tx, "messages: insert "+msgType,
+		"messages (seq, channel_id, sender_id, sender_kind, session_id, display_name, created_at, msg_type, thread_root, redacted, size_bytes, detail)",
+		[][]any{{seq, channelID, sender.ID(), string(sender.Kind()), sid, display, timeArg(ms(at)), msgType, seq, d.Bool(false), len(detail), d.Text(detail)}}); err != nil {
+		return Appended{}, err
+	}
+	return Appended{Seq: seq, CreatedAt: at.UTC(), ThreadRoot: seq}, nil
 }
 
 // insertMetadata writes every entry in one statement, so the counter row is

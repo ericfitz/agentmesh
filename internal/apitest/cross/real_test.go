@@ -9,7 +9,8 @@ import (
 	"github.com/ericfitz/agentmesh/internal/store/fixture"
 )
 
-const channelPath = "/v1/channels/1"
+// unservedPath is a GET operation outside every slice so far.
+const unservedPath = "/v1/tag-subscriptions"
 
 func TestStartReal_Liveness(t *testing.T) {
 	in := apitest.StartReal(t)
@@ -17,16 +18,16 @@ func TestStartReal_Liveness(t *testing.T) {
 		t.Errorf("/livez: %d", status)
 	}
 	a := fixture.NewAgent(t, in.Env)
-	// deleteChannel stays outside the slice: 501 with the agent's token, 401 without.
-	status, raw := in.Do(t, "DELETE", channelPath, &a, nil)
+	// listTagSubscriptions is not implemented: 501 with the agent's token, 401 without.
+	status, raw := in.Do(t, "GET", unservedPath, &a, nil)
 	if status != 501 {
-		t.Fatalf("deleteChannel with a token: %d %s", status, apitest.Redact(raw))
+		t.Fatalf("listTagSubscriptions with a token: %d %s", status, apitest.Redact(raw))
 	}
 	if code, retryable, _ := in.Problem(t, raw); code != "not_implemented" || retryable {
-		t.Errorf("deleteChannel: code %q retryable %v", code, retryable)
+		t.Errorf("listTagSubscriptions: code %q retryable %v", code, retryable)
 	}
-	if status, _ := in.Do(t, "DELETE", channelPath, nil, nil); status != 401 {
-		t.Errorf("deleteChannel without a token: %d", status)
+	if status, _ := in.Do(t, "GET", unservedPath, nil, nil); status != 401 {
+		t.Errorf("listTagSubscriptions without a token: %d", status)
 	}
 }
 
@@ -46,7 +47,7 @@ func TestStartRealPair_SessionBudget(t *testing.T) {
 		}
 	}
 	ag := fixture.NewAgent(t, a.Env)
-	if status, _ := b.Do(t, "DELETE", channelPath, &ag, nil); status != 501 {
+	if status, _ := b.Do(t, "GET", unservedPath, &ag, nil); status != 501 {
 		t.Errorf("the second instance authenticates a token minted through the store: %d", status)
 	}
 }

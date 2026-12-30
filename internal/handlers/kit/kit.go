@@ -6,6 +6,7 @@ package kit
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"log/slog"
 	"time"
@@ -489,6 +490,20 @@ func MemoryMember(r messages.MemoryRevision) api.MemoryRevision {
 		out.Context = &c
 	}
 	return out
+}
+
+// EventMember reads the typed member of an acl_change or notice message
+// (message-13): one of the two results is set.
+func EventMember(m messages.Message) (change *api.AclChange, notice *api.Notice, err error) {
+	switch m.Type {
+	case "acl_change":
+		change = new(api.AclChange)
+		err = json.Unmarshal([]byte(m.Detail), change)
+	case "notice":
+		notice = new(api.Notice)
+		err = json.Unmarshal([]byte(m.Detail), notice)
+	}
+	return change, notice, err
 }
 
 // LogServeFailed warns that an answer's serves of the memories were not

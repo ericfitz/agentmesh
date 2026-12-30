@@ -1,4 +1,4 @@
-// Package identity holds the identity stream's handlers. Stream A owns it: its 14 operations, getInfo and getAuthorizationServerMetadata included.
+// Package identity holds the identity stream's handlers. Stream A owns it: its 15 operations, getInfo and getAuthorizationServerMetadata included.
 // It never imports internal/handlers: the server composes it.
 package identity
 
@@ -6,6 +6,7 @@ import (
 	"github.com/ericfitz/agentmesh/internal/handlers/kit"
 	"github.com/ericfitz/agentmesh/internal/oauth"
 	"github.com/ericfitz/agentmesh/internal/opmeta"
+	"github.com/ericfitz/agentmesh/internal/store/channels"
 	"github.com/ericfitz/agentmesh/internal/store/identities"
 	"github.com/ericfitz/agentmesh/internal/store/tokens"
 )
@@ -20,6 +21,7 @@ type Handlers struct {
 // Stores are the stream's store pointers and seams.
 type Stores struct {
 	Identities *identities.Store
+	Channels   *channels.Store
 	Tokens     *tokens.Store
 	Attempts   *oauth.Attempts
 	Auth       *oauth.Authenticator
@@ -37,6 +39,7 @@ var Implemented = []string{
 	"registerClient",
 	"resetCredential",
 	"retireIdentity",
+	"retireScope",
 	"revokeEnrollmentToken",
 	"revokeToken",
 	"updateClient",

@@ -227,7 +227,7 @@ the start, naming the item. Units are in the names.
 | `agent_token_lifetime_minutes` | 60 | 1 to 1440. The lifetime of a server token issued to an agent (identity-24). |
 | `registration_token_grace_minutes` | 10 | 0 to 15; 0 turns it off. How long the registration access token that authorized a client update stays valid for repeating that update (identity-72). Set the same value on every replica: a replica at 0 still honors a window another replica wrote, so the overlap is off only when every replica is at 0 and the windows already written have run out, at most 15 minutes later. To end an agent's window at once, reset its credential. |
 | `task_owner_grace_minutes` | 15 | 1 to 1440 (task-15) |
-| `maintenance_interval_seconds` | 60 | 1 to 3600. How often the server reclaims due tasks, lifts passed deferrals and prunes memories (health-05). Use the same value on every replica: a replica holds the lease for three of its own intervals, and the others wait that long after it crashes. |
+| `maintenance_interval_seconds` | 60 | 1 to 3600. How often the server reclaims due tasks, lifts passed deferrals, prunes memories and removes the stored data of deleted channels (health-05). Use the same value on every replica: a replica holds the lease for three of its own intervals, and the others wait that long after it crashes. |
 | `memory_noise_serves` | 20 | 0 to 1000000. Maintenance hides from agents (prunes) a memory served at least this many times since its creation, last edit or restore with no `used` feedback since (memory-40). 0 turns this rule off. |
 | `memory_noise_grace_days` | 30 | 0 to 3650. The rule above also waits this long after that start. 0 turns the rule off. |
 | `memory_incorrect_grace_days` | 14 | 0 to 3650. A memory flagged incorrect is pruned once the flag is at least this old, it was served more than `memory_incorrect_serves` times since, and it had no `used` feedback since (memory-40). 0 turns this rule off. |
@@ -245,6 +245,26 @@ the start, naming the item. Units are in the names.
 | `idempotency_retention_hours` | 24 | 1 to 720 (api-51). |
 | `bootstrap_file` | none | The path of the bootstrap file (identity-61). |
 | `public_base_url` | none | The server's public origin and its issuer identifier (identity-29): an `https` URL, or an `http` URL with a loopback host, with a host and no credentials, query or fragment, and an empty path or `/` (stored without the trailing slash). Unset, the issuer is the listener's origin only when `listen` is one loopback TCP address and TLS is off; otherwise the server does not start. It is never taken from a request. |
+
+`set_channel_retention` stores and returns a channel's retention periods, but the
+server does not delete anything by age yet: a database keeps growing until
+channels are deleted.
+
+To end a project, an administrator calls `mark_scope_done`, then `retire_scope`,
+which cannot be undone: it retires the scope's agents and deletes its channels
+in one step of at most 60 seconds. A request that runs out of time answers
+`unavailable` and changes nothing; retire some of the scope's agents with
+`retire_identity` first, then try again. A reverse proxy needs a response
+timeout above 60 seconds for this call. While it runs, arming a watch, opening
+or closing a session, and creating channels or scopes may answer `unavailable`;
+clients try again.
+
+Before retiring a scope, remove its entries from the bootstrap file. The server
+refuses to start when the file still names a channel of a retired scope.
+
+An ACL change counts against `rate_write_bytes_per_minute` with the size of the
+ACL before and after it. To cut off an agent at once, whatever the limit, retire
+it with `retire_identity`.
 
 The server cannot create human identities yet, and only a human can call
 `restore_memory` or `clear_memory_flag`. Until it can, a pruned memory stays

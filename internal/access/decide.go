@@ -101,7 +101,7 @@ func (d Decision) Allowed() bool { return d.allowed }
 // a refusal that must render no problem (identity-26).
 func (d Decision) Code() problem.Code { return d.code }
 
-// Missing names what a refusal lacked ("read", "write", "administrator",
+// Missing names what a refusal lacked ("read", "write", "admin", "administrator",
 // "human"), or "".
 func (d Decision) Missing() string { return d.missing }
 
@@ -112,6 +112,8 @@ func (d Decision) Refusal() string {
 		return "The object was not found."
 	case d.missing == "human":
 		return "Only a human may do this."
+	case d.missing == "administrator":
+		return "Administrator access is required."
 	}
 	return "The channel requires the " + d.missing + " permission."
 }
@@ -284,6 +286,18 @@ func Decide(p *Principal, op string, f Facts) (Decision, error) {
 		return permission(f, Read, "read")
 	case reqWrite:
 		return permission(f, Write, "write")
+	case reqAdmin:
+		return permission(f, Admin, "admin")
+	case reqReadOrAdministrator:
+		if f.visible && p.admin {
+			return Decision{allowed: true}, nil
+		}
+		return permission(f, Read, "read")
+	case reqChannelAdministrator:
+		if !f.visible {
+			return deny(problem.NotFound, ""), nil
+		}
+		return requireAdmin(p.admin), nil
 	case reqHumanWrite:
 		// Whatever it holds, an agent that sees the channel is refused.
 		if f.visible && p.kind != Human {

@@ -3,6 +3,7 @@ package channels
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"strings"
 
 	"github.com/ericfitz/agentmesh/internal/access"
@@ -81,6 +82,86 @@ func (s *Store) insertACL(ctx context.Context, tx *sql.Tx, id int64, entries []a
 		}
 	}
 	return nil
+}
+
+// ErrProtected refuses an agent that would take a permission from a protected
+// entry (access-19).
+var ErrProtected = errors.New("channels: the entry is protected")
+
+// maxACL is the most entries a channel's ACL holds (access-25).
+const maxACL = 1000
+
+type grantee struct {
+	id    int64
+	group string
+}
+
+func granteeOf(e access.Entry) grantee { return grantee{e.IdentityID(), e.Group()} }
+
+// ChangeACL sets each named principal's permissions exactly, none deleting its
+// entry (access-23), and returns the ACL before and after in access-21 order.
+// The caller holds the row locks of p, of every identity named, whose views are
+// rows, and of the channel. A retired identity's entry can only be deleted. A refusal is ErrProtected or ErrACL.
+func (s *Store) ChangeACL(ctx context.Context, tx *sql.Tx, p access.Principal, id int64, changes []access.Entry, rows map[int64]access.IdentityView) (before, after []access.Entry, err error) {
+	before, err = s.ACL(ctx, tx, id)
+	if err != nil {
+		return nil, nil, err
+	}
+	held := make(map[grantee]access.Permissions, len(before))
+	for _, e := range before {
+		held[granteeOf(e)] = e.Permissions()
+	}
+	var drop, add []access.Entry
+	count := len(before)
+	seen := map[grantee]bool{}
+	for _, e := range changes {
+		g := granteeOf(e)
+		if seen[g] {
+			return nil, nil, ErrACL
+		}
+		seen[g] = true
+		have, want := held[g], e.Permissions()
+		if have == want {
+			continue
+		}
+		v := rows[g.id]
+		if g.group == "" && v.Retired() && want != 0 {
+			return nil, nil, ErrACL
+		}
+		protected := g.group != "" || v.Kind() == access.Human || v.Admin()
+		if protected && have&^want != 0 && p.Kind() == access.Agent && !p.Admin() {
+			return nil, nil, ErrProtected
+		}
+		if have != 0 {
+			drop = append(drop, e)
+			count--
+		}
+		if want != 0 {
+			add = append(add, e)
+			count++
+		}
+	}
+	if count > maxACL {
+		return nil, nil, ErrACL
+	}
+	if len(drop)+len(add) == 0 {
+		return before, before, nil
+	}
+	ph := s.db.Dialect().Placeholder
+	for _, e := range drop {
+		stmt, key := "DELETE FROM acl_groups WHERE channel_id = "+ph(1)+" AND group_name = "+ph(2), any(e.Group()) //nolint:gosec // dialect placeholders only
+		if e.IdentityID() != 0 {
+			stmt, key = "DELETE FROM acl_identities WHERE channel_id = "+ph(1)+" AND identity_id = "+ph(2), e.IdentityID() //nolint:gosec // dialect placeholders only
+		}
+		if _, err := tx.ExecContext(ctx, stmt, id, key); err != nil {
+			return nil, nil, s.db.Describe("channels: delete ACL entry", err)
+		}
+	}
+	if err := s.insertACL(ctx, tx, id, add); err != nil {
+		return nil, nil, err
+	}
+	after, err = s.ACL(ctx, tx, id)
+	return before, after, err
 }
 
 // ACL returns the stored grants in access-21 order. Inboxes have no rows.

@@ -183,6 +183,10 @@ func toMessage(m messages.Message) (api.Message, error) {
 				return api.Message{}, err
 			}
 		}
+		var err error
+		if out.AclChange, out.Notice, err = kit.EventMember(m); err != nil {
+			return api.Message{}, err
+		}
 		if m.Subject != "" {
 			out.Subject = &m.Subject
 		}

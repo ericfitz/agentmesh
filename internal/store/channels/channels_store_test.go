@@ -8,6 +8,7 @@ import (
 	"errors"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -854,6 +855,71 @@ func TestRule_search_20_Condition(t *testing.T) {
 					}
 				}
 			}
+		}
+	})
+}
+
+// changeACL runs ChangeACL under the locks its caller holds.
+func changeACL(ctx context.Context, env *storetest.Env, p access.Principal, id int64, changes ...access.Entry) (before, after []access.Entry, err error) {
+	s := channels.NewStore(env.DB)
+	err = env.DB.InTx(ctx, func(tx *sql.Tx) error {
+		ids := []int64{p.IdentityID()}
+		for _, e := range changes {
+			ids = append(ids, e.IdentityID())
+		}
+		rows, err := idrow.LockAll(ctx, tx, env.DB.Dialect(), ids...)
+		if err != nil {
+			return err
+		}
+		if _, err := s.LockLive(ctx, tx, id); err != nil {
+			return err
+		}
+		before, after, err = s.ChangeACL(ctx, tx, p, id, changes, rows)
+		return err
+	})
+	return before, after, err
+}
+
+// TestChangeACL_Refused: a principal named twice and a grant to a retired
+// identity are refused; removing a retired identity's entry is not.
+func TestChangeACL_Refused(t *testing.T) {
+	storetest.EachEngine(t, func(t *testing.T, env *storetest.Env) {
+		a, gone := fixture.NewAgent(t, env), fixture.NewAgent(t, env)
+		id := fixture.NewChannel(t, env, a, access.NewEntry(gone.ID, "", access.Read|access.Write))
+		ownerExec(t, env, "UPDATE identities SET retired_at = "+env.DB.Dialect().Now()+" WHERE id = "+env.DB.Dialect().Placeholder(1), gone.ID)
+		p := caller(t, env, a)
+		one := access.NewEntry(a.ID, "", access.Read)
+		for _, changes := range [][]access.Entry{{one, one}, {access.NewEntry(gone.ID, "", access.Read)}} {
+			if _, _, err := changeACL(t.Context(), env, p, id, changes...); !errors.Is(err, channels.ErrACL) {
+				t.Errorf("%v: %v, want ErrACL", changes, err)
+			}
+		}
+		if _, after, err := changeACL(t.Context(), env, p, id, access.NewEntry(gone.ID, "", 0)); err != nil || len(after) != 0 {
+			t.Fatalf("removal: %v, %v", after, err)
+		}
+	})
+}
+
+// TestChangeACL_Overlap: of two changes to one channel the second sees the
+// first, so neither is lost.
+func TestChangeACL_Overlap(t *testing.T) {
+	storetest.EachEngine(t, func(t *testing.T, env *storetest.Env) {
+		a, b := fixture.NewAgent(t, env), fixture.NewAgent(t, env)
+		id := fixture.NewChannel(t, env, a, []access.Entry{}...)
+		var wg sync.WaitGroup
+		errs := make([]error, 2)
+		for i, x := range []fixture.Agent{a, b} {
+			wg.Go(func() {
+				p := caller(t, env, x)
+				_, _, errs[i] = changeACL(t.Context(), env, p, id, access.NewEntry(x.ID, "", access.Read))
+			})
+		}
+		wg.Wait()
+		check(t, errors.Join(errs...))
+		got, err := channels.NewStore(env.DB).ACL(t.Context(), env.DB.SQL(), id)
+		check(t, err)
+		if len(got) != 2 {
+			t.Fatalf("ACL %v, want both entries", got)
 		}
 	})
 }

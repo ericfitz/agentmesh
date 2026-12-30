@@ -46,7 +46,7 @@ nothing else in the server decides access.
 
 **access-22** The scope gate (access-01 step 2) lets a scoped agent `send` to the inbox of any identity it may see (access-30: humans, administrators and its own scope's agents), though that inbox is outside its scope; the inbox's own ACL then decides (channel-07). Only `send`: the agent cannot read, subscribe to, get, list or search that inbox, and this opens no other channel outside its scope.
 
-**access-23** *Changing an ACL.* A change names entries (`identity` or `group`, and `permissions`); each sets the named principal's permissions exactly, and principals it does not name are untouched. An entry with `permissions: []` deletes the principal's entry (api-04 makes this an exception to "an empty array is absent"); the other rules are access-19, access-20, access-25 and access-50. `change_acl` answers 204 with no body for every caller, because the caller may hold `admin` without `read`; callers read the ACL with `get_acl` (access-21).
+**access-23** *Changing an ACL.* A change names entries (`identity` or `group`, and `permissions`); each sets the named principal's permissions exactly, and principals it does not name are untouched. An entry with `permissions: []` deletes the principal's entry (api-04 makes this an exception to "an empty array is absent"); the other rules are access-19, access-20, access-25 and access-50. A change that leaves the ACL as it was succeeds and writes no message. `change_acl` answers 204 with no body for every caller, because the caller may hold `admin` without `read`; callers read the ACL with `get_acl` (access-21).
 
 **access-24** *Receipts.* A mutation that returns a task or memory revision (`create_task`, `update_task`, `claim`, `release`, `defer`, `undefer`, `create_memory`, `edit_memory`, `restore_memory`, `clear_memory_flag`, including the update that changes nothing and returns the current revision, task-60) returns the full object only when the caller holds `read` on the channel. Otherwise it returns the receipt `{id, revision}`, so a caller that may only write receives no content it cannot read.
 
@@ -62,7 +62,7 @@ nothing else in the server decides access.
 
 **access-33** Only administrators create scopes, mark them done and retire them. Creating a scope with a reserved name (glossary-11) is refused with `validation`, and one whose name is the first component of an existing channel outside that scope with `conflict`.
 
-**access-34** A scope is `open`, then `done` (no new identities or channels may be created in it, refused with `conflict`; everything else works), then `retired`. Retiring a scope retires its agent identities (identity-51) and deletes its channels (channel-12). A retired scope's name is never reused.
+**access-34** A scope is `open`, then `done` (no new identities or channels may be created in it, refused with `conflict`; everything else works), then `retired`. Retiring a scope retires its agent identities (identity-51) and deletes its channels (channel-12). Only a `done` scope can be retired: retiring an `open` scope is `conflict`, not retryable (Eric, 2026-12-29). Marking a `done` scope done, or retiring a `retired` one, succeeds and changes nothing; marking a `retired` scope done is `conflict`, not retryable. A retired scope's name is never reused.
 
 **access-35** The `general` channel, and every channel not named under a scope, is outside every scope.
 

@@ -57,7 +57,7 @@ func shapeStatus(id string) int {
 	switch id {
 	case "registerClient", "createIdentity", "createEnrollmentToken", "createChannel", "createScope", "sendMessage", "openSession", "createTask", "createMemory":
 		return 201
-	case "unsubscribe", "closeSession", "deleteTask", "deleteMemory":
+	case "unsubscribe", "closeSession", "deleteTask", "deleteMemory", "changeAcl", "deleteChannel", "redactMessage":
 		return 204
 	default:
 		return 200
@@ -126,7 +126,7 @@ func TestRule_api_04_Responses(t *testing.T) {
 		check(id, accessRequest{"GET", path, nil}, nil)
 	}
 	for id, path := range map[string]string{
-		"whoami": "/v1/whoami", "listIdentities": "/v1/identities", "listEnrollmentTokens": "/v1/enrollment-tokens", "listChannels": "/v1/channels",
+		"whoami": "/v1/whoami", "listIdentities": "/v1/identities", "listEnrollmentTokens": "/v1/enrollment-tokens", "listChannels": "/v1/channels", "listScopes": "/v1/scopes",
 	} {
 		check(id, accessRequest{"GET", path, nil}, &admin)
 	}
@@ -144,6 +144,7 @@ func TestRule_api_04_Responses(t *testing.T) {
 		check(id, memoryRequests(notes, memory)[id], &admin)
 	}
 	empty := channelRequests(fixture.NewChannel(t, in.Env, admin))
+	check("getAcl", managementRequests(fixture.NewChannel(t, in.Env, admin))["getAcl"], &admin)
 	check("getChannel", empty["getChannel"], &admin)
 	check("getHistory", empty["getHistory"], &admin)
 	check("search", accessRequest{"POST", "/v1/search", map[string]string{"query": "sweep"}}, &admin)

@@ -3,6 +3,7 @@ package chat
 import (
 	"context"
 	"errors"
+	"strconv"
 
 	"github.com/ericfitz/agentmesh/internal/access"
 	"github.com/ericfitz/agentmesh/internal/api"
@@ -21,8 +22,14 @@ func channelScope(v access.ChannelView) *int64 {
 
 func toChannel(c channels.Channel) api.Channel {
 	v := c.View
-	return api.Channel{Id: v.ID(), Name: v.Name(), Kind: api.ChannelKind(v.Kind()), Scope: channelScope(v), Creator: c.CreatorID, CreatedAt: api.Time(c.CreatedAt)}
+	out := api.Channel{Id: v.ID(), Name: v.Name(), Kind: api.ChannelKind(v.Kind()), Scope: channelScope(v), Creator: c.CreatorID, CreatedAt: api.Time(c.CreatedAt), CatchupMaxMessages: c.CatchupMax}
+	if r := c.Retention; r != (channels.Retention{}) {
+		out.Retention = &api.Retention{ChatDays: r.ChatDays, TaskRevisionDays: r.TaskRevisionDays, MemoryDays: r.MemoryDays, IdleDays: r.IdleDays}
+	}
+	return out
 }
+
+func targetID(id int64) string { return strconv.FormatInt(id, 10) }
 
 // channelBody projects a fresh create in its transaction or a replay
 // with current permissions. Only a replay needs a post-commit read.

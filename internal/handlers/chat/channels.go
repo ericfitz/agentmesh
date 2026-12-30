@@ -87,19 +87,21 @@ func invalid(member, reason string) *problem.Error {
 	return problem.Validation(problem.MemberError{Member: member, Reason: reason})
 }
 
-func aclMember(i int) string { return fmt.Sprintf("acl[%d]", i) }
+func aclMember(member string, i int) string { return fmt.Sprintf("%s[%d]", member, i) }
 
-func unknownGrantee(i int) *problem.Error {
-	return problem.New(problem.NotFound, "The identity named by "+aclMember(i)+" was not found.")
+func unknownGrantee(member string, i int) *problem.Error {
+	return problem.New(problem.NotFound, "The identity named by "+aclMember(member, i)+" was not found.")
 }
 
 // Prepare the proposed entries without inferring a default for an empty ACL.
-func (h Handlers) prepareACL(ctx context.Context, p access.Principal, input *[]api.AclEntryInput) ([]access.Entry, []int64, error) {
+// member is the request's name for them; build is channels.CreationEntry or
+// ChangeEntry.
+func (h Handlers) prepareACL(ctx context.Context, p access.Principal, member string, input *[]api.AclEntryInput, build func(int64, string, []string) (access.Entry, error)) ([]access.Entry, []int64, error) {
 	if input == nil {
 		return nil, nil, nil
 	}
 	if len(*input) > 100 {
-		return nil, nil, invalid("acl", "at most 100 entries")
+		return nil, nil, invalid(member, "at most 100 entries")
 	}
 	entries := make([]access.Entry, len(*input))
 	var ids []int64
@@ -107,7 +109,7 @@ func (h Handlers) prepareACL(ctx context.Context, p access.Principal, input *[]a
 		var id int64
 		var group string
 		if (e.Identity == nil) == (e.Group == nil) {
-			return nil, nil, invalid(aclMember(i), "name one identity or group")
+			return nil, nil, invalid(aclMember(member, i), "name one identity or group")
 		}
 		if e.Identity != nil {
 			id = *e.Identity
@@ -118,20 +120,20 @@ func (h Handlers) prepareACL(ctx context.Context, p access.Principal, input *[]a
 		for j, name := range e.Permissions {
 			names[j] = string(name)
 		}
-		entry, err := channels.CreationEntry(id, group, names)
+		entry, err := build(id, group, names)
 		if err != nil {
-			return nil, nil, invalid(aclMember(i), "invalid grant")
+			return nil, nil, invalid(aclMember(member, i), "invalid grant")
 		}
 		if id != 0 {
 			v, err := idrow.View(ctx, h.d.DB.SQL(), h.d.DB.Dialect(), id)
 			if errors.Is(err, ports.ErrNotFound) {
-				return nil, nil, unknownGrantee(i)
+				return nil, nil, unknownGrantee(member, i)
 			}
 			if err != nil {
 				return nil, nil, err
 			}
 			if !channels.GranteeVisible(p, v) {
-				return nil, nil, unknownGrantee(i)
+				return nil, nil, unknownGrantee(member, i)
 			}
 			ids = append(ids, id)
 		}
@@ -204,7 +206,7 @@ func (h Handlers) CreateChannel(ctx context.Context, req api.CreateChannelReques
 		}
 		hook.Reach(ctx, "chat.create_channel.after_session_check")
 	}
-	acl, ids, err := h.prepareACL(ctx, p, req.Body.Acl)
+	acl, ids, err := h.prepareACL(ctx, p, "acl", req.Body.Acl, channels.CreationEntry)
 	if err != nil {
 		return nil, kit.SessionBeforeError(ctx, h.d, p, header, err)
 	}
@@ -242,10 +244,10 @@ func (h Handlers) CreateChannel(ctx context.Context, req api.CreateChannelReques
 			}
 			v := rows[e.IdentityID()]
 			if !channels.GranteeVisible(lp, v) {
-				return ports.IdemResult{}, unknownGrantee(i)
+				return ports.IdemResult{}, unknownGrantee("acl", i)
 			}
 			if v.Retired() {
-				return ports.IdemResult{Problem: invalid(aclMember(i), "identity is retired")}, nil
+				return ports.IdemResult{Problem: invalid(aclMember("acl", i), "identity is retired")}, nil
 			}
 		}
 		id, err := h.s.Channels.CreateChannel(ctx, tx, c)

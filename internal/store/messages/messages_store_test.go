@@ -889,16 +889,17 @@ func TestAppend_Rejects(t *testing.T) {
 }
 
 // TestMessages_RedactedReadsEmpty: a redacted message returns no subject,
-// content or metadata (message-34 sets the flag; the store never returns the
-// text of a flagged row).
+// content or metadata (message-34).
 func TestMessages_RedactedReadsEmpty(t *testing.T) {
 	storetest.EachEngine(t, func(t *testing.T, env *storetest.Env) {
 		a := fixture.NewAgent(t, env)
 		ch := fixture.NewChannel(t, env, a)
 		out, err := appendOn(t.Context(), env.DB, messages.NewMessage{ChannelID: ch, Sender: view(t, env, a), Content: "secret", Subject: "s", Metadata: map[string]string{"k": "v"}, SenderMayRead: true}, nil)
 		check(t, err)
-		d := env.DB.Dialect()
-		ownerExec(t, env, "UPDATE messages SET content = NULL, search_id = NULL, redacted = "+d.Placeholder(1)+" WHERE seq = "+d.Placeholder(2), d.Bool(true), out.Seq)
+		check(t, env.DB.InTx(t.Context(), func(tx *sql.Tx) error {
+			_, err := messages.NewStore(env.DB).Redact(t.Context(), tx, ch, out.Seq)
+			return err
+		}))
 		got := history(t, env, messages.HistoryQuery{ChannelID: ch, Limit: 1}).Items[0]
 		if !got.Redacted || got.Content != "" || got.Subject != "" || got.Metadata != nil {
 			t.Fatalf("redacted message: %+v", got)
@@ -1594,6 +1595,46 @@ func TestHistory_DeletedBetweenPhases(t *testing.T) {
 		}
 		if pg.HasOlder == nil || !*pg.HasOlder || pg.NextBefore == nil || *pg.NextBefore != m2.Seq {
 			t.Fatalf("expected Phase 1 cursor %d, got has_older=%v next_before=%v (m1=%d)", m2.Seq, pg.HasOlder, pg.NextBefore, m1.Seq)
+		}
+	})
+}
+
+// TestRule_message_13_Events: an acl_change message holds its member as
+// written, of any size an ACL can reach, and is a thread of its own. A detail
+// on another type, or none on this one, is refused by the schema.
+func TestRule_message_13_Events(t *testing.T) {
+	storetest.EachEngine(t, func(t *testing.T, env *storetest.Env) {
+		a := fixture.NewAgent(t, env)
+		ch := fixture.NewChannel(t, env, a)
+		s := messages.NewStore(env.DB)
+		sender := view(t, env, a)
+		detail := `{"after":"` + strings.Repeat("é", 75_000) + `"}`
+		var got messages.Appended
+		check(t, env.DB.InTx(t.Context(), func(tx *sql.Tx) error {
+			if _, err := idrow.LockLive(t.Context(), tx, env.DB.Dialect(), a.ID); err != nil {
+				return err
+			}
+			if _, err := channels.NewStore(env.DB).LockLive(t.Context(), tx, ch); err != nil {
+				return err
+			}
+			var err error
+			got, err = s.AppendEvent(t.Context(), tx, sender, nil, ch, "acl_change", detail)
+			return err
+		}))
+		page, err := s.History(t.Context(), env.DB.SQL(), messages.HistoryQuery{ChannelID: ch, Limit: 10})
+		check(t, err)
+		if len(page.Items) != 1 {
+			t.Fatalf("%d messages, want 1", len(page.Items))
+		}
+		if m := page.Items[0]; m.Seq != got.Seq || m.ThreadRoot != got.Seq || m.Type != "acl_change" || m.Detail != detail || m.Content != "" || m.SizeBytes != len(detail) {
+			t.Errorf("read seq %d root %d type %s size %d, detail equal: %v", m.Seq, m.ThreadRoot, m.Type, m.SizeBytes, m.Detail == detail)
+		}
+		err = env.DB.InTx(t.Context(), func(tx *sql.Tx) error {
+			_, err := s.AppendEvent(t.Context(), tx, sender, nil, ch, "notice", "")
+			return err
+		})
+		if err == nil {
+			t.Error("a notice without a detail was stored")
 		}
 	})
 }

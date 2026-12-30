@@ -76,6 +76,9 @@ func adminRequests(in *apitest.Instance, identity, token, scope int64) map[strin
 		"createEnrollmentToken": {"POST", "/v1/enrollment-tokens", map[string]any{"uses": 1, "scope": scope}},
 		"listEnrollmentTokens":  {"GET", "/v1/enrollment-tokens", nil},
 		"revokeEnrollmentToken": {"POST", fmt.Sprintf("/v1/enrollment-tokens/%d/revoke", token), nil},
+		"listScopes":            {"GET", "/v1/scopes", nil},
+		"markScopeDone":         {"POST", fmt.Sprintf("/v1/scopes/%d/done", scope), nil},
+		"retireScope":           {"POST", fmt.Sprintf("/v1/scopes/%d/retire", scope), nil},
 	}
 }
 
@@ -86,6 +89,21 @@ func channelRequests(id int64) map[string]accessRequest {
 		"getHistory":  {"GET", path + "/messages", nil},
 		"sendMessage": {"POST", path + "/messages", map[string]string{"content": "hello"}},
 		"subscribe":   {"PUT", path + "/subscription", nil},
+	}
+}
+
+// managementRequests are the operations that manage the channel id.
+func managementRequests(id int64) map[string]accessRequest {
+	path := fmt.Sprintf("/v1/channels/%d", id)
+	return map[string]accessRequest{
+		"getAcl":    {"GET", path + "/acl", nil},
+		"changeAcl": {"PATCH", path + "/acl", `{"entries":[{"group":"humans","permissions":["read"]}]}`},
+
+		"renameChannel":          {"PATCH", path, map[string]string{"name": fmt.Sprintf("general/renamed-%d", id)}},
+		"deleteChannel":          {"DELETE", path, nil},
+		"setChannelCatchupBound": {"PUT", path + "/catchup-bound", `{"catchup_max_messages":5}`},
+		"setChannelRetention":    {"PUT", path + "/retention", `{"chat_days":5}`},
+		"redactMessage":          {"POST", path + "/messages/1/redact", nil},
 	}
 }
 
@@ -241,13 +259,15 @@ func TestRule_access_01_EveryOperationRefuses(t *testing.T) {
 	attached := channelRequests(hidden)
 	attached["unsubscribe"] = accessRequest{"DELETE", attached["subscribe"].path, nil}
 	maps.Copy(attached, sessionRequests(session))
+	managed := managementRequests(hidden)
+	maps.Copy(attached, managed)
 	maps.Copy(attached, taskRequests(hidden, absentID))
 	maps.Copy(attached, memoryRequests(hidden, absentID))
 	callerSession := fixture.OpenSession(t, in.Env, caller)
 	for id, r := range attached {
 		cases[id] = func(t *testing.T) {
 			var headers []string
-			if id == "sendMessage" || id == "subscribe" || id == "unsubscribe" || strings.HasSuffix(id, "Task") || strings.HasSuffix(id, "Memory") || id == "clearMemoryFlag" {
+			if _, ok := managed[id]; ok && r.method != "GET" || id == "sendMessage" || id == "subscribe" || id == "unsubscribe" || strings.HasSuffix(id, "Task") || strings.HasSuffix(id, "Memory") || id == "clearMemoryFlag" {
 				// With these headers a write would leave a receipt or move a lease,
 				// which the sweep's table snapshot catches.
 				headers = []string{"Idempotency-Key", in.Env.Unique("denied"), "Agentmesh-Session", callerSession}

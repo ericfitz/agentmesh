@@ -197,7 +197,7 @@ CREATE TABLE shared_settings (
     CONSTRAINT sset_pk PRIMARY KEY (name)
 )
 
--- +stmt table channels(id,name,live_name,kind,scope_id,creator_id,owner_id,created_at,deleted_at)
+-- +stmt table channels(id,name,live_name,kind,scope_id,creator_id,owner_id,created_at,deleted_at,catchup_max_messages,chat_days,task_revision_days,memory_days,idle_days)
 CREATE TABLE channels (
     id NUMBER(16) GENERATED ALWAYS AS IDENTITY (MAXVALUE 9007199254740991),
     name VARCHAR2(256 BYTE) NOT NULL,
@@ -208,6 +208,11 @@ CREATE TABLE channels (
     owner_id NUMBER(16) CONSTRAINT chan_owner_id_fk REFERENCES identities (id),
     created_at TIMESTAMP(3) NOT NULL,
     deleted_at TIMESTAMP(3),
+    catchup_max_messages NUMBER(16) CONSTRAINT chan_catchup_max_messages_ck CHECK (catchup_max_messages BETWEEN 1 AND 10000),
+    chat_days NUMBER(16) CONSTRAINT chan_chat_days_ck CHECK (chat_days BETWEEN 1 AND 36500),
+    task_revision_days NUMBER(16) CONSTRAINT chan_task_revision_days_ck CHECK (task_revision_days BETWEEN 1 AND 36500),
+    memory_days NUMBER(16) CONSTRAINT chan_memory_days_ck CHECK (memory_days BETWEEN 1 AND 36500),
+    idle_days NUMBER(16) CONSTRAINT chan_idle_days_ck CHECK (idle_days BETWEEN 1 AND 36500),
     CONSTRAINT chan_pk PRIMARY KEY (id),
     CONSTRAINT chan_live_name_uq UNIQUE (live_name),
     CONSTRAINT chan_owner_id_uq UNIQUE (owner_id),
@@ -252,7 +257,7 @@ CREATE INDEX sitem_words_ix ON search_items (words)
     INDEXTYPE IS CTXSYS.CONTEXT
     PARAMETERS ('WORDLIST agentmesh_words STOPLIST CTXSYS.EMPTY_STOPLIST MAINTENANCE MANUAL TRANSACTIONAL SYNC (EVERY "FREQ=MINUTELY")')
 
--- +stmt table messages(seq,channel_id,sender_id,sender_kind,session_id,display_name,created_at,msg_type,subject,content,reply_to,thread_root,redacted,size_bytes,task_id,task_revision,memory_id,memory_revision,search_id)
+-- +stmt table messages(seq,channel_id,sender_id,sender_kind,session_id,display_name,created_at,msg_type,subject,content,reply_to,thread_root,redacted,size_bytes,task_id,task_revision,memory_id,memory_revision,search_id,detail)
 CREATE TABLE messages (
     seq NUMBER(16) NOT NULL,
     channel_id NUMBER(16) NOT NULL CONSTRAINT msg_channel_id_fk REFERENCES channels (id),
@@ -273,11 +278,14 @@ CREATE TABLE messages (
     memory_id NUMBER(16),
     memory_revision NUMBER(16),
     search_id NUMBER(16) CONSTRAINT msg_search_fk REFERENCES search_items (id) DEFERRABLE INITIALLY DEFERRED,
+    detail CLOB,
     CONSTRAINT msg_pk PRIMARY KEY (seq),
     CONSTRAINT msg_content_ck CHECK ((content IS NOT NULL AND msg_type = 'chat' AND redacted = 0) OR (content IS NULL AND (msg_type <> 'chat' OR redacted = 1))),
     CONSTRAINT msg_task_ck CHECK ((msg_type = 'task' AND task_id IS NOT NULL AND task_revision IS NOT NULL) OR (msg_type <> 'task' AND task_id IS NULL AND task_revision IS NULL)),
     CONSTRAINT msg_memory_ck CHECK ((msg_type = 'memory' AND memory_id IS NOT NULL AND memory_revision IS NOT NULL) OR (msg_type <> 'memory' AND memory_id IS NULL AND memory_revision IS NULL)),
+    CONSTRAINT msg_detail_ck CHECK ((detail IS NOT NULL AND msg_type IN ('acl_change', 'notice')) OR (detail IS NULL AND msg_type NOT IN ('acl_change', 'notice'))),
     CONSTRAINT msg_search_uq UNIQUE (search_id),
+    CONSTRAINT msg_redacted_subject_ck CHECK (redacted = 0 OR subject IS NULL),
     CONSTRAINT msg_search_ck CHECK (search_id IS NULL OR (msg_type = 'chat' AND redacted = 0))
 )
 

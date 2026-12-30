@@ -189,7 +189,9 @@ func LocksIdentity(id string) bool {
 		"createTask", "updateTask", "claimTask", "releaseTask",
 		"deferTask", "undeferTask", "deleteTask",
 		"createMemory", "editMemory", "deleteMemory",
-		"memoryFeedback", "restoreMemory", "clearMemoryFlag":
+		"memoryFeedback", "restoreMemory", "clearMemoryFlag",
+		"changeAcl", "renameChannel", "deleteChannel", "setChannelCatchupBound", "setChannelRetention", "redactMessage",
+		"markScopeDone", "retireScope":
 		return true
 	}
 	return false

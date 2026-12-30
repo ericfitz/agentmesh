@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ericfitz/agentmesh/internal/store/channels"
 	"github.com/ericfitz/agentmesh/internal/store/counters"
 	"github.com/ericfitz/agentmesh/internal/store/delivery"
 	"github.com/ericfitz/agentmesh/internal/store/fixture"
@@ -195,6 +196,30 @@ func TestRule_delivery_43_LowerOfTheTwo(t *testing.T) {
 		w.open(t, "recent", 3, 2, w.seq[2]-1, w.seq[0])
 		w.open(t, "recent", 3, 4, w.seq[1]-1, w.seq[0])
 		w.open(t, "all", 4, 1, w.seq[3]-1, w.seq[0])
+	})
+}
+
+// TestRule_delivery_41_ChannelBound: the channel's own bound applies when it is
+// the lowest, to that channel alone.
+func TestRule_delivery_41_ChannelBound(t *testing.T) {
+	storetest.EachEngine(t, func(t *testing.T, env *storetest.Env) {
+		w := newWindow(t, env, 4)
+		bound := func(n *int) {
+			t.Helper()
+			if err := env.DB.InTx(t.Context(), func(tx *sql.Tx) error {
+				return channels.NewStore(env.DB).SetCatchup(t.Context(), tx, w.sub.ChannelID, n)
+			}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		two, many := 2, 10000
+		bound(&two)
+		w.open(t, "recent", 3, 0, w.seq[2]-1, w.seq[0])
+		w.open(t, "all", 3, 1, w.seq[3]-1, w.seq[0])
+		bound(&many)
+		w.open(t, "all", 3, 0, w.seq[1]-1, w.seq[0])
+		bound(nil)
+		w.open(t, "recent", 3, 0, w.seq[1]-1, w.seq[0])
 	})
 }
 

@@ -7,18 +7,21 @@ type requirement uint8
 // The requirements of the slice's rows. The zero value is no requirement
 // and is never a row.
 const (
-	reqOpen              requirement = iota + 1 // open: no server token needed; Allowed here is not authorization
-	reqAuthenticated                            // any authenticated caller
-	reqAdministrator                            // access-42
-	reqRegistrationToken                        // update_client: RFC 7592 registration access token
-	reqTokenHolder                              // revoke_token: possession of the server token (identity-26)
-	reqSee                                      // access-13
-	reqRead                                     // read on the channel
-	reqWrite                                    // write on the channel
-	reqOwnSession                               // access-40
-	reqUnsubscribe                              // access-15
-	reqCreation                                 // access-16
-	reqHumanWrite                               // a human with write on the channel (memory-42)
+	reqOpen                 requirement = iota + 1 // open: no server token needed; Allowed here is not authorization
+	reqAuthenticated                               // any authenticated caller
+	reqAdministrator                               // access-42
+	reqRegistrationToken                           // update_client: RFC 7592 registration access token
+	reqTokenHolder                                 // revoke_token: possession of the server token (identity-26)
+	reqSee                                         // access-13
+	reqRead                                        // read on the channel
+	reqWrite                                       // write on the channel
+	reqAdmin                                       // admin on the channel; a server administrator holds it (access-11)
+	reqReadOrAdministrator                         // read on the channel, or a server administrator (access-21)
+	reqChannelAdministrator                        // a server administrator, on a channel that exists
+	reqOwnSession                                  // access-40
+	reqUnsubscribe                                 // access-15
+	reqCreation                                    // access-16
+	reqHumanWrite                                  // a human with write on the channel (memory-42)
 )
 
 // table has one row per operation of the slice, keyed by snake_case name.
@@ -53,6 +56,9 @@ var table = map[string]requirement{
 	"reset_credential":        reqAdministrator,
 	"retire_identity":         reqAdministrator,
 	"create_scope":            reqAdministrator,
+	"list_scopes":             reqAdministrator,
+	"mark_scope_done":         reqAdministrator,
+	"retire_scope":            reqAdministrator,
 
 	"create_channel": reqCreation,
 	"get_channel":    reqSee,
@@ -60,6 +66,14 @@ var table = map[string]requirement{
 	"subscribe":      reqRead,
 	"send_message":   reqWrite,
 	"unsubscribe":    reqUnsubscribe,
+
+	"get_acl":                   reqReadOrAdministrator,
+	"change_acl":                reqAdmin,
+	"rename_channel":            reqAdmin,
+	"delete_channel":            reqAdmin,
+	"set_channel_catchup_bound": reqAdmin,
+	"redact_message":            reqAdmin,
+	"set_channel_retention":     reqChannelAdministrator,
 
 	"create_task":        reqWrite,
 	"update_task":        reqWrite,

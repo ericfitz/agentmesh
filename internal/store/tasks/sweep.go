@@ -110,7 +110,7 @@ func (s *Store) probe(q *dialect.Binder, term string) string {
 // ascending. No list, no statement.
 func (s *Store) dueLists(ctx context.Context, lists []int64) (due []int64, err error) {
 	err = s.grouped(ctx, s.db.SQL(), "tasks: probe", lists, func(b *dialect.Binder, group []int64) string {
-		term := "t.channel_id IN " + in(b, group) + " AND "
+		term := "t.channel_id IN " + b.In(group) + " AND "
 		return s.probe(b, term)
 	}, func(rows *sql.Rows) error {
 		var list int64

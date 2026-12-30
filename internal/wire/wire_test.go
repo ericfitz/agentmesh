@@ -41,6 +41,8 @@ func TestWire_NothingUnwired(t *testing.T) {
 		"createMemory", "editMemory", "deleteMemory", "getMemory", "getMemoryHistory",
 		"search",
 		"memoryFeedback", "restoreMemory", "clearMemoryFlag",
+		"getAcl", "changeAcl", "renameChannel", "deleteChannel", "setChannelCatchupBound", "setChannelRetention", "redactMessage",
+		"listScopes", "markScopeDone", "retireScope",
 	}
 	got := slices.Sorted(maps.Keys(app.Implemented))
 	if slices.Sort(want); !slices.Equal(got, want) {

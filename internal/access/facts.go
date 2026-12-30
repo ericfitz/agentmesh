@@ -163,8 +163,7 @@ func RevocationFacts(op string, tok ServerTokenView) Facts {
 	return Facts{constructed: true, op: op, tokenFound: tok.found && tok.identityID > 0}
 }
 
-// DecideChannel runs Decide for a channel operation (get_channel, get_history,
-// subscribe, send_message, unsubscribe) in a single call. Passing an unknown
+// DecideChannel runs Decide for an operation on a channel in a single call. Passing an unknown
 // operation returns ErrNoRow; passing a non-channel operation returns
 // ErrFactsOperation.
 func DecideChannel(p *Principal, op string, ch ChannelView, acl []Entry, subscribed bool, s Settings) (Decision, error) {
@@ -173,7 +172,7 @@ func DecideChannel(p *Principal, op string, ch ChannelView, acl []Entry, subscri
 		return Decision{}, ErrNoRow
 	}
 	switch req {
-	case reqSee, reqRead, reqWrite, reqUnsubscribe, reqHumanWrite:
+	case reqSee, reqRead, reqWrite, reqAdmin, reqReadOrAdministrator, reqChannelAdministrator, reqUnsubscribe, reqHumanWrite:
 	default:
 		return Decision{}, ErrFactsOperation
 	}

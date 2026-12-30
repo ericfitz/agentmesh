@@ -942,7 +942,7 @@ paths:
       description: |-
         Access: change ACL: channel `admin`; access-19; never an inbox (channel-09). Rules: access-10, access-11, access-12, access-19, access-20, access-25, access-50, channel-09, message-13, delivery-08.
 
-        Sets the permissions of the named principals exactly (an entry with none is deleted). Answers 204 with no body for every caller, because the caller may hold `admin` without `read`; callers read the ACL with `get_acl` (access-21, access-23). Appends an `acl_change` message whose `acl_change` member holds the entries before and after (message-13). The group `visible_to_owner` cannot be named (access-02): `validation`. A non-administrator may not remove permissions from a protected entry (access-19), and only an administrator adds or removes `relay` (access-50): `forbidden`. An inbox's ACL cannot change (channel-09): `conflict` (not retryable). A request names at most 100 entries, and a channel's ACL holds at most 1000 (access-25): `validation`.
+        Sets the permissions of the named principals exactly (an entry with none is deleted). Answers 204 with no body for every caller, because the caller may hold `admin` without `read`; callers read the ACL with `get_acl` (access-21, access-23). A change that leaves the ACL as it was writes no message; any other appends an `acl_change` message whose `acl_change` member holds the entries before and after (message-13). The group `visible_to_owner` cannot be named (access-02): `validation`. A non-administrator may not remove permissions from a protected entry (access-19), and only an administrator adds or removes `relay` (access-50): `forbidden`. An inbox's ACL cannot change (channel-09): `conflict` (not retryable). A request names at most 100 entries, and a channel's ACL holds at most 1000 (access-25): `validation`.
       parameters:
       - $ref: '#/components/parameters/RequestId'
       - $ref: '#/components/parameters/IdempotencyKey'
@@ -1843,7 +1843,7 @@ paths:
       description: |-
         Access: set channel retention override: administrator (channel-16). Rules: channel-16, access-42, log-05, delivery-08.
 
-        Replaces the channel's overrides (1 to 36500 days each); an empty object clears them. A channel admin who is not a server administrator cannot.
+        Replaces the channel's overrides (1 to 36500 days each); an empty object clears them. A channel admin who is not a server administrator cannot. The overrides are stored and returned; the server does not delete by age yet.
       parameters:
       - $ref: '#/components/parameters/RequestId'
       - $ref: '#/components/parameters/IdempotencyKey'
@@ -3583,7 +3583,7 @@ paths:
       description: |-
         Access: scope done: administrator. Rules: access-34, access-33, access-42, delivery-08.
 
-        Moves an open scope to `done`: no new identities or channels may be created in it; everything else works.
+        Moves an open scope to `done`: no new identities or channels may be created in it; everything else works. A `done` scope is left as it is; a `retired` one is `conflict` (not retryable).
       parameters:
       - $ref: '#/components/parameters/RequestId'
       - $ref: '#/components/parameters/IdempotencyKey'
@@ -3635,7 +3635,7 @@ paths:
       description: |-
         Access: scope retire: administrator. Rules: access-34, access-33, access-42, identity-51, channel-12, delivery-08.
 
-        Retires the scope, its agent identities and its channels. A retired scope's name is never reused.
+        Retires a `done` scope, its agent identities and its channels. An `open` scope is `conflict` (not retryable): mark it done first. A `retired` scope is left as it is. A retired scope's name is never reused.
       parameters:
       - $ref: '#/components/parameters/RequestId'
       - $ref: '#/components/parameters/IdempotencyKey'

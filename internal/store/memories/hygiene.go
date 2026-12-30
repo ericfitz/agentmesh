@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"errors"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/ericfitz/agentmesh/internal/store/dialect"
@@ -73,7 +72,7 @@ func (s *Store) Places(ctx context.Context, q dialect.Queryer, ids []int64, hide
 	d := s.db.Dialect()
 	b := &dialect.Binder{D: d}
 	// The values are bound in the order of the text.
-	stmt := "SELECT id, channel_id FROM memories WHERE id IN (" + list(b, ids) + ")"
+	stmt := "SELECT id, channel_id FROM memories WHERE id IN " + b.In(ids)
 	if hidePruned {
 		stmt += " AND pruned = " + b.Bind(d.Bool(false))
 	}
@@ -117,16 +116,7 @@ func (s *Store) updateEach(ctx context.Context, tx *sql.Tx, op, set string, ids 
 		return 0, nil
 	}
 	b := &dialect.Binder{D: s.db.Dialect()}
-	return s.update(ctx, tx, op, "UPDATE memories SET "+set+" WHERE id IN ("+list(b, ids)+")", b.Args)
-}
-
-// list binds the ids and returns their placeholders.
-func list(b *dialect.Binder, ids []int64) string {
-	marks := make([]string, len(ids))
-	for i, id := range ids {
-		marks[i] = b.Bind(id)
-	}
-	return strings.Join(marks, ", ")
+	return s.update(ctx, tx, op, "UPDATE memories SET "+set+" WHERE id IN "+b.In(ids), b.Args)
 }
 
 // update runs stmt and returns the number of rows it changed.

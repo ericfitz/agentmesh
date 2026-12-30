@@ -807,8 +807,8 @@ func TestAccess_TableRows(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(sliceOps) != 48 || len(table) != 48 {
-		t.Fatalf("%d slice operations and %d table rows, want 48 each", len(sliceOps), len(table))
+	if len(sliceOps) != 58 || len(table) != 58 {
+		t.Fatalf("%d slice operations and %d table rows, want 58 each", len(sliceOps), len(table))
 	}
 	seen := make(map[string]bool, len(sliceOps))
 	for _, id := range sliceOps {
@@ -1078,7 +1078,7 @@ func TestAccess_ConstructorRowMatrix(t *testing.T) {
 					return false
 				}
 				switch req {
-				case reqAuthenticated, reqSee, reqRead, reqWrite, reqUnsubscribe:
+				case reqAuthenticated, reqSee, reqRead, reqWrite, reqAdmin, reqReadOrAdministrator, reqChannelAdministrator, reqUnsubscribe:
 					return true
 				}
 				return false
@@ -1143,7 +1143,7 @@ func TestAccess_ConstructorRowMatrix(t *testing.T) {
 			}
 		}
 	}
-	if cells != 6*48*2 {
-		t.Fatalf("tested %d cells, want %d", cells, 6*48*2)
+	if cells != 6*58*2 {
+		t.Fatalf("tested %d cells, want %d", cells, 6*58*2)
 	}
 }

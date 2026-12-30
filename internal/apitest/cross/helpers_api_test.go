@@ -5,6 +5,7 @@ package cross
 import (
 	"crypto/sha256"
 	"encoding/json"
+	"fmt"
 	"testing"
 	"time"
 
@@ -23,12 +24,28 @@ func sweepWrites(t *testing.T, in *apitest.Instance, admin, person fixture.Agent
 	scope := fixture.NewScope(t, in.Env, in.Env.Unique("scope"))
 	reqs := adminRequests(in, fixture.NewAgent(t, in.Env).ID, createToken(t, in, admin), scope)
 	delete(reqs, "listEnrollmentTokens")
+	delete(reqs, "listScopes")
+	// Each scope write has its own scope; only a done one can be retired.
+	reqs["markScopeDone"] = adminRequests(in, 0, 0, fixture.NewScope(t, in.Env, in.Env.Unique("ending")))["markScopeDone"]
+	ended := adminRequests(in, 0, 0, fixture.NewScope(t, in.Env, in.Env.Unique("ended")))
+	if st, _ := ended["markScopeDone"].do(t, in, &admin); st != 200 {
+		t.Fatalf("scope setup HTTP %d", st)
+	}
+	reqs["retireScope"] = ended["retireScope"]
 	reqs["retireIdentity"] = adminRequests(in, fixture.NewAgent(t, in.Env).ID, 0, scope)["retireIdentity"]
 	reqs["createChannel"] = accessRequest{"POST", "/v1/channels", map[string]any{
 		"name": "general/" + in.Env.Unique("empty"), "kind": "chat", "acl": []any{},
 	}}
 	ch := channelRequests(fixture.NewChannel(t, in.Env, admin))
 	reqs["sendMessage"] = ch["sendMessage"]
+	for _, id := range []string{"changeAcl", "renameChannel", "deleteChannel", "setChannelCatchupBound", "setChannelRetention"} {
+		reqs[id] = managementRequests(fixture.NewChannel(t, in.Env, admin))[id]
+	}
+	var sent api.SendResult
+	if st := in.JSON(t, "POST", ch["sendMessage"].path, &admin, ch["sendMessage"].body, &sent); st != 201 {
+		t.Fatalf("message setup HTTP %d", st)
+	}
+	reqs["redactMessage"] = accessRequest{"POST", fmt.Sprintf("%s/%d/redact", ch["sendMessage"].path, sent.Seq), nil}
 	reqs["subscribe"] = ch["subscribe"]
 	sub := channelRequests(fixture.NewChannel(t, in.Env, admin))["subscribe"]
 	if st, _ := sub.do(t, in, &admin); st != 200 {

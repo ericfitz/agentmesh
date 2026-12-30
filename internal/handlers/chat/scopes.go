@@ -19,13 +19,6 @@ import (
 	"github.com/ericfitz/agentmesh/internal/store/ports"
 )
 
-func toScope(s identities.Scope) api.Scope {
-	return api.Scope{
-		Id: s.ID, Name: s.Name, State: api.ScopeState(s.State), CreatedAt: api.Time(s.CreatedAt),
-		DoneAt: (*api.Time)(s.DoneAt), RetiredAt: (*api.Time)(s.RetiredAt),
-	}
-}
-
 // CreateScope creates an open scope (access-33, access-42, log-05).
 func (h Handlers) CreateScope(ctx context.Context, req api.CreateScopeRequestObject) (_ api.CreateScopeResponseObject, err error) {
 	p, err := kit.Principal(ctx)
@@ -105,5 +98,109 @@ func (h Handlers) CreateScope(ctx context.Context, req api.CreateScopeRequestObj
 			return nil, kit.Problem(h.d, err)
 		}
 	}
-	return api.CreateScope201JSONResponse{Body: toScope(scope)}, nil
+	return api.CreateScope201JSONResponse{Body: kit.Scope(scope)}, nil
+}
+
+// ListScopes pages the scopes in creation order (access-33, api-40).
+func (h Handlers) ListScopes(ctx context.Context, req api.ListScopesRequestObject) (api.ListScopesResponseObject, error) {
+	p, err := kit.Principal(ctx)
+	if err != nil {
+		return nil, err
+	}
+	dec, err := access.Decide(&p, "list_scopes", access.ServerFacts("list_scopes"))
+	if err != nil {
+		return nil, kit.Problem(h.d, err)
+	}
+	if !dec.Allowed() {
+		return nil, problem.New(dec.Code(), "Administrator access is required.")
+	}
+	pg, err := kit.Page(ctx, h.d, req.Params.Limit, req.Params.Cursor)
+	if err != nil {
+		return nil, err
+	}
+	items, more, err := identities.NewStore(h.d.DB, identities.Seams{}).ListScopes(ctx, h.d.DB.SQL(), pg.After, pg.Limit)
+	if err != nil {
+		return nil, kit.Problem(h.d, err)
+	}
+	page := api.ScopePage{Items: make([]api.Scope, len(items))}
+	for i, s := range items {
+		page.Items[i] = kit.Scope(s)
+	}
+	if more {
+		page.NextCursor = pg.Next(items[len(items)-1].ID)
+	}
+	return api.ListScopes200JSONResponse{Body: page}, nil
+}
+
+// MarkScopeDone closes an open scope to new identities and channels (access-34).
+func (h Handlers) MarkScopeDone(ctx context.Context, req api.MarkScopeDoneRequestObject) (_ api.MarkScopeDoneResponseObject, err error) {
+	p, err := kit.Principal(ctx)
+	if err != nil {
+		return nil, err
+	}
+	dec, err := access.Decide(&p, "mark_scope_done", access.ServerFacts("mark_scope_done"))
+	if err != nil {
+		return nil, kit.Problem(h.d, err)
+	}
+	if !dec.Allowed() {
+		return nil, problem.New(dec.Code(), "Administrator access is required.")
+	}
+	attempt := kit.BeginAttempt(ctx, h.d.Log, "mark_scope_done")
+	defer attempt.Finish(&err)
+	attempt.Target(targetID(req.ScopeId))
+	ids := identities.NewStore(h.d.DB, identities.Seams{})
+	key, fp := kit.Idem(ctx)
+	var scope identities.Scope
+	res, replayed, err := h.d.Idem.Run(ctx, ports.IdemRequest{IdentityID: p.IdentityID(), Operation: "mark_scope_done", Key: key, Fingerprint: fp}, kit.Authorizer(h.d, &p, func(ctx context.Context) error {
+		if err := kit.AllowAdmin(p, "mark_scope_done"); err != nil {
+			return err
+		}
+		_, err := kit.Session(ctx, h.d, p, req.Params.AgentmeshSession)
+		return err
+	}), func(ctx context.Context, tx *sql.Tx) (ports.IdemResult, error) {
+		if err := ids.LockScope(ctx, tx, req.ScopeId); err != nil {
+			return ports.IdemResult{}, err
+		}
+		lp, _, err := kit.LockCaller(ctx, h.d, tx, p)
+		if err != nil {
+			return ports.IdemResult{}, err
+		}
+		locked, err := access.Decide(&lp, "mark_scope_done", access.ServerFacts("mark_scope_done"))
+		if err != nil {
+			return ports.IdemResult{}, err
+		}
+		if !locked.Allowed() {
+			return ports.IdemResult{}, problem.New(locked.Code(), "Administrator access is required.")
+		}
+		if scope, err = ids.ScopeByID(ctx, tx, req.ScopeId); err != nil {
+			return ports.IdemResult{}, err
+		}
+		switch scope.State {
+		case "retired":
+			return ports.IdemResult{Problem: problem.New(problem.Conflict, "The scope is retired.")}, nil
+		case "open":
+			if err := ids.MarkScope(ctx, tx, scope.ID, "done"); err != nil {
+				return ports.IdemResult{}, err
+			}
+			if scope, err = ids.ScopeByID(ctx, tx, scope.ID); err != nil {
+				return ports.IdemResult{}, err
+			}
+		}
+		return ports.IdemResult{Status: http.StatusOK, ID: scope.ID}, nil
+	})
+	if replayed {
+		attempt.Skip() // the first attempt was audited
+	}
+	if err != nil {
+		return nil, kit.Problem(h.d, err)
+	}
+	if res.Problem != nil {
+		return nil, res.Problem
+	}
+	if replayed {
+		if scope, err = ids.ScopeByID(ctx, h.d.DB.SQL(), res.ID); err != nil {
+			return nil, kit.Problem(h.d, err)
+		}
+	}
+	return api.MarkScopeDone200JSONResponse{Body: kit.Scope(scope)}, nil
 }

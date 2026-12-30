@@ -15,11 +15,10 @@ options:
   # Disabling them keeps property-level examples while restoring field fuzzing.
   useSchemaExamples: false
   useRequestBodyExamples: false
-  # No global ignoreResponseRegex: the narrow ignores for updateTask (501
-  # rename_channel on InvalidReferencesFields, and subject/status/owner
-  # refusals on NullValuesInFields — owner only because @UPDATE_TASK@ is
-  # in_progress) and editMemory (501 rename_channel on InvalidReferencesFields,
-  # content wrong_type on NullValuesInFields) are scoped to those sub-phases in
+  # No global ignoreResponseRegex: the narrow ignores for updateTask
+  # (subject/status/owner refusals on NullValuesInFields — owner only because
+  # @UPDATE_TASK@ is in_progress) and editMemory (content wrong_type on
+  # NullValuesInFields) are scoped to those sub-phases in
   # scripts/cats-gate.sh so HappyPath and all other fuzzers run with zero
   # ignores. claimTask and releaseTask use fresh tasks per request via catsrun
   # task-proxy, so no 409 is ignored.
@@ -91,9 +90,13 @@ options:
 # TestRule_delivery_11_NeedsRead checks that denial with a known ACL.
 # DELETE subscription takes no body. A Content-Type alone leaves the 204
 # unchanged. NewFields adds undeclared input, refused with 400 (api-05).
-# DELETE InvalidReferencesFields puts a literal ? after the channel ID.
-# The suffix becomes a query, so the request hits delete_channel (501,
-# api-13). Restore this check when delete_channel is implemented.
+# DELETE /v1/channels/{channel_id}: the first valid request deletes the run's
+# channel and every later one is rightly 404, as on DELETE .../tasks/{task_id}.
+# InvalidReferencesFields appends a bare ? to the ID, which is a valid delete.
+# PATCH .../acl OnlyRequiredFields sends an entry that names neither an identity
+# nor a group (access-23), as on POST /v1/channels.
+# POST scopes done and retire and POST redact take no body: a Content-Type alone
+# changes nothing, and NewFields adds an undeclared parameter (400, api-05).
 # PUT /oauth/register/{client_id} requires an RFC 7592 single-use rotating
 # registration access token (identity-25, identity-67) and checks it before
 # body validation so every auth refusal answers identically (401 invalid_client).
@@ -149,11 +152,16 @@ options:
     - "DELETE /v1/sessions/{session_id}=DummyContentTypeHeaders;NewFields"
     - "POST /v1/sessions/{session_id}/receive=StringFieldsLeftBoundary;StringFieldsRightBoundary"
     - "POST /oauth/revoke=InvalidValuesInEnumsFields;StringFieldsLeftBoundary;StringFieldsRightBoundary"
-    - "DELETE /v1/channels/{channel_id}/subscription=DummyContentTypeHeaders;NewFields;InvalidReferencesFields;EmptyStringsInHeaders;OnlySpacesInHeaders;RemoveHeaders"
+    - "DELETE /v1/channels/{channel_id}/subscription=DummyContentTypeHeaders;NewFields;EmptyStringsInHeaders;OnlySpacesInHeaders;RemoveHeaders"
     - "POST /v1/identities/{identity_id}/retire=HappyPath;OnlyRequiredFields;DummyContentTypeHeaders;NewFields"
     - "GET /v1/sessions/{session_id}/watch=InvalidReferencesFields"
     - "POST /v1/identities/{identity_id}/reset-credential=HappyPath;OnlyRequiredFields;DummyContentTypeHeaders;NewFields"
     - "GET=DummyContentTypeHeaders;NewFields"
+    - "DELETE /v1/channels/{channel_id}=DummyContentTypeHeaders;NewFields;InvalidReferencesFields;EmptyStringsInHeaders;OnlySpacesInHeaders;RemoveHeaders"
+    - "PATCH /v1/channels/{channel_id}/acl=OnlyRequiredFields"
+    - "POST /v1/scopes/{scope_id}/done=DummyContentTypeHeaders;NewFields"
+    - "POST /v1/scopes/{scope_id}/retire=DummyContentTypeHeaders;NewFields"
+    - "POST /v1/channels/{channel_id}/messages/{seq}/redact=DummyContentTypeHeaders;NewFields"
     - "POST /v1/search=OnlyRequiredFields;EmptyJsonBody"
     - "GET /v1/channels/{channel_id}/tasks=NullValuesInFields"
     - "POST /v1/channels/{channel_id}/tasks/{task_id}/defer=EmptyJsonBody;OnlyRequiredFields;RemoveFields;NullValuesInFields"

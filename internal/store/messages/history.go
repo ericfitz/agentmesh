@@ -54,7 +54,8 @@ func EffectiveSizeBytes(sizeBytes int) int {
 // The first matching message (count == 0) is always included (message-50,
 // delivery-22); this is bounded because every valid message is: a chat message
 // by MaxMessageSizeBytes (~98 KiB), a task or memory message by its field
-// bounds (~132 KiB: description or content, subject, tags, metadata and context).
+// bounds (~132 KiB: description or content, subject, tags, metadata and context),
+// an acl_change by the two ACLs it holds (~150 KiB, access-25).
 func PageFits(used, itemSize, count int) bool {
 	if count == 0 {
 		return true
@@ -141,6 +142,7 @@ type Message struct {
 	ThreadRoot               int64
 	Redacted                 bool
 	SizeBytes                int
+	Detail                   string          // set when Type is "acl_change" or "notice": see AppendEvent
 	Task                     *TaskRevision   // set when Type is "task" and the revision is stored
 	Memory                   *MemoryRevision // set when Type is "memory" and the revision is stored
 	Deleted                  *RevisionKey    // set instead of Task or Memory on the final message of a deleted one (task-24, memory-05)
@@ -197,18 +199,18 @@ func (q *query) selectMessages() string {
 		" CASE WHEN m.redacted = " + q.Bind(q.D.Bool(true)) + " THEN NULL ELSE m.content END," +
 		" m.reply_to, m.thread_root, CASE WHEN m.redacted = " + q.Bind(q.D.Bool(true)) + " THEN 1 ELSE 0 END, m.size_bytes," +
 		// At most one pair is set (msg_task_ck, msg_memory_ck).
-		" COALESCE(m.task_id, m.memory_id), COALESCE(m.task_revision, m.memory_revision)" +
+		" COALESCE(m.task_id, m.memory_id), COALESCE(m.task_revision, m.memory_revision), m.detail" +
 		" FROM messages m"
 }
 
 func scanMessage(rows *sql.Rows) (Message, error) {
 	var m Message
 	var session, reply, itemID, revision sql.NullInt64
-	var display, subject, content sql.NullString
+	var display, subject, content, detail sql.NullString
 	var kind string
 	var redacted int64
 	if err := rows.Scan(&m.Seq, &m.ChannelID, &m.SenderID, &m.SenderName, &kind, &session, &display, &m.CreatedAt,
-		&m.Type, &subject, &content, &reply, &m.ThreadRoot, &redacted, &m.SizeBytes, &itemID, &revision); err != nil {
+		&m.Type, &subject, &content, &reply, &m.ThreadRoot, &redacted, &m.SizeBytes, &itemID, &revision, &detail); err != nil {
 		return Message{}, err
 	}
 	m.SenderKind = access.Kind(kind)
@@ -221,7 +223,7 @@ func scanMessage(rows *sql.Rows) (Message, error) {
 		m.ReplyTo = &reply.Int64
 	}
 	m.DisplayName = display.String
-	m.Subject, m.Content = subject.String, content.String
+	m.Subject, m.Content, m.Detail = subject.String, content.String, detail.String
 	m.Redacted = redacted == 1
 	if m.Redacted { // a redacted message returns no text (message-34)
 		m.Subject, m.Content = "", ""
