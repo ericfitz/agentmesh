@@ -419,13 +419,12 @@ CREATE TABLE memories (
 -- +stmt index mem_channel_id_ix memories(channel_id)
 CREATE INDEX mem_channel_id_ix ON memories (channel_id)
 
--- +stmt table memory_revisions(memory_id,revision,subject,content,size_bytes)
+-- +stmt table memory_revisions(memory_id,revision,subject,content)
 CREATE TABLE memory_revisions (
     memory_id bigint NOT NULL CONSTRAINT mrev_memory_id_fk REFERENCES memories (id),
     revision bigint NOT NULL CONSTRAINT mrev_revision_ck CHECK (revision >= 1),
     subject text COLLATE "C" CONSTRAINT mrev_subject_len CHECK (octet_length(subject) <= 200),
     content text COLLATE "C" NOT NULL CONSTRAINT mrev_content_len CHECK (octet_length(content) <= 65536),
-    size_bytes bigint NOT NULL CONSTRAINT mrev_size_bytes_ck CHECK (size_bytes >= 1),
     CONSTRAINT mrev_pk PRIMARY KEY (memory_id, revision)
 )
 

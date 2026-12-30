@@ -72,14 +72,15 @@ agentmesh-server admin schema apply --config <file> [--take-over <holder>] [--le
 ```
 
 On Oracle the schema owner needs the role `CTXAPP`, for the text index's
-wordlist preference. A database administrator grants it once, before the first
+wordlist and lexer preferences. A database administrator grants it once, before the first
 apply (`<owner>` is the value of `db_owner`):
 
 ```sql
 GRANT CTXAPP TO <owner>
 ```
 
-Without it the apply fails, naming the role, and creates nothing. Oracle's
+Without it, or with the role granted but not enabled for the owner's session,
+the apply fails, naming the role, and creates nothing. Oracle's
 documentation also asks for the privilege `CREATE JOB`, for the job that syncs
 the index; an Autonomous Database did not need it. If the statement that
 creates `sitem_words_ix` is refused for it, grant it to the owner too, run
@@ -145,8 +146,8 @@ A run that died holds its lease that long before `--take-over` is possible.
 - **A repeat apply after success** runs zero schema-file statements: it takes
   and releases the lease and reissues the metadata grants (`SELECT` on the
   version table, and on Postgres `USAGE` on the owner's schema). On Oracle it
-  also sets the text index's wordlist preference again, creating it if it is
-  missing. It changes nothing else. A file that changed after it was applied is
+  also sets the text index's wordlist and lexer preferences again, creating them
+  if they are missing. It changes nothing else. A file that changed after it was applied is
   refused.
 - **A resumed check constraint** that answers "already exists" cannot have its
   predicate verified. The run stops naming the constraint and, as for any
@@ -167,8 +168,11 @@ A run that died holds its lease that long before `--take-over` is possible.
   after `DROP INDEX sitem_words_ix FORCE`, look for leftover tables named
   `DR$SITEM_WORDS_IX%`. Never recreate the index by hand without the
   `PARAMETERS` clause of the schema file. The prefix limit would come back, and
-  an error could then depend on another team's words; and without
-  `TRANSACTIONAL` new items are not found until a sync.
+  an error could then depend on another team's words; words would be split as
+  the database's language has it; and without `TRANSACTIONAL` new items are not
+  found until a sync. The apply checks the prefix limit and the lexer only when
+  it resumes at that statement: after a successful apply nothing notices such an
+  index.
 - **An item that searches stop finding** within a minute or so of its write
   (Oracle only) may have failed to index: it is found while it waits for the
   sync, and not after. As the schema owner, see the view

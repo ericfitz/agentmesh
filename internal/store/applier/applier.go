@@ -400,39 +400,49 @@ func (r *run) checkRole(ctx context.Context) error {
 }
 
 // checkTextRole refuses an Oracle owner whose session holds no CTXAPP,
-// without which the text index's wordlist preference cannot be made.
+// without which the text index's preferences cannot be made.
 func (r *run) checkTextRole(ctx context.Context) error {
 	var n int
 	if err := r.conn.QueryRowContext(ctx, "SELECT count(*) FROM session_roles WHERE role = 'CTXAPP'").Scan(&n); err != nil {
 		return r.describe("look up the owner's roles", err)
 	}
 	if n == 0 {
-		return fmt.Errorf("applier: the schema owner %s does not hold the role CTXAPP; "+
-			"as a database administrator run: GRANT CTXAPP TO %s", r.o.Owner, r.o.Owner)
+		return fmt.Errorf("applier: the schema owner %s does not hold the role CTXAPP, or holds it without it being enabled; "+
+			"as a database administrator run: GRANT CTXAPP TO %s; if it is granted already, make it a default role of the owner",
+			r.o.Owner, r.o.Owner)
 	}
 	return nil
 }
 
-// wordlist makes the text index's wordlist preference, if the owner lacks it,
-// and lifts its limit on the words a prefix may expand to, so a prefix is
-// never refused for what other rows hold. An Oracle text index takes the
-// preference when it is built, so this comes before the first file.
-func (r *run) wordlist(ctx context.Context) error {
-	const op = "make the text index's wordlist preference"
+// textPreferences makes the text index's wordlist and lexer preferences, if
+// the owner lacks them, and sets their attributes. The wordlist's limit on the
+// words a prefix may expand to is lifted, so a prefix is never refused for what
+// other rows hold. The lexer keeps tokenizing independent of the database's
+// language: the prepared words (package words) are lower-case ASCII letters and
+// digits between spaces, which BASIC_LEXER splits at the spaces, and folds case
+// the same way in the index and in a query. An Oracle text index takes the
+// preferences when it is built, so this comes before the first file.
+func (r *run) textPreferences(ctx context.Context) error {
+	const op = "make the text index's preferences"
 	if err := r.renew(ctx); err != nil {
 		return err
 	}
-	var n int
-	if err := r.conn.QueryRowContext(ctx, "SELECT count(*) FROM ctx_user_preferences WHERE pre_name = 'AGENTMESH_WORDS'").Scan(&n); err != nil {
-		return r.describe(op, err)
-	}
-	stmts := []string{"BEGIN CTX_DDL.SET_ATTRIBUTE('agentmesh_words', 'WILDCARD_MAXTERMS', '0'); END;"}
-	if n == 0 {
-		stmts = append([]string{"BEGIN CTX_DDL.CREATE_PREFERENCE('agentmesh_words', 'BASIC_WORDLIST'); END;"}, stmts...)
-	}
-	for _, s := range stmts {
-		if _, err := r.conn.ExecContext(ctx, s); err != nil {
+	for _, p := range []struct{ name, object, attribute, value string }{
+		{"agentmesh_words", "BASIC_WORDLIST", "WILDCARD_MAXTERMS", "0"},
+		{"agentmesh_lexer", "BASIC_LEXER", "MIXED_CASE", "NO"},
+	} {
+		var n int
+		if err := r.conn.QueryRowContext(ctx, "SELECT count(*) FROM ctx_user_preferences WHERE pre_name = '"+strings.ToUpper(p.name)+"'").Scan(&n); err != nil {
 			return r.describe(op, err)
+		}
+		stmts := []string{"BEGIN CTX_DDL.SET_ATTRIBUTE('" + p.name + "', '" + p.attribute + "', '" + p.value + "'); END;"}
+		if n == 0 {
+			stmts = append([]string{"BEGIN CTX_DDL.CREATE_PREFERENCE('" + p.name + "', '" + p.object + "'); END;"}, stmts...)
+		}
+		for _, s := range stmts {
+			if _, err := r.conn.ExecContext(ctx, s); err != nil {
+				return r.describe(op, err)
+			}
 		}
 	}
 	return nil
@@ -453,7 +463,7 @@ func (r *run) apply(ctx context.Context) (Result, error) {
 		return res, err
 	}
 	if r.d.Engine() == dialect.Oracle {
-		if err := r.wordlist(ctx); err != nil {
+		if err := r.textPreferences(ctx); err != nil {
 			return res, err
 		}
 	}

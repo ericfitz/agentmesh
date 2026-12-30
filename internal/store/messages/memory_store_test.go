@@ -99,10 +99,7 @@ func TestMemoryRevision_RoundTrip(t *testing.T) {
 			t.Fatalf("read back %d content bytes and %+v", len(got.Content), got.Tags)
 		}
 		p := env.DB.Dialect().Placeholder(1)
-		// content 65536, subject 1, tags 4, metadata 2; the message adds context 6.
-		if n := ownerInt(t, env, "SELECT size_bytes FROM memory_revisions WHERE memory_id = "+p, memory); n != 65543 {
-			t.Fatalf("revision size_bytes %d, want 65543", n)
-		}
+		// content 65536, subject 1, tags 4, metadata 2, context 6.
 		if n := ownerInt(t, env, "SELECT size_bytes FROM messages WHERE seq = "+p+" AND msg_type = 'memory' AND content IS NULL AND thread_root = seq", first.Seq); n != 65549 {
 			t.Fatalf("message size_bytes %d, want 65549", n)
 		}

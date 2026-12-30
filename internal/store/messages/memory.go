@@ -39,16 +39,16 @@ type MemoryRevision struct {
 	DisplayName                   string
 }
 
-// MemorySizes returns the revision's size_bytes (subject, content, tags,
-// metadata) and its message's size_bytes (that plus the context). Tags count as
+// MemorySize returns the revision's message's size_bytes (subject, content,
+// tags, metadata and context). Tags count as
 // StoredMemoryRevision returns them; an entry with an empty value is not stored
 // and does not count.
-func MemorySizes(r MemoryRevision) (revision, message int64) {
-	revision = int64(len(r.Subject)+len(r.Content)) + mapBytes(r.Metadata)
+func MemorySize(r MemoryRevision) int64 {
+	n := int64(len(r.Subject)+len(r.Content)) + mapBytes(r.Metadata) + mapBytes(r.Context)
 	for _, t := range r.Tags {
-		revision += int64(len(t))
+		n += int64(len(t))
 	}
-	return revision, revision + mapBytes(r.Context)
+	return n
 }
 
 // StoredMemoryRevision validates r's caller text and tags and returns it as it
@@ -95,12 +95,11 @@ func (s *Store) WriteMemoryRevision(ctx context.Context, tx *sql.Tx, r MemoryRev
 	}
 	d := s.db.Dialect()
 	p := d.Placeholder
-	size, _ := MemorySizes(r)
 	//nolint:gosec // only dialect placeholders are interpolated
-	stmt := "INSERT INTO memory_revisions (memory_id, revision, subject, content, size_bytes)" +
-		" VALUES (" + p(1) + ", " + p(2) + ", " + p(3) + ", " + p(4) + ", " + p(5) + ")"
+	stmt := "INSERT INTO memory_revisions (memory_id, revision, subject, content)" +
+		" VALUES (" + p(1) + ", " + p(2) + ", " + p(3) + ", " + p(4) + ")"
 	if _, err := tx.ExecContext(ctx, stmt, r.MemoryID, r.Revision,
-		sql.NullString{String: r.Subject, Valid: r.Subject != ""}, d.Text(r.Content), size); err != nil {
+		sql.NullString{String: r.Subject, Valid: r.Subject != ""}, d.Text(r.Content)); err != nil {
 		return s.db.Describe("messages: memory revision", err)
 	}
 	if err := s.insertMaps(ctx, tx, "messages: memory maps", "memory_revision_maps (memory_id, revision, map_kind, map_key, map_value)",
@@ -122,7 +121,7 @@ func (s *Store) WriteMemoryRevision(ctx context.Context, tx *sql.Tx, r MemoryRev
 // and DisplayName set, and for revision 1 CreatedBy and CreatedAt. As in
 // AppendTasks, no statement follows the insert.
 func (s *Store) AppendMemory(ctx context.Context, tx *sql.Tx, sender access.IdentityView, session *access.SessionView, r MemoryRevision) (MemoryRevision, error) {
-	_, size := MemorySizes(r)
+	size := MemorySize(r)
 	w, err := s.appendRevisions(ctx, tx, "memory", sender, session,
 		[]revisionMessage{{r.ChannelID, size, RevisionKey{r.MemoryID, r.Revision}}})
 	if err != nil {
