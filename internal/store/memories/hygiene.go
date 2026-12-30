@@ -25,6 +25,9 @@ const unflag = "flagged_at = NULL, flagged_served = NULL"
 
 // serveWait bounds Serve: the answer it follows is already built. On Oracle a
 // blocked serve can hold that answer about 2.5 s.
+// shortcut: a serve whose row stays locked past the wait is logged and not
+// counted (memory-30, memory-32); queue it for maintenance if counts that
+// drive pruning prove short.
 const serveWait = time.Second
 
 // Verdict is one memory of a feedback call: incorrect, else used.
