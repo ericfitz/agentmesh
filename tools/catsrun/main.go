@@ -86,7 +86,8 @@ const (
 // hit (CATS sends up to its own maxRequestsPerMinute), a watch that ends before
 // CATS's read timeout, and a token that outlives the run.
 var serveSettings = []string{
-	"log_level: warn",
+	// info: scripts/cats-gate.sh waits for the "serving" line.
+	"log_level: info",
 	"rate_requests_per_minute: 1000000",
 	"rate_write_bytes_per_minute: 1000000000",
 	"rate_auth_per_minute: 1000000",
