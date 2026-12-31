@@ -6,10 +6,12 @@ import (
 	"context"
 	"errors"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/ericfitz/agentmesh/internal/store"
+	"github.com/ericfitz/agentmesh/internal/store/applier"
 	"github.com/ericfitz/agentmesh/internal/store/dialect"
 	"github.com/ericfitz/agentmesh/internal/store/schema"
 	"github.com/ericfitz/agentmesh/internal/store/storetest"
@@ -123,5 +125,53 @@ func TestStartup_RefusesOwnerLogin(t *testing.T) {
 				}
 			})
 		}
+	})
+}
+
+// TestStartup_TextIndex: on Oracle a text index rebuilt by hand without its
+// settings is refused.
+func TestStartup_TextIndex(t *testing.T) {
+	storetest.EachEngine(t, func(t *testing.T, env *storetest.Env) {
+		if env.Engine != dialect.Oracle {
+			t.Skip("Oracle only")
+		}
+		x := env.ExtraOwner(t, 2)
+		files, err := schema.Load(env.Engine)
+		if err != nil {
+			t.Fatal(err)
+		}
+		d := env.DB.Dialect()
+		if _, err := applier.Apply(t.Context(), x.Owner, d, d.Catalog(x.Name), applier.Options{
+			Owner: x.Name, RuntimeRole: env.RuntimeRole, Holder: applier.NewHolder(), Files: files,
+		}); err != nil {
+			t.Fatal(safe(env.DB, err))
+		}
+		c := x.Config
+		c.MaxOpenConns, c.MaxIdleConns = 1, 1
+		db, err := store.Open(t.Context(), c)
+		if err != nil {
+			t.Fatal(safe(env.DB, err))
+		}
+		defer func() { _ = db.Close() }()
+		exec := func(q string) {
+			t.Helper()
+			if _, err := x.Owner.ExecContext(t.Context(), q); err != nil {
+				t.Fatal(safe(env.DB, err))
+			}
+		}
+		refused := func(what string) {
+			t.Helper()
+			if err := store.CheckStartup(t.Context(), db); err == nil || !strings.Contains(err.Error(), "sitem_words_ix lacks") {
+				t.Errorf("%s: CheckStartup = %v, want the text index refused", what, safe(env.DB, err))
+			}
+		}
+		if err := store.CheckStartup(t.Context(), db); err != nil {
+			t.Fatalf("the schema file's index: CheckStartup = %v, want nil", safe(env.DB, err))
+		}
+		exec("ALTER INDEX sitem_words_ix REBUILD PARAMETERS ('REPLACE METADATA NONTRANSACTIONAL')")
+		refused("a nontransactional index")
+		exec("DROP INDEX sitem_words_ix")
+		exec("CREATE INDEX sitem_words_ix ON search_items (words) INDEXTYPE IS CTXSYS.CONTEXT")
+		refused("an index without PARAMETERS")
 	})
 }

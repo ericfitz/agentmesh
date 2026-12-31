@@ -63,9 +63,9 @@ func TestOraInsertReturningID_OutBindLast(t *testing.T) {
 // txDriver is a fake driver whose transactions commit with commitErr and
 // roll back with rollbackErr; it counts the sessions it opens.
 type txDriver struct {
-	commitErr, rollbackErr error
-	rollbackDelay          time.Duration
-	connects, closes       atomic.Int32
+	commitErr, rollbackErr    error
+	rollbackDelay             time.Duration
+	connects, closes, commits atomic.Int32
 	// plain makes the sessions neither SessionResetter nor Validator, as
 	// pgx's and go-ora's are not: database/sql then discards a session
 	// itself after a rollback on ctx end.
@@ -98,7 +98,7 @@ func (c txConn) Close() error                        { c.d.closes.Add(1); return
 func (c txConn) ResetSession(context.Context) error { return nil }
 func (c txConn) IsValid() bool                      { return true }
 func (c txConn) Begin() (driver.Tx, error)          { return txTx(c), nil }
-func (t txTx) Commit() error                        { return t.d.commitErr }
+func (t txTx) Commit() error                        { t.d.commits.Add(1); return t.d.commitErr }
 func (t txTx) Rollback() error {
 	time.Sleep(t.d.rollbackDelay)
 	return t.d.rollbackErr
@@ -159,6 +159,32 @@ func TestInTx_CommitFailureNotRetried(t *testing.T) {
 	}
 	if strings.Contains(err.Error(), "SECRET") || !strings.Contains(err.Error(), "SQLSTATE 57P01") {
 		t.Errorf("error text %q: want the code, not the server message", err)
+	}
+}
+
+// endedCtx has ended (Err) but never tells the contexts derived from it, as
+// database/sql's transaction context is for a moment after a real end.
+type endedCtx struct {
+	context.Context
+	ended bool
+}
+
+func (c *endedCtx) Err() error {
+	if c.ended {
+		return context.DeadlineExceeded
+	}
+	return nil
+}
+
+func TestInTx_NoCommitOnceCtxEnded(t *testing.T) {
+	drv := &txDriver{}
+	ctx := &endedCtx{Context: t.Context()}
+	err := fakeDBWith(t, drv, 0).InTx(ctx, func(*sql.Tx) error { ctx.ended = true; return nil })
+	if !errors.Is(err, context.DeadlineExceeded) || errors.Is(err, ErrCommitUnknown) {
+		t.Errorf("err %v, want ctx's error", err)
+	}
+	if n := drv.commits.Load(); n != 0 {
+		t.Errorf("%d commits sent after ctx ended", n)
 	}
 }
 

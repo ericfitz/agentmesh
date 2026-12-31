@@ -105,9 +105,8 @@ func TestInTx_ExpiredInsideFnDoesNotCommit(t *testing.T) {
 }
 
 // TestInTx_CommitAfterCtxEnded: fn writes, then ctx ends (expired, or
-// canceled inside fn) and fn returns nil. The commit runs on an ended ctx:
-// InTx fails, the row is not committed, the pool stays usable. Run it with
-// -race too.
+// canceled inside fn) and fn returns nil. No commit is sent: InTx fails, the
+// row is not committed, the pool stays usable. Run it with -race too.
 func TestInTx_CommitAfterCtxEnded(t *testing.T) {
 	storetest.EachEngine(t, func(t *testing.T, env *storetest.Env) {
 		for _, mode := range []string{"expired", "canceled"} {
@@ -147,7 +146,7 @@ func TestInTx_CommitAfterCtxEnded(t *testing.T) {
 				}
 				t.Logf("InTx: %s", safe(env.DB, err))
 				if probeExists(t, env, name) {
-					t.Fatal("the row is visible after a commit on an ended ctx")
+					t.Fatal("the row was committed after ctx ended")
 				}
 				if _, err := sessionID(t.Context(), own); err != nil {
 					t.Fatalf("the pool is not usable afterwards: %s", safe(env.DB, err))

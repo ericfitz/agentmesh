@@ -44,7 +44,9 @@ completed files stay with the old role, so revoke from the old role by hand.
 `serve` refuses to start when its login owns the schema, and when the stored
 schema version differs from the one the binary was built for; the message
 names both versions and says to run `admin schema apply`, or, when the stored
-version is the newer one, to upgrade the server; see
+version is the newer one, to upgrade the server. On Oracle it also refuses to
+start when the text index is missing its settings (see [The lease](#the-lease),
+"The server refuses to start"). See
 [`internal/store/startup.go`](../internal/store/startup.go) (`CheckStartup`).
 On Postgres the owner check is `pg_has_role(..., 'MEMBER')` of both
 `session_user` and
@@ -170,9 +172,27 @@ A run that died holds its lease that long before `--take-over` is possible.
   `PARAMETERS` clause of the schema file. The prefix limit would come back, and
   an error could then depend on another team's words; words would be split as
   the database's language has it; and without `TRANSACTIONAL` new items are not
-  found until a sync. The apply checks the prefix limit and the lexer only when
-  it resumes at that statement: after a successful apply nothing notices such an
-  index.
+  found until a sync.
+- **The server refuses to start, naming `sitem_words_ix`** (Oracle only). The
+  check reads `STATUS`, `DOMIDX_OPSTATUS` and `PARAMETERS` in `ALL_INDEXES`.
+  - *Missing, not `VALID` or not visible*: first see that nobody is building
+    the index at the moment. If the runtime user lacks its grants, the apply
+    alone repairs it.
+  - *Lacks a setting*: the index was rebuilt by hand. Any
+    `ALTER INDEX ... REBUILD PARAMETERS` can cause it, also a harmless one,
+    because it replaces the string shown.
+
+  To repair the index, stop the servers and run the apply, which sets the two
+  preferences again. Then, as the schema owner, `DROP INDEX sitem_words_ix`
+  and create it with the full `CREATE INDEX` statement of
+  [the Oracle schema file](../internal/store/schema/oracle/0001_foundation.sql).
+  If the drop is refused as busy, Oracle's sync job is running: try again. Add
+  `FORCE` only if the index is marked in progress or the drop keeps failing.
+
+  The check reads the names of the preferences, not their attributes. After
+  changing one by hand, drop both (`CTX_DDL.DROP_PREFERENCE`) before the apply,
+  then recreate the index as above. The host commands that open the store as
+  the runtime user refuse too; `admin schema apply` does not run this check.
 - **An item that searches stop finding** within a minute or so of its write
   (Oracle only) may have failed to index: it is found while it waits for the
   sync, and not after. As the schema owner, see the view

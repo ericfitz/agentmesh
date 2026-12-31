@@ -1,8 +1,8 @@
 # ADR 0010: Defaults ratified on 2026-12-30, and two input rules
 
 - Status: accepted
-- Date: 2026-12-30
-- Decided by: Eric (human decision, 2026-12-30)
+- Date: 2026-12-30; Decision 4 added 2026-12-31
+- Decided by: Eric (human decisions, 2026-12-30 and 2026-12-31)
 
 ## Context
 
@@ -54,6 +54,27 @@ ADR 0007 Decision 10 lets an agent choose a conservative default during executio
    - #250: `maxLogins` stays 2; `docs/deployment.md` states how fast one to four replicas lock an Oracle account (2026-12-24)
    - #69: only create_scope was built; list, done and retire scope still answered 501 then; the management slice has since built them (2026-12-24)
    - #69: a taken scope name that already has channels answers with the "first component of an existing channel" text; the code is `conflict` either way (2026-12-24)
+
+4. **Ten later defaults, ruled on 2026-12-31.** All were chosen on 2026-12-30. Eight are ratified as chosen:
+
+   - `590f51b` was merged on the full Postgres gate and the Oracle store suite run in parts, without the Oracle API suites and `make release-check`; the release check runs on `main` next
+   - A task list still answers a retryable 503 when a list it references stays due, because task-16 requires it
+   - `memory_revisions.size_bytes` is dropped, because nothing reads it
+   - A maintenance pass ends after three intervals, when its lease can run out
+   - The purge leaves a channel whose cursor arrived mid-pass for the next pass, without a log line
+   - `receive` accepts any cursor that vanished while its batch was written, not only one of a deleted channel
+   - A memory serve blocked for over a second is logged and not counted
+   - The header sweep test compares the other tables once per operation, to shorten it on Oracle
+
+   Two are overruled:
+
+   - The Oracle text index was checked for its lexer and prefix limit only when an apply resumed at that statement. Instead, the server checks the index at start and refuses to start when its settings are wrong.
+     Eric also confirmed how the check is built:
+     - It requires the lexer, the wordlist with the prefix limit, the empty stoplist, `TRANSACTIONAL` and a valid status.
+     - It reads the names of the index's preferences, not their values, which the runtime user cannot see.
+     - After any `ALTER INDEX ... REBUILD PARAMETERS` the server may refuse to start until the index is recreated, also after a harmless one.
+     - The host commands that open the store as the runtime user refuse too.
+   - The CATS gate sent up to 6000 requests a minute. Instead, it has no effective limit (`maxRequestsPerMinute: 1000000`). One full run of 12829 requests took 156 s at 6000, 112 s at the CATS default of 10000 and 66 s at 1000000, each with 0 failed and 70 warnings.
 
 ## Consequences
 
