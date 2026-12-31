@@ -357,6 +357,8 @@ func validateSchema(ctx context.Context, doc *openapi3.T, item *openapi3.PathIte
 		}
 		if err := openapi3filter.ValidateParameter(ctx, in, p); err != nil {
 			errs = append(errs, paramErrors(p.Name, err)...)
+		} else if p.In == openapi3.ParameterInPath && oddInteger(p, []string{in.PathParams[p.Name]}) || oddInteger(p, values) {
+			errs = append(errs, problem.MemberError{Member: p.Name, Reason: "invalid"})
 		}
 		if paramOverBound(p, values) {
 			errs = append(errs, problem.MemberError{Member: p.Name, Reason: reqjson.ReasonTooLong})
@@ -382,6 +384,23 @@ func validateSchema(ctx context.Context, doc *openapi3.T, item *openapi3.PathIte
 		}
 	}
 	return reqjson.Sorted(errs)
+}
+
+// oddInteger reports whether a value of an integer parameter, or an item of
+// an integer array parameter, is not in its one spelling (api-02): the
+// parsers also read +1 and 0003.
+func oddInteger(p *openapi3.Parameter, values []string) bool {
+	if p.Schema == nil || p.Schema.Value == nil {
+		return false
+	}
+	s := p.Schema.Value
+	if s.Items != nil && s.Items.Value != nil {
+		s = s.Items.Value
+	}
+	return s.Type.Is(openapi3.TypeInteger) && slices.ContainsFunc(values, func(v string) bool {
+		n, err := strconv.ParseInt(v, 10, 64)
+		return err == nil && strconv.FormatInt(n, 10) != v
+	})
 }
 
 // paramOverBound reports whether a value of a string parameter, or an item

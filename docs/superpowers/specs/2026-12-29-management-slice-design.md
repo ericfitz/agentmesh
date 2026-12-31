@@ -94,7 +94,7 @@ A maintenance pass, after the task and memory passes, removes what a hidden chan
 ## Accepted by default (from the security review of this design)
 
 - A channel admin may rename or delete a channel the bootstrap file declares. After a rename, or a delete and a new channel of that name, the next start reports a conflict until the operator edits the file (identity-68). The operator gave that `admin` in the file.
-- `get_acl` and `acl_change` show every entry by identity id, never by name, also one naming an identity a scoped reader may not see. Only an administrator can remove such an entry.
+- `get_acl` and `acl_change` show every entry by identity id, never by name, also one naming an identity a scoped reader may not see. A scoped agent cannot remove such an entry, even with `admin` on the channel; an administrator or an unscoped identity holding `admin` can.
 
 ## Contract changes
 

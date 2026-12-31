@@ -118,6 +118,21 @@ func TestValidate_Query(t *testing.T) {
 	}
 }
 
+// TestRule_api_02_OneSpelling: an integer parameter is plain decimal digits.
+func TestRule_api_02_OneSpelling(t *testing.T) {
+	ts := newTestServer(t)
+	for _, v := range []string{"%2B1", "0003", "00", "-0"} {
+		wantValidation(t, ts.send("GET", pathChannels+"?limit="+v, "", ""), "limit")
+		wantValidation(t, ts.send("PATCH", "/v1/channels/"+v+"/tasks/2", `{"subject":"s"}`, "application/merge-patch+json"), "channel_id")
+	}
+	if n := ts.calls(); n != 0 {
+		t.Errorf("the handler ran %d times", n)
+	}
+	if rec := ts.send("GET", pathChannels+"?limit=10", "", ""); rec.Code != 200 {
+		t.Errorf("limit=10: %d %s", rec.Code, rec.Body)
+	}
+}
+
 func TestValidate_UTF8(t *testing.T) {
 	ts := newTestServer(t)
 	recProblem(t, ts.send("POST", pathChannels, "{\"name\":\"a\xff\",\"kind\":\"chat\"}", "application/json"), 400, "validation")
