@@ -19,7 +19,7 @@ ADR 0007 Decision 10 lets an agent choose a conservative default during executio
    - Management: `get_acl` and `acl_change` show every entry by identity id, also one a scoped reader may not otherwise see, never by name (2026-12-29)
    - Management: `relay` in `change_acl` answers 501; an unchanged ACL writes no message; the stored size of an `acl_change` is charged to the write limit; a retired identity's entry can only be removed (2026-12-29)
    - Management: a repeated delete is `not_found`; repeated done and retire succeed; done on a retired scope is `conflict`; retiring a scope is one transaction of at most 60 s (2026-12-29)
-   - The release check on `4d23b6f` was accepted as 12 steps in one run plus dev-up-test rerun alone, because my local stack held port 8421 (2026-12-29)
+   - The release check on `4d23b6f` was accepted as 12 steps in one run plus dev-up-test rerun alone, because the local development stack of the agent that ran it held port 8421 (2026-12-29)
    - Memory slice: `semantic` and `hybrid` search with a query answer 501 until they are built, as the approved spec says, not search-30's 503 (2026-12-27)
    - Memory slice: the stemmer is `github.com/blevesearch/snowballstem` v0.9.0, not `kljensen/snowball`, which links `testing` into the server (2026-12-27)
    - Memory slice: clearing a memory's incorrect flag does not restart its grace period (memory-42) (2026-12-28)
@@ -52,7 +52,7 @@ ADR 0007 Decision 10 lets an agent choose a conservative default during executio
    - The two watch tests hold their watch longer, and the API check of the jti purge time is gone (the store tests check that limit) (2026-12-24)
    - #250: the `null` note on `metadata` and `context` closed without a change, because api-04 already records it (2026-12-24)
    - #250: `maxLogins` stays 2; `docs/deployment.md` states how fast one to four replicas lock an Oracle account (2026-12-24)
-   - #69: only create_scope was built; list, done and retire scope still answer 501 (2026-12-24)
+   - #69: only create_scope was built; list, done and retire scope still answered 501 then; the management slice has since built them (2026-12-24)
    - #69: a taken scope name that already has channels answers with the "first component of an existing channel" text; the code is `conflict` either way (2026-12-24)
 
 ## Consequences

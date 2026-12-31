@@ -411,7 +411,7 @@ func TestRule_task_19_VisibleSubject(t *testing.T) {
 	in, a, list := setup(t)
 	task := id(create(t, in, a, list, obj{"subject": "日本語"}))
 	create(t, in, a, list, obj{"subject": "\U0001F469\u200D\U0001F4BB"})
-	for _, blank := range []string{" ", "\u00a0\u3000", "\u200b\u200d\ufeff", "\u3164", "\u2800", "\u0301"} {
+	for _, blank := range []string{" ", "\u00a0\u3000", "\u200b\u200d\ufeff", "\u3164", "\u2800", "\u0301", "\U0001D159\uFFFC"} {
 		refused(t, in, a, 400, "validation", "subject", "POST", tasksURL(list), obj{"subject": blank})
 		refused(t, in, a, 400, "validation", "subject", "POST", tasksURL(list), obj{"comment": true, "parent": task, "subject": blank})
 		refused(t, in, a, 400, "validation", "subject", "PATCH", taskURL(list, task), obj{"subject": blank})

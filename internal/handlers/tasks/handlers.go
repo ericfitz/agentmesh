@@ -58,12 +58,13 @@ func (h Handlers) current(ctx context.Context, lists ...int64) (bool, error) {
 }
 
 // blank reports whether nothing in a subject can be seen (task-19): it has no
-// letter, digit, punctuation or symbol. The Hangul fillers and the blank
-// Braille pattern count as letters and a symbol, but show nothing.
+// letter, digit, punctuation or symbol. The Hangul fillers count as letters
+// and the blank Braille pattern, the null notehead and the object replacement
+// character as symbols, but show nothing.
 func blank(subject string) bool {
 	return !strings.ContainsFunc(subject, func(r rune) bool {
 		return unicode.In(r, unicode.L, unicode.N, unicode.P, unicode.S) &&
-			!unicode.Is(unicode.Other_Default_Ignorable_Code_Point, r) && r != '\u2800'
+			!unicode.Is(unicode.Other_Default_Ignorable_Code_Point, r) && r != '\u2800' && r != '\U0001D159' && r != '\uFFFC'
 	})
 }
 

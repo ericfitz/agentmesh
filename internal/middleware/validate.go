@@ -357,7 +357,9 @@ func validateSchema(ctx context.Context, doc *openapi3.T, item *openapi3.PathIte
 		}
 		if err := openapi3filter.ValidateParameter(ctx, in, p); err != nil {
 			errs = append(errs, paramErrors(p.Name, err)...)
-		} else if p.In == openapi3.ParameterInPath && oddInteger(p, []string{in.PathParams[p.Name]}) || oddInteger(p, values) {
+		} else if p.In == openapi3.ParameterInPath && oddInteger(p, []string{in.PathParams[p.Name]}) {
+			errs = append(errs, problem.MemberError{Member: p.Name, Reason: "invalid"})
+		} else if oddInteger(p, values) {
 			errs = append(errs, problem.MemberError{Member: p.Name, Reason: "invalid"})
 		}
 		if paramOverBound(p, values) {
