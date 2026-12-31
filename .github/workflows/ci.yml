@@ -32,11 +32,12 @@ jobs:
           check-latest: true
           cache: false
       # Each target keeps its own build and module caches: the targets compile
-      # different things (unit builds the tests with the race detector), and
-      # one cache shared by all four held only what the first job to finish had
-      # built. A run starts from the newest cache of its target.
-      - name: Keep the Go build and module caches
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      # different things, and one cache shared by all four held only what the
+      # first job to finish had built. A run starts from the newest cache of its
+      # target; only a push to main saves one (the last step), so a pull request
+      # reads the caches and never writes any.
+      - name: Restore the Go build and module caches
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.cache/go-build
@@ -63,6 +64,9 @@ jobs:
         run: |
           set -euo pipefail
           if [ "${{ steps.lint-tools.outputs.cache-hit }}" != true ]; then
+            # Built with caches of their own, so the linters' sources and
+            # objects stay out of the lint target's Go caches.
+            export GOCACHE="$RUNNER_TEMP/tools-build" GOMODCACHE="$RUNNER_TEMP/tools-mod"
             go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.14.0
             go install github.com/daveshanley/vacuum@v0.43.2
           fi
@@ -73,3 +77,11 @@ jobs:
           echo "$RUNNER_TEMP/shellcheck-v0.12.0" >> "$GITHUB_PATH"
       - name: make ${{ matrix.target }}
         run: make ${{ matrix.target }}
+      - name: Save the Go build and module caches
+        if: github.event_name == 'push'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cache/go-build
+            ~/go/pkg/mod
+          key: go-${{ matrix.target }}-${{ runner.os }}-go${{ steps.go.outputs.go-version }}-${{ github.sha }}
