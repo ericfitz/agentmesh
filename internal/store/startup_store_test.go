@@ -4,7 +4,6 @@ package store_test
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"strconv"
 	"strings"
@@ -162,29 +161,19 @@ func TestStartup_TextIndex(t *testing.T) {
 				t.Fatal(safe(env.DB, err))
 			}
 		}
-		// check logs what the runtime user sees, then runs the start checks.
-		check := func() error {
+		refused := func(what string) {
 			t.Helper()
-			var status, op, params sql.NullString
-			if err := db.SQL().QueryRowContext(t.Context(), "SELECT status, domidx_opstatus, parameters FROM all_indexes"+
-				" WHERE owner = :1 AND index_name = 'SITEM_WORDS_IX'", strings.ToUpper(x.Name)).Scan(&status, &op, &params); err != nil {
-				t.Fatal(safe(env.DB, err))
+			if err := store.CheckStartup(t.Context(), db); err == nil || !strings.Contains(err.Error(), "sitem_words_ix lacks") {
+				t.Errorf("%s: CheckStartup = %v, want the text index refused", what, safe(env.DB, err))
 			}
-			err := store.CheckStartup(t.Context(), db)
-			t.Logf("status %s, opstatus %s, parameters %q: %v", status.String, op.String, params.String, err)
-			return err
 		}
-		if err := check(); err != nil {
-			t.Fatalf("the schema file's index: CheckStartup = %v, want nil", err)
+		if err := store.CheckStartup(t.Context(), db); err != nil {
+			t.Fatalf("the schema file's index: CheckStartup = %v, want nil", safe(env.DB, err))
 		}
 		exec("ALTER INDEX sitem_words_ix REBUILD PARAMETERS ('REPLACE METADATA NONTRANSACTIONAL')")
-		if err := check(); err == nil {
-			t.Error("a nontransactional index: CheckStartup = nil, want a refusal")
-		}
+		refused("a nontransactional index")
 		exec("DROP INDEX sitem_words_ix")
 		exec("CREATE INDEX sitem_words_ix ON search_items (words) INDEXTYPE IS CTXSYS.CONTEXT")
-		if err := check(); err == nil {
-			t.Error("an index without PARAMETERS: CheckStartup = nil, want a refusal")
-		}
+		refused("an index without PARAMETERS")
 	})
 }
