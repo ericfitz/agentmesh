@@ -4,7 +4,9 @@ package tasks
 
 import (
 	"context"
+	"strings"
 	"time"
+	"unicode"
 
 	"github.com/ericfitz/agentmesh/internal/handlers/kit"
 	"github.com/ericfitz/agentmesh/internal/middleware"
@@ -53,6 +55,17 @@ func (h Handlers) current(ctx context.Context, lists ...int64) (bool, error) {
 	p.Retryable = true
 	// StoreFailure logs the error's class, never its text.
 	return swept, middleware.StoreFailure{Problem: p, Class: h.d.DB.Class(err)}
+}
+
+// blank reports whether nothing in a subject can be seen (task-19): it has no
+// letter, digit, punctuation or symbol. The Hangul fillers count as letters
+// and the blank Braille pattern, the null notehead and the object replacement
+// character as symbols, but show nothing.
+func blank(subject string) bool {
+	return !strings.ContainsFunc(subject, func(r rune) bool {
+		return unicode.In(r, unicode.L, unicode.N, unicode.P, unicode.S) &&
+			!unicode.Is(unicode.Other_Default_Ignorable_Code_Point, r) && r != '\u2800' && r != '\U0001D159' && r != '\uFFFC'
+	})
 }
 
 func invalid(member, reason string) *problem.Error {

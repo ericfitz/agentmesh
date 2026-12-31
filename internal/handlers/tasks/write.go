@@ -228,6 +228,9 @@ func (h Handlers) CreateTask(ctx context.Context, req api.CreateTaskRequestObjec
 	if in == nil {
 		return nil, kit.SessionBeforeError(ctx, h.d, p, req.Params.AgentmeshSession, invalid("subject", "required"))
 	}
+	if blank(in.Subject) {
+		return nil, kit.SessionBeforeError(ctx, h.d, p, req.Params.AgentmeshSession, invalid("subject", "blank"))
+	}
 	n := storetasks.NewTask{Subject: in.Subject, Owner: in.Owner, Priority: in.Priority, Parent: in.Parent, Before: in.Before, After: in.After}
 	if in.Comment != nil {
 		n.Comment = *in.Comment
@@ -313,6 +316,9 @@ func (h Handlers) UpdateTask(ctx context.Context, req api.UpdateTaskRequestObjec
 	}
 	if in == nil {
 		return nil, kit.SessionBeforeError(ctx, h.d, p, req.Params.AgentmeshSession, invalid("subject", "required"))
+	}
+	if in.Subject != nil && blank(*in.Subject) {
+		return nil, kit.SessionBeforeError(ctx, h.d, p, req.Params.AgentmeshSession, invalid("subject", "blank"))
 	}
 	patch := storetasks.Patch{
 		Subject: in.Subject, Description: in.Description, Status: (*string)(in.Status),

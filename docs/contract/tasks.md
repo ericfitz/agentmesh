@@ -13,7 +13,7 @@ a message of type `task` (message-10).
 | `channel` | id of a channel | n/a | never | The task list |
 | `revision` | integer | from 1 | never | glossary "Revision" |
 | `comment` | boolean | n/a | never | A comment on its `parent` (task-40); fixed at creation |
-| `subject` | line | 200 bytes | never | n/a |
+| `subject` | line | 200 bytes | never | At least one visible character (task-19) |
 | `description` | text | 64 KiB | absent when none | n/a |
 | `status` | enum | `pending`, `in_progress`, `completed`, `rejected` | absent on a comment | task-10 |
 | `owner` | id of an identity | n/a | absent when unowned | n/a |
@@ -52,6 +52,8 @@ Derived on read, never stored: `blocked` (boolean), `open_blockers` ({`task`, `c
 **task-17** There is no owner guard: anyone with `write` on the list may change any task, owned or not (access-10).
 
 **task-18** Every task operation names a channel of kind `tasks`. On a channel of another kind it is refused with `validation` naming `channel_id`, after the access decision, so a channel the caller cannot see still answers `not_found` (access-13).
+
+**task-19** The subject of a task or a comment holds at least one visible character: a letter, digit, punctuation mark or symbol of any writing system, emoji included. One made only of spaces, combining marks or invisible characters (the Hangul fillers and the blank Braille pattern among them) is refused with `validation`.
 
 ## Structure and references
 
@@ -255,3 +257,10 @@ Derived on read, never stored: `blocked` (boolean), `open_blockers` ({`task`, `c
 - Choice: task-21, task-22.
 - Reason: teams of different scopes must not wait on each other's cycle checks, and no use case needs a blocker the waiting team cannot see.
 - Call: Eric, 2026-12-26
+
+### A task subject can be seen
+- Sources: the full fuzzer run (#117, #263): a subject of spaces or invisible characters was accepted, as glossary-02 allows.
+- Options: accept it; refuse it on tasks.
+- Choice: task-19, for task and comment subjects only.
+- Reason: a task that looks blank in a list tells nobody what it is.
+- Call: Eric, 2026-12-30 (ADR 0010)

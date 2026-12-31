@@ -8841,7 +8841,7 @@ components:
           example: false
         subject:
           type: string
-          description: Required, 1 to 200 bytes.
+          description: Required, 1 to 200 bytes, with at least one visible character (task-19).
           minLength: 1
           maxLength: 200
           pattern: "^[^\\x00-\\x1f\\x7f-\\x9f\L\P\u202A-\u202E\u2066-\u2069\u200E\u200F\u061C]*$"
@@ -8915,7 +8915,7 @@ components:
       properties:
         subject:
           type: string
-          description: 1 to 200 bytes.
+          description: 1 to 200 bytes, with at least one visible character (task-19).
           minLength: 1
           maxLength: 200
           pattern: "^[^\\x00-\\x1f\\x7f-\\x9f\L\P\u202A-\u202E\u2066-\u2069\u200E\u200F\u061C]*$"

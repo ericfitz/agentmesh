@@ -9,7 +9,7 @@ operation; these rules are what it must say.
 
 **api-01** Requests and responses are JSON (`application/json`, UTF-8), except the OAuth endpoints, which follow their RFCs in request and error body (the token endpoint, which also serves token exchange, and the revocation endpoint take form-encoded requests; registration and client update are JSON), and `/livez` and the metrics listener (health-01, metrics-01). API operations are under `/v1/`; the OAuth and discovery documents are at their well-known paths (identity-29). A JSON request's `Content-Type` may carry no parameter other than `charset=utf-8` (any case); any other parameter or charset is refused like a media type the operation does not accept (400 `validation`; `invalid_request` on the OAuth endpoints) (ADR 0005 Decision 37). `Accept` is not consulted: every endpoint answers its one representation whatever `Accept` says, and never 406 (ADR 0005 Decision 40).
 
-**api-02** Ids, `seq` and `revision` are JSON integers and never exceed 2^53-1, so every JSON client, including those whose numbers are 64-bit floats, reads them exactly and sorts them numerically.
+**api-02** Ids, `seq` and `revision` are JSON integers and never exceed 2^53-1, so every JSON client, including those whose numbers are 64-bit floats, reads them exactly and sorts them numerically. An integer in a path or a query parameter is written in plain decimal digits, with no plus sign and no leading zero, so `+1` and `0003` are refused with `validation`; the rule is applied to the value after URL decoding.
 
 **api-03** Times are RFC 3339 strings in UTC with millisecond precision (`2026-12-06T14:03:07.123Z`), set by the server clock (glossary-09). A time in a request may carry any UTC offset and any fraction of a second; the server converts it to UTC and truncates it to milliseconds (glossary-09). A leap second (`:60`) is refused with `validation`, and so is a time the request asks the server to store that falls outside the years 0001 to 9999 in UTC. Durations in requests are whole seconds unless a rule says otherwise. A duration or size setting carries its unit in its name (`_seconds`, `_minutes`, `_hours`, `_days`, `_bytes`).
 
@@ -124,6 +124,13 @@ Each replica admits at most two concurrent requests per authenticated identity t
 - Choice: api-74: every response, set by one step of the chain before the handler runs.
 - Reason: a list of secret-bearing operations is a list to forget an entry of; one rule for all answers has no exception to test. The health endpoints are API operations, so they are included.
 - Call: proposal (Task C.14)
+
+### One spelling of an integer parameter
+- Sources: the full fuzzer run (#117, #263): the server read `+1` and `0003` as 1 and 3, and the contract did not say.
+- Options: accept every spelling the parser reads; refuse all but plain digits.
+- Choice: api-02: plain digits only.
+- Reason: an id has one spelling in URLs, and tightening this after the first release would break clients.
+- Call: Eric, 2026-12-30 (ADR 0010)
 
 ### X-Request-Id is a lowercase UUID
 - Sources: ADR 0004 Decision 2 (issue #20): a client's `X-Request-Id` could carry a secret (`amtok_`, `amsec_`, `amreg_`, `amenr_`) into the access log as a correlation id.

@@ -164,7 +164,8 @@ func TestWatch_FilterShape(t *testing.T) {
 	for i := range 101 {
 		ids = append(ids, "channels="+strconv.Itoa(i+1))
 	}
-	for _, query := range []string{"channels=1&channels=1", strings.Join(ids, "&")} {
+	// channels=02: one spelling of an integer, in a list too (api-02).
+	for _, query := range []string{"channels=1&channels=1", "channels=1&channels=02", strings.Join(ids, "&")} {
 		rec, _ := chain.serve(t, httptest.NewRequestWithContext(t.Context(), "GET", watch+query, nil))
 		wantValidation(t, rec, "channels")
 	}
