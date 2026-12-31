@@ -4,12 +4,15 @@ package store_test
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/ericfitz/agentmesh/internal/store"
+	"github.com/ericfitz/agentmesh/internal/store/applier"
 	"github.com/ericfitz/agentmesh/internal/store/dialect"
 	"github.com/ericfitz/agentmesh/internal/store/schema"
 	"github.com/ericfitz/agentmesh/internal/store/storetest"
@@ -122,6 +125,66 @@ func TestStartup_RefusesOwnerLogin(t *testing.T) {
 					t.Errorf("a member of the owner role: CheckStartup = %v, want ErrLoginOwnsSchema", safe(env.DB, err))
 				}
 			})
+		}
+	})
+}
+
+// TestStartup_TextIndex: on Oracle a text index rebuilt by hand without its
+// settings is refused.
+func TestStartup_TextIndex(t *testing.T) {
+	storetest.EachEngine(t, func(t *testing.T, env *storetest.Env) {
+		if env.Engine != dialect.Oracle {
+			t.Skip("Oracle only")
+		}
+		// Extra owner 2: the schema applied here stays, and extra owner 1's
+		// stays empty.
+		x := env.ExtraOwner(t, 2)
+		files, err := schema.Load(env.Engine)
+		if err != nil {
+			t.Fatal(err)
+		}
+		d := env.DB.Dialect()
+		if _, err := applier.Apply(t.Context(), x.Owner, d, d.Catalog(x.Name), applier.Options{
+			Owner: x.Name, RuntimeRole: env.RuntimeRole, Holder: applier.NewHolder(), Files: files,
+		}); err != nil {
+			t.Fatal(safe(env.DB, err))
+		}
+		c := x.Config
+		c.MaxOpenConns, c.MaxIdleConns = 1, 1
+		db, err := store.Open(t.Context(), c)
+		if err != nil {
+			t.Fatal(safe(env.DB, err))
+		}
+		defer func() { _ = db.Close() }()
+		exec := func(q string) {
+			t.Helper()
+			if _, err := x.Owner.ExecContext(t.Context(), q); err != nil {
+				t.Fatal(safe(env.DB, err))
+			}
+		}
+		// check logs what the runtime user sees, then runs the start checks.
+		check := func() error {
+			t.Helper()
+			var status, op, params sql.NullString
+			if err := db.SQL().QueryRowContext(t.Context(), "SELECT status, domidx_opstatus, parameters FROM all_indexes"+
+				" WHERE owner = :1 AND index_name = 'SITEM_WORDS_IX'", strings.ToUpper(x.Name)).Scan(&status, &op, &params); err != nil {
+				t.Fatal(safe(env.DB, err))
+			}
+			err := store.CheckStartup(t.Context(), db)
+			t.Logf("status %s, opstatus %s, parameters %q: %v", status.String, op.String, params.String, err)
+			return err
+		}
+		if err := check(); err != nil {
+			t.Fatalf("the schema file's index: CheckStartup = %v, want nil", err)
+		}
+		exec("ALTER INDEX sitem_words_ix REBUILD PARAMETERS ('REPLACE METADATA NONTRANSACTIONAL')")
+		if err := check(); err == nil {
+			t.Error("a nontransactional index: CheckStartup = nil, want a refusal")
+		}
+		exec("DROP INDEX sitem_words_ix")
+		exec("CREATE INDEX sitem_words_ix ON search_items (words) INDEXTYPE IS CTXSYS.CONTEXT")
+		if err := check(); err == nil {
+			t.Error("an index without PARAMETERS: CheckStartup = nil, want a refusal")
 		}
 	})
 }

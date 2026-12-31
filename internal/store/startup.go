@@ -35,9 +35,10 @@ func (e *VersionMismatchError) Error() string {
 
 // CheckStartup runs the server's start checks on db, in order: the login
 // does not own the schema (ErrLoginOwnsSchema), then the stored schema
-// version is the one this server needs (*VersionMismatchError). A schema
-// that was never applied (no schema_version table the login can see, or no
-// row in it) has version 0. Any other error is described.
+// version is the one this server needs (*VersionMismatchError), then, on
+// Oracle, the text index has its settings (checkTextIndex). A schema that
+// was never applied (no schema_version table the login can see, or no row in
+// it) has version 0. Any other error is described.
 func CheckStartup(ctx context.Context, db *DB) error {
 	owns, err := db.ownsSchema(ctx)
 	if err != nil {
@@ -53,7 +54,44 @@ func CheckStartup(ctx context.Context, db *DB) error {
 	if want := schema.Version(); have != want {
 		return &VersionMismatchError{Have: have, Want: want}
 	}
+	if db.d.Engine() == dialect.Oracle {
+		return db.checkTextIndex(ctx)
+	}
 	return nil
+}
+
+// checkTextIndex refuses an Oracle text index that is missing, unusable or
+// without the lexer, wordlist and TRANSACTIONAL of the schema file: the
+// applier does not look at a built index again, so one rebuilt by hand is
+// caught only here. parameters is matched by whole words (NONTRANSACTIONAL
+// is not TRANSACTIONAL).
+func (d *DB) checkTextIndex(ctx context.Context) error {
+	var status, opStatus, params sql.NullString
+	err := d.db.QueryRowContext(ctx, "SELECT status, domidx_opstatus, parameters FROM all_indexes"+
+		" WHERE owner = :1 AND index_name = 'SITEM_WORDS_IX'", strings.ToUpper(d.owner)).Scan(&status, &opStatus, &params)
+	var wrong []string
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		wrong = []string{"is missing"}
+	case err != nil:
+		return d.Describe("store: start check: the text index", err)
+	case status.String != "VALID" || opStatus.String != "VALID":
+		wrong = []string{"is not VALID"}
+	default:
+		words := " " + strings.ToUpper(strings.Join(strings.Fields(params.String), " ")) + " "
+		for _, s := range []string{"LEXER agentmesh_lexer", "WORDLIST agentmesh_words", "TRANSACTIONAL"} {
+			if !strings.Contains(words, " "+strings.ToUpper(s)+" ") {
+				wrong = append(wrong, "lacks "+s)
+			}
+		}
+	}
+	if wrong == nil {
+		return nil
+	}
+	return fmt.Errorf("store: start check: the text index sitem_words_ix %s: stop the servers, run "+
+		"agentmesh-server admin schema apply (it resets the index's preferences), then, as the schema owner, "+
+		"DROP INDEX sitem_words_ix and create it with the full CREATE INDEX statement of "+
+		"internal/store/schema/oracle/0001_foundation.sql", strings.Join(wrong, ", "))
 }
 
 // ownsSchema reports whether the session's login owns db's schema. Postgres:

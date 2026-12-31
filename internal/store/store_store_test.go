@@ -26,7 +26,7 @@ const sentinel = "SENTINEL-pw-7f3a"
 const formSentinel = "SENTINELpw7f3aSENTINELpw"
 
 // One extra owner, left empty: a schema that was never applied (startup_store_test.go).
-func TestMain(m *testing.M) { storetest.Main(m, storetest.Options{ExtraOwners: 1}) }
+func TestMain(m *testing.M) { storetest.Main(m, storetest.Options{ExtraOwners: 2}) }
 
 func TestConnector_ResolvesOwnerTables(t *testing.T) {
 	storetest.EachEngine(t, func(t *testing.T, env *storetest.Env) {

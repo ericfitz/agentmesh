@@ -44,7 +44,9 @@ completed files stay with the old role, so revoke from the old role by hand.
 `serve` refuses to start when its login owns the schema, and when the stored
 schema version differs from the one the binary was built for; the message
 names both versions and says to run `admin schema apply`, or, when the stored
-version is the newer one, to upgrade the server; see
+version is the newer one, to upgrade the server. On Oracle it also refuses to
+start when the text index is missing its settings (see [The lease](#the-lease),
+"The server refuses to start"). See
 [`internal/store/startup.go`](../internal/store/startup.go) (`CheckStartup`).
 On Postgres the owner check is `pg_has_role(..., 'MEMBER')` of both
 `session_user` and
@@ -170,9 +172,20 @@ A run that died holds its lease that long before `--take-over` is possible.
   `PARAMETERS` clause of the schema file. The prefix limit would come back, and
   an error could then depend on another team's words; words would be split as
   the database's language has it; and without `TRANSACTIONAL` new items are not
-  found until a sync. The apply checks the prefix limit and the lexer only when
-  it resumes at that statement: after a successful apply nothing notices such an
-  index.
+  found until a sync.
+- **The server refuses to start, naming `sitem_words_ix`** (Oracle only): the
+  text index is missing, not `VALID`, or its `PARAMETERS`, as `ALL_INDEXES`
+  shows them, lack `LEXER agentmesh_lexer`, `WORDLIST agentmesh_words` or
+  `TRANSACTIONAL`, usually because it was rebuilt by hand. An
+  `ALTER INDEX ... REBUILD PARAMETERS` replaces the string shown, so the index
+  is refused after it too. Stop the servers, run the apply (it sets the two
+  preferences again), then, as the schema owner, `DROP INDEX sitem_words_ix`
+  and create it with the full `CREATE INDEX` statement of
+  [the Oracle schema file](../internal/store/schema/oracle/0001_foundation.sql).
+  The check reads the names of the preferences, not their attributes: after
+  changing a preference by hand, run the apply and recreate the index the same
+  way. The host commands that open the store as the runtime user refuse too;
+  `admin schema apply` does not run this check.
 - **An item that searches stop finding** within a minute or so of its write
   (Oracle only) may have failed to index: it is found while it waits for the
   sync, and not after. As the schema owner, see the view
