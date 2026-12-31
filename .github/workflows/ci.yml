@@ -30,6 +30,19 @@ jobs:
         with:
           go-version-file: go.mod
           check-latest: true
+          cache: false
+      # Each target keeps its own build and module caches: the targets compile
+      # different things (unit builds the tests with the race detector), and
+      # one cache shared by all four held only what the first job to finish had
+      # built. A run starts from the newest cache of its target.
+      - name: Keep the Go build and module caches
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cache/go-build
+            ~/go/pkg/mod
+          key: go-${{ matrix.target }}-${{ runner.os }}-go${{ steps.go.outputs.go-version }}-${{ github.sha }}
+          restore-keys: go-${{ matrix.target }}-${{ runner.os }}-go${{ steps.go.outputs.go-version }}-
       # The two linters are built from source with the job's Go (a release
       # binary built with an older Go refuses this module), which takes about
       # five minutes: the built binaries are kept, keyed by this file (it names
