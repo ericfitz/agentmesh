@@ -1442,6 +1442,9 @@ func TestApplier_ReleaseWaitCapped(t *testing.T) {
 			start = time.Now()
 			return errBoom
 		})
+		if applier.DefaultReleaseLockWait >= applier.DefaultReleaseTimeout {
+			t.Fatalf("shipped releaseLockWait (%v) >= releaseTimeout (%v)", applier.DefaultReleaseLockWait, applier.DefaultReleaseTimeout)
+		}
 		relTimeout, relLock := 2*time.Second, 500*time.Millisecond
 		if env.Engine == dialect.Oracle {
 			relTimeout, relLock = 3*time.Second, time.Second

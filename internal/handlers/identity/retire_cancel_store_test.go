@@ -481,11 +481,11 @@ func TestRetire_RealMidOnRetireCancellation(t *testing.T) {
 		t.Run("outer_txctx_expires_mid_wait", func(t *testing.T) {
 			// Covers retireError's outer-txCtx override path (#9278 item 4, #9303):
 			// outer txCtx expires mid-wait with ample headroom over the in-tx writes
-			// (500ms on Postgres; 5s on Oracle over ~50-60 ADB exchanges), while the
+			// (500ms on Postgres; 8s on Oracle over ~50-60 ADB exchanges), while the
 			// seam's FOR UPDATE waits longer so the cancel always lands mid-wait.
 			txTimeout, waitTimeout := 500*time.Millisecond, 5*time.Second
 			if env.Engine == dialect.Oracle {
-				txTimeout, waitTimeout = 5*time.Second, 15*time.Second
+				txTimeout, waitTimeout = 8*time.Second, 20*time.Second
 			}
 			seam := &midCancelSeam{real: delStore, db: env.DB, childTimeout: 0, waitTimeout: waitTimeout}
 			s := identities.NewStore(env.DB, identities.Seams{Inbox: delStore, Retire: seam})

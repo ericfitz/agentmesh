@@ -47,6 +47,12 @@ func WithTakeCommitUnknown(o Options) Options {
 	return o
 }
 
+// Shipped release bounds exposed for test assertions.
+const (
+	DefaultReleaseTimeout  = releaseTimeout
+	DefaultReleaseLockWait = releaseLockWait
+)
+
 // WithReleaseTimeouts returns o with test-only releaseTimeout and
 // releaseLockWait bounds.
 func WithReleaseTimeouts(o Options, timeout, lockWait time.Duration) Options {

@@ -105,7 +105,7 @@ func TestBackfill_OutwaitsBootstrap(t *testing.T) {
 		defer cancel()
 		lockWait, hold := 400*time.Millisecond, 1500*time.Millisecond
 		if env.Engine == dialect.Oracle {
-			lockWait, hold = time.Second, 4*time.Second
+			lockWait, hold = time.Second, 5*time.Second
 		}
 		defer store.SetLockWaitForTest(lockWait)()
 		other := env.SecondPool(t)

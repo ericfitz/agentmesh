@@ -46,8 +46,8 @@ func blockedRetire(t *testing.T, env *storetest.Env, other, probe *store.DB, nam
 	lockWait, storeLimit, callerWait := 400*time.Millisecond, 900*time.Millisecond, 250*time.Millisecond
 	if env.Engine == dialect.Oracle {
 		// Oracle WaitForLockWaiter falls back at 1.5s, and WAIT n can end up to
-		// ~1s early, so keep callerWait > 1.5s and lockWait >= 3s.
-		lockWait, storeLimit, callerWait = 3*time.Second, 4*time.Second, 2*time.Second
+		// ~1s early, so keep callerWait > 1.5s, lockWait >= 3s, and storeLimit 6s.
+		lockWait, storeLimit, callerWait = 3*time.Second, 6*time.Second, 2*time.Second
 	}
 	defer store.SetLockWaitForTest(lockWait)()
 	delivery.SetRetireDeadlineForTest(t, storeLimit)

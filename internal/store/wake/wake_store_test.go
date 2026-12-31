@@ -627,8 +627,8 @@ func TestWake_ConnectBackoff(t *testing.T) {
 		events, cancel := p.Subscribe()
 		defer cancel()
 		failing.Store(true)
-		killed := time.Now()
 		kill(t, env)
+		killed := time.Now()
 		time.Sleep(window)
 		mu.Lock()
 		got := slices.Clone(attempts)
@@ -637,8 +637,12 @@ func TestWake_ConnectBackoff(t *testing.T) {
 		if len(got) == 0 {
 			t.Fatal("no connect attempt after the kill")
 		}
-		if first := got[0].Sub(killed); first > 3*interval+wake.QueryTimeout {
-			t.Errorf("the first retry came %v after the kill, want it at the next tick", first)
+		firstLimit := 3*interval + wake.QueryTimeout
+		if env.Engine == dialect.Oracle {
+			firstLimit = time.Second
+		}
+		if first := got[0].Sub(killed); first > firstLimit {
+			t.Errorf("the first retry came %v after the kill, want it within %v", first, firstLimit)
 		}
 		if len(got) > 8 {
 			t.Errorf("%d connect attempts in about %v, want at most 8 (a tick each would be about %d)", len(got), window, int(window/interval))
