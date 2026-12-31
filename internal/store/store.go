@@ -278,6 +278,9 @@ func definiteAtCommit(c dialect.Class) bool {
 // is retried like a statement error of the same class. Any other failed
 // commit is never retried: it returns ErrCommitUnknown wrapping the described
 // cause.
+//
+// When ctx has ended by the time fn returns nil, no commit is sent: the
+// attempt is rolled back and fails with ctx's error.
 func (d *DB) InTx(ctx context.Context, fn func(tx *sql.Tx) error) error {
 	return d.run(ctx, "", fn)
 }
@@ -367,6 +370,11 @@ func (d *DB) attempt(ctx context.Context, setup string, fn func(tx *sql.Tx) erro
 	}
 	if ferr == nil {
 		ferr = fn(tx)
+	}
+	if ferr == nil {
+		// database/sql learns of ctx's end a moment after ctx does; until then
+		// its Commit would still send the commit.
+		ferr = ctx.Err()
 	}
 	finished = true
 	if ferr != nil {
