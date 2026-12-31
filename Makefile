@@ -68,6 +68,7 @@ space := $(empty) $(empty)
 # make check. Engines are pinned on each step, whatever the caller's
 # environment says, so no Oracle key is loaded unless dialect code changed.
 check:
+	@echo "check: lint$(patsubst step:%, %,$(filter step:%,$(PLAN))); $(words $(call plan,unit)) unit, $(words $(call plan,store)) store and $(words $(call plan,api)) API packages; $(if $(call plan,catsop),$(words $(call plan,catsop)) CATS operations,every CATS operation if cats runs) (CHANGED from $(origin CHANGED))"
 	@$(call step,generate-check,scripts/steps.sh $(TEST_OUT)/check "generate-check|generate-check")
 	@scripts/steps.sh $(TEST_OUT)/check "lint|lint" \
 		$(call step,unit,"unit|unit|UNIT_PKGS=$(call plan,unit)") \

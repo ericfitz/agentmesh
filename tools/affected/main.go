@@ -41,7 +41,7 @@
 //     path selects everything.
 //
 // make release-check runs everything whatever changed: it is the net under
-// rule 3, which cannot see one area reaching another through an interface.
+// rule 4, which cannot see one area reaching another through an interface.
 package main
 
 import (
@@ -94,10 +94,13 @@ var infra = []struct {
 	// Scripts no step of make check runs: lint covers them.
 	{"scripts/release-check.sh", nil}, {"scripts/unit-linux.sh", nil}, {"scripts/dev-up.sh", nil},
 	{"scripts/dev-up-smoke.sh", nil}, {"scripts/dev-down.sh", nil}, {"scripts/local-tls.sh", nil},
-	{"scripts/provision-test-adb.sh", nil}, {"scripts/public-scan.sh", nil}, {"scripts/check-tools.sh", nil},
+	{"scripts/provision-test-adb.sh", nil}, {"scripts/public-scan.sh", nil},
+	{"scripts/docker-endpoint.sh", []string{"store", "api", "cats", "image"}},
+	{"scripts/lib/pg-target.sh", []string{"store", "api", "cats", "image"}},
 	{"scripts/check-base.sh", nil},
 	// Every other script feeds the database suites (dev-db.sh, db-reset.sh,
-	// with-keys.sh, test-preflight.sh, sentinel-scan.sh, steps.sh, lib/).
+	// with-keys.sh, test-preflight.sh, sentinel-scan.sh, check-tools.sh,
+	// steps.sh, lib/).
 	{"scripts/", []string{"store", "api", "cats"}},
 }
 
@@ -175,6 +178,9 @@ func run(changed, storePatterns, apiPatterns []string) error {
 		}
 		if slices.ContainsFunc(dialectDirs, func(d string) bool { return strings.HasPrefix(file, d) }) {
 			oracle = true
+		}
+		if strings.HasSuffix(file, ".md") {
+			continue
 		}
 		if p := all.owner(root, file); p != "" {
 			if strings.HasSuffix(file, "_test.go") {

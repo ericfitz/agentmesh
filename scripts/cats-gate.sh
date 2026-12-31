@@ -433,7 +433,7 @@ run_cats_phase() {
 	for i in "${!args[@]}"; do
 		[[ ${args[i]} == --operations ]] || continue
 		IFS=, read -r -a want <<<"${args[i + 1]}"
-		args[i + 1]=$(pick "${want[@]}")
+		args[i + 1]=$(pick ${want[@]+"${want[@]}"})
 		[[ -n ${args[i + 1]} ]] || return 0
 	done
 	set -- "${args[@]}"

@@ -32,6 +32,10 @@ stop() {
 	trap '' INT TERM HUP
 	for pid in ${pids[@]+"${pids[@]}"}; do kill -TERM -- "-$pid" 2>/dev/null || true; done
 	wait
+	# A step's own cleanup (the CATS server, say) may outlive its make.
+	for pid in ${pids[@]+"${pids[@]}"}; do
+		while kill -0 -- "-$pid" 2>/dev/null; do sleep 0.2; done
+	done
 	echo "steps: interrupted; the steps were stopped" >&2
 	exit 130
 }
@@ -48,7 +52,7 @@ for spec in "$@"; do
 		"${MAKE:-make}" --no-print-directory "${part[@]:1}" >"$out/${part[0]}.log" 2>&1 || rc=$?
 		echo "$SECONDS" >"$out/${part[0]}.secs"
 		exit "$rc"
-	) &
+	) </dev/null &
 	names+=("${part[0]}") pids+=($!)
 done
 

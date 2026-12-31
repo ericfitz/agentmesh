@@ -16,6 +16,9 @@
 set -euo pipefail
 # Never trace: fixture values, file names and matched text pass through here.
 set +xv
+# Bytes, not characters: in a UTF-8 locale grep misses a hit on a line that
+# holds an invalid byte.
+export LC_ALL=C
 
 die() {
 	echo "public-scan: $*" >&2
