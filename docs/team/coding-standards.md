@@ -66,12 +66,11 @@ by ID in the plan and explain each engine skip
 For a bug fix, reproduce the failure in a regression test, then show the
 same test passing with the fix.
 
-Run `make selected-print` to see the additional suites `make check` will
-run. The check always runs lint,
-generation verification, unit checks (including the Linux build) and
-vulnerability scanning (`Makefile:58–99`). For a standalone run
-that must exercise a live engine, set `GOFLAGS=-count=1` so a cached
-pass cannot stand in for a database connection. The release script
-already sets it (`scripts/release-check.sh:106,132`), and so do the
-`store-test` and `api-test-*` recipes (`-count=1` in their `gotestsum`
-arguments), so a gate log never shows a cached package.
+Run `make selected-print` to see what `make check` will run for your
+change: the steps, the test packages and the CATS operations
+(`tools/affected` holds the rules). The check always runs lint; a
+documentation change runs nothing else. A suite named directly (`make
+unit`, `make store-test`, `make api-test`) runs whole. The suites run
+through `tools/shardtest`, which starts every test process itself and
+never uses the go command's test cache, so a gate log never shows a
+cached package.

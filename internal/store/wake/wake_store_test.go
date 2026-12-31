@@ -829,6 +829,9 @@ func TestWake_SlowDial(t *testing.T) {
 			defer cancel()
 			var h storetest.Holder
 			h.SetHold(wake.QueryTimeout + 750*time.Millisecond)
+			// The poller holds its session before the kill, whatever ran
+			// before this test: the kill then makes it reconnect.
+			await(t, events, counters.Watch, bump(t, env, env.DB, counters.Watch), 30*time.Second)
 			// The wrapper goes in after the kill (the admin's own connections
 			// dial through it too); the poller's reconnect takes a tick at
 			// least, so it dials through the wrapper.

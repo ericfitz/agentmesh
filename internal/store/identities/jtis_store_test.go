@@ -112,8 +112,8 @@ func TestJTI_PurgeBounded(t *testing.T) {
 
 		// Clean any leftover expired rows from prior tests in the shared run schema.
 		p := env.DB.Dialect().Placeholder
-		// Table-wide is safe: the run has its own schema and the store suite
-		// runs one package and one test at a time (-p 1, no t.Parallel).
+		// Table-wide is safe: each test process has its own run schema and
+		// runs one test at a time (no t.Parallel).
 		if _, err := env.DB.SQL().ExecContext(ctx, "DELETE FROM assertion_jtis"); err != nil {
 			t.Fatal(err)
 		}
@@ -207,8 +207,8 @@ func TestJTI_PurgeFailureKeepsReplayCheck_Store(t *testing.T) {
 		ctx := t.Context()
 		s := identities.NewStore(env.DB, identities.Seams{Inbox: &portstest.Inbox{}})
 
-		// Table-wide is safe: the run has its own schema and the store suite
-		// runs one package and one test at a time (-p 1, no t.Parallel).
+		// Table-wide is safe: each test process has its own run schema and
+		// runs one test at a time (no t.Parallel).
 		if _, err := env.DB.SQL().ExecContext(ctx, "DELETE FROM assertion_jtis"); err != nil {
 			t.Fatal(err)
 		}
@@ -292,8 +292,8 @@ func TestJTI_PurgeConcurrent(t *testing.T) {
 		ctx := t.Context()
 		s := identities.NewStore(env.DB, identities.Seams{Inbox: &portstest.Inbox{}})
 
-		// Table-wide is safe: the run has its own schema and the store suite
-		// runs one package and one test at a time (-p 1, no t.Parallel).
+		// Table-wide is safe: each test process has its own run schema and
+		// runs one test at a time (no t.Parallel).
 		if _, err := env.DB.SQL().ExecContext(ctx, "DELETE FROM assertion_jtis"); err != nil {
 			t.Fatal(err)
 		}
