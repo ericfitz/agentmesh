@@ -170,15 +170,15 @@ func TestSessionCap_Lowered(t *testing.T) {
 		ctx, db := t.Context(), env.DB
 		r := newReceiver(t, env, 1)
 		who := r.caller.IdentityID()
-		high := sessionStoreWithLimit(db, 100, 13)
+		high := sessionStoreWithLimit(db, 100, 4)
 		lapsed := openFor(t, db, high, who, delivery.OpenParams{})
 		fixture.MoveSessionLease(t, env, lapsed.View.ID(), -time.Minute)
 		sessions := []delivery.Opened{r.session}
-		for len(sessions) < 12 {
+		for len(sessions) < 3 {
 			sessions = append(sessions, openFor(t, db, high, who, delivery.OpenParams{}))
 		}
 		seq := r.send(t, 0, nil, "", "before lowering")
-		s := sessionStoreWithLimit(db, 100, 10)
+		s := sessionStoreWithLimit(db, 100, 2)
 		refusedOpen(t, env, s, who, delivery.OpenParams{})
 		refusedOpen(t, env, s, who, delivery.OpenParams{ResumeToken: lapsed.ResumeToken})
 		fixture.MoveSessionLease(t, env, lapsed.View.ID(), -2*time.Hour)

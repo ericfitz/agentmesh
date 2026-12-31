@@ -63,6 +63,8 @@ func frozenPool(t *testing.T, env *storetest.Env, fz *storetest.Freezer) *store.
 // the thaw the next call on the pool succeeds on a new session.
 func TestStore_ReadEndsOnSilentPeer(t *testing.T) {
 	storetest.EachEngine(t, func(t *testing.T, env *storetest.Env) {
+		const grace = 200 * time.Millisecond
+		defer store.SetGuardGraceForTest(grace)()
 		var fz storetest.Freezer
 		db := frozenPool(t, env, &fz)
 		before, err := probeSession(t.Context(), env, db.SQL())
@@ -70,7 +72,8 @@ func TestStore_ReadEndsOnSilentPeer(t *testing.T) {
 			t.Fatal(safe(db, err))
 		}
 		fz.Freeze()
-		qctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		const qBound = 200 * time.Millisecond
+		qctx, cancel := context.WithTimeout(t.Context(), qBound)
 		defer cancel()
 		begun := time.Now()
 		within(t, 30*time.Second, "the call on a frozen session", func() { _, err = probeSession(qctx, env, db.SQL()) })
@@ -78,7 +81,7 @@ func TestStore_ReadEndsOnSilentPeer(t *testing.T) {
 		if err == nil {
 			t.Fatal("a query on a frozen session succeeded")
 		}
-		if limit := time.Second + store.AbortGrace + time.Second; elapsed > limit {
+		if limit := qBound + grace + time.Second; elapsed > limit {
 			t.Errorf("the call returned after %v, want within %v", elapsed, limit)
 		}
 		if c := db.Class(err); env.Engine == dialect.Oracle && c != dialect.LostConnection {
@@ -101,7 +104,12 @@ func TestStore_ReadEndsOnSilentPeer(t *testing.T) {
 // second.
 func TestOpen_PingOnSilentPeer(t *testing.T) {
 	storetest.EachEngine(t, func(t *testing.T, env *storetest.Env) {
-		const bound = 4 * time.Second
+		bound := 500 * time.Millisecond
+		if env.Engine == dialect.Oracle {
+			bound = 2 * time.Second
+		}
+		const grace = 200 * time.Millisecond
+		defer store.SetGuardGraceForTest(grace)()
 		defer store.SetConnectTimeoutForTest(bound)()
 		var fz storetest.Freezer
 		defer store.SetConnectedHookForTest(fz.Freeze)()
@@ -114,7 +122,7 @@ func TestOpen_PingOnSilentPeer(t *testing.T) {
 			_ = db.Close()
 			t.Fatal("Open succeeded over a frozen session")
 		}
-		if limit := bound + store.AbortGrace + time.Second; elapsed > limit {
+		if limit := bound + grace + time.Second; elapsed > limit {
 			t.Errorf("Open returned after %v, want within %v", elapsed, limit)
 		}
 		t.Logf("Open on a frozen session returned after %v", elapsed)
@@ -135,13 +143,15 @@ func TestStore_AbortOnce(t *testing.T) {
 		defer func() { _ = db.Close() }()
 
 		// A call that ended in time: its context ends only afterwards.
+		const grace = 100 * time.Millisecond
+		defer store.SetGuardGraceForTest(grace)()
 		cctx, cancel := context.WithCancel(t.Context())
 		first, err := probeSession(cctx, env, db.SQL())
 		if err != nil {
 			t.Fatal(safe(db, err))
 		}
 		cancel()
-		time.Sleep(store.AbortGrace + 500*time.Millisecond)
+		time.Sleep(grace + 100*time.Millisecond)
 		again, err := probeSession(t.Context(), env, db.SQL())
 		if err != nil {
 			t.Fatalf("the session was closed after its call ended in time: %s", safe(db, err))

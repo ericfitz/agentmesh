@@ -74,15 +74,24 @@ func TestInTx_ExpiredInsideFnDoesNotCommit(t *testing.T) {
 		own := ownPool(t, env, 1)
 		d := own.Dialect()
 		name := env.Unique("exp")
-		ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+		wait := 200 * time.Millisecond
+		if env.Engine == dialect.Oracle {
+			wait = 1500 * time.Millisecond
+		}
+		ctx, cancel := context.WithTimeout(t.Context(), wait)
 		defer cancel()
+		inserted := false
 		err := own.InTx(ctx, func(tx *sql.Tx) error {
 			if _, err := tx.ExecContext(ctx, "INSERT INTO probe (name) VALUES ("+d.Placeholder(1)+")", name); err != nil { //nolint:gosec // dialect text only
 				return err
 			}
+			inserted = true
 			<-ctx.Done()
 			return ctx.Err()
 		})
+		if !inserted {
+			t.Fatalf("context expired before INSERT completed: %s", safe(env.DB, err))
+		}
 		if err == nil {
 			t.Fatal("InTx succeeded after ctx ended")
 		}
@@ -109,21 +118,30 @@ func TestInTx_CommitAfterCtxEnded(t *testing.T) {
 				var ctx context.Context
 				var cancel context.CancelFunc
 				if mode == "expired" {
-					ctx, cancel = context.WithTimeout(t.Context(), 2*time.Second)
+					wait := 200 * time.Millisecond
+					if env.Engine == dialect.Oracle {
+						wait = 1500 * time.Millisecond
+					}
+					ctx, cancel = context.WithTimeout(t.Context(), wait)
 				} else {
 					ctx, cancel = context.WithCancel(t.Context())
 				}
 				defer cancel()
+				inserted := false
 				err := own.InTx(ctx, func(tx *sql.Tx) error {
 					if _, err := tx.ExecContext(ctx, "INSERT INTO probe (name) VALUES ("+d.Placeholder(1)+")", name); err != nil { //nolint:gosec // dialect text only
 						return err
 					}
+					inserted = true
 					if mode == "canceled" {
 						cancel()
 					}
 					<-ctx.Done()
 					return nil
 				})
+				if !inserted {
+					t.Fatalf("context ended before INSERT completed: %s", safe(env.DB, err))
+				}
 				if err == nil {
 					t.Fatal("InTx committed on an ended ctx")
 				}
@@ -322,16 +340,25 @@ func TestInTx_ExpiredMidStatementDoesNotCommit(t *testing.T) {
 			_ = holder.Rollback()
 			t.Fatal(safe(env.DB, err))
 		}
-		ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+		wait := 200 * time.Millisecond
+		if env.Engine == dialect.Oracle {
+			wait = 1500 * time.Millisecond
+		}
+		ctx, cancel := context.WithTimeout(t.Context(), wait)
 		defer cancel()
+		inserted := false
 		err = own.InTx(ctx, func(tx *sql.Tx) error {
 			if _, err := tx.ExecContext(ctx, "INSERT INTO probe (name) VALUES ("+d.Placeholder(1)+")", name); err != nil { //nolint:gosec // dialect text only
 				return err
 			}
+			inserted = true
 			_, err := tx.ExecContext(ctx, "UPDATE probe SET n = 3 WHERE id = "+d.Placeholder(1), locked) //nolint:gosec // dialect text only
 			return err
 		})
 		_ = holder.Rollback()
+		if !inserted {
+			t.Fatalf("context expired before INSERT completed: %s", safe(env.DB, err))
+		}
 		if err == nil {
 			t.Fatal("InTx succeeded through a held lock")
 		}
@@ -439,7 +466,11 @@ func TestPlainCall_CtxEndNotReused(t *testing.T) {
 		if _, err := holder.ExecContext(t.Context(), "UPDATE probe SET n = 2 WHERE id = "+d.Placeholder(1), locked); err != nil { //nolint:gosec // dialect text only
 			t.Fatal(safe(env.DB, err))
 		}
-		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		wait := 200 * time.Millisecond
+		if env.Engine == dialect.Oracle {
+			wait = 400 * time.Millisecond
+		}
+		ctx, cancel := context.WithTimeout(t.Context(), wait)
 		defer cancel()
 		if _, err := own.SQL().ExecContext(ctx, "UPDATE probe SET n = 3 WHERE id = "+d.Placeholder(1), locked); err == nil { //nolint:gosec // dialect text only
 			t.Fatal("the update went through a held lock")

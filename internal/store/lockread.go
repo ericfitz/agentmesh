@@ -4,10 +4,16 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"sync/atomic"
 	"time"
 
 	"github.com/ericfitz/agentmesh/internal/store/dialect"
 )
+
+// lockWaitOverride, when positive, replaces LockWait in LockRead; only
+// SetLockWaitForTest sets it. Other explicit waits (such as BootstrapWait)
+// are never shortened.
+var lockWaitOverride atomic.Int64
 
 // Tx is a transaction: *sql.Tx, or a wrapper that embeds one. LockRead takes
 // it so that neither a *sql.DB nor a *sql.Conn compiles: a FOR UPDATE outside
@@ -25,6 +31,11 @@ type Tx interface {
 // read aborts tx, where the reset would fail too, so the reset is skipped and
 // tx must be rolled back.
 func LockRead(ctx context.Context, tx Tx, d dialect.Dialect, wait time.Duration, op string, read func(suffix string) error) (found bool, err error) {
+	if wait == LockWait {
+		if ov := lockWaitOverride.Load(); ov > 0 {
+			wait = time.Duration(ov)
+		}
+	}
 	setup, suffix, reset, err := d.ForUpdate(wait)
 	if err != nil {
 		return false, err

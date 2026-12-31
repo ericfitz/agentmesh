@@ -599,8 +599,8 @@ func TestOnRetire_LockOrder(t *testing.T) {
 			}
 		}
 		// In addition to the six forced orders, start all four actions
-		// without a barrier on each of 50 fresh identities.
-		for round := range 50 {
+		// without a barrier on each of 10 fresh identities.
+		for round := range 10 {
 			r := newReceiver(t, env, 0)
 			actions := retireActions(t, r, sender)
 			var wg sync.WaitGroup

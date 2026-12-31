@@ -52,13 +52,29 @@ func TestGuard_AbortOnce(t *testing.T) {
 // closes no socket; one still running AbortGrace after its context ended has
 // its sockets closed, once, and fails with a lost-connection class error.
 func TestGuard_ArmsOnlyAfterGrace(t *testing.T) {
+	t.Run("default grace", func(t *testing.T) {
+		var closes atomic.Int32
+		s := guardedSession(&closes)
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		g := s.guard(ctx, "test")
+		if g.grace != AbortGrace {
+			t.Fatalf("default grace = %v, want %v", g.grace, AbortGrace)
+		}
+		if err := g.end(nil); err != nil {
+			t.Fatalf("end = %v", err)
+		}
+	})
+	const grace = 50 * time.Millisecond
+	old := graceOverride.Swap(int64(grace))
+	t.Cleanup(func() { graceOverride.Store(old) })
 	t.Run("context never ends", func(t *testing.T) {
 		var closes atomic.Int32
 		s := guardedSession(&closes)
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
 		g := s.guard(ctx, "test")
-		time.Sleep(50 * time.Millisecond)
+		time.Sleep(10 * time.Millisecond)
 		if err := g.end(nil); err != nil || closes.Load() != 0 {
 			t.Fatalf("end = %v, closes %d; want none", err, closes.Load())
 		}
@@ -69,12 +85,12 @@ func TestGuard_ArmsOnlyAfterGrace(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
 		g := s.guard(ctx, "test")
 		cancel()
-		time.Sleep(50 * time.Millisecond)
+		time.Sleep(10 * time.Millisecond)
 		want := errors.New("driver error")
 		if err := g.end(want); !errors.Is(err, want) || closes.Load() != 0 {
 			t.Fatalf("end = %v, closes %d; want the driver's error and no close", err, closes.Load())
 		}
-		time.Sleep(AbortGrace + 200*time.Millisecond)
+		time.Sleep(grace + 50*time.Millisecond)
 		if closes.Load() != 0 {
 			t.Fatal("the abort fired after the call returned")
 		}
@@ -86,7 +102,7 @@ func TestGuard_ArmsOnlyAfterGrace(t *testing.T) {
 		g := s.guard(ctx, "test")
 		begun := time.Now()
 		cancel()
-		time.Sleep(AbortGrace + 300*time.Millisecond)
+		time.Sleep(grace + 50*time.Millisecond)
 		err := g.end(context.Canceled)
 		if closes.Load() != 1 {
 			t.Fatalf("closes = %d after the grace, want 1 (%v)", closes.Load(), time.Since(begun))
@@ -109,13 +125,16 @@ func TestGuard_ArmsOnlyAfterGrace(t *testing.T) {
 // the session is still dead (its sockets are closed), so ResetSession refuses
 // it whatever the call returned.
 func TestGuard_AbortedSessionNeverReused(t *testing.T) {
+	const grace = 50 * time.Millisecond
+	old := graceOverride.Swap(int64(grace))
+	t.Cleanup(func() { graceOverride.Store(old) })
 	var closes atomic.Int32
 	s := guardedSession(&closes)
 	s.Connection = &goora.Connection{}
 	ctx, cancel := context.WithCancel(t.Context())
 	g := s.guard(ctx, "test")
 	cancel()
-	time.Sleep(AbortGrace + 300*time.Millisecond)
+	time.Sleep(grace + 50*time.Millisecond)
 	if closes.Load() != 1 {
 		t.Fatalf("closes = %d, want the abort to have fired", closes.Load())
 	}

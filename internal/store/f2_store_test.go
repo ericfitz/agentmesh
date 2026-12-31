@@ -60,7 +60,11 @@ func TestDialect_ForUpdateLeavesChildInserts(t *testing.T) {
 		if err != nil {
 			t.Fatalf("child insert behind the lock: %s (after %v)", safe(other, err), time.Since(start))
 		}
-		err = other.InTx(t.Context(), func(tx *sql.Tx) error { return lock(t.Context(), tx, time.Second) })
+		wait := 200 * time.Millisecond
+		if env.Engine == dialect.Oracle {
+			wait = time.Second
+		}
+		err = other.InTx(t.Context(), func(tx *sql.Tx) error { return lock(t.Context(), tx, wait) })
 		if other.Class(err) != dialect.LockTimeout {
 			t.Fatalf("second ForUpdate: class %v, want LockTimeout (%s)", other.Class(err), safe(other, err))
 		}

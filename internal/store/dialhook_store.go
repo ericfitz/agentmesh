@@ -73,13 +73,20 @@ func SetConnectTimeoutForTest(d time.Duration) (restore func()) {
 	return func() { connectTimeout = old }
 }
 
-// SetGuardGraceForTest makes the Oracle call guard wait d, in place of
-// AbortGrace, before it closes a session's sockets, until the returned
-// restore runs. A test that must see the guard act later than some other
-// timer sets it. Tests only (the store and apitest tags).
+// SetGuardGraceForTest makes the Oracle call guard and Postgres cleanup wait
+// d, in place of AbortGrace, until the returned restore runs. Tests only (the
+// store and apitest tags).
 func SetGuardGraceForTest(d time.Duration) (restore func()) {
 	old := graceOverride.Swap(int64(d))
 	return func() { graceOverride.Store(old) }
+}
+
+// SetLockWaitForTest replaces store.LockWait inside LockRead with d until the
+// returned restore runs; other waits (such as locks.BootstrapWait) are
+// unchanged. Tests only (the store and apitest tags).
+func SetLockWaitForTest(d time.Duration) (restore func()) {
+	old := lockWaitOverride.Swap(int64(d))
+	return func() { lockWaitOverride.Store(old) }
 }
 
 // SessionAbort returns a function that closes conn's raw sockets, ending any

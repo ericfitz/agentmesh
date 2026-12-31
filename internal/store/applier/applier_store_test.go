@@ -778,7 +778,10 @@ func TestApplier_DDLLockTimeout(t *testing.T) {
 					t.Fatal(f.safe(err))
 				}
 				o := f.opts("v2", files)
-				o.LockWait = 2 * time.Second
+				o.LockWait = 300 * time.Millisecond
+				if env.Engine == dialect.Oracle {
+					o.LockWait = time.Second
+				}
 				var start time.Time
 				o = applier.WithHook(o, func(_ context.Context, p applier.HookPoint, _ dialect.Execer, file string, _ int) error {
 					if p == applier.HookBefore && file == c.file {
@@ -863,7 +866,10 @@ func TestApplier_HeldLeaseRowTimesOut(t *testing.T) {
 			t.Fatal(f.safe(err))
 		}
 		o := f.opts("blocked", files)
-		o.LockWait = time.Second
+		o.LockWait = 300 * time.Millisecond
+		if env.Engine == dialect.Oracle {
+			o.LockWait = time.Second
+		}
 		start := time.Now()
 		_, err = f.apply(o)
 		elapsed := time.Since(start)
@@ -1230,7 +1236,10 @@ func TestApplier_BootstrapRowBlocked(t *testing.T) {
 			t.Fatal(f.safe(err))
 		}
 		o := f.opts("second", files)
-		o.LockWait = time.Second
+		o.LockWait = 300 * time.Millisecond
+		if env.Engine == dialect.Oracle {
+			o.LockWait = time.Second
+		}
 		start := time.Now()
 		_, err = f.apply(o)
 		elapsed := time.Since(start)
@@ -1272,7 +1281,10 @@ func TestApplier_SeedBlocked(t *testing.T) {
 			t.Fatal(f.safe(err))
 		}
 		o := f.opts("blocked", files)
-		o.LockWait = time.Second
+		o.LockWait = 300 * time.Millisecond
+		if env.Engine == dialect.Oracle {
+			o.LockWait = time.Second
+		}
 		var start time.Time // the seed's start, as in DDLLockTimeout: the run's setup is not timed
 		o = applier.WithHook(o, func(_ context.Context, p applier.HookPoint, _ dialect.Execer, _ string, i int) error {
 			if p == applier.HookBefore && i == 2 {
@@ -1430,14 +1442,22 @@ func TestApplier_ReleaseWaitCapped(t *testing.T) {
 			start = time.Now()
 			return errBoom
 		})
+		if applier.DefaultReleaseLockWait >= applier.DefaultReleaseTimeout {
+			t.Fatalf("shipped releaseLockWait (%v) >= releaseTimeout (%v)", applier.DefaultReleaseLockWait, applier.DefaultReleaseTimeout)
+		}
+		relTimeout, relLock := 2*time.Second, 500*time.Millisecond
+		if env.Engine == dialect.Oracle {
+			relTimeout, relLock = 3*time.Second, time.Second
+		}
+		o = applier.WithReleaseTimeouts(o, relTimeout, relLock)
 		o.LockWait, o.Lease = 30*time.Second, time.Minute
 		_, err := f.apply(o)
 		elapsed := time.Since(start)
 		if !errors.Is(err, errBoom) || f.env.DB.Class(err) != dialect.LockTimeout {
 			t.Errorf("Apply = %s (class %s), want the hook's error joined with LockTimeout", f.safe(err), f.env.DB.Class(err))
 		}
-		if start.IsZero() || elapsed > 4800*time.Millisecond {
-			t.Errorf("the release took %v after the row was locked, want under 4.8s", elapsed)
+		if limit := relLock + 800*time.Millisecond; start.IsZero() || elapsed > limit {
+			t.Errorf("the release took %v after the row was locked, want under %v", elapsed, limit)
 		}
 	})
 }
@@ -1501,20 +1521,28 @@ func TestApplier_SilentPeer(t *testing.T) {
 
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
-		const runBound = time.Second
+		const runBound = 200 * time.Millisecond
+		const grace = 200 * time.Millisecond
+		defer store.SetGuardGraceForTest(grace)()
+		releaseBound := 500 * time.Millisecond
+		if env.Engine == dialect.Oracle {
+			releaseBound = 1500 * time.Millisecond
+		}
 		var once sync.Once
+		var frozenAt time.Time
 		o := applier.WithHook(f.opts("silent-run", files),
 			func(_ context.Context, p applier.HookPoint, _ dialect.Execer, file string, i int) error {
 				if p == applier.HookBefore && file == files[0].Name && i == target {
 					once.Do(func() {
+						frozenAt = time.Now()
 						fz.Freeze()
 						time.AfterFunc(runBound, cancel)
 					})
 				}
 				return nil
 			})
+		o = applier.WithReleaseTimeouts(o, releaseBound, releaseBound-100*time.Millisecond)
 		o.LockWait, o.Lease = time.Second, 20*time.Second
-		begun := time.Now()
 		applied := make(chan struct{})
 		go func() {
 			defer close(applied)
@@ -1526,15 +1554,17 @@ func TestApplier_SilentPeer(t *testing.T) {
 			storetest.DumpGoroutines(t)
 			t.Fatal("Apply over a frozen session did not return within 2 minutes")
 		}
-		elapsed := time.Since(begun)
+		if frozenAt.IsZero() {
+			t.Fatalf("Apply returned before freezing the target statement: %s", f.safe(err))
+		}
+		elapsed := time.Since(frozenAt)
 		if err == nil {
 			t.Fatal("Apply succeeded over a frozen session")
 		}
 		// The statement ends within runBound plus AbortGrace. The release
-		// then runs on a bound of its own (5 s, lease.go) on the pinned
+		// then runs on a bound of its own (releaseBound) on the pinned
 		// session and again on a fresh one, and a silent peer fails both.
-		const releaseBound = 5 * time.Second
-		limit := runBound + store.AbortGrace + (releaseBound + store.AbortGrace) + releaseBound + 2*time.Second
+		limit := runBound + grace + (releaseBound + grace) + releaseBound + 2*time.Second
 		if elapsed > limit {
 			t.Errorf("Apply returned after %v, want within %v", elapsed, limit)
 		}

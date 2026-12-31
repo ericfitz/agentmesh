@@ -398,7 +398,7 @@ func TestRetire_RealMidOnRetireCancellation(t *testing.T) {
 		}
 
 		t.Run("inner_deadline_both_contexts_live", func(t *testing.T) {
-			seam := &midCancelSeam{real: delStore, db: env.DB, childTimeout: time.Second, waitTimeout: store.LockWait}
+			seam := &midCancelSeam{real: delStore, db: env.DB, childTimeout: 250 * time.Millisecond, waitTimeout: store.LockWait}
 			s := identities.NewStore(env.DB, identities.Seams{Inbox: delStore, Retire: seam})
 			seed := seedMidCancelFixture(t, env, s, delStore, ts)
 			seam.blockerID = seed.blockerID
@@ -480,10 +480,14 @@ func TestRetire_RealMidOnRetireCancellation(t *testing.T) {
 
 		t.Run("outer_txctx_expires_mid_wait", func(t *testing.T) {
 			// Covers retireError's outer-txCtx override path (#9278 item 4, #9303):
-			// outer txCtx expires at 10s (ample headroom over ~50-60 ADB exchanges),
-			// while the seam waits with FOR UPDATE WAIT 20 so the cancel always lands
-			// mid-wait rather than hitting ORA-30006.
-			seam := &midCancelSeam{real: delStore, db: env.DB, childTimeout: 0, waitTimeout: 20 * time.Second}
+			// outer txCtx expires mid-wait with ample headroom over the in-tx writes
+			// (500ms on Postgres; 8s on Oracle over ~50-60 ADB exchanges), while the
+			// seam's FOR UPDATE waits longer so the cancel always lands mid-wait.
+			txTimeout, waitTimeout := 500*time.Millisecond, 5*time.Second
+			if env.Engine == dialect.Oracle {
+				txTimeout, waitTimeout = 8*time.Second, 20*time.Second
+			}
+			seam := &midCancelSeam{real: delStore, db: env.DB, childTimeout: 0, waitTimeout: waitTimeout}
 			s := identities.NewStore(env.DB, identities.Seams{Inbox: delStore, Retire: seam})
 			seed := seedMidCancelFixture(t, env, s, delStore, ts)
 			seam.blockerID = seed.blockerID
@@ -493,7 +497,7 @@ func TestRetire_RealMidOnRetireCancellation(t *testing.T) {
 			defer releaseBlocker()
 
 			reqCtx := t.Context()
-			txCtx, txCancel := context.WithTimeout(reqCtx, 10*time.Second)
+			txCtx, txCancel := context.WithTimeout(reqCtx, txTimeout)
 			defer txCancel()
 
 			txErr := env.DB.InTx(txCtx, func(tx *sql.Tx) error {

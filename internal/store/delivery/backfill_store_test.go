@@ -12,6 +12,7 @@ import (
 	"github.com/ericfitz/agentmesh/internal/store"
 	"github.com/ericfitz/agentmesh/internal/store/channels"
 	"github.com/ericfitz/agentmesh/internal/store/delivery"
+	"github.com/ericfitz/agentmesh/internal/store/dialect"
 	"github.com/ericfitz/agentmesh/internal/store/hook"
 	"github.com/ericfitz/agentmesh/internal/store/identities"
 	"github.com/ericfitz/agentmesh/internal/store/locks"
@@ -102,6 +103,11 @@ func TestBackfill_OutwaitsBootstrap(t *testing.T) {
 	storetest.EachEngine(t, func(t *testing.T, env *storetest.Env) {
 		ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
 		defer cancel()
+		lockWait, hold := 400*time.Millisecond, 1500*time.Millisecond
+		if env.Engine == dialect.Oracle {
+			lockWait, hold = time.Second, 5*time.Second
+		}
+		defer store.SetLockWaitForTest(lockWait)()
 		other := env.SecondPool(t)
 		tx, err := env.DB.SQL().BeginTx(ctx, nil)
 		if err != nil {
@@ -116,7 +122,7 @@ func TestBackfill_OutwaitsBootstrap(t *testing.T) {
 		select {
 		case err := <-done:
 			t.Fatalf("backfill ended while the row was held: %v", err)
-		case <-time.After(3*store.LockWait + 2*time.Second): // past the three waits it once gave up after
+		case <-time.After(hold): // past 3x the overridden LockWait it once gave up after
 		}
 		if err := tx.Rollback(); err != nil {
 			t.Fatal(err)
