@@ -54,6 +54,19 @@ The approved recommendations of the retrospective that these rulings do not over
 - A per-engine bug can reach `main` and be found only at `release-check`; changes to the dialect, engine and schema directories still run on Oracle per PR.
 - Superseded: ADR 0004 and ADR 0005 decisions that require a review on every commit, a full two-engine gate per PR, or timed judgments (ADR 0005 Decision 53). The rest of those ADRs stand.
 
+## Amendment (Eric, 2026-12-30): fast gates, and only the tests a change affects
+
+Decided by Eric, 2026-12-30, in his words: "make all tests and all gates take less than 2 minutes each. The only exceptions are (1) the oracle DB test, which is gated by the speed of the oracle adb in OCI, which is slow, and (2) cats fuzzing, which takes how long it takes (but is only run against deployment backed by local postgresql, never vs. a remote-oracle-backed instance)", and "consider changing the tests so that tests irrelevant to the change, never get run".
+
+This replaces the selection of Decision 5 (and ADR 0004 Decision 5's table):
+
+- `make check` runs lint, then only what the change can affect: `tools/affected` names the steps, the test packages (by the import graph; the API tests by area) and the CATS operations. A documentation change runs lint alone. Its rules are in that package's comment.
+- The steps of one check run at the same time, and the test suites run as shards on Postgres (`tools/shardtest`): many test processes at once, each with its own database run.
+- Oracle runs stay one package at a time under ADR 0009's session budget, and CATS runs only against a server on the local Postgres. Neither has a time target.
+- `make release-check` still runs everything whatever changed. It is the net under the selection.
+
+Accepted risk (the lead's reading of Eric's instruction): the area rule cannot see one area reaching another through an interface, so a change in one area that breaks another is found at `release-check`, not at `check`. This is not scale or performance work under Decision 1: it changes no cap, bound or latency target of the product.
+
 ## Amendment (Eric, 2026-12-20)
 
 Decision 8 is amended for the rest of part 2: `agentmesh-codex2` (the delivery chain: B.12, B.8, B.9, B.10, Joint 4) and `agentmesh-agy` (A.13, Joint 3) resume, each on its own vertical slice with its own PRs, as the working agreement allows. `agentmesh-codex` stays paused. The lead merges PRs into `part-2` once their gate and reviews pass, and merges `part-2` into `main` itself once `make release-check` and the whole-branch review pass.

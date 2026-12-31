@@ -32,6 +32,8 @@
 #      running a second createTask phase for top-level before, and deleteChannel
 #      alone), and every
 #      other operation of the contract with HappyPath alone (501);
+#      With CATS_OPS set, only the phases of those operations run, each over
+#      those operations alone, and the 501 phase is left out;
 #   7. prints "cats-gate: N run, P passed, F failed, W warnings" over all phases,
 #      then the failing test names cats.sh printed. Exit 0 when no phase
 #      failed, 1 otherwise, 2 for a refused command line.
@@ -88,6 +90,30 @@ done <"$ops_file"
 dups=$(printf '%s\n' "${ops[@]}" | sort | uniq -d | paste -sd, -)
 [[ -z $dups ]] || die "api/cats-operations.txt lists an operation twice: $dups"
 ops_csv=$(IFS=,; echo "${ops[*]}")
+
+# CATS_OPS (operationIds, separated by commas or spaces) narrows the run to
+# those operations: make check sets it to the operations a change reaches
+# (tools/affected). Unset or empty, every operation is fuzzed, and the 501
+# phase runs.
+only=()
+if [[ -n ${CATS_OPS:-} ]]; then
+	read -r -a only <<<"${CATS_OPS//,/ }"
+	for op in ${only[@]+"${only[@]}"}; do
+		[[ $op =~ ^[A-Za-z][A-Za-z0-9]*$ ]] || die "CATS_OPS: '$op' is not an operationId"
+	done
+fi
+# pick OP...: those of the operations this run fuzzes, comma separated.
+pick() {
+	local op out=""
+	for op in "$@"; do
+		if ((${#only[@]} == 0)) || [[ " ${only[*]} " == *" $op "* ]]; then out+=${out:+,}$op; fi
+	done
+	echo "$out"
+}
+if [[ -z $(pick "${ops[@]}") ]]; then
+	echo "cats-gate: none of the operations in CATS_OPS is fuzzed (api/cats-operations.txt); nothing to run"
+	exit 0
+fi
 
 # The slice phase's fuzzers: api/cats-gate-fuzzers.txt, one name per line.
 fz_file=$repo/api/cats-gate-fuzzers.txt
@@ -432,7 +458,6 @@ for op in "${ops[@]}"; do
 	*) main_ops+=("$op") ;;
 	esac
 done
-main_ops_csv=$(IFS=,; echo "${main_ops[*]}")
 base_fuzzers=()
 for f in "${fuzzers[@]}"; do
 	case $f in
@@ -450,47 +475,55 @@ base_fuzzers_csv=$(IFS=,; echo "${base_fuzzers[*]}")
 # header fuzzers that fail 401 once the single-use jti is spent or auth params
 # are dropped) exercise malformed/extra/duplicate/bad-content-type requests
 # carrying client_id + client_assertion_type + client_assertion.
-run_cats_phase "jwt happy" "$server_url" --ref-data "$tmp/refdata-jwt.yml" --operations issueToken --fuzzers HappyPath
-jwt_neg_fuzzers="DummyContentTypeHeaders,DuplicateKeysFields,EmptyBody,MassAssignment,NewFields,NullBody,ReplacePrimitivesWithObjectsFields,UnsupportedContentTypesHeaders"
-run_cats_phase "jwt negative" "$server_url" --ref-data "$tmp/refdata-jwt.yml" --operations issueToken --fuzzers "$jwt_neg_fuzzers"
-phase "slice" --operations "$main_ops_csv" --fuzzers "$fuzzers_csv"
-phase "patch" --operations updateTask,editMemory --fuzzers "$base_fuzzers_csv"
-phase "updateTask-nulls" --operations updateTask --fuzzers NullValuesInFields \
+sel=$(pick issueToken)
+if [[ -n $sel ]]; then
+	run_cats_phase "jwt happy" "$server_url" --ref-data "$tmp/refdata-jwt.yml" --operations issueToken --fuzzers HappyPath
+	jwt_neg_fuzzers="DummyContentTypeHeaders,DuplicateKeysFields,EmptyBody,MassAssignment,NewFields,NullBody,ReplacePrimitivesWithObjectsFields,UnsupportedContentTypesHeaders"
+	run_cats_phase "jwt negative" "$server_url" --ref-data "$tmp/refdata-jwt.yml" --operations issueToken --fuzzers "$jwt_neg_fuzzers"
+fi
+sel=$(pick "${main_ops[@]}")
+[[ -z $sel ]] || phase "slice" --operations "$sel" --fuzzers "$fuzzers_csv"
+sel=$(pick updateTask editMemory)
+[[ -z $sel ]] || phase "patch" --operations "$sel" --fuzzers "$base_fuzzers_csv"
+[[ -z $(pick updateTask) ]] || phase "updateTask-nulls" --operations updateTask --fuzzers NullValuesInFields \
 	--ignore-response-regex '"errors":\[\{"member":"subject","reason":"wrong_type"\}\]|"errors":\[\{"member":"status","reason":"cannot be removed"\}\]|"errors":\[\{"member":"owner","reason":"must be a live agent or human you can see"\}\]'
-phase "editMemory-nulls" --operations editMemory --fuzzers NullValuesInFields \
+[[ -z $(pick editMemory) ]] || phase "editMemory-nulls" --operations editMemory --fuzzers NullValuesInFields \
 	--ignore-response-regex '"errors":\[\{"member":"content","reason":"wrong_type"\}\]'
 
 # Start the loopback task-proxy solely for claimTask and releaseTask so each
 # authorized request hits a freshly created pending or claimed task.
-kill -0 "$server_pid" 2>/dev/null || die "server exited before claim-release phase"
-"$bin/catsrun" task-proxy --upstream "$server_url" --list "$list" \
-	--claim-id "${tasks[1]}" --release-id "${tasks[2]}" \
-	--token-file "$tmp/token" --port-file "$tmp/proxy.addr" >"$tmp/proxy.log" 2>&1 &
-proxy_pid=$!
-proxy_addr=""
-for _ in $(seq 1 100); do
-	if ! kill -0 "$proxy_pid" 2>/dev/null; then
-		tail -n 20 "$tmp/proxy.log" >&2
-		proxy_pid=""
-		die "task-proxy stopped before it answered"
-	fi
-	if [[ -s $tmp/proxy.addr ]]; then
-		IFS= read -r proxy_addr <"$tmp/proxy.addr" || true
-		[[ -n $proxy_addr ]] && break
-	fi
-	sleep 0.1
-done
-[[ -n $proxy_addr ]] || die "task-proxy did not publish its listen address"
-proxy_url="http://$proxy_addr"
-run_cats_phase "claim-release" "$proxy_url" --token-file "$tmp/token" \
-	--ref-data "$tmp/refdata.yml" --operations claimTask,releaseTask --fuzzers "$fuzzers_csv"
-stop_pid "$proxy_pid"
-proxy_pid=""
+sel=$(pick claimTask releaseTask)
+if [[ -n $sel ]]; then
+	kill -0 "$server_pid" 2>/dev/null || die "server exited before claim-release phase"
+	"$bin/catsrun" task-proxy --upstream "$server_url" --list "$list" \
+		--claim-id "${tasks[1]}" --release-id "${tasks[2]}" \
+		--token-file "$tmp/token" --port-file "$tmp/proxy.addr" >"$tmp/proxy.log" 2>&1 &
+	proxy_pid=$!
+	proxy_addr=""
+	for _ in $(seq 1 100); do
+		if ! kill -0 "$proxy_pid" 2>/dev/null; then
+			tail -n 20 "$tmp/proxy.log" >&2
+			proxy_pid=""
+			die "task-proxy stopped before it answered"
+		fi
+		if [[ -s $tmp/proxy.addr ]]; then
+			IFS= read -r proxy_addr <"$tmp/proxy.addr" || true
+			[[ -n $proxy_addr ]] && break
+		fi
+		sleep 0.1
+	done
+	[[ -n $proxy_addr ]] || die "task-proxy did not publish its listen address"
+	proxy_url="http://$proxy_addr"
+	run_cats_phase "claim-release" "$proxy_url" --token-file "$tmp/token" \
+		--ref-data "$tmp/refdata.yml" --operations "$sel" --fuzzers "$fuzzers_csv"
+	stop_pid "$proxy_pid"
+	proxy_pid=""
+fi
 
-run_cats_phase "createTask-before" "$server_url" --token-file "$tmp/token" \
+[[ -z $(pick createTask) ]] || run_cats_phase "createTask-before" "$server_url" --token-file "$tmp/token" \
 	--ref-data "$tmp/refdata-before.yml" --operations createTask --fuzzers "$fuzzers_csv"
-phase "deleteChannel" --operations deleteChannel --fuzzers "$fuzzers_csv"
-phase "501 only" --skip-operations "$ops_csv" --fuzzers HappyPath
+[[ -z $(pick deleteChannel) ]] || phase "deleteChannel" --operations deleteChannel --fuzzers "$fuzzers_csv"
+((${#only[@]} > 0)) || phase "501 only" --skip-operations "$ops_csv" --fuzzers HappyPath
 
 echo "cats-gate: $total run, $passed passed, $failed failed, $warnings warnings"
 exit "$status"

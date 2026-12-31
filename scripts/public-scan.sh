@@ -104,6 +104,11 @@ hits=0
 errors=0
 items=0
 
+# The arguments of match's first pass: every pattern and every value file.
+any=()
+for i in "${!patterns[@]}"; do any+=(-e "${patterns[i]}"); done
+for i in "${!value_keys[@]}"; do any+=(-f "$tmp/value$i"); done
+
 # run_grep FILE ARGS...: line numbers of matches go to $tmp/lines; the
 # matched text never enters a shell variable. Returns grep's status (0 is a
 # hit whatever happens to the formatting), or 2 when a later stage of the
@@ -137,7 +142,20 @@ report() {
 
 # match FILE WHERE: every pattern and value over FILE; hits reported as WHERE:line.
 match() {
-	local file=$1 where=$2 i rc
+	local file=$1 where=$2 i rc=0
+	# One pass first, with every pattern and value, all case-insensitive: it
+	# matches whenever a pass below would, so a file it clears has no hit.
+	# The passes below then run only on a file with one, to name it.
+	grep -aqEi "${any[@]}" -- "$file" 2>/dev/null || rc=$?
+	case $rc in
+	0) ;;
+	1) return 0 ;;
+	*)
+		echo "public-scan: could not read or match $where" >&2
+		errors=$((errors + 1))
+		return 0
+		;;
+	esac
 	for i in "${!patterns[@]}"; do
 		rc=0
 		if [[ ${pflags[i]} == i ]]; then

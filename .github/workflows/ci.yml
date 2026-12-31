@@ -1,5 +1,6 @@
-# The parts of the Done gate that need no database and no Docker. The store,
-# API and CATS suites run locally (make check, make release-check).
+# The parts of the Done gate that need no database and no Docker, each run
+# whole whatever changed. The store, API and CATS suites run locally (make
+# check, which runs only what a change affects, and make release-check).
 name: ci
 
 on:
@@ -25,17 +26,33 @@ jobs:
           persist-credentials: false
           fetch-depth: 0 # public-scan reads the commit messages since origin/main
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        id: go
         with:
           go-version-file: go.mod
           check-latest: true
+      # The two linters are built from source with the job's Go (a release
+      # binary built with an older Go refuses this module), which takes about
+      # five minutes: the built binaries are kept, keyed by their versions and
+      # the Go version, and so is golangci-lint's own cache.
+      - name: Keep the built lint tools
+        if: matrix.target == 'lint'
+        id: lint-tools
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/go/bin
+            ~/.cache/golangci-lint
+          key: lint-tools-${{ runner.os }}-go${{ steps.go.outputs.go-version }}-golangci-lint-2.14.0-vacuum-0.43.2
       # Installed outside the workspace: public-scan reads untracked files. The
       # runner's own shellcheck is older than scripts/check-tools.sh allows.
       - name: Install the lint tools
         if: matrix.target == 'lint'
         run: |
           set -euo pipefail
-          go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.14.0
-          go install github.com/daveshanley/vacuum@v0.43.2
+          if [ "${{ steps.lint-tools.outputs.cache-hit }}" != true ]; then
+            go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.14.0
+            go install github.com/daveshanley/vacuum@v0.43.2
+          fi
           cd "$RUNNER_TEMP"
           curl -fsSLO https://github.com/koalaman/shellcheck/releases/download/v0.12.0/shellcheck-v0.12.0.linux.x86_64.tar.xz
           echo '28827970d4166f58329182a0593f506ea54b40e34f18414ff43392baff9dc754  shellcheck-v0.12.0.linux.x86_64.tar.xz' | sha256sum -c -
