@@ -100,6 +100,7 @@ if [[ -n ${CATS_OPS:-} ]]; then
 	read -r -a only <<<"${CATS_OPS//,/ }"
 	for op in ${only[@]+"${only[@]}"}; do
 		[[ $op =~ ^[A-Za-z][A-Za-z0-9]*$ ]] || die "CATS_OPS: '$op' is not an operationId"
+		grep -qE "^[[:space:]]+operationId: $op\$" "$contract" || die "CATS_OPS: '$op' is not an operationId of api/openapi.yaml"
 	done
 fi
 # pick OP...: those of the operations this run fuzzes, comma separated.
@@ -423,8 +424,19 @@ sed -e '/^"POST \/v1\/channels\/{channel_id}\/tasks":$/,/^$/{s/parent: '"${tasks
 # 6. Fuzz. Each phase's output is kept and printed; its counts are summed.
 total=0 passed=0 failed=0 warnings=0 status=0
 run_cats_phase() {
-	local label=$1 target_url=$2 rc=0 line
+	local label=$1 target_url=$2 rc=0 line i
+	local -a want
 	shift 2
+	# Its --operations are narrowed to those this run fuzzes; with none left
+	# the phase does not run.
+	local -a args=("$@")
+	for i in "${!args[@]}"; do
+		[[ ${args[i]} == --operations ]] || continue
+		IFS=, read -r -a want <<<"${args[i + 1]}"
+		args[i + 1]=$(pick "${want[@]}")
+		[[ -n ${args[i + 1]} ]] || return 0
+	done
+	set -- "${args[@]}"
 	"$repo/scripts/cats.sh" --server "$target_url" --contract "$tmp/openapi-cats.yaml" "$@" >"$tmp/phase.out" 2>&1 &
 	cats_pid=$!
 	wait "$cats_pid" || rc=$?
@@ -475,19 +487,14 @@ base_fuzzers_csv=$(IFS=,; echo "${base_fuzzers[*]}")
 # header fuzzers that fail 401 once the single-use jti is spent or auth params
 # are dropped) exercise malformed/extra/duplicate/bad-content-type requests
 # carrying client_id + client_assertion_type + client_assertion.
-sel=$(pick issueToken)
-if [[ -n $sel ]]; then
-	run_cats_phase "jwt happy" "$server_url" --ref-data "$tmp/refdata-jwt.yml" --operations issueToken --fuzzers HappyPath
-	jwt_neg_fuzzers="DummyContentTypeHeaders,DuplicateKeysFields,EmptyBody,MassAssignment,NewFields,NullBody,ReplacePrimitivesWithObjectsFields,UnsupportedContentTypesHeaders"
-	run_cats_phase "jwt negative" "$server_url" --ref-data "$tmp/refdata-jwt.yml" --operations issueToken --fuzzers "$jwt_neg_fuzzers"
-fi
-sel=$(pick "${main_ops[@]}")
-[[ -z $sel ]] || phase "slice" --operations "$sel" --fuzzers "$fuzzers_csv"
-sel=$(pick updateTask editMemory)
-[[ -z $sel ]] || phase "patch" --operations "$sel" --fuzzers "$base_fuzzers_csv"
-[[ -z $(pick updateTask) ]] || phase "updateTask-nulls" --operations updateTask --fuzzers NullValuesInFields \
+run_cats_phase "jwt happy" "$server_url" --ref-data "$tmp/refdata-jwt.yml" --operations issueToken --fuzzers HappyPath
+jwt_neg_fuzzers="DummyContentTypeHeaders,DuplicateKeysFields,EmptyBody,MassAssignment,NewFields,NullBody,ReplacePrimitivesWithObjectsFields,UnsupportedContentTypesHeaders"
+run_cats_phase "jwt negative" "$server_url" --ref-data "$tmp/refdata-jwt.yml" --operations issueToken --fuzzers "$jwt_neg_fuzzers"
+phase "slice" --operations "$(pick "${main_ops[@]}")" --fuzzers "$fuzzers_csv"
+phase "patch" --operations updateTask,editMemory --fuzzers "$base_fuzzers_csv"
+phase "updateTask-nulls" --operations updateTask --fuzzers NullValuesInFields \
 	--ignore-response-regex '"errors":\[\{"member":"subject","reason":"wrong_type"\}\]|"errors":\[\{"member":"status","reason":"cannot be removed"\}\]|"errors":\[\{"member":"owner","reason":"must be a live agent or human you can see"\}\]'
-[[ -z $(pick editMemory) ]] || phase "editMemory-nulls" --operations editMemory --fuzzers NullValuesInFields \
+phase "editMemory-nulls" --operations editMemory --fuzzers NullValuesInFields \
 	--ignore-response-regex '"errors":\[\{"member":"content","reason":"wrong_type"\}\]'
 
 # Start the loopback task-proxy solely for claimTask and releaseTask so each
@@ -520,9 +527,9 @@ if [[ -n $sel ]]; then
 	proxy_pid=""
 fi
 
-[[ -z $(pick createTask) ]] || run_cats_phase "createTask-before" "$server_url" --token-file "$tmp/token" \
+run_cats_phase "createTask-before" "$server_url" --token-file "$tmp/token" \
 	--ref-data "$tmp/refdata-before.yml" --operations createTask --fuzzers "$fuzzers_csv"
-[[ -z $(pick deleteChannel) ]] || phase "deleteChannel" --operations deleteChannel --fuzzers "$fuzzers_csv"
+phase "deleteChannel" --operations deleteChannel --fuzzers "$fuzzers_csv"
 ((${#only[@]} > 0)) || phase "501 only" --skip-operations "$ops_csv" --fuzzers HappyPath
 
 echo "cats-gate: $total run, $passed passed, $failed failed, $warnings warnings"

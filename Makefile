@@ -5,7 +5,8 @@
 # rules also runs its store packages on Oracle. Everything, on both engines,
 # belongs to make release-check (run at a part merge or before a release).
 #
-# The steps of one check run at the same time, each with its log under
+# generate-check runs first, alone: it rewrites the generated files the other
+# steps compile. The other steps of one check run at the same time, each with its log under
 # .local/test-out/check/, and the test suites run as shards (tools/shardtest),
 # so the gate takes the time of its slowest shard. CATS and the Oracle run
 # follow, alone: they take what they take.
@@ -67,14 +68,14 @@ space := $(empty) $(empty)
 # make check. Engines are pinned on each step, whatever the caller's
 # environment says, so no Oracle key is loaded unless dialect code changed.
 check:
+	@$(call step,generate-check,scripts/steps.sh $(TEST_OUT)/check "generate-check|generate-check")
 	@scripts/steps.sh $(TEST_OUT)/check "lint|lint" \
-		$(call step,generate-check,"generate-check|generate-check") \
 		$(call step,unit,"unit|unit|UNIT_PKGS=$(call plan,unit)") \
 		$(call step,vuln,"vuln|vuln") \
 		$(call step,store-test,"store-test|store-test|AGENTMESH_TEST_ENGINES=postgres|STORE_PKGS=$(call plan,store)") \
 		$(call step,api-test,"api-test|api-test|AGENTMESH_API_ENGINE=postgres|API_PKGS=$(call plan,api)") \
 		$(call step,image,"image|image")
-	@$(call step,cats,scripts/steps.sh $(TEST_OUT)/check "cats|cats|CATS_OPS=$(subst $(space),$(comma),$(strip $(call plan,catsop)))",:)
+	@$(call step,cats,scripts/steps.sh $(TEST_OUT)/check "cats|cats|CATS_OPS=$(subst $(space),$(comma),$(strip $(call plan,catsop)))")
 	@$(if $(call plan,oracle),scripts/steps.sh $(TEST_OUT)/check "store-test-oracle|store-test|AGENTMESH_TEST_ENGINES=oracle|STORE_PKGS=$(call plan,oracle)",echo "check: no change to SQL dialect code or word rules; the Oracle suites run in make release-check")
 
 # What make check would run for the change (or for CHANGED=...).
@@ -195,7 +196,7 @@ db-reset:
 # A shard's timeout is the tool's 60 minutes: on the ADB the applier's and the
 # delivery package take 20 to 30 minutes each; this is a hang bound, not a
 # target (ADR 0007 Decision 2).
-ONE_AT_A_TIME := --procs 1 --shard-seconds 0
+ONE_AT_A_TIME := --one-at-a-time
 store-test: preflight
 	@$(if $(strip $(STORE_KEYS)),:,echo "store-test: AGENTMESH_TEST_ENGINES selects no known engine" >&2; exit 1)
 	env -u DB_RESET_RUN -u DB_RESET_RUN_GIVEN scripts/db-reset.sh --no-preflight

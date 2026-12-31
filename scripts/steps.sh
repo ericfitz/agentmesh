@@ -23,7 +23,19 @@ out=$1
 shift
 mkdir -p "$out"
 
+# Each step is its own process group, so an interrupt can stop all of it (a
+# background job of a script otherwise ignores INT).
+set -m
 names=() pids=()
+# shellcheck disable=SC2329 # called by the trap below
+stop() {
+	trap '' INT TERM HUP
+	for pid in ${pids[@]+"${pids[@]}"}; do kill -TERM -- "-$pid" 2>/dev/null || true; done
+	wait
+	echo "steps: interrupted; the steps were stopped" >&2
+	exit 130
+}
+trap stop INT TERM HUP
 for spec in "$@"; do
 	IFS='|' read -r -a part <<<"$spec"
 	((${#part[@]} >= 2)) || {

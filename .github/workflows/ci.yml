@@ -32,8 +32,8 @@ jobs:
           check-latest: true
       # The two linters are built from source with the job's Go (a release
       # binary built with an older Go refuses this module), which takes about
-      # five minutes: the built binaries are kept, keyed by their versions and
-      # the Go version, and so is golangci-lint's own cache.
+      # five minutes: the built binaries are kept, keyed by this file (it names
+      # their versions) and the Go version, and so is golangci-lint's own cache.
       - name: Keep the built lint tools
         if: matrix.target == 'lint'
         id: lint-tools
@@ -42,7 +42,7 @@ jobs:
           path: |
             ~/go/bin
             ~/.cache/golangci-lint
-          key: lint-tools-${{ runner.os }}-go${{ steps.go.outputs.go-version }}-golangci-lint-2.14.0-vacuum-0.43.2
+          key: lint-tools-${{ runner.os }}-go${{ steps.go.outputs.go-version }}-${{ hashFiles('.github/workflows/ci.yml') }}
       # Installed outside the workspace: public-scan reads untracked files. The
       # runner's own shellcheck is older than scripts/check-tools.sh allows.
       - name: Install the lint tools

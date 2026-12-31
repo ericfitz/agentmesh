@@ -17,22 +17,28 @@
 //
 //  1. Documentation (docs/, *.md, LICENSE, .gitignore) and the CI workflow
 //     select nothing: lint always runs and covers them.
-//  2. A file inside a Go package's directory (embedded files too) changes
-//     that package. A test package runs when it or a package it imports,
-//     directly or not, changed. A _test.go file or a testdata file changes
-//     only its own package's tests: nothing imports it.
-//  3. An area's API tests (internal/apitest/<area>, beside
+//  2. A file inside a Go package's directory (embedded files and testdata
+//     too) changes that package. A test package runs when it or a package
+//     it imports, directly or not, changed. A _test.go file changes only
+//     its own package's tests: nothing imports it.
+//  3. A test package that reads Go source (its tests import go/ast or
+//     go/parser: the guard tests that scan the module) runs for every
+//     change to a .go file, wherever it is.
+//  4. An area's API tests (internal/apitest/<area>, beside
 //     internal/handlers/<area>) run when the change is in what that area's
-//     handlers import, in the tests themselves, or in code no single area
-//     owns (the HTTP chain, the wiring, the configuration, the harness).
-//     Code that only another area's handlers import does not run them. The
-//     other API packages (cross-cutting rules, the server command) run for
-//     every change to the server.
-//  4. CATS runs when code of the server binary changed, and fuzzes only the
+//     handlers import, in the tests themselves, or in shared code: what
+//     the HTTP chain (internal/httpserver) imports, and what no single
+//     area owns (the wiring, the configuration, the harness). Code that
+//     only another area's handlers import does not run them. The other API
+//     packages (cross-cutting rules, the server command) run for every
+//     change to the server.
+//  5. CATS runs when code of the server binary changed, and fuzzes only the
 //     operations of the areas the change reaches, or every operation when
 //     the change is in shared code, the contract or the CATS files.
-//  5. A named infrastructure file selects the suites it feeds (the table in
-//     infra). Any other path is unknown and selects everything.
+//  6. A named infrastructure file, and a tool or script the gates run,
+//     selects the suites it feeds (the tables infra and gateTools). An
+//     unnamed script selects the three database suites; any other unnamed
+//     path selects everything.
 //
 // make release-check runs everything whatever changed: it is the net under
 // rule 3, which cannot see one area reaching another through an interface.
@@ -76,19 +82,37 @@ var infra = []struct {
 	selects []string
 }{
 	{"docs/", nil}, {"*.md", nil}, {"LICENSE", nil}, {".gitignore", nil}, {".github/", nil},
-	{"go.mod", []string{"everything"}}, {"go.sum", []string{"everything"}},
 	{"tools.mod", []string{"generate-check", "vuln"}}, {"tools.sum", []string{"generate-check", "vuln"}},
 	{"api/openapi.yaml", []string{"generate-check", "cats"}}, {"api/oapi-codegen.yaml", []string{"generate-check"}},
 	{"api/vacuum-ruleset.yaml", nil},
 	{"api/cats", []string{"cats"}}, {"scripts/cats", []string{"cats"}},
 	{"scripts/generate-check.sh", []string{"generate-check"}},
 	{"deploy/Dockerfile", []string{"image"}}, {".dockerignore", []string{"image"}},
-	{"deploy/compose.yaml", []string{"store", "api"}}, {"scripts/dev-db.sh", []string{"store", "api"}},
-	{"scripts/lib/pg-target.sh", []string{"store", "api"}}, {"scripts/test-preflight.sh", []string{"store", "api"}},
-	{"scripts/db-reset.sh", []string{"store", "api"}}, {"scripts/with-keys.sh", []string{"store", "api"}},
+	{"deploy/compose.yaml", []string{"store", "api", "cats"}},
 	{"scripts/api-test-dispatch.sh", []string{"api"}},
-	{"Makefile", []string{"unit", "store", "api"}},
-	{"scripts/", nil}, // every other script: lint covers it
+	{"Makefile", []string{"unit", "store", "api", "cats"}},
+	// Scripts no step of make check runs: lint covers them.
+	{"scripts/release-check.sh", nil}, {"scripts/unit-linux.sh", nil}, {"scripts/dev-up.sh", nil},
+	{"scripts/dev-up-smoke.sh", nil}, {"scripts/dev-down.sh", nil}, {"scripts/local-tls.sh", nil},
+	{"scripts/provision-test-adb.sh", nil}, {"scripts/public-scan.sh", nil}, {"scripts/check-tools.sh", nil},
+	{"scripts/check-base.sh", nil},
+	// Every other script feeds the database suites (dev-db.sh, db-reset.sh,
+	// with-keys.sh, test-preflight.sh, sentinel-scan.sh, steps.sh, lib/).
+	{"scripts/", []string{"store", "api", "cats"}},
+}
+
+// gateTools are the commands under tools/ that the gates run: a change
+// there selects those gates, beside the package's own tests.
+var gateTools = []struct {
+	dir     string
+	selects []string
+}{
+	{"tools/catsrun/", []string{"cats"}},
+	{"tools/pgscram/", []string{"store", "api", "cats"}},
+	{"tools/dbreset/", []string{"store", "api", "cats"}},
+	{"tools/adbsetup/", []string{"store"}},
+	{"tools/shardtest/", []string{"unit", "store", "api"}},
+	{"tools/affected/", []string{"everything"}},
 }
 
 // dialectDirs hold SQL dialect code: a change there also runs the affected
@@ -135,20 +159,28 @@ func run(changed, storePatterns, apiPatterns []string) error {
 	pkgs := map[string]bool{} // import paths whose code changed
 	self := map[string]bool{} // import paths whose tests alone changed
 	selects := map[string]bool{}
-	oracle := false
+	oracle, goChanged := false, false
 	for _, file := range changed {
 		file = path.Clean(filepath.ToSlash(file))
+		goChanged = goChanged || strings.HasSuffix(file, ".go")
+		for _, row := range gateTools {
+			if strings.HasPrefix(file, row.dir) {
+				for _, s := range row.selects {
+					selects[s] = true
+				}
+			}
+		}
+		if strings.HasPrefix(file, "internal/api/") {
+			selects["generate-check"] = true
+		}
 		if slices.ContainsFunc(dialectDirs, func(d string) bool { return strings.HasPrefix(file, d) }) {
 			oracle = true
 		}
 		if p := all.owner(root, file); p != "" {
-			if strings.HasSuffix(file, "_test.go") || strings.Contains(file, "/testdata/") {
+			if strings.HasSuffix(file, "_test.go") {
 				self[p] = true
-				continue
-			}
-			pkgs[p] = true
-			if p == module+"/internal/api" {
-				selects["generate-check"] = true
+			} else {
+				pkgs[p] = true
 			}
 			continue
 		}
@@ -176,7 +208,7 @@ func run(changed, storePatterns, apiPatterns []string) error {
 	// Unit tests: by the import graph.
 	var units []string
 	for name, p := range unit {
-		if len(p.TestGoFiles)+len(p.XTestGoFiles) > 0 && (everything || selects["unit"] || self[name] || unit.reaches(p, pkgs)) {
+		if len(p.TestGoFiles)+len(p.XTestGoFiles) > 0 && (everything || selects["unit"] || self[name] || (goChanged && scans(p)) || unit.reaches(p, pkgs)) {
 			units = append(units, name)
 		}
 	}
@@ -187,7 +219,7 @@ func run(changed, storePatterns, apiPatterns []string) error {
 	}
 	var stores []string
 	for _, name := range storeNames {
-		if p := store[name]; p != nil && len(p.TestGoFiles)+len(p.XTestGoFiles) > 0 && (everything || selects["store"] || self[name] || store.reaches(p, pkgs)) {
+		if p := store[name]; p != nil && len(p.TestGoFiles)+len(p.XTestGoFiles) > 0 && (everything || selects["store"] || self[name] || (goChanged && scans(p)) || store.reaches(p, pkgs)) {
 			stores = append(stores, name)
 		}
 	}
@@ -196,8 +228,14 @@ func run(changed, storePatterns, apiPatterns []string) error {
 	if err != nil {
 		return err
 	}
+	chainPkg := api[module+"/internal/httpserver"]
+	if chainPkg == nil {
+		return fmt.Errorf("no package %s/internal/httpserver", module)
+	}
+	chain := api.closure(chainPkg.Imports) // the HTTP chain: shared by every area
+	chain[chainPkg.ImportPath] = true
 	areas := map[string]map[string]bool{} // area: its handlers and what they import
-	owned := map[string]bool{}            // every package some area's handlers import, and the area tests
+	owned := map[string]bool{}            // what some area's handlers import outside the chain, and the area tests
 	for _, name := range apiNames {
 		area, ok := strings.CutPrefix(name, module+"/internal/apitest/")
 		handlers := api[module+"/internal/handlers/"+area]
@@ -208,7 +246,7 @@ func run(changed, storePatterns, apiPatterns []string) error {
 		areas[area][handlers.ImportPath] = true
 		owned[name] = true
 		for p := range areas[area] {
-			owned[p] = true
+			owned[p] = !chain[p]
 		}
 	}
 	var apis []string
@@ -263,8 +301,8 @@ func run(changed, storePatterns, apiPatterns []string) error {
 				ops[id] = true
 			}
 		}
-		// Code of every area, or of none, is shared: every operation.
-		allOps = allOps || !reached || len(areasOf(areas, c)) == len(areas)
+		// Code of the chain, of every area, or of none, is shared: every operation.
+		allOps = allOps || !reached || chain[c] || len(areasOf(areas, c)) == len(areas)
 	}
 
 	code := len(pkgs) > 0 || everything
@@ -403,6 +441,13 @@ func (g graph) reaches(p *pkg, set map[string]bool) bool {
 		}
 	}
 	return false
+}
+
+// scans reports whether p's tests read Go source.
+func scans(p *pkg) bool {
+	return slices.ContainsFunc(slices.Concat(p.TestImports, p.XTestImports), func(i string) bool {
+		return i == "go/ast" || i == "go/parser" || i == "golang.org/x/tools/go/packages"
+	})
 }
 
 // implemented reads the operationIds of a handlers package: the strings of

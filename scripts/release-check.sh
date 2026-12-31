@@ -25,8 +25,8 @@
 # environment; only the engine selectors are make command-line assignments. So
 # nothing the caller exported or passed to make (MAKEFLAGS, GOFLAGS, STORE_PKGS,
 # an engine) changes the step list, the engine assignments or the test flags.
-# The two race steps alone set GOFLAGS on the make command line, to -race (their
-# recipes pass -count=1 themselves).
+# The two race steps alone set GOFLAGS on the make command line, to -race
+# (tools/shardtest never uses the test cache).
 # The kept settings are not neutralized (PATH, GOENV and GOPROXY, say, change
 # what a step does). The ADB steps load their key and run the preflight
 # through their make targets; nothing here touches a key.

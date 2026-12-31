@@ -1,7 +1,7 @@
 // Command shardtest runs the tests of Go packages as shards, several test
 // processes at once, so a suite's time is its slowest shard, not its sum:
 //
-//	go run ./tools/shardtest --json <file> [--procs N] [--shard-seconds S] -- [go build flags] <packages>
+//	go run ./tools/shardtest --json <file> [--one-at-a-time] -- [go build flags] <packages>
 //
 // Each package's test binary is built once (go test -c with the build flags).
 // Its top-level tests are read from the package's test files and split into
@@ -9,11 +9,12 @@
 // --json file in <file>.times (1 s for a test it does not know). Each shard is one process of
 // the binary with -test.run naming its tests exactly, so a shard has its own
 // test hooks and, for the store and API suites, its own database run
-// (storetest.Main). At most N shards run at once.
+// (storetest.Main). Shards run at once, two fewer than the machine's
+// processors.
 //
-// --shard-seconds 0 never splits a package and --procs 1 runs one process at
-// a time: together they are the plain one-package-at-a-time run the suites
-// use on the shared Oracle database (ADR 0009's session budget).
+// --one-at-a-time never splits a package and runs one process at a time:
+// the plain run the suites use on the shared Oracle database (ADR 0009's
+// session budget).
 //
 // The run fails when a test fails, a binary does not build, a shard exits
 // with an error, or the tests that ran are not exactly the tests the files
@@ -26,6 +27,7 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -72,17 +74,19 @@ type shard struct {
 
 func main() {
 	jsonFile := flag.String("json", "", "the file every test event is written to, and the last run's times are read from")
-	procs := flag.Int("procs", max(2, runtime.NumCPU()-2), "shards run at once")
-	shardSeconds := flag.Float64("shard-seconds", 15, "the size of a shard; 0 never splits a package")
-	timeout := flag.Duration("timeout", 60*time.Minute, "a shard's -test.timeout: a hang bound")
+	oneAtATime := flag.Bool("one-at-a-time", false, "one unsplit package at a time")
 	flag.Parse()
-	if *jsonFile == "" || *procs < 1 || *shardSeconds < 0 || flag.NArg() == 0 {
-		fmt.Fprintln(os.Stderr, "usage: shardtest --json <file> [--procs N] [--shard-seconds S] -- [go build flags] <packages>")
+	if *jsonFile == "" || flag.NArg() == 0 {
+		fmt.Fprintln(os.Stderr, "usage: shardtest --json <file> [--one-at-a-time] -- [go build flags] <packages>")
 		os.Exit(2)
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 	defer stop()
-	ok, err := run(ctx, *jsonFile, *procs, *shardSeconds, *timeout, flag.Args())
+	procs, shardSeconds := max(2, runtime.NumCPU()-2), 15.0
+	if *oneAtATime {
+		procs, shardSeconds = 1, 0
+	}
+	ok, err := run(ctx, *jsonFile, procs, shardSeconds, flag.Args())
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "shardtest:", err)
 	}
@@ -92,7 +96,7 @@ func main() {
 	}
 }
 
-func run(ctx context.Context, jsonFile string, procs int, shardSeconds float64, timeout time.Duration, args []string) (bool, error) {
+func run(ctx context.Context, jsonFile string, procs int, shardSeconds float64, args []string) (bool, error) {
 	// The go build flags are every argument before the first package pattern.
 	split := slices.IndexFunc(args, func(a string) bool { return !strings.HasPrefix(a, "-") })
 	if split < 0 {
@@ -100,7 +104,7 @@ func run(ctx context.Context, jsonFile string, procs int, shardSeconds float64, 
 	}
 	build, patterns := args[:split], args[split:]
 	for _, f := range build {
-		if !strings.Contains(f, "=") && f != "-race" {
+		if !strings.Contains(f, "=") {
 			return false, fmt.Errorf("build flag %s: write a flag with a value as -flag=value", f)
 		}
 	}
@@ -108,6 +112,9 @@ func run(ctx context.Context, jsonFile string, procs int, shardSeconds float64, 
 	pkgs, err := list(ctx, build, patterns)
 	if err != nil {
 		return false, err
+	}
+	if len(pkgs) == 0 {
+		return false, fmt.Errorf("no test in %s: a pattern that matches nothing never passes", strings.Join(patterns, " "))
 	}
 	tmp, err := os.MkdirTemp("", "shardtest-")
 	if err != nil {
@@ -148,7 +155,7 @@ func run(ctx context.Context, jsonFile string, procs int, shardSeconds float64, 
 				r.broke(s, "not run: interrupted")
 				return
 			}
-			if err := s.run(ctx, timeout, r); err != nil {
+			if err := s.run(ctx, r); err != nil {
 				r.broke(s, err.Error())
 			}
 		}()
@@ -300,15 +307,7 @@ func plan(p *pkg, times map[string]float64, seconds float64) []*shard {
 		shards[i] = &shard{pkg: p}
 	}
 	for _, t := range tests {
-		s := slices.MinFunc(shards, func(a, b *shard) int {
-			switch {
-			case a.cost < b.cost:
-				return -1
-			case a.cost > b.cost:
-				return 1
-			}
-			return 0
-		})
+		s := slices.MinFunc(shards, func(a, b *shard) int { return cmp.Compare(a.cost, b.cost) })
 		s.tests, s.cost = append(s.tests, t), s.cost+cost(t)
 	}
 	return shards
@@ -332,8 +331,9 @@ func (r *results) broke(s *shard, why string) {
 
 // run executes the shard's process in the package's directory, as go test
 // does, and records its events.
-func (s *shard) run(ctx context.Context, timeout time.Duration, r *results) error {
-	args := []string{"-test.v=test2json", "-test.count=1", "-test.timeout=" + timeout.String()}
+func (s *shard) run(ctx context.Context, r *results) error {
+	// The timeout bounds a hang; no shard comes near it.
+	args := []string{"-test.v=test2json", "-test.count=1", "-test.timeout=60m"}
 	if !s.all {
 		args = append(args, "-test.run=^("+strings.Join(s.tests, "|")+")$")
 	}
