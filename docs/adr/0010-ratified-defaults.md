@@ -69,6 +69,11 @@ ADR 0007 Decision 10 lets an agent choose a conservative default during executio
    Two are overruled:
 
    - The Oracle text index was checked for its lexer and prefix limit only when an apply resumed at that statement. Instead, the server checks the index at start and refuses to start when its settings are wrong.
+     Eric also confirmed how the check is built:
+     - It requires the lexer, the wordlist with the prefix limit, the empty stoplist, `TRANSACTIONAL` and a valid status.
+     - It reads the names of the index's preferences, not their values, which the runtime user cannot see.
+     - After any `ALTER INDEX ... REBUILD PARAMETERS` the server may refuse to start until the index is recreated, also after a harmless one.
+     - The host commands that open the store as the runtime user refuse too.
    - The CATS gate sent up to 6000 requests a minute. Instead, it has no effective limit (`maxRequestsPerMinute: 1000000`). One full run of 12829 requests took 156 s at 6000, 112 s at the CATS default of 10000 and 66 s at 1000000, each with 0 failed and 70 warnings.
 
 ## Consequences
