@@ -61,25 +61,23 @@ func CheckStartup(ctx context.Context, db *DB) error {
 }
 
 // checkTextIndex refuses an Oracle text index that is missing, unusable or
-// without the lexer, wordlist and TRANSACTIONAL of the schema file: the
-// applier does not look at a built index again, so one rebuilt by hand is
+// without the settings of the schema file that decide what a search finds:
+// the applier does not look at a built index again, so one rebuilt by hand is
 // caught only here. parameters is matched by whole words (NONTRANSACTIONAL
 // is not TRANSACTIONAL).
 func (d *DB) checkTextIndex(ctx context.Context) error {
 	var status, opStatus, params sql.NullString
 	err := d.db.QueryRowContext(ctx, "SELECT status, domidx_opstatus, parameters FROM all_indexes"+
 		" WHERE owner = :1 AND index_name = 'SITEM_WORDS_IX'", strings.ToUpper(d.owner)).Scan(&status, &opStatus, &params)
-	var wrong []string
-	switch {
-	case errors.Is(err, sql.ErrNoRows):
-		wrong = []string{"is missing"}
-	case err != nil:
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return d.Describe("store: start check: the text index", err)
-	case status.String != "VALID" || opStatus.String != "VALID":
-		wrong = []string{"is not VALID"}
-	default:
+	}
+	var wrong []string
+	if status.String != "VALID" || opStatus.String != "VALID" {
+		wrong = []string{"is missing, not VALID or not visible to the runtime user"}
+	} else {
 		words := " " + strings.ToUpper(strings.Join(strings.Fields(params.String), " ")) + " "
-		for _, s := range []string{"LEXER agentmesh_lexer", "WORDLIST agentmesh_words", "TRANSACTIONAL"} {
+		for _, s := range []string{"LEXER agentmesh_lexer", "WORDLIST agentmesh_words", "STOPLIST CTXSYS.EMPTY_STOPLIST", "TRANSACTIONAL"} {
 			if !strings.Contains(words, " "+strings.ToUpper(s)+" ") {
 				wrong = append(wrong, "lacks "+s)
 			}
@@ -88,10 +86,8 @@ func (d *DB) checkTextIndex(ctx context.Context) error {
 	if wrong == nil {
 		return nil
 	}
-	return fmt.Errorf("store: start check: the text index sitem_words_ix %s: stop the servers, run "+
-		"agentmesh-server admin schema apply (it resets the index's preferences), then, as the schema owner, "+
-		"DROP INDEX sitem_words_ix and create it with the full CREATE INDEX statement of "+
-		"internal/store/schema/oracle/0001_foundation.sql", strings.Join(wrong, ", "))
+	return fmt.Errorf("store: start check: the text index sitem_words_ix %s "+
+		`(see "The server refuses to start" in docs/deployment.md)`, strings.Join(wrong, ", "))
 }
 
 // ownsSchema reports whether the session's login owns db's schema. Postgres:

@@ -252,7 +252,7 @@ func definiteAtCommit(c dialect.Class) bool {
 // errors.Is/As and wrapping work; they can hold driver text, so describe them
 // (Describe) before logging. InTx describes only the errors it makes itself
 // (begin, rollback, an ended transaction, commit), whose text never includes
-// fn's error text, at most its class.
+// fn's error text, at most its class; ctx's own error comes back as it is.
 //
 // Each attempt runs on a session of its own. An attempt that fails before the
 // commit with a Serialization, Deadlock or LostConnection error is rolled

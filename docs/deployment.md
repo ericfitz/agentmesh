@@ -173,19 +173,26 @@ A run that died holds its lease that long before `--take-over` is possible.
   an error could then depend on another team's words; words would be split as
   the database's language has it; and without `TRANSACTIONAL` new items are not
   found until a sync.
-- **The server refuses to start, naming `sitem_words_ix`** (Oracle only): the
-  text index is missing, not `VALID`, or its `PARAMETERS`, as `ALL_INDEXES`
-  shows them, lack `LEXER agentmesh_lexer`, `WORDLIST agentmesh_words` or
-  `TRANSACTIONAL`, usually because it was rebuilt by hand. An
-  `ALTER INDEX ... REBUILD PARAMETERS` replaces the string shown, so the index
-  is refused after it too. Stop the servers, run the apply (it sets the two
-  preferences again), then, as the schema owner, `DROP INDEX sitem_words_ix`
+- **The server refuses to start, naming `sitem_words_ix`** (Oracle only). The
+  check reads `STATUS`, `DOMIDX_OPSTATUS` and `PARAMETERS` in `ALL_INDEXES`.
+  - *Missing, not `VALID` or not visible*: first see that nobody is building
+    the index at the moment. If the runtime user lacks its grants, the apply
+    alone repairs it.
+  - *Lacks a setting*: the index was rebuilt by hand. Any
+    `ALTER INDEX ... REBUILD PARAMETERS` can cause it, also a harmless one,
+    because it replaces the string shown.
+
+  To repair the index, stop the servers and run the apply, which sets the two
+  preferences again. Then, as the schema owner, `DROP INDEX sitem_words_ix`
   and create it with the full `CREATE INDEX` statement of
   [the Oracle schema file](../internal/store/schema/oracle/0001_foundation.sql).
-  The check reads the names of the preferences, not their attributes: after
-  changing a preference by hand, run the apply and recreate the index the same
-  way. The host commands that open the store as the runtime user refuse too;
-  `admin schema apply` does not run this check.
+  If the drop is refused as busy, Oracle's sync job is running: try again. Add
+  `FORCE` only if the index is marked in progress or the drop keeps failing.
+
+  The check reads the names of the preferences, not their attributes. After
+  changing one by hand, drop both (`CTX_DDL.DROP_PREFERENCE`) before the apply,
+  then recreate the index as above. The host commands that open the store as
+  the runtime user refuse too; `admin schema apply` does not run this check.
 - **An item that searches stop finding** within a minute or so of its write
   (Oracle only) may have failed to index: it is found while it waits for the
   sync, and not after. As the schema owner, see the view

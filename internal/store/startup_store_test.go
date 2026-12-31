@@ -135,8 +135,6 @@ func TestStartup_TextIndex(t *testing.T) {
 		if env.Engine != dialect.Oracle {
 			t.Skip("Oracle only")
 		}
-		// Extra owner 2: the schema applied here stays, and extra owner 1's
-		// stays empty.
 		x := env.ExtraOwner(t, 2)
 		files, err := schema.Load(env.Engine)
 		if err != nil {
