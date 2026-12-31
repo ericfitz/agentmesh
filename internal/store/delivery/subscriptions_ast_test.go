@@ -10,8 +10,56 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 )
+
+type parsedGoFile struct {
+	prefix string
+	file   *ast.File
+}
+
+var parseRepoGoFiles = sync.OnceValues(func() ([]parsedGoFile, error) {
+	root := filepath.Join("..", "..", "..")
+	fset := token.NewFileSet()
+	var files []parsedGoFile
+	for _, dir := range []string{"internal", "cmd", "tools"} {
+		err := filepath.WalkDir(filepath.Join(root, dir), func(path string, d fs.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			if d.IsDir() || !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
+				return nil
+			}
+			rel, err := filepath.Rel(root, path)
+			if err != nil {
+				return err
+			}
+			file, err := parser.ParseFile(fset, path, nil, parser.SkipObjectResolution)
+			if err != nil {
+				return err
+			}
+			files = append(files, parsedGoFile{
+				prefix: strings.TrimPrefix(filepath.ToSlash(rel), "internal/") + ":",
+				file:   file,
+			})
+			return nil
+		})
+		if err != nil {
+			return nil, err
+		}
+	}
+	return files, nil
+})
+
+func loadRepoGoFiles(t *testing.T) []parsedGoFile {
+	t.Helper()
+	files, err := parseRepoGoFiles()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return files
+}
 
 // Keep the two production paths explicit. Adding a writer must include a
 // decision about the identity lock and delivery-45, even in the same file.
@@ -30,30 +78,9 @@ func checkWriteSites(t *testing.T, table string, write *regexp.Regexp, want map[
 func checkSQLSites(t *testing.T, label string, scan func(*ast.File) []string, want map[string]int) {
 	t.Helper()
 	found := map[string]int{}
-	root := filepath.Join("..", "..", "..")
-	for _, dir := range []string{"internal", "cmd", "tools"} {
-		err := filepath.WalkDir(filepath.Join(root, dir), func(path string, d fs.DirEntry, err error) error {
-			if err != nil {
-				return err
-			}
-			if d.IsDir() || !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
-				return nil
-			}
-			rel, err := filepath.Rel(root, path)
-			if err != nil {
-				return err
-			}
-			file, err := parser.ParseFile(token.NewFileSet(), path, nil, parser.SkipObjectResolution)
-			if err != nil {
-				return err
-			}
-			for _, name := range scan(file) {
-				found[strings.TrimPrefix(filepath.ToSlash(rel), "internal/")+":"+name]++
-			}
-			return nil
-		})
-		if err != nil {
-			t.Fatal(err)
+	for _, f := range loadRepoGoFiles(t) {
+		for _, name := range scan(f.file) {
+			found[f.prefix+name]++
 		}
 	}
 	if !maps.Equal(found, want) {

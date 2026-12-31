@@ -27,6 +27,7 @@ import (
 	"net"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/ericfitz/agentmesh/internal/store"
@@ -70,8 +71,19 @@ var (
 	readHook    func(ctx context.Context) error
 )
 
-// outageRepeat is OutageRepeat; a test shortens it (export_test.go).
-var outageRepeat = OutageRepeat
+// Test timeout overrides; 0 uses the package constant (export_test.go).
+var (
+	outageRepeat   atomic.Int64
+	connectTimeout atomic.Int64
+	maxBackoff     atomic.Int64
+)
+
+func overrideDuration(ov *atomic.Int64, def time.Duration) time.Duration {
+	if d := ov.Load(); d > 0 {
+		return time.Duration(d)
+	}
+	return def
+}
 
 // Poller polls the counters. Its goroutine stops on Stop or when Start's
 // context ends; either closes every subscription.
@@ -282,7 +294,7 @@ func (p *Poller) connect(ctx context.Context) error {
 	// kept from it by the store's connector.) A Stop that
 	// arrives during a connect waits for it (at most ConnectTimeout); the
 	// poll then returns without a read.
-	cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), ConnectTimeout)
+	cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), overrideDuration(&connectTimeout, ConnectTimeout))
 	defer cancel()
 	if connectHook != nil {
 		if err := connectHook(cctx); err != nil {
@@ -312,7 +324,7 @@ func (p *Poller) connect(ctx context.Context) error {
 func (p *Poller) read(ctx context.Context) (Event, error) {
 	bound := QueryTimeout
 	if p.fresh {
-		bound, p.fresh = ConnectTimeout, false
+		bound, p.fresh = overrideDuration(&connectTimeout, ConnectTimeout), false
 	}
 	qctx, cancel := context.WithTimeout(ctx, bound)
 	defer cancel()
@@ -357,7 +369,7 @@ func (p *Poller) fail(ctx context.Context, err error) {
 	}
 	p.fails++
 	if p.fails > 1 {
-		d := min(MaxBackoff, p.interval<<min(p.fails-1, 16))
+		d := min(overrideDuration(&maxBackoff, MaxBackoff), p.interval<<min(p.fails-1, 16))
 		d = d/2 + jitter(d/2)
 		p.retryAt = time.Now().Add(d)
 	}
@@ -373,7 +385,7 @@ func (p *Poller) fail(ctx context.Context, err error) {
 // the last line. It runs on every tick, so a long backoff between polls does
 // not delay it.
 func (p *Poller) repeatOutage(ctx context.Context) {
-	if !p.outage || ctx.Err() != nil || time.Since(p.warnAt) < outageRepeat {
+	if !p.outage || ctx.Err() != nil || time.Since(p.warnAt) < overrideDuration(&outageRepeat, OutageRepeat) {
 		return
 	}
 	p.warnOutage()

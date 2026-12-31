@@ -754,6 +754,11 @@ func TestBootstrap_DuplicateTokenValue(t *testing.T) {
 // succeed cleanly on both Postgres and Oracle (never timing out at 5s).
 func TestBootstrap_WaitsPastRequestLockWait(t *testing.T) {
 	storetest.EachEngine(t, func(t *testing.T, env *storetest.Env) {
+		lockWait, holdDur := 400*time.Millisecond, 800*time.Millisecond
+		if env.Engine == dialect.Oracle {
+			lockWait, holdDur = time.Second, 2*time.Second
+		}
+		defer store.SetLockWaitForTest(lockWait)()
 		ctx := t.Context()
 		pool2 := env.SecondPool(t)
 		bs, _, _ := newStores(env.DB)
@@ -780,8 +785,7 @@ func TestBootstrap_WaitsPastRequestLockWait(t *testing.T) {
 		}()
 
 		env.WaitForLockWaiter(t, applyErr)
-		// Hold past store.LockWait (5s) to prove locks.BootstrapWait (>5s) is in effect.
-		holdDur := store.LockWait + time.Second
+		// Hold past the overridden LockWait to prove locks.BootstrapWait (>LockWait) is in effect.
 		if rem := holdDur - time.Since(start); rem > 0 {
 			time.Sleep(rem)
 		}
@@ -792,8 +796,8 @@ func TestBootstrap_WaitsPastRequestLockWait(t *testing.T) {
 		if err := <-applyErr; err != nil {
 			t.Fatalf("Apply failed after waiting %v for bootstrap lock: %v", time.Since(start), err)
 		}
-		if elapsed := time.Since(start); elapsed < store.LockWait {
-			t.Fatalf("Apply returned in %v, expected wait >= %v", elapsed, store.LockWait)
+		if elapsed := time.Since(start); elapsed < lockWait {
+			t.Fatalf("Apply returned in %v, expected wait >= %v", elapsed, lockWait)
 		}
 	})
 }

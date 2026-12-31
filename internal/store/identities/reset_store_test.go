@@ -16,6 +16,7 @@ import (
 	"github.com/ericfitz/agentmesh/internal/access"
 	"github.com/ericfitz/agentmesh/internal/credential"
 	"github.com/ericfitz/agentmesh/internal/secret"
+	"github.com/ericfitz/agentmesh/internal/store"
 	"github.com/ericfitz/agentmesh/internal/store/dialect"
 	"github.com/ericfitz/agentmesh/internal/store/hook"
 	"github.com/ericfitz/agentmesh/internal/store/identities"
@@ -502,6 +503,11 @@ func TestRule_identity_52_BootstrapBoundKeepsKind(t *testing.T) {
 // held past LockWait on either engine.
 func TestLockForReset_TimeoutPreservesClass(t *testing.T) {
 	storetest.EachEngine(t, func(t *testing.T, env *storetest.Env) {
+		lockWait := 300 * time.Millisecond
+		if env.Engine == dialect.Oracle {
+			lockWait = time.Second
+		}
+		defer store.SetLockWaitForTest(lockWait)()
 		ctx := t.Context()
 		d := env.DB.Dialect()
 		p := d.Placeholder

@@ -25,8 +25,24 @@ func SetHooks(t *testing.T, h Hooks) {
 // before Start.
 func SetOutageRepeat(t *testing.T, d time.Duration) {
 	t.Helper()
-	outageRepeat = d
-	t.Cleanup(func() { outageRepeat = OutageRepeat })
+	old := outageRepeat.Swap(int64(d))
+	t.Cleanup(func() { outageRepeat.Store(old) })
+}
+
+// SetConnectTimeout overrides ConnectTimeout to d until the test ends. Call it
+// before Start.
+func SetConnectTimeout(t *testing.T, d time.Duration) {
+	t.Helper()
+	old := connectTimeout.Swap(int64(d))
+	t.Cleanup(func() { connectTimeout.Store(old) })
+}
+
+// SetMaxBackoff overrides MaxBackoff to d until the test ends. Call it before
+// Start.
+func SetMaxBackoff(t *testing.T, d time.Duration) {
+	t.Helper()
+	old := maxBackoff.Swap(int64(d))
+	t.Cleanup(func() { maxBackoff.Store(old) })
 }
 
 // TimedOut is timedOut.

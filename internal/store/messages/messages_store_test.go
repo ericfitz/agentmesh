@@ -1200,12 +1200,17 @@ func (a *appendTiming) report() []string {
 // did; appendRetrying sends it again and succeeds once the row is released.
 func TestAppendRetrying_LockTimeout(t *testing.T) {
 	storetest.EachEngine(t, func(t *testing.T, env *storetest.Env) {
+		lockWait, retryHold := 400*time.Millisecond, 650*time.Millisecond
+		if env.Engine == dialect.Oracle {
+			lockWait, retryHold = 2*time.Second, 2800*time.Millisecond
+		}
+		defer store.SetLockWaitForTest(lockWait)()
 		creator := fixture.NewAgent(t, env)
 		ch := fixture.NewChannel(t, env, creator)
 		sender := view(t, env, fixture.NewAgent(t, env))
 		m := messages.NewMessage{ChannelID: ch, Sender: sender, Content: "held", SenderMayRead: true}
-		// hold keeps the channel row locked for d in a transaction of its own.
-		hold := func(d time.Duration) <-chan error {
+		// holdUntil keeps the channel row locked until release closes or d elapses.
+		holdUntil := func(d time.Duration, release <-chan struct{}) <-chan error {
 			locked, done := make(chan error, 1), make(chan error, 1)
 			go func() {
 				done <- env.DB.InTx(t.Context(), func(tx *sql.Tx) error {
@@ -1214,10 +1219,14 @@ func TestAppendRetrying_LockTimeout(t *testing.T) {
 						err = env.DB.Describe("hold", err)
 					}
 					locked <- err
-					if err == nil {
-						time.Sleep(d)
+					if err != nil {
+						return err
 					}
-					return err
+					select {
+					case <-release:
+					case <-time.After(d):
+					}
+					return nil
 				})
 			}()
 			check(t, <-locked)
@@ -1227,17 +1236,18 @@ func TestAppendRetrying_LockTimeout(t *testing.T) {
 		// The appends run on a second pool, so the hold cannot take their
 		// connection.
 		second := env.SecondPool(t)
-		done := hold(store.LockWait + 2*time.Second)
+		release := make(chan struct{})
+		done := holdUntil(lockWait+5*time.Second, release)
 		_, err := appendOn(t.Context(), second, m, nil)
+		close(release)
 		if err == nil || env.DB.Class(err) != dialect.LockTimeout {
 			t.Fatalf("plain append under a held channel: %v, want a lock timeout", env.DB.Describe("append", err))
 		}
 		check(t, <-done)
 
-		// 1.5 s past LockWait: the first attempt still waits when its timeout
-		// fires, and the retry waits at most about 2.5 s, under Oracle's
-		// early give-up of about 4 s.
-		done = hold(store.LockWait + 1500*time.Millisecond)
+		// Past the overridden LockWait: the first attempt still waits when its
+		// timeout fires, and the retry succeeds well within the next wait.
+		done = holdUntil(retryHold, nil)
 		out, retries, err := appendRetrying(t.Context(), second, m, nil)
 		if err != nil {
 			t.Fatal(env.DB.Describe("appendRetrying", err))

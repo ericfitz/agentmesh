@@ -9,8 +9,10 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/ericfitz/agentmesh/internal/access"
+	"github.com/ericfitz/agentmesh/internal/store"
 	"github.com/ericfitz/agentmesh/internal/store/dialect"
 	"github.com/ericfitz/agentmesh/internal/store/hook"
 	"github.com/ericfitz/agentmesh/internal/store/ports"
@@ -150,6 +152,11 @@ func TestIdrow_LockLive(t *testing.T) {
 		}
 
 		// Held row makes a second pool's LockLive wait and return LockTimeout.
+		lockWait := 300 * time.Millisecond
+		if env.Engine == dialect.Oracle {
+			lockWait = time.Second
+		}
+		defer store.SetLockWaitForTest(lockWait)()
 		pool2 := env.SecondPool(t)
 		tx1, err := env.DB.SQL().BeginTx(ctx, nil)
 		if err != nil {

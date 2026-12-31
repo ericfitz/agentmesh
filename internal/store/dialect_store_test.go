@@ -180,14 +180,18 @@ func TestClassify_LockTimeout(t *testing.T) {
 	storetest.EachEngine(t, func(t *testing.T, env *storetest.Env) {
 		d, db := env.DB.Dialect(), env.DB.SQL()
 		id := insertProbe(t, db, d, env.Unique("lt"), 1)
+		wait := 200 * time.Millisecond
+		if d.Engine() == dialect.Oracle {
+			wait = time.Second
+		}
 		a := begin(t, env.DB)
-		if err := lockRow(t.Context(), a, d, id, time.Second); err != nil {
+		if err := lockRow(t.Context(), a, d, id, wait); err != nil {
 			t.Fatal(safe(env.DB, err))
 		}
 		b := begin(t, env.DB)
 		start := time.Now()
-		err := lockRow(t.Context(), b, d, id, time.Second)
-		if el := time.Since(start); el >= 4*time.Second {
+		err := lockRow(t.Context(), b, d, id, wait)
+		if el := time.Since(start); el >= wait+3*time.Second {
 			t.Errorf("the lock wait took %v", el)
 		}
 		wantClass(t, env, err, dialect.LockTimeout)
@@ -350,8 +354,12 @@ func TestForUpdate_TimeoutEndsWithTheLock(t *testing.T) {
 		if _, err := other.ExecContext(t.Context(), upd, r2); err != nil {
 			t.Fatal(safe(env.DB, err))
 		}
+		lockWait, holdWait := 200*time.Millisecond, 600*time.Millisecond
+		if d.Engine() == dialect.Oracle {
+			lockWait, holdWait = time.Second, 1500*time.Millisecond
+		}
 		tx := begin(t, env.DB)
-		if err := lockRow(t.Context(), tx, d, r1, time.Second); err != nil {
+		if err := lockRow(t.Context(), tx, d, r1, lockWait); err != nil {
 			t.Fatal(safe(env.DB, err))
 		}
 		done := make(chan error, 1)
@@ -362,7 +370,7 @@ func TestForUpdate_TimeoutEndsWithTheLock(t *testing.T) {
 		select {
 		case err := <-done:
 			t.Fatalf("the UPDATE did not wait for the other session's lock: %s", safe(env.DB, err))
-		case <-time.After(2500 * time.Millisecond):
+		case <-time.After(holdWait):
 		}
 		if err := other.Commit(); err != nil {
 			t.Fatal(safe(env.DB, err))
@@ -538,7 +546,7 @@ func TestInTx_RetriesDeadlock(t *testing.T) {
 			<-waiting
 			// fn's UPDATE of r2 starts waiting first, so it is the first to
 			// look for the deadlock and the one the engine picks to fail.
-			time.Sleep(300 * time.Millisecond)
+			time.Sleep(100 * time.Millisecond)
 			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 			defer cancel()
 			if _, err := other.ExecContext(ctx, upd, r1); err != nil {
@@ -592,14 +600,18 @@ func TestInTx_LockTimeoutNotRetried(t *testing.T) {
 	storetest.EachEngine(t, func(t *testing.T, env *storetest.Env) {
 		d, db := env.DB.Dialect(), env.DB.SQL()
 		id := insertProbe(t, db, d, env.Unique("itl"), 1)
+		wait := 200 * time.Millisecond
+		if d.Engine() == dialect.Oracle {
+			wait = time.Second
+		}
 		holder := begin(t, env.DB)
-		if err := lockRow(t.Context(), holder, d, id, time.Second); err != nil {
+		if err := lockRow(t.Context(), holder, d, id, wait); err != nil {
 			t.Fatal(safe(env.DB, err))
 		}
 		calls := 0
 		err := env.DB.InTx(t.Context(), func(tx *sql.Tx) error {
 			calls++
-			return lockRow(t.Context(), tx, d, id, time.Second)
+			return lockRow(t.Context(), tx, d, id, wait)
 		})
 		wantClass(t, env, err, dialect.LockTimeout)
 		if calls != 1 {

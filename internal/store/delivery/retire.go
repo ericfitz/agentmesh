@@ -4,12 +4,17 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"sync/atomic"
 	"time"
 
 	"github.com/ericfitz/agentmesh/internal/store"
 	"github.com/ericfitz/agentmesh/internal/store/counters"
 	"github.com/ericfitz/agentmesh/internal/store/ports"
 )
+
+// retireDeadlineOverride, when positive, replaces bounded's deadline; only
+// SetRetireDeadlineForTest sets it.
+var retireDeadlineOverride atomic.Int64
 
 var _ ports.Retirer = (*Store)(nil)
 
@@ -26,7 +31,11 @@ func (s *Store) OnRetire(ctx context.Context, tx *sql.Tx, identityID int64) erro
 // holds a session row without its owner.
 func bounded(ctx context.Context, fn func(context.Context) error) error {
 	const workAllowance = 5 * time.Second
-	ctx, cancel := context.WithTimeout(ctx, store.LockWait+workAllowance)
+	d := store.LockWait + workAllowance
+	if ov := retireDeadlineOverride.Load(); ov > 0 {
+		d = time.Duration(ov)
+	}
+	ctx, cancel := context.WithTimeout(ctx, d)
 	defer cancel()
 	err := fn(ctx)
 	if ctx.Err() != nil {

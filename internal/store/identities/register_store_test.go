@@ -15,6 +15,7 @@ import (
 
 	"github.com/ericfitz/agentmesh/internal/credential"
 	"github.com/ericfitz/agentmesh/internal/secret"
+	"github.com/ericfitz/agentmesh/internal/store"
 	"github.com/ericfitz/agentmesh/internal/store/dialect"
 	"github.com/ericfitz/agentmesh/internal/store/hook"
 	"github.com/ericfitz/agentmesh/internal/store/identities"
@@ -643,6 +644,11 @@ func TestRegister_ReplaceConcurrentRace(t *testing.T) {
 // with the row held elsewhere it fails as a lock timeout, not by hanging.
 func TestRegister_HeldTokenRowTimesOut(t *testing.T) {
 	storetest.EachEngine(t, func(t *testing.T, env *storetest.Env) {
+		lockWait := 300 * time.Millisecond
+		if env.Engine == dialect.Oracle {
+			lockWait = time.Second
+		}
+		defer store.SetLockWaitForTest(lockWait)()
 		// A generous bound so a hang fails the test instead of blocking it.
 		ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 		defer cancel()

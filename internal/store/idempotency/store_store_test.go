@@ -179,12 +179,17 @@ func holdInsideDo(t *testing.T, r *rig, req ports.IdemRequest) (first *call, ins
 
 func TestRule_api_51_OwnerStillRunning(t *testing.T) {
 	storetest.EachEngine(t, func(t *testing.T, env *storetest.Env) {
+		lockWait := 300 * time.Millisecond
+		if env.Engine == dialect.Oracle {
+			lockWait = time.Second
+		}
+		defer store.SetLockWaitForTest(lockWait)()
 		r := newRig(t, env)
 		req := r.req("create_thing", "k", "body")
 		first, inside := holdInsideDo(t, r, req)
 
 		var err error
-		within(t, store.LockWait+2*time.Second, func() { _, _, err = r.run(req, r.ins()) })
+		within(t, lockWait+2*time.Second, func() { _, _, err = r.run(req, r.ins()) })
 		if !errors.Is(err, ports.ErrKeyInUse) {
 			t.Fatalf("the second request: %v, want ErrKeyInUse", err)
 		}
@@ -449,6 +454,11 @@ func TestRule_api_51_ExpiredReceiptReclaimed(t *testing.T) {
 		}
 
 		t.Run("first holds its lock until the second has answered", func(t *testing.T) {
+			lockWait, atLeast := 500*time.Millisecond, 250*time.Millisecond
+			if env.Engine == dialect.Oracle {
+				lockWait, atLeast = 2*time.Second, 500*time.Millisecond
+			}
+			defer store.SetLockWaitForTest(lockWait)()
 			r, req := expired(t)
 			rec := hold(t, "idempotency.before_reclaim")
 			second := r.async(r.st, req, r.ins())
@@ -461,7 +471,7 @@ func TestRule_api_51_ExpiredReceiptReclaimed(t *testing.T) {
 			t0 := g.open(t)
 			// The second's lock wait times out while the first still holds the row; the
 			// statement's return (an error) is held at the point until finish releases it.
-			g.finish(t, t0, time.Time{}, store.LockWait-2*time.Second) // Oracle may give up up to a second early
+			g.finish(t, t0, time.Time{}, atLeast) // Oracle may give up up to a second early
 			o := r.wait(second, "the second request")
 			if !errors.Is(o.err, ports.ErrKeyInUse) {
 				t.Fatalf("the second request: %+v, want ErrKeyInUse when its lock wait ends", o)

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/ericfitz/agentmesh/internal/store"
+	"github.com/ericfitz/agentmesh/internal/store/delivery"
 	"github.com/ericfitz/agentmesh/internal/store/dialect"
 	"github.com/ericfitz/agentmesh/internal/store/storetest"
 )
@@ -42,6 +43,14 @@ func blockedRetire(t *testing.T, env *storetest.Env, other, probe *store.DB, nam
 	first := r.receive(t, r.params(1, ""))
 	generation, _ := r.watchState(t)
 	before := countsForRetire(t, db)
+	lockWait, storeLimit, callerWait := 400*time.Millisecond, 900*time.Millisecond, 250*time.Millisecond
+	if env.Engine == dialect.Oracle {
+		// Oracle WaitForLockWaiter falls back at 1.5s, and WAIT n can end up to
+		// ~1s early, so keep callerWait > 1.5s and lockWait >= 3s.
+		lockWait, storeLimit, callerWait = 3*time.Second, 4*time.Second, 2*time.Second
+	}
+	defer store.SetLockWaitForTest(lockWait)()
+	delivery.SetRetireDeadlineForTest(t, storeLimit)
 	ctx, cancel := context.WithTimeout(t.Context(), 5*store.LockWait)
 	defer cancel()
 	blocker, err := db.SQL().BeginTx(ctx, nil)
@@ -71,7 +80,6 @@ func blockedRetire(t *testing.T, env *storetest.Env, other, probe *store.DB, nam
 	if err := blocker.QueryRowContext(ctx, q, target).Scan(&id); err != nil {
 		t.Fatal(db.Describe("test: lock row without identity", err))
 	}
-	const callerWait = 3 * time.Second
 	done := make(chan error, 1)
 	var start time.Time
 	wg.Go(func() {
@@ -99,10 +107,10 @@ func blockedRetire(t *testing.T, env *storetest.Env, other, probe *store.DB, nam
 		t.Fatalf("retirement failed outside the session wait: %v", err)
 	}
 	// The set UPDATE has no native wait. The inbox and watch SELECTs do.
-	limit := store.LockWait + 5*time.Second
+	limit := storeLimit
 	native := name == "inbox" || name == "watch"
 	if native {
-		limit = store.LockWait
+		limit = lockWait
 	} else if name == "caller" {
 		limit = callerWait
 	}
@@ -111,7 +119,11 @@ func blockedRetire(t *testing.T, env *storetest.Env, other, probe *store.DB, nam
 		t.Fatalf("retirement after %v: %v, want a retryable timeout", elapsed, err)
 	}
 	// Oracle can end a WAIT of whole seconds a fraction of a second early.
-	if elapsed < limit-time.Second || elapsed > limit+store.AbortGrace+2*time.Second {
+	slack := 50 * time.Millisecond
+	if native && env.Engine == dialect.Oracle {
+		slack = time.Second
+	}
+	if elapsed < limit-slack || elapsed > limit+store.AbortGrace+2*time.Second {
 		t.Fatalf("blocked retirement took %v for limit %v", elapsed, limit)
 	}
 	t.Logf("blocked retirement limit=%v elapsed=%v class=%v deadline=%t", limit, elapsed, other.Class(err), deadline)

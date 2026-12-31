@@ -2,6 +2,7 @@ package applier
 
 import (
 	"context"
+	"time"
 
 	"github.com/ericfitz/agentmesh/internal/store/dialect"
 )
@@ -43,5 +44,13 @@ func WithPinnedReleaseFailure(o Options) Options {
 // commit outcome as unknown (store.ErrCommitUnknown).
 func WithTakeCommitUnknown(o Options) Options {
 	o.failTakeCommit = true
+	return o
+}
+
+// WithReleaseTimeouts returns o with test-only releaseTimeout and
+// releaseLockWait bounds.
+func WithReleaseTimeouts(o Options, timeout, lockWait time.Duration) Options {
+	o.releaseTimeout = timeout
+	o.releaseLockWait = lockWait
 	return o
 }

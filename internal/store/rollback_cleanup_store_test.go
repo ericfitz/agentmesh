@@ -38,9 +38,16 @@ func checkRollbackCleanup(t *testing.T, env *storetest.Env, mode string) {
 		}
 	}
 	// Only the connection pgx opens to cancel the blocked statement is delayed.
-	delay := 250 * time.Millisecond
+	grace := store.AbortGrace
+	delay := 100 * time.Millisecond
 	if mode == "past_grace" {
-		delay = 3 * store.AbortGrace
+		grace = 200 * time.Millisecond
+		defer store.SetGuardGraceForTest(grace)()
+		delay = 3 * grace
+	}
+	waitBeforeCancel := 150 * time.Millisecond
+	if env.Engine == dialect.Oracle {
+		waitBeforeCancel = 300 * time.Millisecond
 	}
 	var armed, delayed atomic.Bool
 	release := make(chan struct{})
@@ -88,11 +95,11 @@ func checkRollbackCleanup(t *testing.T, env *storetest.Env, mode string) {
 		}
 		call := txCtx
 		if mode == "transaction" {
-			timer := time.AfterFunc(time.Second, stop)
+			timer := time.AfterFunc(waitBeforeCancel, stop)
 			defer timer.Stop()
 		} else {
 			var cancel context.CancelFunc
-			call, cancel = context.WithTimeout(txCtx, time.Second)
+			call, cancel = context.WithTimeout(txCtx, waitBeforeCancel)
 			defer cancel()
 		}
 		start = time.Now()
@@ -143,8 +150,8 @@ func checkRollbackCleanup(t *testing.T, env *storetest.Env, mode string) {
 	if env.Engine == dialect.Postgres && !errors.Is(err, store.ErrNotRetried) {
 		t.Fatal("expected failed rollback")
 	}
-	if delay > store.AbortGrace {
-		if !delayed.Load() || elapsed < time.Second+store.AbortGrace || elapsed > time.Second+store.AbortGrace+time.Second {
+	if delay > grace {
+		if !delayed.Load() || elapsed < waitBeforeCancel+grace || elapsed > waitBeforeCancel+grace+time.Second {
 			t.Fatalf("cleanup exceeded grace or returned early: %v", elapsed)
 		}
 		return

@@ -59,8 +59,10 @@ type Options struct {
 	hook      hookFunc // tests only (export_test.go)
 	rolesView string   // tests only: read in place of DBA_ROLES
 
-	failPinnedRelease bool // tests only: the release on the pinned session fails
-	failTakeCommit    bool // tests only: the take commits and reports its commit unknown
+	failPinnedRelease bool          // tests only: the release on the pinned session fails
+	failTakeCommit    bool          // tests only: the take commits and reports its commit unknown
+	releaseTimeout    time.Duration // tests only: overrides releaseTimeout when > 0
+	releaseLockWait   time.Duration // tests only: overrides releaseLockWait when > 0
 }
 
 // Result is what one Apply did: the schema version before and after, and the
@@ -136,8 +138,9 @@ type run struct {
 	conn *sql.Conn
 	log  *slog.Logger
 
-	releasing bool    // the release is running (lockLeaseIn's wait)
-	lk, relLk lockSQL // the lease row's lock: LockWait; min(LockWait, releaseLockWait) for the release
+	releasing  bool          // the release is running (lockLeaseIn's wait)
+	relTimeout time.Duration // release context bound (default releaseTimeout)
+	lk, relLk  lockSQL       // the lease row's lock: LockWait; min(LockWait, releaseLockWait) for the release
 }
 
 // Apply applies o.Files to the owner's schema through db, the owner's pool,
@@ -191,7 +194,7 @@ func Apply(ctx context.Context, db *sql.DB, d dialect.Dialect, c dialect.Catalog
 		} else {
 			// A context of its own: the caller's cancellation and deadline
 			// never cut the release short.
-			pctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), releaseTimeout)
+			pctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), r.relTimeout)
 			rerr = r.release(pctx)
 			cancel()
 		}
@@ -207,7 +210,7 @@ func Apply(ctx context.Context, db *sql.DB, d dialect.Dialect, c dialect.Catalog
 	// pool slot. Acquiring it, checking it and releasing share one bounded
 	// context, independent of the caller's cancellation.
 	discard(r.conn)
-	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), releaseTimeout)
+	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), r.relTimeout)
 	defer cancel()
 	fresh, cerr := db.Conn(rctx)
 	if cerr != nil {
@@ -269,7 +272,16 @@ func (r *run) configure(o Options) error {
 	if r.lk, err = forUpdate(r.d, o.LockWait); err != nil {
 		return fmt.Errorf("applier: the lock wait: %w", err)
 	}
-	if r.relLk, err = forUpdate(r.d, min(o.LockWait, releaseLockWait)); err != nil {
+	relTimeout := releaseTimeout
+	if o.releaseTimeout > 0 {
+		relTimeout = o.releaseTimeout
+	}
+	relLockWait := releaseLockWait
+	if o.releaseLockWait > 0 {
+		relLockWait = o.releaseLockWait
+	}
+	r.relTimeout = relTimeout
+	if r.relLk, err = forUpdate(r.d, min(o.LockWait, relLockWait)); err != nil {
 		return fmt.Errorf("applier: the lock wait: %w", err)
 	}
 	r.log = o.Log

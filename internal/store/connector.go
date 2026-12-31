@@ -380,16 +380,19 @@ type callGuard struct {
 // guard arms the abort for a call under ctx; nil (nothing to arm) when ctx can
 // never end. Call end when the call has returned.
 func (s *oraSession) guard(ctx context.Context, kind string) *callGuard {
-	grace := AbortGrace
-	if d := graceOverride.Load(); d > 0 {
-		grace = time.Duration(d)
-	}
-	return s.guardGrace(ctx, kind, grace)
+	return s.guardGrace(ctx, kind, abortGrace())
 }
 
-// graceOverride, when positive, replaces AbortGrace in guard; only
-// SetGuardGraceForTest sets it.
+// graceOverride, when positive, replaces AbortGrace in guard and
+// waitForCleanup; only SetGuardGraceForTest sets it.
 var graceOverride atomic.Int64
+
+func abortGrace() time.Duration {
+	if d := graceOverride.Load(); d > 0 {
+		return time.Duration(d)
+	}
+	return AbortGrace
+}
 
 // guardGrace is guard with the grace given (tests shorten it).
 func (s *oraSession) guardGrace(ctx context.Context, kind string, grace time.Duration) *callGuard {

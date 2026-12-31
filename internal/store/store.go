@@ -437,7 +437,7 @@ func waitForCleanup(done <-chan struct{}) {
 	}
 	select {
 	case <-done:
-	case <-time.After(AbortGrace):
+	case <-time.After(abortGrace()):
 		slog.Warn("store: PostgreSQL connection cleanup exceeded its grace")
 	}
 }
