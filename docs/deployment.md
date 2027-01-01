@@ -244,7 +244,7 @@ the start, naming the item. Units are in the names.
 | `db_owner` | required | The schema owner's name. |
 | `db_runtime_role` | none | Required by `admin schema apply`. |
 | `db_max_open_conns` | 10 | 2 to 100. |
-| `db_max_idle_conns` | 2 | 1 to `db_max_open_conns`. |
+| `db_max_idle_conns` | `db_max_open_conns` | 1 to `db_max_open_conns`. Connections kept open between requests, each until `db_conn_max_idle_seconds`. A lower value frees sessions sooner, but the next burst logs in again. |
 | `db_conn_max_lifetime_seconds` | 1800 | 1 to 1073741824. |
 | `db_conn_max_idle_seconds` | 300 | 1 to 1073741824. |
 | `wake_poll_interval_milliseconds` | 250 | 1 to 500. |
