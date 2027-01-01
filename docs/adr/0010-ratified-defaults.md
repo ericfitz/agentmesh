@@ -1,7 +1,7 @@
 # ADR 0010: Defaults ratified on 2026-12-30, and two input rules
 
 - Status: accepted
-- Date: 2026-12-30; Decision 4 added 2026-12-31
+- Date: 2026-12-30; Decisions 4 and 5 added 2026-12-31
 - Decided by: Eric (human decisions, 2026-12-30 and 2026-12-31)
 
 ## Context
@@ -75,6 +75,13 @@ ADR 0007 Decision 10 lets an agent choose a conservative default during executio
      - After any `ALTER INDEX ... REBUILD PARAMETERS` the server may refuse to start until the index is recreated, also after a harmless one.
      - The host commands that open the store as the runtime user refuse too.
    - The CATS gate sent up to 6000 requests a minute. Instead, it has no effective limit (`maxRequestsPerMinute: 1000000`). One full run of 12829 requests took 156 s at 6000, 112 s at the CATS default of 10000 and 66 s at 1000000, each with 0 failed and 70 warnings.
+
+5. **Four defaults of the fast gates, ruled on 2026-12-31.** All were chosen on 2026-12-30 and are ratified as chosen:
+
+   - A change in one API area that breaks another through an interface is caught at `make release-check`, not `make check` (ADR 0007, amendment of 2026-12-30)
+   - Test shards are about 15 s each and run on all but two processors; the local Postgres allows 500 connections for them
+   - A script the selector does not name runs the store, API and CATS suites; any other unnamed path runs everything
+   - A narrowed CATS run skips the not-implemented (501) phase; the full run stays in `make release-check`
 
 ## Consequences
 

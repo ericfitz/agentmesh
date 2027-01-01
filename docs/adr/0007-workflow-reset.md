@@ -65,7 +65,7 @@ This replaces the selection of Decision 5 (and ADR 0004 Decision 5's table):
 - Oracle runs stay one package at a time under ADR 0009's session budget, and CATS runs only against a server on the local Postgres. Neither has a time target.
 - `make release-check` still runs everything whatever changed. It is the net under the selection.
 
-Accepted risk (the lead's reading of Eric's instruction): the area rule cannot see one area reaching another through an interface, so a change in one area that breaks another is found at `release-check`, not at `check`. This is not scale or performance work under Decision 1: it changes no cap, bound or latency target of the product.
+Accepted risk (the lead's reading of Eric's instruction, ratified by Eric on 2026-12-31, ADR 0010 Decision 5): the area rule cannot see one area reaching another through an interface, so a change in one area that breaks another is found at `release-check`, not at `check`. This is not scale or performance work under Decision 1: it changes no cap, bound or latency target of the product.
 
 ## Amendment (Eric, 2026-12-20)
 
