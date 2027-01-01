@@ -50,7 +50,7 @@ $(error cannot compute CHANGED: git diff or git ls-files failed; pass CHANGED=..
 endif
 CHANGED := $(sort $(filter-out CHANGED-OK,$(CHANGED_RAW)))
 endif
-# The plan: one word per decision (step:, unit:, store:, api:, oracle:, catsop:).
+# The plan: one word per decision (step:, unit:, store:, api:, catsop:).
 # A failed plan never means "nothing to run".
 PLAN := $(shell CHANGED=$(call sq,$(CHANGED)) go run ./tools/affected --store $(call sq,$(STORE_PKGS)) --api $(call sq,$(API_PKGS)) && echo PLAN-OK)
 ifeq ($(filter PLAN-OK,$(PLAN)),)
@@ -76,8 +76,8 @@ check:
 		$(call step,store-test,"store-test|store-test|AGENTMESH_TEST_ENGINES=postgres|STORE_PKGS=$(call plan,store)") \
 		$(call step,api-test,"api-test|api-test|AGENTMESH_API_ENGINE=postgres|API_PKGS=$(call plan,api)") \
 		$(call step,image,"image|image")
-	@$(call step,cats,scripts/steps.sh $(TEST_OUT)/check "cats|cats|CATS_OPS=$(subst $(space),$(comma),$(strip $(call plan,catsop)))")
-	@$(if $(call plan,oracle),scripts/steps.sh $(TEST_OUT)/check "store-test-oracle|store-test|AGENTMESH_TEST_ENGINES=oracle|STORE_PKGS=$(call plan,oracle)",echo "check: no change to SQL dialect code or word rules; the Oracle suites run in make release-check")
+	@$(call step,cats,scripts/steps.sh $(TEST_OUT)/check "cats|cats|CATS_OPS=$(call plan,catsop)")
+	@$(if $(filter step:store-test-oracle,$(PLAN)),scripts/steps.sh $(TEST_OUT)/check "store-test-oracle|store-test|AGENTMESH_TEST_ENGINES=oracle|STORE_PKGS=$(call plan,store)",echo "check: no change to SQL dialect code or word rules; the Oracle suites run in make release-check")
 
 # What make check would run for the change (or for CHANGED=...).
 selected-print:

@@ -36,6 +36,11 @@ jobs:
       # first job to finish had built. A run starts from the newest cache of its
       # target; only a push to main saves one (the last step), so a pull request
       # reads the caches and never writes any.
+      # What a run on main cached carries forward until the Go version changes
+      # or the caches are deleted, so they may only ever affect a check's
+      # result: a workflow that publishes something must not restore them, nor
+      # the lint tools' cache below (it holds executables), and none may run
+      # untrusted code in the default branch's context.
       - name: Restore the Go build and module caches
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
