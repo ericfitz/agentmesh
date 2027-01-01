@@ -6,11 +6,11 @@
 //
 // It prints one word per decision, for make to filter:
 //
-//	step:<name>       a step to run: generate-check, unit, vuln, store-test, api-test, cats, image
+//	step:<name>       a step to run: generate-check, unit, vuln, store-test, api-test, cats, image,
+//	                  store-test-oracle (the same store packages on Oracle: SQL dialect code changed)
 //	unit:<package>    a package whose unit tests run
 //	store:<package>   a package of the store suite to run
 //	api:<package>     a package of the API suite to run
-//	oracle:<package>  a store package that also runs on Oracle (SQL dialect code changed)
 //	catsop:<id>       an operation CATS fuzzes; none means every operation
 //
 // The rules, in order:
@@ -18,8 +18,9 @@
 //  1. Documentation (docs/, *.md, LICENSE, .gitignore) and the CI workflow
 //     select nothing: lint always runs and covers them.
 //  2. A file inside a Go package's directory (embedded files and testdata
-//     too) changes that package. A test package runs when it or a package
-//     it imports, directly or not, changed. A _test.go file changes only
+//     too: another package's tests may read them) changes that package. A
+//     test package runs when it or a package it imports, directly or not,
+//     changed. A _test.go file changes only
 //     its own package's tests: nothing imports it.
 //  3. A test package that reads Go source (its tests import go/ast or
 //     go/parser: the guard tests that scan the module) runs for every
@@ -35,10 +36,10 @@
 //  5. CATS runs when code of the server binary changed, and fuzzes only the
 //     operations of the areas the change reaches, or every operation when
 //     the change is in shared code, the contract or the CATS files.
-//  6. A named infrastructure file, and a tool or script the gates run,
-//     selects the suites it feeds (the tables infra and gateTools). An
-//     unnamed script selects the three database suites; any other unnamed
-//     path selects everything.
+//  6. A path in the table infra (infrastructure files, the tools and scripts
+//     the gates run, SQL dialect code) selects the suites it feeds, beside
+//     what its package selects. An unnamed script selects the three database
+//     suites; any other unnamed path outside every package selects everything.
 //
 // make release-check runs everything whatever changed: it is the net under
 // rule 4, which cannot see one area reaching another through an interface.
@@ -75,17 +76,18 @@ type pkg struct {
 // graph is the module's packages under one set of build tags.
 type graph map[string]*pkg
 
-// infra maps a path pattern outside every package to what it selects. A
-// pattern ending in / covers the directory. The first match wins.
+// infra maps a path pattern to what it selects, beside what the file's
+// package does. A pattern ending in / covers the directory; any other is a
+// path.Match glob of the whole path. The first match wins.
 var infra = []struct {
 	pattern string
 	selects []string
 }{
-	{"docs/", nil}, {"*.md", nil}, {"LICENSE", nil}, {".gitignore", nil}, {".github/", nil},
+	{"docs/", nil}, {"LICENSE", nil}, {".gitignore", nil}, {".github/", nil},
 	{"tools.mod", []string{"generate-check", "vuln"}}, {"tools.sum", []string{"generate-check", "vuln"}},
 	{"api/openapi.yaml", []string{"generate-check", "cats"}}, {"api/oapi-codegen.yaml", []string{"generate-check"}},
 	{"api/vacuum-ruleset.yaml", nil},
-	{"api/cats", []string{"cats"}}, {"scripts/cats", []string{"cats"}},
+	{"api/cats*", []string{"cats"}}, {"scripts/cats*", []string{"cats"}},
 	{"scripts/generate-check.sh", []string{"generate-check"}},
 	{"deploy/Dockerfile", []string{"image"}}, {".dockerignore", []string{"image"}},
 	{"deploy/compose.yaml", []string{"store", "api", "cats"}},
@@ -102,25 +104,20 @@ var infra = []struct {
 	// with-keys.sh, test-preflight.sh, sentinel-scan.sh, check-tools.sh,
 	// steps.sh, lib/).
 	{"scripts/", []string{"store", "api", "cats"}},
-}
-
-// gateTools are the commands under tools/ that the gates run: a change
-// there selects those gates, beside the package's own tests.
-var gateTools = []struct {
-	dir     string
-	selects []string
-}{
+	// The commands the gates run.
 	{"tools/catsrun/", []string{"cats"}},
 	{"tools/pgscram/", []string{"store", "api", "cats"}},
 	{"tools/dbreset/", []string{"store", "api", "cats"}},
 	{"tools/adbsetup/", []string{"store"}},
 	{"tools/shardtest/", []string{"unit", "store", "api"}},
 	{"tools/affected/", []string{"everything"}},
+	// Code with a gate of its own; oracle: SQL dialect code, whose affected
+	// store packages also run on Oracle.
+	{"internal/api/", []string{"generate-check"}},
+	{"internal/store/ora/", []string{"oracle"}}, {"internal/store/pg/", []string{"oracle"}},
+	{"internal/store/dialect/", []string{"oracle"}}, {"internal/store/dialect*", []string{"oracle"}},
+	{"internal/store/schema/", []string{"oracle"}}, {"internal/words/", []string{"oracle"}},
 }
-
-// dialectDirs hold SQL dialect code: a change there also runs the affected
-// store packages on Oracle.
-var dialectDirs = []string{"internal/store/ora/", "internal/store/pg/", "internal/store/dialect", "internal/store/schema/", "internal/words/"}
 
 func main() {
 	storePatterns := flag.String("store", "", "the store suite's package patterns")
@@ -145,15 +142,17 @@ func run(changed, storePatterns, apiPatterns []string) error {
 	if err != nil {
 		return err
 	}
-	store, err := load(root, "store", "./...")
+	// One graph for both database suites; a pattern only picks names from it.
+	const suiteTags = "store,apitest"
+	all, err := load(root, suiteTags, "./...")
 	if err != nil {
 		return err
 	}
-	api, err := load(root, "apitest", "./...")
+	storeSuite, err := load(root, suiteTags, storePatterns...)
 	if err != nil {
 		return err
 	}
-	all, err := load(root, "store,apitest", "./...")
+	apiSuite, err := load(root, suiteTags, apiPatterns...)
 	if err != nil {
 		return err
 	}
@@ -162,40 +161,17 @@ func run(changed, storePatterns, apiPatterns []string) error {
 	pkgs := map[string]bool{} // import paths whose code changed
 	self := map[string]bool{} // import paths whose tests alone changed
 	selects := map[string]bool{}
-	oracle, goChanged := false, false
+	goChanged := false
 	for _, file := range changed {
 		file = path.Clean(filepath.ToSlash(file))
 		goChanged = goChanged || strings.HasSuffix(file, ".go")
-		for _, row := range gateTools {
-			if strings.HasPrefix(file, row.dir) {
-				for _, s := range row.selects {
-					selects[s] = true
-				}
-			}
-		}
-		if strings.HasPrefix(file, "internal/api/") {
-			selects["generate-check"] = true
-		}
-		if slices.ContainsFunc(dialectDirs, func(d string) bool { return strings.HasPrefix(file, d) }) {
-			oracle = true
-		}
 		if strings.HasSuffix(file, ".md") {
-			continue
-		}
-		if p := all.owner(root, file); p != "" {
-			if strings.HasSuffix(file, "_test.go") {
-				self[p] = true
-			} else {
-				pkgs[p] = true
-			}
 			continue
 		}
 		known := false
 		for _, row := range infra {
-			dir := strings.HasSuffix(row.pattern, "/") && strings.HasPrefix(file, row.pattern)
-			prefix := (row.pattern == "api/cats" || row.pattern == "scripts/cats") && strings.HasPrefix(file, row.pattern)
-			glob, _ := path.Match(row.pattern, path.Base(file))
-			if dir || prefix || file == row.pattern || (strings.HasPrefix(row.pattern, "*") && glob) {
+			match, _ := path.Match(row.pattern, file)
+			if match || (strings.HasSuffix(row.pattern, "/") && strings.HasPrefix(file, row.pattern)) {
 				for _, s := range row.selects {
 					selects[s] = true
 				}
@@ -203,7 +179,12 @@ func run(changed, storePatterns, apiPatterns []string) error {
 				break
 			}
 		}
-		if !known {
+		switch p := all.owner(root, file); {
+		case p != "" && strings.HasSuffix(file, "_test.go"):
+			self[p] = true
+		case p != "":
+			pkgs[p] = true
+		case !known:
 			selects["everything"] = true
 		}
 	}
@@ -219,59 +200,48 @@ func run(changed, storePatterns, apiPatterns []string) error {
 		}
 	}
 	// The store suite: by the import graph.
-	storeNames, err := resolve(root, "store", storePatterns)
-	if err != nil {
-		return err
-	}
 	var stores []string
-	for _, name := range storeNames {
-		if p := store[name]; p != nil && len(p.TestGoFiles)+len(p.XTestGoFiles) > 0 && (everything || selects["store"] || self[name] || (goChanged && scans(p)) || store.reaches(p, pkgs)) {
+	for name, p := range storeSuite {
+		if len(p.TestGoFiles)+len(p.XTestGoFiles) > 0 && (everything || selects["store"] || self[name] || (goChanged && scans(p)) || all.reaches(p, pkgs)) {
 			stores = append(stores, name)
 		}
 	}
 	// The API suite: by area.
-	apiNames, err := resolve(root, "apitest", apiPatterns)
-	if err != nil {
-		return err
-	}
-	chainPkg := api[module+"/internal/httpserver"]
+	chainPkg := all[module+"/internal/httpserver"]
 	if chainPkg == nil {
 		return fmt.Errorf("no package %s/internal/httpserver", module)
 	}
-	chain := api.closure(chainPkg.Imports) // the HTTP chain: shared by every area
+	chain := all.closure(chainPkg.Imports) // the HTTP chain: shared by every area
 	chain[chainPkg.ImportPath] = true
 	areas := map[string]map[string]bool{} // area: its handlers and what they import
-	owned := map[string]bool{}            // what some area's handlers import outside the chain, and the area tests
-	for _, name := range apiNames {
+	owned := map[string]bool{}            // what some area's handlers import outside the chain
+	for name := range apiSuite {
 		area, ok := strings.CutPrefix(name, module+"/internal/apitest/")
-		handlers := api[module+"/internal/handlers/"+area]
+		handlers := all[module+"/internal/handlers/"+area]
 		if !ok || handlers == nil {
 			continue
 		}
-		areas[area] = api.closure(handlers.Imports)
+		areas[area] = all.closure(handlers.Imports)
 		areas[area][handlers.ImportPath] = true
-		owned[name] = true
 		for p := range areas[area] {
 			owned[p] = !chain[p]
 		}
 	}
 	var apis []string
-	for _, name := range apiNames {
-		p := api[name]
-		if p == nil || len(p.TestGoFiles)+len(p.XTestGoFiles) == 0 {
+	for name, p := range apiSuite {
+		if len(p.TestGoFiles)+len(p.XTestGoFiles) == 0 {
 			continue
 		}
 		run := everything || selects["api"] || self[name]
 		area := strings.TrimPrefix(name, module+"/internal/apitest/")
 		if deps, ok := areas[area]; ok {
-			direct := slices.Concat(p.TestImports, p.XTestImports)
 			for c := range pkgs {
 				// Shared code is what the tests reach that no area owns.
-				shared := !owned[c] && api.reaches(p, map[string]bool{c: true})
-				run = run || c == name || deps[c] || slices.Contains(direct, c) || shared
+				shared := !owned[c] && all.reaches(p, map[string]bool{c: true})
+				run = run || deps[c] || shared
 			}
 		} else {
-			run = run || api.reaches(p, pkgs)
+			run = run || all.reaches(p, pkgs)
 		}
 		if run {
 			apis = append(apis, name)
@@ -280,11 +250,11 @@ func run(changed, storePatterns, apiPatterns []string) error {
 
 	// CATS: when the server binary's code changed, for the operations of the
 	// areas the change reaches.
-	server := api[module+"/cmd/agentmesh-server"]
+	server := all[module+"/cmd/agentmesh-server"]
 	if server == nil {
 		return fmt.Errorf("no package %s/cmd/agentmesh-server", module)
 	}
-	binary := api.closure(server.Imports)
+	binary := all.closure(server.Imports)
 	binary[server.ImportPath] = true
 	cats, allOps := everything || selects["cats"], everything || selects["cats"]
 	ops := map[string]bool{}
@@ -293,13 +263,13 @@ func run(changed, storePatterns, apiPatterns []string) error {
 			continue
 		}
 		cats = true
-		reached := false
+		reached := 0
 		for area, deps := range areas {
 			if !deps[c] {
 				continue
 			}
-			reached = true
-			ids, err := implemented(api[module+"/internal/handlers/"+area])
+			reached++
+			ids, err := implemented(all[module+"/internal/handlers/"+area])
 			if err != nil {
 				return err
 			}
@@ -308,7 +278,7 @@ func run(changed, storePatterns, apiPatterns []string) error {
 			}
 		}
 		// Code of the chain, of every area, or of none, is shared: every operation.
-		allOps = allOps || !reached || chain[c] || len(areasOf(areas, c)) == len(areas)
+		allOps = allOps || reached == 0 || reached == len(areas) || chain[c]
 	}
 
 	code := len(pkgs) > 0 || everything
@@ -323,6 +293,9 @@ func run(changed, storePatterns, apiPatterns []string) error {
 	}
 	if len(stores) > 0 {
 		step("store-test")
+		if selects["oracle"] {
+			step("store-test-oracle")
+		}
 	}
 	if len(apis) > 0 {
 		step("api-test")
@@ -342,9 +315,6 @@ func run(changed, storePatterns, apiPatterns []string) error {
 	rel("unit", units)
 	rel("store", stores)
 	rel("api", apis)
-	if oracle {
-		rel("oracle", slices.Clone(stores))
-	}
 	if cats && !allOps {
 		ids := make([]string, 0, len(ops))
 		for id := range ops {
@@ -359,19 +329,9 @@ func run(changed, storePatterns, apiPatterns []string) error {
 	return nil
 }
 
-func areasOf(areas map[string]map[string]bool, p string) []string {
-	var in []string
-	for area, deps := range areas {
-		if deps[p] {
-			in = append(in, area)
-		}
-	}
-	return in
-}
-
-// load lists the module's packages matching pattern under tags.
-func load(root, tags, pattern string) (graph, error) {
-	cmd := exec.CommandContext(context.Background(), "go", "list", "-e", "-tags="+tags, "-json=ImportPath,Dir,GoFiles,Imports,TestImports,XTestImports,TestGoFiles,XTestGoFiles", pattern) //nolint:gosec // the tags are this file's constants
+// load lists the module's packages matching patterns under tags.
+func load(root, tags string, patterns ...string) (graph, error) {
+	cmd := exec.CommandContext(context.Background(), "go", append([]string{"list", "-tags=" + tags, "-json=ImportPath,Dir,GoFiles,Imports,TestImports,XTestImports,TestGoFiles,XTestGoFiles"}, patterns...)...) //nolint:gosec // the tags are this file's constants, the patterns the Makefile's
 	cmd.Dir, cmd.Stderr = root, os.Stderr
 	raw, err := cmd.Output()
 	if err != nil {
@@ -387,17 +347,6 @@ func load(root, tags, pattern string) (graph, error) {
 		g[p.ImportPath] = p
 	}
 	return g, nil
-}
-
-// resolve expands package patterns to import paths.
-func resolve(root, tags string, patterns []string) ([]string, error) {
-	cmd := exec.CommandContext(context.Background(), "go", append([]string{"list", "-tags=" + tags}, patterns...)...) //nolint:gosec // the Makefile's package patterns, as arguments
-	cmd.Dir, cmd.Stderr = root, os.Stderr
-	raw, err := cmd.Output()
-	if err != nil {
-		return nil, fmt.Errorf("go list: %w", err)
-	}
-	return strings.Fields(string(raw)), nil
 }
 
 // owner is the package whose directory holds file: the deepest one.

@@ -91,18 +91,15 @@ dups=$(printf '%s\n' "${ops[@]}" | sort | uniq -d | paste -sd, -)
 [[ -z $dups ]] || die "api/cats-operations.txt lists an operation twice: $dups"
 ops_csv=$(IFS=,; echo "${ops[*]}")
 
-# CATS_OPS (operationIds, separated by commas or spaces) narrows the run to
-# those operations: make check sets it to the operations a change reaches
-# (tools/affected). Unset or empty, every operation is fuzzed, and the 501
-# phase runs.
-only=()
-if [[ -n ${CATS_OPS:-} ]]; then
-	read -r -a only <<<"${CATS_OPS//,/ }"
-	for op in ${only[@]+"${only[@]}"}; do
-		[[ $op =~ ^[A-Za-z][A-Za-z0-9]*$ ]] || die "CATS_OPS: '$op' is not an operationId"
-		grep -qE "^[[:space:]]+operationId: $op\$" "$contract" || die "CATS_OPS: '$op' is not an operationId of api/openapi.yaml"
-	done
-fi
+# CATS_OPS (operationIds, separated by spaces) narrows the run to those
+# operations: make check sets it to the implemented operations a change reaches
+# (tools/affected), so one that api/cats-operations.txt does not list is newly
+# implemented and refused here. Unset or empty, every operation is fuzzed, and
+# the 501 phase runs.
+read -r -a only <<<"${CATS_OPS:-}"
+for op in ${only[@]+"${only[@]}"}; do
+	[[ " ${ops[*]} " == *" $op "* ]] || die "CATS_OPS: '$op' is not in api/cats-operations.txt (a newly implemented operation is added there)"
+done
 # pick OP...: those of the operations this run fuzzes, comma separated.
 pick() {
 	local op out=""
@@ -111,11 +108,6 @@ pick() {
 	done
 	echo "$out"
 }
-if [[ -z $(pick "${ops[@]}") ]]; then
-	echo "cats-gate: none of the operations in CATS_OPS is fuzzed (api/cats-operations.txt); nothing to run"
-	exit 0
-fi
-
 # The slice phase's fuzzers: api/cats-gate-fuzzers.txt, one name per line.
 fz_file=$repo/api/cats-gate-fuzzers.txt
 [[ -f $fz_file ]] || die "$fz_file is missing"

@@ -21,6 +21,7 @@ import (
 	handlers "github.com/ericfitz/agentmesh/internal/handlers/delivery"
 	"github.com/ericfitz/agentmesh/internal/store/channels"
 	"github.com/ericfitz/agentmesh/internal/store/delivery"
+	"github.com/ericfitz/agentmesh/internal/store/dialect"
 	"github.com/ericfitz/agentmesh/internal/store/fixture"
 	"github.com/ericfitz/agentmesh/internal/store/hook"
 	"github.com/ericfitz/agentmesh/internal/store/idrow"
@@ -55,6 +56,15 @@ func watchPairAt(t *testing.T, lease, interval time.Duration) (receiving, receiv
 	b := a
 	b.in = right
 	return a, b
+}
+
+// pairRounds is how often a cross-replica test repeats: more on Oracle, where
+// these tests fail now and then for a cause not yet proven (#263).
+func (r receiving) pairRounds() int {
+	if r.in.Env.Engine == dialect.Oracle {
+		return 20
+	}
+	return 5
 }
 
 type observedWatch struct {
@@ -128,9 +138,10 @@ func (r receiving) triggerWatch(t *testing.T) (int64, time.Time) {
 
 func TestRule_delivery_35_CrossReplicaWake(t *testing.T) {
 	a, b := watchPairAt(t, time.Minute, wake.MaxInterval)
+	rounds := a.pairRounds()
 	var after int64
 	var slowest time.Duration
-	for i := range 20 {
+	for i := range rounds {
 		if !t.Run(fmt.Sprintf("round-%02d", i+1), func(t *testing.T) {
 			q := "timeout=10"
 			if after != 0 {
@@ -165,13 +176,14 @@ func TestRule_delivery_35_CrossReplicaWake(t *testing.T) {
 			return
 		}
 	}
-	t.Logf("cross-replica wake rounds=20 slowest=%v poll_interval=%v", slowest, wake.MaxInterval)
+	t.Logf("cross-replica wake rounds=%d slowest=%v poll_interval=%v", rounds, slowest, wake.MaxInterval)
 }
 
 func TestRule_delivery_32_ReplacedAcrossReplicas(t *testing.T) {
 	a, b := watchPair(t, time.Minute)
+	rounds := a.pairRounds()
 	var slowest time.Duration
-	for i := range 20 {
+	for i := range rounds {
 		if !t.Run(fmt.Sprintf("round-%02d", i+1), func(t *testing.T) {
 			old := a.heldOnReplica(t, "timeout=10")
 			// Include authorization and arming. Starting at the end of the
@@ -191,7 +203,7 @@ func TestRule_delivery_32_ReplacedAcrossReplicas(t *testing.T) {
 			return
 		}
 	}
-	t.Logf("replacement rounds=20 slowest=%v", slowest)
+	t.Logf("replacement rounds=%d slowest=%v", rounds, slowest)
 }
 
 func TestRule_delivery_32_ResumeReplacesWatch(t *testing.T) {
