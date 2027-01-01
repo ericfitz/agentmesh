@@ -84,7 +84,7 @@ var keys = map[string]string{
 	"max_request_bytes": "1048576", "rate_requests_per_minute": "600",
 	"rate_write_bytes_per_minute": "8388608", "rate_auth_per_minute": "30", "trusted_proxies": "",
 	"db_engine": "", "db_connect": "", "db_user": "", "db_password_file": "", "db_wallet_dir": "",
-	"db_allow_plaintext": "false", "db_owner": "", "db_runtime_role": "", "db_max_open_conns": "10", "db_max_idle_conns": "2",
+	"db_allow_plaintext": "false", "db_owner": "", "db_runtime_role": "", "db_max_open_conns": "10", "db_max_idle_conns": "",
 	"db_conn_max_lifetime_seconds": "1800", "db_conn_max_idle_seconds": "300",
 	"wake_poll_interval_milliseconds": "250",
 	// Part 2. registration, bootstrap_file and public_base_url default to unset.
@@ -274,6 +274,11 @@ func Load(path string, env []string) (Config, error) {
 			return v
 		}
 		return keys[k]
+	}
+	// Unset, db_max_idle_conns is db_max_open_conns: a burst then reuses its
+	// connections instead of logging in again (about 0.6 s each on Oracle).
+	if _, ok := scalars["db_max_idle_conns"]; !ok {
+		scalars["db_max_idle_conns"] = get("db_max_open_conns")
 	}
 	return build(get, list)
 }

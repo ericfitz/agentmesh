@@ -87,7 +87,7 @@ func TestConfig_Defaults(t *testing.T) {
 		{"db_runtime_role", c.DBRuntimeRole, ""},
 		{"db_wallet_dir", c.DBWalletDir, ""},
 		{"db_max_open_conns", c.DBMaxOpenConns, 10},
-		{"db_max_idle_conns", c.DBMaxIdleConns, 2},
+		{"db_max_idle_conns", c.DBMaxIdleConns, 10},
 		{"db_conn_max_lifetime_seconds", c.DBConnMaxLifetime, 1800 * time.Second},
 		{"db_conn_max_idle_seconds", c.DBConnMaxIdle, 300 * time.Second},
 		{"wake_poll_interval_milliseconds", c.WakePollInterval, 250 * time.Millisecond},
@@ -99,6 +99,26 @@ func TestConfig_Defaults(t *testing.T) {
 	}
 	if c.AuthLookups() != 5 {
 		t.Errorf("AuthLookups = %d, want 5", c.AuthLookups())
+	}
+}
+
+func TestConfig_IdleConnsFollowOpenConns(t *testing.T) {
+	for _, tc := range []struct {
+		name, body string
+		env        []string
+		want       int
+	}{
+		{"open from the file", withKey("db_max_open_conns", "4"), nil, 4},
+		{"open from the environment", withKey("db_max_open_conns", "4"), []string{EnvPrefix + "DB_MAX_OPEN_CONNS=25"}, 25},
+		{"idle set", withKey("db_max_open_conns", "4") + withKey("db_max_idle_conns", "3"), nil, 3},
+	} {
+		c, err := Load(write(t, tc.body), tc.env)
+		if err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		if c.DBMaxIdleConns != tc.want {
+			t.Errorf("%s: DBMaxIdleConns = %d, want %d", tc.name, c.DBMaxIdleConns, tc.want)
+		}
 	}
 }
 
@@ -228,6 +248,7 @@ func TestConfig_Bounds(t *testing.T) {
 		{"db_max_open_conns", withKey("db_max_open_conns", "101")},
 		{"db_max_idle_conns", withKey("db_max_idle_conns", "0")},
 		{"db_max_idle_conns", withKey("db_max_idle_conns", "11")},
+		{"db_max_idle_conns", withKey("db_max_idle_conns", `""`)},
 		{"db_conn_max_lifetime_seconds", withKey("db_conn_max_lifetime_seconds", "0")},
 		{"db_conn_max_idle_seconds", withKey("db_conn_max_idle_seconds", "0")},
 		{"wake_poll_interval_milliseconds", withKey("wake_poll_interval_milliseconds", "0")},
