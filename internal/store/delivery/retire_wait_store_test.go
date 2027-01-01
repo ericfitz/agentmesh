@@ -82,6 +82,7 @@ func blockedRetire(t *testing.T, env *storetest.Env, other, probe *store.DB, nam
 	}
 	done := make(chan error, 1)
 	var start time.Time
+	var elapsed time.Duration // OnRetire alone: its limits do not cover the rollback's round trip
 	wg.Go(func() {
 		done <- other.InTx(ctx, func(tx *sql.Tx) error {
 			if !start.IsZero() {
@@ -97,12 +98,14 @@ func blockedRetire(t *testing.T, env *storetest.Env, other, probe *store.DB, nam
 				defer stop()
 			}
 			start = time.Now()
-			return sessionStore(other, 100).OnRetire(call, tx, who)
+			err := sessionStore(other, 100).OnRetire(call, tx, who)
+			elapsed = time.Since(start)
+			return err
 		})
 	})
 	env.WaitForLockWaiter(t, done)
 	err = <-done
-	elapsed := time.Since(start)
+	total := time.Since(start)
 	if ctx.Err() != nil || start.IsZero() || errors.Is(err, store.ErrCommitUnknown) {
 		t.Fatalf("retirement failed outside the session wait: %v", err)
 	}
@@ -124,9 +127,9 @@ func blockedRetire(t *testing.T, env *storetest.Env, other, probe *store.DB, nam
 		slack = time.Second
 	}
 	if elapsed < limit-slack || elapsed > limit+store.AbortGrace+2*time.Second {
-		t.Fatalf("blocked retirement took %v for limit %v", elapsed, limit)
+		t.Fatalf("blocked retirement took %v (%v with its rollback) for limit %v", elapsed, total, limit)
 	}
-	t.Logf("blocked retirement limit=%v elapsed=%v class=%v deadline=%t", limit, elapsed, other.Class(err), deadline)
+	t.Logf("blocked retirement limit=%v elapsed=%v with rollback=%v class=%v deadline=%t", limit, elapsed, total, other.Class(err), deadline)
 	// A new pool must be able to lock the identity immediately, while
 	// the original blocker still holds its row.
 	if err := probe.InTx(ctx, func(tx *sql.Tx) error {
